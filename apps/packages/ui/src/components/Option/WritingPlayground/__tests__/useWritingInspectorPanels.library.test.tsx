@@ -57,6 +57,31 @@ describe("useWritingInspectorPanels session list", () => {
     expect(seen).not.toContain(true)
   })
 
+  it("closes the list when the window narrows with a session active, without showing the drawer", () => {
+    window.innerWidth = 1440
+    const seen: string[] = []
+    const view = renderHook(() => {
+      const panels = useWritingInspectorPanels(deps("session-1"))
+      seen.push(`${panels.layoutMode} ${panels.libraryOpen}`)
+      return panels
+    })
+    expect(view.result.current.libraryOpen).toBe(true)
+
+    act(() => {
+      window.innerWidth = 390
+      window.dispatchEvent(new Event("resize"))
+    })
+    expect(view.result.current.libraryOpen).toBe(false)
+    expect(seen).not.toContain("compact true")
+
+    act(() => view.result.current.setLibraryOpen(true))
+    act(() => {
+      window.innerWidth = 400
+      window.dispatchEvent(new Event("resize"))
+    })
+    expect(view.result.current.libraryOpen).toBe(true)
+  })
+
   it("keeps the pinned sidebar open when a session is picked on a wide screen", () => {
     const view = renderPanels(1440)
     view.rerender({ id: "session-1" })

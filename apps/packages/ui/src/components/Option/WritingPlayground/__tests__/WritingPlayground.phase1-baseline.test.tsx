@@ -567,6 +567,7 @@ const latestRevisionPrompt = () => {
 }
 
 beforeEach(() => {
+  window.innerWidth = 1024 // compact layout: the session list is a drawer
   mockState.storageValues.clear()
   mockState.queryData.clear()
   mockState.executeMutations = false
@@ -1761,15 +1762,15 @@ describe("WritingPlayground phase1 baseline", () => {
 
     render(<WritingPlayground />)
     const toggle = screen.getByLabelText("Toggle sessions")
-    expect(toggle).not.toHaveClass("text-primary")
+    expect(toggle).toHaveAttribute("aria-expanded", "false")
 
     fireEvent.click(toggle)
-    expect(toggle).toHaveClass("text-primary")
+    expect(toggle).toHaveAttribute("aria-expanded", "true")
     const row = screen.getByText("Active").closest('[role="button"]') as HTMLElement
     fireEvent.keyDown(within(row).getByLabelText("Session actions"), { key: "Enter" })
-    expect(toggle).toHaveClass("text-primary")
+    expect(toggle).toHaveAttribute("aria-expanded", "true")
     fireEvent.click(row)
-    expect(toggle).not.toHaveClass("text-primary")
+    expect(toggle).toHaveAttribute("aria-expanded", "false")
 
     fireEvent.click(toggle)
     fireEvent.click(screen.getByText("Manuscript"))
@@ -1777,9 +1778,9 @@ describe("WritingPlayground phase1 baseline", () => {
     await waitFor(() => {
       expect(useWritingPlaygroundStore.getState().activeNodeId).toBe("chapter-1")
     })
-    expect(toggle).toHaveClass("text-primary")
+    expect(toggle).toHaveAttribute("aria-expanded", "true")
     fireEvent.click(screen.getByText("Scene B (2w)"))
-    await waitFor(() => expect(toggle).not.toHaveClass("text-primary"))
+    await waitFor(() => expect(toggle).toHaveAttribute("aria-expanded", "false"))
   })
 
   it("blocks manuscript node switching while generation is pending", async () => {
@@ -2204,12 +2205,21 @@ describe("WritingPlayground phase1 baseline", () => {
     await waitFor(() => {
       expect(mockState.sendCalls).toHaveLength(1)
     })
+    const info = vi.spyOn(message, "info")
     fireEvent.click(screen.getByRole("button", { name: /Other Session/i }))
 
     expect(useWritingPlaygroundStore.getState().activeSessionId).toBe(
       "session-auto"
     )
-    expect(screen.getByLabelText("Toggle sessions")).toHaveClass("text-primary")
+    const toggle = screen.getByLabelText("Toggle sessions")
+    expect(toggle).toHaveAttribute("aria-expanded", "true")
+    expect(info).toHaveBeenCalledWith(
+      "Wait for the current writing request to finish before switching sessions."
+    )
+    info.mockRestore()
+
+    fireEvent.click(screen.getByText("Active").closest('[role="button"]') as HTMLElement)
+    expect(toggle).toHaveAttribute("aria-expanded", "false")
     expect(getEditor()).toHaveValue("Rewrite this line.")
 
     await act(async () => {

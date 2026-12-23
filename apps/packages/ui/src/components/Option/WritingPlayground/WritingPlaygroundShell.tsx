@@ -1,9 +1,6 @@
-import { useEffect, useState, type FC, type ReactNode } from "react"
+import type { FC, ReactNode } from "react"
 import { Drawer } from "antd"
-import {
-  resolveWritingLayoutMode,
-  type WritingLayoutMode
-} from "./writing-layout-utils"
+import type { WritingLayoutMode } from "./writing-layout-utils"
 
 const LIBRARY_SIDEBAR_WIDTH_PX = 280
 const LIBRARY_DRAWER_WIDTH_PX = 320
@@ -12,6 +9,7 @@ const INSPECTOR_DRAWER_WIDTH_PX = 360
 
 type WritingPlaygroundShellProps = {
   children: ReactNode
+  layoutMode: WritingLayoutMode
   focusMode?: boolean
   libraryOpen: boolean
   inspectorOpen: boolean
@@ -25,6 +23,7 @@ type WritingPlaygroundShellProps = {
 
 export const WritingPlaygroundShell: FC<WritingPlaygroundShellProps> = ({
   children,
+  layoutMode,
   focusMode,
   libraryOpen,
   inspectorOpen,
@@ -35,20 +34,6 @@ export const WritingPlaygroundShell: FC<WritingPlaygroundShellProps> = ({
   libraryContent,
   inspectorContent
 }) => {
-  const [layoutMode, setLayoutMode] = useState<WritingLayoutMode>(() => {
-    if (typeof window === "undefined") return "expanded"
-    return resolveWritingLayoutMode(window.innerWidth)
-  })
-
-  useEffect(() => {
-    if (typeof window === "undefined") return
-    const onResize = () => {
-      setLayoutMode(resolveWritingLayoutMode(window.innerWidth))
-    }
-    window.addEventListener("resize", onResize)
-    return () => window.removeEventListener("resize", onResize)
-  }, [])
-
   const isCompact = layoutMode === "compact"
 
   return (
