@@ -97,6 +97,13 @@ class _StubAuditService:
     async def log_login(self, *args, **kwargs) -> None:
         return None
 
+    # Routes that must save their audit record before answering call these.
+    async def flush(self, *, raise_on_failure: bool = False) -> bool:
+        return True
+
+    async def flush_event(self, event_id: str) -> None:
+        return None
+
     async def shutdown(self) -> None:
         return None
 
