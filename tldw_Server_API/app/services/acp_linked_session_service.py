@@ -1232,6 +1232,37 @@ class ACPLinkedSessionService:
             raise LinkedACPError("operation_not_found")
         return await self.reconcile(op_id)
 
+    async def assert_linked_content_access(self, user_id: int, session_id: str) -> None:
+        """Enforce owner, current scope, and transactional expiry checks before reading linked content."""
+        validated_user_id = _validate_user_id(user_id)
+        validated_session_id = _validate_identifier(session_id)
+        retention_seconds = self._retention_days * 86400 if self._retention_days >= 0 else -1
+        sess = self._store.get_linked_session(validated_session_id)
+        if sess is not None:
+            if int(sess["user_id"]) != validated_user_id:
+                raise LinkedACPError("session_not_found")
+            branch = BranchRef(
+                user_id=validated_user_id,
+                run_id=str(sess["linked_run_id"]),
+                branch_id=str(sess["linked_branch_id"]),
+            )
+            await self._authorizer(validated_user_id, branch, validated_session_id, "read")
+        elif self._store.has_macro_origin(validated_session_id):
+            owner_id = self._store.get_session_owner_id(validated_session_id)
+            if owner_id is None or int(owner_id) != validated_user_id:
+                raise LinkedACPError("session_not_found")
+        self._store.read_authorized_history(
+            validated_user_id,
+            validated_session_id,
+            self._clock(),
+            retention_seconds,
+        )
+
+    def assert_generic_fork_supported(self, session_id: str) -> None:
+        """Deny generic ACP forks for macro-linked sessions before copy or runtime allocation."""
+        if self._store.has_macro_origin(session_id):
+            raise LinkedACPError("linked_session_fork_unsupported")
+
     async def read_linked_history(self, user_id: int, session_id: str) -> list[dict[str, str]]:
         """Return restorable text history only after current owner authorization and expiry checks."""
         validated_user_id = _validate_user_id(user_id)

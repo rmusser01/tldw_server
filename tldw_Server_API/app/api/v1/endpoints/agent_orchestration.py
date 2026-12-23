@@ -502,7 +502,10 @@ def _run_history_summary(
     session_record: Any | None,
     audit_event_count: int,
 ) -> dict[str, Any]:
-    messages = list(getattr(session_record, "messages", []) or []) if session_record else []
+    if session_record is not None and getattr(session_record, "linked_history_status", None) == "expired":
+        messages: list[Any] = []
+    else:
+        messages = list(getattr(session_record, "messages", []) or []) if session_record else []
     prompt_message = _first_user_message(messages)
     result_message = _last_assistant_message(messages)
     assistant_raw_values = [_message_raw_data(msg) for msg in _assistant_messages(messages)]

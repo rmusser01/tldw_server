@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from typing import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 
 from tldw_Server_API.app.core.Agent_Client_Protocol.consumers.base import EventConsumer
 from tldw_Server_API.app.core.Agent_Client_Protocol.event_bus import SessionEventBus
@@ -44,6 +44,7 @@ class SSEConsumer(EventConsumer):
         consumer_id: str | None = None,
         from_sequence: int = 0,
         heartbeat_interval: float = 15.0,
+        before_emit: Callable[[], Awaitable[str | None]] | None = None,
     ) -> None:
         if consumer_id is not None:
             self.consumer_id = consumer_id
@@ -51,6 +52,7 @@ class SSEConsumer(EventConsumer):
             self.consumer_id = f"sse_{uuid.uuid4().hex[:12]}"
         self._from_sequence = from_sequence
         self._heartbeat_interval = heartbeat_interval
+        self._before_emit = before_emit
         self._queue: asyncio.Queue[AgentEvent] | None = None
         self._bus: SessionEventBus | None = None
         self._stopped = False
@@ -93,10 +95,22 @@ class SSEConsumer(EventConsumer):
                     self._queue.get(),
                     timeout=self._heartbeat_interval,
                 )
+                if self._before_emit is not None:
+                    deny_code = await self._before_emit()
+                    if deny_code is not None:
+                        error_payload = json.dumps({"code": deny_code, "message": deny_code})
+                        yield f"event: error\ndata: {error_payload}\n\n"
+                        break
                 kind = event.kind.value
                 payload = json.dumps(event.to_dict(), default=str)
                 yield f"event: {kind}\ndata: {payload}\n\n"
             except (asyncio.TimeoutError, TimeoutError):
                 if self._stopped:
                     break
+                if self._before_emit is not None:
+                    deny_code = await self._before_emit()
+                    if deny_code is not None:
+                        error_payload = json.dumps({"code": deny_code, "message": deny_code})
+                        yield f"event: error\ndata: {error_payload}\n\n"
+                        break
                 yield ": heartbeat\n\n"

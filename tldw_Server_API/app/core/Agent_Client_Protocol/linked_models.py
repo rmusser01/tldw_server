@@ -31,6 +31,7 @@ _LINKED_ACP_ERROR_CODES = frozenset(
         "runtime_capacity_exceeded",
         "stop_evidence_mismatch",
         "invalid_operation_claim",
+        "session_not_found",
         "linked_session_fork_unsupported",
         "history_not_restorable",
         "history_expired",

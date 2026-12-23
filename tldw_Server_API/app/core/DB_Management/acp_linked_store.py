@@ -23,7 +23,11 @@ from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import (
     replay_or_conflict,
     validate_restorable_messages,
 )
-from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
+from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import (
+    ACPSessionsDB,
+    _linked_anchor_expired_seconds,
+    _linked_retention_anchor_raw,
+)
 from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
 _VALID_OPERATION_KINDS = frozenset({"create", "prompt", "reopen", "stop"})
@@ -2156,10 +2160,10 @@ class ACPLinkedStore:
             candidates = conn.execute(
                 """
                 SELECT session_id, user_id, status, linked_run_id, linked_branch_id, linked_generation,
-                       linked_teardown_verified, linked_conversation_activity_at, last_activity_at, created_at
+                       linked_teardown_verified, linked_conversation_activity_at, created_at
                 FROM sessions
                 WHERE linked_run_id IS NOT NULL
-                ORDER BY COALESCE(linked_conversation_activity_at, last_activity_at, created_at) ASC,
+                ORDER BY COALESCE(NULLIF(TRIM(linked_conversation_activity_at), ''), created_at) ASC,
                          session_id ASC
                 """
             ).fetchall()
@@ -2171,7 +2175,7 @@ class ACPLinkedStore:
                     if cutoff is None:
                         continue
                     anchor = parse_iso_utc(
-                        sess["linked_conversation_activity_at"] or sess["last_activity_at"] or sess["created_at"]
+                        _linked_retention_anchor_raw(sess["linked_conversation_activity_at"], sess["created_at"])
                     )
                     if anchor is None or anchor > cutoff:
                         continue
@@ -2471,22 +2475,48 @@ class ACPLinkedStore:
         return "background"
 
     @staticmethod
+    def _check_history_not_expired_seconds(
+        row: sqlite3.Row | dict[str, Any],
+        *,
+        now: datetime,
+        retention_seconds: int,
+    ) -> str:
+        """Return the inherited activity anchor or raise history_expired when past retention."""
+        anchor_str, expired = _linked_anchor_expired_seconds(
+            row["linked_conversation_activity_at"],
+            row["created_at"],
+            now=now,
+            retention_seconds=retention_seconds,
+        )
+        if expired:
+            raise LinkedACPError("history_expired")
+        return anchor_str
+
+    @classmethod
     def _check_history_not_expired(
+        cls,
         row: sqlite3.Row | dict[str, Any],
         *,
         now: datetime,
         retention_days: int,
     ) -> str:
-        """Return the inherited activity anchor or raise history_expired when past retention."""
-        anchor_raw = row["linked_conversation_activity_at"] or row["last_activity_at"] or row["created_at"]
-        anchor_str = str(anchor_raw) if anchor_raw is not None else ""
-        if retention_days < 0:
-            return anchor_str
-        anchor_dt = parse_iso_utc(anchor_str)
-        cutoff = _normalize_utc(now) - timedelta(days=retention_days)
-        if anchor_dt is None or anchor_dt <= cutoff:
-            raise LinkedACPError("history_expired")
-        return anchor_str
+        """Return the inherited activity anchor or raise history_expired when past retention_days."""
+        retention_seconds = retention_days * 86400 if retention_days >= 0 else -1
+        return cls._check_history_not_expired_seconds(row, now=now, retention_seconds=retention_seconds)
+
+    def has_macro_origin(self, session_id: str) -> bool:
+        """Return True when session_id or any ancestor in its lineage originates from a macro run."""
+        if not isinstance(session_id, str) or not session_id.strip():
+            return False
+        conn = self._db._get_conn()
+        return ACPSessionsDB._has_macro_origin_in_conn(conn, session_id)
+
+    def get_session_owner_id(self, session_id: str) -> int | None:
+        """Return the durable owner user_id for session_id, or None when absent."""
+        validated_session_id = _validate_identifier(session_id)
+        conn = self._db._get_conn()
+        row = conn.execute("SELECT user_id FROM sessions WHERE session_id = ?", (validated_session_id,)).fetchone()
+        return int(row["user_id"]) if row is not None else None
 
     def get_linked_session(self, session_id: str) -> dict[str, Any] | None:
         """Return a linked ACP session dict with parsed bool/mode fields, or None if unlinked/missing."""
@@ -3041,6 +3071,94 @@ class ACPLinkedStore:
             data["linked_mode"] = mode
             return data
 
+    @classmethod
+    def _read_history_in_tx(
+        cls,
+        conn: sqlite3.Connection,
+        *,
+        user_id: int,
+        session_id: str,
+        now: datetime,
+        retention_seconds: int,
+        require_linked: bool,
+        allow_unprompted_bootstrap: bool,
+        allow_saved_or_none_status: bool,
+        exclude_receipt_id: str | None,
+        not_found_code: str,
+    ) -> list[dict[str, str]]:
+        if require_linked:
+            sess = conn.execute(
+                "SELECT * FROM sessions WHERE session_id = ? AND linked_run_id IS NOT NULL AND user_id = ?",
+                (session_id, user_id),
+            ).fetchone()
+        else:
+            sess = conn.execute(
+                "SELECT * FROM sessions WHERE session_id = ? AND user_id = ?",
+                (session_id, user_id),
+            ).fetchone()
+        if sess is None:
+            raise LinkedACPError(not_found_code)
+
+        is_macro_linked = sess["linked_run_id"] is not None or ACPSessionsDB._has_macro_origin_in_conn(
+            conn, session_id
+        )
+        if is_macro_linked:
+            if sess["linked_history_status"] == "expired":
+                raise LinkedACPError("history_expired")
+            cls._check_history_not_expired_seconds(sess, now=now, retention_seconds=retention_seconds)
+            if allow_saved_or_none_status:
+                if sess["linked_history_status"] not in {"saved", "none"}:
+                    raise LinkedACPError("history_not_restorable")
+            else:
+                can_bootstrap_none = (
+                    allow_unprompted_bootstrap
+                    and sess["linked_history_status"] == "none"
+                    and bool(sess["needs_bootstrap"])
+                )
+                if sess["linked_history_status"] != "saved" and not can_bootstrap_none:
+                    raise LinkedACPError("history_not_restorable")
+            if sess["linked_run_id"] is not None:
+                cls._ensure_no_unsettled_prompt_receipts(conn, sess, exclude_receipt_id=exclude_receipt_id)
+
+        rows = conn.execute(
+            """
+            SELECT role, content, raw_data
+            FROM session_messages
+            WHERE session_id = ?
+            ORDER BY message_index ASC
+            """,
+            (session_id,),
+        ).fetchall()
+        if not rows and allow_saved_or_none_status and sess["linked_history_status"] != "saved":
+            return []
+        return validate_restorable_messages([dict(r) for r in rows])
+
+    def read_authorized_history(
+        self,
+        user_id: int,
+        session_id: str,
+        now: datetime,
+        retention_seconds: int,
+    ) -> list[dict[str, str]]:
+        """Read sanitized history serialized against purge while enforcing owner, linkage, and expiry."""
+        validated_user_id = _validate_non_negative_int(user_id)
+        validated_session_id = _validate_identifier(session_id)
+        if not _is_exact_int(retention_seconds):
+            raise ValueError("retention_seconds must be an exact integer")
+        with self._write_tx() as conn:
+            return self._read_history_in_tx(
+                conn,
+                user_id=validated_user_id,
+                session_id=validated_session_id,
+                now=now,
+                retention_seconds=retention_seconds,
+                require_linked=False,
+                allow_unprompted_bootstrap=True,
+                allow_saved_or_none_status=True,
+                exclude_receipt_id=None,
+                not_found_code="session_not_found",
+            )
+
     def read_linked_messages(
         self,
         user_id: int,
@@ -3057,34 +3175,20 @@ class ACPLinkedStore:
         validated_exclude = _validate_identifier(exclude_receipt_id) if exclude_receipt_id is not None else None
         if not _is_exact_int(retention_days):
             raise ValueError("retention_days must be an exact integer")
+        retention_seconds = retention_days * 86400 if retention_days >= 0 else -1
         with self._write_tx() as conn:
-            sess = conn.execute(
-                "SELECT * FROM sessions WHERE session_id = ? AND linked_run_id IS NOT NULL AND user_id = ?",
-                (validated_session_id, validated_user_id),
-            ).fetchone()
-            if sess is None:
-                raise LinkedACPError("operation_not_found")
-            if sess["linked_history_status"] == "expired":
-                raise LinkedACPError("history_expired")
-            can_bootstrap_none = (
-                allow_unprompted_bootstrap
-                and sess["linked_history_status"] == "none"
-                and bool(sess["needs_bootstrap"])
+            return self._read_history_in_tx(
+                conn,
+                user_id=validated_user_id,
+                session_id=validated_session_id,
+                now=now,
+                retention_seconds=retention_seconds,
+                require_linked=True,
+                allow_unprompted_bootstrap=allow_unprompted_bootstrap,
+                allow_saved_or_none_status=False,
+                exclude_receipt_id=validated_exclude,
+                not_found_code="operation_not_found",
             )
-            if sess["linked_history_status"] != "saved" and not can_bootstrap_none:
-                raise LinkedACPError("history_not_restorable")
-            self._ensure_no_unsettled_prompt_receipts(conn, sess, exclude_receipt_id=validated_exclude)
-            self._check_history_not_expired(sess, now=now, retention_days=retention_days)
-            rows = conn.execute(
-                """
-                SELECT role, content, raw_data
-                FROM session_messages
-                WHERE session_id = ?
-                ORDER BY message_index ASC
-                """,
-                (validated_session_id,),
-            ).fetchall()
-            return validate_restorable_messages([dict(r) for r in rows])
 
     def record_linked_turn(
         self,

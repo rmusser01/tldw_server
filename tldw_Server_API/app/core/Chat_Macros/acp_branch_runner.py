@@ -554,9 +554,13 @@ class ChatMacroACPBranchRunner:
         meta = self._lifecycle.store.get_linked_session(session_id)
         if meta is None:
             return None
-        anchor = parse_iso_utc(
-            meta.get("linked_conversation_activity_at") or meta.get("last_activity_at") or meta.get("created_at")
-        )
+        anchor_raw = meta.get("linked_conversation_activity_at")
+        if isinstance(anchor_raw, str) and anchor_raw.strip():
+            anchor = parse_iso_utc(anchor_raw)
+        elif anchor_raw is not None and not isinstance(anchor_raw, str):
+            anchor = parse_iso_utc(str(anchor_raw))
+        else:
+            anchor = parse_iso_utc(meta.get("created_at"))
         if anchor is None:
             return None
         if anchor.tzinfo is None:
