@@ -587,6 +587,8 @@ runner_env = HOME=./acp_runner_home,PYTHONUNBUFFERED=1
 startup_timeout_ms = 10000
 ```
 
+The API shares a native runner only after its `initialize` handshake succeeds. If startup fails or the caller cancels, the API finishes closing the failed runner before another caller can start a replacement. Setting `startup_timeout_ms` to `0` disables the startup timer. The transport's RPC timeout still applies.
+
 Relative `HOME` values in `runner_env` are resolved against `tldw_Server_API/Config_Files`, so the checked-in example stays portable across machines.
 
 ### Environment Overrides

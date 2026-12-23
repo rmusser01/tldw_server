@@ -397,3 +397,110 @@ def test_extract_openwebui_db_user_routes_folder_cycles_to_unfiled(tmp_path):
     folder_plan = result.folder_plans_by_external_ref["chat-cycle"]
     assert folder_plan.source_path == ["Unfiled"]
     assert any("cycle" in warning.lower() for warning in result.warnings)
+
+
+@pytest.mark.parametrize("operation", ["preview", "extract"])
+def test_shared_folder_is_resolved_once_per_operation(tmp_path, monkeypatch, operation):
+    chat_ids = [str(i) for i in range(1_000)]
+    path = _write_openwebui_db(
+        tmp_path / "large-folder.db",
+        users=[{"id": "u"}],
+        folders=[
+            {"id": "root", "user_id": "u", "name": "Research"},
+            {"id": "f", "parent_id": "root", "user_id": "u", "name": "Papers", "items": list(range(1_000))},
+        ],
+        chats=[
+            {"id": chat_id, "title": "Chat", "user_id": "u", "folder_id": "f", "chat": _message_tree()}
+            for chat_id in chat_ids
+        ],
+    )
+    decode = openwebui_db_adapter._loads_json_array
+    load = openwebui_db_adapter._load_folders_for_user
+    decodes = visits = ancestor_reads = 0
+
+    class CountedItems(list):
+        def __iter__(self):
+            nonlocal visits
+            for item in super().__iter__():
+                visits += 1
+                yield item
+
+    def counted_decode(value):
+        nonlocal decodes
+        decodes += 1
+        return CountedItems(decode(value))
+
+    class CountedRoot(dict):
+        def __getitem__(self, key):
+            nonlocal ancestor_reads
+            if key == "parent_id":
+                ancestor_reads += 1
+            return super().__getitem__(key)
+
+    def counted_load(conn, user_id):
+        rows = load(conn, user_id)
+        rows["root"] = CountedRoot(rows["root"])
+        return rows
+
+    monkeypatch.setattr(openwebui_db_adapter, "_loads_json_array", counted_decode)
+    monkeypatch.setattr(openwebui_db_adapter, "_load_folders_for_user", counted_load)
+    if operation == "preview":
+        user = preview_openwebui_db(path).users[0]
+        assert (user.chat_count, user.folder_count, user.warning_count) == (1_000, 2, 0)
+    else:
+        result = extract_openwebui_db_user(path, selected_user_id="u")
+        assert not result.warnings
+        plans = result.folder_plans_by_external_ref
+        assert all(plans[chat_id].source_path == ["Research", "Papers"] for chat_id in chat_ids)
+        assert plans["0"].source_path is not plans["1"].source_path
+    assert (decodes, visits, ancestor_reads) == (1, 1_000, 1)
+
+
+def test_repeated_folder_warnings_preserve_each_chat_and_error_precedence(tmp_path):
+    folders = [
+        {"id": "ok", "name": "Papers", "items": ["a"], "meta": {"nested": [1]}},
+        {"id": "cycle-a", "name": "A", "parent_id": "cycle-b"},
+        {"id": "cycle-b", "name": "B", "parent_id": "cycle-a"},
+        {"id": "leaf", "name": "Leaf", "parent_id": "orphan"},
+        {"id": "orphan", "name": "Orphan", "parent_id": "absent"},
+    ]
+    placements = ["ok", "ok", "ok", "cycle-a", "cycle-a", "cycle-b", "leaf", "leaf", "absent", None]
+    path = _write_openwebui_db(
+        tmp_path / "warnings.db",
+        users=[{"id": "u"}],
+        folders=[dict(folder, user_id="u") for folder in folders],
+        chats=[
+            {
+                "id": chat_id,
+                "title": "Chat",
+                "user_id": "u",
+                "folder_id": folder,
+                "chat": _message_tree(),
+                "archived": chat_id in "bd",
+                "pinned": chat_id == "g",
+            }
+            for chat_id, folder in zip("abcdefghij", placements, strict=True)
+        ],
+    )
+    expected = [
+        "OpenWebUI folder.items drift for chat b: chat.folder_id ok is authoritative.",
+        "OpenWebUI folder.items drift for chat c: chat.folder_id ok is authoritative.",
+        "OpenWebUI folder cycle detected at folder cycle-a; routed chat d to Unfiled.",
+        "OpenWebUI folder cycle detected at folder cycle-a; routed chat e to Unfiled.",
+        "OpenWebUI folder cycle detected at folder cycle-b; routed chat f to Unfiled.",
+        "OpenWebUI folder orphan references missing parent absent; routed chat g to Unfiled.",
+        "OpenWebUI folder orphan references missing parent absent; routed chat h to Unfiled.",
+        "OpenWebUI chat i references missing folder absent; routed to Unfiled.",
+    ]
+    preview = preview_openwebui_db(path)
+    user = preview.users[0]
+    assert preview.warnings == user.warnings == expected
+    assert (user.warning_count, user.archived_chat_count, user.pinned_chat_count) == (len(expected), 2, 1)
+    result = extract_openwebui_db_user(path, selected_user_id="u")
+    assert result.warnings == expected
+    plans = result.folder_plans_by_external_ref
+    assert all(plans[chat_id].source_path == ["Papers"] for chat_id in "abc")
+    assert all(plans[chat_id].source_path == ["Unfiled"] for chat_id in "defghij")
+    assert plans["g"].source_parent_id == "orphan"
+    plans["a"].source_meta["nested"].append(2)
+    assert plans["b"].source_meta == {"nested": [1]}
