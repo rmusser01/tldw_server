@@ -34,7 +34,7 @@ def _seed_all_study_tables(db: CharactersRAGDB, label: str) -> None:
     )
     db.flashcard_store.review_flashcard(card_uuid, 3)
     db.flashcard_store.add_flashcard_asset(
-        image_bytes=f"{label}-binary-png".encode("utf-8"),
+        image_bytes=f"{label}-binary-png".encode(),
         mime_type="image/png",
     )
     db.flashcard_store.add_flashcard_template(

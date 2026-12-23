@@ -10,11 +10,11 @@ PostgreSQL backends.
 from __future__ import annotations
 
 import base64
-from contextlib import closing
 import datetime as dt
 import decimal
-from pathlib import Path
 import sqlite3
+from contextlib import closing
+from pathlib import Path
 from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
@@ -145,7 +145,7 @@ def _export_study_data_on_conn(
             if isinstance(raw, dict):
                 row_dict = {key: _json_safe_value(val) for key, val in raw.items()}
             elif hasattr(raw, "keys"):
-                row_dict = {key: _json_safe_value(raw[key]) for key in raw.keys()}
+                row_dict = {key: _json_safe_value(val) for key, val in dict(raw).items()}
             else:
                 row_dict = {
                     col_names[idx]: _json_safe_value(val)

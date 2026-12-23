@@ -228,7 +228,7 @@ def _count_study_data_sync(user_id: int, *, backend: Any | None = None) -> int:
             ) from exc
     try:
         db = _open_study_chacha_db(user_id, backend=backend)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 -- translate store errors into sanitized DSR coverage failure
         raise DataSubjectRequestCoverageUnavailableError(
             f"DSR study store unavailable for user {user_id}: {exc}"
         ) from exc
@@ -236,7 +236,7 @@ def _count_study_data_sync(user_id: int, *, backend: Any | None = None) -> int:
         return 0
     try:
         return count_study_data(db)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 -- translate query errors into sanitized DSR coverage failure
         raise DataSubjectRequestCoverageUnavailableError(
             f"DSR study count failed for user {user_id}: {exc}"
         ) from exc
