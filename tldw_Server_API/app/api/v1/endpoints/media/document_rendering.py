@@ -8,6 +8,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Response
 
+import tldw_Server_API.app.core.Document_Workspace.pdf_service as _pdf_service
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequireApiKeyScope,
     RequirePermission,
@@ -35,7 +36,6 @@ from tldw_Server_API.app.core.Document_Workspace.pdf_service import (
     pdf_operation,
 )
 from tldw_Server_API.app.core.Storage.storage_interface import StorageError
-import tldw_Server_API.app.core.Document_Workspace.pdf_service as _pdf_service
 
 router = APIRouter(tags=["Document Workspace"])
 

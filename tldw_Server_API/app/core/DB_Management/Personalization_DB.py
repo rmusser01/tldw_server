@@ -16,7 +16,7 @@ This module encapsulates raw SQL per project guidelines.
 import json
 import sqlite3
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -29,7 +29,7 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     DatabasePaths,
     require_trusted_database_parent_exists,
 )
-from tldw_Server_API.app.core.DB_Management.sql_utils import split_sql_statements
+from tldw_Server_API.app.core.DB_Management.sql_utils import STRIP_CHARS, split_sql_statements
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import configure_sqlite_connection
 from tldw_Server_API.app.core.exceptions import InvalidStoragePathError
 
@@ -366,6 +366,70 @@ CREATE INDEX IF NOT EXISTS idx_personal_context_publication_batches_status
 CREATE INDEX IF NOT EXISTS idx_personal_context_purge_cleanup_state
     ON personal_context_purge_cleanup_intents(state, created_at, intent_id);
 """
+
+
+_COMPANION_ACTIVITY = """
+    SELECT id, event_type, source_type, source_id, surface, tags,
+           provenance_json, metadata_json, created_at
+    FROM companion_activity_events WHERE user_id = ?
+"""
+_COMPANION_CARDS = """
+    SELECT id, card_type, title, summary, evidence_json, score, status, updated_at
+    FROM companion_knowledge_cards WHERE user_id = ?
+"""
+_COMPANION_GOALS = """
+    SELECT id, title, description, goal_type, config_json, progress_json,
+           origin_kind, progress_mode, derivation_key, evidence_json,
+           status, created_at, updated_at
+    FROM companion_goals WHERE user_id = ?
+"""
+_EVIDENCE_IDS = " AND id IN (SELECT value FROM json_each(?))"
+_EVIDENCE_BATCH_SIZE = 500
+
+
+def _companion_activity(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "event_type": row["event_type"],
+        "source_type": row["source_type"],
+        "source_id": row["source_id"],
+        "surface": row["surface"],
+        "tags": json.loads(row["tags"]) if row["tags"] else [],
+        "provenance": json.loads(row["provenance_json"] or "{}"),
+        "metadata": json.loads(row["metadata_json"]) if row["metadata_json"] else {},
+        "created_at": row["created_at"],
+    }
+
+
+def _companion_card(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "card_type": row["card_type"],
+        "title": row["title"],
+        "summary": row["summary"],
+        "evidence": json.loads(row["evidence_json"] or "[]"),
+        "score": float(row["score"]),
+        "status": row["status"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def _companion_goal(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "title": row["title"],
+        "description": row["description"],
+        "goal_type": row["goal_type"],
+        "config": json.loads(row["config_json"] or "{}"),
+        "progress": json.loads(row["progress_json"] or "{}"),
+        "origin_kind": row["origin_kind"],
+        "progress_mode": row["progress_mode"],
+        "derivation_key": row["derivation_key"],
+        "evidence": json.loads(row["evidence_json"] or "[]"),
+        "status": row["status"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
 
 
 def _utcnow_iso() -> str:
@@ -960,6 +1024,21 @@ class PersonalizationDB:
                     (uuid.uuid4().hex, str(user_id), label, float(score), last),
                 )
 
+    def profile_counts(self, user_id: str) -> dict[str, int]:
+        """Count an owner's topics, all semantic memories and distinct resources in one snapshot."""
+        with self._lock, closing(self._connect()) as conn:
+            row = conn.execute(
+                """
+                SELECT
+                    (SELECT COUNT(*) FROM topic_profiles WHERE user_id = :owner) AS topic_count,
+                    (SELECT COUNT(*) FROM semantic_memories WHERE user_id = :owner) AS memory_count,
+                    (SELECT COUNT(DISTINCT resource_id) FROM usage_events
+                     WHERE user_id = :owner AND resource_id IS NOT NULL) AS session_count
+                """,
+                {"owner": str(user_id)},
+            ).fetchone()
+            return dict(row)
+
     def topic_counts(self, user_id: str) -> int:
         with self._lock:
             conn = self._connect()
@@ -979,7 +1058,7 @@ class PersonalizationDB:
                 conn.close()
 
     def session_count(self, user_id: str) -> int:
-        """Count distinct sessions (unique event timestamps with type containing 'session')."""
+        """Count distinct non-null usage event resource IDs."""
         with self._lock:
             conn = self._connect()
             try:
@@ -1164,110 +1243,136 @@ class PersonalizationDB:
             finally:
                 conn.close()
 
+    def _companion_evidence_by_ids(
+        self,
+        user_id: str,
+        ids: list[str],
+        sql: str,
+        decode: Callable[[sqlite3.Row], dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Read one evidence type on one connection, in first-reference order."""
+        ordered = list(dict.fromkeys(ids))
+        if not ordered:
+            return []
+        found = {}
+        with self._lock, closing(self._connect()) as conn:
+            for start in range(0, len(ordered), _EVIDENCE_BATCH_SIZE):
+                batch = ordered[start : start + _EVIDENCE_BATCH_SIZE]
+                for row in conn.execute(sql, (str(user_id), json.dumps(batch))):
+                    found[row["id"]] = decode(row)
+        return [found[key] for key in ordered if key in found]
+
+    def get_companion_activity_events_by_ids(self, user_id: str, event_ids: list[str]) -> list[dict[str, Any]]:
+        """Resolve activity references visible to the owner."""
+        return self._companion_evidence_by_ids(
+            user_id, event_ids, _COMPANION_ACTIVITY + _EVIDENCE_IDS, _companion_activity
+        )
+
+    def get_companion_knowledge_cards_by_ids(self, user_id: str, card_ids: list[str]) -> list[dict[str, Any]]:
+        """Resolve knowledge references visible to the owner."""
+        return self._companion_evidence_by_ids(user_id, card_ids, _COMPANION_CARDS + _EVIDENCE_IDS, _companion_card)
+
+    def get_companion_goals_by_ids(self, user_id: str, goal_ids: list[str]) -> list[dict[str, Any]]:
+        """Resolve goal references visible to the owner."""
+        return self._companion_evidence_by_ids(user_id, goal_ids, _COMPANION_GOALS + _EVIDENCE_IDS, _companion_goal)
+
+    def list_explicit_companion_activity(self, user_id: str, *, limit: int) -> list[dict[str, Any]]:
+        """Only confirmed captures qualify. Reflections may inherit explicit provenance."""
+        sql = _COMPANION_ACTIVITY + """
+            AND lower(trim(source_type, ?)) <> 'companion_reflection'
+            AND lower(trim(event_type, ?)) <> 'companion_reflection_generated'
+            AND CASE WHEN json_valid(provenance_json)
+                THEN lower(trim(json_extract(provenance_json, '$.capture_mode'), ?))
+            END = 'explicit'
+            ORDER BY created_at DESC, rowid ASC LIMIT ?
+        """
+        params = (str(user_id), STRIP_CHARS, STRIP_CHARS, STRIP_CHARS, max(0, int(limit)))
+        with self._lock, closing(self._connect()) as conn:
+            return [_companion_activity(row) for row in conn.execute(sql, params)]
+
+    def list_companion_reflections(self, user_id: str, *, limit: int) -> list[dict[str, Any]]:
+        """Return the latest reflections, including suppressed deliveries."""
+        sql = _COMPANION_ACTIVITY + """
+            AND trim(source_type, ?) = 'companion_reflection'
+            ORDER BY created_at DESC, rowid ASC LIMIT ?
+        """
+        params = (str(user_id), STRIP_CHARS, max(0, int(limit)))
+        with self._lock, closing(self._connect()) as conn:
+            return [_companion_activity(row) for row in conn.execute(sql, params)]
+
     def list_companion_activity_events(
         self,
         user_id: str,
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[list[dict[str, Any]], int]:
-        with self._lock:
-            conn = self._connect()
-            try:
-                cur = conn.execute(
-                    """
-                    SELECT id, event_type, source_type, source_id, surface, tags,
-                           provenance_json, metadata_json, created_at
-                    FROM companion_activity_events
-                    WHERE user_id = ?
-                    ORDER BY created_at DESC
-                    LIMIT ? OFFSET ?
-                    """,
-                    (str(user_id), int(limit), int(offset)),
-                )
-                rows = cur.fetchall()
-                items: list[dict[str, Any]] = []
-                for row in rows:
-                    items.append(
-                        {
-                            "id": row["id"],
-                            "event_type": row["event_type"],
-                            "source_type": row["source_type"],
-                            "source_id": row["source_id"],
-                            "surface": row["surface"],
-                            "tags": json.loads(row["tags"]) if row["tags"] else [],
-                            "provenance": json.loads(row["provenance_json"] or "{}"),
-                            "metadata": json.loads(row["metadata_json"]) if row["metadata_json"] else {},
-                            "created_at": row["created_at"],
-                        }
-                    )
-                total_row = conn.execute(
-                    "SELECT COUNT(*) FROM companion_activity_events WHERE user_id = ?",
-                    (str(user_id),),
-                ).fetchone()
-                total = int(total_row[0] if total_row else 0)
-                return items, total
-            finally:
-                conn.close()
+        """Page the complete activity history with its total."""
+        sql = _COMPANION_ACTIVITY + " ORDER BY created_at DESC, rowid ASC LIMIT ? OFFSET ?"
+        with self._lock, closing(self._connect()) as conn:
+            rows = conn.execute(sql, (str(user_id), int(limit), int(offset)))
+            items = [_companion_activity(row) for row in rows]
+            total_row = conn.execute(
+                "SELECT COUNT(*) FROM companion_activity_events WHERE user_id = ?",
+                (str(user_id),),
+            ).fetchone()
+            return items, int(total_row[0])
 
     def get_companion_activity_event(self, user_id: str, event_id: str) -> dict[str, Any] | None:
         with self._lock:
             conn = self._connect()
             try:
                 row = conn.execute(
-                    """
-                    SELECT id, event_type, source_type, source_id, surface, tags,
-                           provenance_json, metadata_json, created_at
-                    FROM companion_activity_events
-                    WHERE user_id = ? AND id = ?
-                    LIMIT 1
-                    """,
+                    _COMPANION_ACTIVITY + " AND id = ? LIMIT 1",
                     (str(user_id), str(event_id)),
                 ).fetchone()
                 if row is None:
                     return None
-                return {
-                    "id": row["id"],
-                    "event_type": row["event_type"],
-                    "source_type": row["source_type"],
-                    "source_id": row["source_id"],
-                    "surface": row["surface"],
-                    "tags": json.loads(row["tags"]) if row["tags"] else [],
-                    "provenance": json.loads(row["provenance_json"] or "{}"),
-                    "metadata": json.loads(row["metadata_json"]) if row["metadata_json"] else {},
-                    "created_at": row["created_at"],
-                }
+                return _companion_activity(row)
             finally:
                 conn.close()
 
-    def delete_companion_reflection_activity_events(self, user_id: str) -> tuple[list[str], int]:
-        """Delete persisted reflection activity rows and return their ids."""
-        with self._lock:
-            conn = self._connect()
-            try:
-                rows = conn.execute(
-                    """
-                    SELECT id
-                    FROM companion_activity_events
-                    WHERE user_id = ?
-                      AND (event_type = 'companion_reflection_generated' OR source_type = 'companion_reflection')
-                    """,
-                    (str(user_id),),
-                ).fetchall()
-                reflection_ids = [str(row["id"]) for row in rows]
-                if not reflection_ids:
-                    return [], 0
-                cur = conn.execute(
-                    """
-                    DELETE FROM companion_activity_events
-                    WHERE user_id = ?
-                      AND (event_type = 'companion_reflection_generated' OR source_type = 'companion_reflection')
-                    """,
-                    (str(user_id),),
-                )
-                conn.commit()
-                return reflection_ids, int(cur.rowcount or 0)
-            finally:
-                conn.close()
+    @staticmethod
+    def get_companion_reflection_metadata(
+        conn: sqlite3.Connection, user_id: str, reflection_id: str
+    ) -> dict[str, Any] | None:
+        """Read the exact committed slot on the caller's delivery transaction."""
+        row = conn.execute(
+            """
+            SELECT metadata_json FROM companion_activity_events
+            WHERE user_id = ? AND id = ?
+              AND (event_type = 'companion_reflection_generated' OR source_type = 'companion_reflection')
+            """,
+            (str(user_id), reflection_id),
+        ).fetchone()
+        return None if row is None else json.loads(row["metadata_json"] or "{}")
+
+    def list_companion_reflection_activity_ids(self, user_id: str) -> list[str]:
+        """Capture the owner's reflection IDs before starting cross-store cleanup."""
+        with self._lock, closing(self._connect()) as conn:
+            rows = conn.execute(
+                """
+                SELECT id FROM companion_activity_events
+                WHERE user_id = ?
+                  AND (event_type = 'companion_reflection_generated' OR source_type = 'companion_reflection')
+                """,
+                (str(user_id),),
+            )
+            return [str(row["id"]) for row in rows]
+
+    @staticmethod
+    def delete_companion_reflection_activity_events(
+        conn: sqlite3.Connection, user_id: str, reflection_ids: list[str]
+    ) -> int:
+        """Delete only captured owner reflections whose linked notifications were cleared."""
+        cursor = conn.executemany(
+            """
+            DELETE FROM companion_activity_events
+            WHERE user_id = ? AND id = ?
+              AND (event_type = 'companion_reflection_generated' OR source_type = 'companion_reflection')
+            """,
+            ((str(user_id), reflection_id) for reflection_id in reflection_ids),
+        )
+        return cursor.rowcount
 
     def upsert_companion_knowledge_card(
         self,
@@ -1365,69 +1470,32 @@ class PersonalizationDB:
         )
         return deleted.rowcount
 
-    def list_companion_knowledge_cards(self, user_id: str, status: str | None = "active") -> list[dict[str, Any]]:
-        if status is None:
-            sql = (
-                "SELECT id, card_type, title, summary, evidence_json, score, status, updated_at "
-                "FROM companion_knowledge_cards "
-                "WHERE user_id = ? "
-                "ORDER BY score DESC, updated_at DESC"
-            )
-            params: list[Any] = [str(user_id)]
-        else:
-            sql = (
-                "SELECT id, card_type, title, summary, evidence_json, score, status, updated_at "
-                "FROM companion_knowledge_cards "
-                "WHERE user_id = ? AND status = ? "
-                "ORDER BY score DESC, updated_at DESC"
-            )
-            params = [str(user_id), str(status)]
-
-        with self._lock:
-            conn = self._connect()
-            try:
-                rows = conn.execute(sql, params).fetchall()
-                return [
-                    {
-                        "id": row["id"],
-                        "card_type": row["card_type"],
-                        "title": row["title"],
-                        "summary": row["summary"],
-                        "evidence": json.loads(row["evidence_json"] or "[]"),
-                        "score": float(row["score"]),
-                        "status": row["status"],
-                        "updated_at": row["updated_at"],
-                    }
-                    for row in rows
-                ]
-            finally:
-                conn.close()
+    def list_companion_knowledge_cards(
+        self, user_id: str, status: str | None = "active", *, limit: int | None = None
+    ) -> list[dict[str, Any]]:
+        sql = _COMPANION_CARDS
+        params: list[Any] = [str(user_id)]
+        if status is not None:
+            sql += " AND status = ?"
+            params.append(str(status))
+        sql += " ORDER BY score DESC, updated_at DESC, rowid ASC"
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(max(0, int(limit)))
+        with self._lock, closing(self._connect()) as conn:
+            return [_companion_card(row) for row in conn.execute(sql, params)]
 
     def get_companion_knowledge_card(self, user_id: str, card_id: str) -> dict[str, Any] | None:
         with self._lock:
             conn = self._connect()
             try:
                 row = conn.execute(
-                    """
-                    SELECT id, card_type, title, summary, evidence_json, score, status, updated_at
-                    FROM companion_knowledge_cards
-                    WHERE user_id = ? AND id = ?
-                    LIMIT 1
-                    """,
+                    _COMPANION_CARDS + " AND id = ? LIMIT 1",
                     (str(user_id), str(card_id)),
                 ).fetchone()
                 if row is None:
                     return None
-                return {
-                    "id": row["id"],
-                    "card_type": row["card_type"],
-                    "title": row["title"],
-                    "summary": row["summary"],
-                    "evidence": json.loads(row["evidence_json"] or "[]"),
-                    "score": float(row["score"]),
-                    "status": row["status"],
-                    "updated_at": row["updated_at"],
-                }
+                return _companion_card(row)
             finally:
                 conn.close()
 
@@ -1591,83 +1659,37 @@ class PersonalizationDB:
             finally:
                 conn.close()
 
-    def list_companion_goals(self, user_id: str, status: str | None = None) -> list[dict[str, Any]]:
-        if status is None:
-            sql = (
-                "SELECT id, title, description, goal_type, config_json, progress_json, "
-                "origin_kind, progress_mode, derivation_key, evidence_json, status, created_at, updated_at "
-                "FROM companion_goals "
-                "WHERE user_id = ? "
-                "ORDER BY updated_at DESC"
-            )
-            params: list[Any] = [str(user_id)]
-        else:
-            sql = (
-                "SELECT id, title, description, goal_type, config_json, progress_json, "
-                "origin_kind, progress_mode, derivation_key, evidence_json, status, created_at, updated_at "
-                "FROM companion_goals "
-                "WHERE user_id = ? AND status = ? "
-                "ORDER BY updated_at DESC"
-            )
-            params = [str(user_id), str(status)]
+    def list_companion_context_goals(self, user_id: str, *, limit: int) -> list[dict[str, Any]]:
+        """Filter before limiting and decoding goal configurations for ranking."""
+        sql = _COMPANION_GOALS + """
+            AND lower(trim(status, ?)) IN ('active', 'paused')
+            ORDER BY updated_at DESC, rowid ASC LIMIT ?
+        """
+        params = (str(user_id), STRIP_CHARS, max(0, int(limit)))
+        with self._lock, closing(self._connect()) as conn:
+            return [_companion_goal(row) for row in conn.execute(sql, params)]
 
-        with self._lock:
-            conn = self._connect()
-            try:
-                rows = conn.execute(sql, params).fetchall()
-                return [
-                    {
-                        "id": row["id"],
-                        "title": row["title"],
-                        "description": row["description"],
-                        "goal_type": row["goal_type"],
-                        "config": json.loads(row["config_json"] or "{}"),
-                        "progress": json.loads(row["progress_json"] or "{}"),
-                        "origin_kind": row["origin_kind"],
-                        "progress_mode": row["progress_mode"],
-                        "derivation_key": row["derivation_key"],
-                        "evidence": json.loads(row["evidence_json"] or "[]"),
-                        "status": row["status"],
-                        "created_at": row["created_at"],
-                        "updated_at": row["updated_at"],
-                    }
-                    for row in rows
-                ]
-            finally:
-                conn.close()
+    def list_companion_goals(self, user_id: str, status: str | None = None) -> list[dict[str, Any]]:
+        sql = _COMPANION_GOALS
+        params = [str(user_id)]
+        if status is not None:
+            sql += " AND status = ?"
+            params.append(str(status))
+        sql += " ORDER BY updated_at DESC, rowid ASC"
+        with self._lock, closing(self._connect()) as conn:
+            return [_companion_goal(row) for row in conn.execute(sql, params)]
 
     def get_companion_goal(self, goal_id: str, user_id: str) -> dict[str, Any] | None:
         with self._lock:
             conn = self._connect()
             try:
                 row = conn.execute(
-                    """
-                    SELECT id, title, description, goal_type, config_json, progress_json,
-                           origin_kind, progress_mode, derivation_key, evidence_json,
-                           status, created_at, updated_at
-                    FROM companion_goals
-                    WHERE id = ? AND user_id = ?
-                    LIMIT 1
-                    """,
-                    (str(goal_id), str(user_id)),
+                    _COMPANION_GOALS + " AND id = ? LIMIT 1",
+                    (str(user_id), str(goal_id)),
                 ).fetchone()
                 if row is None:
                     return None
-                return {
-                    "id": row["id"],
-                    "title": row["title"],
-                    "description": row["description"],
-                    "goal_type": row["goal_type"],
-                    "config": json.loads(row["config_json"] or "{}"),
-                    "progress": json.loads(row["progress_json"] or "{}"),
-                    "origin_kind": row["origin_kind"],
-                    "progress_mode": row["progress_mode"],
-                    "derivation_key": row["derivation_key"],
-                    "evidence": json.loads(row["evidence_json"] or "[]"),
-                    "status": row["status"],
-                    "created_at": row["created_at"],
-                    "updated_at": row["updated_at"],
-                }
+                return _companion_goal(row)
             finally:
                 conn.close()
 

@@ -22,6 +22,7 @@ export const createServerChatSlice: StoreSlice<
     | "serverChatLoadState"
     | "setServerChatLoadState"
     | "serverChatLoadError"
+    | "serverChatLoadRecovery"
     | "setServerChatLoadError"
     | "serverChatState"
     | "setServerChatState"
@@ -54,6 +55,7 @@ export const createServerChatSlice: StoreSlice<
       serverChatMetaLoaded: false,
       serverChatLoadState: id ? "loading" : "idle",
       serverChatLoadError: null,
+      serverChatLoadRecovery: null,
       serverChatTopic: null,
       serverChatClusterId: null,
       serverChatSource: null,
@@ -93,8 +95,9 @@ export const createServerChatSlice: StoreSlice<
   setServerChatLoadState: (serverChatLoadState) =>
     set({ serverChatLoadState }),
   serverChatLoadError: null,
-  setServerChatLoadError: (serverChatLoadError) =>
-    set({ serverChatLoadError: serverChatLoadError != null ? serverChatLoadError : null }),
+  serverChatLoadRecovery: null,
+  setServerChatLoadError: (error, recovery) =>
+    set({ serverChatLoadError: error ?? null, serverChatLoadRecovery: recovery ?? null }),
   serverChatState: null,
   setServerChatState: (state) =>
     set({ serverChatState: state ?? null }),

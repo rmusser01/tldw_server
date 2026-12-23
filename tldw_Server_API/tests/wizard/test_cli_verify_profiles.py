@@ -179,7 +179,7 @@ def test_first_value_empty_search_results_fail_without_raw_body(monkeypatch) -> 
 
     monkeypatch.setattr(profile_verify, "_request", fake_request)
 
-    result = profile_verify._first_value_check("http://127.0.0.1:8000", {}, 5.0)
+    result = profile_verify._first_value_check("http://127.0.0.1:8000", {}, 0.1)
 
     assert result["ok"] is False
     assert result["search"] == "error"
@@ -206,7 +206,7 @@ def test_first_value_matching_search_results_pass(monkeypatch) -> None:
                     "results": [
                         {
                             "title": "tldw onboarding verification",
-                            "content": "contains tldw-onboarding-verification-unique",
+                            "content": "contains " + _kwargs["json_body"]["query"],
                         }
                     ]
                 },
@@ -215,7 +215,7 @@ def test_first_value_matching_search_results_pass(monkeypatch) -> None:
 
     monkeypatch.setattr(profile_verify, "_request", fake_request)
 
-    result = profile_verify._first_value_check("http://127.0.0.1:8000", {}, 5.0)
+    result = profile_verify._first_value_check("http://127.0.0.1:8000", {}, 0.1)
 
     assert result["ok"] is True
     assert result["search"] == "ok"
@@ -224,9 +224,12 @@ def test_first_value_matching_search_results_pass(monkeypatch) -> None:
 
 def test_first_value_metadata_search_result_fetches_detail_for_content(monkeypatch) -> None:
     seen_paths: list[str] = []
+    queries: list[str] = []
 
     def fake_request(method, _base_url, path, **_kwargs):
         seen_paths.append(path)
+        if path == "/api/v1/media/search":
+            queries.append(_kwargs["json_body"]["query"])
         if path == "/api/v1/media/add":
             return {
                 "url": "http://127.0.0.1:8000/api/v1/media/add",
@@ -257,7 +260,7 @@ def test_first_value_metadata_search_result_fetches_detail_for_content(monkeypat
                 "ok": True,
                 "body": {
                     "content": {
-                        "text": "contains tldw-onboarding-verification-unique",
+                        "text": "contains " + queries[0],
                     }
                 },
             }
@@ -265,7 +268,7 @@ def test_first_value_metadata_search_result_fetches_detail_for_content(monkeypat
 
     monkeypatch.setattr(profile_verify, "_request", fake_request)
 
-    result = profile_verify._first_value_check("http://127.0.0.1:8000", {}, 5.0)
+    result = profile_verify._first_value_check("http://127.0.0.1:8000", {}, 0.1)
 
     assert result["ok"] is True
     assert result["search"] == "ok"
@@ -294,7 +297,7 @@ def test_first_value_title_only_search_results_fail(monkeypatch) -> None:
 
     monkeypatch.setattr(profile_verify, "_request", fake_request)
 
-    result = profile_verify._first_value_check("http://127.0.0.1:8000", {}, 5.0)
+    result = profile_verify._first_value_check("http://127.0.0.1:8000", {}, 0.1)
 
     assert result["ok"] is False
     assert result["search"] == "error"
@@ -323,12 +326,14 @@ def test_profile_checks_do_not_emit_raw_response_bodies(monkeypatch, tmp_path: P
                     }
                 ],
             }
+        if path == "/api/v1/media/add":
+            response["body"]["id"] = 1
         if path == "/api/v1/media/search":
             response["body"] = {
                 "results": [
                     {
                         "title": "tldw onboarding verification",
-                        "content": "tldw-onboarding-verification-unique SECRET_SHOULD_NOT_LEAK",
+                        "content": _kwargs["json_body"]["query"] + " SECRET_SHOULD_NOT_LEAK",
                     }
                 ]
             }
@@ -413,9 +418,12 @@ def test_profile_checks_check_provider_false_skips_provider_probe(monkeypatch, t
     env_path = tmp_path / ".env"
     env_path.write_text("AUTH_MODE=single_user\nSINGLE_USER_API_KEY=file.key\n", encoding="utf-8")
     seen_paths: list[str] = []
+    queries: list[str] = []
 
     def fake_request(method, _base_url, path, **_kwargs):
         seen_paths.append(path)
+        if path == "/api/v1/media/search":
+            queries.append(_kwargs["json_body"]["query"])
         if path == "/api/v1/llm/providers":
             raise AssertionError("provider endpoint should not be probed")
         return {
