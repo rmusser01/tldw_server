@@ -22,6 +22,9 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     DatabaseError,
     InputError,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.repositories.chunks_repository import (
+    chunks_are_outdated,
+)
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.keywords_repository import (
     KeywordsRepository,
 )
@@ -1076,7 +1079,9 @@ class CloneSnapshotRepository:
         media_id: int,
         chunks: Sequence[Mapping[str, Any]],
         now: str,
+        outdated: bool = False,
     ) -> None:
+        """Copy chunks. Those older than their text keep their time, so the copy shows it too."""
         for chunk in chunks:
             chunk_text = chunk.get("chunk_text")
             chunk_index = chunk.get("chunk_index")
@@ -1103,7 +1108,7 @@ class CloneSnapshotRepository:
                     self._active_value(),
                     _json_column(_normalize_source_chunk_metadata(chunk.get("metadata"))),
                     str(uuid4()),
-                    now,
+                    _normalize_persisted_value(chunk["last_modified"]) if outdated else now,
                     self.session.client_id,
                     self._active_value(),
                 ),
@@ -1234,6 +1239,7 @@ class CloneSnapshotRepository:
                     media_id=media_id,
                     chunks=snapshot.chunks,
                     now=now,
+                    outdated=bool(snapshot.media.get("chunks_outdated")),
                 )
                 self._insert_transcripts(
                     connection,
@@ -1721,6 +1727,13 @@ class CloneSnapshotRepository:
             for media_id in requested_ids:
                 media_row = dict(media_by_id[media_id])
                 media_row["keywords"] = tuple(keywords_by_media[media_id])
+                rows = chunks_by_media[media_id]
+                if rows and chunks_are_outdated(
+                    read_rows, media_id, media_row["content"],
+                    [(row["chunk_text"], row["start_char"], row["end_char"]) for row in rows],
+                    min(row["last_modified"] for row in rows),
+                ):
+                    media_row["chunks_outdated"] = True
                 snapshots[media_id] = MediaCloneSnapshot.from_rows(
                     media=media_row,
                     chunks=chunks_by_media[media_id],

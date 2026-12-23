@@ -9,6 +9,7 @@ from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanc
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db import api as media_api
 from tldw_Server_API.app.core.DB_Management.media_db.errors import InputError
+from tldw_Server_API.app.core.DB_Management.media_db.legacy_state import mark_media_as_processed
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.Embeddings import media_embeddings
@@ -346,3 +347,165 @@ async def test_generate_embeddings_for_media_uses_user_scoped_chroma_manager(mon
     assert stored["media_id"] == 42  # nosec B101
     assert stored["metadatas"][0]["chunk_type"] == "text"
     assert stored["embedding_model_id_for_dim_check"] == "test-model"
+
+
+def _split(text: str, placed: bool) -> list[dict]:
+    """One chunk per line, with or without the offsets that most chunkers store."""
+    chunks, start = [], 0
+    for line in text.splitlines(keepends=True):
+        offsets = {"start_char": start, "end_char": start + len(line)} if placed else {}
+        chunks.append({"chunk_text": line, "chunk_index": len(chunks), **offsets})
+        start += len(line)
+    return chunks
+
+
+def _rechunk(db: MediaDatabase, media_id: int, chunks: list[dict]) -> None:
+    """Replace the stored chunks as the reprocess endpoint does."""
+    row = db.get_media_by_id(media_id)
+    db.update_media_reprocess_state(
+        media_id, chunking_status="completed", reset_vector_processing=True,
+        source_revision=(row["uuid"], row["version"]), replacement_chunks=chunks,
+    )
+
+
+def _embed(db: MediaDatabase, media_id: int, outcome: str) -> None:
+    """Record the end of an ordinary embedding run, which never splits the text again."""
+    if outcome == "failed":
+        db.mark_embeddings_error(media_id, "provider unavailable")
+    else:
+        mark_media_as_processed(db, media_id)
+
+
+def _copy(db: MediaDatabase, media_id: int, operation: str) -> int:
+    """Copy one source the way a workspace clone does."""
+    snapshot = db.read_media_clone_snapshots([media_id])[media_id]
+    proof = {
+        "operation_id": operation, "source_identity": f"source-{operation}",
+        "expected_content_hash": media_api.hash_media_clone_snapshot(snapshot),
+    }
+    copied = db.insert_operation_owned_clone_media(snapshot=snapshot, **proof)
+    assert db.confirm_operation_owned_clone_media(**proof) == 1  # nosec B101
+    return copied.media_id
+
+
+def _texts(db: MediaDatabase, media_id: int) -> list[str]:
+    return [chunk.text for chunk in media_api.read_vector_snapshot(db, media_id).chunks]
+
+
+def _assert_outdated(db: MediaDatabase, media_id: int) -> None:
+    with pytest.raises(InputError, match="current chunks"):
+        media_api.read_vector_snapshot(db, media_id)
+
+
+OLD = "First line.\nSecond line.\n"
+
+
+@pytest.mark.parametrize("placed", [True, False], ids=["offsets", "no_offsets"])
+@pytest.mark.parametrize("outcome", ["succeeded", "failed"])
+@pytest.mark.parametrize("route", ["edit", "append", "shorten", "overwrite", "sync", "rollback"])
+def test_text_changed_after_splitting_needs_new_chunks(
+    snapshot_source: tuple[MediaDatabase, int], route: str, outcome: str, placed: bool,
+) -> None:
+    """Only replaced chunks make changed text indexable again, for the source and for its copies."""
+    db, media_id = snapshot_source
+    new = {"append": OLD + "Third line.\n", "shorten": "First line.\n"}.get(route, "Other line.\nSecond line.\n")
+    db.apply_media_item_update(media_id=media_id, fields={"content": new if route == "rollback" else OLD})
+    if route == "rollback":
+        db.apply_media_item_update(media_id=media_id, fields={"content": OLD})
+    _rechunk(db, media_id, _split(OLD, placed))
+    assert _texts(db, media_id) == OLD.splitlines(keepends=True)  # nosec B101
+    if route == "sync":
+        db.apply_synced_document_content_update(media_id=media_id, content=new)
+    elif route == "rollback":
+        assert db.rollback_to_version(media_id, 2)["success"]  # nosec B101
+    elif route == "overwrite":
+        row = db.get_media_by_id(media_id)
+        db.add_media_with_keywords(
+            url=row["url"], title=row["title"], media_type="document", content=new, owner_user_id=401, overwrite=True,
+        )
+    else:
+        db.apply_media_item_update(media_id=media_id, fields={"content": new})
+    assert db.get_media_by_id(media_id)["content"] == new  # nosec B101
+
+    _embed(db, media_id, outcome)
+    _assert_outdated(db, media_id)
+    copy = _copy(db, media_id, "outdated")
+    _embed(db, copy, outcome)
+    _assert_outdated(db, copy)
+    again = _copy(db, copy, "outdated-again")
+    _embed(db, again, outcome)
+    _assert_outdated(db, again)
+
+    for item in (media_id, copy):
+        _rechunk(db, item, _split(new, placed))
+        assert _texts(db, item) == new.splitlines(keepends=True)  # nosec B101
+    assert _texts(db, _copy(db, media_id, "current")) == new.splitlines(keepends=True)  # nosec B101
+
+
+@pytest.mark.parametrize("chunks", ["offsets", "no_offsets", "rewritten", "partial"])
+@pytest.mark.parametrize("history", ["embedded", "embedding_failed", "analysis_saved", "draft_saved", "draft_then_split"])
+def test_unedited_text_stays_indexable(
+    snapshot_source: tuple[MediaDatabase, int], history: str, chunks: str,
+) -> None:
+    """A saved version is no edit, and some chunkers rewrite the text or store no offsets."""
+    db, media_id = snapshot_source
+    db.apply_media_item_update(media_id=media_id, fields={"content": OLD})
+    stored = _split(OLD, chunks != "no_offsets")
+    if chunks == "rewritten":
+        stored = [{**chunk, "chunk_text": f"Summary {index}"} for index, chunk in enumerate(stored)]
+    elif chunks == "partial":
+        stored = [*stored[:1], {"chunk_text": "Image caption: a chart", "chunk_index": 1}]
+    _rechunk(db, media_id, stored)
+    expected = [chunk["chunk_text"] for chunk in stored]
+    if history == "analysis_saved":
+        db.create_document_version(media_id=media_id, content=OLD, analysis_content="Notes")
+    elif history.startswith("draft"):
+        # The version API stores a text without making it the source's text.
+        db.create_document_version(media_id=media_id, content="A draft.\n")
+        if history == "draft_then_split":
+            _rechunk(db, media_id, stored)
+        else:
+            db.create_document_version(media_id=media_id, content=OLD, analysis_content="Notes")
+    _embed(db, media_id, "failed" if history == "embedding_failed" else "succeeded")
+    assert _texts(db, media_id) == expected  # nosec B101
+    copy = _copy(db, media_id, "unedited")
+    _embed(db, copy, "succeeded")
+    assert _texts(db, copy) == expected  # nosec B101
+
+
+def test_draft_made_current_after_splitting_needs_new_chunks(snapshot_source: tuple[MediaDatabase, int]) -> None:
+    """Splitting the text after a draft was saved does not make the chunks hold the draft."""
+    db, media_id = snapshot_source
+    db.apply_media_item_update(media_id=media_id, fields={"content": OLD})
+    draft = db.create_document_version(media_id=media_id, content="Other line.\nSecond line.\n")
+    # The latest version cannot be restored.
+    db.create_document_version(media_id=media_id, content="Another draft.\n")
+    _rechunk(db, media_id, _split(OLD, True))
+    assert db.rollback_to_version(media_id, draft["version_number"])["success"]  # nosec B101
+    _embed(db, media_id, "succeeded")
+    _assert_outdated(db, media_id)
+
+
+@pytest.mark.parametrize("method", ["sentences", "json", "xml"])
+def test_real_chunkers_are_not_mistaken_for_old_text(
+    snapshot_source: tuple[MediaDatabase, int], method: str,
+) -> None:
+    """XML chunks rewrite their range, JSON chunks end before the text does."""
+    from tldw_Server_API.app.api.v1.endpoints.media.reprocess import _normalize_chunks
+    from tldw_Server_API.app.core.Chunking import improved_chunking_process
+
+    db, media_id = snapshot_source
+    text = {
+        "sentences": "One  sentence.\r\n\r\nAnother caf\u00e9 one. \U0001f600 Last?\n",
+        "json": '{"items": [{"id": 1, "text": "one"}, {"id": 2, "text": "two"}]}',
+        "xml": "<doc><item><t>one</t><b>x &amp; y</b></item><item><t>two</t></item></doc>",
+    }[method]
+    db.apply_media_item_update(media_id=media_id, fields={"content": text})
+    chunks = _normalize_chunks(improved_chunking_process(text, {"method": method, "max_size": 5, "overlap": 0}))
+    _rechunk(db, media_id, chunks)
+    db.create_document_version(media_id=media_id, content=text, analysis_content="Notes")
+    _embed(db, media_id, "succeeded")
+    assert _texts(db, media_id) == [chunk["chunk_text"] for chunk in chunks]  # nosec B101
+    db.apply_media_item_update(media_id=media_id, fields={"content": text.replace("o", "0")})
+    _embed(db, media_id, "succeeded")
+    _assert_outdated(db, media_id)

@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -37,6 +38,55 @@ class VectorSnapshot:
     revision: int = field(compare=False)
     input_revision: str
     chunks: tuple[VectorChunk, ...]
+
+
+def _is_current_split(content: str | None, chunks: Sequence[tuple[str, int | None, int | None]]) -> bool | None:
+    """Compare chunks with the text between their offsets. None means that the offsets cannot tell."""
+    placed = sorted((start, end, text) for text, start, end in chunks if start is not None and end is not None)
+    if content is None or not placed or any(start < 0 or end - start != len(text) for start, end, text in placed):
+        # Without offsets, or with text that a chunker rewrote (XML, summaries), there is nothing to compare.
+        return None
+    if any(content[start:end] != text for start, end, text in placed):
+        return False
+    covered = 0
+    for start, end, _ in placed:
+        if content[covered:start].strip():
+            return None
+        covered = max(covered, end)
+    return None if content[covered:].strip() else True
+
+
+def chunks_are_outdated(
+    fetch: Callable[[str, tuple[Any, ...]], Sequence[Mapping[str, Any]]],
+    media_id: int,
+    content: str | None,
+    chunks: Sequence[tuple[str, int | None, int | None]],
+    split_at: Any,
+) -> bool:
+    """Tell whether the text changed after it was split. ``chunking_status`` cannot: embedding overwrites it.
+
+    Every edit, synced update and rollback records its text as a document version, and
+    replacing chunks renews their ``last_modified``. A version alone proves no edit, because
+    drafts and analyses are saved as versions too.
+    """
+    current = _is_current_split(content, chunks)
+    if current is not None:
+        return not current
+    # Deleted versions still say which text the chunks were made from.
+    versions = "FROM DocumentVersions dv JOIN Media m ON m.id = dv.media_id WHERE m.id = ? "
+    before = fetch(
+        "SELECT dv.version_number AS number, CASE WHEN dv.content = m.content THEN 1 ELSE 0 END AS is_current "
+        f"{versions}AND dv.created_at <= ? ORDER BY dv.created_at DESC, dv.version_number LIMIT 1",
+        (media_id, split_at),
+    )
+    if before and before[0]["is_current"]:
+        return False
+    return bool(
+        fetch(
+            f"SELECT 1 AS found {versions}AND dv.version_number > ? AND dv.content = m.content LIMIT 1",
+            (media_id, before[0]["number"] if before else 0),
+        )
+    )
 
 
 class ChunksRepository:
@@ -79,11 +129,15 @@ class ChunksRepository:
     def _read_vector_input(self, conn: Any, media_id: int, owner: int) -> VectorSnapshot:
         """Bound each projection in SQL; never materialize an oversized text in Python."""
         db = self.session
+        size = "octet_length({})" if db.backend_type.name == "POSTGRESQL" else "length(CAST({} AS BLOB))"
+        # Only the fixed backend byte-length expression varies; all values are bound.
         parent = db._fetchone_with_connection(
             conn,
-            "SELECT uuid, version, content_hash, chunking_status FROM Media WHERE id = ? AND deleted = 0 AND is_trash = 0 "
+            "SELECT uuid, version, content_hash, chunking_status, "  # nosec B608 - fixed size expression; values bound
+            f"CASE WHEN {size.format('content')} <= ? THEN content END AS bounded_content "
+            "FROM Media WHERE id = ? AND deleted = 0 AND is_trash = 0 "
             "AND system_operation_id IS NULL AND COALESCE(CAST(owner_user_id AS TEXT), client_id) = ?",
-            (media_id, str(owner)),
+            (_MAX_TOTAL_BYTES, media_id, str(owner)),
         )
         if not parent or not parent["uuid"] or parent["version"] <= 0:
             raise InputError("Active owned media unavailable.")
@@ -95,17 +149,14 @@ class ChunksRepository:
         digest = hashlib.sha256(
             json.dumps(["media-vector-v1", owner, media_id, media_uuid, parent["content_hash"]]).encode()
         )
-        size = (
-            "octet_length(chunk_text)" if db.backend_type.name == "POSTGRESQL" else "length(CAST(chunk_text AS BLOB))"
-        )
-        # Only the fixed backend byte-length expression varies; all values are bound.
         query = (
-            "SELECT id, uuid, chunk_index, start_char, end_char, "  # nosec B608
-            f"CASE WHEN {size} <= ? THEN chunk_text END AS bounded_text "
+            "SELECT id, uuid, chunk_index, start_char, end_char, last_modified, "  # nosec B608
+            f"CASE WHEN {size.format('chunk_text')} <= ? THEN chunk_text END AS bounded_text "
             "FROM UnvectorizedMediaChunks WHERE media_id = ? AND deleted = 0 "
             "ORDER BY chunk_index, id LIMIT ? OFFSET ?"
         )
         chunks: list[VectorChunk] = []
+        stored_at: list[Any] = []
         remaining = _MAX_TOTAL_BYTES
         while True:
             # Allow a sentinel row at either ceiling, but not another page of text.
@@ -127,12 +178,18 @@ class ChunksRepository:
                 remaining -= byte_count
                 chunk = VectorChunk(row["id"], text, row["start_char"], row["end_char"])
                 chunks.append(chunk)
+                stored_at.append(row["last_modified"])
                 mapping = [row["chunk_index"], chunk.id, row["uuid"], chunk.start, chunk.end, chunk.text]
                 digest.update(json.dumps(mapping, ensure_ascii=False).encode("utf-8"))
             if len(rows) < page_size:
                 break
         if not chunks:
             raise InputError("Vector snapshot requires stored chunks.")
+        if chunks_are_outdated(
+            lambda sql, params: db._fetchall_with_connection(conn, sql, params), media_id, parent["bounded_content"],
+            [(chunk.text, chunk.start, chunk.end) for chunk in chunks], min(stored_at),
+        ):
+            raise InputError("Vector snapshot requires current chunks.")
         return VectorSnapshot(media_id, media_uuid, revision, digest.hexdigest(), tuple(chunks))
 
     def add(

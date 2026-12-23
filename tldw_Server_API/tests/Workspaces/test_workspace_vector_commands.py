@@ -5,10 +5,15 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
+import httpx
 import pytest
+from fastapi import FastAPI
 
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
+from tldw_Server_API.app.api.v1.endpoints import workspaces as api
+from tldw_Server_API.app.core.Character_Chat import chacha_db_provider
 from tldw_Server_API.app.core.DB_Management.media_db.legacy_state import mark_media_as_processed
 from tldw_Server_API.app.core.DB_Management.media_vector_proof import VectorProof
 from tldw_Server_API.app.core.workspace_vector_contract import vector_queue
@@ -166,6 +171,49 @@ async def test_stale_disabled_and_unavailable(target: SimpleNamespace, monkeypat
     target.resolve.side_effect = RuntimeError("private credential detail")
     await rejected(target, data, 503, "vector_unavailable")
     target.reserve.assert_not_called()
+
+
+async def test_api_never_offers_or_accepts_text_that_changed_after_splitting(
+    target: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ordinary embedding after an edit hides neither from the status nor from the command that the chunks are old."""
+    monkeypatch.setattr(api._service_capabilities, "collect_workspace_service_capabilities", AsyncMock(return_value={}))
+    target.route.destination = "remote"
+    db = await chacha_db_provider.get_chacha_db_for_owner(401)
+    app = FastAPI()
+    app.include_router(api.router, prefix="/api/v1/workspaces")
+    app.dependency_overrides.update({
+        api.get_request_user: lambda: SimpleNamespace(id=401), api.get_chacha_db_for_user: lambda: db,
+        api.try_get_media_db_for_user: lambda: target.media, api.try_get_workspace_job_manager: lambda: target.jobs,
+        get_auth_principal: lambda: target.principal, api.WORKSPACES_READ_RATE_LIMIT: lambda: None,
+    })
+    for route in api.router.routes:
+        if route.path.endswith("/vector-index"):
+            for dep in route.dependant.dependencies:
+                if hasattr(dep.call, "_tldw_rate_limit_resource"):
+                    app.dependency_overrides[dep.call] = lambda: None
+    root, headers = "/api/v1/workspaces/ws/sources", {"X-TLDW-Expected-User-ID": "401"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test", headers=headers) as client:
+        async def index() -> dict:
+            response = await client.get(f"{root}/status")
+            assert response.status_code == 200, response.text
+            return response.json()["sources"][0]["vector_index"]
+
+        offered = await index()
+        assert offered["action"] == "initial"
+        command = {"action": "initial", "offer_revision": offered["offer_revision"]}
+        media_id = db.workspace_store.get_workspace_source("ws", "s")["media_id"]
+        target.media.apply_media_item_update(media_id=media_id, fields={"content": "other text"})
+        mark_media_as_processed(target.media, media_id)
+
+        shown = await index()
+        assert shown["availability"] == "unsupported"
+        assert not shown.get("action") and not shown.get("offer_revision")
+        refused = await client.post(f"{root}/s/vector-index", json=command)
+        assert refused.status_code == 404, refused.text
+        assert "other text" not in refused.text
+        assert sql(target.jobs, "SELECT uuid FROM jobs", rows=True) == []
+        target.reserve.assert_not_called()
 
 
 async def test_creation_controls(target: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
