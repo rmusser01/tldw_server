@@ -13,6 +13,10 @@ from tldw_Server_API.app.core.DB_Management.Meetings_DB import MeetingsDatabase
 
 pytestmark = pytest.mark.unit
 
+# The first owner check may load the configuration, which can stall on a busy runner. Stay
+# under the worker's 15 s poll interval, so a dispatch missed by the first pass still fails.
+_WAIT_S = 10
+
 
 @pytest.fixture
 def dispatch_worker(tmp_path, monkeypatch):
@@ -55,12 +59,12 @@ async def test_graceful_stop_leaves_unstarted_dispatches_queued(dispatch_worker,
         return SimpleNamespace(status_code=200, text="ok")
 
     monkeypatch.setattr(worker, "afetch", send)
-    await asyncio.wait_for(worker.run_meetings_webhook_dlq_worker(stop), timeout=2)
+    await asyncio.wait_for(worker.run_meetings_webhook_dlq_worker(stop), timeout=_WAIT_S)
     state = [db.get_integration_dispatch(dispatch_id=row["id"]) for row in rows]
     assert [(row["status"], row["attempts"]) for row in state] == [("delivered", 1), ("queued", 0), ("queued", 0)]
     stop = asyncio.Event()
     stop_after = 3
-    await asyncio.wait_for(worker.run_meetings_webhook_dlq_worker(stop), timeout=2)
+    await asyncio.wait_for(worker.run_meetings_webhook_dlq_worker(stop), timeout=_WAIT_S)
     assert {row["status"] for row in db.list_integration_dispatches()} == {"delivered"}
     assert [event["payload_json"]["dispatch_id"] for event in db.list_events(session_id=session)] == [
         row["id"] for row in rows
@@ -90,7 +94,7 @@ async def test_cancelled_send_reuses_receiver_identity_after_expiry(dispatch_wor
     monkeypatch.setattr(worker, "afetch", send)
     interrupted = asyncio.create_task(worker.run_meetings_webhook_dlq_worker(stop))
     try:
-        await asyncio.wait_for(sent.wait(), timeout=2)
+        await asyncio.wait_for(sent.wait(), timeout=_WAIT_S)
     finally:
         interrupted.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -98,7 +102,7 @@ async def test_cancelled_send_reuses_receiver_identity_after_expiry(dispatch_wor
     pending = db.get_integration_dispatch(dispatch_id=row["id"])
     assert (pending["status"], pending["attempts"]) == ("processing", 1)
     now += timedelta(days=1)
-    await asyncio.wait_for(worker.run_meetings_webhook_dlq_worker(stop), timeout=2)
+    await asyncio.wait_for(worker.run_meetings_webhook_dlq_worker(stop), timeout=_WAIT_S)
     assert len(requests) == 2
     key = requests[0]["headers"]["Idempotency-Key"]
     assert key and requests[1]["headers"]["Idempotency-Key"] == key
@@ -130,13 +134,13 @@ async def test_late_worker_failure_cannot_replace_acknowledged_delivery(dispatch
     monkeypatch.setattr(worker, "afetch", send)
     first = asyncio.create_task(worker.run_meetings_webhook_dlq_worker(first_stop))
     try:
-        await asyncio.wait_for(started.wait(), timeout=2)
+        await asyncio.wait_for(started.wait(), timeout=_WAIT_S)
         now += timedelta(days=1)
-        await asyncio.wait_for(worker.run_meetings_webhook_dlq_worker(second_stop), timeout=2)
+        await asyncio.wait_for(worker.run_meetings_webhook_dlq_worker(second_stop), timeout=_WAIT_S)
     finally:
         first_stop.set()
         release.set()
-        await asyncio.wait_for(first, timeout=2)
+        await asyncio.wait_for(first, timeout=_WAIT_S)
 
     delivered = db.get_integration_dispatch(dispatch_id=row["id"])
     assert (delivered["status"], delivered["attempts"], delivered["last_error"]) == ("delivered", 2, None)
@@ -162,7 +166,7 @@ async def test_timeout_retries_after_backoff_then_exhausts_budget(dispatch_worke
         raise TimeoutError("private receiver detail")
 
     monkeypatch.setattr(worker, "afetch", timed_out)
-    await asyncio.wait_for(worker.run_meetings_webhook_dlq_worker(stop), timeout=2)
+    await asyncio.wait_for(worker.run_meetings_webhook_dlq_worker(stop), timeout=_WAIT_S)
     retry = db.get_integration_dispatch(dispatch_id=row["id"])
     assert (retry["status"], retry["attempts"]) == ("retrying", 1)
     now += timedelta(seconds=3)
@@ -170,7 +174,7 @@ async def test_timeout_retries_after_backoff_then_exhausts_budget(dispatch_worke
     now += timedelta(seconds=1)
     assert retry["next_attempt_at"] == now.isoformat()
     stop.clear()
-    await asyncio.wait_for(worker.run_meetings_webhook_dlq_worker(stop), timeout=2)
+    await asyncio.wait_for(worker.run_meetings_webhook_dlq_worker(stop), timeout=_WAIT_S)
     failed = db.get_integration_dispatch(dispatch_id=row["id"])
     assert (failed["status"], failed["attempts"], failed["next_attempt_at"]) == ("failed", 2, None)
     assert failed["last_error"] == "Meeting webhook delivery timed out"
@@ -196,7 +200,7 @@ async def test_policy_denial_before_send_is_terminal(dispatch_worker, monkeypatc
 
     monkeypatch.setattr(worker, "evaluate_url_policy", deny)
     monkeypatch.setattr(worker, "afetch", unexpected_send)
-    await asyncio.wait_for(worker.run_meetings_webhook_dlq_worker(stop), timeout=2)
+    await asyncio.wait_for(worker.run_meetings_webhook_dlq_worker(stop), timeout=_WAIT_S)
     failed = db.get_integration_dispatch(dispatch_id=row["id"])
     assert (failed["status"], failed["attempts"], failed["last_error"]) == ("failed", 1, "denied_by_policy:denied")
     assert [event["event_type"] for event in db.list_events(session_id=session)] == ["integration.failed"]
@@ -254,7 +258,7 @@ async def test_shared_transport_failure_settles_and_next_dispatch_runs(
     logs = []
     sink = logger.add(lambda message: logs.append(repr(message.record)))
     try:
-        await asyncio.wait_for(worker.run_meetings_webhook_dlq_worker(stop), timeout=3)
+        await asyncio.wait_for(worker.run_meetings_webhook_dlq_worker(stop), timeout=_WAIT_S)
     finally:
         logger.remove(sink)
 

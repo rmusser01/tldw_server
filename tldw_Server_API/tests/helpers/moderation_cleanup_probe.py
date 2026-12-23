@@ -68,8 +68,12 @@ def invoke(directory: Path, failure: str):
 def alive(pid: int) -> bool:
     if sys.platform.startswith("linux"):
         stat = Path(f"/proc/{pid}/stat")
-        if stat.exists() and stat.read_text().split(")", 1)[1].split()[0] == "Z":
-            return False
+        try:
+            if stat.read_text().rsplit(")", 1)[1].split()[0] == "Z":
+                return False
+        except (FileNotFoundError, ProcessLookupError):
+            # The task may have exited. Confirm with signal zero below.
+            pass
     try:
         os.kill(pid, 0)
         return True
