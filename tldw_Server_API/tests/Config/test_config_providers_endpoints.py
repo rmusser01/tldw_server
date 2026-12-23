@@ -1284,7 +1284,8 @@ class TestValidateProviderKey:
             pool=pool,
             health_capacity=2,
         )
-        monkeypatch.setattr(config_info_mod, "_VALIDATION_TIMEOUT_SECONDS", 1.0)
+        # The checks stay held while the chat request may load the config cold, so they must not expire.
+        monkeypatch.setattr(config_info_mod, "_VALIDATION_TIMEOUT_SECONDS", 60.0)
         monkeypatch.setattr(chat_service, "SYNC_ADAPTER_CALL_POOL", pool)
         monkeypatch.setattr(gateway, "SYNC_ADAPTER_CALL_POOL", pool)
         monkeypatch.setattr(

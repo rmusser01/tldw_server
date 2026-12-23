@@ -141,6 +141,7 @@ Regenerated the record from dd5cb7044ab077c56dbaffc6817d55077d27e424: 9268 files
 Regenerated the record from 0422ff6453a801bb32275c15effe7b959fe66bcf: 9268 files, 2 hashes changed, SHA-256 cf36da5e8aabb1916b07edbd41417fe3a5a4d3d7c91c943e353841b9440f2dda. The earlier approval does not cover this record. The requester approved it on 2026-12-22.
 2026-12-22. #5884 frontend unit shard 5/8 on ddda9ddc408 failed on a Watchlists update loop, which is a product crash, and on an ACP save test that clicked while the button was loading. TASK-17761 fixes both.
 Regenerated the record from 13b94533277e96b36810b42eb8911fad35210511: 9268 files, 3 hashes changed, SHA-256 c2d8c239a2aebcae964d9072f9a625e7f6558ed68fd7414fa7c9028cc4102319. The earlier approval does not cover this record. Fresh human approval is required.
+Also on ddda9ddc408, Windows Python 3.13 core-config failed the shared chat headroom test. Its two held validations had a 1 s deadline while the chat request loaded the config for the first time, which took 0.99 s. Delaying that load by 1.3 s reproduces the failure. The deadline is not under test, so it is now 60 s; the product limit is unchanged and the file is outside the record.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
