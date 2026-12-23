@@ -198,6 +198,7 @@ export function WritingActionBar({
       </div>
 
       <Segmented
+        className="overflow-x-auto"
         size="small"
         value={activePresetId}
         disabled={presetDisabled}

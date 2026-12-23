@@ -133,6 +133,14 @@ describe("WritingActionBar", () => {
     expect(onPresetChange).toHaveBeenCalledWith("make_concise")
   })
 
+  it("lets the preset row scroll when it is wider than its card", () => {
+    const view = render(
+      <WritingActionBar generationAvailable target={selectionTarget} onRequest={vi.fn()} />
+    )
+
+    expect(view.getByRole("radiogroup").classList.contains("overflow-x-auto")).toBe(true)
+  })
+
   it("disables actions when generation is unavailable", () => {
     const onRequest = vi.fn()
 
