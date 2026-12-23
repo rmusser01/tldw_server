@@ -16,7 +16,7 @@ vi.mock("react-i18next", () => ({
 }))
 
 describe("SourceFeedback citation-card integration", () => {
-  it("keeps citation transparency details and workflow actions wired", async () => {
+  it("uses shared typography and keeps the citation workflow actions wired", async () => {
     const user = userEvent.setup()
     const onSourceClick = vi.fn()
     const onTrackClick = vi.fn()
@@ -47,17 +47,27 @@ describe("SourceFeedback citation-card integration", () => {
       />
     )
 
-    expect(screen.getByText("Pinned: used")).toBeInTheDocument()
+    const askWithSource = screen.getByRole("button", {
+      name: "Ask with this source"
+    })
+    expect(askWithSource).toHaveClass("text-caption")
+    expect(screen.getByText("Pinned: used")).toHaveClass("text-caption")
 
     await user.click(screen.getByText("Policy Note A"))
     expect(onSourceClick).toHaveBeenCalledTimes(1)
     expect(onTrackClick).toHaveBeenCalledTimes(1)
-    expect(screen.getByText("Why this source")).toBeInTheDocument()
+    expect(screen.getByText("Why this source")).toHaveClass(
+      "text-label",
+      "uppercase"
+    )
+    expect(
+      screen.getByText("Evidence excerpt used in the response").parentElement
+    ).toHaveClass("text-caption")
     expect(screen.getByText("Relevance:")).toBeInTheDocument()
     expect(screen.getByText("84%")).toBeInTheDocument()
     expect(screen.getByText("chunk_1_of_4")).toBeInTheDocument()
 
-    await user.click(screen.getByRole("button", { name: "Ask with this source" }))
+    await user.click(askWithSource)
     await user.click(
       screen.getByRole("button", { name: "Open Search & Context" })
     )

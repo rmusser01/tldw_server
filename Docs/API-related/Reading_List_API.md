@@ -270,6 +270,8 @@ Import normalization behavior:
 
 At startup and on each rescan, the scheduler restores enabled schedules across every owner's tenants. If a storage read fails, it keeps that owner's existing timers and retries on the next scan. The list endpoint shows schedules for the signed-in user and current tenant.
 
+If you disable a schedule before the scheduler claims a run, the scheduler leaves the next run time and run history unchanged. Disabling a schedule does not cancel a job already queued.
+
 ### Create schedule
 
 `POST /api/v1/reading/digests/schedules`
@@ -375,6 +377,8 @@ Sample template snippet:
 ### List digest outputs
 
 Each archive and digest has its own output ID and file, including revisions created in the same second. Use the returned download URL for that revision. If an active output already has the requested title and format, the new output title includes a short suffix. Downloads by the original title continue to serve the first output.
+
+When a worker receives the same digest job again, it returns the original active output ID and item count. Changes to the Reading List or schedule apply to the next job. If two workers render the same job concurrently, both use the first committed output and the other worker discards its candidate file.
 
 `GET /api/v1/reading/digests/outputs`
 

@@ -1,5 +1,6 @@
 import React from "react"
 import { useLocation, useNavigate } from "react-router-dom"
+import { useClearChat } from "@/hooks/chat/useClearChat"
 import { useSelectServerChat } from "@/hooks/chat/useSelectServerChat"
 import type { ServerChatSummary } from "@/services/tldw/TldwApiClient"
 import { useStoreMessageOption } from "@/store/option"
@@ -15,6 +16,18 @@ import {
   withoutConsumedParams,
   withServerChatRouteId
 } from "@/hooks/chat/server-chat-route"
+
+// Keep only Next's opaque entry key, never a chat ID or draft.
+const NEW_CHAT_ENTRY = "tldw:chat:new-entry"
+const rememberedNewChat = (key?: string): string | null => {
+  try {
+    if (key) sessionStorage.setItem(NEW_CHAT_ENTRY, key)
+    return sessionStorage.getItem(NEW_CHAT_ENTRY)
+  } catch {
+    // Storage can be disabled. The mounted router still knows its own entry.
+    return null
+  }
+}
 
 /**
  * Keep the chat page's address and the open saved chat in step (XP-05).
@@ -33,6 +46,8 @@ export const useServerChatRouteSync = () => {
   const location = useLocation()
   const navigate = useNavigate()
   const selectServerChat = useSelectServerChat()
+  const clearFromAddress = useClearChat({ fromAddress: true })
+  const newChatEntry = React.useRef<string | null>(null)
   const serverChatId = useStoreMessageOption((state) => state.serverChatId)
   const temporaryChat = useStoreMessageOption((state) => state.temporaryChat)
   const search = location.search ?? ""
@@ -52,7 +67,29 @@ export const useServerChatRouteSync = () => {
     handledLocationKey.current = location.key
     if (characterRoute) return
     const state = useStoreMessageOption.getState()
-    if (locationChanged) settleServerChatNavigation()
+    if (locationChanged) {
+      // A bare URL on first mount may restore a saved session. Only a return
+      // to an entry we actually opened for New chat should clear it.
+      const isBare = !search && !location.hash && location.pathname === "/chat"
+      // The WebUI shim uses the URL as location.key. Next's history key
+      // distinguishes visits to that URL; never clear on an ambiguous link.
+      const entry = window.history.state
+      const entryKey = location.key === location.pathname
+        ? entry?.__N === true && entry.as === location.pathname && typeof entry.key === "string"
+          ? entry.key
+          : null
+        : location.key
+      const plannedNew = isBare && isServerChatNavigationPending(null)
+      settleServerChatNavigation()
+      const nextEntry = location.key === location.pathname
+      if (plannedNew) {
+        newChatEntry.current = entryKey
+        if (nextEntry && entryKey) rememberedNewChat(entryKey)
+      } else if (isBare && entryKey && (state.serverChatId || state.historyId || state.temporaryChat)) {
+        const owned = newChatEntry.current ?? (nextEntry ? rememberedNewChat() : null)
+        if (owned === entryKey && clearFromAddress()) return
+      }
+    }
     if (locationChanged && routeChatId) {
       if (routeChatId === state.serverChatId) return
       const opened = selectServerChat(
@@ -97,6 +134,7 @@ export const useServerChatRouteSync = () => {
     )
   }, [
     characterRoute,
+    clearFromAddress,
     location.hash,
     location.key,
     location.pathname,
