@@ -46,6 +46,7 @@ import alias (`T/lint/test_embeddings_seam_bindings.py` pins the ones that exist
 from __future__ import annotations
 
 import ast
+import gc
 import os
 import re
 import subprocess  # nosec B404 - git with a fixed argv, no shell
@@ -883,6 +884,7 @@ def selftest() -> None:
 
 
 if __name__ == "__main__":
+    gc.disable()  # the syntax trees stay in use to the end, so collecting only rescans them (half the run time)
     if len(sys.argv) > 1 and sys.argv[1] == "--selftest":
         selftest()
     else:

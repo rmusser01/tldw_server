@@ -367,6 +367,29 @@ def test_nonzero_exit_is_worker_crashed():
         owner.close()
 
 
+@pytest.mark.parametrize(("exit_code", "reason"), [(12, "worker_crashed"), (0, "invalid_response"), (None, "invalid_response")])
+def test_empty_reply_waits_for_the_exit_status_before_naming_the_reason(exit_code, reason):
+    """A dying child closes its pipe before its exit status can be read (seen on Windows CI)."""
+
+    class LateExit(Child):
+        polls_after_eof = 0
+
+        def poll(self):
+            if self.returncode is None and self.stdout.closed:
+                self.polls_after_eof += 1
+                if self.polls_after_eof > 3:
+                    self.returncode = exit_code
+            return self.returncode
+
+    owner = runner(lambda *a, **k: LateExit(data=b"", code=None))
+    try:
+        with pytest.raises(ModerationExecutionError) as error:
+            owner.execute(request(), scope())
+        assert error.value.reason == reason
+    finally:
+        owner.close()
+
+
 def test_io_thread_start_failure_is_typed_and_child_is_reaped(monkeypatch):
     original = threading.Thread.start
 

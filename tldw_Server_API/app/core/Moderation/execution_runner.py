@@ -178,6 +178,7 @@ class ModerationExecutionRunner:
                 if self._closed:
                     raise ModerationExecutionError("worker_unavailable")
             self._start_io(entry, frame, request.bounds.max_response_bytes)
+            exit_grace_end: float | None = None
             while True:
                 self._check_scope(scope, deadline)
                 with self._lock:
@@ -186,8 +187,15 @@ class ModerationExecutionRunner:
                 code = entry.process.poll()
                 if code is not None and code != 0:
                     raise ModerationExecutionError("worker_crashed")
-                if entry.reason:
-                    raise ModerationExecutionError(entry.reason)
+                if reason := entry.reason:
+                    # A dying child closes its pipe just before its exit status shows. Give the
+                    # status a moment, so that a crash is not reported as a bad response.
+                    if code is None and reason == "invalid_response":
+                        exit_grace_end = exit_grace_end or time.monotonic() + 0.25
+                        if time.monotonic() < exit_grace_end:
+                            scope.cancelled.wait(0.005)
+                            continue
+                    raise ModerationExecutionError(reason)
                 if code == 0 and entry.io_done.is_set() and all(not t.is_alive() for t in entry.helpers):
                     response = decode_response(entry.frame or b"", request)
                     if response.reason:
