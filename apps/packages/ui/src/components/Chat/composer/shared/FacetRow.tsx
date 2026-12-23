@@ -33,7 +33,7 @@ export const Facet: React.FC<FacetProps> = ({
   const wrapperCls = active ? "text-primary" : "text-text-subtle hover:text-text"
   const valueCls = active ? "text-primary" : "text-text-muted"
   const base =
-    "inline-flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider transition-colors"
+    "inline-flex items-center gap-1.5 font-mono text-caption uppercase tracking-wider transition-colors"
 
   const inner = (
     <>

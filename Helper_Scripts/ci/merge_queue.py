@@ -52,16 +52,15 @@ UNKNOWN_SLEEP_S = 10
 # updatePullRequestBranch returns the PRE-rebase head; the branch moves about 1 s later.
 REBASE_POLLS = 10
 REBASE_POLL_S = 3
-# Every list read follows pages to the end. A list longer than this fails the run rather than
-# deciding on a partial view (an armed PR or a live run on a later page would be invisible).
+# REST lists fail the run at the page limit to avoid deciding on a partial view.
 PER_PAGE = 100
 MAX_PAGES = 10
 # The line is read through GraphQL, which works out `mergeStateStatus` for every PR on the page
 # while the request waits. At 100 a page that took 7 s on 2026-11-30 (171 open PRs into dev),
 # close to GitHub's GraphQL time limit, and every queue run that night died on `HTTP 502` before
-# deciding anything. 25 a page took 2 s. The cap stays at 1000 open PRs.
+# deciding anything. 25 a page took 2 s. Drafts count too: on 2026-12-16,
+# 1,024 open PRs into dev exhausted 40 pages. Follow the cursor to the end at the same page size.
 LINE_PAGE_SIZE = 25
-LINE_MAX_PAGES = 40
 # A transient error (an outage, a 5xx, throttling; see `_transient`) on one page of the line is
 # retried this many times in all, waiting LINE_RETRY_S[i] seconds before retry i + 1.
 LINE_READ_ATTEMPTS = 3
@@ -527,24 +526,32 @@ def read_prs(gh: GhApi, sleep: Callable[[float], None] = time.sleep) -> list[PrS
         Every open PR into dev, in API order.
 
     Raises:
-        GhError: A call failed (a transient error after LINE_READ_ATTEMPTS tries), or there are
-            more than LINE_MAX_PAGES pages of open PRs.
+        GhError: A page could not be read or pagination stopped making progress.
     """
     owner, name = _owner_name()
     prs: list[PrState] = []
-    cursor = None
-    for _ in range(LINE_MAX_PAGES):
-        variables = {"owner": owner, "name": name}
-        if cursor:
-            variables["after"] = cursor
+    variables = {"owner": owner, "name": name}
+    seen_cursors: set[str] = set()
+    while True:
         page = _read_line_page(gh, variables, sleep)
-        prs += [_parse_pr(n) for n in page["nodes"]]
-        if not page["pageInfo"]["hasNextPage"]:
+        prs.extend(_parse_pr(n) for n in page["nodes"])
+        info = page.get("pageInfo") or {}
+        has_next = info.get("hasNextPage")
+        if has_next is False:
             return prs
-        cursor = page["pageInfo"]["endCursor"]
-    raise GhError(
-        f"more than {LINE_MAX_PAGES * LINE_PAGE_SIZE} open PRs into {BASE}; refusing to decide on a partial line"
-    )
+        cursor = info.get("endCursor")
+        if (
+            has_next is not True
+            or not page["nodes"]
+            or not isinstance(cursor, str)
+            or not cursor.strip()
+            or cursor in seen_cursors
+        ):
+            raise GhError(
+                f"invalid pagination after {len(prs)} open PRs into {BASE}; refusing to decide on a partial line"
+            )
+        seen_cursors.add(cursor)
+        variables["after"] = cursor
 
 
 def read_pr(gh: GhApi, number: int) -> PrState:

@@ -34,9 +34,14 @@ describe('NotesSidebar saved filter description', () => {
     )
     openOrganize()
 
+    expect(screen.getByTestId('notes-section-organize-toggle')).toHaveClass('text-label')
+    expect(screen.getByTestId('notes-notebook-helper-text')).toHaveClass('text-caption')
     expect(screen.getByTestId('notes-notebook-helper-text')).toHaveTextContent(
       'Shows notes that have all of its tags: rag, baking.'
     )
+
+    fireEvent.click(screen.getByTestId('notes-section-filters-toggle'))
+    expect(screen.getByTestId('notes-section-filters-badge')).toHaveClass('text-caption')
   })
 
   it('says what a saved filter with no tags shows', () => {

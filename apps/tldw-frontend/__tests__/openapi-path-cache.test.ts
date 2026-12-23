@@ -17,9 +17,9 @@ describe("OpenAPI path discovery after a connection change", () => {
   })
 
   it.each([
-    { result: "schema", response: firstSchema, expected: "/api/first" },
-    { result: "unavailable schema", response: null, expected: "/api/default" }
-  ])("keeps both current caches when an old $result arrives last", async ({ response, expected }) => {
+    { result: "schema", response: firstSchema },
+    { result: "unavailable schema", response: null }
+  ])("rejects an old $result without affecting either current cache", async ({ response }) => {
     let finishFirst!: (value: typeof firstSchema | null) => void
     const fetchSchema = vi.spyOn(client, "getOpenAPISpec")
       .mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve }))
@@ -29,10 +29,30 @@ describe("OpenAPI path discovery after a connection change", () => {
     await client.updateConfig({ serverUrl: secondServer })
     expect(await client.resolveApiPath("list", candidates)).toBe("/api/second")
     finishFirst(response)
-    expect(await oldResolution).toBe(expected)
+    await expect(oldResolution).rejects.toMatchObject({
+      status: 412,
+      details: { detail: { code: "request_config_scope_changed" } }
+    })
 
     expect(await client.resolveApiPath("list", candidates)).toBe("/api/second")
     expect(await client.getOpenApiPathSet()).toEqual(new Set(["/api/second"]))
+    expect(fetchSchema).toHaveBeenCalledTimes(2)
+  })
+
+  it("does not reuse a pending path lookup after the principal changes on the same server", async () => {
+    let finishOld!: (value: typeof firstSchema) => void
+    const fetchSchema = vi.spyOn(client, "getOpenAPISpec")
+      .mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve }))
+      .mockResolvedValue(secondSchema)
+    const oldResolution = client.resolveApiPath("list", candidates)
+    window.dispatchEvent(new Event("tldw:auth-principal-changed"))
+
+    expect(await client.resolveApiPath("list", candidates)).toBe("/api/second")
+    finishOld(firstSchema)
+    await expect(oldResolution).rejects.toMatchObject({
+      status: 412,
+      details: { detail: { code: "request_config_scope_changed" } }
+    })
     expect(fetchSchema).toHaveBeenCalledTimes(2)
   })
 

@@ -10,7 +10,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from enum import Enum
 from threading import Lock
-from typing import Any, Optional
+from typing import Any, Optional, TypedDict
 from xml.etree.ElementTree import Element, SubElement, tostring  # nosec B405 - serializes elements built here
 
 from loguru import logger
@@ -95,7 +95,8 @@ class ImprovementResult:
 
 
 def _call_openai_adapter(request: dict[str, Any]) -> dict[str, Any]:
-    return call_prompt_studio_llm("openai", request)
+    response: dict[str, Any] = call_prompt_studio_llm("openai", request)
+    return response
 
 ########################################################################################################################
 # Improvement Strategies
@@ -171,6 +172,12 @@ def _is_json_native(value: Any) -> bool:
     if type(value) is list:
         return all(_is_json_native(item) for item in value)
     return value is None or type(value) in (str, int, float, bool)
+
+
+class _PromptChanges(TypedDict, total=False):
+    prompt_definition: dict
+    system_prompt: str | None
+    user_prompt: str | None
 
 
 class PromptImprover:
@@ -688,12 +695,15 @@ class PromptImprover:
         try:
             source = self.db.get_prompt_version_snapshot(prompt_id)
             strategies = strategies or ["clarity", "structure", "specificity"]
+            changes: _PromptChanges
             if source.get("prompt_format") == "structured":
                 changes = {"prompt_definition": self._improve_definition(source["prompt_definition"], strategies, model_name)}
             else:
+                system = source["system_prompt"]
+                user = source["user_prompt"]
                 changes = {
-                    field: self._improve_text(source[field], strategies, role, model_name) if source[field] else source[field]
-                    for field, role in (("system_prompt", "system prompt"), ("user_prompt", "user prompt"))
+                    "system_prompt": self._improve_text(system, strategies, "system prompt", model_name) if system else system,
+                    "user_prompt": self._improve_text(user, strategies, "user prompt", model_name) if user else user,
                 }
 
             # Use the same projections as the version writer, including recipe

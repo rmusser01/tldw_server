@@ -6,6 +6,7 @@ import asyncio
 import base64
 import binascii
 import json
+from bisect import bisect_left, insort_right
 from datetime import datetime, timezone
 from typing import Protocol
 
@@ -94,6 +95,11 @@ def event_matches_query(event: ToolUseEvent, query: ToolUseEventQuery) -> bool:
         return False
     if query.created_at_epoch_us_lt is not None and event.created_at_epoch_us >= query.created_at_epoch_us_lt:
         return False
+    return _matches_dimensions(event, query)
+
+
+def _matches_dimensions(event: ToolUseEvent, query: ToolUseEventQuery) -> bool:
+    """Apply the non-indexed filters within the selected time and cursor range."""
     for field_name in (
         "runtime_surface",
         "requested_tool_name",
@@ -110,6 +116,21 @@ def event_matches_query(event: ToolUseEvent, query: ToolUseEventQuery) -> bool:
     return True
 
 
+def serialize_events(rows: list[ToolUseEvent], *, format: ToolUseEventExportFormat) -> str:
+    """Format a bounded page without a trailing line terminator."""
+    if format == "jsonl":
+        return "\n".join(event.model_dump_json() for event in rows)
+    return json.dumps(
+        [event.model_dump(mode="json") for event in rows],
+        separators=(",", ":"),
+    )
+
+
+def _event_key(event: ToolUseEvent) -> tuple[int, str]:
+    """Mirror the SQLite cursor ordering, oldest first for efficient appends."""
+    return event.created_at_epoch_us, event.event_id
+
+
 class InMemoryToolUseEventStore:
     """In-memory tool-use event store for tests and ephemeral gateways."""
 
@@ -121,37 +142,51 @@ class InMemoryToolUseEventStore:
         """Append a copy-isolated event."""
 
         async with self._lock:
-            self._events.append(event.model_copy(deep=True))
+            row = event.model_copy(deep=True)
+            if not self._events or _event_key(self._events[-1]) <= _event_key(row):
+                self._events.append(row)
+            else:
+                insort_right(self._events, row, key=_event_key)
 
     async def query_events(self, query: ToolUseEventQuery) -> list[ToolUseEvent]:
         """Return copy-isolated events matching a bounded query, newest first."""
 
+        cursor = decode_event_cursor(query.cursor)
+        rows: list[ToolUseEvent] = []
         async with self._lock:
-            rows = [event for event in self._events if event_matches_query(event, query)]
-        rows.sort(key=lambda event: (event.created_at_epoch_us, event.event_id), reverse=True)
-        return [event.model_copy(deep=True) for event in rows[: query.limit]]
+            end = len(self._events)
+            if cursor is not None:
+                end = bisect_left(self._events, cursor, key=_event_key)
+            if query.created_at_epoch_us_lt is not None:
+                end = bisect_left(self._events, (query.created_at_epoch_us_lt, ""), hi=end, key=_event_key)
+            start = 0
+            if query.created_at_epoch_us_gte is not None:
+                start = bisect_left(self._events, (query.created_at_epoch_us_gte, ""), hi=end, key=_event_key)
+            for index in range(end - 1, start - 1, -1):
+                event = self._events[index]
+                if _matches_dimensions(event, query):
+                    rows.append(event)
+                    if len(rows) == query.limit:
+                        break
+        return [event.model_copy(deep=True) for event in rows]
 
     async def delete_events_older_than(self, cutoff: datetime | int) -> int:
         """Delete events older than the cutoff and return the number removed."""
 
         cutoff_us = cutoff_epoch_us(cutoff)
         async with self._lock:
-            before = len(self._events)
-            self._events = [event for event in self._events if event.created_at_epoch_us >= cutoff_us]
-            return before - len(self._events)
+            count = bisect_left(self._events, (cutoff_us, ""), key=_event_key)
+            del self._events[:count]
+            return count
 
     async def delete_events_over_limit(self, max_events: int) -> int:
         """Keep the newest max_events and delete the rest."""
 
         max_events = max(0, int(max_events))
         async with self._lock:
-            rows = sorted(
-                self._events,
-                key=lambda event: (event.created_at_epoch_us, event.event_id),
-                reverse=True,
-            )
-            self._events = rows[:max_events]
-            return len(rows) - len(self._events)
+            count = max(0, len(self._events) - max_events)
+            del self._events[:count]
+            return count
 
     async def export_events(
         self,
@@ -161,10 +196,4 @@ class InMemoryToolUseEventStore:
     ) -> str:
         """Export events matching the query as JSON or JSON Lines."""
 
-        rows = await self.query_events(query)
-        if format == "jsonl":
-            return "\n".join(event.model_dump_json() for event in rows)
-        return json.dumps(
-            [event.model_dump(mode="json") for event in rows],
-            separators=(",", ":"),
-        )
+        return serialize_events(await self.query_events(query), format=format)

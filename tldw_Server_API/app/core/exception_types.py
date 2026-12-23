@@ -102,3 +102,15 @@ class PromptCatalogError(Exception):
         self.code = code
         self.message = message
         self.internal = internal
+
+
+class RoleplayResumeConflictError(ValueError):
+    """A definitive no-write refusal of the original protected operation."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+    def to_detail(self) -> dict[str, str]:
+        """Expose the bounded reason, never private behavior or another owner's state."""
+        return {"status": "resume_conflict", "code": self.code}

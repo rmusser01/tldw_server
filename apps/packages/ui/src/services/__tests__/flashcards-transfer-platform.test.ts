@@ -19,9 +19,9 @@ vi.mock("@/services/tldw/TldwAuth", () => ({ tldwAuth: { getCurrentUser: async (
 vi.mock("@/services/tldw/deployment-mode", () => ({ isHostedTldwDeployment: () => false }))
 vi.mock("@/utils/browser-runtime", () => ({ isExtensionRuntime: () => mocks.extension }))
 vi.mock("wxt/browser", () => ({ browser: {
-  storage: { onChanged: { addListener: vi.fn(), removeListener: vi.fn() } },
   runtime: { getURL: (path: string) => `chrome-extension://test/${path}` },
-  tabs: { create: mocks.createTab, remove: mocks.removeTab }
+  tabs: { create: mocks.createTab, remove: mocks.removeTab },
+  storage: { onChanged: { addListener: vi.fn(), removeListener: vi.fn() } }
 } }))
 
 const intent = { text: "Private source", sourceType: "note" as const, sourceId: "note-1" }
@@ -187,7 +187,7 @@ describe("private Flashcards producer platform boundary", () => {
     mocks.extension = true
     mocks.createTab.mockResolvedValue({ id: 4 })
     await transferFlashcardsSource(() => intent, { newTab: true })
-    expect(mocks.createTab).toHaveBeenCalledWith({ url: expect.stringMatching(/^chrome-extension:\/\/test\/options.html#\/flashcards\?tab=create&generate_handoff=/) })
+    expect(mocks.createTab).toHaveBeenCalledWith({ url: expect.stringMatching(/^chrome-extension:\/\/test\/options.html#\/flashcards\?tab=create&tool=generate&generate_handoff=/) })
     expect(mocks.removeTab).not.toHaveBeenCalled()
   })
 })
