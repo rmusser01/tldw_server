@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tldw_Server_API.app.api.v1.API_Deps import vector_store_deps
 from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as routes
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
@@ -78,7 +79,7 @@ def importer(monkeypatch):
         return [[1.0, 2.0]] * len(texts)
 
     adapter.initialize, adapter.close, adapter.upsert_vectors = initialize, initialize, upsert
-    monkeypatch.setattr(routes, "_get_adapter_for_user", get_adapter)
+    monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", get_adapter)
     monkeypatch.setattr(routes, "_embed_texts", embed)
     monkeypatch.setattr(routes, "_count_tokens", lambda *_: 1)
     monkeypatch.setattr(routes, "_get_model_max_tokens", lambda *_: 10000)
@@ -267,7 +268,7 @@ async def test_late_failure_records_acknowledged_slice_and_closes_adapter(media_
     _seed(media_db, 2)
     batch_updates = []
     closed = []
-    existing_adapter = routes._get_adapter_for_user
+    existing_adapter = vector_store_deps.get_adapter_for_user
     existing_embed = routes._embed_texts
 
     class Chunks:
@@ -293,7 +294,7 @@ async def test_late_failure_records_acknowledged_slice_and_closes_adapter(media_
         return await existing_embed(texts, *args)
 
     monkeypatch.setattr(routes._chunker, "Chunker", Chunks)
-    monkeypatch.setattr(routes, "_get_adapter_for_user", get_adapter)
+    monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", get_adapter)
     monkeypatch.setattr(routes, "_embed_texts", embed)
     monkeypatch.setattr(routes, "_count_tokens", lambda text, _: 10001 if reason == "token" and text == "last" else 1)
     monkeypatch.setattr(routes._vector_store_batches_db, "update_batch", lambda *args, **kw: batch_updates.append(kw))

@@ -191,8 +191,9 @@ async def decide_web_outbound_policy(
     if not respect_robots:
         return _decision(True, mode=mode, reason="robots_skipped", stage=stage, source=source)
 
-    robots_filter = robots_filter or RobotsFilter(
-        user_agent=user_agent or "*", **({"credential_free": True} if credential_free else {})
+    robots_filter = robots_filter or (
+        RobotsFilter(user_agent=user_agent or "*", credential_free=True)
+        if credential_free else RobotsFilter(user_agent=user_agent or "*")
     )
     try:
         robots_result = await robots_filter.check(

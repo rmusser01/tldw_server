@@ -10,7 +10,7 @@ from tldw_Server_API.app.core.Web_Scraping.crawl.models import CrawlLimits, Fron
 from tldw_Server_API.app.core.Web_Scraping.jobs.models import QueueLimits
 from tldw_Server_API.app.core.Web_Scraping.jobs.queue import ProcessLocalJobQueue
 from tldw_Server_API.app.core.Web_Scraping.orchestration.crawl_context import CrawlContext
-from tldw_Server_API.tests.Web_Scraping.phase5_queue_fakes import Executor, job, page, settle, turn
+from tldw_Server_API.tests.Web_Scraping.phase5_queue_fakes import Executor, job, page, settle, timed_out_page, turn
 
 pytestmark = pytest.mark.asyncio
 
@@ -287,7 +287,7 @@ async def test_override_retry_reuses_full_queue_reservation_and_same_controls():
     handle = await queue.submit_page(job(max_retries=1), controls=context, execute=selected)
     first = await selected.started.get()
     size = queue.get_status()["payload_bytes"]
-    first.result.set_result(page(error="retry", extraction_successful=False))
+    first.result.set_result(timed_out_page())
     await turn()
     assert not handle.result.done() and selected.started.empty()
     assert queue.get_status()["pending_reservations"] == 1

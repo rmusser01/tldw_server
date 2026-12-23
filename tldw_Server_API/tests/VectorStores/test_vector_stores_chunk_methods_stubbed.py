@@ -4,6 +4,7 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
+from tldw_Server_API.app.api.v1.API_Deps import vector_store_deps
 from tldw_Server_API.app.main import app
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 
@@ -62,7 +63,7 @@ def client(monkeypatch):
     async def fake_adapter_for_user(user, embedding_dim):
         fake.config.embedding_dim = embedding_dim
         return fake
-    monkeypatch.setattr(vs, '_adapter_for_user', fake_adapter_for_user)
+    monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", fake_adapter_for_user)
     async def fake_create_embeddings_batch(texts, provider, model_id=None, **kwargs):
         return [[0.0]*fake.config.embedding_dim for _ in texts]
     monkeypatch.setattr(vs, 'create_embeddings_batch_async', fake_create_embeddings_batch)
@@ -144,7 +145,7 @@ async def test_create_from_media_sanitizes_embedding_failure(monkeypatch):
         return fake_adapter
 
     monkeypatch.setattr("tldw_Server_API.app.core.Chunking.chunker.Chunker", StubChunker)
-    monkeypatch.setattr(vs, "_get_adapter_for_user", fake_get_adapter_for_user)
+    monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", fake_get_adapter_for_user)
     monkeypatch.setattr(vs, "_get_embeddings_fn", lambda: exploding_embeddings)
     monkeypatch.setattr(vs, "_allowed_providers", lambda: None)
     monkeypatch.setattr(vs, "_allowed_models", lambda: None)
@@ -232,7 +233,7 @@ async def test_vector_stores_health_sanitizes_adapter_failure(monkeypatch):
     async def fake_get_adapter_for_user(_user, _embedding_dim):
         return FakeAdapter()
 
-    monkeypatch.setattr(vs, "_get_adapter_for_user", fake_get_adapter_for_user)
+    monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", fake_get_adapter_for_user)
     user = User(id=1, username="tester", email="t@e.com", is_active=True, is_admin=True)
 
     response = await vs.vector_stores_health(current_user=user)
@@ -269,7 +270,7 @@ async def _create_from_media_refused(monkeypatch, embedding_config, update_batch
     updates = []
     monkeypatch.setitem(cfg.settings, "EMBEDDING_CONFIG", embedding_config)
     monkeypatch.setattr("tldw_Server_API.app.core.Chunking.chunker.Chunker", StubChunker)
-    monkeypatch.setattr(vs, "_get_adapter_for_user", fake_get_adapter_for_user)
+    monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", fake_get_adapter_for_user)
     monkeypatch.setattr(vs, "_allowed_providers", lambda: None)
     monkeypatch.setattr(vs, "_allowed_models", lambda: None)
     monkeypatch.setattr(vs, "_count_tokens", lambda _text, _model_id: 1)

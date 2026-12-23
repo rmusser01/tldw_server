@@ -2,6 +2,8 @@
 # Runs test cases against prompts
 
 import asyncio
+import json
+import math
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any, Optional
@@ -40,7 +42,7 @@ from .optimization_budget import (
     OptimizationBudgetExhausted,
     OptimizationTokenBudget,
     check_provider_budget,
-    reported_tokens,
+    measured_totals,
 )
 from .program_evaluator import ProgramEvaluator
 from .prompt_executor import PromptExecutor
@@ -125,6 +127,46 @@ def _observed_usage(provider: str, response: Any, latency_ms: float) -> dict:
     ):
         result.update(cost=cost, currency=currency)
     return result
+
+
+def _normalized_json_value(value: Any) -> Any:
+    """Normalize finite integral floats to int while keeping booleans distinct."""
+    if isinstance(value, dict):
+        return {k: _normalized_json_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_normalized_json_value(item) for item in value]
+    if isinstance(value, float) and math.isfinite(value) and value.is_integer():
+        return int(value)
+    return value
+
+
+def _score_named_fields(expected: dict[str, Any], text: str) -> float:
+    """Compare the output fields captured when the case was generated, with equal weight."""
+    single_text = len(expected) == 1 and isinstance(next(iter(expected.values())), str)
+    if single_text and text.strip() == next(iter(expected.values())):
+        # Literal translations such as "null" are also valid JSON tokens.
+        return 1.0
+    try:
+        answer = json.loads(text)
+    except json.JSONDecodeError:
+        if single_text:
+            return 0.0
+        raise
+
+    if not isinstance(answer, dict):
+        if len(expected) != 1:
+            raise ValueError("Multiple output fields require a JSON object")
+        answer = {next(iter(expected)): answer}
+
+    # Canonical JSON distinguishes booleans from numbers even inside arrays and
+    # nested objects. Missing fields cannot match an explicit null.
+    matches = sum(
+        name in answer
+        and json.dumps(_normalized_json_value(answer[name]), sort_keys=True, allow_nan=False)
+        == json.dumps(_normalized_json_value(reference), sort_keys=True, allow_nan=False)
+        for name, reference in expected.items()
+    )
+    return matches / len(expected)
 
 
 class TestRunner:
@@ -271,6 +313,7 @@ class TestRunner:
         prompt_request = None
         tokens_used = None
         usage = {}
+        cost_estimate = None
         budget = check_provider_budget()
         try:
             signature = None
@@ -286,7 +329,7 @@ class TestRunner:
                 {"role": "user", "content": prompt_request.get("prompt", "")}
             ]
 
-            async def _dispatch_and_extract() -> tuple[str, int | None]:
+            async def _dispatch_and_extract() -> tuple[str, int | None, float | None]:
                 adapter_kwargs: dict[str, Any] = {
                     "provider": provider,
                     "model": model,
@@ -319,12 +362,12 @@ class TestRunner:
                     exhaustion_message="Prompt Studio adapter capacity is exhausted",
                 )
                 text = self._extract_response_text(response)
-                tokens = reported_tokens(provider, response)
+                tokens, cost = measured_totals(provider, response)
                 if budget is not None:
                     budget.estimate_unreported(tokens, text)
-                return text, tokens
+                return text, tokens, cost
 
-            response_text, tokens_used = await await_owned_worker(
+            response_text, tokens_used, cost_estimate = await await_owned_worker(
                 _dispatch_and_extract(),
                 on_cancel_success=on_provider_success,
             )
@@ -417,6 +460,7 @@ class TestRunner:
                 **({"scores": review_scores} if review_scores else {}),
                 execution_time_ms=execution_time_ms,
                 tokens_used=tokens_used,
+                cost_estimate=cost_estimate,
                 client_id=self.db.client_id,
             )
             if ablation_binding is None:
@@ -435,6 +479,7 @@ class TestRunner:
             "model": stored_run.get("model_name", model) if stored_run else model,
             "execution_time_ms": execution_time_ms,
             "tokens_used": tokens_used,
+            "cost_estimate": cost_estimate,
             **({"usage": usage} if ablation_binding is not None else {}),
             **(
                 {"grading_failed": True, "success": False}
@@ -639,14 +684,10 @@ class TestRunner:
             if ablation_binding is not None:
                 raise
             test_case = None
-        runner_hint = None
-        if isinstance(test_case, dict):
-            runner_hint = (
-                (test_case.get("expected_outputs") or {}).get("runner")
-                or (test_case.get("expected_outputs") or {}).get("_runner")
-                or (test_case.get("inputs") or {}).get("runner")
-                or (test_case.get("inputs") or {}).get("_runner")
-            )
+        expected = result.get("expected") or {}
+        fields = expected if isinstance(expected, dict) else {}
+        inputs = result.get("inputs") or {}
+        runner_hint = fields.get("runner") or fields.get("_runner") or inputs.get("runner") or inputs.get("_runner")
 
         eval_res = None
         reward = None
@@ -661,13 +702,12 @@ class TestRunner:
                 if ablation_binding is not None:
                     raise
                 project_id = None
-            spec = (self.db.get_test_case(test_case_id) or {}).get("expected_outputs") or {}
             try:
                 eval_res = pe.evaluate(
                     project_id=project_id,
                     db=self.db,
                     llm_output=result.get("actual", {}).get("response", ""),
-                    spec=spec,
+                    spec=fields,
                 )
             except (ValueError, TypeError, ArithmeticError):
                 if ablation_binding is None:
@@ -682,11 +722,29 @@ class TestRunner:
                 score = max(0.0, min(1.0, reward / 10.0))
                 run_success = bool(eval_res.success)
                 _log.info("PS single_test.code_eval reward={} score={}", round(reward, 3), round(score, 3))
+        elif not run_success:
+            score = 0.0
+        elif not fields or any(not isinstance(key, str) or not key.strip() for key in fields):
+            score = 0.0
+            run_success = False
+            result["actual"].update(
+                error_code="unsupported_expected_output",
+                error="Expected outputs must be a nonempty object with named fields.",
+            )
+        elif fields.keys() != {"response"} or isinstance(fields["response"], (dict, list)):
+            try:
+                score = _score_named_fields(fields, result["actual"]["response"])
+            except (ValueError, RecursionError):
+                score = 0.0
+                run_success = False
+                result["actual"].update(
+                    error_code="invalid_structured_output",
+                    error="Expected a JSON object with the declared output fields.",
+                )
         else:
-            # Provide a basic aggregate score based on expected vs actual overlap
-            expected = result.get("expected", {}) or {}
+            # Preserve the original scalar response overlap grader.
             actual = result.get("actual", {}) or {}
-            exp = str(expected.get("response", "")).lower()
+            exp = str(fields["response"]).lower()
             act = str(actual.get("response", "")).lower()
             if not exp and not act:
                 score = 0.0
@@ -722,7 +780,9 @@ class TestRunner:
         )
 
         scores_payload: dict[str, Any] = {"aggregate_score": score}
-        sample_error = (result.get("actual") or {}).get("error_code") == REFUSAL_ERROR_CODE
+        sample_error = (result.get("actual") or {}).get("error_code") in (
+            REFUSAL_ERROR_CODE, "unsupported_expected_output",
+        )
         if sample_error:
             scores_payload["sample_error"] = True
         if reward is not None:
@@ -752,6 +812,7 @@ class TestRunner:
             scores=scores_payload,
             execution_time_ms=result.get("execution_time_ms"),
             tokens_used=result.get("tokens_used"),
+            cost_estimate=result.get("cost_estimate"),
             client_id=self.db.client_id,
         )
 

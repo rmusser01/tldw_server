@@ -174,7 +174,8 @@ def test_capability_does_not_authorize_completion_after_sync_enrollment(history_
     from tldw_Server_API.app.api.v1.endpoints import character_messages
 
     client, db, cid, headers = history_api
-    monkeypatch.setattr(character_messages, "_active_message_sync_service", lambda *_: None)
+    active_service = None
+    monkeypatch.setattr(character_messages, "_active_message_sync_service", lambda *_: active_service)
     view = capture(client, cid, headers).json()["view"]
     captured = client.post(
         f"/api/v1/chat/conversations/{cid}/history/selection?include_native_completion=true",
@@ -185,7 +186,7 @@ def test_capability_does_not_authorize_completion_after_sync_enrollment(history_
     body = captured.json()
     assert body["native_completion_v1"]["supported"] is True
     selection = resolve_history_selection(body["snapshot"], body["view"], "send", "enrollment-race")["selection"]
-    monkeypatch.setattr(character_messages, "_active_message_sync_service", lambda *_: object())
+    active_service = object()
     response = client.post(
         "/api/v1/chat/completions",
         headers=headers,

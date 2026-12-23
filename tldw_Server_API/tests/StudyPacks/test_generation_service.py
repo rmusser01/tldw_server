@@ -353,32 +353,36 @@ def test_destination_deck_name_checks_exact_candidates_beyond_list_window(
 
     service.note_db = WindowedDeckDb()
 
-    assert service._next_destination_deck_name("zzzz-existing") == "zzzz-existing (2)"  # nosec B101
+    assert next(service._destination_deck_names("zzzz-existing")) == "zzzz-existing (2)"  # nosec B101
 
 
-def test_destination_deck_name_fallback_lists_decks_once(
+def test_destination_deck_name_without_lookup_reserves_at_insert(
     db: CharactersRAGDB,
+    bundle: Any,
+    study_pack_request: StudyPackCreateJobRequest,
     monkeypatch: pytest.MonkeyPatch,
-):
+) -> None:
+    """A list-only adapter must advance on a conflict without enumerating decks."""
+    types_mod, _ = _load_generation_modules()
     service, _ = _build_service(db, monkeypatch, [])
+    store = db.flashcard_store
+    store.add_deck("TCP Fundamentals")
+    deleted = store.add_deck("TCP Fundamentals (2)")
+    store.soft_delete_deck_by_id(deleted)
 
-    class ListOnlyDeckDb:
-        flashcard_store = property(lambda self: self)  # the fake defines the flashcard methods itself
-        def __init__(self) -> None:
-            self.calls = 0
+    def reject_scan(**_: Any) -> None:
+        pytest.fail("Choosing a new deck must not list existing decks")
 
-        def list_decks(self, **_: Any) -> list[dict[str, str]]:
-            self.calls += 1
-            return [
-                {"name": "Fallback Pack"},
-                {"name": "Fallback Pack (2)"},
-            ]
-
-    deck_db = ListOnlyDeckDb()
-    service.note_db = deck_db
-
-    assert service._next_destination_deck_name("Fallback Pack") == "Fallback Pack (3)"  # nosec B101
-    assert deck_db.calls == 1  # nosec B101
+    monkeypatch.setattr(store, "get_deck_by_name", None)
+    monkeypatch.setattr(store, "list_decks", reject_scan)
+    result = service._persist_generated_cards(
+        bundle=bundle,
+        request=study_pack_request,
+        generated=_generation_result(types_mod),
+        regenerate_from_pack_id=None,
+        expected_regenerate_version=None,
+    )
+    assert result.deck_name == "TCP Fundamentals (3)"  # nosec B101
 
 
 async def test_create_study_pack_from_request_uses_collision_safe_deck_suffixing(

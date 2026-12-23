@@ -137,7 +137,7 @@ async def test_ten_pdf_excerpts_share_one_parse_and_filtered_tree(database, read
         commit=True,
     )
     storage = _pdf_storage_stub(content)
-    monkeypatch.setattr(navigation._Storage, "get_storage_backend", lambda: storage)
+    monkeypatch.setattr("tldw_Server_API.app.core.Storage.get_storage_backend", lambda: storage)
     parse = _count_calls(navigation._extract_pdf_outline)
     monkeypatch.setattr(navigation, "_extract_pdf_outline", parse)
     base = f"/api/v1/media/{ident}/navigation"
@@ -217,7 +217,10 @@ async def test_authorized_readers_reuse_their_own_entries_and_invalidation_index
         pairs.append((owner, db, ident, text))
     assert pairs[0][2] == pairs[1][2]
     addresses = [
-        navigation._navigation_cache(db, SimpleNamespace(id=owner), ident, db.get_media_by_id(ident), False)
+        navigation._navigation_cache(
+            db, SimpleNamespace(id=owner), ident, db.get_media_by_id(ident), False,
+            cache_provider=navigation._cache.get_cache_client,
+        )
         for owner, db, ident, _ in pairs
     ]
     assert addresses[0].revision == addresses[1].revision
