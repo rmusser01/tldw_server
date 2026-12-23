@@ -1,10 +1,6 @@
 import type { WatchlistRun } from "@/types/watchlists"
 import { normalizeWatchlistRunStatus } from "../shared/runStatus"
 
-export const RUNS_CLIENT_FILTER_PAGE_SIZE = 200
-export const RUNS_CLIENT_FILTER_MAX_ITEMS = 5000
-export const RUNS_CLIENT_FILTER_MAX_PAGES = 25
-
 export interface JobRunsPageResponse {
   items?: WatchlistRun[]
   total?: number
@@ -13,7 +9,7 @@ export interface JobRunsPageResponse {
 
 export type JobRunsPageFetcher = (
   jobId: number,
-  params: { page: number; size: number }
+  params: { page: number; size: number; status?: string }
 ) => Promise<JobRunsPageResponse>
 
 export interface FetchFilteredJobRunsParams {
@@ -26,6 +22,7 @@ export interface FetchFilteredJobRunsParams {
 
 export interface FetchFilteredJobRunsResult {
   filteredItems: WatchlistRun[]
+  total: number
   hasMoreInSource: boolean
   exactTotal: boolean
   truncated: boolean
@@ -49,6 +46,10 @@ export const matchesRunStatusFilter = (
   return allowed.has(normalizeWatchlistRunStatus(runStatus))
 }
 
+/**
+ * Delegates run status filtering directly to server-side `GET /jobs/{id}/runs?status=...`
+ * in a single paginated request instead of scanning up to 25 pages client-side.
+ */
 export const fetchFilteredJobRuns = async ({
   jobId,
   statusFilter,
@@ -56,66 +57,21 @@ export const fetchFilteredJobRuns = async ({
   pageSize,
   fetchPage
 }: FetchFilteredJobRunsParams): Promise<FetchFilteredJobRunsResult> => {
-  const filteredItems: WatchlistRun[] = []
-  const allowedStatuses = parseRunStatusFilterSet(statusFilter)
-  const desiredCount = Math.max(1, currentPage) * Math.max(1, pageSize)
-
-  let page = 1
-  let hasMoreInSource = false
-  let exactTotal = false
-  let truncated = false
-
-  while (page <= RUNS_CLIENT_FILTER_MAX_PAGES) {
-    const response = await fetchPage(jobId, {
-      page,
-      size: RUNS_CLIENT_FILTER_PAGE_SIZE
-    })
-    const batch = Array.isArray(response.items) ? response.items : []
-    const hasMoreFlag = response.has_more === true
-    const total = Number(response.total || 0)
-    const reachedKnownEnd = total > 0 && page * RUNS_CLIENT_FILTER_PAGE_SIZE >= total
-    const reachedBatchEnd = batch.length < RUNS_CLIENT_FILTER_PAGE_SIZE
-    const noMoreSource = !hasMoreFlag && (reachedBatchEnd || reachedKnownEnd)
-
-    for (const run of batch) {
-      if (allowedStatuses.has(normalizeWatchlistRunStatus(run.status))) {
-        filteredItems.push(run)
-      }
-      if (filteredItems.length >= RUNS_CLIENT_FILTER_MAX_ITEMS) {
-        truncated = true
-        break
-      }
-    }
-
-    if (truncated) {
-      hasMoreInSource = true
-      break
-    }
-
-    if (noMoreSource) {
-      hasMoreInSource = false
-      exactTotal = true
-      break
-    }
-
-    if (filteredItems.length >= desiredCount) {
-      hasMoreInSource = true
-      exactTotal = false
-      break
-    }
-
-    page += 1
-  }
-
-  if (page > RUNS_CLIENT_FILTER_MAX_PAGES) {
-    truncated = true
-    hasMoreInSource = true
-  }
-
+  const page = Math.max(1, currentPage)
+  const size = Math.max(1, pageSize)
+  const response = await fetchPage(jobId, {
+    page,
+    size,
+    status: statusFilter || undefined
+  })
+  const items = Array.isArray(response.items) ? response.items : []
+  const total = typeof response.total === "number" ? response.total : items.length
+  const hasMoreInSource = response.has_more === true || page * size < total
   return {
-    filteredItems,
+    filteredItems: items,
+    total,
     hasMoreInSource,
-    exactTotal,
-    truncated
+    exactTotal: true,
+    truncated: false
   }
 }

@@ -100,12 +100,12 @@ def mark_media_as_processed(
             media_row = db_instance._fetchone_with_connection(
                 conn,
                 "SELECT uuid, version, vector_processing, chunking_status FROM Media "
-                "WHERE id = ? AND deleted = 0 AND system_operation_id IS NULL",
+                "WHERE id = ? AND deleted = 0 AND is_trash = 0 AND system_operation_id IS NULL",
                 (media_id,),
             )
             if not media_row:
                 logger.warning(
-                    f"Attempted mark media {media_id} processed, but not found/deleted."
+                    f"Attempted mark media {media_id} processed, but not active."
                 )
                 return
             chunking_status = str(media_row["chunking_status"] or "").strip().lower()
@@ -127,7 +127,7 @@ def mark_media_as_processed(
                     last_modified = ?,
                     version = ?,
                     client_id = ?
-                WHERE id = ? AND version = ? AND system_operation_id IS NULL
+                WHERE id = ? AND version = ? AND deleted = 0 AND is_trash = 0 AND system_operation_id IS NULL
                 """,
                 ("completed", now, next_version, db_instance.client_id, media_id, current_version),
             )

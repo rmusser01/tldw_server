@@ -475,3 +475,23 @@ def test_bulk_nonmembership_update_preserves_target_only_authoritative_lock(
         ("version", target_user_id, transaction_conn, True),
         ("apply", transaction_conn),
     ]
+
+
+def test_profile_scope_uses_org_admin_and_team_lead_thresholds(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def orgs(user_id: int):
+        return [{"org_id": 11, "role": "ADMIN"}, {"org_id": 12, "role": "lead"}]
+
+    async def teams(user_id: int):
+        return [
+            {"team_id": 21, "org_id": 12, "role": "Lead"},
+            {"team_id": 22, "org_id": 12, "role": "member"},
+        ]
+
+    monkeypatch.setattr(admin_profiles_service.admin_scope_service, "is_platform_admin", lambda principal: False)
+    monkeypatch.setattr(admin_profiles_service, "list_org_memberships_for_user", orgs)
+    monkeypatch.setattr(admin_profiles_service, "list_memberships_for_user", teams)
+
+    scope = _run_async(admin_profiles_service._get_profile_admin_scope(_admin_principal()))
+    assert scope.org_admin_ids == {11}
+    assert scope.team_admin_ids == {21}
+    assert scope.team_admin_org_map == {21: 12}

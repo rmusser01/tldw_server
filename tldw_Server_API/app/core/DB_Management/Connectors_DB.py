@@ -133,45 +133,83 @@ async def fetch_owner_source_health(db: Any, user_id: int, *, is_postgres: bool)
     ]
 
 
+_CONNECTOR_VERSION = 2
+_READ_VERSION = "SELECT MAX(version) AS version FROM external_connector_migrations"
+
+
+async def _connector_version(db: Any, *, is_postgres: bool) -> int:
+    """Probe only committed or caller-visible versions, including after rollback."""
+    if is_postgres:
+        if not await db.fetchval(
+            "SELECT 1 FROM pg_catalog.pg_class "
+            "WHERE relname = 'external_connector_migrations' AND pg_catalog.pg_table_is_visible(oid)"
+        ):
+            return 0
+        return int(await db.fetchval(_READ_VERSION) or 0)
+    cursor = await db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='external_connector_migrations'"
+    )
+    if not await cursor.fetchone():
+        return 0
+    cursor = await db.execute(_READ_VERSION)
+    row = await cursor.fetchone()
+    return int((row["version"] if hasattr(row, "keys") else row[0]) or 0)
+
+
 @asynccontextmanager
-async def _sqlite_cleanup(db: Any) -> AsyncIterator[None]:
-    """Keep the request's short write atomic and nest inside existing worker transactions."""
-    if isinstance(db, _FileItemSQLiteConnection):
-        db = db._connection
-    if hasattr(db, "transaction") and not db.in_transaction:
+async def _connector_write(db: Any, *, is_postgres: bool) -> AsyncIterator[None]:
+    """Serialize standalone SQLite writers and respect existing caller transactions."""
+    if is_postgres:
         async with db.transaction():
             yield
         return
 
-    # Raw SQLite savepoints work both in autocommit and inside a caller's
-    # transaction. Managed AuthNZ connections provide guarded equivalents.
+    if isinstance(db, _FileItemSQLiteConnection):
+        db = db._connection
+        # A lazy worker transaction still owns the eventual commit with its receipt.
+        if not db.in_transaction:
+            await db.execute("BEGIN IMMEDIATE")
+    if not db.in_transaction:
+        if hasattr(db, "transaction"):
+            # Managed AuthNZ connections own BEGIN IMMEDIATE and cancellation cleanup.
+            async with db.transaction():
+                yield
+        else:
+            await db.execute("BEGIN IMMEDIATE")
+            try:
+                yield
+                await db.commit()
+            except BaseException:
+                await db.rollback()
+                raise
+        return
+
+    # Use the managed savepoint API where the AuthNZ SQL guard requires it.
     managed = hasattr(db, "create_savepoint")
     if managed:
-        await db.create_savepoint("connector_cleanup")
+        await db.create_savepoint("connector_write")
     else:
-        await db.execute("SAVEPOINT connector_cleanup")
+        await db.execute("SAVEPOINT connector_write")
     try:
         yield
     except BaseException:
         if managed:
-            await db.rollback_savepoint("connector_cleanup")
+            await db.rollback_savepoint("connector_write")
         else:
-            await db.execute("ROLLBACK TO connector_cleanup")
+            await db.execute("ROLLBACK TO connector_write")
         raise
     finally:
         if managed:
-            await db.release_savepoint("connector_cleanup")
+            await db.release_savepoint("connector_write")
         else:
-            await db.execute("RELEASE connector_cleanup")
+            await db.execute("RELEASE connector_write")
 
 
 async def _repair_sqlite_orphans(db: Any) -> None:
     """Repair disconnected legacy rows once, after all connector tables exist."""
-    # This table is created transactionally with the repair. The same PRAGMA
-    # probe as other SQLite upgrades keeps the normal read path free of claims.
     if await _sqlite_column_names(db, "external_connector_disconnect_repair_v1"):
         return
-    async with _sqlite_cleanup(db):
+    async with _connector_write(db, is_postgres=False):
         await db.execute(
             "CREATE TABLE IF NOT EXISTS external_connector_disconnect_repair_v1 "
             "(id INTEGER PRIMARY KEY, repaired_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)"
@@ -202,13 +240,13 @@ async def _repair_sqlite_orphans(db: Any) -> None:
 
 async def disconnect_account(db: Any, user_id: int, account_id: int, *, is_postgres: bool) -> None:
     """Disconnect one owned account without scheduling unrelated sources for rescan."""
-    await _ensure_connector_schema(db, is_postgres=is_postgres)
+    await ensure_connectors_tables(db, is_postgres=is_postgres)
     if is_postgres:
         # The foreign keys perform the cascade and detach retained receipts.
         await db.execute("DELETE FROM external_accounts WHERE id = $1 AND user_id = $2", account_id, user_id)
         return
 
-    async with _sqlite_cleanup(db):
+    async with _connector_write(db, is_postgres=False):
         owner = await db.execute("SELECT 1 FROM external_accounts WHERE id = ? AND user_id = ?", (account_id, user_id))
         if not await owner.fetchone():
             return
@@ -231,11 +269,62 @@ async def disconnect_account(db: Any, user_id: int, account_id: int, *, is_postg
 
 
 async def ensure_connectors_tables(db: Any, *, is_postgres: bool) -> None:
-    await _ensure_connector_schema(db, is_postgres=is_postgres)
-    await _mark_sources_needing_rescan(db, is_postgres=is_postgres)
+    """Apply each connector upgrade once, recording its version in the same transaction."""
+    if hasattr(db, "acquire"):
+        async with db.acquire() as connection:
+            await ensure_connectors_tables(connection, is_postgres=is_postgres)
+        return
+    if await _connector_version(db, is_postgres=is_postgres) >= _CONNECTOR_VERSION:
+        return
+    async with _connector_write(db, is_postgres=is_postgres):
+        if is_postgres:
+            await db.execute("SELECT pg_advisory_xact_lock(hashtextextended('tldw.connectors.schema', 0))")
+        # A competing initializer may have committed while this connection waited.
+        version = await _connector_version(db, is_postgres=is_postgres)
+        if version < 1:
+            await db.execute("CREATE TABLE IF NOT EXISTS external_connector_migrations (version INTEGER PRIMARY KEY)")
+            await _install_version_one(db, is_postgres=is_postgres)
+            await db.execute("INSERT INTO external_connector_migrations (version) VALUES (1)")
+        if version < 2:
+            if not is_postgres:
+                await _repair_sqlite_orphans(db)
+            await db.execute("INSERT INTO external_connector_migrations (version) VALUES (2)")
 
 
-async def _ensure_connector_schema(db: Any, *, is_postgres: bool) -> None:
+async def execute_binding_upsert(
+    db: Any,
+    statement: str,
+    *args: Any,
+    is_postgres: bool,
+    unbound_key: tuple[int, str, str] | None,
+) -> None:
+    """Flag only the changed item if it still lacks media after the upsert."""
+    if unbound_key is None and (is_postgres or getattr(db, "in_transaction", False)):
+        await db.execute(statement, *args)
+        return
+    if hasattr(db, "acquire"):
+        async with db.acquire() as connection:
+            await execute_binding_upsert(
+                connection, statement, *args, is_postgres=is_postgres, unbound_key=unbound_key
+            )
+        return
+    sql = """
+        INSERT INTO external_source_sync_state (source_id, sync_mode, needs_full_rescan)
+        SELECT source_id, 'manual', TRUE FROM external_items
+        WHERE source_id = $1 AND provider = $2 AND external_id = $3 AND media_id IS NULL
+        ON CONFLICT (source_id) DO UPDATE SET needs_full_rescan = TRUE
+    """
+    async with _connector_write(db, is_postgres=is_postgres):
+        await db.execute(statement, *args)
+        if unbound_key is None:
+            return
+        if is_postgres:
+            await db.execute(sql, *unbound_key)
+        else:
+            await db.execute(sql.replace("$1", "?").replace("$2", "?").replace("$3", "?"), unbound_key)
+
+
+async def _install_version_one(db: Any, *, is_postgres: bool) -> None:
     if is_postgres:
         await db.execute(
             """
@@ -562,8 +651,6 @@ async def _ensure_connector_schema(db: Any, *, is_postgres: bool) -> None:
         )
 
     await db.execute(_FILE_SYNC_PAGE_ITEMS_DDL)
-    if not is_postgres:
-        await _repair_sqlite_orphans(db)
 
 
 class _FileItemSQLiteConnection:
@@ -636,3 +723,55 @@ async def clear_file_page_items(db, source_id: int, page_key: str, *, postgres: 
             "DELETE FROM external_file_sync_page_items WHERE source_id=? AND page_key=?",
             (source_id, page_key),
         )
+
+
+_SYNC_STATE_FIELDS = (
+    "sync_mode",
+    "cursor",
+    "cursor_kind",
+    "bootstrap_cursor",
+    "last_bootstrap_at",
+    "last_sync_started_at",
+    "last_sync_succeeded_at",
+    "last_sync_failed_at",
+    "last_error",
+    "retry_backoff_count",
+    "webhook_status",
+    "webhook_subscription_id",
+    "webhook_expires_at",
+    "webhook_metadata",
+    "needs_full_rescan",
+    "active_job_id",
+    "active_job_started_at",
+)
+
+
+async def patch_source_sync_state(
+    db: Any, source_id: int, updates: dict[str, Any], *, is_postgres: bool
+) -> Any:
+    """Apply a partial state write without reading or replacing concurrent changes."""
+    # The only identifiers interpolated into either SQL fragment are drawn from
+    # _SYNC_STATE_FIELDS. All caller values use positional parameters. Missing
+    # fields use schema defaults on creation and keep their values on conflict.
+    fields = [name for name in _SYNC_STATE_FIELDS if name in updates]
+    values = [source_id, *(updates[name] for name in fields)]
+    columns = ", ".join(["source_id", *fields])
+    markers = ", ".join(f"${i}" if is_postgres else "?" for i in range(1, len(values) + 1))
+    assignments = ", ".join(f"{name} = excluded.{name}" for name in fields)
+    action = f"UPDATE SET {assignments}" if assignments else "NOTHING"  # nosec B608
+    sql = (
+        f"INSERT INTO external_source_sync_state ({columns}) VALUES ({markers}) "  # nosec B608
+        f"ON CONFLICT (source_id) DO {action} RETURNING *"
+    )
+    if is_postgres:
+        row = await db.fetchrow(sql, *values)
+        if row is None:
+            return await db.fetchrow("SELECT * FROM external_source_sync_state WHERE source_id = $1", source_id)
+        return row
+
+    cursor = await db.execute(sql, values)
+    row = await cursor.fetchone()
+    if row is None:
+        cursor = await db.execute("SELECT * FROM external_source_sync_state WHERE source_id = ?", (source_id,))
+        return await cursor.fetchone()
+    return row
