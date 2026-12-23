@@ -1006,5 +1006,12 @@
     "failed": "Vi kunne ikke bekrefte det videreførte svaret. Den opprinnelige utvekslingen og utkastet ditt er beholdt. Last inn denne chatten på nytt og se etter det lagrede svaret før du prøver igjen."
   },
   "saveToNotesUnavailable": "Notater er ikke tilgjengelig på denne serveren.",
-  "openNote": "Åpne notat"
+  "openNote": "Åpne notat",
+  "active": "Active",
+  "all": "All",
+  "archived": "Archived",
+  "filter": "Filter",
+  "paused": "Paused",
+  "remove": "Remove",
+  "resume": "Resume"
 }

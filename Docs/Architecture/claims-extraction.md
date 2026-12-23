@@ -35,6 +35,8 @@ All paths under `tldw_Server_API/` unless noted.
 5. `HybridClaimVerifier.verify`: claim-type classification (numeric/date vs general) → evidence retrieval (≤3 snippets, numeric/date-containing docs boosted) → local NLI (`roberta-large-mnli` default; entailment/contradiction/neutral → supported/refuted/nei) with the LLM judge as fallback below threshold (hybrid).
 6. Output: aggregate precision/coverage + per-claim payloads in `result.metadata.claims`; streaming emits `claims_overlay` then `final_claims`. The FVA path adds falsification → anti-context → adjudication under its budget guard.
 
+FVA base retrieval uses the resolved media owner and the requested `top_k`. The optional cost budget applies to claim processing. For counterevidence, the default three queries alternate generic negation, a claim-specific alternative when available, then another negation. A single query uses the first negation if enabled. A nonpositive limit or two disabled strategies makes no calls. Missing or exhausted templates leave the other strategy available within the limit.
+
 ## Boundaries
 
 - The Media DB owns all persisted claims (both backends); answer-time results are ephemeral unless pre-claims verified stored rows.

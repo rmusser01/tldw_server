@@ -1,328 +1,238 @@
-# chunked_image_processor.py
-# Description: Chunked image processing to prevent memory exhaustion
-#
-# Imports
+"""Bound inline chat image processing and run raster operations on the shared CPU pool."""
+
 import asyncio
 import base64
 import io
-from collections.abc import AsyncIterator
-from typing import Optional
+from collections.abc import AsyncIterator, Iterator
+from threading import Lock
+from typing import Any, Optional
 
 from loguru import logger
 
+from tldw_Server_API.app.core.Utils.cpu_bound_handler import get_cpu_thread_pool, run_cpu_bound_thread
 from tldw_Server_API.app.core.Utils.image_validation import (
     MAX_IMAGE_PIXELS,
+    PIL_AVAILABLE,
+    get_max_base64_bytes,
     validate_image_pixel_limit,
     validate_mime_type,
 )
 
-try:
+if PIL_AVAILABLE:
     from PIL import Image
-    PIL_AVAILABLE = True
-except ImportError:
-    PIL_AVAILABLE = False
+else:
     logger.warning("PIL not available, image processing will be limited")
 
-#######################################################################################################################
-#
-# Constants:
 
-CHUNK_SIZE = 1024 * 1024  # 1MB chunks
-MAX_IMAGE_DIMENSION = 4096  # Maximum width or height
+CHUNK_SIZE = 1024 * 1024
+MAX_IMAGE_DIMENSION = 4096
 
-#######################################################################################################################
-#
-# Functions:
+
+class _ImageBuffer(io.BytesIO):
+    """Limit writes before retaining either a decoded chunk or an encoder's output."""
+
+    def __init__(self, limit: int) -> None:
+        super().__init__()
+        self._limit = limit
+
+    def write(self, data: Any, /) -> int:
+        if self.tell() + memoryview(data).nbytes > self._limit:
+            raise ValueError(f"Image too large: exceeds {self._limit} bytes")
+        return super().write(data)
+
+
+def _verify_image(data: bytes) -> None:
+    """Reject oversized dimensions before decoding and verify the source container."""
+    validate_image_pixel_limit(data)
+    with Image.open(io.BytesIO(data)) as image:
+        if image.width * image.height > MAX_IMAGE_PIXELS:
+            raise ValueError(f"Image too large: {image.width * image.height} pixels")
+        image.verify()
+
+
+def _transform_image(
+    data: bytes,
+    mime_type: str,
+    max_size: tuple[int, int] | None,
+    max_bytes: int,
+) -> bytes:
+    """Resize and re-encode a bounded payload on a worker thread."""
+    validate_image_pixel_limit(data)
+    with io.BytesIO(data) as source, _ImageBuffer(max_bytes) as output:
+        image = Image.open(source)
+        if image.width * image.height > MAX_IMAGE_PIXELS:
+            raise ValueError(f"Image too large: {image.width * image.height} pixels")
+        with image:
+            if max(image.size) > MAX_IMAGE_DIMENSION:
+                image.thumbnail((MAX_IMAGE_DIMENSION, MAX_IMAGE_DIMENSION), Image.Resampling.LANCZOS)
+            if max_size:
+                image.thumbnail(max_size, Image.Resampling.LANCZOS)
+            fmt = {"image/png": "PNG", "image/webp": "WEBP"}.get(mime_type, "JPEG")
+            if image.mode in ("RGB", "RGBA"):
+                image.save(output, format=fmt, optimize=True, quality=85)
+            else:
+                with image.convert("RGB") as rgb:
+                    rgb.save(output, format=fmt, optimize=True, quality=85)
+            return output.getvalue()
+
 
 async def process_image_chunked(
     image_data: bytes,
     mime_type: str,
-    max_size: Optional[tuple[int, int]] = None
+    max_size: Optional[tuple[int, int]] = None,
 ) -> AsyncIterator[bytes]:
-    """
-    Process image in chunks to avoid loading entire image into memory.
-
-    Args:
-        image_data: Raw image bytes
-        mime_type: MIME type of the image
-        max_size: Optional maximum dimensions (width, height)
-
-    Yields:
-        Processed image data chunks
-    """
-    if not PIL_AVAILABLE:
-        # If PIL not available, just yield the original data in chunks
-        for i in range(0, len(image_data), CHUNK_SIZE):
-            yield image_data[i:i + CHUNK_SIZE]
-        return
-
+    """Yield chunks after bounded off-loop transformation, or pass through without Pillow."""
+    limit = get_max_base64_bytes()
+    if len(image_data) > limit:
+        raise ValueError(f"Image too large: exceeds {limit} bytes")
     try:
-        # Load image with PIL for processing
-        validate_image_pixel_limit(image_data)
-        image = Image.open(io.BytesIO(image_data))
-        original_width, original_height = image.width, image.height
-        original_pixels = original_width * original_height
-
-        # Check pixel count before any resize so decompression work is bounded by
-        # the original payload, not the thumbnail result.
-        if original_pixels > MAX_IMAGE_PIXELS:
-            raise ValueError(f"Image too large: {original_pixels} pixels")
-
-        # Validate image dimensions
-        if image.width > MAX_IMAGE_DIMENSION or image.height > MAX_IMAGE_DIMENSION:
-            # Resize if too large
-            image.thumbnail((MAX_IMAGE_DIMENSION, MAX_IMAGE_DIMENSION), Image.Resampling.LANCZOS)
-            logger.info(
-                f"Resized large image from {original_width}x{original_height} "
-                f"to {image.width}x{image.height}"
-            )
-
-        # Check pixel count
-        if image.width * image.height > MAX_IMAGE_PIXELS:
-            raise ValueError(f"Image too large: {image.width * image.height} pixels")
-
-        # Apply max_size if specified
-        if max_size:
-            image.thumbnail(max_size, Image.Resampling.LANCZOS)
-
-        # Convert to RGB if necessary (for consistency)
-        if image.mode not in ('RGB', 'RGBA'):
-            image = image.convert('RGB')
-
-        # Save to bytes buffer
-        output = io.BytesIO()
-        format_map = {
-            'image/jpeg': 'JPEG',
-            'image/png': 'PNG',
-            'image/webp': 'WebP'
-        }
-        save_format = format_map.get(mime_type, 'JPEG')
-
-        # Use streaming save if possible
-        image.save(output, format=save_format, optimize=True, quality=85)
-        processed_data = output.getvalue()
-
-        # Yield in chunks
-        for i in range(0, len(processed_data), CHUNK_SIZE):
-            yield processed_data[i:i + CHUNK_SIZE]
-            # Small delay to prevent blocking
-            await asyncio.sleep(0)
-
-    except Exception as e:
-        logger.error(f"Error processing image: {e}")
-        raise ValueError(f"Failed to process image payload: {e}") from e
-
-
-async def decode_base64_image_chunked(
-    base64_str: str,
-    chunk_size: int = CHUNK_SIZE
-) -> AsyncIterator[bytes]:
-    """
-    Decode base64 image data in chunks to avoid memory spikes.
-
-    Args:
-        base64_str: Base64 encoded image string
-        chunk_size: Size of chunks to process
-
-    Yields:
-        Decoded image data chunks
-    """
-    # Remove data URI prefix if present
-    if ',' in base64_str:
-        base64_str = base64_str.split(',', 1)[1]
-
-    # Clean the base64 string
-    base64_str = ''.join(base64_str.split())
-
-    # Process in chunks
-    # Base64 encoding increases size by ~33%, so adjust chunk size
-    b64_chunk_size = int(chunk_size * 1.34)
-
-    remainder = ""
-    for i in range(0, len(base64_str), b64_chunk_size):
-        chunk = remainder + base64_str[i:i + b64_chunk_size]
-
-        if len(chunk) < 4:
-            remainder = chunk
-            continue
-
-        decode_len = (len(chunk) // 4) * 4
-        to_decode = chunk[:decode_len]
-        remainder = chunk[decode_len:]
-
-        if to_decode:
-            try:
-                # Strict validation: reject invalid characters or incorrect padding
-                decoded = base64.b64decode(to_decode, validate=True)
-                yield decoded
-            except Exception as e:
-                # Tightened policy: abort on invalid data rather than silently skipping
-                logger.error(f"Invalid base64 data encountered: {e}")
-                raise
-
-        # Small delay to prevent blocking
+        if PIL_AVAILABLE:
+            image_data = await run_cpu_bound_thread(_transform_image, image_data, mime_type, max_size, limit)
+    except Exception as exc:
+        raise ValueError(f"Failed to process image payload: {exc}") from exc
+    for i in range(0, len(image_data), CHUNK_SIZE):
+        yield image_data[i : i + CHUNK_SIZE]
         await asyncio.sleep(0)
 
+
+def _decoded_chunks(
+    encoded: str,
+    chunk_size: int,
+    *,
+    offset: int = 0,
+    limit: int | None = None,
+) -> Iterator[bytes]:
+    """Read complete base64 quartets without first copying the payload or all its whitespace."""
+    if chunk_size <= 0:
+        raise ValueError("Chunk size must be positive")
+    remainder = ""
+    padded = False
+    while offset < len(encoded):
+        # The last quartet can contain up to three bytes, including the first excess byte.
+        budget = chunk_size if limit is None else min(chunk_size, limit + 1)
+        width = 4 * ((budget + 2) // 3)
+        part = remainder + "".join(encoded[offset : offset + width].split())
+        offset += width
+        if padded and part:
+            raise ValueError("Invalid base64 data after padding")
+        boundary = len(part) // 4 * 4
+        remainder = part[boundary:]
+        if not boundary:
+            continue
+        block = part[:boundary]
+        decoded = base64.b64decode(block, validate=True)
+        padded = block.endswith("=")
+        if limit is not None:
+            limit -= len(decoded)
+            if limit < 0:
+                raise ValueError("Image too large: decoded size exceeds limit")
+        yield decoded
     if remainder:
-        if len(remainder) == 1:
-            logger.error("Invalid base64 data: incomplete trailing quartet")
+        if padded or len(remainder) == 1:
             raise ValueError("Invalid base64 data: incomplete trailing quartet")
-        padding = (4 - (len(remainder) % 4)) % 4
-        padded = remainder + ("=" * padding)
-        try:
-            decoded = base64.b64decode(padded, validate=True)
-            if decoded:
-                yield decoded
-        except Exception as e:
-            logger.error(f"Invalid base64 data encountered: {e}")
-            raise
+        yield base64.b64decode(remainder.ljust(4, "="), validate=True)
+
+
+async def decode_base64_image_chunked(base64_str: str, chunk_size: int = CHUNK_SIZE) -> AsyncIterator[bytes]:
+    """Decode a bare or data URL payload in blocks, tolerating whitespace and missing final padding."""
+    offset = base64_str.find(",") + 1 if base64_str.startswith("data:") else 0
+    for chunk in _decoded_chunks(base64_str, chunk_size, offset=offset):
+        yield chunk
+        await asyncio.sleep(0)
 
 
 async def validate_and_process_image_stream(
     image_stream: AsyncIterator[bytes],
     mime_type: str,
-    max_size_bytes: int
+    max_size_bytes: int,
 ) -> tuple[bool, Optional[bytes], str]:
-    """
-    Validate and process an image stream.
-
-    Args:
-        image_stream: Async iterator of image data chunks
-        mime_type: MIME type of the image
-        max_size_bytes: Maximum allowed size in bytes
-
-    Returns:
-        Tuple of (is_valid, processed_data, error_message)
-    """
-    chunks = []
-    total_size = 0
-
+    """Read an image up to the byte ceiling and verify its contents off the event loop."""
     try:
-        async for chunk in image_stream:
-            total_size += len(chunk)
-
-            # Check size limit
-            if total_size > max_size_bytes:
-                return False, None, f"Image exceeds size limit: {total_size} > {max_size_bytes}"
-
-            chunks.append(chunk)
-
-        # Combine chunks
-        image_data = b''.join(chunks)
-
-        # Validate image if PIL available
+        with _ImageBuffer(max_size_bytes) as output:
+            async for chunk in image_stream:
+                output.write(chunk)
+            data = output.getvalue()
         if PIL_AVAILABLE:
             try:
-                validate_image_pixel_limit(image_data)
-                img = Image.open(io.BytesIO(image_data))
-                img.verify()  # Verify it's a valid image
-            except Exception as e:
-                return False, None, f"Invalid image format: {e}"
+                await run_cpu_bound_thread(_verify_image, data)
+            except Exception as exc:
+                return False, None, f"Invalid image format: {exc}"
+        return True, data, ""
+    except Exception as exc:
+        return False, None, f"Error processing image stream: {exc}"
 
-        return True, image_data, ""
 
-    except Exception as e:
-        return False, None, f"Error processing image stream: {e}"
+def _process_payload(url: str, offset: int, mime_type: str, limit: int) -> bytes:
+    """Decode, verify and transform one large image within a single worker reservation."""
+    with _ImageBuffer(limit) as output:
+        for chunk in _decoded_chunks(url, CHUNK_SIZE, offset=offset, limit=limit):
+            output.write(chunk)
+        data = output.getvalue()
+    if not PIL_AVAILABLE:
+        return data
+    try:
+        _verify_image(data)
+    except Exception as exc:
+        raise ValueError(f"Invalid image format: {exc}") from exc
+    return _transform_image(data, mime_type, None, limit)
 
 
 class StreamingImageProcessor:
-    """
-    Process images with streaming to minimize memory usage.
-    """
+    """Share a per-image byte reservation until each submitted worker actually finishes."""
 
     def __init__(self, max_memory_mb: int = 100):
-        """
-        Initialize the streaming processor.
-
-        Args:
-            max_memory_mb: Maximum memory to use for processing
-        """
         self.max_memory = max_memory_mb * 1024 * 1024
         self.current_memory = 0
-        self._lock = asyncio.Lock()
+        self._lock = Lock()
+
+    def _release(self, reserved: int) -> None:
+        """Called by the pool on completion or on cancellation before execution."""
+        with self._lock:
+            self.current_memory -= reserved
 
     async def process_image_url(
         self,
         image_url: str,
-        max_size_bytes: int
+        max_size_bytes: int,
     ) -> tuple[bool, Optional[bytes], Optional[str], str]:
-        """
-        Process an image from a data URL with streaming.
-
-        Args:
-            image_url: Data URL containing the image
-            max_size_bytes: Maximum allowed size
-
-        Returns:
-            Tuple of (is_valid, image_data, mime_type, error_message)
-        """
-        if not image_url.startswith('data:'):
+        """Process a data URL without copying the entire encoded payload on the event loop."""
+        if not image_url.startswith("data:"):
             return False, None, None, "Not a data URL"
+        offset = image_url.find(",") + 1
+        if not offset:
+            return False, None, None, "Invalid data URL"
+        separator = image_url.find(";", 5, offset - 1)
+        mime_type = image_url[5 : separator if separator >= 0 else offset - 1].strip().lower()
+        if not validate_mime_type(mime_type):
+            return False, None, mime_type, f"Unsupported image MIME type: {mime_type}"
+        if not 0 < max_size_bytes <= self.max_memory:
+            return False, None, None, "Requested image exceeds memory budget"
+
+        for attempt in range(5):
+            with self._lock:
+                if self.current_memory + max_size_bytes <= self.max_memory:
+                    self.current_memory += max_size_bytes
+                    break
+            if attempt == 4:
+                return False, None, None, "Insufficient memory for processing"
+            await asyncio.sleep(0.2)
 
         try:
-            # Parse data URL
-            header, base64_data = image_url.split(',', 1)
-            mime_type = header.split(';')[0].split(':')[1].strip().lower()
-            if not validate_mime_type(mime_type):
-                return False, None, mime_type, f"Unsupported image MIME type: {mime_type}"
-
-            # Check if we have memory available (wait politely without holding the lock)
-            attempts = 0
-            while True:
-                async with self._lock:
-                    if self.current_memory + max_size_bytes <= self.max_memory:
-                        self.current_memory += max_size_bytes
-                        break
-                    if max_size_bytes > self.max_memory:
-                        return False, None, None, "Requested image exceeds memory budget"
-                attempts += 1
-                if attempts >= 5:
-                    return False, None, None, "Insufficient memory for processing"
-                await asyncio.sleep(0.2)
-
             try:
-                # Process image in chunks
-                chunks = []
-                async for chunk in decode_base64_image_chunked(base64_data):
-                    chunks.append(chunk)
-
-                image_data = b''.join(chunks)
-
-                # Validate size
-                if len(image_data) > max_size_bytes:
-                    return False, None, None, f"Image too large: {len(image_data)} bytes"
-
-                # Process image if needed
-                if PIL_AVAILABLE:
-                    try:
-                        # Validate decoded payload is actually a parseable image.
-                        validate_image_pixel_limit(image_data)
-                        with Image.open(io.BytesIO(image_data)) as img:
-                            img.verify()
-                    except Exception as e:
-                        return False, None, mime_type, f"Invalid image format: {e}"
-
-                    processed_chunks = []
-                    async for chunk in process_image_chunked(image_data, mime_type):
-                        processed_chunks.append(chunk)
-                    image_data = b''.join(processed_chunks)
-
-                return True, image_data, mime_type, ""
-
-            finally:
-                # Release memory
-                async with self._lock:
-                    self.current_memory -= max_size_bytes
-
-        except Exception as e:
-            logger.error(f"Error processing image URL: {e}")
-            return False, None, None, str(e)
+                worker = get_cpu_thread_pool().submit(_process_payload, image_url, offset, mime_type, max_size_bytes)
+            except Exception:
+                self._release(max_size_bytes)
+                raise
+            # asyncio cancellation may stop waiting without stopping Pillow. The concurrent
+            # future knows when the thread has really exited, even if its caller is gone.
+            worker.add_done_callback(lambda _: self._release(max_size_bytes))
+            data = await asyncio.wrap_future(worker)
+            return True, data, mime_type, ""
+        except Exception as exc:
+            return False, None, mime_type, str(exc)
 
     async def batch_process_images(
-        self,
-        image_urls: list[str],
-        max_size_bytes: int,
-        max_concurrent: int = 3
+        self, image_urls: list[str], max_size_bytes: int, max_concurrent: int = 3
     ) -> list[tuple[bool, Optional[bytes], Optional[str], str]]:
         """
         Process multiple images concurrently with memory management.
@@ -337,7 +247,7 @@ class StreamingImageProcessor:
         """
         semaphore = asyncio.Semaphore(max_concurrent)
 
-        async def process_with_limit(url):
+        async def process_with_limit(url: str) -> tuple[bool, Optional[bytes], Optional[str], str]:
             """Process one image URL while respecting the shared concurrency limit."""
             async with semaphore:
                 return await self.process_image_url(url, max_size_bytes)
@@ -348,6 +258,7 @@ class StreamingImageProcessor:
 
 # Global processor instance
 _image_processor = StreamingImageProcessor()
+
 
 def get_image_processor() -> StreamingImageProcessor:
     """Get the global image processor instance."""

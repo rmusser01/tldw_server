@@ -50,6 +50,7 @@ export const StarterListsModal: React.FC<StarterListsModalProps> = ({
 
   return (
     <Modal
+      rootClassName="watchlists-portal"
       open={open}
       onCancel={onClose}
       footer={null}
@@ -57,7 +58,7 @@ export const StarterListsModal: React.FC<StarterListsModalProps> = ({
       width={modalChrome.width}
       style={modalChrome.style}
       styles={modalChrome.styles}
-      title={t("watchlists:starterLists.modalTitle", "Starter Feed Lists")}
+      title={t("watchlists:starterLists.modalTitle", "Starter Packs")}
       data-testid="watchlists-starter-lists-modal"
     >
       <StarterListsBrowser

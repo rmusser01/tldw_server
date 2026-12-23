@@ -208,7 +208,8 @@ def get_cache_value(key: str) -> bytes | str | None:
     if cache is None:
         return None
     try:
-        return cache.get(key)
+        cached: bytes | str | None = cache.get(key)
+        return cached
     except _CACHE_RUNTIME_EXCEPTIONS:
         logger.debug("Optional cache read failed")
         return None
@@ -222,6 +223,11 @@ def set_cache_value(key: str, ttl: int, value: str) -> None:
             cache.setex(key, ttl, value)
         except _CACHE_RUNTIME_EXCEPTIONS:
             logger.debug("Optional cache write failed")
+
+
+def _resolve_cache_client(client: CacheClient | None) -> CacheClient | None:
+    """Use the caller's cache when supplied, otherwise resolve the configured client lazily."""
+    return client or get_cache_client()
 
 
 def cache_response(
@@ -240,7 +246,7 @@ def cache_response(
       targeted invalidation.
     """
     etag = generate_etag(payload)
-    cache = client or get_cache_client()
+    cache = _resolve_cache_client(client)
     if cache is None:
         return etag
     try:
@@ -270,7 +276,7 @@ def get_cached_response(
 
     Returns ``None`` on cache miss or when cache is disabled.
     """
-    cache = client or get_cache_client()
+    cache = _resolve_cache_client(client)
     if cache is None:
         return None
     try:
@@ -307,7 +313,7 @@ def invalidate_media_cache(
     - Prefer O(1) set-based invalidation via ``cacheidx:/api/v1/media/{id}``.
     - Fall back to SCAN-based deletion of keys matching the path pattern.
     """
-    cache = client or get_cache_client()
+    cache = _resolve_cache_client(client)
     if cache is None:
         return
     try:

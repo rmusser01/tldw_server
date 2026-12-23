@@ -5,7 +5,6 @@
 import asyncio
 import logging
 import os
-from collections.abc import Iterator
 
 #
 # Local Imports
@@ -19,6 +18,7 @@ import os as _env_os
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from contextlib import asynccontextmanager, contextmanager, suppress
 from pathlib import Path
 from typing import Any
@@ -33,15 +33,22 @@ from fastapi.routing import APIRoute
 from loguru import logger
 from starlette import status as _starlette_status
 from starlette.requests import ClientDisconnect
-from starlette.types import ASGIApp, Receive, Scope, Send
 from starlette.staticfiles import StaticFiles
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from tldw_Server_API.app.core.startup_logging import (
+    startup_api_key_log_value as _startup_api_key_log_value,
+)
+from tldw_Server_API.app.core.startup_logging import startup_log_level as _startup_log_level
+
+# Filter messages emitted while importing services, before the permanent sinks exist.
+_log_level = _startup_log_level()
+with suppress(ValueError):  # Loguru's default sink may already be gone on reload.
+    logger.remove(0)
+    logger.add(sys.stderr, level=_log_level)
 
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
 from tldw_Server_API.app.core.config_sections.auth import load_auth_config
-from tldw_Server_API.app.core.startup_logging import (
-    normalize_startup_log_level as _normalize_startup_log_level,
-    startup_api_key_log_value as _startup_api_key_log_value,
-)
 from tldw_Server_API.app.core.Logging.access_log_middleware import (
     redact_access_log_message as _redact_access_log_message,
 )
@@ -775,7 +782,6 @@ def _unwrap_stderr(stream):
 
 # Reset Loguru and configure a single, thread-safe sink
 logger.remove()
-_log_level = _normalize_startup_log_level(_early_os.getenv("LOG_LEVEL"))
 _force_color = _shared_env_flag_enabled("FORCE_COLOR") or _shared_env_flag_enabled("PY_COLORS")
 _sink_choice = _early_os.getenv("LOG_STREAM", "stderr").lower()
 _stderr = _unwrap_stderr(sys.__stderr__ or sys.stderr)
@@ -2051,7 +2057,7 @@ from tldw_Server_API.app.api.v1.utils.exception_handlers import (  # noqa: E402,
     global_unhandled_exception_handler as _global_handler,
     tts_public_http_exception_handler as _tts_public_http_handler,
 )
-from tldw_Server_API.app.core.exceptions import ChatConfigurationError, TTSPublicHTTPException  # noqa: E402
+from tldw_Server_API.app.core.exceptions import ChatConfigurationError, TTSPublicHTTPException
 
 
 def _run_startup_config_validation() -> None:

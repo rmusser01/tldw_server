@@ -286,7 +286,10 @@ class HealthChecker:
     async def _check_cache_health(self) -> ComponentHealth:
         """Check cache system health"""
         try:
-            cache = get_multi_tier_cache()
+            policy = getattr(getattr(self, "config", None), "cache", None)
+            cache = get_multi_tier_cache(policy) if policy is not None else get_multi_tier_cache()
+            if cache is None:
+                return ComponentHealth(name="cache", status=HealthStatus.HEALTHY, message="Cache disabled")
             stats = cache.get_statistics()
 
             # Check L1 cache
