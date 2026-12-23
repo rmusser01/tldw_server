@@ -30,8 +30,10 @@ def owner_config(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-async def search_store(owner_config):
+async def search_store(owner_config, monkeypatch):
     """Publish native rows with independent route facts and no provider calls."""
+    # These vectors have no Media rows. The delivery test covers edited sources against both databases.
+    monkeypatch.setattr(journal, "proofs_match_sources", lambda *_: True)
     adapter = ChromaDBAdapter(VectorStoreConfig(
         store_type=VectorStoreType.CHROMADB, connection_params={}, embedding_dim=2, user_id=OWNER,
     ))
