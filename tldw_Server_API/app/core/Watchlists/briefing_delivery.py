@@ -15,6 +15,7 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.Collections.output_files import resolve_output_path_for_user
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.Notifications import NotificationsService
 from tldw_Server_API.app.core.Watchlists.audio_artifact_projection import (
@@ -26,7 +27,6 @@ from tldw_Server_API.app.core.Watchlists.briefing_delivery_state import (
     aggregate_delivery_stage,
     aggregate_delivery_status,
 )
-from tldw_Server_API.app.services.outputs_service import _resolve_output_path_for_user
 
 _EXTERNAL_ADAPTERS = ("email", "chatbook")
 
@@ -291,7 +291,7 @@ def _output_content(user_id: int, output: Any) -> str:
     storage_path = str(getattr(output, "storage_path", None) or "").strip()
     if not storage_path:
         raise BriefingArtifactsNotReadyError("briefing_text_artifact_missing")
-    path: Path = _resolve_output_path_for_user(user_id, storage_path)
+    path: Path = resolve_output_path_for_user(user_id, storage_path)
     try:
         return path.read_text(encoding="utf-8")
     except (OSError, UnicodeError) as exc:
@@ -606,7 +606,8 @@ def _mirror_audio_skip(watchlists_db: Any, *, user_id: int, run_id: int, reason:
 
         run = watchlists_db.get_run(run_id)
         stats = _json_object(getattr(run, "stats_json", None))
-        audio = stats.get("audio") if isinstance(stats.get("audio"), dict) else {}
+        raw_audio = stats.get("audio")
+        audio = raw_audio if isinstance(raw_audio, dict) else {}
         projection = {
             **audio,
             "run_id": run_id,
@@ -615,7 +616,7 @@ def _mirror_audio_skip(watchlists_db: Any, *, user_id: int, run_id: int, reason:
             "audio_request_id": stats.get("audio_request_id") or audio.get("audio_request_id"),
         }
         mirror_audio_projection(watchlists_db, CollectionsDatabase.for_user(user_id), run, projection, user_id=user_id)
-    except (*_PROJECTION_NONCRITICAL_EXCEPTIONS, DatabaseError, sqlite3.Error) as exc:
+    except (_PROJECTION_NONCRITICAL_EXCEPTIONS + (DatabaseError, sqlite3.Error)) as exc:
         # The Scheduler task must still complete as skipped, or the dependent delivery task never runs.
         logger.warning("Watchlists audio: could not show the skip of run {} ({})", run_id, type(exc).__name__)
 

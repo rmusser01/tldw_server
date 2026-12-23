@@ -298,10 +298,9 @@ describe("SourcesTab constrained management", () => {
     expect(screen.getByLabelText("Filter by tag")).toBeInTheDocument()
     expect(screen.getByLabelText("Filter by type")).toBeInTheDocument()
     expect(await screen.findByRole("button", { name: "Group filter Advisories" })).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Show advanced details" })).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Refresh" })).toBeInTheDocument()
+    expect(screen.getByTestId("watchlists-sources-tools-menu")).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Import OPML" })).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Add Source" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Add Feed" })).toBeInTheDocument()
 
     const card = screen.getByTestId("watchlists-source-card-101")
     expect(within(card).getByText("CISA KEV RSS")).toBeInTheDocument()

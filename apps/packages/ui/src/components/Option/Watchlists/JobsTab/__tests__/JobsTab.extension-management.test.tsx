@@ -242,7 +242,7 @@ describe("JobsTab constrained management", () => {
     expect(within(card).getByText("Last run")).toBeInTheDocument()
     expect(within(card).getByText("Next run")).toBeInTheDocument()
     expect(within(card).getByRole("button", { name: "Toggle active for Healthcare ransomware monitor" })).toBeInTheDocument()
-    expect(within(card).getByRole("button", { name: "Run Now" })).toBeInTheDocument()
+    expect(within(card).getByRole("button", { name: "Run Healthcare ransomware monitor now" })).toBeInTheDocument()
     expect(within(card).getByRole("button", { name: "Preview Healthcare ransomware monitor" })).toBeInTheDocument()
     expect(within(card).getByRole("button", { name: "Edit Healthcare ransomware monitor" })).toBeInTheDocument()
     expect(within(card).getByRole("button", { name: "Delete Healthcare ransomware monitor" })).toBeInTheDocument()

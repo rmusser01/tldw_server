@@ -253,7 +253,7 @@ describe("SettingsTab contextual help", () => {
     expect(
       links.some((link) => link.getAttribute("href") === WATCHLISTS_HELP_DOCS.claimClusters)
     ).toBe(true)
-    expect(screen.getByTestId("settings-notifications-link")).toHaveAttribute("href", "/notifications")
+    expect(screen.getByTestId("settings-notifications-link")).toHaveAttribute("href", "#/notifications")
   })
 
   it("renders settings guidance with design-system Alert primitives", async () => {
@@ -268,18 +268,11 @@ describe("SettingsTab contextual help", () => {
     const alerts = Array.from(
       container.querySelectorAll('[data-ds-component="Alert"]')
     )
-    expect(alerts).toHaveLength(2)
+    expect(alerts).toHaveLength(1)
     expect(
       alerts.some((alert) =>
         within(alert as HTMLElement).queryByText(
           "Set on the server by an administrator."
-        )
-      )
-    ).toBe(true)
-    expect(
-      alerts.some((alert) =>
-        within(alert as HTMLElement).queryByText(
-          "Choose a monitor to turn tracked topics on or off."
         )
       )
     ).toBe(true)
@@ -320,111 +313,21 @@ describe("SettingsTab contextual help", () => {
     expect(screen.queryByText("Advanced (direct forms)")).not.toBeInTheDocument()
   })
 
-  it("renders tracked-topic subscriptions as constrained cards instead of a table", async () => {
-    setViewport(420)
-    mocks.fetchWatchlistJobsMock.mockResolvedValue({
-      items: [{ id: 17, watchlist_id: 42, name: "CVE monitor" }],
-      total: 1,
-      has_more: false
-    })
-    mocks.fetchClaimClustersMock.mockResolvedValue([
-      {
-        id: 44,
-        summary: "OpenSSL vulnerability cluster",
-        canonical_claim_text: "OpenSSL advisory",
-        member_count: 7,
-        updated_at: "2026-02-24T12:00:00Z"
-      }
-    ])
-    mocks.fetchJobClaimClustersMock.mockResolvedValue([{ cluster_id: 44 }])
-
+  it("links to Alerts Tracked topics instead of duplicating the cluster subscription table", async () => {
     render(<SettingsTab />)
 
-    await waitFor(() => {
-      expect(screen.getByTestId("settings-clusters-constrained-list")).toBeInTheDocument()
-    })
-
+    expect(await screen.findByTestId("settings-tracked-topics-link-card")).toBeInTheDocument()
+    expect(screen.queryByTestId("settings-tracked-topics-card")).not.toBeInTheDocument()
     expect(screen.queryByTestId("settings-clusters-table")).not.toBeInTheDocument()
-    expect(screen.getByText("OpenSSL vulnerability cluster")).toBeInTheDocument()
-    expect(
-      screen.getByRole("switch", { name: /Toggle subscription for OpenSSL vulnerability cluster/i })
-    ).toBeInTheDocument()
+    expect(screen.getByTestId("settings-open-tracked-topics")).toBeInTheDocument()
   })
 
-  it("scopes monitor lookup to selectedWatchlistId and keeps cleared monitor selection null", async () => {
-    mocks.fetchWatchlistJobsMock.mockResolvedValue({
-      items: [
-        { id: 17, watchlist_id: 42, name: "Watchlist 42 Monitor" },
-        { id: 99, watchlist_id: 99, name: "Other Watchlist Monitor" }
-      ],
-      total: 2,
-      has_more: false
-    })
-
-    render(<SettingsTab />)
-
-    await waitFor(() => {
-      expect(mocks.fetchWatchlistJobsMock).toHaveBeenCalledWith(
-        { watchlist_id: 42, page: 1, size: 200 },
-        expect.any(AbortSignal)
-      )
-    })
-
-    const monitorSelect = screen.getByTestId("settings-monitor-select") as HTMLSelectElement
-    await waitFor(() => expect(monitorSelect.value).toBe("17"))
-    expect(within(monitorSelect).queryByRole("option", { name: "Other Watchlist Monitor" })).toBeNull()
-
-    // Explicitly clearing should keep selection empty rather than snapping back to jobs[0].
-    fireEvent.change(monitorSelect, { target: { value: "" } })
-    await waitFor(() => expect(monitorSelect.value).toBe(""))
-    expect(
-      screen.getByText("Choose a monitor to turn tracked topics on or off.")
-    ).toBeInTheDocument()
-  })
-
-  it("debounces tracked topic cluster search by 300ms", async () => {
-    render(<SettingsTab />)
-
-    await waitFor(() => {
-      expect(mocks.fetchClaimClustersMock).toHaveBeenCalledTimes(1)
-    })
-
-    mocks.fetchClaimClustersMock.mockClear()
-    const searchInput = screen.getByTestId("settings-clusters-search")
-
-    fireEvent.change(searchInput, { target: { value: "o" } })
-    fireEvent.change(searchInput, { target: { value: "op" } })
-    fireEvent.change(searchInput, { target: { value: "openssl" } })
-
-    expect(mocks.fetchClaimClustersMock).not.toHaveBeenCalled()
-
-    await waitFor(
-      () => {
-        expect(mocks.fetchClaimClustersMock).toHaveBeenCalledTimes(1)
-        expect(mocks.fetchClaimClustersMock).toHaveBeenCalledWith(
-          { limit: 200, offset: 0, keyword: "openssl" },
-          expect.any(AbortSignal)
-        )
-      },
-      { timeout: 1500 }
-    )
-  })
-
-  it("renders Tracked topics independently even when getWatchlistSettings fails", async () => {
+  it("renders Tracked topics link card even when getWatchlistSettings fails", async () => {
     mocks.getWatchlistSettingsMock.mockRejectedValue(new Error("settings offline"))
-    mocks.fetchClaimClustersMock.mockResolvedValue([
-      {
-        id: 55,
-        summary: "Kernel security cluster",
-        member_count: 3,
-        updated_at: "2026-02-24T12:00:00Z"
-      }
-    ])
 
     render(<SettingsTab />)
 
     expect(await screen.findByText("Settings unavailable")).toBeInTheDocument()
-    expect(await screen.findByTestId("settings-tracked-topics-card")).toBeInTheDocument()
-    expect(await screen.findByText("Kernel security cluster")).toBeInTheDocument()
+    expect(await screen.findByTestId("settings-tracked-topics-link-card")).toBeInTheDocument()
   })
 })
