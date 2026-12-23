@@ -1260,6 +1260,23 @@ def post_character_turn(
         raise CharacterTurnWriteError(role) from exc
 
 
+def _finish_message_batch(
+    db: CharactersRAGDB,
+    conversation_id: str,
+    owner_user_id: int | str | None,
+) -> None:
+    """Refresh conversation metadata and request tagging once after successful posts."""
+    _bump_conversation_metadata(db, conversation_id)
+    if owner_user_id is None:
+        return
+    try:
+        from tldw_Server_API.app.core.Chat.conversation_enrichment import schedule_auto_tagging
+
+        schedule_auto_tagging(db, conversation_id, owner_user_id=owner_user_id)
+    except _CHAR_CHAT_NONCRITICAL_EXCEPTIONS as exc:
+        logger.debug("Auto-tagging trigger skipped for conversation {}: {}", conversation_id, exc)
+
+
 def _character_message_payload(
     conversation_id: str,
     character_name: str,
@@ -1408,8 +1425,9 @@ def post_message_to_conversation(
     owner_user_id: int | str | None = None,
     *,
     metadata_extra: dict[str, Any] | None = None,
+    defer_conversation_update: bool = False,
 ) -> Optional[str]:
-    """Post a new message to a specified conversation."""
+    """Post a message. Batch importers may defer the final update to _finish_message_batch."""
 
     msg_payload = _character_message_payload(
         conversation_id,
@@ -1469,7 +1487,8 @@ def post_message_to_conversation(
                 sender_name,
                 conversation_id,
             )
-            _after_character_commit(db, conversation_id, owner_user_id)
+            if not defer_conversation_update:
+                _finish_message_batch(db, conversation_id, owner_user_id)
         else:
             logger.error(
                 "Failed to post message from '{}' to conversation {} (DB returned no ID without error).",
