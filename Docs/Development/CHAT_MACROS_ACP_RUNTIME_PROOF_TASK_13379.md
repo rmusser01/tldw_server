@@ -270,6 +270,31 @@ Verification (on commit `70acc1830f`):
   all 7 changed test files (`-s B101`); `git diff --check origin/dev...HEAD`
   clean.
 
+## Stage 5 Release Verification Status
+
+Stage 5 binds the historical Stage 1 live proof above (`docker_linux_arm64_landlock`,
+`opencode 1.19.6`, `launch_fingerprint`:
+`a9629447739eda0a2b0c08dd7a7e56b13f1d20b41e16fc06473262dbe7a5af27`) to the
+completed Stage 1–5 codebase on branch `feat/chat-macros-acp-stage5`:
+
+- **Production enablement remains fail-closed:** Zero production
+  `MacroRuntimeProfile` instances are registered or enabled in
+  `tldw_Server_API/app/`, `get_acp_linked_session_service()` returns `None`,
+  and `Config_Files/config.txt` ships no positive default linked capacity caps.
+- **Host platform limitation:** The live Linux arm64 Landlock runtime proof
+  cannot be re-run directly on the macOS Darwin development host. Enabling any
+  production `MacroRuntimeProfile` on Linux requires re-running the pinned live
+  proof harness on that exact target version, binary digest, image, and
+  configuration per [ADR-136](../ADR/136-chat-macros-acp-history-only-restore.md).
+- **Automated release verification:** Stage 5 adds the stateful Hypothesis
+  `RuleBasedStateMachine` (`test_acp_lifecycle_properties.py`) and the
+  crash-window plus multi-cycle public-route integration suite
+  (`test_acp_retention_lifecycle.py`), alongside existing harness, AuthNZ,
+  isolation-policy, owner-transport, OpenAPI contract, and frontend checks.
+  See the Stage 5 verification report (`task-10-report.md` in the branch SDD
+  directory) for exact test commands, Bandit JSON breakdowns, and static-gate
+  outcomes.
+
 ## Stage 1 Reproducibility & Re-Verification Rules
 
 1. Any change to the pinned agent binary, runner build/version, container

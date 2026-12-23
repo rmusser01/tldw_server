@@ -119,7 +119,8 @@ The REST API is exposed under `/api/v1/chat/macros`:
 - `PUT /api/v1/chat/macros/settings/output-profiles`: atomically replace only
   output profiles, preserving other current settings.
 - `POST /api/v1/chat/macros/run`: create and enqueue a macro run.
-- `GET /api/v1/chat/macros/runs/{run_id}`: read run and branch detail.
+- `GET /api/v1/chat/macros/runs/{run_id}`: read run and branch detail (with sanitized ACP lifecycle projections).
+- `POST /api/v1/chat/macros/runs/{run_id}/branches/{branch_id}/open-acp`: admit or converge a governed Jobs-backed history-only ACP restore.
 - `POST /api/v1/chat/macros/runs/{run_id}/cancel`: request cancellation.
 
 Previously stored empty section lists fall back to default sections on read,
@@ -139,9 +140,43 @@ pending run.
 The current Jobs worker builds a `ChatMacroExecutor`, runs chat-native branches
 through the canonical async LLM provider service, and supports cancellation,
 branch/run status persistence, final output persistence, and idempotent
-post-back. ACP-specific fork execution remains capability-gated and falls back
-to chat-native execution when the macro allows it. ACP fork-retention controls
-are not yet exposed in the v1.1 manager.
+post-back.
+
+### ACP Branch Execution And Governed Restore (`TASK-13379` / `ADR-136`)
+
+- **Frozen admission:** Dispatch freezes `supplied_args`, resolved retention
+  intent (`resolve_retention_intent`), and an owner-verified plain-text
+  `SourceCut` before enqueueing background execution.
+- **Branch execution (`acp_branch_runner.py`):** Runs each `acp_fork` branch
+  in an isolated, prompt-only linked ACP child session through
+  `ACPLinkedSessionService`, captures streamed text durably before verified
+  stop, keeps the parent session untouched, and preserves original
+  `branch.output_text` immutably across later continuations.
+- **Governed Jobs-backed restore (`acp_restore.py`):**
+  `POST /api/v1/chat/macros/runs/{run_id}/branches/{branch_id}/open-acp`
+  enforces current owner/branch authorization, precondition checks
+  (`expected_generation`, `expected_history_revision`), fail-closed
+  `chat_macros.open_acp` Resource Governor policy (including `RG_POLICY_STORE=db`
+  without YAML fallback), and receipt-derived Jobs idempotency keys. Workers
+  execute `chat_macro_acp_open` and bounded, stop-only
+  `chat_macro_acp_reconcile` jobs; `GET /runs/{run_id}` remains strictly
+  read-only and omits `cleanup_handle`, permission snapshots, and raw
+  transcripts.
+- **Purged-session projection:** When the backing ACP session row has been
+  reclaimed while `acp_history_status` is still `"saved"` (for example after
+  lowering retention or when `acp_history_expires_at` is unset),
+  `sync_branch_projection_from_acp` and `project_branch_lifecycle` derive
+  `"expired"` if `acp_history_expires_at` has elapsed and `"unavailable"`
+  otherwise, returning `409 history_not_restorable` instead of `404`.
+- **Capacity and fail-closed certification boundary:** Enabling linked ACP
+  requires positive finite owner/global `LinkedCapacityLimits` (no positive
+  defaults are shipped in `Config_Files/config.txt`) and a reviewed
+  `MacroRuntimeProfile` matching the measured `launch_fingerprint`. Currently
+  `get_acp_linked_session_service()` defaults to `None` and zero production
+  profiles are enabled in `tldw_Server_API/app/`.
+- **WebUI:** `/settings/chat-macros` supports guided round-trip and user
+  defaults for `retain_scratch_branches`, and `MacroRunDetailDrawer` surfaces
+  sanitized lifecycle state, disabled actions, and restore polling.
 
 ## Security And Path Safety
 
@@ -154,7 +189,9 @@ are not yet exposed in the v1.1 manager.
 
 ## Deferred Scope
 
-The v1.1 authoring workflow deliberately defers supporting-file import/export
-bundles, ACP fork-retention UI, foreground execution, and additional built-in
-presets. These gaps do not relax validation, ownership, path-safety, or
-background-job requirements for the functionality that is available now.
+The authoring workflow deliberately defers supporting-file import/export
+bundles, foreground execution, and additional built-in presets. Production ACP
+macro runtime profiles also remain disabled until re-certified on the target
+Linux deployment. These gaps do not relax validation, ownership, path-safety,
+fail-closed governance, or background-job requirements for the functionality
+that is available now.
