@@ -283,6 +283,7 @@ for (const [layout, viewport] of LAYOUTS) {
     ).toBeVisible()
     await expect(explorer.getByText("Different population", { exact: true }).first()).toBeVisible()
     await expect(explorer.getByText("Direct conflict", { exact: true }).first()).toBeVisible()
+    await expect(explorer.getByText(/^Neither source states: definition\./)).toBeVisible()
     await expect(explorer.getByText("No position found", { exact: true })).toBeVisible()
     await expect(explorer.getByText("“Trainees completed 8% fewer tasks per hour remotely.”")).toBeVisible()
     await expectNoOverflow(page)

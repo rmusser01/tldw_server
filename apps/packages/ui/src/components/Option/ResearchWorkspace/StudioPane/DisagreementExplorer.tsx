@@ -83,7 +83,7 @@ const text = {
     different_question: "The findings answer different questions.",
     unsupported: "At least one finding could not be confirmed in its source.",
     scope_differs: "The findings cover different things, so they can both be true.",
-    scope_unknown: "Important details are missing, so this cannot be decided.",
+    scope_unknown: "A source leaves out an important detail, or it could not be confirmed, so this cannot be decided.",
     direction_unclear: "The direction of a finding is unclear.",
     opposite_findings: "Comparable findings point in opposite directions.",
     compatible_findings: "Comparable findings point the same way. Their size may still differ."
@@ -1157,6 +1157,7 @@ const Pair = React.memo(function Pair({
   relabel: (relation: Relation, event: Click) => void
 }) {
   const { say, of } = useText()
+  const what = relation.unknown.map((d) => of("dimension", d).toLocaleLowerCase()).join(", ")
   return (
     <>
       <div className="flex flex-wrap items-center gap-2">
@@ -1174,13 +1175,18 @@ const Pair = React.memo(function Pair({
         <span className="font-medium">{name(right.source_id)}:</span> {right.assertion}
       </p>
       <p className="text-text-muted">{of("explanation", relation.explanation)}</p>
-      {relation.unknown.length > 0 && (
-        <p>
-          {say("unknown", "Unknown: {{what}}", {
-            what: relation.unknown.map((d) => of("dimension", d).toLocaleLowerCase()).join(", ")
-          })}
-        </p>
-      )}
+      {what &&
+        (["opposite_findings", "compatible_findings"].includes(relation.explanation) ? (
+          <p className="text-warn">
+            {say(
+              "leftOut",
+              "Neither source states: {{what}}. Check that both findings mean the same thing.",
+              { what }
+            )}
+          </p>
+        ) : (
+          <p>{say("unknown", "Unknown: {{what}}", { what })}</p>
+        ))}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-text-muted">
           {relation.label === relation.machine_label

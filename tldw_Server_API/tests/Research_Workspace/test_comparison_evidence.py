@@ -169,6 +169,55 @@ def test_a_yes_or_no_answer_has_no_unit_or_denominator():
     assert compare(left, _position("b", "no", scope=replace(scope, period=None))).label == "unresolved"
 
 
+def _silent(position, *names, gap="not_stated"):
+    """The same finding when its source leaves these details out."""
+    kept = tuple(item for item in position.scope_passages if item[0] not in names)
+    scope = replace(position.scope, **dict.fromkeys(names))
+    return replace(position, scope=scope, scope_passages=kept, scope_gaps=tuple((name, gap) for name in names))
+
+
+@pytest.mark.parametrize(("other", "label"), [("decrease", "direct_conflict"), ("no_change", "agreement")])
+def test_a_detail_that_neither_source_states_is_named_but_does_not_block(other, label):
+    left = _silent(_position("a", "increase" if label == "direct_conflict" else other), "period", "unit")
+    right = _silent(_position("b", other), "period", "unit")
+    relation = compare(left, right)
+    assert (relation.label, relation.unknown) == (label, ("period", "unit"))
+    assert relation == compare(right, left)
+
+
+def test_a_detail_that_only_one_source_states_still_blocks():
+    """'Use fell by 5%' may be about any building, so it cannot contradict a rise in building R."""
+    full, vague = _position("a"), _silent(_position("b", "decrease"), "period", "method")
+    relation = compare(full, vague)
+    assert (relation.label, relation.explanation) == ("unresolved", "scope_unknown")
+    assert relation.unknown == ("method", "period")
+    assert relation == compare(vague, full)
+
+
+@pytest.mark.parametrize("gap", ["not_confirmed", "not_checked", None])
+def test_only_a_detail_that_is_known_to_be_missing_is_let_through(gap):
+    """The text may give a detail that a failed or refused check left out, and it may differ."""
+    left = _silent(_position("a"), "period")
+    right = _silent(_position("b", "decrease"), "period", gap=gap or "not_stated")
+    if gap is None:
+        right = replace(right, scope_gaps=())
+    assert compare(left, right).label == compare(right, left).label == "unresolved"
+
+
+def test_a_known_difference_outranks_a_detail_that_neither_source_states():
+    left = _silent(_position("a"), "period")
+    right = _silent(_position("b", "decrease", scope=replace(SCOPE, population="trainees")), "period")
+    relation = compare(left, right)
+    assert (relation.label, relation.tags, relation.unknown) == ("context_difference", ("population",), ("period",))
+
+
+def test_two_findings_need_something_in_common():
+    """The owner ruled the setting out, which says nothing about either source."""
+    left, right = (_silent(_position(key, way), *KNOWN) for key, way in (("a", "yes"), ("b", "no")))
+    assert left.scope.setting == right.scope.setting == NOT_APPLICABLE
+    assert (compare(left, right).label, compare(left, right).explanation) == ("unresolved", "scope_unknown")
+
+
 def test_pair_limit_reports_what_was_not_compared():
     positions = tuple(_position(str(i)) for i in range(5))
     result = relate(positions, limit=4)
@@ -752,6 +801,42 @@ async def test_text_that_cannot_be_stored_is_replaced(selection, judge):
 
 
 @pytest.mark.asyncio
+async def test_two_whole_sources_that_leave_a_detail_out_can_conflict(selection, judge):
+    answers = {
+        "left": _reply(_item("increase", period="unknown")),
+        "right": _reply(_item("decrease", period="unknown")),
+    }
+    result = await _extract(selection, answers, judge)
+    assert {p.scope_gaps for p in result.positions} == {(("period", "not_stated"),)}
+    (relation,) = relate(result.positions).relations
+    assert (relation.label, relation.unknown) == ("direct_conflict", ("period",))
+
+
+@pytest.mark.asyncio
+async def test_a_detail_missing_near_a_finding_may_stand_elsewhere_in_a_long_source(selection, judge, monkeypatch):
+    monkeypatch.setattr(evidence, "WINDOW", 200)
+    monkeypatch.setattr(evidence, "OVERLAP", 20)
+    for mid in (1, 2):
+        selection.rows[mid]["content"] += f" More text {mid}." * 30
+    answers = {
+        "left": _reply(_item("increase", period="unknown")),
+        "right": _reply(_item("decrease", period="unknown")),
+    }
+    result = await _extract(selection, answers, judge)
+    assert {dict(p.scope_gaps)["period"] for p in result.positions} == {"not_checked"}
+    assert {r.label for r in relate(result.positions).relations} == {"unresolved"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [7, "x" * 201, ["2025"]])
+async def test_an_unreadable_scope_answer_is_not_a_missing_detail(selection, judge, answer):
+    broken = {"value": answer, "quote": "2025"}
+    answers = {"left": _reply(_item("increase", period=broken)), "right": _reply(_item("decrease", period=broken))}
+    result = await _extract(selection, answers, judge)
+    assert {p.scope_gaps for p in result.positions} == {(("period", "not_confirmed"),)}
+
+
+@pytest.mark.asyncio
 async def test_unusable_model_fields_stay_unknown(selection, judge):
     odd = _item("sideways", population="", unit=7, period="x" * 201, denominator="unknown")
     result = await _extract(selection, {**OPPOSED, "left": _reply(odd)}, judge)
@@ -1213,7 +1298,7 @@ def test_repeated_words_are_found_quickly():
     quote = "a " * 239 + "a"
     reply = _reply(*[_item("increase", **{name: _said("a", quote) for name in KNOWN})] * 30)
     started = time.perf_counter()
-    found, complete = evidence._read_reply(reply, "left", QUESTION, SCOPE, 0, "a " * 12_000)
+    found, complete = evidence._read_reply(reply, "left", QUESTION, SCOPE, 0, "a " * 12_000, True)
     assert time.perf_counter() - started < 3
     assert len(found) == 30 and complete
 

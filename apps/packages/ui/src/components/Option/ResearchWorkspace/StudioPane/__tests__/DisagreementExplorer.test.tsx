@@ -141,6 +141,9 @@ it("shows every source, the exact words and what is unknown, and only reads whil
   expect(card.getByText("Only 40 trainees took part.")).toBeVisible()
   expect(card.getByText("Definition: not stated in the source")).toBeVisible()
   expect(pair("A", "C").getByText("Direct conflict", { exact: true })).toBeVisible()
+  expect(
+    pair("A", "C").getByText("Neither source states: definition. Check that both findings mean the same thing.")
+  ).toBeVisible()
   expect(pair("A", "B").getByText("Different population", { exact: true })).toBeVisible()
   expect(pair("A", "B").getByText("Unknown: definition")).toBeVisible()
   expect(pair("A", "B").getByText("Suggested by the check. Not reviewed.")).toBeVisible()

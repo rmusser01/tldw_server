@@ -153,7 +153,7 @@ def resolve_selection(db: Any, media_db: Any, workspace_id: str, source_ids: tup
     policy = digest(
         canonical(
             [
-                "comparison-v3",
+                "comparison-v4",
                 digest(_SYSTEM),
                 digest(canonical(_SCHEMA)),
                 provider,
@@ -300,9 +300,12 @@ class _Candidate:
 
 
 def _anchored_scope(
-    entry: dict, asked: Scope, shown: tuple[str, list[int]], start: int
+    entry: dict, asked: Scope, shown: tuple[str, list[int]], start: int, whole: bool
 ) -> tuple[Scope, dict[str, tuple[tuple[int, int], ...]], dict[str, Gap]]:
-    """Keep stated values the excerpt really words. The owner decides which dimensions do not apply."""
+    """Keep stated values the excerpt really words. The owner decides which dimensions do not apply.
+
+    Only an excerpt that is the whole source can show that the source does not state a detail.
+    """
     values: dict[str, str | None] = {}
     anchors: dict[str, tuple[tuple[int, int], ...]] = {}
     gaps: dict[str, Gap] = {}
@@ -311,9 +314,11 @@ def _anchored_scope(
             values[name] = NOT_APPLICABLE
             continue
         answer = entry.get(name)
-        value, quote = (_known(answer.get("value")), answer.get("quote")) if isinstance(answer, dict) else (None, None)
+        said, quote = (answer.get("value"), answer.get("quote")) if isinstance(answer, dict) else (None, None)
+        value = _known(said)
         if value is None:
-            gaps[name] = "not_stated"
+            missing = said is None or (isinstance(said, str) and _MISSING.fullmatch(_clean(said)))
+            gaps[name] = ("not_stated" if whole else "not_checked") if missing else "not_confirmed"
             continue
         places = _places(shown, start, quote)
         # "2025" is not what "in 2024" says, however close the two are.
@@ -390,7 +395,7 @@ def _windows(text: str) -> tuple[list[tuple[int, str]], bool]:
 
 
 def _read_reply(
-    reply: Any, key: str, question: str, scope: Scope, start: int, excerpt: str
+    reply: Any, key: str, question: str, scope: Scope, start: int, excerpt: str, whole: bool
 ) -> tuple[list[_Candidate], bool] | None:
     """Turn one window's reply into candidates and say whether that is all of them. None means unreadable."""
     try:
@@ -408,7 +413,7 @@ def _read_reply(
             complete = False
             continue
         direction = entry.get("direction")
-        stated, anchors, gaps = _anchored_scope(entry, scope, shown, start)
+        stated, anchors, gaps = _anchored_scope(entry, scope, shown, start, whole)
         position = Position(
             id=str(uuid4()),
             source_id=key,
@@ -459,7 +464,7 @@ async def _search(
         except Exception as exc:
             raise _SearchFailed from exc
         # Finding every quote takes a moment, and the API may share this event loop.
-        return await asyncio.to_thread(_read_reply, reply, key, question, scope, start, excerpt)
+        return await asyncio.to_thread(_read_reply, reply, key, question, scope, start, excerpt, len(windows) == 1)
 
     # ponytail: one window at a time. Run them concurrently under the Jobs limits if long sources prove slow.
     # ponytail: scope is found only in the same 24,000-character window as its finding. Widen WINDOW or add a

@@ -85,7 +85,7 @@ export const current = {
   ],
   relations: [
     relation([A, B], "context_difference", "scope_differs", ["population"], ["definition"]),
-    relation([A, C], "direct_conflict", "opposite_findings", [], []),
+    relation([A, C], "direct_conflict", "opposite_findings", [], ["definition"]),
     relation([B, C], "context_difference", "scope_differs", ["population"], ["definition"])
   ],
   skipped_pairs: 0,

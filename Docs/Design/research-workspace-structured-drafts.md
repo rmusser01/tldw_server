@@ -44,7 +44,11 @@ A and C can both support a statement about what each author reported. Neither es
 
 1. Missing independent support, incomplete evidence, unmapped status or unknown proposition → `unresolved`. No matching proposition anywhere → “No comparable positions in this selection.” Do not infer consensus from silence.
 2. Collect known material differences as tags. Population, geography, baseline, measure, unit and denominator explain different scope. Different observation periods explain possible change over time. Different definitions and methods explain measurement differences. Return `context_difference` with all known tags. Preserve other unknowns. A date difference alone never proves a trend.
-3. If required dimensions remain unknown, or the relation is uncertain, return `unresolved`. Decide applicability by proposition type. A binary vote has no denominator. A rate with an unknown denominator has missing information.
+3. If a detail that blocks remains unknown, or the relation is uncertain, return `unresolved`. Decide applicability by proposition type. A binary vote has no denominator.
+   - **Blocks:** only one source states the detail, or it could not be confirmed or checked. “Use fell by 5%” may be about any building, so it cannot contradict a rise in building R.
+   - **Warns:** neither source states it. The label stays and names the detail beside it.
+   - **Also blocks:** the two texts share no stated detail at all.
+   - **Why:** the owner chose a warning over a block on 2026-12-23 (TASK-17734). Real texts rarely state all nine details. When every gap blocked, not one of the ten true conflicts in the frozen evaluation could be found. Warning about every gap would instead call three of its ambiguous pairs conflicts.
 4. Comparable, grounded and mutually exclusive findings → `direct_conflict`. Explicitly compatible findings → `agreement`. Two same-sign estimates alone do not establish agreement about magnitude. Preserve the original label and uncertainty separately from any reviewer correction.
 
 ## Private versions and corrections

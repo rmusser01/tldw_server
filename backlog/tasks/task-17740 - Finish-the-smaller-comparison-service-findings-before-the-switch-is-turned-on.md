@@ -28,6 +28,7 @@ Left over from the independent review of TASK-17738. None of these can install a
 - [ ] #8 After a workspace switch the comparison screen stays closed until the owner opens it.
 - [ ] #9 Choosing the suggested label again counts as the owner's decision and is not shown as not reviewed.
 - [ ] #10 Opening and canceling Compare again keeps an unsaved note and an edited research question.
+- [ ] #11 If the request for the server's capabilities fails once, for example on a slow server, Compare evidence appears again without a page reload.
 <!-- AC:END -->
 
 ## Implementation Notes

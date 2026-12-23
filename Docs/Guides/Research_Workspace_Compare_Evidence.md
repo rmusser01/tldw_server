@@ -24,7 +24,11 @@ You can also compare by hand. **Open** shows a source beside the question, and w
 | Direct conflict | Comparable findings point in opposite directions. |
 | Different context | The findings differ in population, period, measure or another detail, so both can be true. |
 | Agreement | Comparable findings point the same way. Their size may still differ. |
-| Not settled | Details are missing or a finding could not be confirmed. |
+| Not settled | One source leaves out a detail that the other gives, or something could not be confirmed. |
+
+A conflict or an agreement can carry a warning such as **Neither source states: period**. Both sources leave that detail out, so nothing shows that they differ, but nothing shows that they match either. Read both quotes before you rely on the label.
+
+In a source of more than about 24,000 characters, details are looked for only near the finding. One that is missing there shows as **not checked**, and the pair stays **Not settled**.
 
 Whether two sources are independent of each other is unknown. Two reports can rest on the same study, so do not count sources as votes.
 

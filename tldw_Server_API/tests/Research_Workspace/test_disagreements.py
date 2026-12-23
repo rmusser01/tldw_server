@@ -272,3 +272,283 @@ def test_copies_are_one_input(selection):
     result = resolve_selection(selection.db, selection.media, "ws", ("left", "right"))
     assert result.can_run is False
     assert [item.state for item in result.coverage] == ["usable", "duplicate"]
+
+
+# What a careful reader takes from each frozen pair: the two directions, the details both texts state alike, and
+# those that only one text states or that differ. A detail in none of them is stated by neither text.
+_REMOTE = {"period": "2025", "comparator": "office", "measure": "tasks", "unit": "%", "denominator": "hour"}
+_READINGS = {
+    "pair-01": (
+        ("decrease", "increase"),
+        {"setting": "plant B", "period": "2024", "comparator": "2023", "measure": "rejected parts"},
+        {"denominator": "thousand inspected"},
+        {"denominator": "thousand produced"},
+    ),
+    "pair-02": (
+        ("yes", "no"),
+        {"setting": "Oak Library", "period": "2022", "measure": "copies of edition 8", "method": "final shelf audit"},
+        {},
+        {},
+    ),
+    "pair-03": (
+        ("yes", "no"),
+        {},
+        {"setting": "Lake Council", "period": "6 May 2024", "measure": "motion 17", "method": "signed minutes"},
+        {"period": "Tuesday"},
+    ),
+    "pair-04": (
+        ("yes", "no"),
+        {"setting": "east entrance at Station S", "period": "10:00 UTC on 1 June 2025", "method": "security log"},
+        {},
+        {},
+    ),
+    "pair-05": (
+        ("decrease", "increase"),
+        {
+            "population": "adult walk-ins",
+            "setting": "Clinic A",
+            "period": "Q2 2024",
+            "comparator": "Q1",
+            "measure": "median wait",
+            "unit": "minutes",
+            "method": "ticket logs",
+        },
+        {},
+        {},
+    ),
+    "pair-06": (
+        ("decrease", "increase"),
+        {
+            "setting": "plant B",
+            "period": "2024",
+            "comparator": "2023",
+            "measure": "rejected parts",
+            "denominator": "thousand inspected",
+            "method": "register",
+        },
+        {},
+        {},
+    ),
+    "pair-07": (
+        ("yes", "unknown"),
+        {"measure": "copies of edition 8"},
+        {"setting": "Oak Library", "period": "2022", "method": "final audit"},
+        {},
+    ),
+    "pair-08": (
+        ("decrease", "increase"),
+        {"period": "2024", "measure": "rejection rate"},
+        {"setting": "plant B", "comparator": "2023", "denominator": "thousand inspected"},
+        {},
+    ),
+    "pair-09": (
+        ("decrease", "increase"),
+        {
+            "population": "adults",
+            "setting": "Clinic A",
+            "period": "Q2 2024",
+            "comparator": "Q1",
+            "method": "ticket logs",
+        },
+        {"measure": "median wait"},
+        {"measure": "mean wait"},
+    ),
+    "pair-10": (
+        ("increase", "unknown"),
+        {},
+        {**_REMOTE, "population": "experienced staff", "method": "randomized trial"},
+        {},
+    ),
+    "pair-11": (
+        ("increase", "decrease"),
+        {"measure": "daily use", "unit": "%"},
+        {"setting": "meter R", "period": "April 2024", "comparator": "March"},
+        {},
+    ),
+    "pair-12": (
+        ("increase", "decrease"),
+        {
+            "setting": "North Club",
+            "period": "July 2025",
+            "comparator": "June 2025",
+            "measure": "active members",
+            "method": "register",
+        },
+        {"definition": "a login in 30 days"},
+        {"definition": "a purchase in 30 days"},
+    ),
+    "pair-13": (
+        ("yes", "no"),
+        {"setting": "Lake Council", "period": "6 May 2024", "measure": "motion 17", "method": "signed minutes"},
+        {},
+        {},
+    ),
+    "pair-14": (
+        ("yes", "unknown"),
+        {},
+        {"setting": "east entrance at Station S", "period": "10:00 UTC on 1 June 2025"},
+        {},
+    ),
+    "pair-15": (
+        ("yes", "no"),
+        {"setting": "team Q", "period": "FY2026", "measure": "travel", "definition": "adopted operating budget"},
+        {},
+        {},
+    ),
+    "pair-16": (
+        ("decrease", "increase"),
+        {
+            "population": "adults",
+            "setting": "Trial K",
+            "period": "2023",
+            "comparator": "placebo",
+            "measure": "mean fever duration",
+        },
+        {"method": "thermometer readings"},
+        {"method": "self-reports"},
+    ),
+    "pair-17": (
+        ("increase", "decrease"),
+        {
+            "setting": "building R",
+            "period": "April 2024",
+            "comparator": "March 2024",
+            "measure": "mean daily use",
+            "unit": "kWh",
+            "method": "meter",
+        },
+        {},
+        {},
+    ),
+    "pair-18": (
+        ("decrease", "increase"),
+        {"setting": "Clinic A", "period": "Q2 2024", "measure": "wait"},
+        {"population": "adult walk-ins", "comparator": "Q1"},
+        {},
+    ),
+    "pair-19": (
+        ("yes", "no"),
+        {"period": "10:00 UTC on 1 June 2025"},
+        {"setting": "east entrance at Station S"},
+        {"setting": "west entrance at Station S"},
+    ),
+    "pair-20": (
+        ("decrease", "increase"),
+        {"comparator": "office", "measure": "tasks", "denominator": "hour"},
+        {"population": "trainees", "period": "January 2024", "method": "randomized trial"},
+        {"population": "senior engineers", "period": "March 2025", "method": "survey"},
+    ),
+    "pair-21": (
+        ("yes", "no"),
+        {"setting": "Lake Council", "measure": "motion 17"},
+        {"period": "6 May 2024"},
+        {"period": "6 May 2025"},
+    ),
+    "pair-22": (
+        ("increase", "decrease"),
+        {
+            "population": "paid members",
+            "setting": "North Club",
+            "period": "July 2025",
+            "comparator": "June 2025",
+            "definition": "a login in the past 30 days",
+            "method": "annual register",
+        },
+        {},
+        {},
+    ),
+    "pair-23": (
+        ("yes", "unknown"),
+        {"measure": "travel"},
+        {"setting": "team Q", "period": "FY2026", "definition": "adopted operating budget"},
+        {"definition": "draft"},
+    ),
+    "pair-24": (
+        ("decrease", "increase"),
+        {
+            "population": "adults",
+            "setting": "Trial K",
+            "period": "2023",
+            "comparator": "placebo",
+            "measure": "mean fever duration",
+            "unit": "hours",
+            "method": "thermometer",
+        },
+        {},
+        {},
+    ),
+    "pair-25": (
+        ("decrease", "unknown"),
+        {"measure": "fever duration"},
+        {"population": "adults", "setting": "Trial K", "comparator": "placebo", "unit": "hours"},
+        {},
+    ),
+    "pair-26": (
+        ("increase", "decrease"),
+        {**_REMOTE, "method": "randomized trial"},
+        {"population": "experienced staff"},
+        {"population": "trainees"},
+    ),
+    "pair-27": (
+        ("increase", "unknown"),
+        {},
+        {"population": "paid members", "setting": "North Club", "period": "July", "method": "register"},
+        {"measure": "active membership"},
+    ),
+    "pair-28": (
+        ("increase", "decrease"),
+        {
+            "setting": "the agency",
+            "period": "2025",
+            "comparator": "2024",
+            "measure": "total grants",
+            "method": "accounts",
+        },
+        {"unit": "current dollars"},
+        {"unit": "inflation-adjusted dollars"},
+    ),
+    "pair-29": (
+        ("increase", "decrease"),
+        {**_REMOTE, "population": "experienced staff", "method": "randomized trial"},
+        {},
+        {},
+    ),
+    "pair-30": (
+        ("unknown", "unknown"),
+        {"setting": "probe 9", "period": "noon UTC on 1 April 2025", "measure": "temperature"},
+        {"unit": "degrees Fahrenheit"},
+        {"unit": "degrees Celsius"},
+    ),
+}
+
+
+@pytest.mark.parametrize("words", [{}, {"increase": "yes", "decrease": "no"}], ids=["measured", "yes or no"])
+def test_the_pair_rules_can_meet_the_release_gate_on_a_correct_reading(words):
+    """No model runs here. If this fails, no model can pass, however well it reads."""
+    from tldw_Server_API.app.core.Research_Workspace.claim_ledger import Passage
+    from tldw_Server_API.app.core.Research_Workspace.disagreements import DIMENSIONS, Position, Scope, compare
+    from tldw_Server_API.tests.Research_Workspace.disagreement_eval import evaluate
+
+    def position(side, direction, stated):
+        refs = (Passage(side, 0, 6, digest("quoted")),)
+        return Position(
+            id=side,
+            source_id=side,
+            proposition="question",
+            assertion="A finding.",
+            direction=words.get(direction, direction),
+            scope=Scope(**stated),
+            status="verified",
+            passages=refs,
+            scope_passages=tuple((name, refs) for name in stated),
+            scope_gaps=tuple((name, "not_stated") for name in DIMENSIONS if name not in stated),
+        )
+
+    report = evaluate(
+        [
+            {"id": key, "label": compare(position("a", a, {**same, **left}), position("b", b, {**same, **right})).label}
+            for key, ((a, b), same, left, right) in _READINGS.items()
+        ]
+    )
+    assert report["meets_pair_target"], report["errors"]
+    assert report["confusion"]["direct_conflict"]["direct_conflict"] == 10
