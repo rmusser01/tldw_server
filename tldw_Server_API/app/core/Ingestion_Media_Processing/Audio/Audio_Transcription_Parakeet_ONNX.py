@@ -77,6 +77,7 @@ _PARAKEET_ONNX_REQUIRED_SIDECARS = ("vocab.txt", "config.json")
 _PARAKEET_ONNX_SILENCE_ABS_THRESHOLD = 1e-6
 # Longer than the closures inside words, so a chunk ends between words.
 _CHUNK_PAUSE_SECONDS = 0.3
+_CHUNK_GAP_SECONDS = 0.03
 
 logger = logger
 
@@ -663,12 +664,27 @@ def _encoder_features_match_config(
 
 
 def _quietest_sample(audio: np.ndarray, start: int, end: int, sample_rate: int) -> int:
-    """Return the centre of the quietest 300 ms in audio[start:end], the last one on a tie."""
+    """
+    Return a quiet point to split audio[start:end] at.
+
+    Finds the quietest 300 ms (the last one on a tie), then the quiet 30 ms
+    nearest its centre: a gap shorter than the window can sit beside a word
+    that covers the centre.
+    """
     window = min(max(1, int(_CHUNK_PAUSE_SECONDS * sample_rate)), end - start)
     power = np.square(np.asarray(audio[start:end], dtype=np.float64))
     total = np.concatenate(([0.0], np.cumsum(power)))
     energy = total[window:] - total[:-window]
-    return start + len(energy) - 1 - int(np.argmin(energy[::-1])) + window // 2
+    first = len(energy) - 1 - int(np.argmin(energy[::-1]))
+
+    run = min(max(1, int(_CHUNK_GAP_SECONDS * sample_rate)), window)
+    inside = total[first : first + window + 1]
+    energy = inside[run:] - inside[:-run]
+    # Background noise varies, so runs up to twice the quietest count as equally quiet.
+    quiet = energy <= 2 * energy.min() + 1e-9
+    distance = np.abs(np.arange(len(energy)) - (window - run) // 2)
+    nearest = int(np.argmin(np.where(quiet, distance, window)))
+    return start + first + nearest + run // 2
 
 
 def _chunk_spans(
