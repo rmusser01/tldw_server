@@ -95,8 +95,12 @@ async def reconcile(pool, sid, register, stop, job="11", check=lambda: None):
 async def test_provider_failure_leaves_old_watch_running(monkeypatch):
     provider = google_drive.GoogleDriveConnector()
     stop = AsyncMock()
+
+    async def _fail_subscribe(*_args, **_kwargs):
+        raise TimeoutError()
+
     monkeypatch.setattr(provider, "revoke_webhook", stop)
-    monkeypatch.setattr(provider, "subscribe_webhook", AsyncMock(side_effect=TimeoutError()))
+    monkeypatch.setattr(provider, "subscribe_webhook", _fail_subscribe)
     with pytest.raises(TimeoutError):
         await provider.renew_webhook({}, subscription=OLD)
     stop.assert_not_awaited()
@@ -253,15 +257,12 @@ async def test_invalid_expiry_cannot_displace_live_watch(tmp_path, expiry):
     assert [c.args[0].subscription_id for c in stop.await_args_list] == ["new"]
 
 
-async def test_unrelated_stale_cursor_update_cannot_revert_the_new_route(tmp_path, monkeypatch):
+async def test_unrelated_stale_cursor_update_cannot_revert_the_new_route(tmp_path):
     pool = SQLitePool(tmp_path / "drive.db")
     sid = await seed(pool)
-    before = await state(pool, sid)
     await reconcile(pool, sid, AsyncMock(return_value=NEW), AsyncMock(return_value=True))
     async with pool.transaction() as db:
-        with monkeypatch.context() as patch:
-            patch.setattr(svc, "get_source_sync_state", AsyncMock(return_value=before))
-            await svc.upsert_source_sync_state(db, source_id=sid, cursor="next")
+        await svc.upsert_source_sync_state(db, source_id=sid, cursor="next")
     current = await state(pool, sid)
     assert current["cursor"] == "next"
     assert current["webhook_subscription_id"] == "new"

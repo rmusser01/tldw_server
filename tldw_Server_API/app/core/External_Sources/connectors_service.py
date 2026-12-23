@@ -927,14 +927,17 @@ async def acknowledge_drive_watch_sync(
     metadata = dict(row.get("webhook_metadata") or {})
     if not metadata.pop("_drive_sync_pending", False):
         return
-    channel_id = row["webhook_subscription_id"]
+    channel_id = row.get("webhook_subscription_id")
+    expires_at = row.get("webhook_expires_at")
+    if not channel_id or expires_at is None:
+        return
     await save_drive_watch(
         db,
         source_id=source_id,
         job_id=job_id,
         expected=channel_id,
         channel_id=channel_id,
-        expires_at=row["webhook_expires_at"],
+        expires_at=expires_at,
         metadata=metadata,
     )
 

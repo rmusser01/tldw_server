@@ -1487,12 +1487,14 @@ async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None
                 async with pool.transaction() as db:
                     if job_type == "incremental_sync":
                         from tldw_Server_API.app.core.External_Sources.connectors_service import (
+                            SourceSyncReservationLost,
                             acknowledge_drive_watch_sync,
                         )
 
-                        await acknowledge_drive_watch_sync(
-                            db, source_id=source_id, job_id=str(jid), previous=previous_source
-                        )
+                        with contextlib.suppress(SourceSyncReservationLost):
+                            await acknowledge_drive_watch_sync(
+                                db, source_id=source_id, job_id=str(jid), previous=previous_source
+                            )
                     await finish_source_sync_job(
                         db,
                         source_id=source_id,
@@ -1580,6 +1582,25 @@ async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None
                         source_id=source_id, previous_source=previous_source, failure=failure,
                     )
             except _CONNECTOR_NONCRITICAL_EXCEPTIONS as _e:
+                from tldw_Server_API.app.core.External_Sources.connectors_service import SourceSyncReservationLost
+
+                if isinstance(_e, SourceSyncReservationLost):
+                    logger.debug(
+                        "Connectors worker lost source reservation for source {} job {}",
+                        source_id,
+                        jid,
+                    )
+                    if lease_id is not None and jm.owns_live_lease(jid, lease_id):
+                        jm.fail_job(
+                            jid,
+                            error=str(_e) or "source_reservation_lost",
+                            retryable=False,
+                            worker_id=worker_id,
+                            lease_id=lease_id,
+                            completion_token=lease_id,
+                            enforce=True,
+                        )
+                    continue
                 with contextlib.suppress(*_CONNECTOR_STATE_ERRORS):
                     if source_id:
                         from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
