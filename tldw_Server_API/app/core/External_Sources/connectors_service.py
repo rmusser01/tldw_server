@@ -971,13 +971,19 @@ def _webhook_job(user_id: int, source_id: int, delivery_key: str) -> dict[str, A
     """Recover only this receipt's incremental sync, including after a lost Jobs reply."""
     from tldw_Server_API.app.core.Jobs.manager import JobManager
 
-    row = JobManager().get_job_or_archived_by_idempotency_key(
-        domain="connectors",
-        queue="default",
-        job_type="incremental_sync",
-        owner_user_id=str(user_id),
-        idempotency_key=_job_key(source_id, "incremental_sync", delivery_key),
-    )
+    try:
+        row = JobManager().get_job_or_archived_by_idempotency_key(
+            domain="connectors",
+            queue="default",
+            job_type="incremental_sync",
+            owner_user_id=str(user_id),
+            idempotency_key=_job_key(source_id, "incremental_sync", delivery_key),
+        )
+    except ConnectorServiceError:
+        raise
+    except Exception as exc:
+        logger.warning(f"Connectors: failed to query webhook job for source {source_id}: {exc}")
+        raise ConnectorServiceError("Failed to query webhook job") from exc
     if not row:
         return None
     payload = row.get("payload") or {}
@@ -1017,6 +1023,7 @@ async def submit_webhook_receipts(
     db: Any, *, provider: str, user_id: int, source_id: int, receipts: list[tuple[str, str | None]]
 ) -> tuple[int, int]:
     """Return durable acceptances and duplicates for one authenticated source."""
+    await _ensure_tables(db)
     postgres = _is_postgres_connection(db)
     prefix = f"webhook:{user_id}:"
     batch_key = prefix + uuid4().hex

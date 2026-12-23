@@ -441,15 +441,9 @@ async def _install_version_one(db: Any, *, is_postgres: bool) -> None:
                 source_id INTEGER NULL REFERENCES external_sources(id) ON DELETE SET NULL,
                 payload_hash TEXT,
                 received_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                delivery_key TEXT,
-                submitted_job_id TEXT,
                 UNIQUE(provider, receipt_key)
             )
             """
-        )
-        await db.execute(
-            "ALTER TABLE external_webhook_receipts ADD COLUMN IF NOT EXISTS delivery_key TEXT, "
-            "ADD COLUMN IF NOT EXISTS submitted_job_id TEXT"
         )
     else:
         await db.execute(
@@ -603,20 +597,11 @@ async def _install_version_one(db: Any, *, is_postgres: bool) -> None:
                 source_id INTEGER,
                 payload_hash TEXT,
                 received_at TEXT DEFAULT CURRENT_TIMESTAMP,
-                delivery_key TEXT,
-                submitted_job_id TEXT,
                 UNIQUE(provider, receipt_key)
             )
             """,
         )
 
-        await _ensure_sqlite_column(db, "external_webhook_receipts", "delivery_key", "delivery_key TEXT")
-        await _ensure_sqlite_column(db, "external_webhook_receipts", "submitted_job_id", "submitted_job_id TEXT")
-
-    await db.execute(
-        "CREATE INDEX IF NOT EXISTS idx_external_webhook_pending ON external_webhook_receipts(delivery_key) "
-        "WHERE delivery_key IS NOT NULL AND submitted_job_id IS NULL"
-    )
     await db.execute(_FILE_SYNC_PAGE_ITEMS_DDL)
     await _mark_sources_needing_rescan(db, is_postgres=is_postgres)
 
