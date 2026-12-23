@@ -500,23 +500,15 @@ class TestStreamingGeneration:
     """Test streaming audio generation."""
 
     @pytest.mark.unit
-    @patch('tldw_Server_API.app.core.TTS.adapters.openai_adapter.apost')
-    async def test_streaming_generation(self, mock_post):
+    @patch('tldw_Server_API.app.core.TTS.adapters.openai_adapter.astream_bytes')
+    async def test_streaming_generation(self, mock_stream):
         """Test streaming audio generation."""
-        # Mock streaming response
-        async def mock_iter():
-            for chunk in [b"chunk1", b"chunk2", b"chunk3"]:
-                yield chunk
+        async def frames():
+            yield b"chunk1"
+            yield b"chunk2"
+            yield b"chunk3"
 
-        async def mock_iter_with_size(chunk_size=1024):
-            async for c in mock_iter():
-                yield c
-
-        mock_response = AsyncMock()
-        mock_response.aiter_bytes = mock_iter_with_size
-        # Ensure raise_for_status behaves like a regular method (non-async)
-        mock_response.raise_for_status = MagicMock()
-        mock_post.return_value = mock_response
+        mock_stream.return_value = frames()
 
         adapter = OpenAITTSAdapter({"openai_api_key": "test-key"})
         request = TTSRequest(text="Stream this", voice="fable", stream=True)
@@ -529,27 +521,20 @@ class TestStreamingGeneration:
         assert chunks == [b"chunk1", b"chunk2", b"chunk3"]
 
     @pytest.mark.unit
-    @patch('tldw_Server_API.app.core.TTS.adapters.openai_adapter.apost')
-    async def test_streaming_with_error(self, mock_post):
+    @patch('tldw_Server_API.app.core.TTS.adapters.openai_adapter.astream_bytes')
+    async def test_streaming_with_error(self, mock_stream):
         """Test streaming handles errors gracefully."""
         async def mock_error_iter():
             yield b"chunk1"
             raise httpx.HTTPError("Connection lost")
 
-        async def mock_error_iter_with_size(chunk_size=1024):
-            async for c in mock_error_iter():
-                yield c
-
-        mock_response = AsyncMock()
-        mock_response.aiter_bytes = mock_error_iter_with_size
-        mock_response.raise_for_status = MagicMock()
-        mock_post.return_value = mock_response
+        mock_stream.return_value = mock_error_iter()
 
         adapter = OpenAITTSAdapter({"openai_api_key": "test-key"})
         request = TTSRequest(text="Test", voice="alloy", stream=True)
 
         chunks = []
-        with pytest.raises((TTSGenerationError, Exception)):
+        with pytest.raises(TTSNetworkError):
             resp = await adapter.generate(request)
             async for chunk in resp.audio_stream:
                 chunks.append(chunk)
@@ -558,23 +543,14 @@ class TestStreamingGeneration:
         assert len(chunks) == 1
 
     @pytest.mark.unit
-    @patch('tldw_Server_API.app.core.TTS.adapters.openai_adapter.apost')
-    async def test_streaming_auth_error_401_is_normalized(self, mock_post):
+    @patch('tldw_Server_API.app.core.TTS.adapters.openai_adapter.astream_bytes')
+    async def test_streaming_auth_error_401_is_normalized(self, mock_stream):
         """HTTP 401 during stream setup should surface as TTSAuthenticationError."""
-        async def _unused_iter(chunk_size=1024):
-            if False:
-                yield b""
-
-        mock_response = MagicMock()
-        mock_response.status_code = 401
-        mock_response.aread = AsyncMock(return_value=b'{"error":{"message":"Invalid API key"}}')
-        mock_response.aiter_bytes = MagicMock(return_value=_unused_iter())
-        mock_response.raise_for_status.side_effect = httpx.HTTPStatusError(
+        mock_stream.side_effect = httpx.HTTPStatusError(
             "401",
             request=Mock(),
-            response=mock_response,
+            response=httpx.Response(401),
         )
-        mock_post.return_value = mock_response
 
         adapter = OpenAITTSAdapter({"openai_api_key": "bad-key"})
         request = TTSRequest(text="Test", voice="alloy", stream=True)
@@ -667,11 +643,11 @@ class TestErrorHandling:
 
     @pytest.mark.unit
     @pytest.mark.asyncio
-    @patch('tldw_Server_API.app.core.TTS.adapters.openai_adapter.apost')
-    async def test_streaming_error_log_sanitizes_exception_text(self, mock_post):
+    @patch('tldw_Server_API.app.core.TTS.adapters.openai_adapter.astream_bytes')
+    async def test_streaming_error_log_sanitizes_exception_text(self, mock_stream):
         raw_marker = "RAW_OPENAI_STREAM_SECRET_MARKER"
         logged_messages: list[str] = []
-        mock_post.side_effect = RuntimeError(raw_marker)
+        mock_stream.side_effect = RuntimeError(raw_marker)
         adapter = OpenAITTSAdapter({"openai_api_key": "test-key"})
         sink_id = openai_mod.logger.add(
             lambda message: logged_messages.append(message.record["message"]),
@@ -722,13 +698,9 @@ class TestErrorHandling:
         raw_marker = "RAW_OPENAI_STREAM_CLOSE_SECRET_MARKER"
         logged_messages: list[str] = []
 
-        async def mock_iter_with_size(chunk_size=1024):
-            yield b"chunk"
-
-        mock_response = AsyncMock()
-        mock_response.aiter_bytes = mock_iter_with_size
-        mock_response.raise_for_status = MagicMock()
-        mock_response.aclose = AsyncMock(side_effect=RuntimeError(raw_marker))
+        mock_stream = MagicMock()
+        mock_stream.__aiter__.return_value = [b"chunk"]
+        mock_stream.aclose = AsyncMock(side_effect=RuntimeError(raw_marker))
 
         adapter = OpenAITTSAdapter({"openai_api_key": "test-key"})
         sink_id = openai_mod.logger.add(
@@ -737,7 +709,7 @@ class TestErrorHandling:
         )
 
         try:
-            with patch("tldw_Server_API.app.core.TTS.adapters.openai_adapter.apost", new=AsyncMock(return_value=mock_response)):
+            with patch.object(openai_mod, "astream_bytes", return_value=mock_stream):
                 chunks = [chunk async for chunk in adapter._stream_audio(headers={}, payload={})]
         finally:
             openai_mod.logger.remove(sink_id)

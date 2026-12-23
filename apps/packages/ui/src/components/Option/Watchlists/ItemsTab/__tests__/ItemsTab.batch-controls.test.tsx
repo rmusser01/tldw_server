@@ -1087,8 +1087,12 @@ describe("ItemsTab batch throughput controls", () => {
     await waitFor(() => {
       expect(serviceMocks.updateScrapedItem).toHaveBeenCalledWith(103, { queued_for_briefing: true })
     })
-    expect(uiMocks.messageSuccess).toHaveBeenCalledWith("Added to the report queue.")
+    expect(screen.getByTestId("watchlists-items-live-region")).toHaveTextContent(
+      "Added Item Three to the report queue."
+    )
+    expect(uiMocks.messageSuccess).not.toHaveBeenCalled()
 
+    fireEvent.click(screen.getByTestId("watchlists-item-more-actions"))
     fireEvent.click(screen.getByText("Create alert from article"))
     expect(useWatchlistsStore.getState().alertSeed).toEqual({ title: "Item Three", sourceId: 1 })
     expect(useWatchlistsStore.getState().activeTab).toBe("alerts")
@@ -1132,8 +1136,9 @@ describe("ItemsTab batch throughput controls", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Open update: Item One" }))
     expect(screen.getByTestId("watchlists-item-include-briefing")).toHaveTextContent(
-      "Add to report queue"
+      "Queue for report"
     )
+    expect(screen.queryByTestId("watchlists-item-star")).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole("button", { name: "Open update: Item Three" }))
     const includeButton = screen.getByTestId("watchlists-item-include-briefing")
@@ -1142,7 +1147,9 @@ describe("ItemsTab batch throughput controls", () => {
     await waitFor(() => {
       expect(serviceMocks.updateScrapedItem).toHaveBeenCalledWith(103, { queued_for_briefing: true })
     })
-    expect(uiMocks.messageSuccess).toHaveBeenCalledWith("Added to the report queue.")
+    expect(screen.getByTestId("watchlists-items-live-region")).toHaveTextContent(
+      "Added Item Three to the report queue."
+    )
     await waitFor(() => {
       expect(screen.getByTestId("watchlists-item-include-briefing")).toHaveTextContent(
         "Remove from report queue"
@@ -1153,7 +1160,10 @@ describe("ItemsTab batch throughput controls", () => {
     await waitFor(() => {
       expect(serviceMocks.updateScrapedItem).toHaveBeenCalledWith(103, { queued_for_briefing: false })
     })
-    expect(uiMocks.messageSuccess).toHaveBeenCalledWith("Removed from the report queue.")
+    expect(screen.getByTestId("watchlists-items-live-region")).toHaveTextContent(
+      "Removed Item Three from the report queue."
+    )
+    expect(uiMocks.messageSuccess).not.toHaveBeenCalled()
   })
 
   it("returns from Reports to the page with the checked articles", async () => {
@@ -1167,6 +1177,21 @@ describe("ItemsTab batch throughput controls", () => {
     view.unmount()
     render(<ItemsTab />)
     expect(await screen.findByTestId("watchlists-item-select-27")).toBeChecked()
+  })
+
+  it("explains replacement selection and allows leaving it without generating", async () => {
+    useWatchlistsStore.getState().setReplacementReport("Morning report")
+    setupFetchScrapedItemsMock(makeItems())
+    render(<ItemsTab />)
+    expect(await screen.findByText(/Original inputs for .*Morning report/)).toBeVisible()
+    fireEvent.click(await screen.findByTestId("watchlists-item-select-101"))
+    const reportAction = screen.getByTestId("watchlists-items-report-selected")
+    expect(reportAction).toHaveAccessibleName("New report from 1")
+    expect(reportAction).toBeEnabled()
+    fireEvent.click(screen.getByText("Cancel replacement"))
+    expect(reportAction).toHaveAccessibleName("Report from 1")
+    expect(reportAction).toBeEnabled()
+    expect(serviceMocks.createWatchlistOutput).not.toHaveBeenCalled()
   })
 
   it("freezes checked updates without adding other queued articles", async () => {
@@ -1279,6 +1304,8 @@ describe("ItemsTab batch throughput controls", () => {
     expect(uiMocks.messageSuccess).toHaveBeenCalledWith("Report generated.")
     expect(useWatchlistsStore.getState().activeTab).toBe("outputs")
     expect(useWatchlistsStore.getState().outputsRunFilter).toBe(1)
+    expect(useWatchlistsStore.getState().selectedOutputId).toBe(9001)
+    expect(useWatchlistsStore.getState().outputPreviewOpen).toBe(true)
   })
 
   it("marks all filtered items as reviewed with scoped confirmation messaging when >= 50 items", async () => {

@@ -8,10 +8,10 @@ import {
   Select,
   Space,
   Table,
-  Tag,
-  Tooltip,
-  message
+  Tooltip
 } from "antd"
+import { useAntdMessage } from "@/hooks/useAntdMessage"
+import { useAntdModal } from "@/hooks/useAntdModal"
 import type { ColumnsType } from "antd/es/table"
 import {
   AlertTriangle,
@@ -20,26 +20,45 @@ import {
   Download,
   Eye,
   FileText,
+  Pause,
+  Play,
   PlusCircle,
   RefreshCw,
   RotateCcw,
+  Trash2,
   XCircle
 } from "lucide-react"
 import { useTranslation } from "react-i18next"
+import { useUndoNotification } from "@/hooks/useUndoNotification"
 import { Alert, Badge, type BadgeVariant } from "@/components/ui/primitives"
-import { useInvalidateWatchlists, useWatchlistsAccountGeneration, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
+import { tagColorToBadgeVariant } from "../shared/StatusTag"
+import {
+  useInvalidateWatchlists,
+  useIsCurrentWatchlistsAccount,
+  useWatchlistsAccountGeneration,
+  useWatchlistsQuery
+} from "@/hooks/useWatchlistsQuery"
+import { ReplacementReportNotice } from "../shared/ReplacementReportNotice"
 import { useWatchlistsStore } from "@/store/watchlists"
 import {
   createWatchlistOutput,
+  deleteWatchlistOutput,
   getWatchlistOutputEvidence,
   fetchWatchlistJobs,
   fetchWatchlistOutputs,
   fetchWatchlistTemplates,
   fetchWatchlists,
   getWatchlistOutput,
+  getWatchlistOutputDownloadPath,
   downloadWatchlistOutput,
-  downloadWatchlistOutputBinary
+  downloadWatchlistOutputBinary,
+  restoreWatchlistOutput
 } from "@/services/watchlists"
+import {
+  createWatchlistArtifactObjectUrl,
+  fetchWatchlistArtifactBlob,
+  revokeWatchlistArtifactObjectUrl
+} from "@/services/watchlists-artifacts"
 import type { WatchlistOutput, WatchlistTemplate } from "@/types/watchlists"
 import { formatRelativeTime } from "@/utils/dateFormatters"
 import { sanitizeServerErrorMessage } from "@/utils/server-error-message"
@@ -49,7 +68,6 @@ import {
   buildDeliveryDisclosureSummary,
   buildRegenerateOutputRequest,
   createOutputMetadataLabels,
-  getDeliveryStatusColor,
   getDeliveryStatusLabel,
   getOutputArtifactLabel,
   getOutputArtifactTagColor,
@@ -142,10 +160,14 @@ const hasOutputDeliveryIssue = (output: WatchlistOutput): boolean =>
 
 export const OutputsTab: React.FC = () => {
   const { t } = useTranslation(["watchlists", "common"])
+  const message = useAntdMessage()
+  const modal = useAntdModal()
   const { isConstrained } = useWatchlistsViewport()
   const outputMetadataLabels = useMemo(() => createOutputMetadataLabels(t), [t])
 
   // Store state
+  const replacementReport = useWatchlistsStore(s => s.replacementReport)
+  const setReplacementReport = useWatchlistsStore(s => s.setReplacementReport)
   const reportSelection = useWatchlistsStore(s => s.reportSelection)
   const outputsPage = useWatchlistsStore((s) => s.outputsPage)
   const outputsPageSize = useWatchlistsStore((s) => s.outputsPageSize)
@@ -175,9 +197,16 @@ export const OutputsTab: React.FC = () => {
   const [customTitle, setCustomTitle] = useState("")
   const [regenLoading, setRegenLoading] = useState(false)
   const [outputsLiveAnnouncement, setOutputsLiveAnnouncement] = useState("")
+  const createReportRef = useRef<HTMLButtonElement>(null)
   const [reportBuilderOpen, setReportBuilderOpen] = useState(false)
   const regenOutputIsAudio = useMemo(() => isAudioOutput(regenOutput), [regenOutput])
   const [deliveryStatusFilter, setDeliveryStatusFilter] = useState<string | null>(null)
+  const [typeFilter, setTypeFilter] = useState<"all" | "written" | "audio">("all")
+  const [searchQuery, setSearchQuery] = useState("")
+  const [inlinePlayingOutputId, setInlinePlayingOutputId] = useState<number | null>(null)
+  const [inlineLoadingOutputId, setInlineLoadingOutputId] = useState<number | null>(null)
+  const inlineAudioRef = useRef<HTMLAudioElement | null>(null)
+  const inlineAudioUrlsRef = useRef<Map<number, string>>(new Map())
   const normalizedDeliveryStatusFilter = normalizeDeliveryStatusValue(deliveryStatusFilter)
   const hasActiveOutputFilters = Boolean(
     outputsJobFilter || outputsRunFilter || normalizedDeliveryStatusFilter
@@ -195,6 +224,8 @@ export const OutputsTab: React.FC = () => {
 
   const accountGeneration = useWatchlistsAccountGeneration()
   const invalidateWatchlists = useInvalidateWatchlists()
+  const isCurrentAccount = useIsCurrentWatchlistsAccount()
+  const { showUndoNotification } = useUndoNotification()
   const outputParams = {
     watchlist_id: selectedWatchlistId ?? undefined,
     job_id: outputsJobFilter || undefined,
@@ -281,13 +312,28 @@ export const OutputsTab: React.FC = () => {
     return title.length > 0 ? title : `Output #${output.id}`
   }, [])
 
+  const revokeAllInlineAudioUrls = useCallback(() => {
+    inlineAudioRef.current?.pause()
+    inlineAudioUrlsRef.current.forEach((url) => revokeWatchlistArtifactObjectUrl(url))
+    inlineAudioUrlsRef.current.clear()
+    setInlinePlayingOutputId(null)
+    setInlineLoadingOutputId(null)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      revokeAllInlineAudioUrls()
+    }
+  }, [revokeAllInlineAudioUrls])
+
   useEffect(() => {
     previousDeliverySnapshotRef.current = new Map()
     setRegenOpen(false)
     setRegenOutput(null)
     setReportBuilderOpen(false)
     setOutputsLiveAnnouncement("")
-  }, [accountGeneration, selectedWatchlistId])
+    revokeAllInlineAudioUrls()
+  }, [accountGeneration, revokeAllInlineAudioUrls, selectedWatchlistId])
 
   useEffect(() => {
     const outputItems = Array.isArray(outputs) ? outputs : []
@@ -360,6 +406,123 @@ export const OutputsTab: React.FC = () => {
   const outputsWithDeliveryIssues = useMemo(
     () => outputs.filter((output) => hasOutputDeliveryIssue(output)),
     [outputs]
+  )
+
+  const filteredOutputs = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase()
+    if (typeFilter === "all" && !query) return outputs
+    return outputs.filter((output) => {
+      const audio = isAudioOutput(output)
+      if (typeFilter === "audio" && !audio) return false
+      if (typeFilter === "written" && audio) return false
+      if (!query) return true
+      const title = (output.title || `Report #${output.id}`).toLowerCase()
+      const monitor = getJobName(output.job_id).toLowerCase()
+      const format = String(output.format || "").toLowerCase()
+      const runRef = `#${output.run_id}`
+      return (
+        title.includes(query) ||
+        monitor.includes(query) ||
+        format.includes(query) ||
+        runRef.includes(query)
+      )
+    })
+  }, [getJobName, outputs, searchQuery, typeFilter])
+
+  const handleDeleteOutput = useCallback(
+    async (output: WatchlistOutput) => {
+      if (!isCurrentAccount()) return
+      const title = getOutputAccessibleTitle(output)
+      try {
+        const result = await deleteWatchlistOutput(output.id)
+        void invalidateWatchlists("outputs", "overview")
+        setOutputsLiveAnnouncement(
+          t("watchlists:outputs.live.deleted", "Deleted {{title}}.", { title })
+        )
+        const undoDuration = Math.min(
+          Math.max(Number(result?.restore_window_seconds || 15), 5),
+          30
+        )
+        showUndoNotification({
+          title: t("watchlists:outputs.deletedTitle", "Deleted {{title}}", { title }),
+          description: t(
+            "watchlists:outputs.deletedUndoDescription",
+            "Undo restores this report to Reports."
+          ),
+          duration: undoDuration,
+          onUndo: async () => {
+            if (!isCurrentAccount()) return
+            await restoreWatchlistOutput(output.id)
+            await invalidateWatchlists("outputs", "overview")
+          }
+        })
+      } catch (err) {
+        console.error("Failed to delete output:", getSafeLogErrorMessage(err))
+        message.error(t("watchlists:outputs.deleteError", "Failed to delete report"))
+      }
+    },
+    [getOutputAccessibleTitle, invalidateWatchlists, isCurrentAccount, message, showUndoNotification, t]
+  )
+
+  const requestDeleteOutput = useCallback(
+    (output: WatchlistOutput) => {
+      const title = getOutputAccessibleTitle(output)
+      modal.confirm({
+        rootClassName: "watchlists-portal",
+        title: t("watchlists:outputs.deleteConfirmTitle", "Delete report?"),
+        content: t(
+          "watchlists:outputs.deleteConfirmDescription",
+          "\"{{title}}\" will be removed from Reports. You can undo right after deleting.",
+          { title }
+        ),
+        okText: t("watchlists:outputs.delete", "Delete"),
+        cancelText: t("common:cancel", "Cancel"),
+        okButtonProps: { danger: true },
+        onOk: () => handleDeleteOutput(output)
+      })
+    },
+    [getOutputAccessibleTitle, handleDeleteOutput, modal, t]
+  )
+
+  const handleToggleInlineAudio = useCallback(
+    async (output: WatchlistOutput) => {
+      if (inlinePlayingOutputId === output.id) {
+        inlineAudioRef.current?.pause()
+        setInlinePlayingOutputId(null)
+        return
+      }
+      if (inlineLoadingOutputId === output.id) return
+      inlineAudioRef.current?.pause()
+      setInlinePlayingOutputId(null)
+      setInlineLoadingOutputId(output.id)
+      try {
+        let objectUrl = inlineAudioUrlsRef.current.get(output.id)
+        if (!objectUrl) {
+          const blob = await fetchWatchlistArtifactBlob(
+            getWatchlistOutputDownloadPath(output.id),
+            { mimeType: getOutputMimeType(output.format) }
+          )
+          objectUrl = createWatchlistArtifactObjectUrl(blob)
+          inlineAudioUrlsRef.current.set(output.id, objectUrl)
+        }
+        const audio = inlineAudioRef.current
+        if (!audio) return
+        if (audio.src !== objectUrl) {
+          audio.src = objectUrl
+        }
+        await audio.play()
+        setInlinePlayingOutputId(output.id)
+      } catch (err) {
+        console.error("Failed to play inline audio output:", getSafeLogErrorMessage(err))
+        message.error(
+          t("watchlists:outputs.inlineAudioError", "Could not play audio inline. Open preview for details.")
+        )
+        setInlinePlayingOutputId(null)
+      } finally {
+        setInlineLoadingOutputId(null)
+      }
+    },
+    [inlineLoadingOutputId, inlinePlayingOutputId, message, t]
   )
 
   const openFailedRuns = useCallback((jobId: number | null = null) => {
@@ -447,7 +610,7 @@ export const OutputsTab: React.FC = () => {
         allowTemplateOverrides: !regenOutputIsAudio
       })
       await createWatchlistOutput({ ...regeneratePayload, ...originals, ...reportsOnly })
-      message.success(t("watchlists:outputs.regenerated", "Output regenerated"))
+      message.success(t("watchlists:outputs.regenerated", "Report regenerated"))
       setOutputsLiveAnnouncement(
         t("watchlists:outputs.live.regenerated", "Regenerated {{title}}.", {
           title: getOutputAccessibleTitle(regenOutput)
@@ -457,7 +620,7 @@ export const OutputsTab: React.FC = () => {
       void invalidateWatchlists("outputs", "overview")
     } catch (err) {
       setRegenFailure(reportFailure(err))
-      message.error(t("watchlists:outputs.regenerateError", "Failed to regenerate output"))
+      message.error(t("watchlists:outputs.regenerateError", "Failed to regenerate report"))
       setOutputsLiveAnnouncement(
         t("watchlists:outputs.live.regenerateError", "Failed to regenerate {{title}}.", {
           title: getOutputAccessibleTitle(regenOutput)
@@ -541,9 +704,9 @@ export const OutputsTab: React.FC = () => {
           <span className="inline-flex flex-wrap items-center gap-2">
             <span className="font-medium">{title || t("watchlists:outputs.untitled", "Report #{{id}}", { id: record.id })}</span>
             {!showAdvancedFilters && (
-              <Tag color={getOutputArtifactTagColor(record)}>
+              <Badge variant={tagColorToBadgeVariant(getOutputArtifactTagColor(record))} size="sm">
                 {getOutputArtifactLabel(record)}
-              </Tag>
+              </Badge>
             )}
           </span>
           <div className="flex flex-wrap gap-2 text-xs text-text-muted">
@@ -575,7 +738,7 @@ export const OutputsTab: React.FC = () => {
     {
       title: t("watchlists:outputs.columns.job", "Monitor"),
       key: "job",
-      width: 180,
+      width: 150,
       ellipsis: true,
       render: (_, record) => (
         <Button
@@ -593,7 +756,7 @@ export const OutputsTab: React.FC = () => {
       title: t("watchlists:outputs.columns.run", "Run"),
       dataIndex: "run_id",
       key: "run_id",
-      width: 100,
+      width: 78,
       render: (runId: number, record) => (
         <Button
           type="link"
@@ -610,18 +773,18 @@ export const OutputsTab: React.FC = () => {
       title: t("watchlists:outputs.columns.format", "Format"),
       dataIndex: "format",
       key: "format",
-      width: 100,
+      width: 96,
       render: (_format: string, record) => (
-        <Tag color={getOutputArtifactTagColor(record)}>
+        <Badge variant={tagColorToBadgeVariant(getOutputArtifactTagColor(record))} size="sm">
           {getOutputArtifactLabel(record)}
-        </Tag>
+        </Badge>
       )
     },
     {
       title: t("watchlists:outputs.columns.created", "Created"),
       dataIndex: "created_at",
       key: "created_at",
-      width: 150,
+      width: 120,
       render: (date: string) => (
         <span className="text-sm text-text-muted">
           {formatRelativeTime(date, t)}
@@ -631,7 +794,7 @@ export const OutputsTab: React.FC = () => {
     {
       title: t("watchlists:outputs.columns.delivery", "Delivery"),
       key: "delivery",
-      width: 220,
+      width: 165,
       render: (_, record) => {
         const deliveries = getOutputDeliveryStatuses(record.metadata)
         if (deliveries.length === 0) {
@@ -644,14 +807,14 @@ export const OutputsTab: React.FC = () => {
           <Space size={[4, 4]} wrap>
             {disclosure.visible.map((delivery, index) => (
               <Tooltip key={`${delivery.channel}-${delivery.status}-${index}`} title={delivery.detail}>
-                <Tag color={getDeliveryStatusColor(delivery.status)}>
+                <Badge variant={deliveryStatusToBadgeVariant(delivery.status)} size="sm">
                   <span className="inline-flex items-center gap-1">
                     {renderDeliveryStatusIcon(delivery.status)}
                     <span>
                       {delivery.channel} {getDeliveryStatusLabel(delivery.status)}
                     </span>
                   </span>
-                </Tag>
+                </Badge>
               </Tooltip>
             ))}
             {disclosure.hidden.length > 0 && (
@@ -693,22 +856,22 @@ export const OutputsTab: React.FC = () => {
     {
       title: t("watchlists:outputs.columns.readiness", "Readiness"),
       key: "readiness",
-      width: 180,
+      width: 150,
       render: (_, record) => {
         const readiness = getOutputReportReadiness(record.metadata)
         return (
           <Space size={[4, 4]} wrap>
-            <Tag color={getReadinessTagColor(readiness.state)}>
+            <Badge variant={tagColorToBadgeVariant(getReadinessTagColor(readiness.state))} size="sm">
               {getReadinessLabel(readiness.state, outputMetadataLabels)}
-            </Tag>
+            </Badge>
             {getOutputReportSnapshotAvailable(record.metadata) ? (
               <Tooltip title={t("watchlists:reports.evidence.snapshotAvailable", "Immutable evidence snapshot is available")}>
-                <Tag color="blue">
+                <Badge variant="info" size="sm">
                   <span className="inline-flex items-center gap-1">
                     <FileText className="h-3.5 w-3.5" aria-hidden />
                     {t("watchlists:reports.evidence.title", "Evidence snapshot")}
                   </span>
-                </Tag>
+                </Badge>
               </Tooltip>
             ) : null}
           </Space>
@@ -722,7 +885,7 @@ export const OutputsTab: React.FC = () => {
       width: 150,
       render: (date: string | null, record) => {
         if (record.expired) {
-          return <Tag color="red">Expired</Tag>
+          return <Badge variant="danger" size="sm">Expired</Badge>
         }
         if (!date) {
           return <span className="text-text-subtle">Never</span>
@@ -737,15 +900,47 @@ export const OutputsTab: React.FC = () => {
     {
       title: t("watchlists:outputs.columns.actions", "Actions"),
       key: "actions",
-      width: 140,
+      width: 136,
       align: "center",
-      render: (_, record) => (
+      render: (_, record) => {
+        const audioRow = isAudioOutput(record)
+        const isPlayingRow = inlinePlayingOutputId === record.id
+        const isLoadingRow = inlineLoadingOutputId === record.id
+        const title = getOutputAccessibleTitle(record)
+        return (
         <Space size="small">
+          {audioRow && (
+            <Tooltip
+              title={
+                isPlayingRow
+                  ? t("watchlists:overview.latest.playback.pause", "Pause")
+                  : t("watchlists:overview.latest.playback.play", "Play")
+              }
+            >
+              <Button
+                type="text"
+                size="small"
+                loading={isLoadingRow}
+                data-testid={`watchlists-output-inline-play-${record.id}`}
+                aria-label={
+                  isPlayingRow
+                    ? t("watchlists:overview.latest.playback.pauseAria", "Pause {{name}}", {
+                        name: title
+                      })
+                    : t("watchlists:overview.latest.playback.playAria", "Play {{name}}", {
+                        name: title
+                      })
+                }
+                icon={isPlayingRow ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+                onClick={() => void handleToggleInlineAudio(record)}
+              />
+            </Tooltip>
+          )}
           <Tooltip title={t("watchlists:outputs.preview", "Preview")}>
             <Button
               type="text"
               size="small"
-              aria-label={t("watchlists:outputs.preview", "Preview")}
+              aria-label={t("watchlists:outputs.previewAria", "Preview {{title}}", { title })}
               icon={<Eye className="h-4 w-4" />}
               onClick={() => openOutputPreview(record.id)}
             />
@@ -754,7 +949,7 @@ export const OutputsTab: React.FC = () => {
             <Button
               type="text"
               size="small"
-              aria-label={t("watchlists:outputs.download", "Download")}
+              aria-label={t("watchlists:outputs.downloadAria", "Download {{title}}", { title })}
               icon={<Download className="h-4 w-4" />}
               onClick={() => handleDownload(record)}
             />
@@ -763,13 +958,25 @@ export const OutputsTab: React.FC = () => {
             <Button
               type="text"
               size="small"
-              aria-label={t("watchlists:outputs.regenerate", "Regenerate")}
+              aria-label={t("watchlists:outputs.regenerateAria", "Regenerate {{title}}", { title })}
               icon={<RotateCcw className="h-4 w-4" />}
               onClick={() => openRegenerate(record)}
             />
           </Tooltip>
+          <Tooltip title={t("watchlists:outputs.delete", "Delete")}>
+            <Button
+              type="text"
+              size="small"
+              danger
+              data-testid={`watchlists-output-delete-${record.id}`}
+              aria-label={t("watchlists:outputs.deleteAria", "Delete {{title}}", { title })}
+              icon={<Trash2 className="h-4 w-4" />}
+              onClick={() => requestDeleteOutput(record)}
+            />
+          </Tooltip>
         </Space>
-      )
+        )
+      }
     }
   ]
   const resolveColumnKey = (column: ColumnsType<WatchlistOutput>[number]): string => {
@@ -786,11 +993,66 @@ export const OutputsTab: React.FC = () => {
     ? allColumns
     : allColumns.filter((column) => defaultColumnKeys.has(resolveColumnKey(column)))
 
+  const hasAnyOutputFilter = Boolean(
+    searchQuery.trim() ||
+      typeFilter !== "all" ||
+      outputsJobFilter != null ||
+      outputsRunFilter != null ||
+      normalizedDeliveryStatusFilter
+  )
+
+  const clearAllOutputFilters = useCallback(() => {
+    setSearchQuery("")
+    setTypeFilter("all")
+    setOutputsJobFilter(null)
+    setOutputsRunFilter(null)
+    setDeliveryStatusFilter(null)
+    setOutputsPage(1)
+  }, [setOutputsJobFilter, setOutputsPage, setOutputsRunFilter])
+
+  const renderOutputsEmptyState = () => (
+    <div className="space-y-2.5 py-6 text-center" data-testid="watchlists-outputs-empty">
+      <p className="m-0 text-sm text-text-muted">
+        {hasAnyOutputFilter
+          ? t("watchlists:outputs.emptyFiltered", "No reports match your current filters.")
+          : t("watchlists:outputs.empty", "No reports yet. Run a monitor or build a report from your Updates.")}
+      </p>
+      <div className="flex flex-wrap items-center justify-center gap-2">
+        {hasAnyOutputFilter ? (
+          <Button size="small" onClick={clearAllOutputFilters}>
+            {t("watchlists:jobs.clearFilters", "Clear filters")}
+          </Button>
+        ) : (
+          <>
+            <Button
+              type="primary"
+              size="small"
+              onClick={() => setReportBuilderOpen(true)}
+            >
+              {t("watchlists:reports.builder.open", "Create report")}
+            </Button>
+            <Button
+              size="small"
+              onClick={() => setActiveTab("jobs")}
+            >
+              {t("watchlists:overview.openMonitors", "Open Monitors")}
+            </Button>
+          </>
+        )}
+      </div>
+    </div>
+  )
+
   const renderConstrainedOutputList = () => {
     const totalPages = Math.max(1, Math.ceil(outputsTotal / Math.max(1, outputsPageSize)))
     return (
     <div className="space-y-3" data-testid="watchlists-outputs-constrained-list">
-      {outputs.map((output) => {
+      {!outputsLoading && filteredOutputs.length === 0 ? (
+        <div className="rounded-lg border border-border bg-surface p-3">
+          {renderOutputsEmptyState()}
+        </div>
+      ) : null}
+      {filteredOutputs.map((output) => {
         const deliveries = getOutputDeliveryStatuses(output.metadata)
         const deliveryDisclosure = buildDeliveryDisclosureSummary(deliveries, {
           maxVisible: showAdvancedFilters ? deliveries.length : 2
@@ -806,9 +1068,9 @@ export const OutputsTab: React.FC = () => {
               <div className="min-w-0 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-medium text-text">{output.title || `Output #${output.id}`}</span>
-                  <Tag color={getOutputArtifactTagColor(output)}>
+                  <Badge variant={tagColorToBadgeVariant(getOutputArtifactTagColor(output))} size="sm">
                     {getOutputArtifactLabel(output)}
-                  </Tag>
+                  </Badge>
                 </div>
                 <div className="flex flex-wrap gap-2 text-xs text-text-muted">
                   <span>
@@ -875,7 +1137,7 @@ export const OutputsTab: React.FC = () => {
                   {t("watchlists:outputs.columns.expires", "Expires")}
                 </div>
                 {output.expired ? (
-                  <Tag color="red">{t("watchlists:outputs.expired", "Expired")}</Tag>
+                  <Badge variant="danger" size="sm">{t("watchlists:outputs.expired", "Expired")}</Badge>
                 ) : output.expires_at ? (
                   <span className="text-text-muted">{formatRelativeTime(output.expires_at, t)}</span>
                 ) : (
@@ -891,14 +1153,14 @@ export const OutputsTab: React.FC = () => {
                 ) : (
                   <div className="flex flex-wrap gap-1">
                     {deliveryDisclosure.visible.map((delivery, index) => (
-                      <Tag key={`${delivery.channel}-${delivery.status}-${index}`} color={getDeliveryStatusColor(delivery.status)}>
+                      <Badge key={`${delivery.channel}-${delivery.status}-${index}`} variant={deliveryStatusToBadgeVariant(delivery.status)} size="sm">
                         <span className="inline-flex items-center gap-1">
                           {renderDeliveryStatusIcon(delivery.status)}
                           <span>
                             {delivery.channel} {getDeliveryStatusLabel(delivery.status)}
                           </span>
                         </span>
-                      </Tag>
+                      </Badge>
                     ))}
                     {deliveryDisclosure.hidden.length > 0 && (
                       Popover ? (
@@ -918,11 +1180,11 @@ export const OutputsTab: React.FC = () => {
                           </Button>
                         </Popover>
                       ) : (
-                        <Tag>
+                        <Badge variant="secondary" size="sm">
                           {t("watchlists:outputs.deliveryOverflowCount", "+{{count}} more", {
                             count: deliveryDisclosure.hidden.length
                           })}
-                        </Tag>
+                        </Badge>
                       )
                     )}
                   </div>
@@ -933,27 +1195,49 @@ export const OutputsTab: React.FC = () => {
                   {t("watchlists:outputs.columns.readiness", "Readiness")}
                 </div>
                 <div className="flex flex-wrap gap-1">
-                  <Tag color={getReadinessTagColor(readiness.state)}>
+                  <Badge variant={tagColorToBadgeVariant(getReadinessTagColor(readiness.state))} size="sm">
                     {getReadinessLabel(readiness.state, outputMetadataLabels)}
-                  </Tag>
+                  </Badge>
                   {getOutputReportSnapshotAvailable(output.metadata) ? (
-                    <Tag color="blue">
+                    <Badge variant="info" size="sm">
                       <span className="inline-flex items-center gap-1">
                         <FileText className="h-3.5 w-3.5" aria-hidden />
                         {t("watchlists:reports.evidence.title", "Evidence snapshot")}
                       </span>
-                    </Tag>
+                    </Badge>
                   ) : null}
                 </div>
               </div>
             </div>
 
             <div className="mt-3 flex flex-wrap justify-end gap-2">
+              {isAudioOutput(output) && (
+                <Button
+                  type="text"
+                  size="small"
+                  className="min-h-11 min-w-11"
+                  loading={inlineLoadingOutputId === output.id}
+                  data-testid={`watchlists-output-inline-play-${output.id}`}
+                  aria-label={
+                    inlinePlayingOutputId === output.id
+                      ? t("watchlists:overview.latest.playback.pauseAria", "Pause {{name}}", {
+                          name: getOutputAccessibleTitle(output)
+                        })
+                      : t("watchlists:overview.latest.playback.playAria", "Play {{name}}", {
+                          name: getOutputAccessibleTitle(output)
+                        })
+                  }
+                  icon={inlinePlayingOutputId === output.id ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+                  onClick={() => void handleToggleInlineAudio(output)}
+                />
+              )}
               <Button
                 type="text"
                 size="small"
                 className="min-h-11 min-w-11"
-                aria-label={t("watchlists:outputs.preview", "Preview")}
+                aria-label={t("watchlists:outputs.previewAria", "Preview {{title}}", {
+                  title: getOutputAccessibleTitle(output)
+                })}
                 icon={<Eye className="h-4 w-4" />}
                 onClick={() => openOutputPreview(output.id)}
               />
@@ -961,7 +1245,9 @@ export const OutputsTab: React.FC = () => {
                 type="text"
                 size="small"
                 className="min-h-11 min-w-11"
-                aria-label={t("watchlists:outputs.download", "Download")}
+                aria-label={t("watchlists:outputs.downloadAria", "Download {{title}}", {
+                  title: getOutputAccessibleTitle(output)
+                })}
                 icon={<Download className="h-4 w-4" />}
                 onClick={() => handleDownload(output)}
               />
@@ -969,9 +1255,23 @@ export const OutputsTab: React.FC = () => {
                 type="text"
                 size="small"
                 className="min-h-11 min-w-11"
-                aria-label={t("watchlists:outputs.regenerate", "Regenerate")}
+                aria-label={t("watchlists:outputs.regenerateAria", "Regenerate {{title}}", {
+                  title: getOutputAccessibleTitle(output)
+                })}
                 icon={<RotateCcw className="h-4 w-4" />}
                 onClick={() => openRegenerate(output)}
+              />
+              <Button
+                type="text"
+                size="small"
+                danger
+                className="min-h-11 min-w-11"
+                data-testid={`watchlists-output-delete-${output.id}`}
+                aria-label={t("watchlists:outputs.deleteAria", "Delete {{title}}", {
+                  title: getOutputAccessibleTitle(output)
+                })}
+                icon={<Trash2 className="h-4 w-4" />}
+                onClick={() => requestDeleteOutput(output)}
               />
             </div>
           </article>
@@ -1030,9 +1330,54 @@ export const OutputsTab: React.FC = () => {
         {outputsLiveAnnouncement}
       </div>
 
+      <audio
+        ref={inlineAudioRef}
+        className="hidden"
+        onEnded={() => setInlinePlayingOutputId(null)}
+        onPause={() => setInlinePlayingOutputId(null)}
+      />
+
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <Input
+            data-testid="watchlists-outputs-search"
+            aria-label={t("watchlists:outputs.searchAria", "Search reports")}
+            placeholder={t("watchlists:outputs.searchPlaceholder", "Search reports...")}
+            value={searchQuery}
+            onChange={(event) => setSearchQuery(event.target.value)}
+            allowClear
+            className="w-48"
+          />
+          <div
+            role="group"
+            aria-label={t("watchlists:outputs.typeFilterAria", "Filter by report type")}
+            data-testid="watchlists-outputs-type-filter"
+            className="inline-flex rounded-md border border-border bg-surface p-0.5"
+          >
+            {(
+              [
+                ["all", t("watchlists:outputs.typeFilter.all", "All")],
+                ["written", t("watchlists:outputs.typeFilter.written", "Written")],
+                ["audio", t("watchlists:outputs.typeFilter.audio", "Audio")]
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={typeFilter === value}
+                data-testid={`watchlists-outputs-type-${value}`}
+                onClick={() => setTypeFilter(value)}
+                className={`rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+                  typeFilter === value
+                    ? "bg-primary/15 text-primary"
+                    : "text-text-muted hover:text-text"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
           <Button
             aria-expanded={showAdvancedFilters}
             size="small"
@@ -1065,11 +1410,12 @@ export const OutputsTab: React.FC = () => {
           {showAdvancedFilters && (
             <Select
               data-testid="watchlists-outputs-job-filter"
+              aria-label={t("watchlists:outputs.filterByJob", "Filter by monitor")}
               placeholder={t("watchlists:outputs.filterByJob", "Filter by monitor")}
               value={outputsJobFilter}
               onChange={setOutputsJobFilter}
               allowClear
-              className="w-48"
+              className="w-44"
               options={(jobsPage?.items ?? []).map((j) => ({
                 label: j.name,
                 value: j.id
@@ -1079,6 +1425,7 @@ export const OutputsTab: React.FC = () => {
           {showAdvancedFilters && (
             <InputNumber
               data-testid="watchlists-outputs-run-filter"
+              aria-label={t("watchlists:outputs.filterByRun", "Filter by run ID")}
               placeholder={t("watchlists:outputs.filterByRun", "Filter by run ID")}
               value={outputsRunFilter ?? undefined}
               onChange={(value) =>
@@ -1090,12 +1437,14 @@ export const OutputsTab: React.FC = () => {
               }
               min={1}
               precision={0}
-              className="w-40"
+              style={{ width: 176 }}
+              className="!w-44"
             />
           )}
           {showAdvancedFilters && (
             <Select
               data-testid="watchlists-outputs-delivery-filter"
+              aria-label={t("watchlists:outputs.filterByDelivery", "Filter by delivery status")}
               placeholder={t("watchlists:outputs.filterByDelivery", "Filter by delivery status")}
               value={normalizedDeliveryStatusFilter || null}
               onChange={(value) => {
@@ -1103,7 +1452,7 @@ export const OutputsTab: React.FC = () => {
                 setOutputsPage(1)
               }}
               allowClear
-              className="w-44"
+              className="w-52"
               options={deliveryStatusFilterOptions}
             />
           )}
@@ -1119,12 +1468,19 @@ export const OutputsTab: React.FC = () => {
           <Button
             type="primary"
             icon={<PlusCircle className="h-4 w-4" />}
-            onClick={() => setReportBuilderOpen(true)}
+            ref={createReportRef}
+            onClick={() => replacementReport ? setActiveTab("items") : setReportBuilderOpen(true)}
           >
-            {t("watchlists:reports.builder.createReport", "Create report")}
+            {replacementReport
+              ? t("watchlists:outputs.reselect", "Select updates")
+              : t("watchlists:reports.builder.createReport", "Create report")}
           </Button>
         </div>
       </div>
+
+      {replacementReport && (
+        <ReplacementReportNotice title={replacementReport} onCancel={() => setReplacementReport(null)} />
+      )}
 
       {/* Description */}
       <div className="text-sm text-text-muted">
@@ -1175,37 +1531,53 @@ export const OutputsTab: React.FC = () => {
         </Alert>
       )}
 
+      {outputsQuery.isError && (
+        <Alert
+          variant="error"
+          title={t("watchlists:outputs.fetchError", "Failed to load reports")}
+          action={{
+            label: t("watchlists:errors.retry", "Retry"),
+            onClick: () => void outputsQuery.refetch(),
+            loading: outputsLoading
+          }}
+        />
+      )}
+
       {isConstrained ? (
         renderConstrainedOutputList()
       ) : (
-        <Table
-          dataSource={outputs}
-          columns={columns}
-          rowKey="id"
-          aria-label={t("watchlists:outputs.tableAria", "Reports table")}
-          loading={outputsLoading}
-          pagination={{
-            current: outputsPage,
-            pageSize: outputsPageSize,
-            total: outputsTotal,
-            showSizeChanger: true,
-            showTotal: (total) =>
-              t("watchlists:outputs.totalItems", "{{total}} reports", { total, count: total }),
-            onChange: (page, pageSize) => {
-              setOutputsPage(page)
-              if (pageSize !== outputsPageSize) {
-                setOutputsPageSize(pageSize)
+        <div className="overflow-x-auto">
+          <Table
+            dataSource={filteredOutputs}
+            columns={columns}
+            rowKey="id"
+            aria-label={t("watchlists:outputs.tableAria", "Reports table")}
+            loading={outputsLoading}
+            pagination={{
+              current: outputsPage,
+              pageSize: outputsPageSize,
+              total: typeFilter === "all" && !searchQuery.trim() ? outputsTotal : filteredOutputs.length,
+              showSizeChanger: true,
+              showTotal: (total) =>
+                t("watchlists:outputs.totalItems", "{{total}} reports", { total, count: total }),
+              onChange: (page, pageSize) => {
+                setOutputsPage(page)
+                if (pageSize !== outputsPageSize) {
+                  setOutputsPageSize(pageSize)
+                }
               }
-            }
-          }}
-          size="middle"
-          scroll={{ x: 800 }}
-        />
+            }}
+            size="middle"
+            scroll={{ x: "max-content" }}
+            locale={{ emptyText: renderOutputsEmptyState() }}
+          />
+        </div>
       )}
 
       {/* Output Preview Drawer */}
       <OutputPreviewDrawer
         output={selectedOutput}
+        returnFocusRef={createReportRef}
         open={outputPreviewOpen}
         onClose={closeOutputPreview}
       />
@@ -1231,7 +1603,8 @@ export const OutputsTab: React.FC = () => {
       )}
 
       <Modal
-        title={t("watchlists:outputs.regenerateTitle", "Regenerate Output")}
+        rootClassName="watchlists-portal"
+        title={t("watchlists:outputs.regenerateTitle", "Regenerate Report")}
         open={regenOpen}
         onCancel={() => !regenLoading && setRegenOpen(false)}
         okButtonProps={{ disabled: !originals || regenFailure === "inputs" }}
@@ -1256,6 +1629,7 @@ export const OutputsTab: React.FC = () => {
               <p>{t("watchlists:outputs.missingOriginals", "Original inputs unavailable. Select updates again to create a new report.")}</p>
               <Button onClick={() => {
                 setRegenOpen(false)
+                setReplacementReport(regenOutput?.title || t("watchlists:outputs.untitledReplacement", "Untitled report"))
                 setActiveTab("items")
               }}>{t("watchlists:outputs.reselect", "Select updates")}</Button>
             </div>

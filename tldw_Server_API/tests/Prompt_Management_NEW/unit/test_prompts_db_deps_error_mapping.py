@@ -308,19 +308,15 @@ def test_evicting_lru_cache_popitem_sanitizes_eviction_callback_failure_log(monk
 async def test_close_all_cached_prompts_db_instances_sanitizes_close_failure_log(monkeypatch):
     logger_stub = _LoggerStub()
     db_instances = deps.LRUCache(maxsize=2)
-    db_locks = deps.LRUCache(maxsize=2)
     db_instances[(52, "secret-token-123")] = _FailingClosePromptsDb(
         DatabaseError("prompts backend exploded /private/tmp/prompts-db.sqlite secret-token-123")
     )
-    db_locks[(52, "secret-token-123")] = asyncio.Lock()
     monkeypatch.setattr(deps, "logger", logger_stub, raising=True)
     monkeypatch.setattr(deps, "_user_db_instances", db_instances, raising=True)
-    monkeypatch.setattr(deps, "_user_db_locks", db_locks, raising=True)
 
     await deps.close_all_cached_prompts_db_instances()
 
     assert len(db_instances) == 0
-    assert len(db_locks) == 0
     _assert_error_log_sanitized(
         logger_stub,
         expected_message="Failed to close cached PromptsDatabase instance",
