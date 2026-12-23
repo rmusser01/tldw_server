@@ -82,6 +82,22 @@ describe("useWritingInspectorPanels session list", () => {
     expect(view.result.current.libraryOpen).toBe(true)
   })
 
+  it.each([true, false])("restores the pinned list as it was (open: %s) when the window widens again", (open) => {
+    const resizeTo = (width: number) =>
+      act(() => {
+        window.innerWidth = width
+        window.dispatchEvent(new Event("resize"))
+      })
+    window.innerWidth = 1440
+    const view = renderHook(() => useWritingInspectorPanels(deps("session-1")))
+    act(() => view.result.current.setLibraryOpen(open))
+
+    resizeTo(390)
+    expect(view.result.current.libraryOpen).toBe(false)
+    resizeTo(1440)
+    expect(view.result.current.libraryOpen).toBe(open)
+  })
+
   it("keeps the pinned sidebar open when a session is picked on a wide screen", () => {
     const view = renderPanels(1440)
     view.rerender({ id: "session-1" })
