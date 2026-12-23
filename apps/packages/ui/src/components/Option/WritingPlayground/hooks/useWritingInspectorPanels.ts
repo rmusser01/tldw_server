@@ -24,6 +24,7 @@ import {
   extractLogprobEntriesFromChunk,
   type WritingLogprobEntry
 } from "../writing-logprob-utils"
+import { resolveWritingLayoutMode } from "../writing-layout-utils"
 import { buildTokenPreviewRows, joinTokenStrings } from "../writing-token-utils"
 import {
   buildRerollPromptFromRows,
@@ -91,6 +92,13 @@ export function useWritingInspectorPanels(deps: UseWritingInspectorPanelsDeps) {
   const [inspectorOpen, setInspectorOpen] = React.useState(false)
   const [activeInspectorTab, setActiveInspectorTab] =
     React.useState<InspectorTabKey>("sampling")
+
+  // On narrow screens the session list is a drawer that covers the draft.
+  React.useEffect(() => {
+    if (activeSessionId && resolveWritingLayoutMode(window.innerWidth) === "compact") {
+      setLibraryOpen(false)
+    }
+  }, [activeSessionId])
 
   // --- Token inspector ---
   const [tokenCountResult, setTokenCountResult] =

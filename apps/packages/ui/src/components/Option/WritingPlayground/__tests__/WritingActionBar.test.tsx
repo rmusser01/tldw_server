@@ -138,7 +138,40 @@ describe("WritingActionBar", () => {
       <WritingActionBar generationAvailable target={selectionTarget} onRequest={vi.fn()} />
     )
 
-    expect(view.getByRole("radiogroup").classList.contains("overflow-x-auto")).toBe(true)
+    const row = view.getByRole("radiogroup").parentElement
+    expect(row?.classList.contains("overflow-x-auto")).toBe(true)
+  })
+
+  it("scrolls the selected preset into view without moving the page", () => {
+    let resized = () => {}
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) { resized = callback }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    })
+    const rect = (left: number, right: number) => ({ left, right }) as DOMRect
+    const measure = vi
+      .spyOn(dom.window.HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains("overflow-x-auto")) return rect(0, 300)
+        return this.textContent === "Expand sensory detail" ? rect(540, 700) : rect(-90, 10)
+      })
+    try {
+      const props = { generationAvailable: true, target: selectionTarget, onRequest: vi.fn() }
+      const view = render(<WritingActionBar {...props} selectedPresetId="expand_sensory_detail" />)
+      const row = view.getByRole("radiogroup").parentElement as HTMLElement
+      expect(row.scrollLeft).toBe(400)
+
+      view.rerender(<WritingActionBar {...props} selectedPresetId="draft_freely" />)
+      expect(row.scrollLeft).toBe(310)
+
+      resized()
+      expect(row.scrollLeft).toBe(220)
+    } finally {
+      vi.unstubAllGlobals()
+      measure.mockRestore()
+    }
   })
 
   it("disables actions when generation is unavailable", () => {

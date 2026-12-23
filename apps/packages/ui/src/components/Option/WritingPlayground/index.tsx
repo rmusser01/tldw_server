@@ -3370,10 +3370,10 @@ export const WritingPlayground = () => {
           onInspectorClose={() => setInspectorOpen(false)}
           libraryContent={libraryDrawerContent}
           inspectorContent={inspectorDrawerContent}>
-          <div data-testid="writing-playground-topbar" className="flex items-center gap-3 px-4 py-2 border-b border-border bg-surface flex-shrink-0">
+          <div data-testid="writing-playground-topbar" className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2 border-b border-border bg-surface flex-shrink-0 sm:flex-nowrap">
             <Button type="text" size="small" icon={<Menu className="h-4 w-4" />} onClick={() => setLibraryOpen((prev) => !prev)} aria-label={t("option:writingPlayground.toggleLibrary", "Toggle sessions")} className={libraryOpen ? "text-primary" : ""} />
-            <span className="text-sm font-medium truncate max-w-[200px]">{activeSessionName || t("option:writingPlayground.noSession", "No session")}</span>
-            <div className="flex-1" />
+            <span className="min-w-0 flex-1 text-sm font-medium truncate sm:max-w-[200px] sm:flex-initial">{activeSessionName || t("option:writingPlayground.noSession", "No session")}</span>
+            <div className="hidden flex-1 sm:block" />
             <Input size="small" value={selectedModel || ""} placeholder={t("option:writingPlayground.modelPlaceholder", "e.g. gpt-4o")} onChange={(event) => { void setSelectedModel(event.target.value) }} data-testid="writing-topbar-model" className="!w-[200px]" />
             <Tooltip title={generateDisabledReason}>
               <Button
@@ -3523,7 +3523,7 @@ export const WritingPlayground = () => {
                     )}
                   {editorView === "edit" && (
                     editorMode === "tiptap" ? (
-                      <div className="flex flex-1 items-start gap-4">
+                      <div className="flex flex-1 items-start gap-4 [container-type:inline-size]">
                         <React.Suspense fallback={<div className="p-4 text-sm text-gray-400">Loading editor...</div>}>
                           <LazyWritingTipTapEditor
                             content={tipTapContent}
@@ -3557,7 +3557,7 @@ export const WritingPlayground = () => {
                       <div className="flex flex-1 flex-col gap-4 lg:flex-row">
                         <div className={cn("flex-1", isGenerating && "ring-2 ring-primary/50 ring-offset-1 animate-pulse rounded-md")}>
                           {editorMode === "tiptap" ? (
-                            <div className="flex items-start gap-4">
+                            <div className="flex items-start gap-4 [container-type:inline-size]">
                               <React.Suspense fallback={<div className="p-4 text-sm text-gray-400">Loading editor...</div>}>
                                 <LazyWritingTipTapEditor
                                   content={tipTapContent}
