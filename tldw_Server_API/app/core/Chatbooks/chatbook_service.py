@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from graphlib import TopologicalSorter
 from pathlib import Path, PurePosixPath
+from collections import deque
 from collections.abc import Callable, Set
 from typing import Any, TextIO
 from uuid import NAMESPACE_URL, uuid4, uuid5
@@ -130,6 +131,7 @@ from .openwebui_hydration import (
     MAX_PREVIEW_WARNING_ITEMS,
     OpenWebUIHydrationScope,
     extract_openwebui_hydration_references,
+    extract_registered_openwebui_original,
     hydrate_image_reference,
     iter_openwebui_import_metadata,
     register_non_image_reference,
@@ -703,12 +705,11 @@ class ChatbookService:
         if not safe_name:
             safe_name = "chatbook"
         suffix = f"_{timestamp}_{uuid4().hex[:8]}.zip"
-        max_len = 255
-        if len(safe_name) + len(suffix) > max_len:
-            safe_name = safe_name[: max_len - len(suffix)]
-            if not safe_name:
-                safe_name = "chatbook"
-        return f"{safe_name}{suffix}"
+        # Reserve the full unique suffix. Only the final UTF-8 character can
+        # be incomplete after slicing a freshly encoded string.
+        budget = 255 - len(suffix.encode("utf-8"))
+        stem = safe_name.encode("utf-8")[:budget].decode("utf-8", errors="ignore")
+        return f"{stem}{suffix}"
 
     @staticmethod
     def _safe_path_component(value: object, *, fallback: str) -> str:
@@ -3871,11 +3872,9 @@ class ChatbookService:
                 )
 
         summary = self._openwebui_hydration_summary(items)
-        summary["referenced_files"] = len(items)
-        summary["warning_count"] = len(warnings) + sum(1 for item in items if item.get("warning_code"))
-        returned_items, omitted_items = self._cap_openwebui_hydration_items(items)
-        summary["returned_items"] = len(returned_items)
-        summary["omitted_items"] = omitted_items
+        returned_items = self._finalize_openwebui_hydration_items(
+            summary, items, warnings, preview.omitted_unsupported, include_item_warnings=False
+        )
         return {
             "scope": resolved_scope,
             "process_supported_files": bool(process_supported_files),
@@ -3903,6 +3902,16 @@ class ChatbookService:
         media_db = self._get_media_db()
         storage_root = self._openwebui_attachment_storage_root()
         run_dedupe_cache: dict[tuple[str, str], int] = {}
+
+        processed_files = 0
+
+        def process_original(**kwargs: Any) -> str:
+            """Count successful extractions in this run independently of persisted completion."""
+            nonlocal processed_files
+            outcome = extract_registered_openwebui_original(storage_root=storage_root, **kwargs)
+            if outcome == "completed":
+                processed_files += 1
+            return outcome
 
         items: list[dict[str, Any]] = []
         warnings: list[str] = []
@@ -3999,6 +4008,7 @@ class ChatbookService:
                         storage_root=storage_root,
                         job_id=job_id,
                         process_supported_files=bool(process_supported_files),
+                        processing_hook=process_original,
                         run_dedupe_cache=run_dedupe_cache,
                     )
                 items.append(self._openwebui_hydration_item_to_dict(item))
@@ -4008,18 +4018,11 @@ class ChatbookService:
             resolved_files=resolved_files,
             image_files=image_files,
             media_files=media_files,
+            processed_files=processed_files,
         )
-        item_warnings = [
-            f"{item.get('file_id') or 'unknown'}:{item.get('warning_code')}"
-            for item in items
-            if item.get("warning_code")
-        ]
-        total_warning_count = len(warnings) + len(item_warnings)
-        warnings.extend(item_warnings[:MAX_PREVIEW_WARNING_ITEMS])
-        summary["warning_count"] = total_warning_count
-        returned_items, omitted_items = self._cap_openwebui_hydration_items(items)
-        summary["returned_items"] = len(returned_items)
-        summary["omitted_items"] = omitted_items
+        returned_items = self._finalize_openwebui_hydration_items(
+            summary, items, warnings, preview.omitted_unsupported, include_item_warnings=True
+        )
         return {
             "scope": resolved_scope,
             "process_supported_files": bool(process_supported_files),
@@ -4151,6 +4154,7 @@ class ChatbookService:
         resolved_files: int,
         image_files: int,
         media_files: int,
+        processed_files: int,
     ) -> dict[str, int]:
         """Build final hydration execution counts."""
         statuses = [str(item.get("status") or "") for item in items]
@@ -4181,19 +4185,34 @@ class ChatbookService:
             "hydrated_images": statuses.count("hydrated_image"),
             "registered_media_files": statuses.count("registered_media"),
             "already_hydrated": statuses.count("already_hydrated") + statuses.count("already_registered_media"),
-            "processed_files": sum(1 for item in items if item.get("processing_status") == "completed"),
+            "processed_files": processed_files,
             "warning_count": 0,
         }
 
     @staticmethod
-    def _cap_openwebui_hydration_items(
+    def _finalize_openwebui_hydration_items(
+        summary: dict[str, int],
         items: list[dict[str, Any]],
-    ) -> tuple[list[dict[str, Any]], int]:
-        """Return a bounded hydration item list and omitted-item count."""
+        warnings: list[str],
+        omitted_unsupported: int,
+        *,
+        include_item_warnings: bool,
+    ) -> list[dict[str, Any]]:
+        """Count unsupported references dropped at extraction separately from response truncation."""
+        summary["referenced_files"] += omitted_unsupported
+        summary["unsupported_files"] += omitted_unsupported
+        summary["warning_count"] = len(warnings) + omitted_unsupported
+        for item in items:
+            if code := item.get("warning_code"):
+                summary["warning_count"] += 1
+                if include_item_warnings and len(warnings) < MAX_PREVIEW_WARNING_ITEMS:
+                    warnings.append(f"{item.get('file_id') or 'unknown'}:{code}")
+
         limit = max(0, int(MAX_OPENWEBUI_HYDRATION_RESPONSE_ITEMS))
-        if len(items) <= limit:
-            return list(items), 0
-        return list(items[:limit]), len(items) - limit
+        returned = items[:limit]
+        summary["returned_items"] = len(returned)
+        summary["omitted_items"] = summary["referenced_files"] - len(returned)
+        return returned
 
     @staticmethod
     def _openwebui_timestamp_to_iso(value: Any) -> tuple[str, str | None]:
@@ -4216,36 +4235,34 @@ class ChatbookService:
     def _ordered_openwebui_messages(
         chat: OpenWebUIConversationPlan,
     ) -> tuple[list[OpenWebUIMessagePlan], list[str]]:
-        """Order messages so parents are inserted before children."""
+        """Visit roots and then their children, keeping siblings in source order."""
         remaining = {message.source_id: message for message in chat.messages}
-        ordered: list[OpenWebUIMessagePlan] = []
-        inserted: set[str] = set()
+        children: dict[str, list[str]] = {}
+        ready: deque[str] = deque()
         warnings: list[str] = []
 
-        while remaining:
-            progressed = False
-            for source_id, message in list(remaining.items()):
-                parent_id = message.parent_source_id
-                if not parent_id or (parent_id not in remaining and parent_id in inserted):
-                    ordered.append(message)
-                    inserted.add(source_id)
-                    del remaining[source_id]
-                    progressed = True
-                    continue
-                if parent_id and parent_id not in remaining and parent_id not in inserted:
-                    warnings.append(
-                        f"OpenWebUI message {source_id} references missing parent {parent_id}; importing as root."
-                    )
-                    ordered.append(message)
-                    inserted.add(source_id)
-                    del remaining[source_id]
-                    progressed = True
-                    continue
-            if not progressed:
-                skipped_ids = ", ".join(sorted(remaining))
-                warnings.append(f"OpenWebUI message cycle or unresolved parent dependency skipped: {skipped_ids}")
-                break
+        # Each message has at most one parent, so enqueuing its parent's
+        # children is sufficient to release every dependency.
+        for source_id, message in remaining.items():
+            parent_id = message.parent_source_id
+            if parent_id and parent_id in remaining:
+                children.setdefault(parent_id, []).append(source_id)
+                continue
+            if parent_id:
+                warnings.append(
+                    f"OpenWebUI message {source_id} references missing parent {parent_id}; importing as root."
+                )
+            ready.append(source_id)
 
+        ordered: list[OpenWebUIMessagePlan] = []
+        while ready:
+            source_id = ready.popleft()
+            ordered.append(remaining.pop(source_id))
+            ready.extend(children.get(source_id, ()))
+
+        if remaining:
+            skipped_ids = ", ".join(sorted(remaining))
+            warnings.append(f"OpenWebUI message cycle or unresolved parent dependency skipped: {skipped_ids}")
         return ordered, warnings
 
     @staticmethod
@@ -4473,6 +4490,7 @@ class ChatbookService:
 
                 ordered_messages, order_warnings = self._ordered_openwebui_messages(chat)
                 chat_warnings.extend(order_warnings)
+                chat_skipped_messages += len(chat.messages) - len(ordered_messages)
                 importable_messages = [
                     message
                     for message in ordered_messages
@@ -4678,6 +4696,7 @@ class ChatbookService:
 
                 ordered_messages, order_warnings = self._ordered_openwebui_messages(chat)
                 chat_warnings.extend(order_warnings)
+                chat_skipped_messages += len(chat.messages) - len(ordered_messages)
                 importable_messages = [
                     message
                     for message in ordered_messages

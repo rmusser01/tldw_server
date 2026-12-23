@@ -112,6 +112,10 @@ vi.mock("antd", () => {
     Descriptions: DescriptionsComponent,
     Drawer,
     Empty: ({ description }: any) => <div>{description}</div>,
+    Popconfirm: ({ children, onConfirm }: any) =>
+      React.cloneElement(React.Children.only(children), {
+        onClick: () => onConfirm?.()
+      }),
     Spin: ({ children }: any) => <>{children}</>,
     Switch,
     Table,

@@ -75,7 +75,7 @@ def enqueue_codegraph_index_job(
         job_type=CODEGRAPH_INDEX_JOB_TYPE,
         payload=payload,
         owner_user_id=owner_user_id,
-        max_retries=0,
+        max_retries=2,
     )
     return manager.get_job(int(created["id"])) or created
 
