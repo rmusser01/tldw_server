@@ -30,12 +30,13 @@ Repaired 53 of the 169 ids, the in-app MCP tree start-up (root conftest loads th
 
 Evidence: 52 of the 53 ids pass; the endpoint patch ratchet still needs the slides change in PR 5939. Changed test files: 1549 passed, 21 failed under run_local_ci.py --fast; 1092 passed, 22 failed, 1 error in a second run of the 33 middleware files. The 15 shared failures are 12 workspace note edits (PR 5891), 2 stale workspace upsert fakes that fail on dev too, and 1 worker start limit. In-app MCP tree: 4891 passed, 21 failed, from an import error. Ruff, mypy, shard, suppression and static lint gates pass; Bandit findings are unchanged at 20.
 Follow-up 2026-12-23: three references in test_conversation_enrichment_operation_lifecycle.py now read get_recent_tagging_messages from message_store, where 1702f9c8f6b left it. Before: 3 failed on SQLite. After: the whole file passes on SQLite and PostgreSQL (33).
+Correction 2026-12-23: 92 ids are left to open PRs and 4 are product issues. test_functions_stay_under_their_ceilings stays red after PRs 5970 and 5939, because five oversize functions have no PR.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Repaired 53 outdated tests and three MCP tests, and made the in-app MCP tree start. 93 ids are left to open PRs, 20 need cached tokenizer files, 3 are reported product issues. No product code or ceiling changed.
+Repaired 53 outdated tests, three MCP tests and the enrichment lifecycle tests, and made the in-app MCP tree start. 92 ids are left to open PRs, 20 need cached tokenizer files, 4 are reported product issues. No product code or ceiling changed.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
