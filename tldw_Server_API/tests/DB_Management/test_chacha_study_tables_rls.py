@@ -468,21 +468,19 @@ def test_flashcard_templates_name_uniqueness_is_per_owner_and_maps_conflict_erro
         assert "client_id" in index_def.lower()
         assert "deleted = false" in index_def.lower()
 
-        # Simulate a legacy DB that had only one user's row and the old global index on (name).
+        # Simulate a legacy v110 DB that had only one user's row and the old global index on (name),
+        # then verify CharactersRAGDB bootstrap automatically detects and migrates it on startup.
+        with admin_backend.transaction() as conn:
+            admin_backend.execute("DELETE FROM flashcard_templates WHERE client_id = '930022'", connection=conn)
+            admin_backend.execute("DROP INDEX idx_flashcard_templates_name_active", connection=conn)
+            admin_backend.execute(
+                "CREATE UNIQUE INDEX idx_flashcard_templates_name_active "
+                "ON flashcard_templates(name) WHERE deleted = FALSE",
+                connection=conn,
+            )
         admin_db = CharactersRAGDB(db_path=":memory:", client_id="930021", backend=admin_backend)
         try:
             with admin_backend.transaction() as conn:
-                admin_backend.execute("DELETE FROM flashcard_templates WHERE client_id = '930022'", connection=conn)
-                admin_backend.execute("DROP INDEX idx_flashcard_templates_name_active", connection=conn)
-                admin_backend.execute(
-                    "CREATE UNIQUE INDEX idx_flashcard_templates_name_active "
-                    "ON flashcard_templates(name) WHERE deleted = FALSE",
-                    connection=conn,
-                )
-            with admin_backend.transaction() as conn:
-                postgres_schema._ensure_flashcard_template_schema_postgres(
-                    admin_db.flashcard_store._ctx, conn
-                )
                 migrated_def = admin_backend.execute(
                     "SELECT indexdef FROM pg_indexes "
                     "WHERE schemaname = current_schema() AND tablename = 'flashcard_templates' "
@@ -558,3 +556,43 @@ def test_startup_rls_presence_check_passes_on_bootstrapped_postgres_schema(
         infra._assert_pg_rls_policies_present(pg_restricted_backend, RuntimeError("must be owner"))
     finally:
         db.close_connection()
+
+
+def test_study_rls_fails_closed_after_reset_all_and_blocks_cross_tenant_updates(
+    pg_restricted_backend: DatabaseBackend,
+) -> None:
+    """Pooled RESET ALL (empty app.current_user_id) fails closed and cross-tenant UPDATE WITH CHECK rejects."""
+    alice = CharactersRAGDB(db_path=":memory:", client_id="930051", backend=pg_restricted_backend)
+    try:
+        deck_id = alice.flashcard_store.add_deck("Alice Owned Deck", "Original")
+        now_iso = "2026-12-22T00:00:00Z"
+
+        # 1. After RESET ALL (or explicit empty string GUC), INSERT with client_id = '' must fail closed (42501).
+        for label, sql, params in [
+            (
+                "decks_empty_guc",
+                "INSERT INTO decks(name, description, created_at, last_modified, deleted, client_id, version) "
+                "VALUES (%s, %s, %s, %s, FALSE, '', 1)",
+                ("Unscoped Deck", "Should fail", now_iso, now_iso),
+            ),
+            (
+                "suggestion_snapshots_empty_guc",
+                "INSERT INTO suggestion_snapshots(service, activity_type, anchor_type, anchor_id, "
+                "suggestion_type, payload_json, client_id) VALUES (%s, %s, %s, %s, %s, %s, '')",
+                ("flashcards", "review", "deck", 1, "study_suggestions", "{}"),
+            ),
+        ]:
+            with pytest.raises(psycopg.errors.InsufficientPrivilege) as exc_info:
+                with pg_restricted_backend.transaction() as raw_conn, raw_conn.cursor() as cur:
+                    cur.execute("SELECT set_config('app.current_user_id', '', true)")
+                    cur.execute(sql, params)
+            assert getattr(exc_info.value, "sqlstate", None) == "42501", label
+
+        # 2. Cross-tenant UPDATE attempting to reassign client_id to another user must fail WITH CHECK (42501).
+        with pytest.raises(psycopg.errors.InsufficientPrivilege) as update_exc:
+            with pg_restricted_backend.transaction() as raw_conn, raw_conn.cursor() as cur:
+                cur.execute("SELECT set_config('app.current_user_id', %s, true)", ("930051",))
+                cur.execute("UPDATE decks SET client_id = '930052' WHERE id = %s", (deck_id,))
+        assert getattr(update_exc.value, "sqlstate", None) == "42501"
+    finally:
+        alice.close_connection()

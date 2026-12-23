@@ -819,7 +819,7 @@ def build_dictionary_rls_sql() -> list[str]:
 
 def build_study_owner_policy(table: str) -> str:
     """Build the private owner policy for an internal Study table."""
-    study_owner = "client_id = current_setting('app.current_user_id', true)"
+    study_owner = "client_id = NULLIF(current_setting('app.current_user_id', true), '')"
     return f"""
         DO $study_rls$
         BEGIN
@@ -902,24 +902,24 @@ def _build_guarded_chacha_owner_rls_sql() -> list[str]:
               EXISTS (
                 SELECT 1 FROM flashcards card
                 WHERE card.id = flashcard_keywords.card_id
-                  AND card.client_id = current_setting('app.current_user_id', true)
+                  AND card.client_id = NULLIF(current_setting('app.current_user_id', true), '')
               )
               AND EXISTS (
                 SELECT 1 FROM chacha_keywords keyword
                 WHERE keyword.id = flashcard_keywords.keyword_id
-                  AND keyword.client_id = current_setting('app.current_user_id', true)
+                  AND keyword.client_id = NULLIF(current_setting('app.current_user_id', true), '')
               )
             )
             WITH CHECK (
               EXISTS (
                 SELECT 1 FROM flashcards card
                 WHERE card.id = flashcard_keywords.card_id
-                  AND card.client_id = current_setting('app.current_user_id', true)
+                  AND card.client_id = NULLIF(current_setting('app.current_user_id', true), '')
               )
               AND EXISTS (
                 SELECT 1 FROM chacha_keywords keyword
                 WHERE keyword.id = flashcard_keywords.keyword_id
-                  AND keyword.client_id = current_setting('app.current_user_id', true)
+                  AND keyword.client_id = NULLIF(current_setting('app.current_user_id', true), '')
               )
             );
         END
@@ -933,8 +933,8 @@ def _build_guarded_chacha_owner_rls_sql() -> list[str]:
           ALTER TABLE suggestion_snapshots FORCE ROW LEVEL SECURITY;
           DROP POLICY IF EXISTS suggestion_snapshots_tenant_isolation ON suggestion_snapshots;
           CREATE POLICY suggestion_snapshots_tenant_isolation ON suggestion_snapshots
-            USING (client_id = current_setting('app.current_user_id', true))
-            WITH CHECK (client_id = current_setting('app.current_user_id', true));
+            USING (client_id = NULLIF(current_setting('app.current_user_id', true), ''))
+            WITH CHECK (client_id = NULLIF(current_setting('app.current_user_id', true), ''));
         END
         $suggestion_snapshots_rls$;
     """.strip())
@@ -947,19 +947,19 @@ def _build_guarded_chacha_owner_rls_sql() -> list[str]:
           DROP POLICY IF EXISTS suggestion_generation_links_tenant_isolation ON suggestion_generation_links;
           CREATE POLICY suggestion_generation_links_tenant_isolation ON suggestion_generation_links
             USING (
-              client_id = current_setting('app.current_user_id', true)
+              client_id = NULLIF(current_setting('app.current_user_id', true), '')
               AND EXISTS (
                 SELECT 1 FROM suggestion_snapshots snapshot
                 WHERE snapshot.id = suggestion_generation_links.snapshot_id
-                  AND snapshot.client_id = current_setting('app.current_user_id', true)
+                  AND snapshot.client_id = NULLIF(current_setting('app.current_user_id', true), '')
               )
             )
             WITH CHECK (
-              client_id = current_setting('app.current_user_id', true)
+              client_id = NULLIF(current_setting('app.current_user_id', true), '')
               AND EXISTS (
                 SELECT 1 FROM suggestion_snapshots snapshot
                 WHERE snapshot.id = suggestion_generation_links.snapshot_id
-                  AND snapshot.client_id = current_setting('app.current_user_id', true)
+                  AND snapshot.client_id = NULLIF(current_setting('app.current_user_id', true), '')
               )
             );
         END
@@ -1559,7 +1559,14 @@ def get_chacha_rls_table_policies() -> dict[str, str]:
     policies: dict[str, str] = {}
     for statement in build_chacha_rls_sql():
         for policy_name, table_name in _CREATE_POLICY_TABLE_RE.findall(statement):
-            policies[table_name.lower()] = policy_name.lower()
+            key = table_name.lower()
+            value = policy_name.lower()
+            existing = policies.get(key)
+            if existing is not None and existing != value:
+                raise ValueError(
+                    f"Conflicting ChaCha RLS policies defined for table '{key}': '{existing}' vs '{value}'"
+                )
+            policies[key] = value
     return policies
 
 

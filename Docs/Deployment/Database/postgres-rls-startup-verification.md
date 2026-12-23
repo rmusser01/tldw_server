@@ -17,7 +17,7 @@ If your PostgreSQL deployment runs the application server as a **non-owner role*
 
 ```bash
 # Run as the PostgreSQL table owner role
-python Helper_Scripts/DB-Related/pg_apply_rls_policies.py
+PYTHONPATH=. python Helper_Scripts/DB-Related/pg_apply_rls_policies.py --apply
 ```
 
 If any required table is missing `ENABLE ROW LEVEL SECURITY`, `FORCE ROW LEVEL SECURITY`, or its expected tenant policy, the server will refuse to start and log the exact list of unprotected tables so you can apply the owner migration safely.

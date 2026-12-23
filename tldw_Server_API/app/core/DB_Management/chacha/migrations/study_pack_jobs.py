@@ -55,15 +55,25 @@ def postgres_study_pack_job_receipts_ready(ctx: Any, conn: Any, *, repair: bool)
         ]:
             raise SchemaError("Unexpected study_pack_job_receipts schema.")
         normalize = ctx.normalize_postgres_catalog_expression
-        expected = normalize("client_id = current_setting('app.current_user_id', true)")
+        expected_nullif = normalize("client_id = NULLIF(current_setting('app.current_user_id', true), '')")
+        expected_legacy = normalize("client_id = current_setting('app.current_user_id', true)")
         if (
             len(rows) != 1 or not state["relrowsecurity"] or not state["relforcerowsecurity"]
             or state["policyname"] != "study_pack_job_receipts_tenant_isolation"
             or state["permissive"] != "PERMISSIVE" or state["roles"] != "{public}" or state["cmd"] != "ALL"
-            or any(normalize(state[field]) != expected for field in ("qual", "with_check"))
         ):
             raise SchemaError("Unexpected study_pack_job_receipts owner policy.")
-        return True
+        actual = [normalize(state[field]) for field in ("qual", "with_check")]
+        if all(expr == expected_nullif for expr in actual):
+            return True
+        if all(expr == expected_legacy for expr in actual):
+            if state["owns_study_packs"]:
+                if not repair:
+                    return False
+                ctx.backend.execute(build_study_owner_policy(_TABLE), connection=conn)
+                return True
+            return True
+        raise SchemaError("Unexpected study_pack_job_receipts owner policy.")
     if not state["owns_study_packs"]:
         raise SchemaError("Run ChaCha schema initialization as the study_packs owner to install job receipts.")
     if repair:
