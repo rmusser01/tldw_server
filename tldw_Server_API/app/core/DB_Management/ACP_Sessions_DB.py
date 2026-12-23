@@ -1383,6 +1383,82 @@ class ACPSessionsDB:
             return False
         return self._has_macro_origin_in_conn(self._get_conn(), session_id)
 
+    @staticmethod
+    def _resolve_macro_origin_branch_in_conn(
+        conn: sqlite3.Connection,
+        session_id: str,
+        *,
+        max_nodes: int = 1024,
+    ) -> tuple[int, str, str] | None:
+        """Walk macro lineage/provenance tables to recover (user_id, run_id, branch_id), if available."""
+        if not isinstance(session_id, str) or not session_id.strip():
+            return None
+        seen: set[str] = set()
+        pending: list[str] = [session_id]
+        visited = 0
+        while pending:
+            if visited >= max_nodes:
+                return None
+            current = pending.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            visited += 1
+            row = conn.execute(
+                """
+                SELECT user_id, linked_run_id, linked_branch_id, linked_root_session_id,
+                       forked_from, ancestry_chain_json
+                FROM sessions
+                WHERE session_id = ?
+                """,
+                (current,),
+            ).fetchone()
+            if row is None:
+                receipt_row = conn.execute(
+                    """
+                    SELECT user_id, run_id, branch_id
+                    FROM acp_linked_operation_receipts
+                    WHERE session_id = ?
+                    ORDER BY updated_at DESC
+                    LIMIT 1
+                    """,
+                    (current,),
+                ).fetchone()
+                if receipt_row is not None:
+                    return (int(receipt_row["user_id"]), str(receipt_row["run_id"]), str(receipt_row["branch_id"]))
+                fence_row = conn.execute(
+                    """
+                    SELECT user_id, run_id, branch_id
+                    FROM acp_linked_branch_fences
+                    WHERE latest_session_id = ? OR root_session_id = ?
+                    LIMIT 1
+                    """,
+                    (current, current),
+                ).fetchone()
+                if fence_row is not None:
+                    return (int(fence_row["user_id"]), str(fence_row["run_id"]), str(fence_row["branch_id"]))
+                continue
+            if row["linked_run_id"] is not None and row["linked_branch_id"] is not None:
+                return (int(row["user_id"]), str(row["linked_run_id"]), str(row["linked_branch_id"]))
+            root_id = row["linked_root_session_id"]
+            if isinstance(root_id, str) and root_id.strip() and root_id not in seen:
+                pending.append(root_id)
+            parent = row["forked_from"]
+            if isinstance(parent, str) and parent.strip() and parent not in seen:
+                pending.append(parent)
+            raw_chain = row["ancestry_chain_json"]
+            chain: Any = raw_chain
+            if isinstance(raw_chain, str):
+                try:
+                    chain = json.loads(raw_chain)
+                except (json.JSONDecodeError, TypeError):
+                    chain = None
+            if isinstance(chain, list):
+                for anc in chain:
+                    if isinstance(anc, str) and anc.strip() and anc not in seen:
+                        pending.append(anc)
+        return None
+
     @classmethod
     def _is_row_macro_expired(
         cls,

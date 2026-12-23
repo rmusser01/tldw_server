@@ -388,9 +388,21 @@ async def _is_macro_origin_session(store: Any, session_id: str) -> bool:
     return False
 
 
+def _ws_close_code_for_http_status(status_code: int) -> int:
+    if status_code == status.HTTP_404_NOT_FOUND:
+        return 4404
+    if status_code == status.HTTP_403_FORBIDDEN:
+        return 4403
+    if status_code == status.HTTP_409_CONFLICT:
+        return 4409
+    if status_code == status.HTTP_429_TOO_MANY_REQUESTS:
+        return 4429
+    return 1011
+
+
 async def _try_stop_expired_linked_session(store: Any, session_id: str) -> None:
     """Best-effort record stop intent and stop an active expired linked runtime without masking expiry."""
-    import hashlib
+    from tldw_Server_API.app.services.acp_linked_session_service import _bounded_key
 
     getter = getattr(store, "get_session_metadata", None)
     rec = await getter(session_id) if callable(getter) else None
@@ -407,8 +419,7 @@ async def _try_stop_expired_linked_session(store: Any, session_id: str) -> None:
     linked_svc = get_acp_linked_session_service()
     linked_gen = getattr(rec, "linked_generation", None)
     if linked_svc is not None and type(linked_gen) is int and linked_gen >= 1:
-        raw_op = f"stop:{session_id}:g{linked_gen}"
-        op_id = raw_op if len(raw_op) <= 256 else f"stop:{hashlib.sha256(raw_op.encode('utf-8')).hexdigest()}"
+        op_id = _bounded_key("stop", session_id, f"g{linked_gen}")
         try:
             await linked_svc.stop(None, session_id, linked_gen, op_id, "history_expired")
             return
@@ -476,7 +487,7 @@ async def _assert_generic_fork_supported(store: Any, session_id: str) -> None:
     linked_svc = get_acp_linked_session_service()
     try:
         if linked_svc is not None:
-            linked_svc.assert_generic_fork_supported(session_id)
+            await asyncio.to_thread(linked_svc.assert_generic_fork_supported, session_id)
         elif await _is_macro_origin_session(store, session_id):
             raise LinkedACPError("linked_session_fork_unsupported")
     except LinkedACPError as exc:
@@ -1660,7 +1671,7 @@ async def acp_session_stream(
                     await websocket.close(code=4404)
                 return
             deny_code = _extract_linked_http_error_code(exc)
-            close_code = 4409 if deny_code == "history_expired" else (4403 if deny_code == "permission_denied" else 4404)
+            close_code = _ws_close_code_for_http_status(exc.status_code)
             with contextlib.suppress(*_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
                 await websocket.accept(subprotocol=_acp_ws_subprotocol(websocket))
                 await websocket.send_json({
@@ -1701,37 +1712,37 @@ async def acp_session_stream(
         await stream.start()
 
         ws_terminated = False
+        ws_guard_lock = asyncio.Lock()
 
         async def _linked_ws_guard_ok() -> bool:
             nonlocal ws_terminated
             if not is_macro_linked:
                 return True
-            if ws_terminated:
-                return False
-            try:
-                await _enforce_linked_content_access(
-                    int(user_id),
-                    session_id,
-                    store=store,
-                    allow_metadata_on_expired=False,
-                )
-                return True
-            except HTTPException as exc:
-                ws_terminated = True
-                deny_code = _extract_linked_http_error_code(exc)
-                close_code = (
-                    4409 if deny_code == "history_expired" else (4403 if deny_code == "permission_denied" else 4404)
-                )
-                await _send_ws_linked_error(stream, session_id, deny_code)
-                with contextlib.suppress(*_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
-                    await websocket.close(code=close_code)
-                return False
-            except Exception:  # noqa: BLE001 - Fail closed without emitting linked content.
-                ws_terminated = True
-                await _send_ws_linked_error(stream, session_id, "runtime_unavailable")
-                with contextlib.suppress(*_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
-                    await websocket.close(code=1011)
-                return False
+            async with ws_guard_lock:
+                if ws_terminated:
+                    return False
+                try:
+                    await _enforce_linked_content_access(
+                        int(user_id),
+                        session_id,
+                        store=store,
+                        allow_metadata_on_expired=False,
+                    )
+                    return True
+                except HTTPException as exc:
+                    ws_terminated = True
+                    deny_code = _extract_linked_http_error_code(exc)
+                    close_code = _ws_close_code_for_http_status(exc.status_code)
+                    await _send_ws_linked_error(stream, session_id, deny_code)
+                    with contextlib.suppress(*_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
+                        await websocket.close(code=close_code)
+                    return False
+                except Exception:  # noqa: BLE001 - Fail closed without emitting linked content.
+                    ws_terminated = True
+                    await _send_ws_linked_error(stream, session_id, "runtime_unavailable")
+                    with contextlib.suppress(*_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
+                        await websocket.close(code=1011)
+                    return False
 
         # Define send callback for broadcasting
         async def _send_callback(message: dict[str, Any]) -> None:
@@ -4188,6 +4199,13 @@ async def acp_session_get_plan(
     user: User = Depends(get_request_user),
 ) -> dict[str, Any]:
     _, hub = await _authorized_controls(get_runner_client, session_id=session_id, user_id=int(user.id))
+    store = await get_acp_session_store()
+    await _enforce_linked_content_access(
+        int(user.id),
+        session_id,
+        store=store,
+        allow_metadata_on_expired=False,
+    )
     plan = hub.get_plan(session_id)
     return plan or {"type": "plan_update", "session_id": session_id, "tasks": []}
 
@@ -4202,6 +4220,13 @@ async def acp_session_set_plan(
     user: User = Depends(get_request_user),
 ) -> dict[str, Any]:
     client, hub = await _authorized_controls(get_runner_client, session_id=session_id, user_id=int(user.id))
+    store = await get_acp_session_store()
+    await _enforce_linked_content_access(
+        int(user.id),
+        session_id,
+        store=store,
+        allow_metadata_on_expired=False,
+    )
     snap = hub.update_plan(
         session_id,
         tasks=payload.tasks,
@@ -4737,7 +4762,8 @@ async def acp_session_detail(
         allow_metadata_on_expired=True,
     )
     if is_linked_expired:
-        rec = rec_meta
+        refreshed = await store.get_session_metadata(session_id)
+        rec = refreshed if (refreshed is not None and refreshed.user_id == int(user.id)) else rec_meta
         rec.messages = []
         rec.linked_history_status = "expired"
     else:
@@ -4747,8 +4773,12 @@ async def acp_session_detail(
         rec = loaded
         if rec.linked_history_status == "expired":
             is_linked_expired = True
-            rec.messages = []
             await _try_stop_expired_linked_session(store, session_id)
+            refreshed = await store.get_session_metadata(session_id)
+            if refreshed is not None and refreshed.user_id == int(user.id):
+                rec = refreshed
+            rec.messages = []
+            rec.linked_history_status = "expired"
     runtime_available, has_websocket = await _session_runtime_presence(session_id=session_id, user_id=int(user.id))
     fork_lineage = await store.get_fork_lineage(session_id)
     detail = rec.to_detail_dict(

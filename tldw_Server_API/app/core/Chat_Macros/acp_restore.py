@@ -232,8 +232,10 @@ def validate_restore_job(
 def _anchor_iso_from_meta(meta: dict[str, Any] | None) -> str | None:
     if not isinstance(meta, dict):
         return None
-    raw = meta.get("linked_conversation_activity_at") or meta.get("created_at")
-    return str(raw) if isinstance(raw, str) and raw.strip() else None
+    from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import _linked_retention_anchor_raw
+
+    raw = _linked_retention_anchor_raw(meta.get("linked_conversation_activity_at"), meta.get("created_at"))
+    return raw if raw.strip() else None
 
 
 def _compute_expires_at(

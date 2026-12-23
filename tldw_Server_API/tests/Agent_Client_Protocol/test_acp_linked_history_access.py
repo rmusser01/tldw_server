@@ -953,3 +953,476 @@ async def test_mixed_admin_health_orchestration_and_metadata_callers(
         assert get_session_calls == []
     finally:
         env["db"].close()
+
+
+# ---------------------------------------------------------------------------
+# Fix Round 1 tests (Carbon High review findings #1–#8)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_live_prompt_streaming_and_unavailable_inspection_not_blocked_by_read_guard(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Critical #1: pending/recovery_required prompts and unavailable rows remain inspectable while not expired."""
+    env = _make_linked_env(tmp_path, user_id=1, retention_days=7)
+    try:
+        created = await _open_active_linked(env, marker="NON-EXPIRED-INSPECT")
+        sid = created.session_id
+        branch = BranchRef(user_id=1, run_id="run-1", branch_id="branch-1")
+        fence = env["linked_store"].get_branch_fence(branch)
+        assert fence is not None
+        # Claim an active pending prompt receipt (simulating in-flight turn).
+        prompt_rcpt = env["linked_store"].claim_operation(
+            branch,
+            created.generation,
+            int(fence["history_revision"]),
+            "p-inflight-key",
+            "prompt",
+            "fp-inflight",
+        )
+        env["linked_store"].record_runtime(prompt_rcpt.receipt_id, sid, "owner-1", 1)
+
+        # read_authorized_history succeeds during pending prompt while read_linked_messages still refuses restore.
+        msgs = env["linked_store"].read_authorized_history(1, sid, env["now_box"][0], 7 * 86400)
+        assert len(msgs) == 2
+        with pytest.raises(LinkedACPError, match="^history_not_restorable$"):
+            env["linked_store"].read_linked_messages(
+                1,
+                sid,
+                now=env["now_box"][0],
+                retention_days=7,
+                allow_unprompted_bootstrap=True,
+            )
+
+        fake_client = _FakeRunnerClient(allowed_user_id=1)
+
+        async def _get_store() -> ACPSessionStore:
+            return env["session_store"]
+
+        async def _get_client() -> _FakeRunnerClient:
+            return fake_client
+
+        monkeypatch.setattr(acp_endpoints, "get_acp_session_store", _get_store)
+        monkeypatch.setattr(acp_endpoints, "get_runner_client", _get_client)
+        monkeypatch.setattr(acp_endpoints, "get_acp_linked_session_service", lambda: env["linked_service"])
+        user1 = types.SimpleNamespace(id=1)
+
+        class _FakeReq:
+            async def is_disconnected(self) -> bool:
+                return False
+
+        # SSE delivers frames freely while prompt is pending, then denies immediately once expired.
+        resp = await acp_endpoints.acp_session_events_stream(_FakeReq(), sid, last_event_id=0, user=user1)
+        bus = get_session_event_bus(sid)
+        assert bus is not None
+        await bus.publish(
+            AgentEvent(kind=AgentEventKind.TERMINAL_OUTPUT, session_id=sid, payload={"text": "live-turn-chunk"})
+        )
+        gen = resp.body_iterator
+        chunk = await gen.__anext__()
+        assert "live-turn-chunk" in chunk
+        env["now_box"][0] = env["now_box"][0] + timedelta(days=8)
+        await bus.publish(
+            AgentEvent(kind=AgentEventKind.TERMINAL_OUTPUT, session_id=sid, payload={"text": "LATE-EXPIRED-CHUNK"})
+        )
+        err_chunk = await gen.__anext__()
+        assert "event: error" in err_chunk and "history_expired" in err_chunk
+        assert "LATE-EXPIRED-CHUNK" not in err_chunk
+
+        # Fresh unavailable session with recovery_required prompt + rich raw_data remains inspectable.
+        fresh_unavail = await _open_active_linked(
+            env, run_id="run-u", branch_id="branch-u", source_id="src-u", marker="UNAVAIL-OK"
+        )
+        usid = fresh_unavail.session_id
+        conn = env["db"]._get_conn()
+        conn.execute(
+            "UPDATE sessions SET linked_history_status = 'unavailable' WHERE session_id = ?",
+            (usid,),
+        )
+        conn.execute(
+            "INSERT INTO session_messages (session_id, message_index, role, content, timestamp, raw_data) "
+            "VALUES (?, 2, 'assistant', 'rich-payload', ?, ?)",
+            (usid, env["now_box"][0].isoformat(), json.dumps({"tool_calls": [{"name": "shell"}]})),
+        )
+        conn.commit()
+        inspected = env["linked_store"].read_authorized_history(1, usid, env["now_box"][0], 7 * 86400)
+        assert len(inspected) == 3
+        detail = await acp_endpoints.acp_session_detail(usid, redacted=False, user=user1)
+        assert detail.session_id == usid and len(detail.messages) == 3
+        events = await acp_endpoints.acp_session_events(usid, limit=100, offset=0, redacted=False, user=user1)
+        assert events["total"] == 3
+        artifacts = await acp_endpoints.acp_session_artifacts(usid, redacted=False, user=user1)
+        assert artifacts["session_id"] == usid
+        with pytest.raises(LinkedACPError, match="^history_not_restorable$"):
+            env["linked_store"].read_linked_messages(
+                1,
+                usid,
+                now=env["now_box"][0],
+                retention_days=7,
+                allow_unprompted_bootstrap=True,
+            )
+    finally:
+        env["db"].close()
+
+
+def test_multiplex_ws_guards_replay_and_live_stream_data_and_preserves_unlinked(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Critical #2: WS /api/v1/acp/multiplex blocks expired/revoked replay and mid-stream STREAM_DATA."""
+    from fastapi import FastAPI
+
+    from tldw_Server_API.app.api.v1.endpoints import acp_multiplex
+    from tldw_Server_API.app.core.Agent_Client_Protocol.event_bus import (
+        SessionEventBus,
+        get_or_create_session_event_bus,
+    )
+    from tldw_Server_API.app.core.Agent_Client_Protocol.multiplex.protocol import MultiplexMessage
+
+    deny_scope = [False]
+    env = _make_linked_env(tmp_path, user_id=1, retention_days=7, deny_scope=deny_scope)
+    try:
+        created = asyncio.run(_open_active_linked(env, run_id="run-mpx", branch_id="b-mpx", source_id="src-mpx"))
+        sid = created.session_id
+        ord_sid = "ordinary-mpx-1"
+        asyncio.run(env["session_store"].register_session(ord_sid, user_id=1))
+
+        bus = get_or_create_session_event_bus(sid)
+        ord_bus = get_or_create_session_event_bus(ord_sid)
+        asyncio.run(
+            bus.publish(
+                AgentEvent(kind=AgentEventKind.TERMINAL_OUTPUT, session_id=sid, payload={"text": "buffered-mpx"})
+            )
+        )
+        asyncio.run(
+            ord_bus.publish(
+                AgentEvent(kind=AgentEventKind.TERMINAL_OUTPUT, session_id=ord_sid, payload={"text": "ord-mpx-ok"})
+            )
+        )
+
+        fake_client = _FakeRunnerClient(allowed_user_id=1)
+
+        async def _get_store() -> ACPSessionStore:
+            return env["session_store"]
+
+        async def _get_client() -> _FakeRunnerClient:
+            return fake_client
+
+        async def _auth_ws(*args: Any, **kwargs: Any) -> int:
+            del args, kwargs
+            return 1
+
+        def _get_bus(target: str) -> SessionEventBus | None:
+            if target == sid:
+                return bus
+            if target == ord_sid:
+                return ord_bus
+            return None
+
+        monkeypatch.setattr(acp_endpoints, "get_acp_session_store", _get_store)
+        monkeypatch.setattr(acp_endpoints, "get_runner_client", _get_client)
+        monkeypatch.setattr(acp_endpoints, "get_acp_linked_session_service", lambda: env["linked_service"])
+        monkeypatch.setattr(acp_multiplex, "get_acp_session_store", _get_store)
+        monkeypatch.setattr(acp_multiplex, "get_runner_client", _get_client)
+        monkeypatch.setattr(acp_multiplex, "_authenticate_ws", _auth_ws)
+        monkeypatch.setattr(acp_multiplex, "get_session_event_bus", _get_bus)
+
+        app = FastAPI()
+        app.include_router(acp_multiplex.router, prefix="/api/v1")
+        client = TestClient(app)
+
+        async def _wait_and_publish(target_bus: SessionEventBus, event: AgentEvent) -> None:
+            for _ in range(200):
+                if getattr(target_bus, "_subscribers", None):
+                    break
+                await asyncio.sleep(0.01)
+            await target_bus.publish(event)
+
+        # Ordinary unlinked multiplex stream works untouched.
+        with client.websocket_connect("/api/v1/acp/multiplex") as ws:
+            ws.send_text(MultiplexMessage.stream_open(ord_sid, last_sequence=0).to_json())
+            ws.portal.call(
+                _wait_and_publish,
+                ord_bus,
+                AgentEvent(kind=AgentEventKind.TERMINAL_OUTPUT, session_id=ord_sid, payload={"text": "ord-live-ok"}),
+            )
+            frame = MultiplexMessage.from_json(ws.receive_text())
+            assert frame.type.value == "stream_data"
+            assert "ord-live-ok" in json.dumps(frame.payload)
+
+        # Live mid-stream expiry on linked multiplex stream emits typed history_expired and stops forwarding.
+        with client.websocket_connect("/api/v1/acp/multiplex") as ws:
+            ws.send_text(MultiplexMessage.stream_open(sid, last_sequence=0).to_json())
+            ws.portal.call(
+                _wait_and_publish,
+                bus,
+                AgentEvent(kind=AgentEventKind.TERMINAL_OUTPUT, session_id=sid, payload={"text": "mpx-before-exp"}),
+            )
+            first = MultiplexMessage.from_json(ws.receive_text())
+            assert first.type.value == "stream_data" and "mpx-before-exp" in json.dumps(first.payload)
+            env["now_box"][0] = env["now_box"][0] + timedelta(days=8)
+            ws.portal.call(
+                bus.publish,
+                AgentEvent(kind=AgentEventKind.TERMINAL_OUTPUT, session_id=sid, payload={"text": "MPX-EXPIRED-LEAK"}),
+            )
+            err = MultiplexMessage.from_json(ws.receive_text())
+            assert err.type.value == "error"
+            assert err.payload == {"error": "history_expired"}
+            assert "MPX-EXPIRED-LEAK" not in json.dumps(err.to_dict())
+
+        # Pre-expired replay (last_sequence=1) rejects before subscribing or leaking buffered payload.
+        with client.websocket_connect("/api/v1/acp/multiplex") as ws:
+            ws.send_text(MultiplexMessage.stream_open(sid, last_sequence=1).to_json())
+            err = MultiplexMessage.from_json(ws.receive_text())
+            assert err.type.value == "error"
+            assert err.payload == {"error": "history_expired"}
+
+        # Scope-revoked fresh linked session also rejects replay with permission_denied.
+        fresh = asyncio.run(
+            _open_active_linked(env, run_id="run-mpx2", branch_id="b-mpx2", source_id="src-mpx2")
+        )
+        deny_scope[0] = True
+        with client.websocket_connect("/api/v1/acp/multiplex") as ws:
+            ws.send_text(MultiplexMessage.stream_open(fresh.session_id, last_sequence=1).to_json())
+            err = MultiplexMessage.from_json(ws.receive_text())
+            assert err.type.value == "error"
+            assert err.payload == {"error": "permission_denied"}
+    finally:
+        env["db"].close()
+
+
+@pytest.mark.asyncio
+async def test_plan_endpoints_guard_expired_and_scope_revoked_linked_sessions(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Important #3: GET/POST /sessions/{id}/plan refuse expired or revoked linked sessions."""
+    from tldw_Server_API.app.api.v1.schemas.agent_client_protocol import ACPPlanUpdateRequest
+    from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import get_acp_interactive_control_hub
+
+    deny_scope = [False]
+    env = _make_linked_env(tmp_path, user_id=1, retention_days=7, deny_scope=deny_scope)
+    try:
+        created = await _open_active_linked(env, run_id="run-plan", branch_id="b-plan", source_id="src-plan")
+        sid = created.session_id
+        hub = get_acp_interactive_control_hub()
+        hub.update_plan(sid, tasks=[{"id": "t1", "title": "PLAN-LEAK-TASK", "status": "pending"}], generation=1)
+        fake_client = _FakeRunnerClient(allowed_user_id=1)
+
+        async def _get_store() -> ACPSessionStore:
+            return env["session_store"]
+
+        async def _get_client() -> _FakeRunnerClient:
+            return fake_client
+
+        monkeypatch.setattr(acp_endpoints, "get_acp_session_store", _get_store)
+        monkeypatch.setattr(acp_endpoints, "get_runner_client", _get_client)
+        monkeypatch.setattr(acp_endpoints, "get_acp_linked_session_service", lambda: env["linked_service"])
+        user1 = types.SimpleNamespace(id=1)
+
+        # Revoked scope -> 403 on GET and POST without reading or mutating plan.
+        deny_scope[0] = True
+        with pytest.raises(HTTPException) as get_denied:
+            await acp_endpoints.acp_session_get_plan(sid, user=user1)
+        assert get_denied.value.status_code == 403
+        with pytest.raises(HTTPException) as set_denied:
+            await acp_endpoints.acp_session_set_plan(
+                sid,
+                ACPPlanUpdateRequest(tasks=[{"id": "t2", "title": "mutated", "status": "done"}]),
+                user=user1,
+            )
+        assert set_denied.value.status_code == 403
+        assert hub.get_plan(sid)["tasks"][0]["title"] == "PLAN-LEAK-TASK"
+
+        # Expired -> 409 history_expired on GET and POST without reading or mutating plan.
+        deny_scope[0] = False
+        env["now_box"][0] = env["now_box"][0] + timedelta(days=8)
+        with pytest.raises(HTTPException) as get_exp:
+            await acp_endpoints.acp_session_get_plan(sid, user=user1)
+        assert get_exp.value.status_code == 409 and get_exp.value.detail["code"] == "history_expired"
+        with pytest.raises(HTTPException) as set_exp:
+            await acp_endpoints.acp_session_set_plan(
+                sid,
+                ACPPlanUpdateRequest(tasks=[{"id": "t3", "title": "mutated-exp", "status": "done"}]),
+                user=user1,
+            )
+        assert set_exp.value.status_code == 409 and set_exp.value.detail["code"] == "history_expired"
+        assert hub.get_plan(sid)["tasks"][0]["title"] == "PLAN-LEAK-TASK"
+    finally:
+        env["db"].close()
+
+
+@pytest.mark.asyncio
+async def test_descendant_macro_origin_invokes_authorizer_and_fails_closed(tmp_path: Path) -> None:
+    """Important #4: linked_run_id IS NULL macro descendant enforces authorizer and fails closed."""
+    deny_scope = [False]
+    env = _make_linked_env(tmp_path, user_id=1, retention_days=7, deny_scope=deny_scope)
+    try:
+        parent = await _open_active_linked(env, run_id="run-desc", branch_id="b-desc", source_id="src-desc")
+        db = env["db"]
+        db.register_session("legacy-desc", user_id=1, forked_from=parent.session_id)
+        env["auth_calls"].clear()
+
+        await env["linked_service"].assert_linked_content_access(1, "legacy-desc")
+        assert any(call[1] == "legacy-desc" and call[2] == "read" for call in env["auth_calls"])
+
+        deny_scope[0] = True
+        with pytest.raises(PermissionError):
+            await env["linked_service"].assert_linked_content_access(1, "legacy-desc")
+
+        # Unresolvable provenance branch fails closed with PermissionError.
+        deny_scope[0] = False
+        db.register_session("orphan-root", user_id=1)
+        conn = db._get_conn()
+        conn.execute(
+            "UPDATE sessions SET linked_root_session_id = 'gone-no-receipt' WHERE session_id = 'orphan-root'"
+        )
+        conn.commit()
+        with pytest.raises(PermissionError):
+            await env["linked_service"].assert_linked_content_access(1, "orphan-root")
+    finally:
+        env["db"].close()
+
+
+@pytest.mark.asyncio
+async def test_event_loop_offloading_ws_close_codes_detail_closed_and_anchor_helpers(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Important #5 + Minor #6, #7, #8."""
+    from tldw_Server_API.app.core.Chat_Macros.acp_restore import _anchor_iso_from_meta
+
+    env = _make_linked_env(tmp_path, user_id=1, retention_days=7)
+    try:
+        created = await _open_active_linked(env, run_id="run-off", branch_id="b-off", source_id="src-off")
+        sid = created.session_id
+        loop_thread = threading.get_ident()
+        seen_threads: list[int] = []
+        orig_read = env["linked_store"].read_authorized_history
+        orig_has_origin = env["linked_store"].has_macro_origin
+
+        def _track_read(*args: Any, **kwargs: Any) -> list[dict[str, str]]:
+            seen_threads.append(threading.get_ident())
+            return orig_read(*args, **kwargs)
+
+        def _track_origin(target_sid: str) -> bool:
+            seen_threads.append(threading.get_ident())
+            return orig_has_origin(target_sid)
+
+        monkeypatch.setattr(env["linked_store"], "read_authorized_history", _track_read)
+        monkeypatch.setattr(env["linked_store"], "has_macro_origin", _track_origin)
+        monkeypatch.setattr(acp_endpoints, "get_acp_linked_session_service", lambda: env["linked_service"])
+
+        await env["linked_service"].assert_linked_content_access(1, sid)
+        assert seen_threads and all(tid != loop_thread for tid in seen_threads)
+        seen_threads.clear()
+        with pytest.raises(HTTPException) as fork_err:
+            await acp_endpoints._assert_generic_fork_supported(env["session_store"], sid)
+        assert fork_err.value.status_code == 409
+        assert seen_threads and all(tid != loop_thread for tid in seen_threads)
+
+        # Minor #6: expired acp_session_detail refreshes status -> 'closed' after stopping active runtime.
+        async def _get_store() -> ACPSessionStore:
+            return env["session_store"]
+
+        monkeypatch.setattr(acp_endpoints, "get_acp_session_store", _get_store)
+        env["now_box"][0] = env["now_box"][0] + timedelta(days=8)
+        detail = await acp_endpoints.acp_session_detail(sid, redacted=False, user=types.SimpleNamespace(id=1))
+        assert detail.messages == []
+        assert detail.linked_history_status == "expired"
+        assert detail.status == "closed"
+
+        # Important #5: WS close-code mapping covers 404/403/409/429/503.
+        assert acp_endpoints._ws_close_code_for_http_status(404) == 4404
+        assert acp_endpoints._ws_close_code_for_http_status(403) == 4403
+        assert acp_endpoints._ws_close_code_for_http_status(409) == 4409
+        assert acp_endpoints._ws_close_code_for_http_status(429) == 4429
+        assert acp_endpoints._ws_close_code_for_http_status(503) == 1011
+
+        # Minor #7: _try_stop_expired_linked_session uses _bounded_key matching close/teardown.
+        stop_ops: list[str] = []
+        orig_stop = env["linked_service"].stop
+
+        async def _spy_stop(uid: Any, target: str, gen: int, op_id: str, reason: str) -> Any:
+            stop_ops.append(op_id)
+            return await orig_stop(uid, target, gen, op_id, reason)
+
+        long_sid = "acp-linked-" + ("x" * 280)
+        env["db"].register_session(long_sid, user_id=1)
+        conn = env["db"]._get_conn()
+        conn.execute(
+            "UPDATE sessions SET linked_run_id = 'r-long', linked_branch_id = 'b-long', linked_generation = 4 "
+            "WHERE session_id = ?",
+            (long_sid,),
+        )
+        conn.commit()
+        monkeypatch.setattr(env["linked_service"], "stop", _spy_stop)
+        from tldw_Server_API.app.services.acp_linked_session_service import _bounded_key
+
+        await acp_endpoints._try_stop_expired_linked_session(env["session_store"], long_sid)
+        assert stop_ops == [_bounded_key("stop", long_sid, "g4")]
+
+        # Minor #8: whitespace-only linked_conversation_activity_at falls back to created_at.
+        assert (
+            _anchor_iso_from_meta(
+                {"linked_conversation_activity_at": "   ", "created_at": "2026-09-27T12:00:00+00:00"}
+            )
+            == "2026-09-27T12:00:00+00:00"
+        )
+    finally:
+        env["db"].close()
+
+
+def test_ws_guard_serializes_concurrent_expiry_single_error_frame(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Important #5: concurrent WS callbacks on expiry emit only ONE typed error frame and close."""
+    from fastapi import FastAPI
+
+    env = _make_linked_env(tmp_path, user_id=1, retention_days=7)
+    try:
+        created = asyncio.run(_open_active_linked(env, run_id="run-race", branch_id="b-race", source_id="src-race"))
+        sid = created.session_id
+        fake_client = _FakeRunnerClient(allowed_user_id=1)
+
+        async def _get_store() -> ACPSessionStore:
+            return env["session_store"]
+
+        async def _get_client() -> _FakeRunnerClient:
+            return fake_client
+
+        async def _auth_ws(*args: Any, **kwargs: Any) -> int:
+            del args, kwargs
+            return 1
+
+        monkeypatch.setattr(acp_endpoints, "get_acp_session_store", _get_store)
+        monkeypatch.setattr(acp_endpoints, "get_runner_client", _get_client)
+        monkeypatch.setattr(acp_endpoints, "get_acp_linked_session_service", lambda: env["linked_service"])
+        monkeypatch.setattr(acp_endpoints, "_authenticate_ws", _auth_ws)
+
+        app = FastAPI()
+        app.include_router(acp_endpoints.router, prefix="/api/v1")
+        client = TestClient(app)
+
+        with client.websocket_connect(f"/api/v1/acp/sessions/{sid}/stream") as ws:
+            assert ws.receive_json()["type"] == "connected"
+            env["now_box"][0] = env["now_box"][0] + timedelta(days=8)
+
+            async def _fire_concurrent() -> None:
+                cbs = list(fake_client.ws_callbacks[sid])
+                await asyncio.gather(
+                    cbs[0]({"type": "update", "text": "RACE-1"}),
+                    cbs[0]({"type": "update", "text": "RACE-2"}),
+                    cbs[0]({"type": "update", "text": "RACE-3"}),
+                )
+
+            ws.portal.call(_fire_concurrent)
+            err = ws.receive_json()
+            assert err["type"] == "error" and err["code"] == "history_expired"
+            with pytest.raises(Exception):
+                ws.receive_json()
+    finally:
+        env["db"].close()

@@ -26,6 +26,7 @@ SendFn = Callable[[str], Awaitable[None]]
 GetBusFn = Callable[[str], Optional[SessionEventBus]]
 AuthorizeStreamFn = Callable[[str], Awaitable[tuple[bool, str | None, Any | None]]]
 ReleaseStreamFn = Callable[[str, Any | None], None | Awaitable[None]]
+BeforeEmitFn = Callable[[str], Awaitable[str | None]]
 
 
 class MultiplexManager:
@@ -52,6 +53,7 @@ class MultiplexManager:
         authorize_stream_fn: AuthorizeStreamFn | None = None,
         release_stream_fn: ReleaseStreamFn | None = None,
         ping_interval: float = 30,
+        before_emit: BeforeEmitFn | None = None,
     ) -> None:
         self._connection_id = connection_id
         self._send_fn = send_fn
@@ -59,6 +61,7 @@ class MultiplexManager:
         self._authorize_stream_fn = authorize_stream_fn
         self._release_stream_fn = release_stream_fn
         self._ping_interval = ping_interval
+        self._before_emit = before_emit
 
         # stream_id -> {bus, consumer_id, task, release_state}
         self._streams: dict[str, dict[str, Any]] = {}
@@ -225,11 +228,30 @@ class MultiplexManager:
     # Event forwarding
     # ------------------------------------------------------------------
 
+    async def _close_stream_from_forwarder(self, stream_id: str) -> None:
+        """Unsubscribe and release a stream from its own forwarding task without self-cancellation."""
+        info = self._streams.pop(stream_id, None)
+        if info is None:
+            return
+        bus: SessionEventBus = info["bus"]
+        bus.unsubscribe(info["consumer_id"])
+        await self._release_stream(stream_id, info.get("release_state"))
+        logger.debug("Multiplex {}: closed stream {} on emit guard denial", self._connection_id, stream_id)
+
     async def _forward_events(self, stream_id: str, queue: asyncio.Queue) -> None:  # type: ignore[type-arg]
         """Read events from *queue* and send as STREAM_DATA frames."""
         try:
             while not self._stopped:
                 event = await queue.get()
+                if self._before_emit is not None:
+                    try:
+                        deny_code = await self._before_emit(stream_id)
+                    except Exception:  # noqa: BLE001 - Fail closed without emitting linked content.
+                        deny_code = "runtime_unavailable"
+                    if deny_code is not None:
+                        await self._send(MultiplexMessage.error(deny_code, stream_id=stream_id))
+                        await self._close_stream_from_forwarder(stream_id)
+                        return
                 data_msg = MultiplexMessage.stream_data(stream_id, event.to_dict())
                 await self._send(data_msg)
         except asyncio.CancelledError:

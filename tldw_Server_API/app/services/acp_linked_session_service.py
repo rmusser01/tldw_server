@@ -1237,7 +1237,7 @@ class ACPLinkedSessionService:
         validated_user_id = _validate_user_id(user_id)
         validated_session_id = _validate_identifier(session_id)
         retention_seconds = self._retention_days * 86400 if self._retention_days >= 0 else -1
-        sess = self._store.get_linked_session(validated_session_id)
+        sess = await asyncio.to_thread(self._store.get_linked_session, validated_session_id)
         if sess is not None:
             if int(sess["user_id"]) != validated_user_id:
                 raise LinkedACPError("session_not_found")
@@ -1247,11 +1247,16 @@ class ACPLinkedSessionService:
                 branch_id=str(sess["linked_branch_id"]),
             )
             await self._authorizer(validated_user_id, branch, validated_session_id, "read")
-        elif self._store.has_macro_origin(validated_session_id):
-            owner_id = self._store.get_session_owner_id(validated_session_id)
+        elif await asyncio.to_thread(self._store.has_macro_origin, validated_session_id):
+            owner_id = await asyncio.to_thread(self._store.get_session_owner_id, validated_session_id)
             if owner_id is None or int(owner_id) != validated_user_id:
                 raise LinkedACPError("session_not_found")
-        self._store.read_authorized_history(
+            origin_branch = await asyncio.to_thread(self._store.resolve_macro_origin_branch, validated_session_id)
+            if origin_branch is None or origin_branch.user_id != validated_user_id:
+                raise PermissionError("permission_denied")
+            await self._authorizer(validated_user_id, origin_branch, validated_session_id, "read")
+        await asyncio.to_thread(
+            self._store.read_authorized_history,
             validated_user_id,
             validated_session_id,
             self._clock(),
