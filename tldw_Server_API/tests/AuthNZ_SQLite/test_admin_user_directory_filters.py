@@ -92,7 +92,7 @@ async def test_user_detail_exposes_the_same_target_scope_as_writes(tmp_path, mon
         lead = add_user("lead")
         org = conn.execute("INSERT INTO organizations(name) VALUES ('Readers')").lastrowid
         team = conn.execute("INSERT INTO teams(org_id,name) VALUES (?, 'Team')", (org,)).lastrowid
-        conn.executemany("INSERT INTO org_members(org_id,user_id,role) VALUES (?,?,'member')", [(org, target), (org, member)])
+        conn.executemany("INSERT INTO org_members(org_id,user_id,role) VALUES (?,?,'member')", [(org, target), (org, member), (org, lead)])
         conn.executemany("INSERT INTO team_members(team_id,user_id,role) VALUES (?,?,?)", [(team, lead, "lead"), (team, target, "member")])
 
     app = FastAPI()
