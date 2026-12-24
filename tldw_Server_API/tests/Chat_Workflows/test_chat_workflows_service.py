@@ -511,6 +511,7 @@ async def test_respond_to_round_replays_completed_round_with_same_idempotency_ke
         user_message="My thesis is sound.",
         idempotency_key="round-1",
     )
+    events = fake_chat_workflows_db.list_events(run["run_id"])
     replay = await service.respond_to_round(
         run_id=run["run_id"],
         round_index=0,
@@ -521,7 +522,8 @@ async def test_respond_to_round_replays_completed_round_with_same_idempotency_ke
     rounds = fake_chat_workflows_db.list_rounds(run["run_id"], 0)
 
     assert first["current_round_index"] == 1
-    assert replay["current_round_index"] == 1
+    assert replay == first
+    assert fake_chat_workflows_db.list_events(run["run_id"]) == events
     assert orchestrator.calls == 1
     assert len(rounds) == 1
 
@@ -563,6 +565,7 @@ async def test_respond_to_round_replays_final_round_after_run_completion(
         user_message="My thesis is sound.",
         idempotency_key="round-1",
     )
+    events = fake_chat_workflows_db.list_events(run["run_id"])
     replay = await service.respond_to_round(
         run_id=run["run_id"],
         round_index=0,
@@ -571,7 +574,8 @@ async def test_respond_to_round_replays_final_round_after_run_completion(
     )
 
     assert first["status"] == "completed"
-    assert replay["status"] == "completed"
+    assert replay == first
+    assert fake_chat_workflows_db.list_events(run["run_id"]) == events
     assert orchestrator.calls == 1
     assert len(fake_chat_workflows_db.list_rounds(run["run_id"], 0)) == 1
 
@@ -693,9 +697,48 @@ async def test_respond_to_round_rejects_idempotency_key_reuse_in_later_dialogue_
 
 
 @pytest.mark.asyncio
+async def test_finished_round_replays_when_later_dialogue_has_a_different_active_index(
+    fake_chat_workflows_db: ChatWorkflowsDatabase,
+) -> None:
+    class ContinuingOrchestrator:
+        calls = 0
+
+        async def run_round(self, **kwargs: Any) -> dict[str, str]:
+            self.calls += 1
+            return {
+                "debate_llm_message": "Explain further.",
+                "moderator_decision": "continue",
+                "next_user_prompt": "What evidence do you have?",
+            }
+
+    orchestrator = ContinuingOrchestrator()
+    service = ChatWorkflowService(db=fake_chat_workflows_db, question_renderer=None, dialogue_orchestrator=orchestrator)
+    next_step = dict(_dialogue_template()["steps"][0], id="second", step_index=1)
+    run = service.start_run(
+        tenant_id="default",
+        user_id="user-1",
+        template=_dialogue_template(max_rounds=2, extra_steps=[next_step]),
+        source_mode="saved_template",
+        selected_context_refs=[],
+    )
+    await service.respond_to_round(run_id=run["run_id"], round_index=0, user_message="My thesis.")
+    submission = {"run_id": run["run_id"], "round_index": 1, "user_message": "Evidence.", "idempotency_key": "proof"}
+    result = await service.respond_to_round(**submission)
+    assert (result["current_step_index"], result["current_round_index"]) == (1, 0)
+    events = fake_chat_workflows_db.list_events(run["run_id"])
+
+    assert await service.respond_to_round(**submission) == result
+    assert orchestrator.calls == 2
+    assert fake_chat_workflows_db.list_events(run["run_id"]) == events
+
+
+@pytest.mark.asyncio
 async def test_respond_to_round_finish_advances_to_next_step(fake_chat_workflows_db):
     class FakeDialogueOrchestrator:
+        calls = 0
+
         async def run_round(self, **kwargs):
+            self.calls += 1
             return {
                 "debate_llm_message": "Your premise fails.",
                 "moderator_decision": "finish",
@@ -703,10 +746,11 @@ async def test_respond_to_round_finish_advances_to_next_step(fake_chat_workflows
                 "next_user_prompt": None,
             }
 
+    orchestrator = FakeDialogueOrchestrator()
     service = ChatWorkflowService(
         db=fake_chat_workflows_db,
         question_renderer=None,
-        dialogue_orchestrator=FakeDialogueOrchestrator(),
+        dialogue_orchestrator=orchestrator,
     )
     run = service.start_run(
         tenant_id="default",
@@ -761,6 +805,25 @@ async def test_respond_to_round_finish_advances_to_next_step(fake_chat_workflows
     assert result["current_step_index"] == 1
     assert result["current_step_kind"] == "question_step"
     assert result["current_step"]["displayed_question"] == "What changed after the dialogue?"
+
+    events = fake_chat_workflows_db.list_events(run["run_id"])
+    replay = await service.respond_to_round(
+        run_id=run["run_id"],
+        round_index=0,
+        user_message="  My thesis is sound.  ",
+        idempotency_key="round-1",
+    )
+
+    assert replay == result
+    with pytest.raises(ChatWorkflowConflictError, match="different dialogue round"):
+        await service.respond_to_round(
+            run_id=run["run_id"],
+            round_index=0,
+            user_message="Revised thesis.",
+            idempotency_key="round-1",
+        )
+    assert orchestrator.calls == 1
+    assert fake_chat_workflows_db.list_events(run["run_id"]) == events
 
 
 @pytest.mark.asyncio

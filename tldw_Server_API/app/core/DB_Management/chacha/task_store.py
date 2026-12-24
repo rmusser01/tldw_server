@@ -1275,6 +1275,7 @@ class TaskStore:
         owner_user_id: str,
         dataset_id: str,
         note_id: str | None = None,
+        note_ids: list[str] | None = None,
         status: str | None = None,
         projection_status: str | None = None,
         include_deleted: bool = False,
@@ -1285,13 +1286,20 @@ class TaskStore:
         limit: int = 100,
         include_details: bool = False,  # Include active note summaries and nullable projections.
     ) -> list[dict[str, Any]]:
-        """List tasks with optional note/status filters."""
+        """Page tasks across matching notes. An empty note selection matches nothing."""
         owner, dataset = self._scope(owner_user_id, dataset_id)
         clauses: list[str] = ["t.owner_user_id = ?", "t.dataset_id = ?"]
         params: list[Any] = [owner, dataset]
         if note_id is not None:
             clauses.append("t.note_id = ?")
             params.append(note_id)
+        if note_ids is not None:
+            # One bound JSON array keeps large note scopes within host parameter limits.
+            if self._db.backend_type == BackendType.POSTGRESQL:
+                clauses.append("t.note_id IN (SELECT jsonb_array_elements_text(CAST(? AS JSONB)))")
+            else:
+                clauses.append("t.note_id IN (SELECT value FROM json_each(?))")
+            params.append(json.dumps(note_ids))
         if status is not None:
             clauses.append("t.status = ?")
             params.append(self._validate_status(status))
