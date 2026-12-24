@@ -1,17 +1,17 @@
 """Tests for workspace health monitoring service."""
+
 from __future__ import annotations
 
-import os
+import asyncio
 import tempfile
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from tldw_Server_API.app.core.Agent_Orchestration.models import ACPWorkspace
 from tldw_Server_API.app.core.DB_Management.Orchestration_DB import OrchestrationDB
-from tldw_Server_API.app.services.workspace_health_service import (
-    WorkspaceHealthResult,
-    WorkspaceHealthService,
-)
+from tldw_Server_API.app.services import workspace_discovery_service as discovery
+from tldw_Server_API.app.services.workspace_health_service import WorkspaceHealthService
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -154,3 +154,78 @@ async def test_healthy_classification(svc, tmp_path):
     result = await svc.check_health(ws)
     assert result.health_status == "healthy"
     assert result.issues == []
+
+
+@pytest.mark.parametrize(
+    ("outcome", "expected_dirty"),
+    [("clean", False), ("dirty", True), ("nonzero", None), ("missing", None), ("timeout", None)],
+)
+async def test_discovery_and_persisted_git_status(svc, tmp_path, monkeypatch, outcome, expected_dirty):
+    """Failed status clears prior certainty, while a missing origin alone is fine."""
+    root = tmp_path / "repo"
+    (root / ".git").mkdir(parents=True)
+
+    async def spawn(executable, command, *args, **kwargs):
+        if outcome == "missing":
+            raise FileNotFoundError
+        status = command == "status"
+        exit_code = int(not status or outcome == "nonzero")
+        data = b"?? new\n" if status and outcome in {"dirty", "nonzero"} else b""
+        proc = Mock(returncode=exit_code)
+        proc.stdout.read = AsyncMock(side_effect=[data, b""])
+        proc.wait = AsyncMock(return_value=exit_code)
+        if status and outcome == "timeout":
+            proc.stdout.read.side_effect = [TimeoutError(), b""]
+        return proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    (candidate,) = await discovery.WorkspaceDiscoveryService().discover(str(tmp_path))
+    assert candidate.git_is_dirty is expected_dirty
+    db = OrchestrationDB(user_id=1, db_dir=str(tmp_path))
+    try:
+        ws = db.create_workspace(name="repo", root_path=str(root), git_is_dirty=False)
+        (result,) = await svc.refresh_all(db)
+        stored = db.get_workspace(ws.id)
+        assert stored.git_is_dirty is result.git_is_dirty is expected_dirty
+        assert stored.health_status == ("degraded" if expected_dirty is None else "healthy")
+        assert result.issues == (["Git status unavailable"] if expected_dirty is None else [])
+    finally:
+        db.close()
+
+
+async def test_discovery_and_refresh_share_child_budget(svc, tmp_path, monkeypatch):
+    """One hundred repositories across overlapping requests share eight child slots."""
+    roots = [tmp_path / f"repo-{i:03}" for i in range(100)]
+    for root in roots:
+        (root / ".git").mkdir(parents=True)
+    db = Mock()
+    db.list_workspaces.return_value = [_make_workspace(str(root), i) for i, root in enumerate(roots)]
+    active = peak = started = 0
+
+    async def spawn(*args, **kwargs):
+        nonlocal active, peak, started
+        active += 1
+        started += 1
+        peak = max(peak, active)
+
+        async def wait():
+            nonlocal active
+            await asyncio.sleep(0)
+            active -= 1
+            return 0
+
+        proc = Mock(returncode=0)
+        proc.stdout.read = AsyncMock(return_value=b"")
+        proc.wait = wait
+        return proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    discovered, refreshed = await asyncio.gather(
+        discovery.WorkspaceDiscoveryService().discover(str(tmp_path)), svc.refresh_all(db)
+    )
+    assert active == 0
+    assert started == 800
+    assert 1 < peak <= 8
+    assert [item.root_path for item in discovered] == [str(root.resolve()) for root in roots]
+    assert [result.workspace_id for result in refreshed] == list(range(100))
+    assert db.update_workspace_health.call_count == 100

@@ -598,7 +598,7 @@ jobs:
         working-directory: apps
         run: bun install --frozen-lockfile
       - name: Download shared UI coverage blobs
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           pattern: shared-ui-coverage-blob-*
           path: apps/packages/ui/.vitest-reports
@@ -783,6 +783,27 @@ jobs:
         if: inputs.tldw_frontend_changed == 'true'
         working-directory: apps/tldw-frontend
         run: bunx tsc --project tsconfig.strict.json
+
+      - name: Run strict TypeScript ratchet on new frontend files
+        if: inputs.tldw_frontend_changed == 'true'
+        working-directory: apps/tldw-frontend
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "${BASE_SHA:-}" && "${BASE_SHA:-}" != "0000000000000000000000000000000000000000" ]]; then
+            if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            fi
+            if ! git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$HEAD_SHA"
+            fi
+            node scripts/check-strict-ts-ratchet.mjs --base "$BASE_SHA" --head "$HEAD_SHA"
+          else
+            node scripts/check-strict-ts-ratchet.mjs
+          fi
 
       - name: Run all WebUI-owned tests with coverage
         if: github.base_ref != 'dev' && inputs.tldw_frontend_changed == 'true'

@@ -119,3 +119,25 @@ async def test_admin_monitoring_repo_rule_state_and_event_round_trip_sqlite(tmp_
         assert await repo.get_rule(int(created_rule["id"])) is None
     finally:
         await pool.close()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_alert_state_sqlite(tmp_path, monkeypatch) -> None:
+    """Separate write connections must preserve other operators' partial edits."""
+    import secrets
+
+    from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+    from tldw_Server_API.app.core.AuthNZ.settings import Settings
+    from tldw_Server_API.tests.helpers.admin_alert_state import check_concurrent_alert_state
+
+    settings = Settings(
+        AUTH_MODE="multi_user",
+        DATABASE_URL=f"sqlite:///{tmp_path / 'alert-writes.sqlite'}",
+        JWT_SECRET_KEY=secrets.token_urlsafe(32),
+    )
+    pool = DatabasePool(settings)
+    await pool.initialize()
+    try:
+        await check_concurrent_alert_state(pool, monkeypatch)
+    finally:
+        await pool.close()

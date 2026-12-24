@@ -121,8 +121,22 @@ class ChatWorkflowService:
         }
 
     async def get_current_step(self, run_id: str, *, read_only: bool = False) -> dict[str, Any] | None:
-        """Read the current prompt, avoiding model calls and cache writes on replay."""
-        run = await self._require_run_async(run_id)
+        """Load the run and resolve the current prompt and dialogue history."""
+        return await self.project_current_step(
+            await self._require_run_async(run_id),
+            read_only=read_only,
+        )
+
+    async def project_current_step(
+        self,
+        run: dict[str, Any],
+        *,
+        answers: list[dict[str, Any]] | None = None,
+        rounds: list[dict[str, Any]] | None = None,
+        read_only: bool = False,
+    ) -> dict[str, Any] | None:
+        """Resolve a step using any already loaded answers and current-step rounds."""
+        run_id = run["run_id"]
         template_snapshot = self._get_template_snapshot(run)
         current_step_index = int(run["current_step_index"])
         steps = template_snapshot["steps"]
@@ -132,6 +146,8 @@ class ChatWorkflowService:
         step = steps[current_step_index]
         if self._get_step_type(step) == "dialogue_round_step":
             current_prompt = self._get_dialogue_prompt(step=step, run=run)
+            if rounds is None:
+                rounds = await self._db_call_async("list_rounds", run_id, current_step_index)
             return {
                 **step,
                 "run_id": run_id,
@@ -139,9 +155,30 @@ class ChatWorkflowService:
                 "displayed_question": current_prompt,
                 "current_prompt": current_prompt,
                 "current_round_index": int(run.get("active_round_index", 0)),
-                "rounds": await self._db_call_async("list_rounds", run_id, current_step_index),
+                "rounds": rounds,
             }
 
+        question = await self._resolve_question(run, step, answers=answers, read_only=read_only)
+        if question is None:
+            return None
+        return {
+            **step,
+            **question,
+            "run_id": run_id,
+            "step_index": current_step_index,
+        }
+
+    async def _resolve_question(
+        self,
+        run: dict[str, Any],
+        step: dict[str, Any],
+        *,
+        answers: list[dict[str, Any]] | None = None,
+        read_only: bool = False,
+    ) -> dict[str, Any] | None:
+        """Reuse the question shown to the user or render and persist it once."""
+        run_id = run["run_id"]
+        current_step_index = int(run["current_step_index"])
         cached_question = await self._get_rendered_question_cache_async(
             run_id,
             current_step_index,
@@ -152,11 +189,13 @@ class ChatWorkflowService:
                 "displayed_question": None if step.get("question_mode") == "llm_phrased" else step["base_question"]
             }
         if cached_question is None:
+            if answers is None:
+                answers = await self._db_call_async("list_answers", run_id)
             cached_question = await self._render_question_async(
                 run_id=run_id,
                 step_index=current_step_index,
                 step=step,
-                prior_answers=await self._db_call_async("list_answers", run_id),
+                prior_answers=answers,
                 context_snapshot=_json_loads(
                     run.get("resolved_context_snapshot_json"),
                     default=[],
@@ -176,12 +215,7 @@ class ChatWorkflowService:
                 return None
             cached_question = self._question_from_payload(stored)
 
-        return {
-            **step,
-            **cached_question,
-            "run_id": run_id,
-            "step_index": current_step_index,
-        }
+        return cached_question
 
     async def record_answer(
         self,
@@ -203,19 +237,19 @@ class ChatWorkflowService:
                     step_index=step_index,
                     answer_text=answer_text,
                 )
-                return await self._build_run_result(run_id, replay=True)
+                return await self.project_run(await self._require_run_async(run_id), replay=True)
 
         run = await self._require_run_async(run_id)
         current_step_index = int(run["current_step_index"])
         if step_index != current_step_index:
             existing_answer = await self._db_call_async("get_answer", run_id, step_index)
             if existing_answer is not None and existing_answer["answer_text"] == answer_text:
-                return await self._build_run_result(run_id, replay=True)
+                return await self.project_run(run, replay=True)
             raise ValueError(f"invalid step submission: expected step submission for index {current_step_index}")
         if run.get("status") != "active":
             existing_answer = await self._db_call_async("get_answer", run_id, step_index)
             if existing_answer is not None and existing_answer["answer_text"] == answer_text:
-                return await self._build_run_result(run_id, replay=True)
+                return await self.project_run(run, replay=True)
             raise ValueError("run is not active")
 
         template_snapshot = self._get_template_snapshot(run)
@@ -262,7 +296,7 @@ class ChatWorkflowService:
         )
 
         if transition["outcome"] == "replayed":
-            return await self._build_run_result(run_id, replay=True)
+            return await self.project_run(transition["run"], replay=True)
         if transition["outcome"] == "stale":
             if transition["run"]["status"] != "active":
                 raise ValueError("run is not active")
@@ -277,7 +311,7 @@ class ChatWorkflowService:
                 else "step already contains a different answer"
             )
 
-        return await self._build_run_result(run_id)
+        return await self.project_run(transition["run"])
 
     async def respond_to_round(
         self,
@@ -302,24 +336,14 @@ class ChatWorkflowService:
                 idempotency_key,
             )
             if existing_by_key is not None:
-                # A question cannot accept a new round. A matching key there
-                # retries a previous dialogue, even if the next render failed.
-                replay_step_index = None
-                if (
-                    run["status"] == "active"
-                    and current_step_index < len(steps)
-                    and self._get_step_type(steps[current_step_index]) == "dialogue_round_step"
-                ):
-                    replay_step_index = current_step_index
                 self._validate_replayed_round(
                     existing_round=existing_by_key,
-                    run_id=run_id,
-                    step_index=replay_step_index,
+                    run=run,
                     round_index=round_index,
                     user_message=normalized_user_message,
                 )
                 if str(existing_by_key.get("status") or "").strip().lower() != "failed":
-                    return await self._build_run_result(run_id, replay=True)
+                    return await self.project_run(run, replay=True)
 
         if run.get("status") != "active":
             raise ValueError("run is not active")
@@ -346,7 +370,7 @@ class ChatWorkflowService:
             idempotency_key=idempotency_key,
         )
         if round_claim["outcome"] == "replayed":
-            return await self._build_run_result(run_id, replay=True)
+            return await self.project_run(await self._require_run_async(run_id), replay=True)
         if round_claim["outcome"] == "stale":
             raise ValueError(
                 f"invalid round submission: expected round submission for index "
@@ -432,7 +456,8 @@ class ChatWorkflowService:
             )
             raise
 
-        return await self._build_run_result(run_id, replay=finalize_result["outcome"] == "replayed")
+        final_run = finalize_result.get("run") or await self._require_run_async(run_id)
+        return await self.project_run(final_run, replay=finalize_result["outcome"] == "replayed")
 
     def _normalize_template(self, template: dict[str, Any]) -> dict[str, Any]:
         normalized_steps: list[dict[str, Any]] = []
@@ -444,7 +469,7 @@ class ChatWorkflowService:
             normalized_steps.append(
                 {
                     "id": str(step.get("id") or step.get("step_id") or f"step-{index + 1}"),
-                    "step_index": int(step.get("step_index", index)),
+                    "step_index": index,
                     "step_type": step_type,
                     "label": step.get("label"),
                     "base_question": str(step["base_question"]).strip(),
@@ -480,8 +505,9 @@ class ChatWorkflowService:
             raise ValueError(f"run not found: {run_id}")
         return run
 
-    async def _build_run_result(self, run_id: str, *, replay: bool = False) -> dict[str, Any]:
-        run = await self._require_run_async(run_id)
+    async def project_run(self, run: dict[str, Any], *, replay: bool = False) -> dict[str, Any]:
+        """Build one run result from the row returned by a read or transition."""
+        run_id = run["run_id"]
         result = dict(run)
         result["answers"] = await self._db_call_async("list_answers", run_id)
         result["selected_context_refs"] = _json_loads(
@@ -494,11 +520,11 @@ class ChatWorkflowService:
         result["rounds"] = []
         result["current_question"] = None
         if result["status"] == "active":
-            current_step = await self.get_current_step(run_id, read_only=replay)
+            current_step = await self.project_current_step(run, answers=result["answers"], read_only=replay)
             if current_step is None and not replay:
                 # A concurrent transition discarded the render. Refresh once
                 # without starting another generation for the new state.
-                return await self._build_run_result(run_id, replay=True)
+                return await self.project_run(await self._require_run_async(run_id), replay=True)
             result["current_step"] = current_step
             if current_step is not None:
                 step_type = self._get_step_type(current_step)
@@ -526,19 +552,33 @@ class ChatWorkflowService:
         self,
         *,
         existing_round: dict[str, Any],
-        run_id: str,
-        step_index: int | None,
+        run: dict[str, Any],
         round_index: int,
         user_message: str,
     ) -> None:
         """Validate that a stored dialogue round matches the submitted replay request."""
-        if existing_round["run_id"] != run_id:
+        if (
+            existing_round["run_id"] != run["run_id"]
+            or int(existing_round["round_index"]) != round_index
+            or existing_round["user_message"] != user_message
+        ):
             raise ChatWorkflowConflictError("idempotency key has already been used for a different dialogue round")
-        if step_index is not None and int(existing_round["step_index"]) != step_index:
-            raise ChatWorkflowConflictError("idempotency key has already been used for a different dialogue round")
-        if int(existing_round["round_index"]) != round_index:
-            raise ChatWorkflowConflictError("idempotency key has already been used for a different dialogue round")
-        if existing_round["user_message"] != user_message:
+
+        if run.get("status") != "active":
+            return
+        current_step_index = int(run["current_step_index"])
+        if int(existing_round["step_index"]) == current_step_index:
+            return
+
+        # The request has no step index. A completed round from an earlier step
+        # is unambiguous unless it also targets the current dialogue round.
+        steps = self._get_template_snapshot(run)["steps"]
+        targets_current_round = (
+            current_step_index < len(steps)
+            and self._get_step_type(steps[current_step_index]) == "dialogue_round_step"
+            and int(run.get("active_round_index", 0)) == round_index
+        )
+        if existing_round["status"] != "completed" or targets_current_round:
             raise ChatWorkflowConflictError("idempotency key has already been used for a different dialogue round")
 
     def _get_template_snapshot(self, run: dict[str, Any]) -> dict[str, Any]:

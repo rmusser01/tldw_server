@@ -613,20 +613,22 @@ class ChatWorkflowsDatabase:
             row = cursor.fetchone()
             return dict(row) if row is not None else None
 
-    def list_rounds(self, run_id: str, step_index: int) -> list[dict[str, Any]]:
-        """List dialogue rounds for a run step in round order."""
+    def list_rounds(self, run_id: str, step_index: int | None = None) -> list[dict[str, Any]]:
+        """List a run's rounds in transcript order, optionally for just one step."""
+        query = """
+            SELECT id, run_id, step_index, round_index, user_message, debate_llm_message,
+                   moderator_decision, moderator_summary, next_user_prompt, status,
+                   idempotency_key, created_at, updated_at
+            FROM chat_workflow_rounds
+            WHERE run_id = ?
+        """
+        params: list[Any] = [run_id]
+        if step_index is not None:
+            query += " AND step_index = ?"
+            params.append(step_index)
+        query += " ORDER BY step_index, round_index"
         with self._lock:
-            rows = self._conn.execute(
-                """
-                SELECT id, run_id, step_index, round_index, user_message, debate_llm_message,
-                       moderator_decision, moderator_summary, next_user_prompt, status,
-                       idempotency_key, created_at, updated_at
-                FROM chat_workflow_rounds
-                WHERE run_id = ? AND step_index = ?
-                ORDER BY round_index ASC
-                """,
-                (run_id, step_index),
-            ).fetchall()
+            rows = self._conn.execute(query, params).fetchall()
         return [dict(row) for row in rows]
 
     def get_round(self, run_id: str, step_index: int, round_index: int) -> dict[str, Any] | None:
@@ -1258,6 +1260,22 @@ class ChatWorkflowsDatabase:
             (run_id, next_seq, event_type, _json_dumps(payload), _utcnow_iso()),
         )
         return next_seq
+
+    def get_rendered_question(self, run_id: str, step_index: int) -> dict[str, Any] | None:
+        """Read the newest matching event, including legacy string step indices."""
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT payload_json
+                FROM chat_workflow_run_events
+                WHERE run_id = ? AND event_type = 'question_rendered'
+                  AND json_extract(payload_json, '$.step_index') IN (?, ?)
+                ORDER BY seq DESC
+                LIMIT 1
+                """,
+                (run_id, step_index, str(step_index)),
+            ).fetchone()
+        return json.loads(row["payload_json"]) if row is not None else None
 
     def list_events(
         self,
