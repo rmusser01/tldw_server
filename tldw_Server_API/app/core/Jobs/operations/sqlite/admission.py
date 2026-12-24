@@ -9,6 +9,7 @@ from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import Any
 
+from tldw_Server_API.app.core.DB_Management.jobs_admission_quotas import count_daily_job_admissions
 from tldw_Server_API.app.core.DB_Management.jobs_failed_requeue import count_recent_job_admissions
 from tldw_Server_API.app.core.Jobs.operations.contracts import (
     AdmissionRejectionReason,
@@ -168,11 +169,20 @@ def _quota_rejection(
     now_sql: str,
     max_queued_quota: int,
     submits_per_minute_quota: int,
+    submits_per_day_quota: int = 0,
 ) -> AdmissionResult | None:
     """Return a quota rejection result when admission exceeds configured limits."""
 
     if not command.owner_user_id:
         return None
+
+    if submits_per_day_quota > 0 and count_daily_job_admissions(
+        conn, domain=command.domain, owner_user_id=command.owner_user_id, sqlite_created_at=now_sql
+    ) >= submits_per_day_quota:
+        return AdmissionResult.rejected(
+            AdmissionRejectionReason.DAILY_QUOTA_EXCEEDED,
+            message="Quota exceeded: submits per UTC day",
+        )
 
     if max_queued_quota:
         row = conn.execute(
@@ -295,6 +305,7 @@ def create_job_admission(
     now: datetime,
     max_queued_quota: int,
     submits_per_minute_quota: int,
+    submits_per_day_quota: int = 0,
     counters_enabled: bool,
     join_transaction: bool = False,
     begin_immediate: bool = False,
@@ -318,7 +329,9 @@ def create_job_admission(
     available_at = _future_available_at(command.available_at, now=now)
     available_at_sql = _sqlite_timestamp(available_at) if available_at else None
 
-    quota_enabled = bool(command.owner_user_id and (max_queued_quota or submits_per_minute_quota))
+    quota_enabled = bool(
+        command.owner_user_id and (max_queued_quota or submits_per_minute_quota or submits_per_day_quota > 0)
+    )
     if quota_enabled or begin_immediate or resource_request is not None or replay_only_error is not None:
         conn.execute("BEGIN IMMEDIATE")
 
@@ -357,6 +370,7 @@ def create_job_admission(
                 now_sql=now_sql,
                 max_queued_quota=max_queued_quota,
                 submits_per_minute_quota=submits_per_minute_quota,
+                submits_per_day_quota=submits_per_day_quota,
             )
             if quota_result is not None:
                 if store is not None:
