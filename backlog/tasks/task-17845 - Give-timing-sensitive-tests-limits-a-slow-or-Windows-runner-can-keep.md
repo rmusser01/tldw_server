@@ -27,6 +27,7 @@ The 0.1.48 release run on Windows failed several tests at random. Native browser
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. ADR path: N/A. Reason: test-only limits and isolation. The same changes are in the 0.1.48 release branch (TASK-16558). The seven browser tests that failed on Windows 3.13 fail locally when Chromium's close is delayed by 1.5 to 6 seconds and pass with the shared 30 second fixture. test_phase3_preflight_browser.py: 159 passed with a 15.6 ms loop clock, where two to three failed before. Seatbelt workspace file: 6 passed with /bin/true treated as relative, 1 failed before. Personalization activation: 32 passed. Head spill test: with another thread opening its own file it counted 33 opens before and 1 after; run on the release branch, where the file and the code it tests are identical, because collecting MCP tests alone on dev hits an import-order problem already fixed on the release branch. Known limits: not run on Windows locally; some native Chromium tests time out on this overloaded Mac with and without the change.
+Review follow-up: tests that cancel or stop early pass their own one second wait, and the fixture covers only the two files that failed. The process-group test waits for its marker file to have content.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

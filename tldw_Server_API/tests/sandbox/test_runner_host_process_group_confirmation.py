@@ -46,9 +46,9 @@ def test_cancel_kills_descendant_after_group_leader_exits(
     runner._register_active_run(run_id, process, str(run_dir))
     try:
         deadline = time.monotonic() + 5
-        while not marker.exists() and time.monotonic() < deadline:
+        while not (marker.exists() and marker.read_text()) and time.monotonic() < deadline:
             time.sleep(0.01)
-        assert marker.exists(), "child did not install its TERM handler"
+        assert marker.exists() and marker.read_text(), "child did not install its TERM handler"
         child_pid = int(marker.read_text())
 
         confirmed = runner.cancel_run(run_id)
