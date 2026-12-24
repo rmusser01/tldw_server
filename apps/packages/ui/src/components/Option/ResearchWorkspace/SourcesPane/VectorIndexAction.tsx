@@ -25,6 +25,8 @@ const reasons: Record<string, string> = {
   vector_storage_unavailable:
     "Vector storage is unavailable. Check the index again when storage is restored.",
   vector_limit: "This source exceeds the indexing limit.",
+  vector_chunk_too_long:
+    "Part of this source is too long for the embedding model. Ask your server administrator about a model that accepts longer text, or add the source again with smaller chunks.",
   vector_source_unavailable:
     "Check that this source is available and its text has been extracted and split into chunks.",
   vector_refresh_required:
@@ -50,7 +52,7 @@ const knownReason = (code: unknown): code is string =>
 const routeLabel = (value: string | null | undefined) =>
   typeof value === "string" &&
   /^[a-zA-Z0-9][a-zA-Z0-9._ /:@-]{0,127}$/.test(value) &&
-  !/\/\/|^sk-|^bearer /i.test(value)
+  !/\/\/|(^|[^a-z0-9])(sk-|bearer )|:[^@]*@/i.test(value)
 
 function commandFor(index: WorkspaceVectorIndex): VectorIndexCommand | null {
   const { action, offer_revision, predecessor_uuid, generation } = index

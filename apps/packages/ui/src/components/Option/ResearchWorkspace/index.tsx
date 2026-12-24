@@ -69,7 +69,7 @@ import type {
   WorkspaceSourceStatusListResponse
 } from "@/services/tldw/domains/workspace-api"
 import type { GeneratedArtifact, VectorIndexCommand, WorkspaceSource } from "@/types/workspace"
-import { isWorkspaceSourceActive } from "@/store/workspace-source-status"
+import { isWorkspaceSourceActive, isWorkspaceSourceIndexDelayed } from "@/store/workspace-source-status"
 import {
   matchWorkspaceSourceStatuses,
   normalizeWorkspaceSourceStatus,
@@ -2625,12 +2625,12 @@ const ResearchWorkspaceBody: React.FC = () => {
         const row = refreshed?.get(id)
         if (!currentSource(source)) throw new Error("refresh_failed")
         if (row?.media_id !== mediaId || !row.vector_index) {
+          // An ended session admits nothing and also fails this read, so nothing is left uncertain.
+          if ((error as { status?: number } | null)?.status === 401) throw error
           // Closing details must not bypass the failed-refresh guard.
           const projection = workspaceStatusProjectionRef.current
           projection.unconfirmed ??= new Set()
           projection.unconfirmed.add(id)
-          // An ended session admits nothing and also fails this read; say so instead of "reload".
-          if ((error as { status?: number } | null)?.status === 401) throw error
           throw new Error("refresh_failed")
         }
         throw error
@@ -4070,13 +4070,17 @@ const ResearchWorkspaceBody: React.FC = () => {
       shouldPoll: () =>
         processingSourcesRef.current.length > 0 ||
         workspaceMigrationLoadingRef.current,
-      statusKey: () => JSON.stringify(processingSourcesRef.current.map(
-        ({ id, mediaId, status, statusMessage, statusDetails: details }) => [
-          id, mediaId, status, statusMessage, details?.lifecycleState, details?.statusReason,
-          details?.progressPercent, details?.progressMessage, details?.job?.id, details?.job?.status,
-          details?.job?.progressPercent, details?.vectorIndex?.availability,
-          details?.vectorIndex?.activity, details?.vectorIndex?.reason
-        ])),
+      // Running work, ordinary ingest and migrations keep the pace, so their end shows at once.
+      statusKey: () => workspaceMigrationLoadingRef.current ||
+        !processingSourcesRef.current.every(isWorkspaceSourceIndexDelayed)
+        ? undefined
+        : JSON.stringify(processingSourcesRef.current.map(
+          ({ id, mediaId, status, statusMessage, statusDetails: details }) => [
+            id, mediaId, status, statusMessage, details?.lifecycleState, details?.statusReason,
+            details?.progressPercent, details?.progressMessage, details?.job?.id, details?.job?.status,
+            details?.job?.progressPercent, details?.vectorIndex?.availability,
+            details?.vectorIndex?.activity, details?.vectorIndex?.reason
+          ])),
       poll: () => {
         workspaceStatusTickRef.current?.()
         processingSourceTickRef.current?.()

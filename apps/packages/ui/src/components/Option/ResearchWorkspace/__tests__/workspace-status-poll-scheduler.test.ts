@@ -67,7 +67,7 @@ describe("workspace status poll scheduler (WP-42)", () => {
 
   describe("backoff", () => {
     const start = () => {
-      const state = { key: "queued", work: true }
+      const state: { key: string | undefined; work: boolean } = { key: "queued", work: true }
       const poll = vi.fn()
       const scheduler = startWorkspaceStatusPoll({
         intervalMs: INTERVAL_MS, shouldPoll: () => state.work, statusKey: () => state.key, poll
@@ -87,6 +87,16 @@ describe("workspace status poll scheduler (WP-42)", () => {
         expect(during(wait - INTERVAL_MS)).toBe(0)
         expect(during(INTERVAL_MS)).toBe(1)
       }
+      scheduler.stop()
+    })
+
+    it("keeps the pace while nothing is delayed, and backs off a minute after it is", () => {
+      const { state, during, scheduler } = start()
+      state.key = undefined
+      expect(during(300_000)).toBe(60)
+      state.key = "queued"
+      expect(during(60_000)).toBe(12)
+      expect(during(INTERVAL_MS)).toBe(0)
       scheduler.stop()
     })
 

@@ -16,6 +16,19 @@ export const isWorkspaceSourceActive = (source: WorkspaceSource): boolean => {
     details?.sourceOfTruth !== "workspace-status-projection"
 }
 
+const BLOCKED_VECTOR_REASONS = [
+  "vector_worker_unavailable", "vector_queue_paused", "vector_route_unavailable"
+]
+
+/** Index work that waits on the server: queued, or started but without a worker, queue or route. */
+export const isWorkspaceSourceIndexDelayed = ({ statusDetails }: WorkspaceSource): boolean => {
+  const { activity, reason } = statusDetails?.vectorIndex ?? {}
+  if (activity !== "queued" && activity !== "processing" && activity !== "verifying") return false
+  if (BLOCKED_VECTOR_REASONS.includes(reason ?? "")) return true
+  const job = statusDetails?.job?.status?.trim().toLowerCase()
+  return activity === "queued" && job !== "processing" && job !== "running"
+}
+
 export const isWorkspaceSourcePartiallyQueryable = (
   source: WorkspaceSource
 ): boolean => {

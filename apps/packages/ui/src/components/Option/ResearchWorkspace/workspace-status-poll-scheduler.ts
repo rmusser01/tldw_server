@@ -10,8 +10,8 @@
  *    (sources are processing);
  *  - ticks while the page is hidden are skipped, and one catch-up poll runs
  *    as soon as the page is shown again;
- *  - after a minute without a status change the wait doubles up to 60 s; any
- *    change, new work or a page shown again restores the full pace;
+ *  - after a minute of delayed work without a status change the wait doubles up
+ *    to 60 s; any change, new work or a page shown again restores the full pace;
  *  - `stop()` clears both the interval and the listener.
  *
  * Callers keep their own one-shot reads (mount, workspace switch, processing
@@ -21,8 +21,8 @@ export type WorkspaceStatusPollOptions = {
   intervalMs: number
   /** Re-evaluated on every tick and before every catch-up poll. */
   shouldPoll: () => boolean
-  /** Describes the work being watched; polling slows down while this stays the same. */
-  statusKey?: () => string
+  /** Describes delayed work; polling slows down while it stays the same. Undefined keeps the pace. */
+  statusKey?: () => string | undefined
   poll: () => void
 }
 
@@ -62,7 +62,7 @@ export const startWorkspaceStatusPoll = (
       return
     }
     const currentKey = options.statusKey?.()
-    if (currentKey !== statusKey) {
+    if (currentKey === undefined || currentKey !== statusKey) {
       statusKey = currentKey
       resetPace()
     }

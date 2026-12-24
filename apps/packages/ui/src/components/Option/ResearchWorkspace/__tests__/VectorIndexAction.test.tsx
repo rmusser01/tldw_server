@@ -153,6 +153,9 @@ describe("VectorIndexAction", () => {
     { ...initial, model: "Bearer secret@v1" },
     { ...initial, model: ":latest" },
     { ...initial, provider: "@provider" },
+    { ...initial, model: "user:hunter2@10.0.0.5:11434/v1" },
+    { ...initial, model: "Authorization: Bearer abc123" },
+    { ...initial, model: "key:sk-abc123" },
     { ...initial, action: "retry" },
     { ...initial, action: "rebuild", predecessor_uuid },
     { ...initial, action: "recheck", generation: 0 }
@@ -405,7 +408,8 @@ describe("VectorIndexAction", () => {
     ["vector_permission_denied", "idle", /permission/i],
     ["vector_storage_unavailable", "idle", /storage/i],
     ["vector_status_unavailable", "unknown", /could not be read.*refresh the workspace/i],
-    ["vector_repair_required", "idle", /missing or damaged.*rebuild/i]
+    ["vector_repair_required", "idle", /missing or damaged.*rebuild/i],
+    ["vector_chunk_too_long", "idle", /too long for the embedding model.*smaller chunks/i]
   ] as const)("explains %s while %s", (reason, activity, expected) => {
     render(view(submit(), { availability: "unknown", reason, activity }))
     expect(screen.getByRole("status")).toHaveTextContent(expected)
@@ -498,7 +502,7 @@ describe("VectorIndexAction", () => {
     if (!uncertain) expect(status).not.toHaveTextContent(/uncertain|same request/i)
   })
 
-  it.each(["nomic-embed-text:latest", "text-model@v1"])("offers a model tagged like %s", model => {
+  it.each(["nomic-embed-text:latest", "text-model@v1", "task-embed:latest"])("offers a model tagged like %s", model => {
     render(view(submit(), { ...initial, model }))
     fireEvent.click(trigger())
     expect(screen.getByRole("dialog")).toHaveTextContent(model)

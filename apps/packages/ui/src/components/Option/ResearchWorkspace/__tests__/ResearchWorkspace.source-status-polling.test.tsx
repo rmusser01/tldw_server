@@ -670,6 +670,33 @@ describe("ResearchWorkspace source status polling (WP-42)", () => {
     expect(mockGetMediaDetails).not.toHaveBeenCalled()
   })
 
+  const running = { activity: "processing", reason: "vector_processing" }
+  const stalled = { activity: "queued", reason: "vector_queued" }
+  it.each([
+    ["running index job", [running], "processing", 24],
+    ["index being verified", [{ ...running, activity: "verifying" }], "processing", 24],
+    ["running job beside a queued one", [stalled, running], undefined, 24],
+    ["ordinary ingest without an indexing worker",
+      [{ activity: "idle", reason: "vector_worker_unavailable" }], "processing", 24],
+    ["queued job nobody picks up", [stalled], "queued", 14],
+    ["job whose worker is gone", [{ ...running, reason: "vector_worker_unavailable" }], "processing", 14],
+    ["job on a paused queue", [{ ...running, reason: "vector_queue_paused" }], "processing", 14],
+    ["job without a route", [{ ...running, reason: "vector_route_unavailable" }], "processing", 14]
+  ] as const)("polls a %s at the right pace for two minutes", async (_, indexes, status, polls) => {
+    testState.sources = indexes.map((vectorIndex, index) => ({
+      id: `source-${index}`, mediaId: 808 + index, title: "Source", type: "pdf" as const,
+      addedAt: new Date(), status: "ready" as const,
+      statusDetails: {
+        lifecycleState: "partially_queryable", vectorIndex, job: status ? { id: 31, status } : null
+      }
+    }))
+    render(<ResearchWorkspace />)
+    await waitForProjection()
+    mockGetWorkspaceSourcesStatus.mockClear()
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000) })
+    expect(mockGetWorkspaceSourcesStatus).toHaveBeenCalledTimes(polls)
+  })
+
   it("reports an unverified account only once status has loaded", async () => {
     testState.sources = [{ id: "source-1", mediaId: 808, title: "Source", type: "pdf", addedAt: new Date() }]
     let resolve!: (payload: ReturnType<typeof makeStatusPayload>) => void
@@ -922,6 +949,8 @@ describe("ResearchWorkspace source status polling (WP-42)", () => {
       expect(mockRunResearchWorkspaceMigration).toHaveBeenCalledOnce()
       await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
       expect(mockGetWorkspaceSourcesStatus).toHaveBeenCalledTimes(2)
+      await act(async () => { await vi.advanceTimersByTimeAsync(115_000) })
+      expect(mockGetWorkspaceSourcesStatus).toHaveBeenCalledTimes(25)
       expect(mockGetMediaDetails).not.toHaveBeenCalled()
     } finally {
       localStorage.removeItem("tldw-workspace")
@@ -968,6 +997,44 @@ describe("ResearchWorkspace source status polling (WP-42)", () => {
     await settle()
     expect(mockGetMediaDetails).toHaveBeenCalledWith(909, expect.anything())
     expect(testState.setSourceStatusById).toHaveBeenCalledWith(source.id, "ready")
+  })
+
+  it.each(["before", "after"])("discards a late ready answer %s the page shows the server's status", async when => {
+    const source = { id: "source-1", mediaId: 808, title: "Source", type: "pdf" as const, addedAt: new Date() }
+    testState.sources = [source]
+    const view = render(<ResearchWorkspace />)
+    await waitForProjection()
+    await settle()
+
+    let cover!: () => void
+    let finish!: () => void
+    mockGetWorkspaceSourcesStatus.mockReturnValue(new Promise(resolve => {
+      cover = () => resolve(makeStatusPayload({
+        sources: [makeStatusSource({ media_id: 909, state: "indexing", status_reason: "vector_index_pending" })]
+      }))
+    }))
+    mockGetMediaDetails.mockReturnValue(new Promise(resolve => {
+      finish = () => resolve({ vector_processing_status: "completed" })
+    }))
+    testState.sources = [{ ...source, mediaId: 909, status: "processing" }]
+    view.rerender(<ResearchWorkspace />)
+    await settle()
+    expect(mockGetMediaDetails).toHaveBeenCalledExactlyOnceWith(909, expect.anything())
+    testState.setSourceStatusById.mockClear()
+
+    // Within one act the page has stored the server's answer but not rendered it yet.
+    await act(async () => {
+      cover()
+      for (let i = 0; i < 20; i++) await Promise.resolve()
+      expect(testState.setSourceStatusById).toHaveBeenCalledOnce()
+      if (when === "before") {
+        finish()
+        for (let i = 0; i < 20; i++) await Promise.resolve()
+      }
+    })
+    if (when === "after") await act(async () => { finish() })
+    await settle()
+    expect(testState.setSourceStatusById).not.toHaveBeenCalledWith(source.id, "ready")
   })
 
   it("counts only replacement Media failures toward its terminal error", async () => {

@@ -314,6 +314,10 @@ describe("vector commands on a workspace opened by the route", { timeout: 60_000
     sendAndAwaitReply(submit)
     expect(await screen.findByText(/Sign in again/, {}, wait)).toBeInTheDocument()
     expect(api.submitWorkspaceVectorCommand).toHaveBeenCalledOnce()
+    // Nothing was admitted, so signing in elsewhere and confirming again is a fresh, allowed request.
+    fireEvent.click(await confirm())
+    await waitFor(() => expect(api.submitWorkspaceVectorCommand).toHaveBeenCalledTimes(2), wait)
+    expect(api.submitWorkspaceVectorCommand.mock.calls[1]).toEqual(api.submitWorkspaceVectorCommand.mock.calls[0])
   })
 
   it("shows status but no command without a verified user", async () => {
