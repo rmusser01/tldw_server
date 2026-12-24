@@ -15,6 +15,12 @@ from tldw_Server_API.tests.Character_Chat_NEW.integration.character_completion_f
 pytestmark = pytest.mark.integration
 
 
+def _configure_stream_heartbeat_env(monkeypatch: pytest.MonkeyPatch, unified: bool) -> None:
+    monkeypatch.setenv("STREAMS_UNIFIED", "1" if unified else "0")
+    monkeypatch.setenv("STREAM_HEARTBEAT_MODE", "data")
+    monkeypatch.setenv("STREAM_HEARTBEAT_INTERVAL_S", "0.02")
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("stream", "unified"), [(False, False), (True, False), (True, True)])
 async def test_character_provider_wait_does_not_block_requests(
@@ -26,9 +32,7 @@ async def test_character_provider_wait_does_not_block_requests(
 ) -> None:
     """Hold a synchronous provider or iterator until another operation on the same loop finishes."""
     chat_id = create_character_chat(test_client, auth_headers)
-    monkeypatch.setenv("STREAMS_UNIFIED", "1" if unified else "0")
-    monkeypatch.setenv("STREAM_HEARTBEAT_MODE", "data")
-    monkeypatch.setenv("STREAM_HEARTBEAT_INTERVAL_S", "0.02")
+    _configure_stream_heartbeat_env(monkeypatch, unified)
     loop = asyncio.get_running_loop()
     started = asyncio.Event()
     heartbeat = asyncio.Event()

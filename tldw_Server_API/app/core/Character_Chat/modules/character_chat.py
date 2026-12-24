@@ -1342,26 +1342,6 @@ def _character_message_payload(
     }
 
 
-def _after_character_commit(
-    db: CharactersRAGDB,
-    conversation_id: str,
-    owner_user_id: int | str | None,
-) -> None:
-    """Refresh conversation metadata and schedule tagging only for committed messages."""
-    _bump_conversation_metadata(db, conversation_id)
-    try:
-        from tldw_Server_API.app.core.Chat.conversation_enrichment import schedule_auto_tagging
-
-        if owner_user_id is not None:
-            schedule_auto_tagging(db, conversation_id, owner_user_id=owner_user_id)
-    except _CHAR_CHAT_NONCRITICAL_EXCEPTIONS as exc:
-        logger.debug(
-            "Auto-tagging trigger skipped for conversation {}: {}",
-            conversation_id,
-            exc,
-        )
-
-
 def post_character_completion(
     db: CharactersRAGDB,
     conversation_id: str,
@@ -1406,7 +1386,7 @@ def post_character_completion(
     except (sqlite3.Error, BackendDatabaseError) as exc:
         raise CharactersRAGDBError("Failed to save character completion") from exc
 
-    _after_character_commit(db, conversation_id, owner_user_id)
+    _finish_message_batch(db, conversation_id, owner_user_id)
     return user_id, assistant_id
 
 

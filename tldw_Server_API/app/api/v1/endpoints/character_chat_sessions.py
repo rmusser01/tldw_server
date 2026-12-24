@@ -229,7 +229,6 @@ from tldw_Server_API.app.core.Character_Chat.emote_directives import (
 )
 from tldw_Server_API.app.core.Character_Chat.modules.character_chat import (
     _content_length_for_guardrails,
-    post_character_completion,
 )
 from tldw_Server_API.app.core.Character_Chat.modules.character_generation_presets import (
     resolve_character_generation_settings,
@@ -7889,7 +7888,7 @@ async def _finish_character_completion(
             metadata_extra.update(visual_identity_metadata)
         appended_user_id, assistant_msg_id = await await_owned_worker(
             run_in_threadpool(
-                post_character_completion,
+                _Character_Chat_Lib_facade.post_character_completion,
                 db,
                 chat_id,
                 character_name=char_label,

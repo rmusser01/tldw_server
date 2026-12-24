@@ -61,11 +61,11 @@ def test_complete_v2_rolls_back_then_publishes_one_tool_turn(
             raise CharactersRAGDBError("Injected failure")
         return False
 
+    target_attr, target_fn = (
+        ("add_message", fail_assistant) if failure == "assistant" else ("add_message_metadata", fail_metadata)
+    )
     with monkeypatch.context() as patch:
-        if failure == "assistant":
-            patch.setattr(store, "add_message", fail_assistant)
-        else:
-            patch.setattr(store, "add_message_metadata", fail_metadata)
+        patch.setattr(store, target_attr, target_fn)
         failed = test_client.post(url, headers=auth_headers, json=body)
         assert failed.status_code == 500, failed.text
         assert store.get_messages_for_conversation(chat_id) == before
