@@ -1387,7 +1387,9 @@ class OrchestrationDB:
             (task_id, RunStatus.RUNNING.value),
         ).fetchone() is not None
 
-    def begin_dispatch(self, task_id: int, *, agent_type: str | None = None) -> tuple[AgentTask, AgentRun]:
+    def begin_dispatch(
+        self, task_id: int, *, agent_type: str | None = None, expected_task: AgentTask | None = None,
+    ) -> tuple[AgentTask, AgentRun]:
         """Claim one dispatch and its task transition before opening the runner session."""
         self._ensure_schema()
         conn = self._get_conn()
@@ -1396,6 +1398,8 @@ class OrchestrationDB:
             task = self._owned_task_row(conn, task_id)
             if self._has_active_run(conn, task_id):
                 raise OrchestrationConflictError("Task already has a running run")
+            if expected_task is not None and self._row_to_task(task) != expected_task:
+                raise OrchestrationConflictError("Task changed during dispatch preflight")
             if TaskStatus(task["status"]) == TaskStatus.IN_PROGRESS:
                 revision = conn.execute(
                     "SELECT approved FROM reviews WHERE task_id = ? ORDER BY id DESC LIMIT 1",
@@ -1411,6 +1415,25 @@ class OrchestrationDB:
                 task = self._update_task_status(conn, task, TaskStatus.IN_PROGRESS)
             run = self._insert_run(conn, task_id, agent_type or task["agent_type"], None)
             return self._row_to_task(task), run
+
+    def release_dispatch_claim(self, run_id: int, previous: AgentTask) -> None:
+        """Undo only this owner's still-unbound attempt after an admission refusal."""
+        self._ensure_schema()
+        conn = self._get_conn()
+        with conn:
+            removed = conn.execute(
+                "DELETE FROM runs WHERE id = ? AND task_id = ? AND status = ? AND session_id IS NULL "
+                "AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = runs.task_id AND t.user_id = ?)",
+                (run_id, previous.id, RunStatus.RUNNING.value, self._user_id),
+            )
+            if removed.rowcount:
+                # Never rewind a concurrent review or triage decision.
+                conn.execute(
+                    "UPDATE tasks SET status = ?, updated_at = ? "
+                    "WHERE id = ? AND user_id = ? AND status = ? AND review_count = ?",
+                    (previous.status.value, _now_iso(), previous.id, self._user_id,
+                     TaskStatus.IN_PROGRESS.value, previous.review_count),
+                )
 
     def begin_review(self, task_id: int, *, review_count: int, agent_type: str) -> AgentRun:
         """Claim the current review before opening its automated reviewer session."""

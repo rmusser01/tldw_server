@@ -28,6 +28,7 @@ from . import mcts_optimizer as mcts_optimizer_module
 from .comparison_scores import CaseScores, report_evaluation_failures, reviewed_grading_mode
 from .evaluation_metrics import EvaluationMetrics
 from .mcts_optimizer import MCTSOptimizer
+from .optimization_budget import OptimizationTokenBudget
 from .optimization_strategies import IterativeRefinementOptimizer
 from .prompt_executor import PromptExecutor
 from .test_runner import TestRunner
@@ -1020,7 +1021,9 @@ class OptimizationEngine:
                 )
 
             elif strategy == "iterative":
-                results = await self.iterative.optimize(
+                # Count both the grader calls and the refinement request.
+                usage = OptimizationTokenBudget(limit=0)
+                refinement = self.iterative.optimize(
                     prompt_id=optimization["initial_prompt_id"],
                     test_case_ids=test_case_ids,
                     model_config=model_config,
@@ -1029,6 +1032,10 @@ class OptimizationEngine:
                     provider_credentials=provider_credentials,
                     on_provider_success=on_provider_success,
                 )
+                results = await usage.run(refinement)
+                if usage.responses:
+                    results["total_tokens"] = usage.total_tokens
+                    results["total_cost"] = usage.total_cost
 
             else:
                 raise ValueError(f"Unknown optimization strategy: {strategy}")

@@ -16,7 +16,7 @@ Key responsibilities
 import asyncio
 import contextlib
 import json
-import os
+from collections.abc import AsyncIterator
 from datetime import datetime
 from threading import RLock
 from typing import Optional
@@ -223,7 +223,7 @@ class ConnectionManager:
         """
         try:
             await websocket.send_text(message)
-        except _WS_SEND_EXCEPTIONS as e:
+        except _WS_SEND_EXCEPTIONS:
             logger.error("Failed to send message to WebSocket")
             self.disconnect(websocket)
 
@@ -245,7 +245,7 @@ class ConnectionManager:
         for websocket in sockets:
             try:
                 await websocket.send_text(message)
-            except _WS_SEND_EXCEPTIONS as e:
+            except _WS_SEND_EXCEPTIONS:
                 logger.error("Failed to send to WebSocket")
                 disconnected.append(websocket)
 
@@ -328,6 +328,21 @@ async def sse_endpoint(
     from tldw_Server_API.app.core.Streaming.streams import SSEStream
     use_unified = _testing.env_flag_enabled("STREAMS_UNIFIED")
 
+    initial_state = None
+    if project_id is not None:
+        # Resolve access before returning a 200 streaming response. Admins
+        # bypass the ownership check but still need an existing project.
+        context = user_context or {}
+        await _prompt_studio_deps.require_project_access(project_id, context, db)
+        if context.get("is_admin") and not db.get_project(project_id):
+            raise HTTPException(status_code=404, detail=f"Project {project_id} not found")
+        jobs = await asyncio.to_thread(
+            lambda: PromptStudioJobsAdapter().list_jobs(
+                db=db, user_id=context.get("user_id"), project_id=project_id, limit=10
+            )
+        )
+        initial_state = {"type": "initial_state", "project_id": project_id, "jobs": jobs}
+
     if use_unified:
         stream = SSEStream(
             heartbeat_interval_s=None,  # env-driven
@@ -339,15 +354,8 @@ async def sse_endpoint(
             try:
                 # Initial connection event
                 await stream.send_json({"type": "connection", "status": "connected", "client_id": client_id})
-                # Optional initial state
-                if project_id:
-                    adapter = PromptStudioJobsAdapter()
-                    jobs = adapter.list_jobs(
-                        db=db,
-                        user_id=(user_context or {}).get("user_id"),
-                        limit=10,
-                    )
-                    await stream.send_json({"type": "initial_state", "project_id": project_id, "jobs": jobs})
+                if initial_state is not None:
+                    await stream.send_json(initial_state)
                 # Periodic heartbeats are handled by SSEStream; also emit a data heartbeat for clients that expect it
                 # (SSEStream will emit comment/data heartbeats per configuration.)
             except _SSE_STREAM_EXCEPTIONS as e:
@@ -385,16 +393,8 @@ async def sse_endpoint(
         # Send initial connection event
         yield sse_data({'type': 'connection', 'status': 'connected', 'client_id': client_id})
 
-        # If project specified, send current state
-        if project_id:
-            adapter = PromptStudioJobsAdapter()
-            jobs = adapter.list_jobs(
-                db=db,
-                user_id=(user_context or {}).get("user_id"),
-                limit=10,
-            )
-
-            yield sse_data({'type': 'initial_state', 'project_id': project_id, 'jobs': jobs})
+        if initial_state is not None:
+            yield sse_data(initial_state)
 
         # Keep connection alive with periodic heartbeats
         try:
@@ -533,6 +533,18 @@ async def _authorize_prompt_studio_project(
         return False
 
 
+@contextlib.asynccontextmanager
+async def _registered_stream(stream: _streams.WebSocketStream) -> AsyncIterator[None]:
+    """Always release the registration, including on startup failure or cancellation."""
+    try:
+        await stream.start()
+        with contextlib.suppress(WebSocketDisconnect):
+            yield
+    finally:
+        connection_manager.disconnect(stream.ws)
+        await stream.stop()
+
+
 @router.websocket("")
 async def websocket_endpoint_base(
     websocket: WebSocket,
@@ -572,12 +584,17 @@ async def websocket_endpoint_base(
         user_context,
     ):
         return
-    await stream.start()
-
-    try:
+    async with _registered_stream(stream):
         while True:
             # Keep connection alive and handle incoming messages
-            data = await websocket.receive_json()
+            try:
+                data = await websocket.receive_json()
+            except (json.JSONDecodeError, UnicodeDecodeError, KeyError, TypeError):
+                await websocket.close(code=4400)
+                return
+            if not isinstance(data, dict):
+                await websocket.close(code=4400)
+                return
             with contextlib.suppress(_STREAM_ACTIVITY_EXCEPTIONS):
                 stream.mark_activity()
 
@@ -589,16 +606,14 @@ async def websocket_endpoint_base(
                 else:
                     try:
                         requested_project_id = int(requested_project_id)
-                    except (TypeError, ValueError):
+                    except (TypeError, ValueError, OverflowError):
                         await stream.ws.close(code=4400)
-                        connection_manager.disconnect(websocket)
                         return
                     if not await _authorize_prompt_studio_project(
                         websocket,
                         user_context,
                         requested_project_id,
                     ):
-                        connection_manager.disconnect(websocket)
                         return
                     project_id = requested_project_id
                 connection_manager.rebind(
@@ -616,10 +631,6 @@ async def websocket_endpoint_base(
             elif data.get("type") == "job_update":
                 # Echo job update (test harness expects a direct update message back)
                 await stream.send_json(data)
-
-    except WebSocketDisconnect:
-        # Pass the actual websocket to ensure proper cleanup
-        connection_manager.disconnect(websocket)
 
 
 @router.websocket("/{project_id}")
@@ -659,23 +670,20 @@ async def websocket_endpoint(
         user_context,
     ):
         return
-    await stream.start()
-
-    try:
+    async with _registered_stream(stream):
         while True:
             # Keep connection alive and handle incoming messages
-            data = await websocket.receive_text()
+            try:
+                data = await websocket.receive_text()
+                if data != "ping" and not isinstance(json.loads(data), dict):
+                    await websocket.close(code=4400)
+                    return
+            except (json.JSONDecodeError, UnicodeDecodeError, KeyError, TypeError):
+                await websocket.close(code=4400)
+                return
             with contextlib.suppress(_STREAM_ACTIVITY_EXCEPTIONS):
                 stream.mark_activity()
 
             # Handle ping/pong for keepalive
             if data == "ping":
                 await stream.ws.send_text("pong")
-            else:
-                # Process other messages if needed
-                logger.debug(f"Received WebSocket message for project {project_id}: {data}")
-
-    except WebSocketDisconnect:
-        # Pass the actual websocket to ensure proper cleanup
-        connection_manager.disconnect(websocket)
-        logger.info(f"WebSocket disconnected for project {project_id}")

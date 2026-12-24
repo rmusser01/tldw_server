@@ -6,9 +6,8 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 
-from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
-from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta
+from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.schemas.vn_policy_schemas import (
     VNGenerationProfileCreate,
     VNGenerationProfileListResponse,
@@ -21,6 +20,7 @@ from tldw_Server_API.app.api.v1.schemas.vn_policy_schemas import (
     VNPolicyProfilePatch,
     VNPolicyProfileResponse,
 )
+from tldw_Server_API.app.api.v1.utils.vn_pagination import bound_vn_pagination, vn_pagination_payload
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.VNPolicy_DB import VNPolicyProfileStore
@@ -110,11 +110,11 @@ async def list_policy_profiles(
     service: VNPolicyService = Depends(_service),
 ) -> VNPolicyProfileListResponse:
     """List usable VN policy profiles."""
-    bounded_limit, bounded_offset = _bounded_pagination(limit, offset)
+    bounded_limit, bounded_offset = bound_vn_pagination(limit, offset)
     rows, total = await service.list_policy_profiles(limit=bounded_limit, offset=bounded_offset)
     return VNPolicyProfileListResponse(
         items=[VNPolicyProfileResponse.model_validate(row) for row in rows],
-        **_pagination_payload(limit=bounded_limit, offset=bounded_offset, total=total),
+        **vn_pagination_payload(limit=bounded_limit, offset=bounded_offset, total=total),
     )
 
 
@@ -192,11 +192,11 @@ async def list_generation_profiles(
     service: VNPolicyService = Depends(_service),
 ) -> VNGenerationProfileListResponse:
     """List usable VN generation profiles."""
-    bounded_limit, bounded_offset = _bounded_pagination(limit, offset)
+    bounded_limit, bounded_offset = bound_vn_pagination(limit, offset)
     rows, total = await service.list_generation_profiles(limit=bounded_limit, offset=bounded_offset)
     return VNGenerationProfileListResponse(
         items=[VNGenerationProfileResponse.model_validate(row) for row in rows],
-        **_pagination_payload(limit=bounded_limit, offset=bounded_offset, total=total),
+        **vn_pagination_payload(limit=bounded_limit, offset=bounded_offset, total=total),
     )
 
 
@@ -273,29 +273,6 @@ async def delete_generation_profile(
     except ValueError as exc:
         raise _handle_value_error(exc) from exc
     return Response(status_code=status.HTTP_204_NO_CONTENT)
-
-
-def _bounded_pagination(limit: int, offset: int) -> tuple[int, int]:
-    return max(1, min(int(limit), 100)), max(0, int(offset))
-
-
-def _pagination_payload(*, limit: int, offset: int, total: int) -> dict[str, Any]:
-    next_offset = offset + limit
-    has_more = next_offset < total
-    return {
-        "limit": limit,
-        "offset": offset,
-        "total": total,
-        "has_more": has_more,
-        "next_offset": next_offset if has_more else None,
-        "pagination": OffsetPaginationMeta(
-            limit=limit,
-            offset=offset,
-            total=total,
-            has_more=has_more,
-            next_offset=next_offset if has_more else None,
-        ),
-    }
 
 
 def _patched_generation_definition(
