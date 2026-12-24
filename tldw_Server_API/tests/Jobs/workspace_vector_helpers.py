@@ -23,9 +23,8 @@ from tldw_Server_API.app.core.workspace_vector_contract import (
 DEPLOYMENT = "d" * 64
 
 
-@pytest.fixture(params=["sqlite", pytest.param("postgres", marks=pytest.mark.pg_jobs)])
-def vector_manager(request, tmp_path, monkeypatch):
-    """Use a real Jobs backend, real lease ownership and an enabled logical queue."""
+def enable_vector_jobs(monkeypatch):
+    """Enforce leases on an enabled logical queue."""
     monkeypatch.setenv("WORKSPACE_VECTOR_INDEX_ENABLED", "true")
     monkeypatch.setenv("JOBS_ENFORCE_LEASE_ACK", "true")
     monkeypatch.delenv("JOBS_DISABLE_LEASE_ENFORCEMENT", raising=False)
@@ -36,6 +35,12 @@ def vector_manager(request, tmp_path, monkeypatch):
         "JOBS_ALLOWED_QUEUES_MEDIA_INGEST", f"default,other,{vector_queue('default')},{vector_queue('other')}"
     )
     monkeypatch.setenv("MEDIA_INGEST_JOBS_QUEUE", "default")
+
+
+@pytest.fixture(params=["sqlite", pytest.param("postgres", marks=pytest.mark.pg_jobs)])
+def vector_manager(request, tmp_path, monkeypatch):
+    """Use a real Jobs backend, real lease ownership and an enabled logical queue."""
+    enable_vector_jobs(monkeypatch)
     if request.param == "postgres":
         manager = JobManager(backend="postgres", db_url=request.getfixturevalue("jobs_pg_dsn"))
     else:

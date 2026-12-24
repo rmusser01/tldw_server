@@ -1693,6 +1693,8 @@ def _ensure_workspace_vector_schema(cur: Any) -> None:
 
     # Only expose a boolean to tenant callers. Pin the schema for the definer
     # and check Jobs context here too: the migration role can bypass RLS.
+    # An attempt runs as its owner, so an owner may also name the one worker that
+    # holds a live lease on their own vector Job. They learn of no other worker.
     # Mark the lookup in the body: only a superuser may put a custom setting in a
     # function's SET clause, and this runs at startup even with the feature off.
     cur.execute("""
@@ -1711,9 +1713,15 @@ def _ensure_workspace_vector_schema(cur: Any) -> None:
           SELECT COALESCE(
             (current_setting('app.is_admin', true) = 'true'
              OR NOT (SELECT relrowsecurity FROM pg_class WHERE oid='workspace_vector_capabilities'::regclass)
-             OR (worker IS NULL AND current_setting('app.owner_user_id', true) ~ '^[1-9][0-9]*$'
+             OR (current_setting('app.owner_user_id', true) ~ '^[1-9][0-9]*$'
                  AND (NULLIF(current_setting('app.domain_allowlist', true), '') IS NULL
-                      OR 'media_ingest'=ANY(string_to_array(current_setting('app.domain_allowlist', true), ',')))))
+                      OR 'media_ingest'=ANY(string_to_array(current_setting('app.domain_allowlist', true), ',')))
+                 AND (worker IS NULL OR EXISTS (
+                      SELECT 1 FROM jobs AS leased
+                      WHERE leased.owner_user_id=current_setting('app.owner_user_id', true)
+                        AND leased.domain='media_ingest' AND leased.queue=route
+                        AND leased.job_type='workspace_source_reindex' AND leased.status='processing'
+                        AND leased.worker_id=worker AND leased.leased_until>clock_timestamp()))))
             AND bool_and(version=1 AND deployment_id=deployment AND heartbeat_at<=statement_timestamp())
             AND bool_or(worker IS NULL OR worker_id=worker), false)
           INTO ready
