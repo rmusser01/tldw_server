@@ -19,7 +19,7 @@ from tldw_Server_API.app.services.enhanced_web_scraping_service import WebScrapi
 from tldw_Server_API.tests.Web_Scraping.test_phase4_article_orchestration import _allowed_target
 from tldw_Server_API.tests.WebScraping.integration.test_phase5_enhanced_browser_native import _legacy_allowed, _sites
 
-pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio, pytest.mark.usefixtures("patient_browser_close")]
 
 
 async def _until(predicate, *, timeout=8):
