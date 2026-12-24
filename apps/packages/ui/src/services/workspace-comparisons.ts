@@ -253,7 +253,11 @@ export function comparisonClient(workspaceId: string, scopeKey: string) {
     },
     /** Read the associations again right before the launch. Only references go along, never quotes or notes. */
     async research(sourceIds: string[], launch: Launch, signal: AbortSignal) {
-      const [links, status] = await Promise.all([request("/sources", signal), request("/sources/status", signal)])
+      // Readiness goes out as a normal request, as on the workspace page. The associations and the launch are scoped.
+      const [links, status] = await Promise.all([
+        request("/sources", signal),
+        bgRequest<unknown>({ path: `${workspace}/sources/status`, method: "GET", abortSignal: signal })
+      ])
       const rows = z
         .array(
           z.object({

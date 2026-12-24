@@ -159,7 +159,7 @@ export const DataTableArtifactViewer: React.FC<{
   }
 
   return (<>
-    <div ref={table} className="flex max-h-[70vh] flex-col gap-3">
+    <div ref={table} className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
         <Input
           aria-label="Filter table rows"

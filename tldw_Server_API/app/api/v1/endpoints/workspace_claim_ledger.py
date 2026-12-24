@@ -3,22 +3,18 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Annotated, Any, ClassVar
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import JSONResponse
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
-    User,
-    get_request_user,
     require_expected_user,
 )
-from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
-from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesPublicationRoute
+from tldw_Server_API.app.api.v1.API_Deps.workspace_owner_deps import PrivateOwnerRoute, owned_library
 from tldw_Server_API.app.api.v1.schemas.workspace_claim_ledger import (
     CanonicalID,
     Command,
@@ -46,10 +42,10 @@ from tldw_Server_API.app.core.Research_Workspace.claim_ledger import (
 from tldw_Server_API.app.core.Workspaces import claim_worksheet
 
 
-class LedgerRoute(NotesPublicationRoute):
-    """Never cache private responses or expose a foreign card or raw provider failure."""
+class LedgerRoute(PrivateOwnerRoute):
+    """Private responses with the ledger's wording."""
 
-    refusals: ClassVar[dict[type[Exception], tuple[int, str]]] = {
+    refusals = {
         ReviewUnavailable: (404, "Claim Ledger unavailable"),
         ReviewConflict: (409, "Review the latest saved version and evidence."),
         InvalidReview: (422, "Invalid review or recheck scope."),
@@ -57,21 +53,6 @@ class LedgerRoute(NotesPublicationRoute):
         IdempotentOperationUnavailableError: (503, "Recheck admission unavailable."),
         claim_recheck_jobs.JobsUnavailable: (503, "Recheck admission unavailable."),
     }
-
-    def get_route_handler(self):
-        handler = super().get_route_handler()
-
-        async def handle(request: Request):
-            try:
-                response = await handler(request)
-            except tuple(self.refusals) as exc:
-                status, detail = next(answer for kind, answer in self.refusals.items() if isinstance(exc, kind))
-                code = exc.code if isinstance(exc, CannotCheck) else None
-                response = JSONResponse({"detail": detail, **({"code": code} if code else {})}, status)
-            response.headers["Cache-Control"] = "private, no-store"
-            return response
-
-        return handle
 
 
 router = APIRouter(
@@ -111,12 +92,8 @@ class Owner:
 def _owner(
     workspace_id: str,
     artifact_id: str,
-    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
-    user: User = Depends(get_request_user),
+    db: CharactersRAGDB = Depends(owned_library),
 ) -> Owner:
-    from .workspaces import _require_artifact_owner
-
-    _require_artifact_owner(db, user)
     return Owner(db, workspace_id, artifact_id)
 
 

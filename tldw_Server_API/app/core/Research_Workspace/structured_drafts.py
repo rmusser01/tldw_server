@@ -11,13 +11,13 @@ from uuid import uuid4
 from pydantic import AfterValidator, ConfigDict, Field
 from pydantic.dataclasses import dataclass
 
-from ..RAG.rag_service.types import VerificationStatus
 from .claim_ledger import Digest, Identifier, InvalidReview, Source, canonical, digest, require_uuid
 from .disagreements import (
     DIMENSIONS,
     DIRECTIONS,
     MAX_PAIRS,
     NOT_APPLICABLE,
+    STATUSES,
     Gap,
     Label,
     Position,
@@ -154,7 +154,7 @@ def _sound(position: Position, asked: Scope) -> bool:
     values = {name: getattr(position.scope, name) for name in DIMENSIONS}
     return (
         position.direction in DIRECTIONS
-        and position.status in {status.value for status in VerificationStatus}
+        and position.status in STATUSES
         and (len(support), len(gaps)) == (len(position.scope_passages), len(position.scope_gaps))
         and set(gaps.values()) <= set(get_args(Gap))
         and set(gaps) == {name for name, value in values.items() if value is None}

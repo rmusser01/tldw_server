@@ -54,8 +54,7 @@ it("admits only the comparison routes with their own methods and parameters", ()
     ["POST", `${one}/edits`],
     ["GET", `${one}/history`],
     ["GET", `${one}/history?after=2`],
-    ["POST", "/api/v1/workspaces/w/research-runs"],
-    ["GET", "/api/v1/workspaces/w/sources/status"]
+    ["POST", "/api/v1/workspaces/w/research-runs"]
   ]
   for (const [method, path] of allowed) {
     expect(isServicePromptRequestPath(path, method), method + path).toBe(true)
@@ -74,7 +73,8 @@ it("admits only the comparison routes with their own methods and parameters", ()
     ["GET", `${one}/edits`],
     ["GET", `${one}/history?after=-1`],
     ["POST", `${root}/operations/${uuid(5)}`],
-    ["GET", "/api/v1/workspaces/w/research-runs"]
+    ["GET", "/api/v1/workspaces/w/research-runs"],
+    ["GET", "/api/v1/workspaces/w/sources/status"]
   ])
     expect(isServicePromptRequestPath(path, method), method + path).toBe(false)
 })
@@ -149,7 +149,10 @@ it("starts research from the sources as they are now, or not at all", async () =
   }))
   const ready = { sources: rows.map((row) => ({ id: row.id, readiness: { fts_ready: true, vector_ready: row.id === "a" } })) }
   const launch = { id: "l", query: "What next?", createdAt: "2026-12-22T10:00:00.000Z" }
-  io.request.mockResolvedValueOnce(rows).mockResolvedValueOnce(ready).mockResolvedValueOnce({ id: "rs_1" })
+  let links: object[] = rows
+  io.request.mockImplementation(async ({ path }: { path: string }) =>
+    path.endsWith("/status") ? ready : path.endsWith("/sources") ? links : { id: "rs_1" }
+  )
   expect(await client.research(["a", "b"], launch, signal)).toBe("rs_1")
   expect(io.request.mock.calls[2][0]).toMatchObject({
     path: "/api/v1/workspaces/w/research-runs",
@@ -165,7 +168,7 @@ it("starts research from the sources as they are now, or not at all", async () =
     }
   })
   expect(io.request.mock.calls[2][0].body).not.toHaveProperty("initiating_output")
-  io.request.mockResolvedValueOnce([rows[0], { ...rows[1], selected: false }]).mockResolvedValueOnce(ready)
+  links = [rows[0], { ...rows[1], selected: false }]
   await expect(client.research(["a", "b"], launch, signal)).rejects.toMatchObject({ status: 409 })
   expect(io.request).toHaveBeenCalledTimes(5)
 })

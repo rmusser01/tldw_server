@@ -12,7 +12,6 @@ from dataclasses import asdict
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from ...Collections.reading_bookmark_exchange import BookmarkConflict
 from ...Research_Workspace.claim_ledger import (
     CheckedRun,
     Head,
@@ -28,6 +27,7 @@ from ...Research_Workspace.claim_ledger import (
 )
 from .. import research_studio_exchange as studio
 from ..backends.base import BackendType
+from ..reading_bookmark_store import BookmarkConflict
 from ..scope_context import get_scope
 from .operation_scope import owns_chacha_checkouts
 from .research_study_store import ResearchStudyStore

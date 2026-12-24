@@ -1,4 +1,4 @@
-import React, { useState } from "react"
+import React, { useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import type { LedgerRow, ReviewAction } from "@/services/workspace-claim-ledger"
 import type { WorkspaceSource } from "@/types/workspace"
@@ -188,6 +188,7 @@ export function RowReview({
 }) {
   const { t, i18n } = useTranslation(["playground"])
   const [reason, setReason] = useState("")
+  const historyButton = useRef<HTMLButtonElement>(null)
   // A saved decision took the reason with it. A decision on another row did not.
   const [decided, setDecided] = useState(row.review_version)
   if (decided !== row.review_version) {
@@ -200,7 +201,7 @@ export function RowReview({
   const disabled = review.busy || !!review.confirm
   const label = (value: keyof typeof decisions) => t("playground:ledger.decision." + value, decisions[value])
   return (
-    <div className="space-y-2 pt-1">
+    <div className="space-y-2 pt-1" data-row-review>
       {row.evidence.map((passage, index) => (
         <blockquote key={index} className="border-l-2 border-primary pl-2">
           <p className="font-medium">
@@ -283,7 +284,13 @@ export function RowReview({
             {t("playground:comparison.title", "Compare evidence")}
           </button>
         )}
-        <button type="button" className={button} disabled={disabled} onClick={() => review.loadHistory(row)}>
+        <button
+          ref={historyButton}
+          type="button"
+          className={button}
+          disabled={disabled}
+          onClick={() => review.loadHistory(row)}
+        >
           {t("playground:ledger.history", "Review history")}
         </button>
         {row.origin_run_id && (
@@ -327,7 +334,14 @@ export function RowReview({
               {t("playground:ledger.more", "More history")}
             </button>
           )}
-          <button type="button" className={button} onClick={review.closeHistory}>
+          <button
+            type="button"
+            className={button}
+            onClick={() => {
+              review.closeHistory()
+              historyButton.current?.focus()
+            }}
+          >
             {t("playground:ledger.hide", "Hide history")}
           </button>
         </div>

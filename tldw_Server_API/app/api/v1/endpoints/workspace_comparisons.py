@@ -9,13 +9,11 @@ from fastapi import APIRouter, Depends, Query
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
-    User,
-    get_request_user,
     require_expected_user,
 )
-from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
+from tldw_Server_API.app.api.v1.API_Deps.workspace_owner_deps import PrivateOwnerRoute, owned_library
 from tldw_Server_API.app.api.v1.schemas.workspace_claim_ledger import CanonicalID, Revision
 from tldw_Server_API.app.api.v1.schemas.workspace_comparisons import Correction, Selection, Submission
 from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import (
@@ -32,11 +30,9 @@ from tldw_Server_API.app.core.Research_Workspace.comparison_evidence import pres
 from tldw_Server_API.app.core.Research_Workspace.disagreements import Scope
 from tldw_Server_API.app.core.Research_Workspace.structured_drafts import Asked, Version
 
-from .workspace_claim_ledger import LedgerRoute
 
-
-class ComparisonRoute(LedgerRoute):
-    """The ledger's private responses with this feature's wording."""
+class ComparisonRoute(PrivateOwnerRoute):
+    """Private responses with this feature's wording."""
 
     refusals = {
         ReviewUnavailable: (404, "Comparison unavailable"),
@@ -61,16 +57,6 @@ _READ = [Depends(WORKSPACES_READ_RATE_LIMIT)]
 _WRITE = [Depends(WORKSPACES_WRITE_RATE_LIMIT)]
 
 
-def _library(
-    db: CharactersRAGDB = Depends(get_chacha_db_for_user), user: User = Depends(get_request_user)
-) -> CharactersRAGDB:
-    """The library that belongs to the signed-in account."""
-    from .workspaces import _require_artifact_owner
-
-    _require_artifact_owner(db, user)
-    return db
-
-
 def _outline(asked: Asked, state: str) -> dict:
     """What the owner typed and chose. It stays readable when the result does not."""
     return {
@@ -87,7 +73,7 @@ def _outline(asked: Asked, state: str) -> dict:
 def preview_comparison(
     workspace_id: str,
     command: Selection,
-    db: CharactersRAGDB = Depends(_library),
+    db: CharactersRAGDB = Depends(owned_library),
     media: Any = Depends(get_media_db_for_user),
 ) -> dict:
     """Show what a run would read and cost, without calling a model or saving anything."""
@@ -98,7 +84,7 @@ def preview_comparison(
 def request_comparison(
     workspace_id: str,
     command: Submission,
-    db: CharactersRAGDB = Depends(_library),
+    db: CharactersRAGDB = Depends(owned_library),
     media: Any = Depends(get_media_db_for_user),
     jobs: Any = Depends(get_job_manager),
 ) -> dict:
@@ -118,7 +104,7 @@ def request_comparison(
     )
 
 
-def _run(workspace_id: str, operation_id: CanonicalID, db: CharactersRAGDB = Depends(_library)) -> Any:
+def _run(workspace_id: str, operation_id: CanonicalID, db: CharactersRAGDB = Depends(owned_library)) -> Any:
     op = db.workspace_store.comparisons.lookup(workspace_id, operation_id)
     if not op:
         raise ReviewUnavailable
@@ -127,7 +113,7 @@ def _run(workspace_id: str, operation_id: CanonicalID, db: CharactersRAGDB = Dep
 
 @router.get("/operations/{operation_id}", dependencies=_READ)
 def comparison_run_status(
-    op: Any = Depends(_run), db: CharactersRAGDB = Depends(_library), jobs: Any = Depends(get_job_manager)
+    op: Any = Depends(_run), db: CharactersRAGDB = Depends(owned_library), jobs: Any = Depends(get_job_manager)
 ) -> dict:
     """Observe one run. Only installed means there is a new version to open."""
     return comparison_jobs.status(op, jobs, db)
@@ -135,7 +121,7 @@ def comparison_run_status(
 
 @router.delete("/operations/{operation_id}", dependencies=_WRITE)
 def cancel_comparison_run(
-    op: Any = Depends(_run), db: CharactersRAGDB = Depends(_library), jobs: Any = Depends(get_job_manager)
+    op: Any = Depends(_run), db: CharactersRAGDB = Depends(owned_library), jobs: Any = Depends(get_job_manager)
 ) -> dict:
     """Cancel a run that is not installed yet. The earlier version stays as it is."""
     return comparison_jobs.cancel(op, jobs, db)
@@ -146,7 +132,7 @@ def list_comparisons(
     workspace_id: str,
     offset: int = Query(default=0, ge=0, le=2**31 - 1),
     limit: int = Query(default=50, ge=1, le=100),
-    db: CharactersRAGDB = Depends(_library),
+    db: CharactersRAGDB = Depends(owned_library),
 ) -> dict:
     """List what the owner asked. Nothing here comes from a source."""
     rows = db.workspace_store.comparisons.summaries(workspace_id, offset=offset, limit=limit + 1)
@@ -170,7 +156,7 @@ def list_comparisons(
 def open_comparison(
     workspace_id: str,
     comparison_id: CanonicalID,
-    db: CharactersRAGDB = Depends(_library),
+    db: CharactersRAGDB = Depends(owned_library),
     media: Any = Depends(get_media_db_for_user),
 ) -> dict:
     """Open the latest version. Any changed source hides everything that was taken from the sources."""
@@ -201,7 +187,7 @@ def correct_comparison(
     workspace_id: str,
     comparison_id: CanonicalID,
     command: Correction,
-    db: CharactersRAGDB = Depends(_library),
+    db: CharactersRAGDB = Depends(owned_library),
     media: Any = Depends(get_media_db_for_user),
 ) -> dict:
     """Record one correction beside the machine's result."""
@@ -216,7 +202,7 @@ def comparison_history(
     comparison_id: CanonicalID,
     after: Revision = 0,
     limit: int = Query(default=50, ge=1, le=100),
-    db: CharactersRAGDB = Depends(_library),
+    db: CharactersRAGDB = Depends(owned_library),
     media: Any = Depends(get_media_db_for_user),
 ) -> dict:
     """Page the current run's corrections in revision order, under the same checks as opening it."""
@@ -232,7 +218,7 @@ def delete_comparison(
     comparison_id: CanonicalID,
     expected_revision: Revision,
     operation_id: CanonicalID,
-    db: CharactersRAGDB = Depends(_library),
+    db: CharactersRAGDB = Depends(owned_library),
     jobs: Any = Depends(get_job_manager),
 ) -> dict:
     """Erase the comparison and stop its pending runs. This cannot be undone."""

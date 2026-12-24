@@ -38,7 +38,7 @@ vi.mock("react-i18next", () => ({
   })
 }))
 
-type Sent = { path: string; method: string; body?: Record<string, unknown> }
+type Sent = { path: string; method: string; body?: Record<string, unknown>; servicePromptConfig?: unknown }
 type Answer = unknown | ((sent: Sent) => unknown)
 
 const root = "/api/v1/workspaces/w/comparisons"
@@ -92,7 +92,11 @@ beforeEach(() => {
     "POST /api/v1/workspaces/w/research-runs": { id: "rs_1" }
   }
   io.request.mockReset().mockImplementation(async (request: Sent) => {
-    if (!isServicePromptRequestPath(request.path, request.method))
+    // Readiness is not on the list for account-scoped requests, so it must go out as a normal one. All others are scoped.
+    const allowed = request.path.endsWith("/sources/status")
+      ? !request.servicePromptConfig
+      : !!request.servicePromptConfig && isServicePromptRequestPath(request.path, request.method)
+    if (!allowed)
       throw new Error(`Blocked ${request.method} ${request.path}`)
     const answer = answers[`${request.method} ${request.path}`]
     if (answer === undefined) throw Object.assign(new Error("missing"), { status: 404 })

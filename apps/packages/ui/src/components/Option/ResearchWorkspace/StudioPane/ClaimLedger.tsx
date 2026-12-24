@@ -77,18 +77,19 @@ function LedgerView({ artifact, workspaceId, scopeKey, sources, onJump, onCompar
   // An action disables or replaces its own button. Give the focus back once the ledger can be used again.
   const pressed = useRef<{ button: HTMLButtonElement; row: HTMLElement | null }>()
   const busy = !!review?.busy
+  const confirm = review?.confirm
   useEffect(() => {
     const from = pressed.current
-    if (!from) return
+    if (!from || confirm) return
     if (!busy) pressed.current = undefined
     const at = document.activeElement
     if (at && at !== document.body && at !== heading.current && at !== from.button) return
     const usable = from.button.isConnected && !from.button.disabled
     if (usable && at === from.button) return
-    const next = usable ? from.button : from.row?.querySelector<HTMLButtonElement>("button:not(:disabled)")
+    const next = usable ? from.button : from.row?.querySelector<HTMLButtonElement>("[data-row-review] button:not(:disabled)")
     if (!busy) (next?.isConnected ? next : heading.current)?.focus({ preventScroll: true })
-    else if (!from.button.isConnected) heading.current?.focus({ preventScroll: true })
-  }, [busy])
+    else if (at !== from.button) heading.current?.focus({ preventScroll: true })
+  }, [busy, confirm])
   const original = useMemo(() => ledgerRows(artifact), [artifact])
   const { view, total } = original
   const snapshot = review?.snapshot
@@ -151,7 +152,8 @@ function LedgerView({ artifact, workspaceId, scopeKey, sources, onJump, onCompar
     <section aria-label={t("playground:ledger.title", "Claim Ledger")} className="min-w-0 space-y-2 text-xs"
       onClickCapture={review && (event => {
         const button = (event.target as Element).closest("button")
-        if (button) pressed.current = { button, row: button.closest("li") }
+        // A confirmation ends where it began: keep the button that opened it.
+        if (button && !confirm) pressed.current = { button, row: button.closest("li") }
       })}>
       <h4 ref={heading} tabIndex={-1} className="font-semibold">{t("playground:ledger.title", "Claim Ledger")}</h4>
       {view.verdict && <p>{t("playground:ledger.verdict", "Original verdict")} · {view.verdict}</p>}

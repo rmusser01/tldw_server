@@ -100,7 +100,9 @@ async def test_capabilities_report_the_worker_as_startup_decides_it(monkeypatch,
     async def collect(**options: Any):
         seen.update(options)
 
-    monkeypatch.setattr(research_workspace._capabilities, "collect_research_workspace_capabilities", collect)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Research_Workspace.capabilities.collect_research_workspace_capabilities", collect
+    )
     await research_workspace.research_workspace_capabilities(current_user=SimpleNamespace(id=42))
     assert seen["jobs_worker_enabled"] is running
 

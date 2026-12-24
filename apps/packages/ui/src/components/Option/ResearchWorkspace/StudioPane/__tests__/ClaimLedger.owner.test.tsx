@@ -66,7 +66,14 @@ function open(changes: Partial<GeneratedArtifact> = {}, onCompare?: (seed: unkno
     selectedSourceIds: ["src"]
   })
   return render(
-    <ClaimLedger workspaceId="w" scopeKey="scope" artifact={artifact} sources={sources} onCompare={onCompare} />
+    <ClaimLedger
+      workspaceId="w"
+      scopeKey="scope"
+      artifact={artifact}
+      sources={sources}
+      onCompare={onCompare}
+      onJump={vi.fn()}
+    />
   )
 }
 const row = (n: number) => within(screen.getAllByRole("listitem")[n - 1])
@@ -491,6 +498,22 @@ it("moves the focus to the row's next control after a decision and keeps other r
   await waitFor(() => expect(row(1).getByRole("button", { name: "Reopen" })).toHaveFocus())
   expect(reason(1)).toHaveValue("")
   expect(reason(2)).toHaveValue("Check later")
+})
+
+it("gives the focus back when a confirmation or a history is closed", async () => {
+  open()
+  await screen.findByText("Live statement")
+  const press = (button: HTMLElement) => {
+    button.focus()
+    fireEvent.click(button)
+  }
+  press(row(2).getByRole("button", { name: "Recheck row" }))
+  press(row(2).getByRole("button", { name: "Cancel" }))
+  await waitFor(() => expect(row(2).getByRole("button", { name: "Recheck row" })).toHaveFocus())
+  io.request.mockResolvedValueOnce({ events: [] })
+  press(row(2).getByRole("button", { name: "Review history" }))
+  press(await row(2).findByRole("button", { name: "Hide history" }))
+  await waitFor(() => expect(row(2).getByRole("button", { name: "Review history" })).toHaveFocus())
 })
 
 it("ends an open confirmation when the ledger moved on, so nothing stays locked", async () => {

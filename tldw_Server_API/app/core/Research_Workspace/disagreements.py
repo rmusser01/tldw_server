@@ -8,7 +8,6 @@ from dataclasses import dataclass, fields
 from itertools import combinations, islice
 from typing import Literal
 
-from ..RAG.rag_service.types import VerificationStatus
 from .claim_ledger import Passage
 
 Label = Literal["direct_conflict", "context_difference", "unresolved", "agreement"]
@@ -16,6 +15,22 @@ Label = Literal["direct_conflict", "context_difference", "unresolved", "agreemen
 Gap = Literal["not_stated", "not_confirmed", "not_checked"]
 DIRECTIONS = ("increase", "decrease", "no_change", "yes", "no", "unknown")
 NOT_APPLICABLE = "not applicable"
+VERIFIED = "verified"
+# The values of RAG's VerificationStatus; a test keeps them equal. Importing it here would load the RAG package and,
+# through it, the database code that imports this module.
+STATUSES = frozenset(
+    {
+        VERIFIED,
+        "citation_not_found",
+        "misquoted",
+        "misleading",
+        "hallucination",
+        "unverified",
+        "numerical_error",
+        "refuted",
+        "contested",
+    }
+)
 MAX_PAIRS = 500
 _OPPOSITES = ({"increase", "decrease"}, {"yes", "no"})
 
@@ -129,7 +144,7 @@ def _left_out(position: Position, name: str) -> bool:
 def is_supported(position: Position) -> bool:
     """A verified finding with passages from its own source only."""
     return (
-        position.status == VerificationStatus.VERIFIED.value
+        position.status == VERIFIED
         and bool(position.passages)
         and all(ref.source_id == position.source_id for ref in position.passages)
     )

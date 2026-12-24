@@ -239,6 +239,11 @@
     "import_time": 0,
     "reason": null
   },
+  "api/v1/endpoints/research_workspace.py": {
+    "reads": 2,
+    "import_time": 0,
+    "reason": "TASK-17738: the capability answer asks the startup policy whether this server runs the output worker, with the same two settings as startup"
+  },
   "api/v1/endpoints/resource_governor.py": {
     "reads": 11,
     "import_time": 0,

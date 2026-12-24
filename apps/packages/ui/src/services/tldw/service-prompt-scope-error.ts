@@ -318,8 +318,6 @@ export const isServicePromptRequestPath = (
   if (comparison) return comparisonRequest(comparison[1], String(path).slice(pathname.length), requestMethod)
   if (/^\/api\/v1\/workspaces\/[^/]+\/research-runs$/.test(pathname))
     return requestMethod === "POST" && path === pathname
-  if (/^\/api\/v1\/workspaces\/[^/]+\/sources\/status$/.test(pathname))
-    return requestMethod === "GET" && path === pathname
   const studioHistory =
     /^\/api\/v1\/workspaces\/[^/]+\/artifacts\/[^/]+\/studio-history(?:\/([1-9][0-9]*)\/restore)?$/.exec(pathname)
   if (studioHistory) {

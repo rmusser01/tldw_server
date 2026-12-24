@@ -24,7 +24,12 @@ from tldw_Server_API.app.core.Research_Workspace.claim_ledger import (
     canonical,
     digest,
 )
+from tldw_Server_API.app.core.Research_Workspace.disagreements import STATUSES
 from tldw_Server_API.app.core.Sync_Contracts import research_studio
+
+
+def test_the_pair_rules_know_every_verification_status():
+    assert {status.value for status in VerificationStatus} == STATUSES
 
 
 @pytest.fixture
