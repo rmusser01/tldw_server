@@ -1261,22 +1261,6 @@ class ChatWorkflowsDatabase:
         )
         return next_seq
 
-    def get_rendered_question(self, run_id: str, step_index: int) -> dict[str, Any] | None:
-        """Read the newest matching event, including legacy string step indices."""
-        with self._lock:
-            row = self._conn.execute(
-                """
-                SELECT payload_json
-                FROM chat_workflow_run_events
-                WHERE run_id = ? AND event_type = 'question_rendered'
-                  AND json_extract(payload_json, '$.step_index') IN (?, ?)
-                ORDER BY seq DESC
-                LIMIT 1
-                """,
-                (run_id, step_index, str(step_index)),
-            ).fetchone()
-        return json.loads(row["payload_json"]) if row is not None else None
-
     def list_events(
         self,
         run_id: str,

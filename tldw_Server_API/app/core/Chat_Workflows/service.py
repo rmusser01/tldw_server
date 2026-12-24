@@ -372,6 +372,10 @@ class ChatWorkflowService:
         if round_claim["outcome"] == "replayed":
             return await self.project_run(await self._require_run_async(run_id), replay=True)
         if round_claim["outcome"] == "stale":
+            if round_claim["run"]["status"] != "active":
+                raise ValueError("run is not active")
+            if int(round_claim["run"]["current_step_index"]) != current_step_index:
+                raise ValueError("workflow state changed during round execution")
             raise ValueError(
                 f"invalid round submission: expected round submission for index "
                 f"{int(round_claim['run']['active_round_index'])}"
