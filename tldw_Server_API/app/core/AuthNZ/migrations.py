@@ -6595,8 +6595,12 @@ def get_authnz_migrations() -> list[Migration]:
         Migration(111, "Retain revocable recipient share links", migration_111_create_share_library_links),
         Migration(112, "Index users.previous_email for the previous-address lookups", migration_112_add_users_previous_email_index),
         Migration(113, "Track MCP Hub permission profile revisions", migration_113_mcp_permission_profile_revisions),
-        Migration(114, "Seed workspace source indexing permission", migration_114_workspace_source_index),
-    ]
+    ] + _workspace_vector_migrations()
+
+
+def _workspace_vector_migrations() -> list[Migration]:
+    """Migrations for indexing workspace sources, which end the ordered list."""
+    return [Migration(114, "Seed workspace source indexing permission", migration_114_workspace_source_index)]
 
 
 def migration_114_workspace_source_index(conn: sqlite3.Connection) -> None:

@@ -6,6 +6,7 @@ import math
 import os
 from typing import TYPE_CHECKING, NamedTuple
 
+from ..DB_Management.media_db.errors import InputError
 from ..DB_Management.media_db.repositories.chunks_repository import VectorSnapshot
 
 if TYPE_CHECKING:
@@ -66,6 +67,13 @@ def call_seconds(provider_limit: float) -> float:
     return deployment_limits().call_timeout(provider_limit)
 
 
+def snapshot_refusal(exc: InputError) -> str:
+    """Name why the stored chunks cannot be read as one bounded input."""
+    if "one chunk" in str(exc):
+        return "vector_chunk_too_long"
+    return "vector_limit" if "exceeds" in str(exc) else "vector_source_unavailable"
+
+
 def plan_batches(snapshot: VectorSnapshot, route: ApprovedRoute) -> list[list[str]]:
     """Validate the whole snapshot, preserving exact stored text and order."""
     limits = deployment_limits()
@@ -87,7 +95,9 @@ def plan_batches(snapshot: VectorSnapshot, route: ApprovedRoute) -> list[list[st
     size = 0
     for chunk in snapshot.chunks:
         length = len(chunk.text.encode("utf-8"))
-        if not chunk.text.strip() or length > min(chunk_limit, remaining):
+        if length > chunk_limit:
+            raise ValueError("vector_chunk_too_long")
+        if not chunk.text.strip() or length > remaining:
             raise ValueError("vector_limit")
         route.validate_text(chunk.text)
         if len(batches[-1]) == batch_count or size + length > batch_bytes:

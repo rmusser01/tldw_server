@@ -69,8 +69,10 @@ class ApprovedRoute:
 
     def validate_text(self, text: str) -> None:
         """Use a conservative byte bound, never download a tokenizer or estimate by averaging."""
-        if not isinstance(text, str) or not text.strip() or len(text.encode("utf-8")) > self._max_text_bytes:
+        if not isinstance(text, str) or not text.strip():
             raise ValueError("vector_input_limit")
+        if len(text.encode("utf-8")) > self._max_text_bytes:
+            raise ValueError("vector_chunk_too_long")
 
 
 def _limit(*limits: int) -> int:
@@ -124,8 +126,9 @@ def _deployment(owner: int, signing_key: bytes) -> tuple[ApprovedRoute, str, str
     space = resolve_vector_space(app_config, provider, model, dimension)
     configured = settings.get("EMBEDDING_MODEL_MAX_TOKENS", {})
     token_limit = configured.get(qualified, configured.get(model, spec.max_length))
-    # Leave room for the sentence encoder's start/end tokens.
-    tokens = _limit(token_limit, spec.max_length, widths[1] - 2 if widths else spec.max_length)
+    # A recognized encoder's own window is a ceiling, less room for its start/end tokens. The generic
+    # default says nothing about any other model, so there only the operator can state a window.
+    tokens = _limit(token_limit, spec.max_length, widths[1] - 2) if widths else _limit(token_limit)
     limits = deployment_limits()
     chunks = _limit(
         limits.max_batch_chunks, provider_runtime.MAX_BATCH_SIZE, deployment.get("max_batch_size", limits.max_batch_chunks)
@@ -174,11 +177,12 @@ def embedding_deployment_revision() -> str:
         raise_detached_error(RuntimeError(_UNAVAILABLE))
 
 
-async def _refresh_policy() -> bytes:
+async def _refresh_policy(*, refresh: bool = True) -> bytes:
     """Refresh standalone worker policy and derive the key off the event loop."""
     try:
         signing_key = await asyncio.to_thread(derive_hmac_key)
-        await overrides.refresh_llm_provider_overrides(force=True)
+        if refresh:
+            await overrides.refresh_llm_provider_overrides(force=True)
         return signing_key
     except _BOUNDARY_ERRORS:
         raise_detached_error(RuntimeError(_UNAVAILABLE))
@@ -192,8 +196,12 @@ def _checked_deployment(owner: int, signing_key: bytes) -> tuple[ApprovedRoute, 
         raise_detached_error(RuntimeError(_UNAVAILABLE))
 
 
-async def resolve_approved_route(principal: AuthPrincipal) -> ApprovedRoute:
-    """Read the active exact retrieval target without a provider probe or quota spend."""
+async def resolve_approved_route(principal: AuthPrincipal, *, refresh: bool = True) -> ApprovedRoute:
+    """Read the active exact retrieval target without a provider probe or quota spend.
+
+    A polled read passes refresh=False and uses the periodically refreshed policy
+    snapshot. Its offer authorizes nothing: admission and dispatch refresh first.
+    """
     if (
         not isinstance(principal, AuthPrincipal)
         or principal.kind not in {"user", "api_key"}
@@ -201,7 +209,7 @@ async def resolve_approved_route(principal: AuthPrincipal) -> ApprovedRoute:
         or principal.user_id <= 0
     ):
         raise RuntimeError(_UNAVAILABLE)
-    route, _, _ = _checked_deployment(principal.user_id, await _refresh_policy())
+    route, _, _ = _checked_deployment(principal.user_id, await _refresh_policy(refresh=refresh))
     return route
 
 

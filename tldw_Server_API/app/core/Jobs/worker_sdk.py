@@ -831,6 +831,32 @@ class WorkerSDK:
                 return job
         return None
 
+    async def _run_managed(
+        self, handler: JobHandler, managed_claim: Callable[[], Awaitable[dict[str, Any] | None]]
+    ) -> None:
+        """Poll and dispatch work whose domain owns it.
+
+        The domain owns selection, lease renewal and all settlement (including
+        recovery after errors). The SDK only polls, dispatches serially and
+        handles backoff and stop requests.
+        """
+        backoff = max(1, int(self.cfg.backoff_base_seconds))
+        backoff_max = max(backoff, int(self.cfg.backoff_max_seconds))
+        while not self._stop.is_set():
+            try:
+                job = await managed_claim()
+                if job is not None:
+                    with llm_call_root(job.get("owner_user_id")):
+                        await handler(job)
+                    backoff = max(1, int(self.cfg.backoff_base_seconds))
+                    continue
+            except Exception as exc:  # noqa: BLE001 - no generic retry or raw domain errors
+                logger.warning(
+                    "Managed delivery interrupted ({}); leaving recovery to the domain", exception_types(exc)
+                )
+            await self._sleep_chunked(float(min(backoff, backoff_max)))
+            backoff = min(backoff * 2, backoff_max)
+
     async def run(
         self,
         *,
@@ -857,15 +883,15 @@ class WorkerSDK:
         tuple restricts selection within the same serial claim loop. A typed
         consumer may also drain a legacy queue without adding another lease.
 
-        With managed_claim, the domain owns selection, lease renewal and all
-        settlement (including recovery after errors). The SDK only polls,
-        dispatches serially and handles backoff and stop requests.
+        With managed_claim, the domain owns the work: see _run_managed.
         """
-        if managed_claim is not None and any(option is not None for option in (
-            cancel_check, progress_cb, acquire_guard, owner_user_id, job_type, job_types, legacy_queue,
-            on_completed, on_completion_rejected, on_failed, on_failure_rejected,
-        )):
-            raise ValueError("Managed claims cannot use generic selection or settlement hooks")
+        if managed_claim is not None:
+            if any(option is not None for option in (
+                cancel_check, progress_cb, acquire_guard, owner_user_id, job_type, job_types, legacy_queue,
+                on_completed, on_completion_rejected, on_failed, on_failure_rejected,
+            )):
+                raise ValueError("Managed claims cannot use generic selection or settlement hooks")
+            return await self._run_managed(handler, managed_claim)
         job_types = normalize_acquire_job_types(job_type, job_types)
         queues = deque([self.cfg.queue])
         if legacy_queue is not None:
@@ -876,27 +902,13 @@ class WorkerSDK:
             queues.append(legacy_queue.strip())
         backoff = max(1, int(self.cfg.backoff_base_seconds))
         backoff_max = max(backoff, int(self.cfg.backoff_max_seconds))
-        enforce = managed_claim is None and self.jm.should_enforce_leases()
+        enforce = self.jm.should_enforce_leases()
         while not self._stop.is_set():
-            if managed_claim is not None:
-                try:
-                    job = await managed_claim()
-                    if job is not None:
-                        with llm_call_root(job.get("owner_user_id")):
-                            await handler(job)
-                        backoff = max(1, int(self.cfg.backoff_base_seconds))
-                        continue
-                except Exception as exc:  # noqa: BLE001 - no generic retry or raw domain errors
-                    logger.warning(
-                        "Managed delivery interrupted ({}); leaving recovery to the domain", exception_types(exc)
-                    )
-                    job = None
-            else:
-                try:
-                    job = self._claim_serial_job(queues, owner_user_id, job_type, job_types)
-                except _WORKER_SDK_NONCRITICAL_EXCEPTIONS as e:
-                    logger.debug(f"Acquire error: {e}")
-                    job = None
+            try:
+                job = self._claim_serial_job(queues, owner_user_id, job_type, job_types)
+            except _WORKER_SDK_NONCRITICAL_EXCEPTIONS as e:
+                logger.debug(f"Acquire error: {e}")
+                job = None
             if not job:
                 # Sleep with backoff
                 await self._sleep_chunked(float(min(backoff, backoff_max)))

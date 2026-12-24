@@ -253,6 +253,38 @@ async def test_lower_limits(owner, deployment, post, monkeypatch):
     post.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    "model,configured,limit",
+    [
+        (MODEL, None, 254),
+        (MODEL, 8192, 254),
+        ("unrecognized", None, 512),
+        ("unrecognized", 100, 100),
+        ("unrecognized", 8192, 8192),
+        ("unrecognized", 100000, 32768),
+    ],
+)
+async def test_chunk_window_follows_the_model_then_the_operator(owner, deployment, monkeypatch, model, configured, limit):
+    """Only an explicit entry can raise the generic default, and never a recognized model's own window."""
+    deployment.update(embedding_model=model, embedding_dimension=384)
+    monkeypatch.setitem(
+        config.settings, "EMBEDDING_MODEL_MAX_TOKENS", {} if configured is None else {f"local_api:{model}": configured}
+    )
+    route = await vp.resolve_approved_route(owner)
+    route.validate_text("a" * limit)
+    with pytest.raises(ValueError, match="^vector_chunk_too_long$"):
+        route.validate_text("a" * (limit + 1))
+
+
+async def test_polled_read_does_not_reload_the_policy(owner, deployment):
+    """Status can be polled for every open page. Only an authorization pays for a fresh policy read."""
+    refreshed = overrides.refresh_llm_provider_overrides
+    cached = await vp.resolve_approved_route(owner, refresh=False)
+    refreshed.assert_not_awaited()
+    assert await vp.resolve_approved_route(owner) == cached
+    refreshed.assert_awaited_once_with(force=True)
+
+
 async def test_quota_denied_or_unavailable(owner, deployment, post, monkeypatch):
     """A worker uses the owner's token budget and fails closed on quota errors."""
     monkeypatch.setattr(rate_limiter, "_rg_embeddings_enabled", lambda: True)
@@ -360,7 +392,7 @@ async def test_approved_route_respects_deployment_budget(owner, deployment, post
     monkeypatch.setenv("WORKSPACE_VECTOR_MAX_CHUNK_BYTES", "4")
     route = await vp.resolve_approved_route(owner)
     assert (route.max_batch_chunks, route.max_batch_bytes, route.timeout_seconds) == (2, 5, 3)
-    with pytest.raises(ValueError, match="vector_input_limit"):
+    with pytest.raises(ValueError, match="vector_chunk_too_long"):
         await vp.embed_approved_batch(route, ["abcde"], before_send=AsyncMock())
     post.assert_not_awaited()
 

@@ -14,6 +14,7 @@ import json as _json
 from typing import Any
 
 from tldw_Server_API.app.core.Jobs.manager import JobManager, _reconcile_lifecycle_counter_row
+from tldw_Server_API.app.core.Jobs.operations.vector_execution import release_expired_vector_attempt
 from tldw_Server_API.app.core.testing import env_flag_enabled
 from tldw_Server_API.app.core.workspace_vector_contract import DOMAIN as VECTOR_DOMAIN
 
@@ -49,8 +50,22 @@ def _preview_count(jm: JobManager, conn: Any, where: list[str], params: list[Any
     return int(conn.execute(query, tuple(params)).fetchone()[0])
 
 
-def batch_cancel(jm: JobManager, *, domain: str, queue: str | None, job_type: str | None, job_id: int | None, dry_run: bool) -> int:
-    """Moved verbatim from the batch_cancel_endpoint admin endpoint; returns the affected row count."""
+def batch_cancel(
+    jm: JobManager, *, domain: str, queue: str | None, job_type: str | None, job_id: int | None, dry_run: bool,
+    force: bool = False, admin_user_id: int | str | None = None,
+) -> int:
+    """Moved verbatim from the batch_cancel_endpoint admin endpoint; returns the affected row count.
+
+    ``force`` instead ends one workspace vector attempt that is past the
+    cancellation cutoff, once its lease has expired. Its audit record names ``admin_user_id``.
+    """
+    if force:
+        if job_id is None:
+            raise ValueError("force requires job_id")
+        return release_expired_vector_attempt(
+            jm, job_id=job_id, domain=domain, queue=queue, job_type=job_type, dry_run=dry_run,
+            admin_user_id=admin_user_id,
+        )
     conn = jm._connect()
     try:
         where = ["domain = %s"] if jm.backend == "postgres" else ["domain = ?"]
@@ -66,6 +81,11 @@ def batch_cancel(jm: JobManager, *, domain: str, queue: str | None, job_type: st
             params.append(int(job_id))
         if dry_run and domain not in ("claims", VECTOR_DOMAIN):
             return _preview_count(jm, conn, [*where, "status IN ('queued','processing')"], params)
+        if dry_run:
+            return jm._preview_resource_mutation(
+                conn, where="(" + " AND ".join(where) + ") AND status IN ('queued','processing')",
+                params=tuple(params), action="cancel",
+            )
         if jm.backend == "postgres":
             counters_enabled = env_flag_enabled("JOBS_COUNTERS_ENABLED")
             affected = 0
@@ -78,11 +98,8 @@ def batch_cancel(jm: JobManager, *, domain: str, queue: str | None, job_type: st
                             where="(" + " AND ".join(where) + ") AND status IN ('queued','processing')",
                             params=tuple(params),
                             action="cancel",
-                            read_only=dry_run,
                         )
                     )
-                    if dry_run:
-                        return len(mutation.rows)
                     where, params = [mutation.where], list(mutation.params)
                     cur.execute(
                         (
@@ -146,11 +163,8 @@ def batch_cancel(jm: JobManager, *, domain: str, queue: str | None, job_type: st
                         where="(" + " AND ".join(where) + ") AND status IN ('queued','processing')",
                         params=tuple(params),
                         action="cancel",
-                        read_only=dry_run,
                     )
                 )
-                if dry_run:
-                    return len(mutation.rows)
                 where, params = [mutation.where], list(mutation.params)
                 groups = []
                 if counters_enabled:
@@ -447,6 +461,10 @@ def batch_requeue_quarantined(jm: JobManager, *, domain: str, queue: str | None,
                 params.append(int(job_id))
             if dry_run and domain not in ("claims", VECTOR_DOMAIN):
                 return _preview_count(jm, conn, where, params)
+            if dry_run:
+                return jm._preview_resource_mutation(
+                    conn, where=" AND ".join(where), params=tuple(params), reactivating=True
+                )
             counters_enabled = env_flag_enabled("JOBS_COUNTERS_ENABLED")
             affected = 0
             with conn:  # noqa: SIM117
@@ -458,11 +476,8 @@ def batch_requeue_quarantined(jm: JobManager, *, domain: str, queue: str | None,
                             where=" AND ".join(where),
                             params=tuple(params),
                             reactivating=True,
-                            read_only=dry_run,
                         )
                     )
-                    if dry_run:
-                        return len(mutation.rows)
                     where, params = [mutation.where], list(mutation.params)
                     cur.execute(
                         (
@@ -520,6 +535,10 @@ def batch_requeue_quarantined(jm: JobManager, *, domain: str, queue: str | None,
                 params2.append(int(job_id))
             if dry_run and domain not in ("claims", VECTOR_DOMAIN):
                 return _preview_count(jm, conn, where, params2)
+            if dry_run:
+                return jm._preview_resource_mutation(
+                    conn, where=" AND ".join(where), params=tuple(params2), reactivating=True
+                )
             counters_enabled = env_flag_enabled("JOBS_COUNTERS_ENABLED")
             affected = 0
             with conn, contextlib.ExitStack() as lifecycle:
@@ -530,11 +549,8 @@ def batch_requeue_quarantined(jm: JobManager, *, domain: str, queue: str | None,
                         where=" AND ".join(where),
                         params=tuple(params2),
                         reactivating=True,
-                        read_only=dry_run,
                     )
                 )
-                if dry_run:
-                    return len(mutation.rows)
                 where, params2 = [mutation.where], list(mutation.params)
                 groups = []
                 if counters_enabled:

@@ -317,3 +317,76 @@ async def test_cancelling_dispatched_work_keeps_the_charge_warning(source, monke
     index = result["sources"][0]["vector_index"]
     assert index["activity"] == "cancelled" and index["action"] == "retry", index
     assert index["reason"] == "vector_dispatch_uncertain"
+
+
+async def _index(source, **options):
+    """Read the one attached source as the status endpoint does."""
+    from tldw_Server_API.app.core.Workspaces import vector_status as status
+
+    rows = source.workspace.list_workspace_sources("ws")
+    projection = build_source_status_projection(workspace_id="ws", sources=rows, media_db=source.media, jobs=[])
+    result = await status.enrich_vector_status(
+        source.principal, "ws", rows, projection, media_db=source.media, jm=source.jobs, workspace={}, **options,
+    )
+    return result["sources"][0]["vector_index"]
+
+
+async def test_withheld_offer_keeps_the_sources_own_reason(source, monkeypatch):
+    """A receipt may not start paid work, which says nothing about the deployment's settings."""
+    from tldw_Server_API.app.core.Workspaces import vector_status as status
+
+    evidence = Mock(return_value=({}, {}, set()))
+    monkeypatch.setattr(status, "read_vector_status_state", evidence)
+    index = await _index(source, allow_paid=False)
+    assert (index["availability"], index["reason"]) == ("needs_indexing", "vector_needs_indexing")
+    assert "action" not in index
+    snap = (await policy.resolve_vector_offer(source.principal, "ws", "s")).snapshot
+    retired = VectorProof(
+        snap.media_id, 42, "collection", snap.media_uuid, snap.input_revision,
+        source.route.space.space_fingerprint, "job", 1, len(snap.chunks),
+        "2026-11-20T00:00:00Z", False, "test", "model", 2,
+    )
+    evidence.return_value = ({snap.media_id: (42, False)}, {snap.media_id: retired}, set())
+    index = await _index(source, allow_paid=False)
+    assert (index["availability"], index["reason"]) == ("repair_required", "vector_repair_required")
+    assert "action" not in index and "blocked_reason" not in index
+
+
+async def test_unreadable_row_is_not_reported_as_changed_settings(source, monkeypatch):
+    from tldw_Server_API.app.core.Workspaces import vector_status as status
+
+    monkeypatch.setattr(status, "read_vector_status_state", Mock(return_value=({}, {}, set())))
+    monkeypatch.setattr(status, "read_vector_snapshot", Mock(side_effect=RuntimeError("private diagnostic")))
+    index = await _index(source)
+    assert index == {"availability": "unknown", "activity": "unknown", "reason": "vector_status_unavailable"}
+
+
+@pytest.mark.parametrize("model,offered", [
+    ("nomic-embed-text:latest", True), ("org/model@sha256", True), (":latest", False),
+    ("task-embed", True), ("org/task-embed:v1", True),
+    ("https://host.invalid/v1", False), ("sk-secret", False), ("Bearer secret", False),
+    ("user:pass@10.0.0.5:11434/v1", False), ("Authorization: Bearer abc", False), ("key:sk-abc", False),
+    ("org/SK-abc", False),
+])
+async def test_only_a_plain_label_reaches_the_confirmation(source, monkeypatch, model, offered):
+    from tldw_Server_API.app.core.Workspaces import vector_status as status
+
+    source.route.destination = "local"
+    source.route.space = replace(source.route.space, model=model)
+    monkeypatch.setattr(status, "read_vector_status_state", Mock(return_value=({}, {}, set())))
+    index = await _index(source)
+    assert index.get("model") == (model if offered else None)
+    assert index["reason"] == ("vector_needs_indexing" if offered else "vector_route_unavailable")
+
+
+async def test_one_chunk_over_the_release_ceiling_has_its_own_reason(source, monkeypatch):
+    """The read refuses it before any model is known, for the same reason and remedy."""
+    from tldw_Server_API.app.core.Workspaces import vector_status as status
+
+    monkeypatch.setattr(status, "read_vector_status_state", Mock(return_value=({}, {}, set())))
+    media_id = source.workspace.list_workspace_sources("ws")[0]["media_id"]
+    source.media.process_unvectorized_chunks(media_id, [{"chunk_text": "a" * 32769, "chunk_index": 2}])
+    index = await _index(source)
+    assert (index["availability"], index["reason"]) == ("unsupported", "vector_chunk_too_long")
+    with pytest.raises(ValueError, match="^vector_chunk_too_long$"):
+        await policy.resolve_vector_offer(source.principal, "ws", "s")

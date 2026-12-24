@@ -1383,10 +1383,24 @@ class BatchCancelRequest(BaseModel):
     job_type: str | None = None
     job_id: int | None = None
     dry_run: bool = False
+    force: bool = Field(
+        default=False,
+        description=(
+            "End the workspace vector attempt named by job_id that no worker can recover. Applies only after its "
+            "lease expired. The Job fails with a possible-charge warning and its owner can index again."
+        ),
+    )
 
 
 class BatchCancelResponse(BaseModel):
     affected: int
+
+
+def _acting_admin(principal: AuthPrincipal) -> int | str:
+    """Name who really acts: the impersonator, else the user, else a service by its hashed principal id."""
+    return next(
+        actor for actor in (principal.impersonated_by, principal.user_id, principal.principal_id) if actor is not None
+    )
 
 
 @router.post("/jobs/batch/cancel", response_model=BatchCancelResponse)
@@ -1402,12 +1416,14 @@ async def batch_cancel_endpoint(
             hdr = str(request.headers.get("x-confirm", "")).lower()
             if not _is_truthy(hdr):
                 raise HTTPException(status_code=400, detail="Confirmation required: set X-Confirm: true")
+        if req.force and req.job_id is None:
+            raise HTTPException(status_code=400, detail="force requires job_id")
         db_url = os.getenv("JOBS_DB_URL")
         backend = "postgres" if (db_url and db_url.startswith("postgres")) else None
         if backend == "postgres":
             _set_pg_rls_for_user(admin_user, req.domain)
         jm = JobManager(backend=backend, db_url=db_url)
-        return BatchCancelResponse(affected=admin_operations.batch_cancel(jm, domain=req.domain, queue=req.queue, job_type=req.job_type, job_id=req.job_id, dry_run=req.dry_run))
+        return BatchCancelResponse(affected=admin_operations.batch_cancel(jm, domain=req.domain, queue=req.queue, job_type=req.job_type, job_id=req.job_id, dry_run=req.dry_run, force=req.force, admin_user_id=_acting_admin(principal)))
     except HTTPException:
         raise
     except _JOBS_ADMIN_NONCRITICAL_EXCEPTIONS as e:

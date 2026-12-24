@@ -14,7 +14,8 @@ from tldw_Server_API.app.core.Jobs.resource_contracts import ResourceAttempt
 from tldw_Server_API.app.core.Sharing.shared_workspace_clone_operations import CLONE_DOMAIN, CLONE_JOB_TYPE, CLONE_QUEUE
 from tldw_Server_API.app.core.workspace_vector_contract import DOMAIN
 from tldw_Server_API.tests.Jobs.test_jobs_resource_admission_sqlite import snapshot, sql
-from tldw_Server_API.tests.Jobs.workspace_vector_helpers import acquire, admit, vector_manager  # noqa: F401
+from tldw_Server_API.tests.Jobs.workspace_vector_helpers import acquire, admit
+from tldw_Server_API.tests.Jobs.workspace_vector_helpers import vector_manager as vector_manager
 
 pytest_plugins = ["tldw_Server_API.tests._plugins.authnz_isolated_fixtures"]
 USE_SHARED_JOBS_POSTGRES = True
@@ -134,6 +135,33 @@ def test_release_only_before_dispatch(vector_manager: JobManager) -> None:
     assert _state(jm, attempt.job_uuid) == ("cancelled", "settled")
     # The provider may already have charged, which the settled attempt no longer records.
     assert jm.get_job(attempt.job_id)["error_code"] == "workspace_vector_dispatch_uncertain"
+
+
+@pytest.mark.parametrize("ending", ["ttl_runtime", "admin_fail", "bulk_cancel"])
+def test_every_ending_after_dispatch_keeps_the_possible_charge(
+    vector_manager: JobManager, ending: str
+) -> None:
+    """Whoever ends a dispatched attempt, the settled pointer no longer says that it was sent."""
+    jm = vector_manager
+    admit(jm)
+    attempt = acquire(jm)
+    assert jm.mark_vector_dispatched(attempt)
+    job_id = attempt.job_id
+    if ending == "ttl_runtime":
+        assert jm.apply_ttl_policies(
+            runtime_seconds=0, action="fail", domain=DOMAIN,
+            reference_time=datetime.now(timezone.utc) + timedelta(minutes=1),
+        ) == 1
+    elif ending == "bulk_cancel":
+        assert admin_operations.batch_cancel(jm, **BULK, dry_run=False) == 1
+    else:
+        # A retryable failure cannot end it: the Job stays leased, so it can never be quarantined.
+        stopped = {"error": "stopped", "error_code": "operator_stop", "enforce": False}
+        assert not jm.fail_job(job_id, **stopped, retryable=True)
+        assert jm.fail_job(job_id, **stopped, retryable=False)
+    status = "cancelled" if ending == "bulk_cancel" else "failed"
+    assert _state(jm, attempt.job_uuid) == (status, "settled")
+    assert jm.get_job(job_id)["error_code"] == "workspace_vector_dispatch_uncertain"
 
 
 def test_pointer_failure_rolls_back_bulk_cancel(vector_manager: JobManager, monkeypatch: pytest.MonkeyPatch) -> None:

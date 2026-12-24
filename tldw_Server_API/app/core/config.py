@@ -958,6 +958,42 @@ def _load_claims_review_metrics_settings(parser: configparser.ConfigParser | Non
     return resolved
 
 
+def _embedding_model_facts(parser: configparser.ConfigParser) -> dict[str, int | str]:
+    """What a self-hosted model cannot state itself. Kept as text when malformed, so its readers refuse it."""
+    return {
+        name: int(value) if value.isdecimal() else value
+        for name in ('embedding_dimension', 'embedding_max_tokens')
+        if (value := parser.get('Embeddings', name, fallback='').strip())
+    }
+
+
+def _embedding_settings(comprehensive_config: Mapping[str, Any]) -> dict[str, Any]:
+    """Resolve the embedding deployment and the largest input of its configured model."""
+    configured = comprehensive_config.get("embedding_config") or {}
+    return {
+        "EMBEDDING_CONFIG": (
+            configured
+            or comprehensive_config.get("Embeddings")
+            or comprehensive_config.get("EMBEDDINGS")
+            or {
+                'embedding_provider': 'openai', # Fallback defaults
+                'embedding_model': 'text-embedding-3-small',
+                'onnx_model_path': "./Models/onnx_models/text-embedding-3-small.onnx",
+                'model_dir': "./Models",
+                'embedding_api_url': "http://localhost:8080/v1/embeddings",
+                'embedding_api_key': '',
+                'chunk_size': 400,
+                'chunk_overlap': 200
+            }
+        ),
+        # {"provider:model": tokens}
+        "EMBEDDING_MODEL_MAX_TOKENS": (
+            {f"{configured['embedding_provider']}:{configured['embedding_model']}": configured["embedding_max_tokens"]}
+            if "embedding_max_tokens" in configured else {}
+        ),
+    }
+
+
 def load_settings():
     """
     Assembles application configuration from environment variables and configuration files into a single mapping.
@@ -1545,21 +1581,7 @@ def load_settings():
 
         # Merge relevant parts from comprehensive_config
         # Embedding Config: support both 'embedding_config' and 'Embeddings' sections
-        "EMBEDDING_CONFIG": (
-            comprehensive_config.get("embedding_config")
-            or comprehensive_config.get("Embeddings")
-            or comprehensive_config.get("EMBEDDINGS")
-            or {
-                'embedding_provider': 'openai', # Fallback defaults
-                'embedding_model': 'text-embedding-3-small',
-                'onnx_model_path': "./Models/onnx_models/text-embedding-3-small.onnx",
-                'model_dir': "./Models",
-                'embedding_api_url': "http://localhost:8080/v1/embeddings",
-                'embedding_api_key': '',
-                'chunk_size': 400,
-                'chunk_overlap': 200
-            }
-        ),
+        **_embedding_settings(comprehensive_config),
         # HuggingFace remote code allowlist (wildcards supported via fnmatch)
         # HuggingFace remote code allowlist (wildcards supported via fnmatch)
         # Precedence: ENV > config.txt (Embeddings.trusted_hf_remote_code_models) > default
@@ -5429,6 +5451,7 @@ def _build_and_log_configs(
                 'model_dir': model_dir,
                 'embedding_api_url': embedding_api_url,
                 'embedding_api_key': embedding_api_key,
+                **_embedding_model_facts(config_parser_object),
                 'chunk_size': chunk_size,
                 'chunk_overlap': overlap,
                 # Contextual chunking defaults for embeddings

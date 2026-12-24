@@ -67,8 +67,11 @@ and Jobs, Media and persistent Chroma need not share a transaction.
    entry into publication are mutually exclusive. Reject late single or
    bulk cancellation. After that cutoff reconcile under the storage guard
    against committed proof or fence the abandoned generation before failure.
-   Block successors during uncertain settlement. Do not promise exactly-once
-   external billing.
+   Block successors during uncertain settlement. A random name stored with
+   the data, not its path or signing key, decides which worker may reconcile.
+   If none can, only an operator may end the attempt, after its lease expired
+   and as a possibly charged failure. Do not promise exactly-once external
+   billing.
 4. **Publication.** Extend the existing [Media journal](123-media-embedding-publication.md)
    under the [storage session](095-coordinated-chroma-sdk-storage-lifetimes.md).
    Persist undo rows and the exact attempted IDs before mutation. Read back

@@ -17,7 +17,13 @@ from tldw_Server_API.app.core.Jobs.operations.vector_capabilities import (
     withdraw_vector_worker,
 )
 from tldw_Server_API.app.core.workspace_vector_contract import vector_queue
-from tldw_Server_API.tests.Jobs.workspace_vector_helpers import DEPLOYMENT, vector_manager  # noqa: F401
+from tldw_Server_API.tests.Jobs.workspace_vector_helpers import (
+    DEPLOYMENT,
+    acquire,
+    admit,
+    enable_vector_jobs,
+)
+from tldw_Server_API.tests.Jobs.workspace_vector_helpers import vector_manager as vector_manager
 
 pytest_plugins = ["tldw_Server_API.tests._plugins.authnz_isolated_fixtures"]
 USE_SHARED_JOBS_POSTGRES = True
@@ -214,3 +220,47 @@ def test_ordinary_database_owner_installs_schema_and_reads_readiness(
         assert not store.execute("SELECT current_setting('app.vector_lookup', true) AS marker").fetchone()["marker"]
         rows = store.execute("SELECT * FROM workspace_vector_capabilities").fetchall()
         assert len(rows) == (0 if rls == "true" else 1)
+
+
+@pytest.mark.pg_jobs
+@pytest.mark.parametrize("definer", ["superuser", "ordinary"])
+def test_owner_sees_only_the_worker_holding_its_live_lease(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, definer: str
+) -> None:
+    """An attempt runs as its owner, who may confirm that one worker and learn of no other."""
+    from tldw_Server_API.app.core.Jobs.pg_migrations import ensure_jobs_rls_policies_pg, ensure_jobs_tables_pg
+    from tldw_Server_API.tests.Jobs.test_jobs_rls_postgres import _dsn_or_skip
+
+    enable_vector_jobs(monkeypatch)
+    if definer == "superuser":
+        admin_dsn = request.getfixturevalue("jobs_pg_dsn")
+        _, dsn = _dsn_or_skip(monkeypatch)
+        ensure_jobs_rls_policies_pg(admin_dsn)
+    else:
+        config = request.getfixturevalue("pg_restricted_backend").config
+        dsn = (
+            f"postgresql://{config.pg_user}:{config.pg_password}@{config.pg_host}:{config.pg_port}/{config.pg_database}"
+        )
+        monkeypatch.setenv("JOBS_PG_RLS_ENABLE", "true")
+        ensure_jobs_tables_pg(dsn)
+        ensure_jobs_rls_policies_pg(dsn)
+    jobs = JobManager(backend="postgres", db_url=dsn)
+    with jobs.scoped_rls_context(is_admin=True, owner_user_id=None, domain_allowlist="media_ingest"):
+        for queue in (QUEUE, vector_queue("other")):
+            for worker in ("indexer", "peer"):
+                jobs.register_vector_worker(worker_id=worker, queue=queue, deployment_id=DEPLOYMENT)
+        assert admit(jobs).kind == "created"
+        attempt = acquire(jobs)
+
+    def ready(owner: str = "1", worker: str = "indexer", queue: str = QUEUE, domain: str = "media_ingest") -> bool:
+        with transaction(jobs, admin=False, owner=owner, domain=domain) as store:
+            return vector_worker_available(store, queue=queue, deployment_id=DEPLOYMENT, worker_id=worker)
+
+    assert ready()
+    assert not ready(owner="2")
+    assert not ready(worker="peer")
+    assert not ready(queue=vector_queue("other"))
+    assert not ready(domain="claims")
+    with transaction(jobs) as store:
+        store.execute("UPDATE jobs SET leased_until='2000-01-01' WHERE uuid=%s", (attempt.job_uuid,))
+    assert not ready()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 from typing import TYPE_CHECKING, Any, Literal
@@ -190,3 +191,54 @@ def advance_vector_attempt(
             (target, attempt.job_uuid, prior, payload["media_generation"], *identity),
         )
         return bool(changed.rowcount == 1)
+
+
+def release_expired_vector_attempt(
+    manager: JobManager, *, job_id: int, domain: str, queue: str | None = None, job_type: str | None = None,
+    dry_run: bool = False, admin_user_id: int | str | None = None,
+) -> int:
+    """Let an operator end an attempt that no worker can recover, and free its owner.
+
+    Nothing calls this by itself. It needs an expired lease and an attempt past
+    dispatch, reports a possible charge and claims no publication. A worker that
+    still holds the old lease can no longer settle the Job.
+    """
+    from ..event_stream import observe_job_event
+
+    code = "workspace_vector_dispatch_uncertain"
+    postgres = manager.backend == "postgres"
+    p = "%s" if postgres else "?"
+    now = "clock_timestamp()" if postgres else "DATETIME('now')"
+    filters = {
+        "id": job_id, "domain": domain, "resource": vector.RESOURCE, "status": "processing",
+        **({"queue": queue} if queue else {}), **({"job_type": job_type} if job_type else {}),
+    }
+    target: dict[str, Any] = {
+        "where": " AND ".join([
+            *(f"{column}={p}" for column in filters),
+            "leased_until<=clock_timestamp()" if postgres else "JULIANDAY(leased_until)<=JULIANDAY('now')",
+            "EXISTS (SELECT 1 FROM workspace_vector_attempts v WHERE v.job_uuid=jobs.uuid AND v.phase<>'reserved')",
+        ]),
+        "params": tuple(filters.values()),
+        "vector_settlement": True,
+    }
+    if dry_run:
+        with contextlib.closing(manager._connect()) as conn:
+            return manager._preview_resource_mutation(conn, **target)
+    with manager._vector_store() as store, manager._resource_mutation(
+        store.executor, postgres=postgres, batch=True, **target
+    ) as mutation:
+        row = mutation.rows.get(job_id)
+        if row is None:
+            return 0
+        store.execute(
+            f"UPDATE jobs SET status='failed',error_code={p},error_message='admin_force_release',"  # nosec B608 - fixed backend syntax and guard only.
+            f"completed_at={now},leased_until=NULL,worker_id=NULL,lease_id=NULL WHERE {mutation.where}",
+            (code, *mutation.params),
+        )
+    # ResourceMutation.finish already wrote the counter and any durable event with the change.
+    observe_job_event(
+        "job.failed", job=row,
+        attrs={"reason": "admin_force_release", "terminal": True, "error_code": code, "admin_user_id": admin_user_id},
+    )
+    return 1

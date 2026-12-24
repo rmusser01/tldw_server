@@ -47,6 +47,12 @@ def reject_resource_required(domain: str, job_type: str) -> None:
         raise ValueError("resource_admission_required")
 
 
+def reject_dedicated_work(domain: str, job_type: str, queue: str) -> None:
+    """Refuse a generic Job that needs resource admission or a reserved queue."""
+    reject_resource_required(domain, job_type)
+    reject_reserved_queue(queue)
+
+
 def reject_reserved_queue(queue: str) -> None:
     """Deny ordinary producers access to the dedicated worker route."""
     if vector.is_vector_queue(queue):

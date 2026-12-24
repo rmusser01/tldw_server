@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
-from contextlib import nullcontext
+import os
+import re
+from contextlib import nullcontext, suppress
 from dataclasses import asdict
 from functools import lru_cache
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from stat import S_ISREG
+from tempfile import TemporaryDirectory, mkstemp
 from typing import Any
+from uuid import uuid4
+
+from loguru import logger
 
 from tldw_Server_API.app.core import config
 from tldw_Server_API.app.core.DB_Management import media_vector_publication as journal
@@ -26,6 +32,8 @@ from tldw_Server_API.app.core.Jobs.resource_contracts import ResourceAttempt, Re
 from tldw_Server_API.app.core.RAG.rag_service.vector_search_space import resolve_vector_space
 from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.app.core.workspace_vector_contract import DOMAIN, RESOURCE, validate_vector_payload
+
+_RECOVERY_ID_FILE = ".workspace-vector-storage-id"
 
 
 def _storage() -> dict[str, Any]:
@@ -73,6 +81,60 @@ def vector_storage_id() -> str:
     return _probe(
         base, stat.st_dev, stat.st_ino, float(storage.get("chroma_client_settings", {}).get("storage_lock_timeout", 5))
     )
+
+
+def _create_recovery_id(path: Path) -> None:
+    """Publish one complete name. Processes that start together share the first, never a partly written one."""
+    descriptor, temporary = mkstemp(dir=path.parent)  # mode 0600
+    try:
+        with os.fdopen(descriptor, "w") as created:
+            created.write(uuid4().hex)
+            created.flush()
+            os.fsync(created.fileno())
+        with suppress(FileExistsError):
+            os.link(temporary, path)
+            logger.info(
+                "Created {}. If it replaces a lost file, an operator must end the vector Jobs interrupted before.", path.name
+            )
+    finally:
+        os.unlink(temporary)
+    # Not every platform can open or flush a directory.
+    with suppress(OSError):
+        directory = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+
+
+def _read_recovery_id(path: Path) -> str:
+    """Accept only the exact name this module writes."""
+    # Never replace an unreadable name. A new one would strand every attempt that carries the old one.
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    try:
+        name = os.read(descriptor, 33) if S_ISREG(os.fstat(descriptor).st_mode) else b""
+    finally:
+        os.close(descriptor)  # os.fdopen would leave a directory's descriptor open
+    if not re.fullmatch(rb"[0-9a-f]{32}", name):
+        raise ValueError("content is not valid")
+    return name.decode()
+
+
+def vector_recovery_id() -> str:
+    """Name this storage root for life. Unlike its path, inode or signing key, the name moves with the data."""
+    root = Path(_storage()["USER_DB_BASE_DIR"])
+    try:
+        path = root.resolve(strict=True) / _RECOVERY_ID_FILE
+        if not os.path.lexists(path):
+            _create_recovery_id(path)
+        return _read_recovery_id(path)
+    except (OSError, ValueError) as exc:
+        # str() of an OSError would add the private path.
+        logger.error(
+            "Cannot create or read {} ({}). It must be intact and readable, on storage that supports hard links.",
+            _RECOVERY_ID_FILE, exc.strerror if isinstance(exc, OSError) else exc,
+        )
+        raise RuntimeError("vector_storage_unavailable") from None
 
 
 def _validate(snapshot: VectorSnapshot, space: VectorSpace) -> None:

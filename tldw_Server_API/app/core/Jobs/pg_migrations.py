@@ -1693,6 +1693,8 @@ def _ensure_workspace_vector_schema(cur: Any) -> None:
 
     # Only expose a boolean to tenant callers. Pin the schema for the definer
     # and check Jobs context here too: the migration role can bypass RLS.
+    # An attempt runs as its owner, so an owner may also name the one worker that
+    # holds a live lease on their own vector Job. They learn of no other worker.
     # Mark the lookup in the body: only a superuser may put a custom setting in a
     # function's SET clause, and this runs at startup even with the feature off.
     cur.execute("""
@@ -1711,9 +1713,15 @@ def _ensure_workspace_vector_schema(cur: Any) -> None:
           SELECT COALESCE(
             (current_setting('app.is_admin', true) = 'true'
              OR NOT (SELECT relrowsecurity FROM pg_class WHERE oid='workspace_vector_capabilities'::regclass)
-             OR (worker IS NULL AND current_setting('app.owner_user_id', true) ~ '^[1-9][0-9]*$'
+             OR (current_setting('app.owner_user_id', true) ~ '^[1-9][0-9]*$'
                  AND (NULLIF(current_setting('app.domain_allowlist', true), '') IS NULL
-                      OR 'media_ingest'=ANY(string_to_array(current_setting('app.domain_allowlist', true), ',')))))
+                      OR 'media_ingest'=ANY(string_to_array(current_setting('app.domain_allowlist', true), ',')))
+                 AND (worker IS NULL OR EXISTS (
+                      SELECT 1 FROM jobs AS leased
+                      WHERE leased.owner_user_id=current_setting('app.owner_user_id', true)
+                        AND leased.domain='media_ingest' AND leased.queue=route
+                        AND leased.job_type='workspace_source_reindex' AND leased.status='processing'
+                        AND leased.worker_id=worker AND leased.leased_until>clock_timestamp()))))
             AND bool_and(version=1 AND deployment_id=deployment AND heartbeat_at<=statement_timestamp())
             AND bool_or(worker IS NULL OR worker_id=worker), false)
           INTO ready
@@ -1767,6 +1775,29 @@ def _ensure_workspace_vector_rls(cur: Any) -> None:
         "CREATE POLICY vector_lookup ON workspace_vector_capabilities FOR SELECT TO CURRENT_USER "
         "USING (current_setting('app.vector_lookup', true)='true')"
     )
+
+
+def _ensure_dedicated_job_schemas(cur: Any) -> None:
+    """Install resource authority, then the vector attempts that refer to it."""
+    from .operations.postgres.resource import ensure_resource_schema
+
+    ensure_resource_schema(cur)
+    _ensure_workspace_vector_schema(cur)
+
+
+def _grant_dedicated_job_access(cur: Any, schema_name: str, role: str) -> None:
+    """Let the restricted role insert resource and vector rows and ask whether a worker is ready."""
+    from psycopg import sql
+
+    schema, grantee = sql.Identifier(schema_name), sql.Identifier(role)
+    cur.execute(
+        sql.SQL("GRANT EXECUTE ON FUNCTION {}.jobs_vector_ready(text,text,text) TO {}").format(schema, grantee)
+    )
+    for table in (
+        "job_resource_heads", "job_resource_request_receipts",
+        "workspace_vector_attempts", "workspace_vector_epochs", "workspace_vector_capabilities",
+    ):
+        cur.execute(sql.SQL("GRANT INSERT ON TABLE {}.{} TO {}").format(schema, sql.Identifier(table), grantee))
 
 
 def ensure_jobs_tables_pg(db_url: str) -> str:
@@ -1867,10 +1898,7 @@ def _install_jobs_schema_pg(dsn: str) -> None:
                     required_cur.execute("SELECT to_regclass('job_workflow_roots')")
                     if required_cur.fetchone()[0] is not None:
                         required_cur.execute(SEED_WORKFLOW_CLAIMS_SQL)
-                from .operations.postgres.resource import ensure_resource_schema
-
-                ensure_resource_schema(required_cur)
-                _ensure_workspace_vector_schema(required_cur)
+                _ensure_dedicated_job_schemas(required_cur)
                 required_cur.execute(
                     "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS error_class TEXT, "
                     "ADD COLUMN IF NOT EXISTS error_stack JSONB"
@@ -2334,22 +2362,7 @@ def ensure_jobs_rls_policies_pg(db_url: str, *, _connection: Any | None = None) 
                             _sql.Identifier(role),
                         )
                     )
-                    cur.execute(
-                        _sql.SQL("GRANT EXECUTE ON FUNCTION {}.jobs_vector_ready(text,text,text) TO {}").format(
-                            _sql.Identifier(schema_name), role_identifier
-                        )
-                    )
-                    for resource_table in (
-                        "job_resource_heads", "job_resource_request_receipts",
-                        "workspace_vector_attempts", "workspace_vector_epochs", "workspace_vector_capabilities",
-                    ):
-                        cur.execute(
-                            _sql.SQL("GRANT INSERT ON TABLE {}.{} TO {}").format(
-                                _sql.Identifier(schema_name),
-                                _sql.Identifier(resource_table),
-                                _sql.Identifier(role),
-                            )
-                        )
+                    _grant_dedicated_job_access(cur, schema_name, role)
                 except _JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS:
                     pass
 

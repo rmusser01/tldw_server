@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import errno
+import os
+import shutil
 from collections.abc import Iterator
-from contextlib import nullcontext
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext, suppress
 from dataclasses import replace
 from pathlib import Path
+from stat import S_ISDIR
+from threading import Barrier
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -26,7 +32,7 @@ from tldw_Server_API.app.core.DB_Management.scope_context import get_scope, scop
 from tldw_Server_API.app.core.DB_Management.UserDatabase_v2 import UserDatabase
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Provider_Credentials import llm_provider_overrides as overrides
-from tldw_Server_API.app.core.workspace_vector_contract import validate_vector_payload
+from tldw_Server_API.app.core.workspace_vector_contract import matches_deployment, validate_vector_payload
 
 # Import this here: a first import while a test fakes vector_deployment_id keeps the fake for the whole run.
 from tldw_Server_API.app.core.Workspaces import vector_execution as run
@@ -37,6 +43,7 @@ from tldw_Server_API.tests.Jobs.workspace_vector_helpers import (
     acquire,
     admit,
 )
+from tldw_Server_API.tests.Workspaces.test_workspace_vector_publication import storage as storage
 
 USE_SHARED_JOBS_POSTGRES = True
 pytest_plugins = [
@@ -343,6 +350,7 @@ def test_capability_requires_policy_and_storage(monkeypatch: pytest.MonkeyPatch)
         policy.vector_deployment_id()
     monkeypatch.setattr(overrides, "llm_provider_overrides_status", lambda: "healthy")
     monkeypatch.setattr(policy, "vector_storage_id", lambda: "first")
+    monkeypatch.setattr(policy, "vector_recovery_id", lambda: "0" * 32)
     monkeypatch.setattr(policy, "embedding_deployment_revision", lambda: "route-a")
     deployment = policy.vector_deployment_id()
     monkeypatch.setattr(policy, "embedding_deployment_revision", lambda: "route-b")
@@ -356,3 +364,154 @@ def test_capability_requires_policy_and_storage(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.delenv("WORKSPACE_VECTOR_INDEX_ENABLED")
     with pytest.raises(RuntimeError, match="vector_disabled"):
         policy.vector_deployment_id()
+
+
+def test_recovery_tag_outlives_the_deployment_that_admitted_the_work(
+    storage: dict, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rotated key, a changed device or a restored directory may still settle what is in the journal."""
+    monkeypatch.setenv("WORKSPACE_VECTOR_INDEX_ENABLED", "true")
+    settings = get_settings()
+    monkeypatch.setattr(settings, "AUTH_MODE", "single_user")
+    monkeypatch.setattr(settings, "SINGLE_USER_DEFAULT_PERMISSIONS", [INDEX])
+    monkeypatch.setattr(overrides, "llm_provider_overrides_status", lambda: "healthy")
+    monkeypatch.setattr(policy, "embedding_deployment_revision", lambda: "route")
+    admitted = policy.vector_deployment_id()
+    assert policy.vector_deployment_id() == admitted
+
+    def survives() -> bool:
+        current = policy.vector_deployment_id()
+        assert not matches_deployment(admitted, current, reconciliation=False)
+        return matches_deployment(admitted, current, reconciliation=True)
+
+    with monkeypatch.context() as changed:
+        changed.setattr(policy, "derive_hmac_key", lambda: b"rotated" * 8)
+        assert survives()
+    with monkeypatch.context() as changed:
+        changed.setattr(policy, "vector_storage_id", lambda: "another device")
+        assert survives()
+    base = Path(storage["USER_DB_BASE_DIR"])
+    restored = tmp_path_factory.mktemp("restored") / "data"
+    shutil.copytree(base, restored)
+    with monkeypatch.context() as changed:
+        changed.setenv("USER_DB_BASE_DIR", str(restored))
+        assert survives()
+        (restored / ".workspace-vector-storage-id").unlink()
+        assert not survives()
+
+
+def test_recovery_id_is_created_once_and_read_strictly(storage: dict) -> None:
+    """Concurrent first starts share one name. A damaged name is never replaced."""
+    from tldw_Server_API.app.core.Workspaces.vector_publication import vector_recovery_id
+
+    barrier = Barrier(8)
+
+    def start(_: int) -> str:
+        barrier.wait()
+        return vector_recovery_id()
+
+    with ThreadPoolExecutor(8) as pool:
+        (name,) = set(pool.map(start, range(8)))
+    base = Path(storage["USER_DB_BASE_DIR"])
+    path = base / ".workspace-vector-storage-id"
+    assert path.read_text() == name and len(name) == 32
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert [entry.name for entry in base.iterdir() if entry.is_file()] == [path.name]
+    for damaged in ("", name[:-1], name + "\n", name.upper() + "G"):
+        path.write_text(damaged)
+        with pytest.raises(RuntimeError, match="vector_storage_unavailable"):
+            vector_recovery_id()
+        assert path.read_text() == damaged
+    path.unlink()
+    path.symlink_to(base / "elsewhere")
+    with pytest.raises(RuntimeError, match="^vector_storage_unavailable$"):
+        vector_recovery_id()
+    assert not (base / "elsewhere").exists()
+
+
+def test_recovery_id_problems_name_the_file_and_nothing_private(storage: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An operator must learn that the storage failed, or that a lost name was replaced."""
+    from tldw_Server_API.app.core.Workspaces import vector_publication as publication
+
+    name = ".workspace-vector-storage-id"
+    path = Path(storage["USER_DB_BASE_DIR"]) / name
+    logs: list[str] = []
+    sink = publication.logger.add(logs.append, format="{message}", level="INFO")
+
+    def refused(*_args: object) -> None:
+        """Behave like a volume without hard links, whose error names the private paths."""
+        raise OSError(errno.EPERM, "Operation not permitted", str(path))
+
+    def problem() -> str:
+        logs.clear()
+        with pytest.raises(RuntimeError, match="^vector_storage_unavailable$") as raised:
+            publication.vector_recovery_id()
+        assert raised.value.__suppress_context__
+        (line,) = logs
+        assert name in line and str(path.parent) not in line
+        return line
+
+    try:
+        with monkeypatch.context() as unsupported:
+            unsupported.setattr(publication.os, "link", refused)
+            assert "hard links" in problem()
+        assert not [entry for entry in path.parent.iterdir() if entry.is_file()]
+        logs.clear()
+        created = publication.vector_recovery_id()
+        (line,) = logs
+        assert name in line and str(path.parent) not in line and created not in line
+        logs.clear()
+        assert publication.vector_recovery_id() == created and not logs
+        path.write_text("damaged")
+        assert "damaged" not in problem()
+        monkeypatch.setattr(publication, "_storage", lambda: {"USER_DB_BASE_DIR": str(path.parent / "unmounted")})
+        problem()
+    finally:
+        publication.logger.remove(sink)
+
+
+@pytest.mark.parametrize("make", [
+    pytest.param(os.mkdir, id="directory"),
+    pytest.param(
+        getattr(os, "mkfifo", None), id="fifo",
+        marks=pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="this platform has no FIFO"),
+    ),
+])
+def test_refused_recovery_id_leaves_no_open_descriptor(storage: dict, monkeypatch: pytest.MonkeyPatch, make) -> None:
+    """A container mount can put a directory in place of a missing file. Each status read would leak a descriptor."""
+    from tldw_Server_API.app.core.Workspaces import vector_publication as publication
+
+    path = Path(storage["USER_DB_BASE_DIR"]) / ".workspace-vector-storage-id"
+    make(path)
+    opened, open_file = [], os.open
+
+    def record(target, *args, **options) -> int:
+        descriptor = open_file(target, *args, **options)
+        if target == path:
+            opened.append(descriptor)
+        return descriptor
+
+    monkeypatch.setattr(publication.os, "open", record)
+    with pytest.raises(RuntimeError, match="^vector_storage_unavailable$"):
+        publication.vector_recovery_id()
+    (descriptor,) = opened
+    # Another thread may already have reused the number, so compare what it refers to.
+    with suppress(OSError):
+        assert not os.path.samestat(os.fstat(descriptor), path.stat()), "the descriptor is still open"
+
+
+def test_new_recovery_id_is_flushed_with_its_directory(storage: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A name lost with a power failure would strand the attempt that already carries it."""
+    from tldw_Server_API.app.core.Workspaces import vector_publication as publication
+
+    base = Path(storage["USER_DB_BASE_DIR"])
+    fsync, linked = os.fsync, []
+
+    def record(descriptor: int) -> None:
+        if S_ISDIR(os.fstat(descriptor).st_mode):
+            linked.append((base / ".workspace-vector-storage-id").exists())
+        fsync(descriptor)
+
+    monkeypatch.setattr(publication.os, "fsync", record)
+    publication.vector_recovery_id()
+    assert linked == [True]

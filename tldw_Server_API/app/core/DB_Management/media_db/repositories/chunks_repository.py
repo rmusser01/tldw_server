@@ -207,6 +207,8 @@ class ChunksRepository:
             )
             for row in rows:
                 text = row["bounded_text"]
+                if text is None and len(chunks) < _MAX_CHUNKS and remaining >= _MAX_CHUNK_BYTES:
+                    raise InputError("Vector snapshot exceeds the UTF-8 byte limit of one chunk.")
                 if len(chunks) == _MAX_CHUNKS or text is None:
                     raise InputError("Vector snapshot exceeds chunk count or UTF-8 byte limit.")
                 if not text.strip():
