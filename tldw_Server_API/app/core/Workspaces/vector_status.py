@@ -25,6 +25,10 @@ from .vector_limits import plan_batches, snapshot_refusal
 from .vector_provider import ApprovedRoute
 from .vector_recheck import read_vector_state, read_vector_status_state
 
+# A tag or digest is a name. An address, a key or "user:password@" is not, wherever it stands.
+# The confirmation in the UI applies the same rule.
+_PRIVATE_LABEL = re.compile(r"//|(^|[^a-z0-9])(sk-|bearer )|:[^@]*@", re.IGNORECASE)
+
 
 @dataclass(frozen=True)
 class _Access:
@@ -33,6 +37,8 @@ class _Access:
     route: ApprovedRoute | None
     deployment: str | None
     blocked: str | None
+    # A read that may not offer paid work withholds it. Nothing about the source blocks it.
+    offers: bool = True
 
 
 def _worker_ready(manager: JobManager, queue: str, deployment: str) -> str | None:
@@ -56,7 +62,7 @@ async def _access(
         writable = False
         live = principal
     if not allow_paid:
-        return _Access(live, writable, None, None, "vector_refresh_required")
+        return _Access(live, writable, None, None, None, offers=False)
     try:
         route = await policy.resolve_approved_route(live, refresh=False)
     except (RuntimeError, ValueError, PermissionError):
@@ -158,7 +164,9 @@ def _project_row(
     # A queue, route or repair blocker may withhold an action, but it cannot
     # establish that the preceding attempt was free.
     if uncertain_charge:
-        if not index.get("action") and index["reason"] not in {"vector_ready", "vector_dispatch_uncertain"}:
+        if not index.get("action") and index["reason"] not in {
+            "vector_ready", "vector_dispatch_uncertain", "vector_repair_required",
+        }:
             index["blocked_reason"] = index["reason"]
         index["reason"] = "vector_dispatch_uncertain"
 
@@ -202,7 +210,7 @@ def _project_availability(
             if not active and attempts_known:
                 index["reason"] = "vector_ready"
         else:
-            index.update(availability="unknown", reason=access.blocked)
+            index.update(availability="unknown", reason=access.blocked or "vector_refresh_required")
         if access.writable and not active:
             index.update(
                 action="recheck", generation=proof.generation,
@@ -213,7 +221,7 @@ def _project_availability(
         index["availability"] = "repair_required"
         if not active:
             index["reason"] = "vector_repair_required"
-    if active or not attempts_known:
+    if active or not attempts_known or not access.offers:
         return
     if access.blocked or not route or not access.deployment:
         index["reason"] = access.blocked or "vector_route_unavailable"
@@ -235,8 +243,8 @@ def _project_availability(
             index.update(availability="unknown", reason="vector_proof_uncertain")
         return
     if any(
-        not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._ /-]{0,127}", label)
-        or "//" in label or label.lower().startswith(("sk-", "bearer "))
+        not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._ /:@-]{0,127}", label)
+        or _PRIVATE_LABEL.search(label)
         for label in (route.space.provider, route.space.model)
     ):
         index.update(reason="vector_route_unavailable")
@@ -302,7 +310,7 @@ def _project(
                 _attempt_status(row, current, access, row["vector_index"])
         except Exception:  # noqa: BLE001 - isolate a single unreadable row from siblings and text search
             logger.warning("Workspace vector status unavailable for one source")
-            row["vector_index"] = {"availability": "unknown", "activity": "unknown", "reason": "vector_refresh_required"}
+            row["vector_index"] = {"availability": "unknown", "activity": "unknown", "reason": "vector_status_unavailable"}
         if row["vector_index"]["activity"] in {"queued", "processing", "verifying"}:
             projection["active_jobs"].append(row["job"])
     projection["summary"] = _summarize_sources(rows, compatible=len(selected_spaces) <= 1)

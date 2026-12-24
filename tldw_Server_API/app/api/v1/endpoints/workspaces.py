@@ -1963,6 +1963,8 @@ router.add_api_route(
     dependencies=[
         Depends(_require_vector_user),
         Depends(require_permissions(WORKSPACES_SOURCES_INDEX)),
+        # Grants nothing: _has_vector_grant refuses every account API key. It only stops an
+        # under-scoped key with 403 before the rate limits and body validation can answer.
         Depends(require_api_key_scope("write", allow_admin_bypass=False)),
         Depends(WORKSPACES_WRITE_RATE_LIMIT),
         Depends(rbac_rate_limit("embeddings.create")),
