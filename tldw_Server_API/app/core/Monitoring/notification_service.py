@@ -14,6 +14,7 @@ Configuration (env or config dict under 'monitoring.notifications'):
 - MONITORING_NOTIFY_ALLOWED_DIRS: additional absolute directories allowed for file sinks
 - MONITORING_NOTIFY_WEBHOOK_URL: optional webhook URL for async delivery
 - MONITORING_NOTIFY_EMAIL_TO: comma-separated emails for async SMTP delivery
+- MONITORING_NOTIFY_MAX_WORKERS: concurrent webhook/email deliveries (default: 1, max: 32)
 - MONITORING_NOTIFY_MAX_QUEUE: maximum pending webhook/email deliveries (default: 1000)
 - MONITORING_NOTIFY_MAX_DIGEST_ITEMS_PER_RECIPIENT: per-recipient digest cap (default: 1000)
 - MONITORING_NOTIFY_DIGEST_MODE: 'immediate'|'hourly'|'daily' (default: 'immediate').
@@ -35,6 +36,7 @@ import threading
 from datetime import datetime, timezone
 from email.mime.text import MIMEText
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 from loguru import logger
@@ -205,6 +207,12 @@ class NotificationService:
         self.smtp_user = os.getenv("MONITORING_NOTIFY_SMTP_USER", (ncfg or {}).get("smtp_user", ""))
         self.smtp_password = os.getenv("MONITORING_NOTIFY_SMTP_PASSWORD", (ncfg or {}).get("smtp_password", ""))
         self.email_from = os.getenv("MONITORING_NOTIFY_EMAIL_FROM", (ncfg or {}).get("email_from", self.smtp_user or ""))
+        workers = self._coerce_int(
+            os.getenv("MONITORING_NOTIFY_MAX_WORKERS", (ncfg or {}).get("max_workers", 1)),
+            1,
+            "MONITORING_NOTIFY_MAX_WORKERS",
+        )
+        self.max_delivery_workers = min(32, max(1, workers))
         self.max_delivery_queue_size = max(
             1,
             self._coerce_int(
@@ -234,8 +242,10 @@ class NotificationService:
         self._lock = threading.RLock()
         self._pending_digests: dict[str, list[dict[str, Any]]] = {}
         self._delivery_queue: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=self.max_delivery_queue_size)
-        self._delivery_worker_started = False
-        self._delivery_worker_lock = threading.RLock()
+        self._delivery_ready = threading.Condition()
+        self._delivery_workers: list[threading.Thread] = []
+        self._drain_deadline: float | None = None
+        self.dropped_deliveries = 0
         with contextlib.suppress(OSError):
             Path(self.file_path).parent.mkdir(parents=True, exist_ok=True)
 
@@ -405,10 +415,7 @@ class NotificationService:
             return False
 
     def notify(self, alert: TopicAlert) -> str:
-        """Record a notification intent for an alert. Phase 1: JSONL file sink only.
-
-        Future: send to webhook/email if configured and networking permitted.
-        """
+        """Record a topic alert locally and offer each configured channel independently."""
         if not self._meets_threshold(alert.rule_severity):
             return "skipped"
         payload: dict[str, Any] = {
@@ -451,27 +458,73 @@ class NotificationService:
             logger.debug("Email delivery enqueue failed ({})", _safe_exception_label(e))
         return "logged" if file_written else "failed"
 
-    def _start_delivery_worker(self) -> None:
-        with self._delivery_worker_lock:
-            if self._delivery_worker_started:
-                return
-            threading.Thread(target=self._delivery_worker, daemon=True).start()
-            self._delivery_worker_started = True
-
     def _enqueue_delivery(self, kind: str, item: Any) -> bool:
+        """Admit work without waiting for a sink or for space in the queue."""
         try:
-            self._start_delivery_worker()
-            self._delivery_queue.put_nowait((kind, item))
-            return True
-        except queue.Full:
-            logger.warning("Notification delivery queue full; dropped {} delivery", kind)
+            with self._delivery_ready:
+                if self._drain_deadline is not None:
+                    return False
+                if len(self._delivery_workers) < self.max_delivery_workers:
+                    worker = threading.Thread(target=self._delivery_worker, daemon=True)
+                    worker.start()
+                    self._delivery_workers.append(worker)
+                try:
+                    self._delivery_queue.put_nowait((kind, item))
+                except queue.Full:
+                    self.dropped_deliveries += 1
+                    dropped = self.dropped_deliveries
+                else:
+                    self._delivery_ready.notify()
+                    return True
+            # Sample warnings so logging itself does not amplify an alert burst.
+            if dropped == 1 or dropped % 100 == 0:
+                logger.warning(
+                    "Notification delivery queue full, dropped {} delivery ({} drops total)",
+                    kind,
+                    dropped,
+                )
         except (OSError, RuntimeError, TypeError, ValueError) as e:
             logger.debug("{} delivery enqueue failed ({})", kind.capitalize(), _safe_exception_label(e))
         return False
 
+    def shutdown(self, timeout: float = 5.0) -> bool:
+        """Close admission, drain up to one shared deadline and cancel pending sends.
+
+        Running SMTP and HTTP calls finish under their existing transport timeouts.
+        Return True only when every delivery worker has exited.
+        """
+        deadline = monotonic() + max(0.0, timeout)
+        with self._delivery_ready:
+            if self._drain_deadline is None or deadline < self._drain_deadline:
+                self._drain_deadline = deadline
+            self._delivery_ready.notify_all()
+        for worker in self._delivery_workers:
+            worker.join(max(0.0, deadline - monotonic()))
+        with self._delivery_ready:
+            cancelled = self._delivery_queue.qsize()
+            for _ in range(cancelled):
+                self._delivery_queue.get_nowait()
+                self._delivery_queue.task_done()
+            active = sum(worker.is_alive() for worker in self._delivery_workers)
+        if cancelled or active:
+            logger.warning(
+                "Notification shutdown cancelled {} pending deliveries, {} workers still active",
+                cancelled,
+                active,
+            )
+        return active == 0
+
     def _delivery_worker(self) -> None:
+        """Drain accepted sends, waking on shutdown even if the queue is empty."""
         while True:
-            kind, item = self._delivery_queue.get()
+            with self._delivery_ready:
+                while self._delivery_queue.empty() and self._drain_deadline is None:
+                    self._delivery_ready.wait()
+                if self._delivery_queue.empty() or (
+                    self._drain_deadline is not None and monotonic() >= self._drain_deadline
+                ):
+                    return
+                kind, item = self._delivery_queue.get_nowait()
             try:
                 if kind == "webhook":
                     self._send_webhook_safe(item)
@@ -678,10 +731,39 @@ class NotificationService:
 
 
 _notify_singleton: NotificationService | None = None
+_notify_lock = threading.Lock()
+_notify_stopped = False
+
+
+def start_notification_service() -> None:
+    """Allow lazy delivery on the next application lifespan."""
+    global _notify_stopped
+    with _notify_lock:
+        _notify_stopped = False
+
+
+def shutdown_notification_service() -> None:
+    """Stop delivery without constructing an unused service or holding the getter lock."""
+    global _notify_stopped
+    with _notify_lock:
+        _notify_stopped = True
+        service = _notify_singleton
+    if service is not None:
+        service.shutdown()
 
 
 def get_notification_service() -> NotificationService:
+    """Keep one delivery pool per process, including across a timed-out shutdown."""
     global _notify_singleton
-    if _notify_singleton is None:
-        _notify_singleton = NotificationService()
-    return _notify_singleton
+    with _notify_lock:
+        service = _notify_singleton
+        if service is None or (
+            not _notify_stopped
+            and service._drain_deadline is not None
+            and not any(worker.is_alive() for worker in service._delivery_workers)
+        ):
+            service = NotificationService()
+            if _notify_stopped:
+                service.shutdown()
+            _notify_singleton = service
+        return service
