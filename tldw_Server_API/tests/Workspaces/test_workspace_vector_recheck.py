@@ -442,6 +442,22 @@ def test_status_finishes_an_abandoned_write_but_never_a_live_one(published, stor
         assert pending() == []
 
 
+def test_a_store_that_could_not_start_works_again_once_repaired(published, storage, monkeypatch):
+    """A full or read-only disk must not lock the owner's store until the API restarts."""
+    from chromadb.api import rust
+
+    from tldw_Server_API.app.core.Workspaces import vector_recheck as checks
+
+    current, proof = published
+    with monkeypatch.context() as fault:
+        fault.setattr(rust.chromadb_rust_bindings, "Bindings", Mock(side_effect=OSError("no space left")))
+        with pytest.raises(RuntimeError, match="ChromaDB client initialization failed"):
+            ChromaDBManager(OWNER, storage)
+    assert checks.read_vector_status_state(OWNER, [current.media_id])[1] == {current.media_id: proof}
+    with ChromaDBManager(OWNER, storage) as manager:
+        assert manager.count_items_in_collection(journal.media_embedding_collection(OWNER)) == proof.chunks
+
+
 def test_unconfigured_first_admission_does_not_create_root(tmp_path, monkeypatch):
     from tldw_Server_API.app.core.Workspaces import vector_recheck as checks
 

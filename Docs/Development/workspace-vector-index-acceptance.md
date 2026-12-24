@@ -118,8 +118,9 @@ and the run's `apps/tldw-frontend/.next-live-tier-vector-*`.
   Absent, stale or paused consumers are not permission to enqueue.
 - The flag changes search in every workspace, not only in copies. While it is on,
   a workspace search that names its sources uses only vectors made by this
-  feature. Sources embedded by ordinary ingestion give text results until their
-  owner indexes them, which may cost money. A deployment whose embedding provider
+  feature. If even one named source is not indexed this way, such as one embedded
+  by ordinary ingestion, the search gives text results only, and a search for
+  vectors alone finds nothing. Indexing may cost money. A deployment whose provider
   is not `local_api` cannot index them at all, so leave the flag off there.
 - Plan for one active attempt per owner, at most 1,024 chunks and 4 MiB
   per source, 32 KiB per chunk, 32 chunks or 128 KiB per batch, 60 seconds
@@ -177,7 +178,8 @@ and the run's `apps/tldw-frontend/.next-live-tier-vector-*`.
   `affected` is 1 when it was released. The Job fails with the warning that the
   provider may have charged, and the owner can confirm a new index. Reading the
   status first undoes a write that the lost worker left unfinished. If status
-  still says that storage is unavailable, the storage itself needs attention. A live
+  keeps saying that storage is unavailable, check the disk's free space, its
+  permissions and the publication journal. A live
   lease, work not yet sent and other Jobs are unaffected. Use `"dry_run": true`
   to check first. With `JOBS_AUDIT_ENABLED=true`, off by default, the Jobs audit
   record names the administrator who released it.
@@ -250,9 +252,10 @@ Fable reviewed the whole branch after the merge with `dev`, and every finding is
 fixed. Opus then took over as the reviewer. It cleared the last Jobs commits,
 `f1ce3ff64fd..61971f9834c`, after three more fixes, and on 2026-12-24 reviewed
 how the merged fixes work together, the golden file and these documents. That
-review led to two more changes: a status read now finishes a write that a dead
-process left behind, which otherwise hid the owner's way to index again, and the
-documents say what the flag does to workspace search.
+review led to three more changes. A status read now clears a write that a dead
+process left behind, which otherwise hid the owner's way to index again. A store
+that could not start, for example on a full disk, no longer stays locked until
+the process restarts. The documents say what the flag does to workspace search.
 
 ### Failures on the way
 

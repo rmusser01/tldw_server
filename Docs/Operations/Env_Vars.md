@@ -957,7 +957,7 @@ Notes:
 
 Set these alike on the API and the media ingest worker. Read the [operator controls](../Development/workspace-vector-index-acceptance.md#operator-controls) first.
 
-- `WORKSPACE_VECTOR_INDEX_ENABLED` lets workspace owners index their sources for vector search, with the `local_api` embedding provider only. It defaults to off. **While on, workspace searches use only vectors made this way.** Sources embedded by ordinary ingestion give text results until their owner indexes them.
+- `WORKSPACE_VECTOR_INDEX_ENABLED` lets workspace owners index their sources for vector search, with the `local_api` embedding provider only. It defaults to off. **While on, workspace searches use only vectors made this way.** A search that names even one source not indexed this way, such as one embedded by ordinary ingestion, gives text results only; if it asked for vectors alone, it finds nothing.
 - The limits below can only be lowered. The default is also the maximum, and a value that is not a positive integer stops indexing.
   - `WORKSPACE_VECTOR_EXECUTION_SECONDS` limits one attempt (600), `WORKSPACE_VECTOR_CALL_SECONDS` one provider call (60).
   - `WORKSPACE_VECTOR_MAX_CHUNKS` (1,024) and `WORKSPACE_VECTOR_MAX_BYTES` (4 MiB) limit one source, `WORKSPACE_VECTOR_MAX_CHUNK_BYTES` one chunk (32 KiB).

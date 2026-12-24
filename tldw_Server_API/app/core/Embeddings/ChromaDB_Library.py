@@ -385,7 +385,7 @@ class ChromaDBManager:
             raise
 
         if not existing_only:
-            logger.info(f"ChromaDBManager for user '{self.user_id}' initialized. Path: {self.user_chroma_path}")
+            logger.info(f"ChromaDBManager for user '{self.user_id}' initialized.")
 
         chroma_client_settings_config = self.user_embedding_config.get("chroma_client_settings", {})
 
