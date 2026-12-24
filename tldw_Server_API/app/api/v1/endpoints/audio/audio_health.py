@@ -13,6 +13,7 @@ from ctypes.util import find_library as _ctypes_find_library
 from dataclasses import asdict, is_dataclass
 from pathlib import PureWindowsPath
 from typing import Any, Optional
+from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from loguru import logger
@@ -505,10 +506,12 @@ def _sanitize_health_path_value(value: Any) -> Any:
     text = str(value).strip()
     if not text:
         return None
-    expanded = os.path.expanduser(text.strip("'\""))
+    candidate = text.strip("'\" \t")
+    if candidate.lower().startswith("file:"):
+        candidate = unquote(candidate[5:])
     # Windows rules read both separators; an anchor covers /x, \x, C:x, C:\x and \\host\x on every host.
-    path = PureWindowsPath(expanded)
-    if path.anchor or expanded.lower().startswith(("~", "file:")):
+    path = PureWindowsPath(candidate)
+    if path.anchor or candidate.startswith("~"):
         return path.name or "<redacted>"
     return text
 
