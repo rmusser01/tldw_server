@@ -165,6 +165,7 @@ The coalesced-handoff test failed once on PostgreSQL because it read the dispatc
 Review follow-up. The TTS health check now also hides file: values, drive-relative paths, other users' home folders, quoted paths and bare network hosts. Two corrections to the notes above: the pin failure was seen on macOS and Ubuntu, while the Windows 3.12 shard was cancelled at its time limit after the separate Watchlists hang; and the scheduler skips a cursor save on purpose when it no longer holds the lease, and only logs a failed write. Each slot's stored receipt stops it from being queued twice.
 Second review follow-up. The TTS health check now decodes file: values before the path check, ignores spaces inside quotes and no longer expands ~, which could name the account or fail on odd input. ADR required: no.
 Split product-evaluations-core. On Windows with Python 3.13 it was cancelled at the 35-minute limit while tests were still passing: setup took 9 minutes and the tests need about 34. The second half now runs as product-evaluations-rag-runs in every matrix; no limit changed. ADR required: no.
+The owner agreed on 2026-12-24 to carry the fixes for random test failures here too, because this push is needed anyway. These are the test changes from PR #5987 at 4c57227032c (Claims, arXiv, persona and preflight) and a 5 second budget for the personalization relay test, which will get its own PR into dev. Tests only. ADR required: no.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
