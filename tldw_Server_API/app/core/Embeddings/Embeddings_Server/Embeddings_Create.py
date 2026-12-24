@@ -14,6 +14,7 @@ import os
 import re
 import threading
 import time
+import uuid
 import warnings
 import weakref
 from functools import partial, wraps
@@ -1073,7 +1074,7 @@ async def _maybe_enforce_with_rg_embeddings_server_async() -> dict[str, object] 
     if gov is None:
         return None
     policy_id = os.getenv("RG_EMBEDDINGS_SERVER_POLICY_ID", "embeddings_server.default")
-    op_id = f"emb-server-{time.time_ns()}"
+    op_id = f"emb-server-{uuid.uuid4().hex}"
     try:
         decision, handle = await gov.reserve(
             RGRequest(

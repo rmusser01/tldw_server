@@ -11,6 +11,7 @@ import re
 import secrets
 import sqlite3
 import time
+import uuid
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from importlib import import_module
@@ -1220,7 +1221,7 @@ async def _reserve_auth_rg_requests(
         _log_auth_rg_diagnostics_only_shim(reason="policy_missing", policy_id=policy_id)
         return True, None
 
-    op_id = f"auth-rg-{policy_id}-{time.time_ns()}"
+    op_id = f"auth-rg-{policy_id}-{uuid.uuid4().hex}"
     metadata = {
         "policy_id": policy_id,
         "module": "auth",

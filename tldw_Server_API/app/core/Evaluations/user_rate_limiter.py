@@ -22,6 +22,7 @@ import os
 import sqlite3
 import threading
 import time
+import uuid
 import warnings
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -1110,7 +1111,7 @@ async def _maybe_enforce_with_rg_evaluations(
     gov = await _get_evaluations_rg_governor()
     if gov is None:
         return None
-    op_id = f"evals-{user_id}-{time.time_ns()}"
+    op_id = f"evals-{user_id}-{uuid.uuid4().hex}"
     try:
         categories: dict[str, dict[str, int]] = {
             "evaluations": {"units": 1},

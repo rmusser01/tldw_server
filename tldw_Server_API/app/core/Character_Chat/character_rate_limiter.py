@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-import time
+import uuid
 import warnings
 from typing import Any
 
@@ -383,7 +383,7 @@ async def _maybe_enforce_with_rg_character(
     context = request_governor.get()
     if context is not None and context.charged == (policy_id, f"user:{user_id}"):
         return {"allowed": True, "retry_after": None, "policy_id": policy_id}
-    op_id = f"character-{user_id}-{operation}-{time.time_ns()}"
+    op_id = f"character-{user_id}-{operation}-{uuid.uuid4().hex}"
     try:
         decision, handle = await gov.reserve(
             RGRequest(

@@ -402,7 +402,7 @@ async def _maybe_enforce_with_rg_web_scraping() -> Optional[dict[str, object]]:
     if gov is None:
         return None
     policy_id = os.getenv("RG_WEB_SCRAPING_POLICY_ID", "web_scraping.default")
-    op_id = f"web-scrape-{time.time_ns()}"
+    op_id = f"web-scrape-{uuid.uuid4().hex}"
     try:
         decision, handle = await gov.reserve(
             RGRequest(

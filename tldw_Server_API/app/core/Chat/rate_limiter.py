@@ -17,6 +17,7 @@ import asyncio
 import os
 import threading
 import time
+import uuid
 import warnings
 from dataclasses import dataclass
 from typing import Any, Optional
@@ -593,7 +594,7 @@ async def _maybe_enforce_with_rg_chat(
     if gov is None:
         return None
     policy_id = os.getenv("RG_CHAT_POLICY_ID", "chat.default")
-    op_id = f"chat-{user_id}-{conversation_id or 'none'}-{time.time_ns()}"
+    op_id = f"chat-{user_id}-{conversation_id or 'none'}-{uuid.uuid4().hex}"
     try:
         try:
             tokens_units = int(estimated_tokens or 0)
