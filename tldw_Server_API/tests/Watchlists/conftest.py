@@ -11,6 +11,7 @@ import sys
 import importlib
 import types
 import importlib.machinery
+import socket
 
 import pytest
 
@@ -111,3 +112,20 @@ def enable_full_app_for_watchlists():
 
     restore_app_main(previous_main)
     importlib.invalidate_caches()
+
+
+@pytest.fixture
+def no_network():
+    """Fail on connecting or DNS. Request it last, so that cleanup runs without the block.
+
+    The socket class itself must stay: Windows' event loop needs it to notice finished threads.
+    """
+
+    def fail(*_args, **_kwargs):
+        raise AssertionError("This test must not perform network or DNS I/O")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(socket.socket, "connect", fail)
+        patch.setattr(socket, "getaddrinfo", fail)
+        patch.setattr(socket, "create_connection", fail)
+        yield

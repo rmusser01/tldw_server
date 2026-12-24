@@ -3,7 +3,6 @@ from __future__ import annotations
 from importlib import import_module
 import json
 from pathlib import Path
-import socket
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -159,16 +158,9 @@ def test_get_starter_lists_filtering_annotations_and_zero_network(
     client_with_mutable_user,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    no_network: None,
 ) -> None:
     client, user_state, _ = client_with_mutable_user
-
-    def _fail_network(*_args: Any, **_kwargs: Any) -> None:  # pragma: no cover
-        raise AssertionError("GET /starter-lists must not perform network or DNS I/O")
-
-    # Keep the socket class itself: Windows' event loop needs it to notice finished threads.
-    monkeypatch.setattr(socket.socket, "connect", _fail_network)
-    monkeypatch.setattr(socket, "getaddrinfo", _fail_network)
-    monkeypatch.setattr(socket, "create_connection", _fail_network)
 
     # Create two watchlists and pre-subscribe to two feeds using normalized-equivalent URLs
     wl_a = client.post("/api/v1/watchlists", json={"name": "Watchlist A", "domain": "news"}).json()

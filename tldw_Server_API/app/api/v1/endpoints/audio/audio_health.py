@@ -11,7 +11,7 @@ import sys
 import time
 from ctypes.util import find_library as _ctypes_find_library
 from dataclasses import asdict, is_dataclass
-from pathlib import PurePosixPath, PureWindowsPath
+from pathlib import PureWindowsPath
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -506,10 +506,10 @@ def _sanitize_health_path_value(value: Any) -> Any:
     if not text:
         return None
     expanded = os.path.expanduser(text)
-    # Check both systems' rules: Windows alone does not count /private/x as absolute.
-    for path in (PurePosixPath(expanded), PureWindowsPath(expanded)):
-        if path.is_absolute():
-            return path.name or "<redacted>"
+    # Windows rules read both separators; a root covers /x, \x, C:\x and \\host\x on every host.
+    path = PureWindowsPath(expanded)
+    if path.root:
+        return path.name or "<redacted>"
     return text
 
 

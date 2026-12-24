@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import socket
 import threading
 from pathlib import Path
 from typing import Any
@@ -510,17 +509,7 @@ def test_error_logs_are_sanitized_without_raw_file_contents(
 
 
 @pytest.mark.unit
-def test_get_starter_pack_by_id_and_filter_and_annotate_zero_network(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def _fail_network(*_args: Any, **_kwargs: Any) -> None:  # pragma: no cover
-        raise AssertionError("Starter list catalog query attempted network I/O!")
-
-    # Keep the socket class itself: Windows' event loop needs it to notice finished threads.
-    monkeypatch.setattr(socket.socket, "connect", _fail_network)
-    monkeypatch.setattr(socket, "getaddrinfo", _fail_network)
-    monkeypatch.setattr(socket, "create_connection", _fail_network)
-
+def test_get_starter_pack_by_id_and_filter_and_annotate_zero_network(no_network: None) -> None:
     catalog = load_starter_lists_catalog()
 
     assert get_starter_pack_by_id(catalog, "tech-ai") is not None
