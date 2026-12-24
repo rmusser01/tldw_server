@@ -1,4 +1,4 @@
-"""Live owner authority and consent for workspace source indexing (ADR-351)."""
+"""Live owner authority and consent for workspace source indexing (ADR-361)."""
 
 from __future__ import annotations
 

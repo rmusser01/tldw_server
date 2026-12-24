@@ -1,6 +1,6 @@
 # Workspace vector indexing: acceptance and rollback
 
-TASK-12020.45, Task 7. [Proposed ADR-351](../ADR/351-workspace-source-vector-indexing.md)
+TASK-12020.45, Task 7. [Proposed ADR-361](../ADR/361-workspace-source-vector-indexing.md)
 governs this workflow. **Do not enable by default.** The following
 procedure tests a separate deployment; it is not a production rollout.
 
@@ -203,7 +203,7 @@ code is that of `87bda5600e4`; the two commits between change documents and a
 Backlog task only. Two later code changes, `161072da8ae` and `e561411a32d`, are
 covered by "Checks after the last review fixes" below; the full groups and the
 live run were not repeated for them. Comparisons are with `dev` and 3020 merged without this
-work. The feature flag stays off by default, and ADR-351 is still proposed.
+work. The feature flag stays off by default, and ADR-361 is still proposed.
 
 Versions: macOS (Apple silicon), Python 3.12.13, Node 24.6.0, Chrome
 159.0.8154.113, Next.js 16.1.4, chromadb 1.5.9, sentence-transformers 6.2.0,

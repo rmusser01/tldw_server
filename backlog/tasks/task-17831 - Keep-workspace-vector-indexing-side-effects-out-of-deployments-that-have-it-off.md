@@ -1,5 +1,5 @@
 ---
-id: TASK-17771
+id: TASK-17831
 title: Keep workspace vector indexing side effects out of deployments that have it
   off
 status: To Do

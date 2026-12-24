@@ -1,4 +1,4 @@
-# ADR-351: Explicit workspace source vector indexing
+# ADR-361: Explicit workspace source vector indexing
 
 **Status:** Proposed
 **Date:** 2026-12-19 (revised 2026-12-20)

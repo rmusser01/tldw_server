@@ -30,7 +30,7 @@ No new banner, bulk command, provider picker or automatic terminal retry.
   on some self-hosted installations. Running inside clone couples publication
   to provider consent and availability; API background work loses durability.
   A dedicated service duplicates ingestion and operator setup.
-- ADR required: yes, [proposed ADR-351](../../ADR/351-workspace-source-vector-indexing.md).
+- ADR required: yes, [proposed ADR-361](../../ADR/361-workspace-source-vector-indexing.md).
   Follow ADR-003, ADR-058 and ADR-094. Reuse the existing storage session and
   Media generation journal (proposed ADR-095 and ADR-123). Do not replace
   ADR-022, enable dormant ADR-060 or revive the legacy embeddings worker.

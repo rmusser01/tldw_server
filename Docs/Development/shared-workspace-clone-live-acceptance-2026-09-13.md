@@ -4,7 +4,7 @@ Tracking: TASK-12020.50. The current matrix below supersedes the historical
 runs for the five clone criteria only. It does not certify all owned-workspace
 editing features or a one-click transition from the copy receipt.
 
-## Open copy follow-up (TASK-16901)
+## Open copy follow-up (TASK-17832)
 
 This follow-up tests the button on the sharing row, not a manually entered URL.
 Use a fresh recipient session in Chrome over CDP, a different owner, and an

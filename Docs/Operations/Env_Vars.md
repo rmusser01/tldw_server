@@ -955,7 +955,7 @@ Notes:
 - `WORKSPACE_PTY_MAX_PER_USER` and `WORKSPACE_PTY_MAX_TOTAL` cap concurrent terminals per user and per manager. The defaults are 8 and 32 respectively.
 - `SHELL` selects the workspace terminal shell. It defaults to `/bin/sh`.
 
-## Workspace vector indexing (proposed ADR-351)
+## Workspace vector indexing (proposed ADR-361)
 
 Set these alike on the API and the media ingest worker. Read the [operator controls](../Development/workspace-vector-index-acceptance.md#operator-controls) first.
 

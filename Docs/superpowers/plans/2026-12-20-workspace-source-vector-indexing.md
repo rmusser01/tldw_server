@@ -12,7 +12,7 @@ combines both into one projection for source status and context.
 persistent Chroma, shared React UI, Vitest and Playwright over CDP.
 
 **Spec:** [Reviewed design](../specs/2026-12-19-workspace-source-vector-indexing-design.md).
-ADR required: yes, [proposed ADR-351](../../ADR/351-workspace-source-vector-indexing.md)
+ADR required: yes, [proposed ADR-361](../../ADR/361-workspace-source-vector-indexing.md)
 extends the existing ingest boundary under ADR-003, ADR-058 and ADR-094.
 Do not change ADR-022 or activate ADR-060.
 

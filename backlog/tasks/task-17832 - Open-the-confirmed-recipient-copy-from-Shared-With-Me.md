@@ -1,5 +1,5 @@
 ---
-id: TASK-16901
+id: TASK-17832
 title: Open the confirmed recipient copy from Shared With Me
 status: Done
 labels:
