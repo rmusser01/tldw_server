@@ -556,6 +556,12 @@ class ResourceMutation:
         self.where = f"({self.original_where}) AND {predicates[self.store.postgres, self.table]}"
         self.params = (*self.original_params, targets)
 
+    def completion_allowed(
+        self, job_id: int, worker_id: str | None, lease_id: str | None, expected_uuid: str | None = None
+    ) -> bool:
+        """Only dedicated settlement can complete a vector attempt, whoever asks."""
+        return self.vector_phase(job_id) is None and self.worker_allowed(job_id, worker_id, lease_id, expected_uuid)
+
     def worker_allowed(
         self, job_id: int, worker_id: str | None, lease_id: str | None, expected_uuid: str | None = None
     ) -> bool:

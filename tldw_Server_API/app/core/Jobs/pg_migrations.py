@@ -1777,6 +1777,29 @@ def _ensure_workspace_vector_rls(cur: Any) -> None:
     )
 
 
+def _ensure_dedicated_job_schemas(cur: Any) -> None:
+    """Install resource authority, then the vector attempts that refer to it."""
+    from .operations.postgres.resource import ensure_resource_schema
+
+    ensure_resource_schema(cur)
+    _ensure_workspace_vector_schema(cur)
+
+
+def _grant_dedicated_job_access(cur: Any, schema_name: str, role: str) -> None:
+    """Let the restricted role insert resource and vector rows and ask whether a worker is ready."""
+    from psycopg import sql
+
+    schema, grantee = sql.Identifier(schema_name), sql.Identifier(role)
+    cur.execute(
+        sql.SQL("GRANT EXECUTE ON FUNCTION {}.jobs_vector_ready(text,text,text) TO {}").format(schema, grantee)
+    )
+    for table in (
+        "job_resource_heads", "job_resource_request_receipts",
+        "workspace_vector_attempts", "workspace_vector_epochs", "workspace_vector_capabilities",
+    ):
+        cur.execute(sql.SQL("GRANT INSERT ON TABLE {}.{} TO {}").format(schema, sql.Identifier(table), grantee))
+
+
 def ensure_jobs_tables_pg(db_url: str) -> str:
     """Ensure the jobs table exists in the given PostgreSQL database.
 
@@ -1875,10 +1898,7 @@ def _install_jobs_schema_pg(dsn: str) -> None:
                     required_cur.execute("SELECT to_regclass('job_workflow_roots')")
                     if required_cur.fetchone()[0] is not None:
                         required_cur.execute(SEED_WORKFLOW_CLAIMS_SQL)
-                from .operations.postgres.resource import ensure_resource_schema
-
-                ensure_resource_schema(required_cur)
-                _ensure_workspace_vector_schema(required_cur)
+                _ensure_dedicated_job_schemas(required_cur)
                 required_cur.execute(
                     "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS error_class TEXT, "
                     "ADD COLUMN IF NOT EXISTS error_stack JSONB"
@@ -2342,22 +2362,7 @@ def ensure_jobs_rls_policies_pg(db_url: str, *, _connection: Any | None = None) 
                             _sql.Identifier(role),
                         )
                     )
-                    cur.execute(
-                        _sql.SQL("GRANT EXECUTE ON FUNCTION {}.jobs_vector_ready(text,text,text) TO {}").format(
-                            _sql.Identifier(schema_name), role_identifier
-                        )
-                    )
-                    for resource_table in (
-                        "job_resource_heads", "job_resource_request_receipts",
-                        "workspace_vector_attempts", "workspace_vector_epochs", "workspace_vector_capabilities",
-                    ):
-                        cur.execute(
-                            _sql.SQL("GRANT INSERT ON TABLE {}.{} TO {}").format(
-                                _sql.Identifier(schema_name),
-                                _sql.Identifier(resource_table),
-                                _sql.Identifier(role),
-                            )
-                        )
+                    _grant_dedicated_job_access(cur, schema_name, role)
                 except _JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS:
                     pass
 

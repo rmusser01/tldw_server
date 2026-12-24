@@ -175,7 +175,12 @@ from .pg_migrations import (
     slides_archive_projection_ready_pg,
 )
 from .resource_contracts import RESOURCE_METADATA_FIELDS, ResourceAdmission, ResourceAdmissionRequest, ResourceAttempt
-from .resource_policy import reject_reserved_queue, reject_resource_required, validate_resource_command
+from .resource_policy import (
+    reject_dedicated_work,
+    reject_reserved_queue,
+    reject_resource_required,
+    validate_resource_command,
+)
 from .tracing import job_span
 
 if TYPE_CHECKING:
@@ -4066,8 +4071,7 @@ class JobManager:
         ``create_job`` delegates here and maps only the final typed outcome to
         its legacy dict/exception contract.
         """
-        reject_resource_required(domain, job_type)
-        reject_reserved_queue(queue)
+        reject_dedicated_work(domain, job_type, queue)
         cancellable_upload = job_uuid is not None and isinstance(payload, dict) and bool(payload.get("upload_batch_id"))
         if cancellable_upload and (
             domain != "media_ingest"
@@ -8597,9 +8601,7 @@ class JobManager:
                             and str(stored_uuid or "") != str(expected_uuid)
                         ):
                             return False
-                        if mutation.vector_phase(int(job_id)) is not None:
-                            return False
-                        if not mutation.worker_allowed(int(job_id), worker_id, lease_id, expected_uuid):
+                        if not mutation.completion_allowed(int(job_id), worker_id, lease_id, expected_uuid):
                             return False
                         st = str(base.get("status"))
                         ct = base.get("completion_token")
@@ -8892,9 +8894,7 @@ class JobManager:
                         and str(stored_uuid or "") != str(expected_uuid)
                     ):
                         return False
-                    if mutation.vector_phase(int(job_id)) is not None:
-                        return False
-                    if not mutation.worker_allowed(int(job_id), worker_id, lease_id, expected_uuid):
+                    if not mutation.completion_allowed(int(job_id), worker_id, lease_id, expected_uuid):
                         return False
                     st = str(base.get("status"))
                     ct = base.get("completion_token")
