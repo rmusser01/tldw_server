@@ -58,7 +58,7 @@ async def _access(
     if not allow_paid:
         return _Access(live, writable, None, None, "vector_refresh_required")
     try:
-        route = await policy.resolve_approved_route(live)
+        route = await policy.resolve_approved_route(live, refresh=False)
     except (RuntimeError, ValueError, PermissionError):
         return _Access(live, writable, None, None, "vector_route_unavailable")
     if not writable or manager is None:

@@ -177,11 +177,12 @@ def embedding_deployment_revision() -> str:
         raise_detached_error(RuntimeError(_UNAVAILABLE))
 
 
-async def _refresh_policy() -> bytes:
+async def _refresh_policy(*, refresh: bool = True) -> bytes:
     """Refresh standalone worker policy and derive the key off the event loop."""
     try:
         signing_key = await asyncio.to_thread(derive_hmac_key)
-        await overrides.refresh_llm_provider_overrides(force=True)
+        if refresh:
+            await overrides.refresh_llm_provider_overrides(force=True)
         return signing_key
     except _BOUNDARY_ERRORS:
         raise_detached_error(RuntimeError(_UNAVAILABLE))
@@ -195,8 +196,12 @@ def _checked_deployment(owner: int, signing_key: bytes) -> tuple[ApprovedRoute, 
         raise_detached_error(RuntimeError(_UNAVAILABLE))
 
 
-async def resolve_approved_route(principal: AuthPrincipal) -> ApprovedRoute:
-    """Read the active exact retrieval target without a provider probe or quota spend."""
+async def resolve_approved_route(principal: AuthPrincipal, *, refresh: bool = True) -> ApprovedRoute:
+    """Read the active exact retrieval target without a provider probe or quota spend.
+
+    A polled read passes refresh=False and uses the periodically refreshed policy
+    snapshot. Its offer authorizes nothing: admission and dispatch refresh first.
+    """
     if (
         not isinstance(principal, AuthPrincipal)
         or principal.kind not in {"user", "api_key"}
@@ -204,7 +209,7 @@ async def resolve_approved_route(principal: AuthPrincipal) -> ApprovedRoute:
         or principal.user_id <= 0
     ):
         raise RuntimeError(_UNAVAILABLE)
-    route, _, _ = _checked_deployment(principal.user_id, await _refresh_policy())
+    route, _, _ = _checked_deployment(principal.user_id, await _refresh_policy(refresh=refresh))
     return route
 
 
