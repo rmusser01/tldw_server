@@ -492,7 +492,9 @@ class Runner:
         self.plan, self.config, self.directory = plan, plan["config"], directory
         self.fetch, self.resume, self.retry_operations = fetch, resume, set(retry_operations or ())
         self.events, self.lock = [], None
-        self.secrets = [value for key, value in os.environ.items() if value and SECRET_FIELD.search(key)]
+        # Ordinary settings carry such names too (ACCESS_TOKEN_EXPIRE_MINUTES=30): a number or a word is no secret.
+        self.secrets = [value for key, value in os.environ.items() if SECRET_FIELD.search(key)
+                        and (len(value) >= 16 or len(value) >= 8 and not value.isalpha() and not value.isdecimal())]
         self.headers = {}
         for setting, header in (("api_key_env", "X-API-KEY"), ("jwt_env", "Authorization")):
             name = self.config["api"].get(setting)
@@ -515,6 +517,10 @@ class Runner:
                 value = value.replace(secret, "[REDACTED]")
         return value
 
+    def recorded(self, value: Any) -> Any:
+        """Return a value as a saved file gives it back."""
+        return json.loads(encoded(self.redact(value)))
+
     def __enter__(self):
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         for name in (".lock", "manifest.json", "attempts.jsonl", "evidence"):
@@ -524,7 +530,7 @@ class Runner:
             fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             manifest = self.directory / "manifest.json"
             if manifest.exists():
-                if not self.resume or json.loads(manifest.read_text()) != self.plan:
+                if not self.resume or json.loads(manifest.read_text()) != self.recorded(self.plan):
                     raise ValueError("Existing run identity differs; use the original config/revision and resume")
                 journal = self.directory / "attempts.jsonl"
                 self.events = [json.loads(line) for line in journal.read_text().splitlines()] if journal.exists() else []
@@ -544,6 +550,8 @@ class Runner:
                             target = (self.directory / event[key]).resolve()
                             if not target.is_relative_to(self.directory.resolve()) or not target.is_file():
                                 raise ValueError("Invalid saved evidence path")
+                            if event.get("sha256", {}).get(key, digest(target.read_bytes())) != digest(target.read_bytes()):
+                                raise ValueError(f"Saved evidence changed after it was recorded: {event[key]}")
             else:
                 if self.resume:
                     raise ValueError("Cannot resume a missing manifest")
@@ -597,15 +605,23 @@ class Runner:
             raise ValueError("Evidence path escaped the run directory")
         return json.loads(path.read_text())["body"]
 
+    def position(self, event: dict) -> int:
+        """Return where the journal holds an attempt."""
+        key = (event["operation_id"], event["attempt"])
+        return max(index for index, row in enumerate(self.events) if (row["operation_id"], row["attempt"]) == key)
+
     def request(self, operation_id: str, stage: str, method: str, path: str, *, body: Any = None, metadata: dict | None = None,
-                context_evidence: dict | None = None, checks: Callable | None = None, binary: bool = False, local: Callable | None = None) -> dict:
+                context_evidence: dict | None = None, checks: Callable | None = None, binary: bool = False, local: Callable | None = None,
+                after: dict | None = None) -> dict:
         """Dispatch once, retaining responses before checks; uncertain work requires explicit retry."""
         previous = [row for row in self.events if row["operation_id"] == operation_id]
         if previous and operation_id not in self.retry_operations:
             last = previous[-1]
             if last["event"] == "started" or last.get("outcome") == "unknown":
                 raise UnsafeResume(f"Unknown outcome for {operation_id}; reconcile it before explicit --retry-operation")
-            return last
+            # What was saved before its input was retried belongs to the earlier input.
+            if after is None or self.position(after) < self.position(last):
+                return last
         self.retry_operations.discard(operation_id)
         attempt = max((row["attempt"] for row in previous), default=0) + 1
         stem = f"evidence/{digest(operation_id.encode())[:20]}-{attempt}"
@@ -650,6 +666,8 @@ class Runner:
                     "http_status": status, "response_path": response_path, "checks": result_checks}
         if artifact_path:
             finished["artifact_path"] = artifact_path
+        finished["sha256"] = {key: digest((self.directory / finished[key]).read_bytes())
+                              for key in ("request_path", "response_path", "artifact_path") if key in finished}
         if "payload" in locals() and isinstance(payload, dict):
             for key in ("job_id", "artifact_id"):
                 if payload.get(key) is not None:
@@ -813,7 +831,7 @@ class Runner:
         stage = "qa_repair_verification" if answer["stage"] == "qa_repair" else "qa_verification"
         operation = stage.replace("_", "-")
         return self.request(f"{operation}:{model['key']}:{answer['case_id']}:{answer['context']}", stage, "POST",
-            "/api/v1/research-workspace/citations/verify", body=body, metadata={key: answer[key] for key in ("case_id", "model_key", "context")}, checks=checks)
+            "/api/v1/research-workspace/citations/verify", body=body, metadata={key: answer[key] for key in ("case_id", "model_key", "context")}, checks=checks, after=answer)
 
     def fixed_claim_body(self, case: dict, model: dict, evidence: list[dict]) -> dict:
         """Apply the configured verifier identity to exact fixed-claim locators."""
@@ -913,7 +931,7 @@ class Runner:
         original = self.body(answer)["choices"][0]["message"]["content"]
         identity = "{model_key}:{case_id}:{context}".format(**answer)
         common = {"metadata": {key: answer[key] for key in ("case_id", "model_key", "context")},
-                  "context_evidence": evidence}
+                  "context_evidence": evidence, "after": verification}
         flagged = flagged_sentences(report)
         # Only a length, coverage or citation-placement defect needs a whole new draft.
         rewrite = flagged and issues == repair_issues({}, metrics, report)
@@ -943,7 +961,7 @@ class Runner:
             return None
         # Journal the spliced answer so verification and review read it like any other revision.
         content = json.dumps(revised(self.body(event)), ensure_ascii=False)
-        return self.request(f"qa-repair:{identity}", "qa_repair", "LOCAL", "sentence-rewrite", checks=checks, **common,
+        return self.request(f"qa-repair:{identity}", "qa_repair", "LOCAL", "sentence-rewrite", checks=checks, **{**common, "after": event},
             local=lambda: {"choices": [{"finish_reason": "stop", "message": {"content": content}}]})
 
     def freeze_briefs(self) -> dict:

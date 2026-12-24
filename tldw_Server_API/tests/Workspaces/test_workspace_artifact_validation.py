@@ -305,3 +305,17 @@ def test_export_exempts_only_exact_rendered_source_quotes(tail):
             export_workspace_artifact_version(artifact, export_format="md")
     else:
         assert quote in export_workspace_artifact_version(artifact, export_format="md")["content"]
+
+
+@pytest.mark.parametrize("position", ["middle", "end"])
+@pytest.mark.parametrize("saved_format", ["earlier", "current"])
+def test_export_accepts_a_footnote_in_a_source_quote_anywhere_in_the_text(position, saved_format):
+    quote = "The board agreed. [12]\n\nIt met in May. [13]"
+    rendered = "  > " + (quote.replace("\n", "\n  > ") if saved_format == "current" else quote)
+    analysis = {"sections": [{"content": "Fact [E1.1.1]", "batches": [{"evidence": [{"id": "E1.1.1", "quote": quote}]}]}]}
+    artifact = {"review_state": "accepted", "content": f"Fact [E1.1.1]\n\n{rendered}" + ("\n\nEnd." if position == "middle" else ""),
+                "version_metadata": {"workspaceClient": {"data": {"sectionAnalysis": analysis}}}}
+    assert "[13]" in export_workspace_artifact_version(artifact, export_format="md")["content"]
+    artifact["content"] += "\n\nUnmatched [E2.5]"
+    with pytest.raises(WorkspaceArtifactExportStateError, match="workspace_artifact_unresolved_citation"):
+        export_workspace_artifact_version(artifact, export_format="md")

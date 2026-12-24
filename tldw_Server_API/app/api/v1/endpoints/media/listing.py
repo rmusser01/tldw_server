@@ -46,6 +46,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
 )
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.session import MediaDbSession
 from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import exception_type_for_log
+from tldw_Server_API.app.core.Media.page_provenance import without_page_map
 from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Utils.metadata_utils import normalize_safe_metadata
 
@@ -866,7 +867,7 @@ async def search_by_metadata(
             sm = r.get("safe_metadata")
             if isinstance(sm, str):
                 try:
-                    r["safe_metadata"] = _json.loads(sm)
+                    r["safe_metadata"] = without_page_map(_json.loads(sm))
                 except _MEDIA_LISTING_COERCE_EXCEPTIONS:
                     r["safe_metadata"] = None
 
@@ -1017,7 +1018,7 @@ async def get_by_identifier(
             sm = r.get("safe_metadata")
             if isinstance(sm, str):
                 try:
-                    r["safe_metadata"] = _json.loads(sm)
+                    r["safe_metadata"] = without_page_map(_json.loads(sm))
                 except _MEDIA_LISTING_COERCE_EXCEPTIONS:
                     r["safe_metadata"] = None
 

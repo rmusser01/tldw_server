@@ -213,7 +213,7 @@ export type MarkdownVariant = "message" | "document" | "compact"
 
 type CompatibilityBlock = { host: HTMLDivElement; source: HTMLTableElement | HTMLPreElement }
 
-function collectCompatibilityBlocks(root: HTMLDivElement): CompatibilityBlock[] {
+function collectCompatibilityBlocks(root: HTMLDivElement, previous: CompatibilityBlock[]): CompatibilityBlock[] {
   for (const code of root.querySelectorAll("code")) {
     if (!code.closest("pre")) code.classList.add(...INLINE_CODE_CLASSES.split(" "))
   }
@@ -225,9 +225,13 @@ function collectCompatibilityBlocks(root: HTMLDivElement): CompatibilityBlock[] 
       const code = source.firstElementChild
       if (source.childNodes.length !== 1 || code?.localName !== "code" || code.childElementCount) continue
     }
-    const host = root.ownerDocument.createElement("div")
-    source.replaceWith(host)
-    blocks.push({ host, source })
+    // An unchanged block keeps its host and source, so its copy and layout state survive streaming.
+    const earlier = previous[blocks.length]
+    const block = earlier?.source.isEqualNode(source)
+      ? earlier
+      : { host: root.ownerDocument.createElement("div"), source }
+    source.replaceWith(block.host)
+    blocks.push(block)
   }
   return blocks
 }
@@ -247,10 +251,9 @@ function CompatibilityMarkdown({
   const attach = React.useCallback((root: HTMLDivElement | null) => {
     if (!root) {
       mounted.current.forEach(({ host, source }) => host.replaceWith(source))
-      mounted.current = []
       return
     }
-    const next = /<(?:code|table)\b/.test(markup.__html) ? collectCompatibilityBlocks(root) : []
+    const next = /<(?:code|table)\b/.test(markup.__html) ? collectCompatibilityBlocks(root, mounted.current) : []
     mounted.current = next
     setBlocks(previous => previous.length || next.length ? next : previous)
   }, [markup])

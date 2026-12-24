@@ -12,6 +12,7 @@ import mimetypes
 import os
 import sqlite3
 import time
+from bisect import bisect_left, bisect_right
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
@@ -39,6 +40,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError a
 from tldw_Server_API.app.core.DB_Management.DB_Manager import mark_media_as_processed
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     create_media_database,
+    get_media_by_id,
     get_media_by_url,
     get_media_repository,
 )
@@ -826,6 +828,8 @@ _CHUNK_CONSISTENCY_SKIP_DB_MESSAGE_MARKERS = (
     "already exists",
     "url canonicalized",
 )
+# The writer ends its message this way when the saved text is this upload's text.
+SAVED_TEXT_DB_MESSAGE_ENDINGS = ("' added.", "' updated to new version.", "' is already up-to-date.")
 
 _METADATA_COMMON_TYPED_KEYS: dict[str, tuple[type, ...]] = {
     "title": (str,),
@@ -2807,6 +2811,29 @@ def determine_add_media_final_status(results: list[dict[str, Any]]) -> int:
     return status.HTTP_207_MULTI_STATUS
 
 
+def _kept_existing_item(result: dict[str, Any]) -> bool:
+    """Tell a result for an item that kept its earlier text from one that saved this upload."""
+    message = str(result.get("db_message") or "")
+    if message.endswith(SAVED_TEXT_DB_MESSAGE_ENDINGS):
+        return False
+    return str(result.get("status")).lower() == "skipped" or _skip_chunk_consistency_for_db_message(message)
+
+
+def _is_source_of_kept_item(
+    db: MediaDatabase, result: dict[str, Any], source_file: FilePath, temp_dir: FilePath,
+) -> bool:
+    """Only the file that a kept item's text came from may become its original."""
+    digest, _ = _compute_source_hash_safe(source_file, temp_dir)
+    original = db.get_media_file(result["db_id"], "original")
+    media = get_media_by_id(db, result["db_id"]) or {}
+    known = original.get("checksum") if original else media.get("source_hash")
+    if original or known:
+        return digest is not None and known == digest
+    # Items saved before uploads recorded their hash: the same text is the best proof left.
+    content = result.get("content")
+    return isinstance(content, str) and hashlib.sha256(content.encode()).hexdigest() == media.get("content_hash")
+
+
 async def store_original_files(
     *,
     results: list[dict[str, Any]],
@@ -2825,7 +2852,7 @@ async def store_original_files(
         result
         for result in results
         if result.get("db_id")
-        and str(result.get("status")).lower() in {"success", "warning"}
+        and str(result.get("status")).lower() in {"success", "warning", "skipped"}
         and result.get("input_ref") not in url_list
     ]
     for result in eligible:
@@ -2867,6 +2894,15 @@ async def store_original_files(
                 logger.warning(
                     "Original file not found for storage: {}",
                     source_path,
+                )
+                continue
+
+            if _kept_existing_item(result) and not await asyncio.to_thread(
+                _is_source_of_kept_item, db, result, source_file, temp_dir_path,
+            ):
+                _ensure_warnings_list(result).append(
+                    "This item already exists, so its text and original file were not changed. "
+                    "To use this file instead, upload it again with overwrite turned on."
                 )
                 continue
 
@@ -2966,7 +3002,8 @@ async def store_original_files(
 
     for result in eligible:
         if result.get("original_file_stored") is False:
-            result["status"] = "Warning"
+            if str(result["status"]).lower() != "skipped":
+                result["status"] = "Warning"
             if not any("original" in str(warning).lower() for warning in result.get("warnings") or []):
                 _ensure_warnings_list(result).append("Original file was not retained; text was saved.")
 
@@ -5077,6 +5114,7 @@ async def process_document_like_item(
     *,
     file_validator: Any | None = None,
     process_document_content: Callable[..., Any] | None = None,
+    initial_version_uuid: str | None = None,
 ) -> dict[str, Any]:
     """
     Core helper that handles download/prep, processing, and DB persistence for
@@ -5801,6 +5839,10 @@ async def process_document_like_item(
             email_tenant_id=email_tenant_id,
             loop=loop,
             claims_context=claims_context,
+            source_hash=None if is_url or processing_filepath is None else (
+                await asyncio.to_thread(_compute_source_hash_safe, processing_filepath, FilePath(temp_dir))
+            )[0],
+            initial_version_uuid=initial_version_uuid,
         )
     else:
         final_result["db_message"] = "DB operation skipped (processing failed)."
@@ -5866,6 +5908,8 @@ def _build_document_chunk_rows(
 
     chunks_for_sql: list[dict[str, Any]] = []
     page_map = page_map_for_content(safe_metadata, content)
+    page_starts = [page["start_char"] for page in page_map]
+    page_ends = [page["end_char"] for page in page_map]
     for item in flat_chunks:
         meta = item.get("metadata") or {}
         chunk_type = (
@@ -5876,9 +5920,12 @@ def _build_document_chunk_rows(
             small_meta["ancestry_titles"] = meta.get("ancestry_titles")
         if meta.get("section_path"):
             small_meta["section_path"] = meta.get("section_path")
-        page_spans = page_spans_for_range(
-            page_map, meta.get("start_offset"), meta.get("end_offset"),
-        )
+        start, end = meta.get("start_offset"), meta.get("end_offset")
+        # Look only at the pages that the chunk can touch: a book has thousands of both.
+        nearby = page_map[bisect_right(page_ends, start) : bisect_left(page_starts, end)] if (
+            type(start) is int and type(end) is int
+        ) else []
+        page_spans = page_spans_for_range(nearby, start, end)
         if page_spans:
             small_meta["page_number"] = page_spans[0]["page_number"]
             small_meta["page_spans"] = page_spans
@@ -5909,9 +5956,7 @@ def _persist_doc_media_with_visuals(
     with worker_db.transaction() if visual_scan else contextlib.nullcontext():
         media_id_local, media_uuid_local, db_message_local = media_writer.add_media_with_keywords(**db_add_kwargs)
         # A deduplication or URL-canonicalization receipt can carry an existing media id.
-        if visual_scan and media_id_local and str(db_message_local).endswith(
-            ("' added.", "' updated to new version.", "' is already up-to-date.")
-        ):
+        if visual_scan and media_id_local and str(db_message_local).endswith(SAVED_TEXT_DB_MESSAGE_ENDINGS):
             from tldw_Server_API.app.core.Ingestion_Media_Processing.visual_ingestion import (
                 persist_visual_documents_from_analysis,
             )
@@ -5940,6 +5985,8 @@ async def persist_doc_item_and_children(
     loop: Any,
     claims_context: dict[str, Any] | None,
     email_tenant_id: str | None = None,
+    source_hash: str | None = None,
+    initial_version_uuid: str | None = None,
 ) -> None:
     """
     Persist a single document/email item (and any children) produced by the /add
@@ -6112,12 +6159,13 @@ async def persist_doc_item_and_children(
                 "prompt": getattr(form_data, "custom_prompt", None),
                 "analysis_content": analysis_for_db,
                 "safe_metadata": safe_metadata_json,
-                "source_hash": source_hash_for_db,
+                "source_hash": source_hash or source_hash_for_db,
                 "transcription_model": model_used,
                 "author": author_for_db,
                 "overwrite": getattr(form_data, "overwrite_existing", False),
                 "chunk_options": resolved_chunk_options,
                 "chunks": chunks_for_sql,
+                **({"initial_version_uuid": initial_version_uuid} if initial_version_uuid is not None else {}),
             }
 
             def _db_worker() -> Any:

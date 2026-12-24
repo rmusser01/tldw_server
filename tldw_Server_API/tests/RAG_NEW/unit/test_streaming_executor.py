@@ -96,6 +96,43 @@ async def test_request_deadline_stops_heartbeat_retrieval(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("slow_on,last", [("delta", "error"), ("complete", "complete")])
+async def test_deadline_reaches_a_slow_reader_as_the_only_final_event(slow_on, last):
+    """The deadline must not cancel the reader while it handles an event."""
+    request = _resolved_request()
+    request.payload["timeout_seconds"] = 0.5
+
+    async def retrieve(**kwargs):
+        return UnifiedSearchResult(query="stream query", documents=[])
+
+    async def generate(context, **kwargs):
+        async def answer():
+            yield "first part"
+            if slow_on == "delta":
+                await asyncio.sleep(30)
+
+        context.stream_generator = answer()
+        context.metadata = {}
+        return context
+
+    async def late_claims():
+        await asyncio.sleep(30)
+
+    tasks = {asyncio.ensure_future(late_claims())} if slow_on == "complete" else set()
+    events = []
+    async for event in stream_rag_events(
+        resolved_request=request, retrieval_plan=_retrieval_plan(), standard_pipeline=retrieve,
+        extra_context={"generate_streaming_response": generate, "claims_tasks": tasks},
+    ):
+        events.append(event)
+        if event["type"] == slow_on:
+            await asyncio.sleep(0.7)
+
+    assert [event["type"] for event in events if event["type"] in {"complete", "error"}] == [last]
+    assert events[-1]["type"] == last
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("with_progress", [False, True])
 async def test_slow_retrieval_emits_keepalive_and_preserves_result(monkeypatch, with_progress):
     monkeypatch.setattr(streaming_executor, "_RETRIEVAL_HEARTBEAT_SECONDS", 0.01, raising=False)

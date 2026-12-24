@@ -16,8 +16,22 @@ export type ClaimVerification = {
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value)
 const statuses = new Set(["supported", "unsupported", "contradicted", "uncited", "not_checked", "error"])
 // Match the server's bounded numeric location annotation; unknown suffixes remain citation IDs.
-const PDF_LOCATION_CITATION = /^(?:Source )?([1-9][0-9]*)[ \t]*,[ \t]*PDF pp?\.[ \t]*[1-9][0-9]*(?:[ \t]*[-–][ \t]*[1-9][0-9]*)?(?:[ \t]*[,;][ \t]*printed pp?\.[ \t]*[1-9][0-9]*(?:[ \t]*[-–][ \t]*[1-9][0-9]*)?)?$/
+const PDF_LOCATION_CITATION = /^(?:Source )?([1-9][0-9]*)[ \t]*,[ \t]*PDF pp?\.[ \t]*([1-9][0-9]*)(?:[ \t]*[-–][ \t]*([1-9][0-9]*))?(?:[ \t]*[,;][ \t]*printed pp?\.[ \t]*([1-9][0-9]*)(?:[ \t]*[-–][ \t]*([1-9][0-9]*))?)?$/
 const LEGACY_PDF_LOCATION_CITATION = /^(?:Source )?([1-9][0-9]*)[ \t]*,[ \t]*PDF pp?\.[ \t]*[1-9][0-9]*(?:[ \t]*[-–][ \t]*[1-9][0-9]*)?(?:[ \t]*;[ \t]*printed pp?\.[ \t]*[1-9][0-9]*(?:[ \t]*[-–][ \t]*[1-9][0-9]*)?)?$/
+/** Match the server: only a page outside every known page of the cited text is wrong. */
+const wrongPage = ([, , first, last, printed, printedLast]: RegExpExecArray, receipt: unknown): boolean => {
+  const spans = record(receipt) ? receipt.page_spans : undefined
+  if (!Array.isArray(spans) || !spans.length || !spans.every(record)) return false
+  const outside = (pages: unknown[], from: string, to = from) => {
+    // "112–13" ends at page 113.
+    const end = Number(from.slice(0, Math.max(0, from.length - to.length)) + to)
+    return pages.every(page => Number(page) < Number(from) || Number(page) > end)
+  }
+  const numbers = spans.map(span => span.page_number)
+  const labels = spans.map(span => span.printed_page_label)
+  return (numbers.every(count) && outside(numbers, first, last)) ||
+    (printed !== undefined && labels.every(label => /^[0-9]{1,9}$/.test(String(label))) && outside(labels, printed, printedLast))
+}
 const count = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0
 export const claimTextHash = (text: string) => bytesToHex(sha256(utf8ToBytes(text)))
 
@@ -51,11 +65,14 @@ export function readClaimVerification(value: unknown, text?: string): ClaimVerif
         characters.slice(item.start, item.end).join("") !== item.text) return null
       ids.add(item.id)
       cursor = item.end
+      let misplaced = false
       const cited = [...new Set(Array.from(item.text.matchAll(/\[([^\]\n]+)\]/g), (match: RegExpMatchArray) => {
         const group = match[1].trim()
         const located = PDF_LOCATION_CITATION.exec(group)
+        misplaced ||= located !== null && wrongPage(located, evidence[located[1]])
         return located ? [located[1]] : group.split(",").map(id => id.trim().replace(/^Source /, ""))
       }).flat())]
+      if (misplaced && item.status === "supported") return null
       const unavailable = ["not_checked", "error"].includes(item.status) && item.evidence_ids.length === 0
       if (!unavailable && JSON.stringify(cited) !== JSON.stringify(item.evidence_ids)) {
         // Retain historical parser failures without granting them evaluated status.

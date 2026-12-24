@@ -171,6 +171,52 @@ describe("useSpeechRecognition", () => {
     expect(onEnd).toHaveBeenLastCalledWith(true)
   })
 
+  const pause = () => {
+    recognitionInstance?.onerror?.(Object.assign(new Event("error"), { error: "no-speech" }))
+    recognitionInstance?.onend?.()
+  }
+
+  it("keeps listening through a pause in speech while auto-stop is off, without looping", () => {
+    installSpeechRecognition()
+    const onEnd = vi.fn()
+    const onError = vi.fn()
+    const { result } = renderHook(() => useSpeechRecognition({ onEnd, onError }))
+    act(() => result.current.start())
+    act(() => {
+      vi.advanceTimersByTime(5000)
+      pause()
+    })
+    expect(recognitionInstance?.start).toHaveBeenCalledTimes(2)
+    expect(result.current.isListening).toBe(true)
+    expect(onError).not.toHaveBeenCalled()
+    expect(onEnd).not.toHaveBeenCalled()
+
+    act(() => recognitionInstance?.onresult?.(makeResultEvent("next words")))
+    expect(result.current.transcript).toBe("next words")
+
+    // A browser that reports silence at once would otherwise restart without end.
+    act(pause)
+    expect(recognitionInstance?.start).toHaveBeenCalledTimes(2)
+    expect(result.current.isListening).toBe(false)
+    expect(onError).toHaveBeenCalledOnce()
+    expect(onEnd).toHaveBeenCalledExactlyOnceWith(false)
+  })
+
+  it("ends a session that hears nothing when auto-stop is on, without submitting", () => {
+    installSpeechRecognition()
+    const onEnd = vi.fn()
+    const onError = vi.fn()
+    const { result } = renderHook(() => useSpeechRecognition({ onEnd, onError, autoStop: true }))
+    act(() => result.current.start())
+    act(() => {
+      vi.advanceTimersByTime(5000)
+      pause()
+    })
+    expect(result.current.isListening).toBe(false)
+    expect(onError).toHaveBeenCalledOnce()
+    expect(onEnd).toHaveBeenCalledExactlyOnceWith(false)
+  })
+
   it("cleans up recognition listeners and stops capture on unmount", () => {
     installSpeechRecognition()
     const { result, unmount } = renderHook(() => useSpeechRecognition())

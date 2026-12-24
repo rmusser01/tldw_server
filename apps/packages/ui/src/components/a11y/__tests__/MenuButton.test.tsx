@@ -1,5 +1,5 @@
 import React from "react"
-import { ConfigProvider } from "antd"
+import { ConfigProvider, Modal } from "antd"
 import { act, createEvent, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, onTestFinished, vi } from "vitest"
@@ -190,6 +190,23 @@ describe("MenuButton", () => {
     await waitFor(() => expect(item).toHaveFocus())
     await user.keyboard("{Escape}")
     expect(trigger).toHaveFocus()
+  })
+
+  it("keeps the menu clickable inside an Ant modal, whose dialog ignores the pointer", async () => {
+    const user = userEvent.setup()
+    const select = vi.fn()
+    render(
+      <Modal open title="Settings">
+        <MenuButton menu={{ ...menu, onClick: select }}>
+          {props => <button {...props} type="button">Actions</button>}
+        </MenuButton>
+      </Modal>
+    )
+    await user.click(screen.getByRole("button", { name: "Actions" }))
+    const item = await screen.findByRole("menuitem", { name: "Available" })
+    expect(screen.getByRole("dialog", { name: "Settings" })).toContainElement(item)
+    await user.click(item)
+    expect(select).toHaveBeenCalledOnce()
   })
 
   it.each([false, true])("preserves client portals and explicit overrides (override: %s)", async override => {

@@ -26,6 +26,7 @@ from loguru import logger
 # Unified audit service
 from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import get_audit_service_for_user
 from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
+from tldw_Server_API.app.api.v1.API_Deps.storage_quota_guard import guard_storage_quota
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal, is_single_user_principal
 from tldw_Server_API.app.core.Audit.unified_audit_service import AuditContext, AuditEventType
 from tldw_Server_API.app.core.Chatbooks.openwebui_hydration_jobs import (
@@ -783,7 +784,7 @@ async def continue_chatbook_export(
 @router.post(
     "/import",
     response_model=ImportChatbookResponse,
-    dependencies=[Depends(rbac_rate_limit("chatbooks.import"))],
+    dependencies=[Depends(rbac_rate_limit("chatbooks.import")), Depends(guard_storage_quota)],
 )
 async def import_chatbook(
     background_tasks: BackgroundTasks,

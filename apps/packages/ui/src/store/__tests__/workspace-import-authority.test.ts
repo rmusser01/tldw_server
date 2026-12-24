@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { useWorkspaceStore, workspacePersistWriterInternals } from '../workspace'
 import { bindWorkspaceArtifactOrigin, hasWorkspaceArtifactOrigin, hasWorkspaceArtifactOriginEvidence } from '../workspace-artifact-codec'
 import type { GeneratedArtifact } from '@/types/workspace'
-import { bindImportedWorkspaceChat } from '@/utils/workspace-chat-import'
+import { bindImportedWorkspaceChat, remapImportedWorkspaceChat } from '@/utils/workspace-chat-import'
 import { prepareLegacyWorkspaceImport } from '../workspace-import-authority'
 
 const artifact = (): GeneratedArtifact => ({
@@ -126,6 +126,26 @@ describe('workspace import authority', () => {
     const id = useWorkspaceStore.getState().importWorkspaceBundle(bundle, { identity, verifiedCanonicalScopeKey: 'destination-account' })
     expect(id).toBe(identity.id)
     expect(useWorkspaceStore.getState().getWorkspaceChatSession(identity.id)?.serverChatId).toBe('destination-chat')
+  })
+
+  it('exports a usable conversation after a message in the middle was deleted', async () => {
+    const state = useWorkspaceStore.getState()
+    const row = (id: string, isBot: boolean, parentMessageId: string | null) =>
+      ({ id, isBot, role: isBot ? 'assistant' as const : 'user' as const, name: isBot ? 'AI' : 'You', message: id, sources: [], parentMessageId, createdAt: 1_700_000_000_000 })
+    state.saveWorkspaceChatSession(state.workspaceId, { historyId: null, serverChatId: null, history: [],
+      messages: [row('question', false, null), row('follow-up', false, 'deleted-answer'), row('second-answer', true, 'follow-up')] })
+    const session = useWorkspaceStore.getState().exportWorkspaceBundle()!.workspace.chatSession!
+    expect(session.messages.map(message => message.parentMessageId)).toEqual([null, 'question', 'follow-up'])
+    expect(() => remapImportedWorkspaceChat(session)).not.toThrow()
+  })
+
+  it('says why a snapshot from an older version is refused', () => {
+    const bundle = bundleWith([])
+    bundle.workspace.chatSession = { historyId: null, serverChatId: null, history: [],
+      messages: [{ id: 'a', isBot: false, name: 'You', message: 'Question', sources: [], parentMessageId: 'missing' }] }
+    const before = useWorkspaceStore.getState().workspaceId
+    expect(() => useWorkspaceStore.getState().importWorkspaceBundle(bundle)).toThrow('unresolved message parent')
+    expect(useWorkspaceStore.getState().workspaceId).toBe(before)
   })
 
   it.each(['unverified', 'serialized', 'other-account', 'changed-payload'])('refuses %s destination chat authority without changing the current workspace', kind => {

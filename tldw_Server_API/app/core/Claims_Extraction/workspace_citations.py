@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from typing import Any
 
 from tldw_Server_API.app.core.Claims_Extraction.citation_scope_checks import SOURCE_RELATIONSHIPS
 from tldw_Server_API.app.core.Media.navigation import load_navigation_sections
-from tldw_Server_API.app.core.Media.page_provenance import page_spans_for_range, resolve_navigation_span
+from tldw_Server_API.app.core.Media.page_provenance import navigation_span_resolver, page_spans_for_range
 from tldw_Server_API.app.core.Research_Workspace.section_attribution import (
     build_section_attribution_contexts,
     contributor_heading,
@@ -25,8 +26,9 @@ def _attribution_context(
     by_id = {node.get("id"): node for node in nodes}
     if len(by_id) != len(nodes):
         return ""
-    spans = {node["id"]: resolve_navigation_span(node, nodes, snapshot.get("page_map"),
-        len(snapshot["content"]), content=snapshot["content"]) for node in nodes}
+    resolve = navigation_span_resolver(
+        nodes, snapshot.get("page_map"), len(snapshot["content"]), content=snapshot["content"])
+    spans = {node["id"]: resolve(node) for node in nodes}
     candidates = [node for node in nodes if (span := spans[node["id"]]) and span[0] <= start < end <= span[1]]
     selected = []
     for node in candidates:
@@ -115,7 +117,9 @@ async def resolve_workspace_citations(
         item = {"text": snapshot["content"][start:end], "source_id": source["id"], "media_id": media_id,
             "start_char": start, "end_char": end, "navigation_version": snapshot["navigation_version"],
             "page_spans": page_spans_for_range(snapshot.get("page_map"), start, end)}
-        context = _attribution_context(snapshot, source, start, end, heading_only=heading_only, binding=item)
+        # A long outline takes a while. Keep the event loop free for other requests.
+        context = await asyncio.to_thread(
+            _attribution_context, snapshot, source, start, end, heading_only=heading_only, binding=item)
         if context:
             item["attribution_context"] = context
         evidence[citation_id] = item

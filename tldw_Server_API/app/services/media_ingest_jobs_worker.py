@@ -29,7 +29,11 @@ from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.DB_Manager import mark_media_as_processed
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.DB_Management.media_db.api import create_media_database, get_media_by_id
+from tldw_Server_API.app.core.DB_Management.media_db.api import (
+    create_media_database,
+    get_active_document_version_uuid,
+    get_media_by_id,
+)
 from tldw_Server_API.app.core.DB_Management.media_db.errors import ConflictError
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.exceptions import DownloadError, LLMQuotaExceededError, NetworkError, RetryExhaustedError
@@ -45,6 +49,8 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.job_progress import
     pdf_job_progress,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.persistence import (
+    DUPLICATE_ANALYSIS_WARNING,
+    SAVED_TEXT_DB_MESSAGE_ENDINGS,
     PreparedMediaBatch,
     _enforce_and_record_media_bytes,
     find_duplicate_document_before_analysis,
@@ -270,8 +276,30 @@ def _is_skipped_existing_result(result_item: dict[str, Any]) -> bool:
     status = str(result_item.get("status") or "").strip().lower()
     if status in {"skipped", "duplicate", "skipped_existing"}:
         return True
-    message = str(result_item.get("db_message") or result_item.get("message") or "").lower()
+    message = str(result_item.get("db_message") or result_item.get("message") or "")
+    if message.endswith(SAVED_TEXT_DB_MESSAGE_ENDINGS):
+        return False  # The title in the message may hold the words below.
+    message = message.lower()
     return "already exists" in message or "duplicate" in message
+
+
+def _saved_by_earlier_attempt(job: dict[str, Any], db: Any, media_id: int, form_data: AddMediaForm) -> bool:
+    """Recognize the item that this job saved before it was interrupted."""
+    return (
+        bool(job.get("uuid"))
+        and str(form_data.media_type) not in {"audio", "video"}  # These do not record the job.
+        and get_active_document_version_uuid(db, media_id, 1) == str(job["uuid"])
+    )
+
+
+def _report_as_own_save(result_item: dict[str, Any]) -> None:
+    """Replace the duplicate notice on an item that this job saved itself."""
+    result_item["db_message"] = "Media saved by an earlier attempt of this job."
+    result_item["warnings"] = [
+        warning for warning in result_item.get("warnings") or [] if warning != DUPLICATE_ANALYSIS_WARNING
+    ] or None
+    if str(result_item.get("status")).lower() == "skipped":
+        result_item["status"] = "Warning" if result_item.get("original_file_stored") is False else "Success"
 
 
 def _is_failed_result(result_item: dict[str, Any]) -> bool:
@@ -777,16 +805,18 @@ async def _handle_job_in_scope(job: dict[str, Any], jm: JobManager, progress: _P
                         client_id=str(client_id),
                         user_id=int(user_id) if user_id.isdigit() else None,
                         cancel_check=cancel_check,
+                        # Lets a later attempt of this job recognize what this one saved.
+                        initial_version_uuid=str(job.get("uuid") or "").strip() or None,
                     )
                 results = [result]
 
             result_item = results[0] if results else {}
 
-            await store_original_files(
-                results=results, form_data=form_data, db=db, user_id=user_id,
-                temp_dir=temp_dir, url_list=[str(input_ref)] if source_kind == "url" else [],
-                saved_files_info=[{"path": source, "original_filename": input_ref}] if source_kind == "file" else [],
-            )
+        await store_original_files(
+            results=[result_item], form_data=form_data, db=db, user_id=user_id,
+            temp_dir=temp_dir, url_list=[str(input_ref)] if source_kind == "url" else [],
+            saved_files_info=[{"path": source, "original_filename": input_ref}] if source_kind == "file" else [],
+        )
 
         if cancel_check():
             raise _MediaIngestStopped()
@@ -799,8 +829,13 @@ async def _handle_job_in_scope(job: dict[str, Any], jm: JobManager, progress: _P
         if not publish_progress(90, "finalize") and is_pdf:
             raise _MediaIngestStopped()
         skipped = _is_skipped_existing_result(result_item)
+        needs_index = not skipped
+        if skipped and media_id is not None and _saved_by_earlier_attempt(job, db, int(media_id), form_data):
+            skipped = False
+            needs_index = (get_media_by_id(db, int(media_id)) or {}).get("vector_processing") != 1
+            _report_as_own_save(result_item)
 
-        if media_id is not None and not skipped and form_data.generate_embeddings:
+        if media_id is not None and needs_index and form_data.generate_embeddings:
             # PDF links are pinned to a media version. Publishing before the
             # readiness write lets that write immediately stale the outline.
             if is_pdf and not publish_progress(95, "embedding"):

@@ -251,3 +251,206 @@ def test_statutory_locators_are_not_boolean_expressions(locator):
     assert not _has_explicit_fts_syntax(f"What are the exceptions under {locator}?")
     for expr in ('"permit"', 'fee OR tax', '(permit)', 'title:water', 'fee*', 'NEAR(permit tax)', '(a OR b)'):
         assert _has_explicit_fts_syntax(f"{locator} {expr}")
+
+
+POLICY = "The Northern Directorate keeps supervision of the bureau and sets the carbon tax rate."
+
+
+def add_policy(database, *, title="Transport policy proposals", content=POLICY, stored_chunks=True):
+    chunks = [{"text": content, "start_char": 0, "end_char": len(content), "chunk_type": "text"}] if stored_chunks else None
+    media_id, _, _ = database.add_media_with_keywords(
+        title=title, media_type="document", content=content, keywords=[], chunks=chunks, owner_user_id=1,
+    )
+    return media_id
+
+
+def media_retriever(database, fts_level="chunk", **config):
+    return MediaDBRetriever(str(database.db_path), media_db=database, config=RetrievalConfig(
+        max_results=5, use_vector=False, fts_level=fts_level, **config,
+    ))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("question", [
+    "How will supervision of the bureau change? See https://example.org/x",
+    "How does std::vector relate to supervision of the bureau?",
+    "Re:supervision of the bureau",
+    "supervision?",
+    "unknownfield:supervision",
+    "NOT sure what supervision means",
+    'What does the " mean for supervision?',
+])
+async def test_text_that_resembles_search_syntax_does_not_fail_the_search(media_database, question):
+    add_policy(media_database)
+    assert [doc.content for doc in await media_retriever(media_database).retrieve(question)] == [POLICY]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", ["???", '"', '""', "()", "* ^", "foo.bar", "https://example.org/x"])
+async def test_text_without_a_match_finds_nothing_instead_of_failing(media_database, text):
+    add_policy(media_database)
+    assert await media_retriever(media_database).retrieve(text) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fts_level", ["media", "chunk"])
+@pytest.mark.parametrize("question", [
+    "How will supervision (of the bureau) change?",
+    'How will "supervision" of the bureau change?',
+    'What does "supervision mean here',
+    "How will supervision AND oversight of the bureau change?",
+])
+async def test_a_question_with_quotes_brackets_or_capitals_keeps_the_word_fallback(media_database, fts_level, question):
+    add_policy(media_database)
+    docs = await media_retriever(media_database, fts_level).retrieve(question)
+    assert len(docs) == 1 and POLICY in docs[0].content
+
+
+@pytest.mark.asyncio
+async def test_title_and_content_scopes_search_their_own_column(media_database):
+    media_id = add_policy(media_database, title="Quarterly memorandum")
+    retriever = media_retriever(media_database, "media")
+    for query, expected in (
+        ("title:memorandum", [str(media_id)]), ("title:supervision", []),
+        ("content:supervision", [str(media_id)]), ("content:memorandum", []),
+    ):
+        assert [doc.id for doc in await retriever.retrieve(query)] == expected, query
+    chunk_search = media_retriever(media_database)
+    assert [doc.content for doc in await chunk_search.retrieve("content:supervision")] == [POLICY]
+    assert await chunk_search.retrieve("title:supervision") == []
+
+
+@pytest.mark.parametrize("question", [
+    "Can you provide a detailed explanation of the carbon tax rate?",
+    "Please give a short answer about the carbon tax rate",
+    "Could you write a brief summary of the carbon tax rate? Cite the pages and give a neutral answer.",
+    "I need you to cite the pages on the carbon tax rate",
+])
+@pytest.mark.parametrize("level", ["chunk", "media"])
+@pytest.mark.asyncio
+async def test_an_answer_instruction_before_the_topic_does_not_replace_it(media_database, question, level):
+    text = "A carbon levy sets the rate that each importer pays."
+    media_id = add_policy(media_database, content=text)
+    docs = await media_retriever(media_database, fts_level=level).retrieve(question)
+    assert [doc.metadata["source_id"] for doc in docs] == [str(media_id)]
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_already_finds_passages_keeps_them(media_database):
+    add_policy(media_database, content="Importers could write to the bureau.")
+    add_policy(media_database, title="Tax", content="A carbon levy sets the rate that each importer pays.")
+    docs = await media_retriever(media_database).retrieve("Could you write a brief summary of the carbon tax rate?")
+    assert [doc.content for doc in docs] == ["Importers could write to the bureau."]
+
+
+@pytest.mark.asyncio
+async def test_unprepared_sources_are_limited_one_by_one(media_database):
+    for index in range(3):
+        add_policy(media_database, title=f"Report {index}", stored_chunks=False,
+                   content=f"Report {index}. {POLICY} " + "Background material follows. " * 2_800)
+    docs = await media_retriever(media_database).retrieve("supervision")
+    assert docs and {doc.metadata["retrieval_mode"] for doc in docs} == {"late_chunk"}
+
+
+async def chunk_search(database, query, **options):
+    from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import RagRunConfig, run_rag_pipeline
+
+    options = {"sources": ["media_db"], "search_mode": "fts", "top_k": 5, "user_id": "1", **options}
+    return await run_rag_pipeline(RagRunConfig.from_kwargs(
+        query=query, fts_level="chunk", media_db_path=str(database.db_path), media_db=database,
+        enable_reranking=False, enable_cache=False, enable_generation=False, enable_citations=False, **options,
+    ))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query", ["memorandum", "title:memorandum", "What is the memorandum?"])
+async def test_chunk_search_finds_a_prepared_source_by_its_title(media_database, query):
+    media_id = add_policy(media_database, title="Quarterly memorandum")
+    result = await chunk_search(media_database, query)
+    assert [doc["id"] for doc in result.documents] == [str(media_id)]
+
+
+@pytest.mark.asyncio
+async def test_a_title_match_never_displaces_a_passage(media_database):
+    add_policy(media_database, title="Quarterly memorandum")
+    passage = "The memorandum was signed in spring."
+    add_policy(media_database, title="Archive", content=passage)
+    result = await chunk_search(media_database, "memorandum")
+    assert [doc["content"] for doc in result.documents] == [passage]
+
+
+@pytest.mark.asyncio
+async def test_a_title_match_never_joins_vector_passages(media_database, monkeypatch):
+    from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
+
+    add_policy(media_database, title="Quarterly memorandum")
+    vector = Document(id="vector", content="Nearest passage.", metadata={}, score=.8, source=DataSource.MEDIA_DB)
+    monkeypatch.setattr(MediaDBRetriever, "_retrieve_vector", AsyncMock(return_value=[vector]))
+    result = await chunk_search(media_database, "memorandum", search_mode="hybrid")
+    assert [doc["id"] for doc in result.documents] == ["vector"]
+
+
+@pytest.mark.asyncio
+async def test_a_query_too_long_for_the_embedding_model_keeps_text_results(media_database, monkeypatch):
+    from tldw_Server_API.app.core.exceptions import EmbeddingInputError
+    from tldw_Server_API.app.core.RAG.rag_service import database_retrievers
+
+    add_policy(media_database)
+    monkeypatch.setattr(database_retrievers, "_embed_texts_via_runtime", AsyncMock(
+        side_effect=EmbeddingInputError("input_too_long", "Embedding inputs exceed the model token budget (512)")))
+    monkeypatch.setattr(MediaDBRetriever, "_initialize_vector_store", lambda self: setattr(
+        self, "vector_store", SimpleNamespace(_initialized=True, manager=None)))
+    result = await chunk_search(media_database, "How will supervision of the bureau change?", search_mode="hybrid")
+    assert [doc["content"] for doc in result.documents] == [POLICY]
+    assert result.errors == [
+        "The question is too long for the embedding model, so vector search was skipped. "
+        "Shorten the question, or use text search."
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("user_id,found", [("1", 1), (None, 0)])
+async def test_a_search_without_an_account_says_why_sources_are_missing(media_database, user_id, found):
+    add_policy(media_database)
+    result = await chunk_search(
+        media_database, "supervision bureau", user_id=user_id, include_sibling_chunks=True, sibling_window=1,
+    )
+    assert len(result.documents) == found
+    assert result.errors == ([] if found else [
+        "Some sources were left out because this search could not confirm that you may read them. "
+        "Check which account runs it."
+    ])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("question", [
+    "How will supervision (of the bureau) change?", "Can you provide a detailed explanation of supervision?",
+])
+async def test_text_recovery_does_not_reorder_vector_passages(media_database, monkeypatch, question):
+    from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
+
+    add_policy(media_database)
+    passages = [Document(id="v1", content="A vector passage.", metadata={}, score=0.9, source=DataSource.MEDIA_DB)]
+
+    async def vector(self, *_args, **_kwargs):
+        return list(passages)
+
+    monkeypatch.setattr(MediaDBRetriever, "_retrieve_vector", vector)
+    result = await chunk_search(media_database, question, search_mode="hybrid")
+    assert [doc["id"] for doc in result.documents] == ["v1"]
+    passages.clear()
+    result = await chunk_search(media_database, question, search_mode="hybrid")
+    assert [doc["content"] for doc in result.documents] == [POLICY]
+
+
+@pytest.mark.asyncio
+async def test_agentic_search_finds_a_prepared_source_by_its_title(media_database):
+    from tldw_Server_API.app.core.RAG.rag_service.agentic_chunker import agentic_rag_pipeline
+
+    add_policy(media_database, title="Quarterly memorandum")
+    result = await agentic_rag_pipeline(
+        query="memorandum", sources=["media_db"], media_db=media_database, media_db_path=str(media_database.db_path),
+        search_mode="fts", fts_level="chunk", enable_generation=False,
+    )
+    assert any(POLICY[:30] in str(doc.get("content") if isinstance(doc, dict) else doc.content)
+               for doc in result.documents)

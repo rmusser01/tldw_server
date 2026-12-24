@@ -1568,3 +1568,114 @@ def test_rerank_limits_must_fit_the_pool(runner_module, config_file, limits):
     config_file.write_text(json.dumps(config))
     with pytest.raises(ValueError, match="Invalid retrieval configuration"):
         runner_module.load_plan(config_file)
+
+
+def test_a_retried_answer_is_checked_again(runner_module, strict_config, tmp_path):
+    """A saved check belongs to the text it read, and an unchanged run still sends nothing twice."""
+    config = json.loads(strict_config.read_text())
+    config["qa"]["contexts"] = ["reference_pages"]
+    strict_config.write_text(json.dumps(config))
+    canonical = "Canonical commission: retain regional offices only if funded."
+    answers = ["Retain offices only if funded [P1].", "Close every regional office at once [P1]."]
+    checked = []
+
+    def server(**kwargs):
+        path, body = kwargs["url"].split(":8000")[1], kwargs.get("json", {})
+        if path.endswith("/file"):
+            return httpx.Response(200, content=Path(config["source"]["path"]).read_bytes())
+        if path.endswith("/navigation"):
+            return httpx.Response(200, json={"media_id": 7, "available": True, "navigation_version": "v1",
+                                             "nodes": [{"id": "chapter"}]})
+        if "/versions?" in path:
+            return httpx.Response(200, json=[{"media_id": 7, "version_number": 1, "content": canonical, "safe_metadata": {
+                "page_map_content_hash": hashlib.sha256(canonical.encode()).hexdigest(),
+                "page_map": [{"page_number": 1, "start_char": 0, "end_char": len(canonical)}]}}])
+        if path.endswith("/sources"):
+            return httpx.Response(200, json=[{"id": "source-7", "workspace_id": "ws", "media_id": 7}])
+        if path.endswith("/citations/context"):
+            return httpx.Response(200, json={"context": "Verified heading for P1: Ada"})
+        if path.endswith("/chat/completions"):
+            summary = answers.pop(0)
+            content = json.dumps({"summary": summary, "evidence": [
+                {"claim": summary.replace(" [P1].", ""), "source_span_ids": ["P1"]}]})
+            return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": content}}]})
+        checked.append(body["text"])
+        return httpx.Response(200, json=_strict_receipt(body["text"], body["evidence"], "supported"))
+
+    plan, latest = runner_module.load_plan(strict_config), {}
+    for options in ({}, {"resume": True}, {"resume": True, "retry_operations": {"qa:test:R01:reference_pages"}}):
+        with runner_module.Runner(plan, tmp_path / "run", fetch=server, **options) as run:
+            latest = {row["operation_id"]: row for row in run.execute(["qa"])}
+    assert not answers
+    assert len(checked) == 2 and "Close every" in checked[1]
+    assert latest["qa:test:R01:reference_pages"]["attempt"] == 2
+    assert latest["qa-verification:test:R01:reference_pages"]["attempt"] == 2
+
+
+@pytest.mark.parametrize("value", ["30", "false", "argon"])
+def test_ordinary_settings_with_secret_names_do_not_change_evidence(
+    runner_module, config_file, tmp_path, monkeypatch, value,
+):
+    monkeypatch.setenv("ACCESS_TOKEN_SETTING", value)
+    monkeypatch.setenv("DATABASE_PASSWORD", "tr0ub4dor-3")
+    text = f"By 2030 the {value} commission keeps 30 offices. tr0ub4dor-3"
+    plan = {**runner_module.load_plan(config_file), "note": text}
+    for resume in (False, True):
+        with runner_module.Runner(plan, tmp_path / "run", fetch=lambda **_: None, resume=resume) as run:
+            event = run.request("op", "source", "GET", "/x", local=lambda: {"text": text})
+            assert run.body(event) == {"text": text.replace("tr0ub4dor-3", "[REDACTED]")}
+
+
+def test_changed_evidence_files_are_refused(runner_module, config_file, tmp_path):
+    from Helper_Scripts.Evals.political_pdf_eval_report import write_report
+
+    plan = runner_module.load_plan(config_file)
+    with runner_module.Runner(plan, tmp_path / "run") as run:
+        event = run.request("op", "source", "GET", "/x", local=lambda: {"text": "original"})
+    write_report(tmp_path / "run")
+    path = tmp_path / "run" / event["response_path"]
+    path.write_text(path.read_text().replace("original", "improved"))
+    with pytest.raises(ValueError, match="changed after it was recorded"):
+        write_report(tmp_path / "run")
+    with pytest.raises(ValueError, match="changed after it was recorded"), \
+            runner_module.Runner(plan, tmp_path / "run", resume=True):
+        pass
+
+
+def test_recovery_resumes_after_an_http_failure(runner_module, strict_config, tmp_path, monkeypatch):
+    from argparse import Namespace
+
+    from Helper_Scripts.Evals import recover_political_pdf_checks as recovery
+
+    from tldw_Server_API.app.core import http_client
+
+    text = "Only with approval."
+    quote = {"id": "P1", "quote": text, "start_char": 0, "end_char": len(text),
+             "source_id": "old", "navigation_version": "v1"}
+    with runner_module.Runner(runner_module.load_plan(strict_config), tmp_path / "first") as run:
+        for status in ("error", "not_checked"):
+            claim = f"Condition {status} [P1]"
+            run.request(status, "qa_verification", "POST", "/verify", body={
+                "evidence": [quote], "text": claim, "api_provider": "openai", "model": "test-verifier",
+            }, local=lambda claim=claim, status=status: _strict_receipt(claim, [quote], status))
+    monkeypatch.setattr("Helper_Scripts.common.repo_utils.configure_local_egress", lambda origin: None)
+    monkeypatch.setattr(runner_module.Runner, "source", lambda self: [{"outcome": "completed"}])
+    monkeypatch.setattr(runner_module.Runner, "canonical_source", lambda self: {
+        "source_id": "new", "navigation_version": "v2", "content": text})
+    calls = []
+
+    def fetch(**kwargs):
+        body = kwargs["json"]
+        calls.append(body["text"])
+        if len(calls) == 2:
+            return httpx.Response(503, json={"detail": "busy"})
+        return httpx.Response(200, json=_strict_receipt(body["text"], body["evidence"], "supported"))
+
+    monkeypatch.setattr(http_client, "fetch", fetch)
+    args = Namespace(config=strict_config, previous=[tmp_path / "first"], output=tmp_path / "recovery",
+                     execute=True, resume=False)
+    with pytest.raises(ValueError, match="HTTP failure"):
+        recovery.run(args)
+    args.resume = True
+    recovery.run(args)
+    assert len(calls) == 3 and calls[1] == calls[2] != calls[0]

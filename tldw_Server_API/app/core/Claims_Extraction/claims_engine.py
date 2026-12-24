@@ -367,7 +367,8 @@ _AGENCY_LIST = re.compile(
 def _literal_anchors(text: str, term: re.Pattern[str]) -> list[str]:
     """Supply exact copy targets, keeping initialisms and repeated qualifications intact."""
     anchors = []
-    for fragment in re.split(r"(?<!\b[A-Z]\.[A-Z]\.)(?<=[.!?])\s+|[\r\n]+|\bLimitations:\s*|\[[^\]\n]+\]", text):
+    text = CITATION_RUN.sub("\n", text)
+    for fragment in re.split(r"(?<!\b[A-Z]\.[A-Z]\.)(?<=[.!?])\s+|[\r\n]+|\bLimitations:\s*", text):
         fragment = fragment.strip()
         if fragment.endswith(".."):
             fragment = fragment[:-1]
@@ -1685,7 +1686,9 @@ class HybridClaimVerifier:
                 )
                 numeric_match = num_result.all_within_tolerance
             except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS:
-                pass
+                # A citation check that did not finish must not pass on the judge's word.
+                if self._strict_citation_support:
+                    raise
 
         quote_match: bool | None = None
         if claim.claim_type == ClaimType.QUOTE:
@@ -2482,7 +2485,7 @@ class ClaimsEngine:
         from .citation_audit import NumberedEvidence
 
         prompt = NumberedEvidence(answer, citation_documents) if citation_documents is not None else None
-        bound = prompt if CITATION_RUN.search(answer) else None
+        bound = prompt if prompt is not None and prompt.cited else None
         if bound is not None:
             claims = bound.claims(claims_max)
         else:

@@ -218,6 +218,11 @@ def _reject_failed_claims_report(report: Mapping[str, Any]) -> None:
         raise WorkspaceArtifactExportStateError("workspace_artifact_claims_validation_failed")
 
 
+def render_source_quote(quote: str) -> str:
+    """Quote source text in Markdown so that none of its lines can leave the blockquote."""
+    return "  > " + re.sub(r"\r(?!\n)|\n", r"\g<0>  > ", quote)
+
+
 def _check_section_citations(artifact: Mapping[str, Any]) -> None:
     """Revalidate legacy and accepted versions against their own section evidence."""
     from tldw_Server_API.app.core.Claims_Extraction.citation_syntax import section_references
@@ -242,7 +247,7 @@ def _check_section_citations(artifact: Mapping[str, Any]) -> None:
         ):
             raise WorkspaceArtifactExportStateError("workspace_artifact_unresolved_citation")
 
-    body = str(artifact.get("content") or "")
+    body = str(artifact.get("content") or "") + "\n"  # The last quote may end the text.
     all_ids: set[str] = set()
     for section in records(analysis, "sections"):
         local: set[str] = set()
@@ -254,7 +259,9 @@ def _check_section_citations(artifact: Mapping[str, Any]) -> None:
                     # The renderer appends literal PDF excerpts, including source footnotes.
                     quote = entry.get("quote")
                     if isinstance(quote, str) and section_references(quote):
-                        body = body.replace(f"\n  > {quote}\n", "\n")
+                        # Outputs saved earlier prefixed only the first line of a quote.
+                        for rendered in (render_source_quote(quote), f"  > {quote}"):
+                            body = body.replace(f"\n{rendered}\n", "\n")
         check(section.get("content"), section.get("claim_verification"), local)
         all_ids.update(local)
     check(analysis.get("synthesis"), analysis.get("synthesis_verification"), all_ids)

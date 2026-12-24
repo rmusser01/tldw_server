@@ -7,7 +7,7 @@ import json
 import os
 import re
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -19,8 +19,9 @@ from tldw_Server_API.app.core.AuthNZ.orgs_teams import (
     list_active_team_memberships_for_user,
     list_org_memberships_for_user,
 )
+from tldw_Server_API.app.core.Chat.chat_target_resolution import get_default_model_for_provider
 from tldw_Server_API.app.core.config_llm_providers import get_default_provider
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db import api as media_db_api
@@ -34,6 +35,7 @@ from tldw_Server_API.app.core.exceptions import (
 )
 from tldw_Server_API.app.core.File_Artifacts.adapters.image_adapter import ImageAdapter
 from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerLeaseLost
 from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import capture_provider_override_call_snapshot
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
     ProviderCredentialRuntime,
@@ -439,24 +441,28 @@ async def process_research_workspace_output_payload(
     if artifact_type in {"summary", "compare_sources", "report"}:
         from tldw_Server_API.app.core.Research_Workspace.section_summaries import (
             SectionSummaryCancelled,
+            error_origin,
             process_section_summary,
         )
-        team_rows, org_rows = await asyncio.gather(
-            list_active_team_memberships_for_user(user_id), list_org_memberships_for_user(user_id))
-        runtime = ProviderCredentialRuntime(
-            user_id=user_id,
-            team_ids=sorted({int(row["team_id"]) for row in team_rows if isinstance(row, dict) and row.get("team_id") is not None}),
-            org_ids=sorted({int(row["org_id"]) for row in org_rows if isinstance(row, dict) and row.get("org_id") is not None and str(row.get("status", "")).lower() == "active"}),
-            trusted_base_url_override=False,
-            override_snapshot_resolver=capture_provider_override_call_snapshot,
-        )
+        runtime = None
         try:
+            team_rows, org_rows = await asyncio.gather(
+                list_active_team_memberships_for_user(user_id), list_org_memberships_for_user(user_id))
+            runtime = ProviderCredentialRuntime(
+                user_id=user_id,
+                team_ids=sorted({int(row["team_id"]) for row in team_rows if isinstance(row, dict) and row.get("team_id") is not None}),
+                org_ids=sorted({int(row["org_id"]) for row in org_rows if isinstance(row, dict) and row.get("org_id") is not None and str(row.get("status", "")).lower() == "active"}),
+                trusted_base_url_override=False,
+                override_snapshot_resolver=capture_provider_override_call_snapshot,
+            )
             provider = settings.provider or get_default_provider()
-            credentials = await runtime.resolve(provider, model=settings.model)
-            settings = settings.model_copy(update={"provider": provider})
+            # Name the default too, so that a retry cannot continue this output with another model.
+            model = settings.model or get_default_model_for_provider(provider)
+            credentials = await runtime.resolve(provider, model=model)
+            settings = settings.model_copy(update={"provider": provider, "model": model})
             return await process_section_summary(payload=normalized_payload, workspace_db=workspace_db,
                 media_db=media_db, settings=settings, job_id=job_id, job_manager=job_manager, progress=progress,
-                provider_credentials=credentials,
+                lease_id=job.get("lease_id"), provider_credentials=credentials,
                 on_provider_success=lambda: mark_provider_credential_used(runtime, credentials))
         except SectionSummaryCancelled:
             # Use the generic Jobs cancellation path with the acquired identity.
@@ -468,14 +474,27 @@ async def process_research_workspace_output_payload(
             ):
                 raise ResearchWorkspaceOutputJobError("section_cancel_finalization_failed", retryable=False) from None
             return {"artifact_id": artifact_id, "cancelled": True}
-        except ResearchWorkspaceOutputJobError as exc:
+        except WorkerLeaseLost:
+            raise
+        except Exception as exc:
+            if isinstance(exc, ResearchWorkspaceOutputJobError):
+                job_error = exc
+            else:
+                logger.error("Section output job failed: job_id={} error={}", job_id, error_origin(exc))
+                job_error = ResearchWorkspaceOutputJobError("section_output_failed", retryable=True)
+            lease_id = job.get("lease_id")
+            if lease_id and (job_manager.get_job(job_id) or {}).get("lease_id") != lease_id:
+                raise WorkerLeaseLost("Another worker holds this section job") from exc
             _try_mark_workspace_output_artifact_failed(
                 workspace_db=workspace_db, workspace_id=workspace_id, artifact_id=artifact_id,
-                artifact_type=artifact_type, job_id=job_id, error_code=exc.public_code,
+                artifact_type=artifact_type, job_id=job_id, error_code=job_error.public_code,
             )
-            raise
+            if job_error is exc:
+                raise
+            raise job_error from exc
         finally:
-            await runtime.close()
+            if runtime is not None:
+                await runtime.close()
     if artifact_type == "video_overview":
         return await _process_video_overview_output_payload(
             job=job,
@@ -1113,10 +1132,13 @@ def submit_research_workspace_output_job(
         ) from exc
     if request.artifact_type in {"summary", "compare_sources", "report"}:
         _update_workspace_output_artifact(workspace_db=workspace_db, workspace_id=workspace_id, artifact_id=artifact_id,
-            updates={"status": "generating", "producer_metadata": {
-                "origin": "research_workspace_output_job", "job_id": int(job["id"]), "artifact_type": request.artifact_type,
-                "source_ids": request.source_ids, "settings": request.settings.model_dump(exclude_none=True),
-            }})
+            updates=lambda row: {
+                "status": unfinished_status(row, "generating"),
+                "producer_metadata": {
+                    "origin": "research_workspace_output_job", "job_id": int(job["id"]), "artifact_type": request.artifact_type,
+                    "source_ids": request.source_ids, "settings": request.settings.model_dump(exclude_none=True),
+                },
+            })
     return ResearchWorkspaceOutputSubmitResponse(
         job_id=int(job["id"]),
         status=_public_job_status(job.get("status")),
@@ -1186,10 +1208,14 @@ def cancel_research_workspace_output_job(*, workspace_id: str, job_id: int, job_
         artifact_id = str(payload.get("artifact_id") or "")
         artifact = workspace_db.workspace_store.get_workspace_artifact(workspace_id, artifact_id)
         producer = _normalize_job_mapping((artifact or {}).get("producer_metadata"))
-        if artifact and producer.get("job_id") == job_id:
+        # A queued video or infographic has not recorded its job on the artifact yet.
+        if artifact and producer.get("job_id") in (None, job_id):
             _update_workspace_output_artifact(workspace_db=workspace_db, workspace_id=workspace_id, artifact_id=artifact_id,
-                updates={"status": "failed", "producer_metadata": {**producer, "job_status": "cancelled",
-                    "error": "section_output_cancelled"}})
+                updates=lambda row: {
+                    "status": unfinished_status(row, "failed"),
+                    "producer_metadata": {**_normalize_job_mapping(row.get("producer_metadata")),
+                                          "job_status": "cancelled", "error": "section_output_cancelled"},
+                })
     return cancelled
 
 
@@ -1428,34 +1454,50 @@ def _update_output_job_progress(
             )
 
 
+def unfinished_status(row: Mapping[str, Any], status: str) -> str:
+    """Return the status for unfinished work: an output that is complete stays so until its text changes."""
+    return str(row["status"]) if row.get("status") in {"complete", "completed"} else status
+
+
 def _update_workspace_output_artifact(
     *,
     workspace_db: Any,
     workspace_id: str,
     artifact_id: str,
-    updates: dict[str, Any],
+    updates: dict[str, Any] | Callable[[dict[str, Any]], dict[str, Any]],
+    record_version: bool = True,
 ) -> dict[str, Any]:
-    """Update a workspace output artifact with optimistic version checks."""
-    existing = workspace_db.workspace_store.get_workspace_artifact(workspace_id, artifact_id)
-    if existing is None:
-        raise ResearchWorkspaceOutputJobError("workspace_artifact_not_found", status_code=404)
-    try:
-        expected_version = int(existing.get("version"))
-    except (AttributeError, TypeError, ValueError) as exc:
-        raise ResearchWorkspaceOutputJobError("workspace_artifact_version_invalid", status_code=409) from exc
-    if expected_version < 1:
-        raise ResearchWorkspaceOutputJobError("workspace_artifact_version_invalid", status_code=409)
-    try:
-        return workspace_db.workspace_store.update_workspace_artifact(
-            workspace_id,
-            artifact_id,
-            updates,
-            expected_version=expected_version,
-        )
-    except ResearchWorkspaceOutputJobError:
-        raise
-    except Exception as exc:
-        raise ResearchWorkspaceOutputJobError("workspace_artifact_update_failed", status_code=409) from exc
+    """Update a workspace output artifact with optimistic version checks.
+
+    A callable builds the updates from the row being replaced, again after a conflicting write.
+    """
+    options = {} if record_version else {"record_version": False}
+    attempts_left = 3
+    while True:
+        attempts_left -= 1
+        existing = workspace_db.workspace_store.get_workspace_artifact(workspace_id, artifact_id)
+        if existing is None:
+            raise ResearchWorkspaceOutputJobError("workspace_artifact_not_found", status_code=404)
+        try:
+            expected_version = int(existing.get("version"))
+        except (AttributeError, TypeError, ValueError) as exc:
+            raise ResearchWorkspaceOutputJobError("workspace_artifact_version_invalid", status_code=409) from exc
+        if expected_version < 1:
+            raise ResearchWorkspaceOutputJobError("workspace_artifact_version_invalid", status_code=409)
+        values = updates(existing) if callable(updates) else updates
+        try:
+            return workspace_db.workspace_store.update_workspace_artifact(
+                workspace_id,
+                artifact_id,
+                values,
+                expected_version=expected_version,
+                **options,
+            )
+        except ResearchWorkspaceOutputJobError:
+            raise
+        except Exception as exc:
+            if not isinstance(exc, ConflictError) or not attempts_left:
+                raise ResearchWorkspaceOutputJobError("workspace_artifact_update_failed", status_code=409) from exc
 
 
 def _try_mark_workspace_output_artifact_failed(
@@ -1499,17 +1541,15 @@ def _mark_workspace_output_artifact_failed(
     """Persist the failed status and public error code on a workspace artifact."""
     public_code = _safe_public_error_code(error_code)
     section_output = artifact_type in {"summary", "report", "compare_sources"}
-    existing = workspace_db.workspace_store.get_workspace_artifact(workspace_id, artifact_id) if section_output else None
-    producer = dict((existing or {}).get("producer_metadata") or {}) if section_output else {}
     _update_workspace_output_artifact(
         workspace_db=workspace_db,
         workspace_id=workspace_id,
         artifact_id=artifact_id,
-        updates={
-            "status": "failed",
+        updates=lambda row: {
+            "status": unfinished_status(row, "failed") if section_output else "failed",
             "content_type": "text/markdown" if section_output else "image/png" if artifact_type == "infographic" else "video/mp4",
             "producer_metadata": {
-                **producer,
+                **((row.get("producer_metadata") or {}) if section_output else {}),
                 "origin": "research_workspace_output_job",
                 "job_id": job_id,
                 "artifact_type": artifact_type,

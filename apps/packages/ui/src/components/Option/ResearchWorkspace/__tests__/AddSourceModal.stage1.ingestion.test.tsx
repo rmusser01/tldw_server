@@ -20,12 +20,13 @@ const {
   mockSetAddSourceError: vi.fn(),
   mockTranslate: vi.fn()
 }))
-const pdfIngest = vi.hoisted(() => ({ run: vi.fn(), list: vi.fn(), pending: vi.fn(), attached: vi.fn(), scope: vi.fn() }))
+const pdfIngest = vi.hoisted(() => ({ run: vi.fn(), list: vi.fn(), pending: vi.fn(), attached: vi.fn(), dismiss: vi.fn(), scope: vi.fn() }))
 vi.mock("@/services/tldw/workspace-pdf-ingest", () => ({
   ingestWorkspacePdf: pdfIngest.run,
   listWorkspacePdfUploads: pdfIngest.list,
   hasWorkspacePdfUploads: pdfIngest.pending,
   markWorkspacePdfAttached: pdfIngest.attached,
+  dismissWorkspacePdfUpload: pdfIngest.dismiss,
 }))
 vi.mock("@/services/service-prompts", () => ({ loadServicePromptSnapshot: pdfIngest.scope }))
 
@@ -159,6 +160,19 @@ describe("AddSourceModal Stage 1 ingestion safety", () => {
     expect(mockUpdateMediaKeywords).not.toHaveBeenCalled()
   })
 
+  it("does not add or list another file in a replacement workspace", async () => {
+    let finish!: (value: unknown) => void
+    mockUploadMedia.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const view = render(<AddSourceModal />)
+    await act(async () => fireEvent.change(getUploadInput(), { target: { files: [new File(["notes"], "notes.docx")] } }))
+    expect(await screen.findByText("notes.docx")).toBeInTheDocument()
+    workspaceStoreState.workspaceId = "other-workspace"
+    view.rerender(<AddSourceModal />)
+    await act(async () => finish({ results: [{ media_id: 321, title: "Notes" }] }))
+    expect(mockAddSource).not.toHaveBeenCalled()
+    expect(screen.queryByText("notes.docx")).not.toBeInTheDocument()
+  })
+
   it("reopens a saved job and reconnects without selecting or uploading the file again", async () => {
     const receipt = { id: "saved", fileName: "book.pdf", fileSize: 4, status: "processing", tracking: { mode: "webui-direct", batchId: "batch", jobIds: [7] }, message: "Extracting PDF pages" }
     pdfIngest.pending.mockReturnValue(true)
@@ -194,6 +208,99 @@ describe("AddSourceModal Stage 1 ingestion safety", () => {
     render(<AddSourceModal />)
     await act(async () => fireEvent.change(getUploadInput(), { target: { files: [new File(["book"], "book.pdf", { type: "application/pdf" })] } }))
     await waitFor(() => expect(mockSetAddSourceError).toHaveBeenLastCalledWith(expect.stringContaining("Check My Media")))
+  })
+
+  const job = { mode: "webui-direct", batchId: "batch", jobIds: [7] }
+  const book = () => new File(["book"], "book.pdf", { type: "application/pdf" })
+  const choose = (file: File) => act(async () => { fireEvent.change(getUploadInput(), { target: { files: [file] } }) })
+
+  it("keeps preparing and attaches an accepted PDF after the dialog is closed", async () => {
+    let finish!: (value: unknown) => void
+    pdfIngest.run.mockImplementation(options => {
+      options.onProgress({ id: "pdf", fileName: "book.pdf", fileSize: 4, status: "queued", tracking: job })
+      return new Promise(resolve => { finish = resolve })
+    })
+    const view = render(<AddSourceModal />)
+    fireEvent.click(screen.getByRole("checkbox", { name: "Add to Needs Review" }))
+    await choose(book())
+    await waitFor(() => expect(pdfIngest.run).toHaveBeenCalledTimes(1))
+    // The server has the file, so the rest of the dialog is usable again.
+    expect(workspaceStoreState.setAddSourceProcessing).toHaveBeenLastCalledWith(false)
+    fireEvent.click(screen.getByRole("button", { name: "Close" }))
+    expect(await screen.findByText(/still being prepared/)).toBeInTheDocument()
+    workspaceStoreState.addSourceModalOpen = false
+    view.rerender(<AddSourceModal />)
+    expect(pdfIngest.run.mock.calls[0][0].signal.aborted).toBe(false)
+    await act(async () => finish({ mediaId: 922, data: { title: "Book" }, receipt: { id: "pdf" } }))
+    expect(mockAddSource).toHaveBeenCalledWith(expect.objectContaining({ mediaId: 922, reviewState: "needs_review" }))
+    expect(pdfIngest.attached).toHaveBeenCalledTimes(1)
+    expect(await screen.findByText("“Book” was added to your sources.")).toBeInTheDocument()
+  })
+
+  it("follows an accepted job in the background after a reload", async () => {
+    workspaceStoreState.addSourceModalOpen = false
+    const saved = { id: "saved", fileName: "book.pdf", fileSize: 4, status: "processing", tracking: job }
+    pdfIngest.pending.mockReturnValue(true)
+    pdfIngest.list.mockReturnValue([saved, { id: "lost", fileName: "lost.pdf", fileSize: 4, status: "unknown" }])
+    pdfIngest.run.mockResolvedValue({ mediaId: 922, data: {}, receipt: saved })
+    render(<AddSourceModal />)
+    await waitFor(() => expect(mockAddSource).toHaveBeenCalledWith(expect.objectContaining({ mediaId: 922 })))
+    expect(pdfIngest.run).toHaveBeenCalledTimes(1)
+    expect(workspaceStoreState.setAddSourceProcessing).not.toHaveBeenCalledWith(true)
+  })
+
+  it("lets the user send an unconfirmed upload again or dismiss it", async () => {
+    pdfIngest.run.mockImplementationOnce(async options => {
+      options.onProgress({ id: "saved", fileName: "book.pdf", fileSize: 4, status: "unknown" })
+      throw new Error("timeout")
+    }).mockImplementationOnce(async options => {
+      options.onProgress({ id: "saved", fileName: "book.pdf", fileSize: 4, status: "unknown" })
+      throw new Error("timeout")
+    })
+    render(<AddSourceModal />)
+    const file = book()
+    await choose(file)
+    expect(await screen.findByText("Not confirmed")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Upload again" }))
+    expect(screen.getByRole("group", { name: "book.pdf" })).toHaveFocus()
+    await waitFor(() => expect(pdfIngest.run).toHaveBeenCalledTimes(2))
+    expect(pdfIngest.run.mock.calls[0][0]).toMatchObject({ file, uploadAgain: false })
+    expect(pdfIngest.run.mock.calls[1][0]).toMatchObject({ file, uploadAgain: true })
+    fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }))
+    await waitFor(() => expect(screen.queryByText("book.pdf")).not.toBeInTheDocument())
+    expect(pdfIngest.dismiss).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: "workspace-test" }), "saved")
+    expect(screen.getByRole("button", { name: "Upload source files" })).toHaveFocus()
+  })
+
+  it("asks for the file again when an unconfirmed upload is found after a reload", async () => {
+    pdfIngest.pending.mockReturnValue(true)
+    pdfIngest.list.mockReturnValue([{ id: "saved", fileName: "book.pdf", fileSize: 4, status: "unknown" }])
+    pdfIngest.run.mockImplementation(async options => {
+      options.onProgress({ id: "saved", fileName: "book.pdf", fileSize: 4, status: "queued", tracking: job })
+      return new Promise(() => {})
+    })
+    render(<AddSourceModal />)
+    const picker = vi.spyOn(getUploadInput(), "click")
+    fireEvent.click(await screen.findByRole("button", { name: "Upload again" }))
+    expect(picker).toHaveBeenCalledTimes(1)
+    expect(pdfIngest.run).not.toHaveBeenCalled()
+    await choose(book())
+    await waitFor(() => expect(pdfIngest.run).toHaveBeenCalledWith(expect.objectContaining({ uploadAgain: true })))
+    expect(screen.getAllByText("book.pdf")).toHaveLength(1)
+    expect(screen.queryByRole("button", { name: "Upload again" })).toBeNull()
+  })
+
+  it("removes uploads from the list and stops them when the account changes", async () => {
+    pdfIngest.run.mockImplementation(options => {
+      options.onProgress({ id: "pdf", fileName: "book.pdf", fileSize: 4, status: "queued", tracking: job })
+      return new Promise(() => {})
+    })
+    render(<AddSourceModal />)
+    await choose(book())
+    expect(await screen.findByText("book.pdf")).toBeInTheDocument()
+    act(() => { window.dispatchEvent(new Event("tldw:auth-principal-changed")) })
+    expect(screen.queryByText("book.pdf")).not.toBeInTheDocument()
+    expect(pdfIngest.run.mock.calls[0][0].signal.aborted).toBe(true)
   })
 
   it("renders failed uploads with the real nested error translations", async () => {

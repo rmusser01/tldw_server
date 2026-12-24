@@ -665,6 +665,19 @@ describe("Rich bridge round trip (TASK-16452)", () => {
     expect(saved).toBe("| a | b |\n| --- | --- |\n| x\\|y z | 2 |")
   })
 
+  it.each([
+    ["a line split by Enter", "one<div>two</div><div>three</div>", "one two three"],
+    ["nested blocks", "<div>one<p>two</p></div>three", "one two three"],
+    ["a list", "<ul><li>one</li><li>two</li></ul>", "one two"],
+    ["blocks inside bold", "<b><div>one</div><div>two</div></b>", "**one two**"],
+    ["an empty line", "<div>one</div><div><br></div>", "one"]
+  ])("keeps the words of %s apart in a table cell", (_name, html, text) => {
+    const saved = editAndSave("| a | b |\n| --- | --- |\n| 1 | 2 |", (editor) => {
+      editor.querySelector("tbody td")!.innerHTML = html
+    })
+    expect(saved).toBe(`| a | b |\n| --- | --- |\n| ${text} | 2 |`)
+  })
+
   it.each(["th", "td"])("preserves an unpadded %s ending in a backslash", (selector) => {
     const saved = editAndSave("|a|b|\n|---|---|\n|1|2|", (editor) => {
       firstText(editor.querySelector(selector)).appendData("\\")

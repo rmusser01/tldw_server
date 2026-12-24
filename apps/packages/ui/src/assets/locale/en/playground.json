@@ -1433,6 +1433,23 @@
     "tips": "Quick Tips"
   },
   "workspace": {
+    "importStartOverHelp": "Starting over uploads the file again. Anything the first import added stays in your library.",
+    "importCheckChatbooks": "Check Chatbooks (opens in a new tab)",
+    "importStartOver": "Start over",
+    "importTryAgain": "Try again",
+    "importOlderSnapshotFailed": "This older workspace snapshot could not be opened. The current workspace has not changed.",
+    "importNoteEdited": "The Note “{{title}}” was edited after this import began, so it was not overwritten. Start over to import a separate copy.",
+    "importJobFailed": "The server did not finish this import. Partial results may be in your library, and the current workspace has not changed. Try again to start a new import.",
+    "importJobGone": "The server no longer has this import. Try again to start a new one.",
+    "importUnconfirmed": "The server did not confirm this upload, so it may already be importing the file. Check Chatbooks. If the import is not there, start over.",
+    "importedWorkspaceUnavailable": "The workspace restored from this file is no longer available. Start over to import it again. The current workspace has not changed.",
+    "importOtherTab": "Another tab is already restoring this file. Wait for it to finish, then choose the file again.",
+    "importReceiptInvalid": "The saved progress of this import cannot be read. Check Chatbooks for the import, or start over.",
+    "exportPackTooLarge": "The original files in this workspace are larger than the 100 MiB that a server can import. Move some sources to another workspace, then export each one.",
+    "exportNoteSourceMissing": "The Note “{{name}}” cites “{{source}}”, which is no longer in this workspace. Add that source again or delete the Note, then export.",
+    "exportOutputSourceMissing": "The output “{{name}}” cites “{{source}}”, which is no longer in this workspace. Add that source again or delete the output, then export.",
+    "exportAnswerSourceMissing": "The answer “{{name}}” cites “{{source}}”, which is no longer in this workspace. Add that source again or delete the answer, then export.",
+    "importStillRunning": "The server is still working on this import. Try again to check its progress.",
     "importAlreadyRestored": "This pack is already restored as {{name}}. Your current drafts and the restored workspace are unchanged.",
     "openRestoredWorkspace": "Open restored workspace",
     "title": "Model Playground",
@@ -1480,6 +1497,10 @@
     "studioBesideChat": "Studio beside chat"
   },
   "studio": {
+    "sectionReview": {
+      "discard": "Discard changes",
+      "unsaved": "Unsaved changes"
+    },
     "loadingOutputViewer": "Loading output viewer...",
     "viewCompletedChapters": "View completed chapters",
     "outputIdentity": {
@@ -1503,6 +1524,7 @@
       "usage": "Token usage and cost are unavailable for these saved jobs."
     },
     "sectionReader": {
+      "newTab": "Opens in a new tab",
       "generating": "Generation continues. Completed chapters update here. Review changes can be saved after generation finishes.",
       "pendingOverview": "The overview is pending while generation continues. Choose a completed chapter to read now.",
       "runningOverview": "This saved overview may change while generation continues.",
@@ -2186,6 +2208,13 @@
     "lengthLiveSummary": "The model reached its output limit, so this reply may be cut off."
   },
   "sources": {
+    "pdfContinuesAfterClose": "Your PDF is still being prepared. It will be added to your sources when it is ready.",
+    "pdfNeedsAttention": "“{{name}}” was not added. Open Add Sources to continue.",
+    "pdfAddedAfterClose": "“{{name}}” was added to your sources.",
+    "pdfDismiss": "Dismiss",
+    "pdfUploadAgain": "Upload again",
+    "pdfUnconfirmedLabel": "Not confirmed",
+    "pdfUnconfirmed": "The server did not confirm this upload, so it may already have this PDF. Check My Media, or upload it again. Uploading again does not create a second copy.",
     "captureTitle": "Extracted title",
     "captureUrl": "Requested URL",
     "captureTime": "Captured at",

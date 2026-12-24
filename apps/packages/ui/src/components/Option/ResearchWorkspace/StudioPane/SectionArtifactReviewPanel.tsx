@@ -3,9 +3,28 @@ import { useTranslation } from "react-i18next"
 import type { GeneratedArtifact } from "@/types/workspace"
 import { downloadBlob } from "@/utils/download-blob"
 import { buildSectionReviewPatch, getSectionReviewEntry, renderSectionReviewExport, sectionCorrectionSuggestions, type SectionReviewDraft, type SectionReviewTarget } from "@/utils/section-artifact-review"
+import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 import { getArtifactRunIdentity } from "./output-identity"
 
 export type SaveSectionArtifactReview = (artifact: GeneratedArtifact, patch: Pick<GeneratedArtifact, "reviewStatus" | "reviewMetadata">) => Promise<GeneratedArtifact>
+
+type SectionReviewDrafts = Record<string, SectionReviewDraft>
+// Closing the viewer must not lose typed corrections. They stay in memory for this account until they are saved or discarded.
+const keptDrafts = new Map<string, SectionReviewDrafts>()
+let stopWatchingAccount: (() => void) | undefined
+const warnBeforeLeaving = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = true }
+const keepDrafts = (artifactId: string, drafts: SectionReviewDrafts) => {
+  if (Object.keys(drafts).length) keptDrafts.set(artifactId, drafts)
+  else keptDrafts.delete(artifactId)
+  if (keptDrafts.size) {
+    window.addEventListener("beforeunload", warnBeforeLeaving)
+    stopWatchingAccount ??= watchChatAccountChanges(invalidated => {
+      if (!invalidated) return
+      keptDrafts.clear()
+      window.removeEventListener("beforeunload", warnBeforeLeaving)
+    })
+  } else window.removeEventListener("beforeunload", warnBeforeLeaving)
+}
 
 /** Editorial corrections remain separate from the original generated artifact. */
 export const SectionArtifactReviewPanel: React.FC<{
@@ -19,14 +38,23 @@ export const SectionArtifactReviewPanel: React.FC<{
   const correctionField = React.useRef<HTMLTextAreaElement>(null)
   const suggestions = React.useMemo(() => onSave && !getArtifactRunIdentity(artifact).imported
     ? sectionCorrectionSuggestions(artifact, target) : [], [artifact, target, onSave])
-  const [drafts, setDrafts] = React.useState<Record<string, SectionReviewDraft>>({})
+  const [drafts, setDrafts] = React.useState<SectionReviewDrafts>(() => keptDrafts.get(artifact.id) ?? {})
   const [saving, setSaving] = React.useState(false)
   const [error, setError] = React.useState<{ targetId: string; message: string } | null>(null)
   const [savedTarget, setSavedTarget] = React.useState<string | null>(null)
   const entry = getSectionReviewEntry(artifact, target)
-  const draft = drafts[target.id] ?? { status: artifact.reviewStatus ?? "draft", correction: entry?.correction ?? "", reason: entry?.reason ?? "" }
+  const savedDraft: SectionReviewDraft = { status: artifact.reviewStatus ?? "draft", correction: entry?.correction ?? "", reason: entry?.reason ?? "" }
+  const draft = drafts[target.id] ?? savedDraft
+  const updateDraft = (next: SectionReviewDraft | null) => {
+    const { [target.id]: _previous, ...others } = keptDrafts.get(artifact.id) ?? {}
+    const updated = next ? { ...others, [target.id]: next } : others
+    keepDrafts(artifact.id, updated)
+    setDrafts(updated)
+  }
   const change = (patch: Partial<SectionReviewDraft>) => {
-    setDrafts(previous => ({ ...previous, [target.id]: { ...draft, ...patch } }))
+    const next = { ...draft, ...patch }
+    const same = next.status === savedDraft.status && next.correction === savedDraft.correction && next.reason === savedDraft.reason
+    updateDraft(same ? null : next)
     setSavedTarget(null)
   }
   const save = async () => {
@@ -36,7 +64,7 @@ export const SectionArtifactReviewPanel: React.FC<{
       const patch = buildSectionReviewPatch(artifact, target, draft)
       const saved = await onSave(artifact, patch)
       onSaved(saved)
-      setDrafts(previous => { const next = { ...previous }; delete next[target.id]; return next })
+      updateDraft(null)
       setSavedTarget(target.id)
     } catch (failure) {
       setError({ targetId: target.id, message: failure instanceof Error ? failure.message : "The review could not be saved. Your draft is retained." })
@@ -83,8 +111,12 @@ export const SectionArtifactReviewPanel: React.FC<{
     <textarea id={`${fieldId}-reason`} value={draft.reason} rows={2} maxLength={4000} disabled={saving || !onSave} onChange={event => change({ reason: event.target.value })} className={fieldClass} />
     {error?.targetId === target.id && <p role="alert" className="text-sm text-error">{error.message}</p>}
     {savedTarget === target.id && <p role="status" className="text-sm">{t("studio.sectionReview.saved", "Review saved. The original draft is retained.")}</p>}
-    <div className="flex flex-wrap gap-3">
+    <div className="flex flex-wrap items-center gap-3">
       <button type="button" disabled={saving || !onSave} onClick={() => void save()} className="min-h-10 rounded border border-primary px-3 py-2 text-sm text-primary disabled:opacity-50">{saving ? t("studio.sectionReview.saving", "Saving review…") : t("studio.sectionReview.save", "Save review")}</button>
+      {drafts[target.id] && <>
+        <span className="text-sm text-text-muted">{t("studio.sectionReview.unsaved", "Unsaved changes")}</span>
+        <button type="button" disabled={saving} onClick={() => { updateDraft(null); correctionField.current?.focus() }} className="min-h-10 text-sm text-primary underline disabled:text-text-muted">{t("studio.sectionReview.discard", "Discard changes")}</button>
+      </>}
       <button type="button" onClick={() => downloadBlob(new Blob([renderSectionReviewExport(artifact)], { type: "text/markdown;charset=utf-8" }), `${artifact.title}-review.md`)} className="min-h-10 text-sm text-primary underline">{t("studio.sectionReview.download", "Download draft with saved review")}</button>
     </div>
   </section>

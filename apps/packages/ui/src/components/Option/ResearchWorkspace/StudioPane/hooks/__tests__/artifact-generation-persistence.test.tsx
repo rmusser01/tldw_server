@@ -1003,3 +1003,114 @@ it.each([false, true])('shows new-version recovery for a changed section checkpo
   expect(io.submit).not.toHaveBeenCalled();
   expect(io.state.generatedArtifacts[0]).toMatchObject({ status: 'failed', content: row.content, errorMessage: expect.stringContaining('Create new version') });
 });
+
+it.each(['submit fails', 'saved job is gone'])('leaves a completed output complete when its retry never starts: %s', async reason => {
+  const row = { total_tokens: null, total_cost_usd: null, completed_at: null, id: 'finished', workspace_id: 'owned', artifact_type: 'summary', title: 'Finished',
+    status: 'complete', content: 'Finished report', version: 2, created_at: new Date().toISOString(),
+    producer_metadata: { origin: 'research_workspace_output_job', job_id: 41, source_ids: ['source-1'],
+      settings: { sections: [{ source_id: 'source-1', node_id: 'n1', navigation_version: 'v1' }] } }
+  } as WorkspaceArtifactApiResponse;
+  stored.push(row);
+  const original = bindWorkspaceArtifactOrigin(mapServerArtifactToLocal(row), 'server:alice', 'owned');
+  io.state.generatedArtifacts = [original];
+  if (reason === 'submit fails') {
+    io.output.mockResolvedValue({ job_id: 41, status: 'completed', artifact: row });
+    io.submit.mockRejectedValue(new Error('The server is busy.'));
+  } else io.output.mockRejectedValue(Object.assign(new Error('Job not found'), { status: 404 }));
+  const hook = renderHook(() => useArtifactGeneration(deps()));
+  await act(async () => { await hook.result.current.handleGenerateOutput('summary', {
+    mode: 'replace', targetArtifactId: original.id, regenerateCompleted: true
+  }); });
+  expect(io.state.generatedArtifacts[0]).toMatchObject({ status: 'completed', content: 'Finished report',
+    errorMessage: expect.stringContaining(reason === 'submit fails' ? 'The server is busy.' : 'status is temporarily unavailable') });
+});
+
+it.each(['failed', 'cancelled'])('reports a %s retry that left the completed output unchanged', async jobStatus => {
+  const row = { total_tokens: null, total_cost_usd: null, completed_at: null, id: 'finished', workspace_id: 'owned', artifact_type: 'summary', title: 'Finished',
+    status: 'complete', content: 'Finished report', version: 2, created_at: new Date().toISOString(),
+    producer_metadata: { origin: 'research_workspace_output_job', job_id: 41, source_ids: ['source-1'] }
+  } as WorkspaceArtifactApiResponse;
+  stored.push(row);
+  const original = bindWorkspaceArtifactOrigin(mapServerArtifactToLocal(row), 'server:alice', 'owned');
+  io.state.generatedArtifacts = [original];
+  io.output.mockResolvedValueOnce({ job_id: 41, status: 'completed', artifact: row })
+    .mockImplementation(async () => {
+      stored[0] = { ...row, version: 3 };
+      return { job_id: 42, status: jobStatus, error: 'section_output_failed', artifact: stored[0] };
+    });
+  io.submit.mockResolvedValue({ job_id: 42, artifact_id: row.id, status: 'queued' });
+  const dependencies = deps();
+  const hook = renderHook(() => useArtifactGeneration(dependencies));
+  await act(async () => { await hook.result.current.handleGenerateOutput('summary', {
+    mode: 'replace', targetArtifactId: original.id, regenerateCompleted: true
+  }); });
+  expect(io.state.generatedArtifacts[0]).toMatchObject({ status: 'completed', content: 'Finished report',
+    errorMessage: expect.stringContaining('this output is unchanged') });
+  expect(dependencies.messageApi.success).not.toHaveBeenCalled();
+  expect(dependencies.messageApi.warning).toHaveBeenCalledWith(expect.stringContaining('this output is unchanged'));
+});
+
+it.each([['Finished report', 'completed'], ['New first chapter', 'failed']])('cancelling a retry that has %s leaves the output %s', async (content, status) => {
+  const row = { total_tokens: null, total_cost_usd: null, completed_at: null, id: 'finished', workspace_id: 'owned', artifact_type: 'summary', title: 'Finished',
+    status: 'complete', content: 'Finished report', version: 2, created_at: new Date().toISOString(),
+    producer_metadata: { origin: 'research_workspace_output_job', job_id: 41, source_ids: ['source-1'] }
+  } as WorkspaceArtifactApiResponse;
+  stored.push(row);
+  const original = bindWorkspaceArtifactOrigin(mapServerArtifactToLocal(row), 'server:alice', 'owned');
+  io.state.generatedArtifacts = [original];
+  io.output.mockResolvedValueOnce({ job_id: 41, status: 'completed', artifact: row })
+    .mockResolvedValue({ job_id: 42, status: 'processing', artifact: { ...row, version: 3, status: 'generating', content,
+      producer_metadata: { ...row.producer_metadata, job_id: 42 } } });
+  io.submit.mockResolvedValue({ job_id: 42, artifact_id: row.id, status: 'queued' });
+  io.cancel.mockResolvedValue({});
+  const hook = renderHook(() => useArtifactGeneration(deps()));
+  let pending!: Promise<void>;
+  act(() => { pending = hook.result.current.handleGenerateOutput('summary', {
+    mode: 'replace', targetArtifactId: original.id, regenerateCompleted: true
+  }); });
+  await waitFor(() => expect(io.state.generatedArtifacts[0].workspaceArtifactVersion).toBe(3));
+  await act(async () => { hook.result.current.handleCancelGeneration(); await pending; });
+  expect(io.state.generatedArtifacts[0]).toMatchObject({ status, content, errorMessage: expect.stringMatching(/cancel/i) });
+});
+
+it('writes each saved checkpoint once, checks a hidden page less often, and shows the result as soon as the page is visible', async () => {
+  vi.useFakeTimers();
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  try {
+    const row = { total_tokens: null, total_cost_usd: null, completed_at: null, id: 'long-report', workspace_id: 'owned', artifact_type: 'summary', title: 'Summary',
+      status: 'generating', content: 'Chapter 1', version: 2, created_at: new Date().toISOString(),
+      producer_metadata: { origin: 'research_workspace_output_job', job_id: 41, source_ids: ['source-1'] }
+    } as WorkspaceArtifactApiResponse;
+    stored.push(row);
+    io.submit.mockResolvedValue({ job_id: 41, artifact_id: row.id, status: 'queued' });
+    let checkpoint = row;
+    let progress = 'Chapter 1 of 2';
+    io.output.mockImplementation(async () => ({ job_id: 41, artifact_id: row.id, progress_message: progress,
+      status: checkpoint.status === 'complete' ? 'completed' : 'processing', artifact: structuredClone(checkpoint) }));
+    const hook = renderHook(() => useArtifactGeneration({ ...deps(), selectedSections: [{ source_id: 'source-1', node_id: 'n1', navigation_version: 'v1' }] }));
+    let pending!: Promise<void>;
+    act(() => { pending = hook.result.current.handleGenerateOutput('summary'); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(9000); });
+    expect(io.output.mock.calls.length).toBeGreaterThan(4);
+    const checkpointWrites = () => update.mock.calls.filter(([, , patch]) => patch?.workspaceArtifactVersion).length;
+    expect(checkpointWrites()).toBe(1);
+    progress = 'Chapter 2 of 2'; checkpoint = { ...row, version: 3, content: 'Chapters 1 and 2' };
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(hook.result.current.sectionProgress).toBe('Chapter 2 of 2');
+    expect(checkpointWrites()).toBe(2);
+    expect(io.state.generatedArtifacts[0].content).toBe('Chapters 1 and 2');
+    visibility.mockReturnValue('hidden');
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    const beforeHidden = io.output.mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(io.output.mock.calls.length - beforeHidden).toBe(3);
+    checkpoint = { ...row, version: 4, status: 'complete', content: 'Finished' }; stored[0] = checkpoint;
+    visibility.mockReturnValue('visible');
+    document.dispatchEvent(new Event('visibilitychange'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); await pending; });
+    expect(io.state.generatedArtifacts[0]).toMatchObject({ status: 'completed', content: 'Finished' });
+  } finally {
+    visibility.mockRestore();
+    vi.useRealTimers();
+  }
+});

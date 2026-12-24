@@ -298,6 +298,24 @@ describe("CharacterSelect assistant picker", () => {
     await waitFor(() => expect(trigger).toHaveFocus())
   })
 
+  it("moves past the selected character with the arrow keys", async () => {
+    mocks.setCapabilities({ hasCharacters: true, hasPersona: false })
+    mocks.useQuery.mockImplementation(({ queryKey }) => ({
+      data: queryKey[0] === "characters-list"
+        ? [{ id: "a", name: "First" }, { id: "b", name: "Second" }, { id: "c", name: "Third" }] : []
+    }))
+    render(<CharacterSelect selectedCharacterId="b" setSelectedCharacterId={vi.fn()} />)
+    fireEvent.keyDown(screen.getByTestId("chat-character-select"), { key: "ArrowDown" })
+    await waitFor(() => expect(screen.getByRole("menuitem", { name: /First/ })).toHaveFocus())
+    const items = [/First/, /Second/, /Third/].map(name => screen.getByRole("menuitem", { name }))
+    // The antd menu skips items without a layout box, which jsdom never gives.
+    for (const item of items) Object.defineProperty(item, "offsetParent", { value: item.parentElement })
+    for (const item of items.slice(1)) {
+      fireEvent.keyDown(document.activeElement!, { key: "ArrowDown", keyCode: 40 })
+      await waitFor(() => expect(item).toHaveFocus())
+    }
+  })
+
   it("moves through personas and returns to the trigger after selection", async () => {
     const user = userEvent.setup()
     mocks.useQuery.mockImplementation(({ queryKey }) => ({

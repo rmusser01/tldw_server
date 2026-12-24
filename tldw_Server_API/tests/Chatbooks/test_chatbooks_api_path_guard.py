@@ -123,3 +123,25 @@ def test_api_rejects_malicious_archives(client, endpoint, archive_bytes, expecte
 
     assert resp.status_code == 400
     assert expected_error in resp.json().get("detail", "").lower()
+
+
+def test_import_stops_at_the_storage_limit_like_other_uploads(monkeypatch, client):
+    from tldw_Server_API.app.api.v1.API_Deps import storage_quota_guard as guard
+
+    async def full(**_kwargs):
+        return {"allowed": False, "reason": "Storage quota exceeded"}
+
+    async def no_pool():
+        return None
+
+    monkeypatch.setattr(guard, "_is_enabled", lambda: True)
+    monkeypatch.setattr(guard, "is_single_user_profile_mode", lambda: False)
+    monkeypatch.setattr(guard, "get_db_pool", no_pool)
+    monkeypatch.setattr(guard, "check_storage_quota", full)
+
+    resp = client.post(
+        "/api/v1/chatbooks/import", files={"file": ("test.chatbook", _make_chatbook_bytes(), "application/zip")}
+    )
+
+    assert resp.status_code == 413
+    assert resp.json()["detail"]["error"] == "storage_quota_exceeded"

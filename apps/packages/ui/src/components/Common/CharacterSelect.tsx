@@ -1698,7 +1698,8 @@ export const CharacterSelect: React.FC<Props> = ({
         )}
         menu={{
           items: menuItems,
-          activeKey: selectedCharacter?.id,
+          // A controlled activeKey would pin the arrow keys to one item.
+          selectedKeys: selectedCharacter?.id ? [selectedCharacter.id] : [],
           className: `character-select-menu no-scrollbar ${
             menuDensity === "compact"
               ? "menu-density-compact"

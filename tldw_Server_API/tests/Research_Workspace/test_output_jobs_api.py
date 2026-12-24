@@ -8,15 +8,15 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user
+from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.endpoints import workspaces as workspaces_endpoint
+from tldw_Server_API.app.api.v1.schemas.research_workspace_outputs import (
+    ResearchWorkspaceOutputSubmitRequest,
+)
 from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import (
     WORKSPACES_READ_RATE_LIMIT,
     WORKSPACES_WRITE_RATE_LIMIT,
-)
-from tldw_Server_API.app.api.v1.schemas.research_workspace_outputs import (
-    ResearchWorkspaceOutputSubmitRequest,
 )
 from tldw_Server_API.app.core.Research_Workspace.output_jobs import (
     RESEARCH_WORKSPACE_OUTPUT_JOB_DOMAIN,
@@ -373,6 +373,33 @@ def test_submit_output_route_maps_job_create_failure_to_stable_error() -> None:
     assert response.status_code == 503, response.text
     assert response.json()["detail"] == "output_job_enqueue_failed"
     assert workspace_db.artifacts == {}
+
+
+@pytest.mark.parametrize(("method", "detail"), [
+    ("GET", "Failed to fetch workspace output job"), ("DELETE", "Failed to cancel workspace output job"),
+])
+def test_output_job_routes_map_a_database_error(method: str, detail: str) -> None:
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError
+
+    def unreadable(_workspace_id: str) -> None:
+        raise CharactersRAGDBError("disk I/O error in /private/users.db")
+
+    async def _allow_rate_limit() -> None:
+        return None
+
+    app = FastAPI()
+    app.include_router(workspaces_endpoint.router, prefix="/api/v1/workspaces")
+    workspace_db = SimpleNamespace(workspace_store=SimpleNamespace(get_workspace=unreadable))
+    app.dependency_overrides[get_request_user] = lambda: SimpleNamespace(id=42)
+    app.dependency_overrides[get_chacha_db_for_user] = lambda: workspace_db
+    app.dependency_overrides[workspaces_endpoint.try_get_workspace_job_manager] = lambda: FakeJobManager()
+    app.dependency_overrides[WORKSPACES_READ_RATE_LIMIT] = _allow_rate_limit
+    app.dependency_overrides[WORKSPACES_WRITE_RATE_LIMIT] = _allow_rate_limit
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.request(method, "/api/v1/workspaces/ws-1/outputs/101")
+
+    assert response.status_code == 500
+    assert response.json()["detail"] == detail
 
 
 def test_status_route_maps_job_lookup_failure_to_stable_error() -> None:

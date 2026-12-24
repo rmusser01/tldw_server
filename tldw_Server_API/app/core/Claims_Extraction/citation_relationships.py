@@ -15,7 +15,7 @@ _REFERENCE = re.compile(
     r"\b(abandon|leave|enter|expand|exit|defend|cede|surrender) (?:this|that) (?:field|area|sector|market)\b",
     re.I,
 )
-_ENDNOTES = re.compile(r"^\s*(?:#+\s*)?\*{0,2}(?:endnotes|references)\b", re.I | re.M)
+_ENDNOTES = re.compile(r"^[^\S\n]*(?:#+\s*)?\*{0,2}(?:endnotes|references)\b", re.I | re.M)
 _HEADING = re.compile(r"\*\*([A-Z][a-z]{4,}) [^*\n]{3,180}\.\*\*")
 _DELEGATION = re.compile(
     r"\b(?:should (?:urge|ask|direct)|Require|require the) (?:the )?[\w-]+(?: [\w-]+){0,6} to [a-z]+\b"

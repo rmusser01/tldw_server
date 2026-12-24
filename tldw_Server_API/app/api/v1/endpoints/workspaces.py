@@ -2700,14 +2700,16 @@ async def cancel_workspace_output(workspace_id: str, job_id: int,
     current_user: User = Depends(get_request_user),
 ) -> dict[str, bool]:
     """Cancel only a job verified to belong to this owner and workspace."""
-    _require_workspace(db, workspace_id)
-    if jm is None:
-        raise HTTPException(status_code=503, detail="jobs_unavailable")
     try:
+        _require_workspace(db, workspace_id)
+        if jm is None:
+            raise HTTPException(status_code=503, detail="jobs_unavailable")
         return {"cancelled": cancel_research_workspace_output_job(workspace_id=workspace_id, job_id=job_id,
             job_manager=jm, user_id=current_user.id, workspace_db=db)}
     except ResearchWorkspaceOutputJobError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.public_code) from exc
+    except (ConflictError, InputError, CharactersRAGDBError) as exc:
+        raise map_db_error_to_http(exc, default_detail="Failed to cancel workspace output job") from exc
 
 
 # ── Artifacts ───────────────────────────────────────────────────
@@ -2715,7 +2717,7 @@ async def cancel_workspace_output(workspace_id: str, job_id: int,
 @router.get(
     "/{workspace_id}/artifact-revisions",
     response_model=list[WorkspaceArtifactRevisionResponse],
-    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT)],
+    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT), Depends(require_expected_user)],
     summary="List workspace artifact revisions",
 )
 def list_artifact_revisions(
@@ -2735,7 +2737,7 @@ def list_artifact_revisions(
 @router.get(
     "/{workspace_id}/artifacts/{artifact_id}",
     response_model=WorkspaceArtifactResponse,
-    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT)],
+    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT), Depends(require_expected_user)],
     summary="Get workspace artifact",
 )
 def get_artifact(

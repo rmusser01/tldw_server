@@ -179,6 +179,27 @@ describe("Chat compatibility tables", () => {
     rerender(renderMessage(source))
     expect(screen.getByRole("table")).toHaveTextContent("Ada")
   })
+
+  it("keeps finished tables and code blocks mounted while later text streams", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } })
+    const finished = `${source}\n\n\`\`\`js\nconst a = 1\n\`\`\``
+    const { rerender } = render(renderMessage(finished))
+    const table = screen.getByRole("table")
+    const codeCopy = screen.getByRole("button", { name: "Copy to clipboard" })
+    fireEvent.click(screen.getByRole("button", { name: "Copy as CSV" }))
+    expect(await screen.findByText("Copied")).toBeInTheDocument()
+    for (const more of ["\n\nNext", "\n\nNext words\n\n| A |\n| --- |\n| 1 |"]) {
+      rerender(renderMessage(finished + more))
+      expect(screen.getAllByRole("table")[0]).toBe(table)
+      expect(screen.getByRole("button", { name: "Copy to clipboard" })).toBe(codeCopy)
+      expect(screen.getByText("Copied")).toBeInTheDocument()
+    }
+    // A block that changed starts again instead of showing the old confirmation.
+    rerender(renderMessage(finished.replace("Ada", "Grace")))
+    expect(screen.getByRole("table")).toHaveTextContent("Grace")
+    expect(screen.queryByText("Copied")).toBeNull()
+  })
 })
 
 describe("Chat compatibility code", () => {

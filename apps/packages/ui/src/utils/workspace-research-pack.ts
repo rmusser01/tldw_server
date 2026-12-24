@@ -1,3 +1,4 @@
+import i18n from "i18next"
 import JSZip, { type JSZipObject } from "jszip"
 import {
   createWorkspaceExportZipBlob,
@@ -12,6 +13,9 @@ import { projectPdfPageSpans, stripKnowledgeNoteProvenance } from "./knowledge-n
 import { CLAIM_VERIFICATION_IMPORTED_KEY, CLAIM_VERIFICATION_KEY, readClaimVerification, renderClaimVerification } from "./claim-verification"
 
 const PACK_FILE = "research-pack.json"
+const EXPORT_TOO_LARGE = "The original files in this workspace are larger than the 100 MiB that a server can import. Move some sources to another workspace, then export each one."
+/** The server refuses a larger Chatbook, so a pack that holds one could never be restored. */
+export const MAX_CHATBOOK_BYTES = 100 * 1024 * 1024
 const MAX_ENTRY_BYTES = 128 * 1024 * 1024
 const MAX_TOTAL_BYTES = 512 * 1024 * 1024
 const MAX_FILES = 10_000
@@ -48,7 +52,8 @@ export const sha256Bytes = async (bytes: Uint8Array): Promise<string> =>
 
 const safePath = (path: string) => Boolean(path && !path.startsWith("/") && !path.includes("\\") && !path.includes("\0") && !/^[A-Za-z]:/.test(path) && path.split("/").every(part => part !== "." && part !== ".."))
 const declaredBytes = (entry: JSZipObject): number => {
-  const size = (entry as JSZipObject & { _data?: { uncompressedSize?: number } })._data?.uncompressedSize
+  // JSZip drops the size of an empty entry. Reading more than the declared bytes is still refused.
+  const size = (entry as JSZipObject & { _data?: { uncompressedSize?: number } })._data?.uncompressedSize ?? 0
   if (!Number.isSafeInteger(size) || Number(size) < 0) throw new Error("Archive entry size is invalid.")
   return size as number
 }
@@ -93,7 +98,7 @@ export const readBoundedZipEntry = (entry: JSZipObject, limit = MAX_ENTRY_BYTES)
   })
 
 const parseJson = (bytes: Uint8Array): unknown => JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes), (key, value) => {
-  if (["__proto__", "prototype", "constructor"].includes(key)) throw new Error("Archive metadata has an unsafe object key.")
+  if (key === "__proto__") throw new Error("Archive metadata has an unsafe object key.")
   return value
 })
 const jsonEntry = async (zip: JSZip, path: string): Promise<unknown> => {
@@ -169,7 +174,9 @@ function unresolvedSectionReport(analysis: Record<string, unknown>, content: unk
           all.add(item.id)
           // Ignore only exact source excerpts embedded by the Markdown renderer.
           if (typeof item.quote === "string" && invalid(item.quote, null, all)) {
-            body = body.split("\n  > " + item.quote + "\n").join("\n")
+            // Outputs saved earlier marked only the first line of a quotation.
+            for (const quote of [item.quote.replace(/\r\n?|\n/g, "$&  > "), item.quote])
+              body = body.split("\n  > " + quote + "\n").join("\n")
           }
         }
       }
@@ -194,7 +201,7 @@ export const buildCompleteResearchPack = async ({ bundle, chatbook, notes, sourc
   notes: WorkspaceNote[]
   sourceWorkspaceId: string
 }): Promise<Blob> => {
-  if (chatbook.byteLength > MAX_ENTRY_BYTES) throw new Error("Chatbook archive exceeds the supported size.")
+  if (chatbook.byteLength > MAX_CHATBOOK_BYTES) throw new Error(i18n.t("playground:workspace.exportPackTooLarge", { defaultValue: EXPORT_TOO_LARGE }) || EXPORT_TOO_LARGE)
   const archived = await JSZip.loadAsync(chatbook)
   validateZip(archived)
   const mediaIds = [...new Set(bundle.workspace.snapshot.sources.map(source => String(source.mediaId)))]

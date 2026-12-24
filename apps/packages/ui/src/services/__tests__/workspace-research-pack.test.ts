@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import i18n from "i18next"
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { exportWorkspaceResearchPack, restoreWorkspaceResearchPack, restoreLegacyWorkspaceBundle } from "../workspace-research-pack"
 import { portableFixture } from "@/utils/__tests__/fixtures/portable-workspace"
 import type { ServicePromptSnapshot } from "../service-prompts"
@@ -20,15 +21,18 @@ vi.mock("@/services/background-proxy", () => {
 vi.mock("@/services/tldw/TldwApiClient", () => ({ tldwClient: { exportChatbook: mocks.export, downloadChatbookExport: mocks.download, listChatMessages: mocks.chatMessages } }))
 vi.mock("@/utils/workspace-research-pack", async original => ({ ...(await original<typeof import("@/utils/workspace-research-pack")>()), buildCompleteResearchPack: mocks.build }))
 vi.mock("@/services/workspace-artifact-persistence", () => ({ rememberCanonicalArtifactWorkspace: vi.fn(), persistWorkspaceArtifact: mocks.persist }))
+const setItemOriginal = Storage.prototype.setItem
 const controller = new AbortController()
 const scope = { scopeKey: "owner", requestScope: { config: { serverUrl: "https://destination.test", authMode: "single-user", apiKey: "never-export-this-secret" }, userId: "owner" }, scopeSignal: controller.signal, scopeInvalidatedSignal: controller.signal, release: vi.fn(), definitions: {}, capability: "unchecked" } as ServicePromptSnapshot
 const options = () => ({ scope, isCurrent: () => mocks.current, onProgress: vi.fn(), pollIntervalMs: 0 })
 const pack = (): CompleteResearchPack => ({ bundle: portableFixture(), notes: [portableFixture().workspace.snapshot.currentNote], chatbook: new Uint8Array([1, 2]), fingerprint: "a".repeat(64), manifest: { format: "tldw.complete-research-pack", schemaVersion: 1, sourceWorkspaceId: "old", mediaIds: ["1"], noteIds: ["note-old"], files: [] } })
 
 describe("scoped complete research pack orchestration", () => {
+  beforeAll(async () => { await i18n.init({ lng: "en", resources: {}, interpolation: { escapeValue: false } }) })
   beforeEach(() => {
     vi.clearAllMocks()
     sessionStorage.clear()
+    localStorage.clear()
     mocks.current = true
     mocks.export.mockResolvedValue({ success: true, job_id: "export-1" })
     mocks.download.mockResolvedValue({ blob: new Blob(["chatbook"]), filename: "archive.zip" })
@@ -111,17 +115,74 @@ describe("scoped complete research pack orchestration", () => {
     archive.chatbook = new Uint8Array(100 * 1024 * 1024 + 1)
     await expect(restoreWorkspaceResearchPack(archive, options())).rejects.toThrow(/100 MiB/)
     expect(mocks.upload).not.toHaveBeenCalled()
-    expect(sessionStorage.length).toBe(0)
+    expect(sessionStorage.length + localStorage.length).toBe(0)
   })
 
   it("reconnects an interrupted import receipt instead of uploading the same archive twice", async () => {
     mocks.request.mockRejectedValueOnce(new Error("Network unavailable"))
-    await expect(restoreWorkspaceResearchPack(pack(), options())).rejects.toThrow(/import|Network/i)
+    await expect(restoreWorkspaceResearchPack(pack(), options())).rejects.toMatchObject({ message: "Network unavailable", recovery: { resume: true, startOver: true } })
+    expect(localStorage.length).toBe(1)
+    expect(localStorage.key(0)! + localStorage.getItem(localStorage.key(0)!)).not.toContain("never-export-this-secret")
+    // A new tab has its own session storage.
+    sessionStorage.clear()
     mocks.request.mockResolvedValue({ status: "failed", id_maps: { media: { "1": 42 }, notes: {} }, failed_items: 1 })
     await expect(restoreWorkspaceResearchPack(pack(), options())).rejects.toThrow(/partial|failed/i)
     expect(mocks.upload).toHaveBeenCalledOnce()
-    expect(sessionStorage.length).toBe(1)
-    expect(sessionStorage.getItem(sessionStorage.key(0)!)).not.toContain("never-export-this-secret")
+  })
+
+  it("starts anew after the server rejects the upload, because nothing was accepted", async () => {
+    mocks.upload.mockRejectedValueOnce(Object.assign(new Error("The file is too large."), { status: 413 }))
+    await expect(restoreWorkspaceResearchPack(pack(), options())).rejects.toMatchObject({ message: "The file is too large.", recovery: { resume: true, startOver: false } })
+    expect(localStorage.length).toBe(0)
+    mocks.request.mockResolvedValue({ status: "failed", warnings: ["Links restore as references only.", "Media 1 is in your trash."] })
+    await expect(restoreWorkspaceResearchPack(pack(), options())).rejects.toThrow(/Partial.*Media 1 is in your trash\./)
+    expect(mocks.upload).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([undefined, 408, 503])("uploads an unconfirmed file again only when the user starts over (status %s)", async status => {
+    mocks.upload.mockRejectedValueOnce(Object.assign(new Error("connection lost"), { status }))
+    const unconfirmed = { message: expect.stringContaining("did not confirm this upload"), recovery: { resume: false, startOver: true } }
+    await expect(restoreWorkspaceResearchPack(pack(), options())).rejects.toMatchObject(unconfirmed)
+    await expect(restoreWorkspaceResearchPack(pack(), options())).rejects.toMatchObject(unconfirmed)
+    expect(mocks.upload).toHaveBeenCalledOnce()
+    mocks.request.mockRejectedValue(new Error("Status unavailable"))
+    await expect(restoreWorkspaceResearchPack(pack(), { ...options(), startOver: true })).rejects.toThrow("Status unavailable")
+    expect(mocks.upload).toHaveBeenCalledTimes(2)
+  })
+
+  it("starts anew when the server no longer has the import job", async () => {
+    mocks.request.mockRejectedValueOnce(Object.assign(new Error("Import job not found"), { status: 404 }))
+    await expect(restoreWorkspaceResearchPack(pack(), options())).rejects.toMatchObject({ message: expect.stringContaining("no longer has this import"), recovery: { resume: true, startOver: false } })
+  })
+
+  it("does not show one user's import to another user of this browser", async () => {
+    mocks.request.mockRejectedValue(new Error("Status unavailable"))
+    await expect(restoreWorkspaceResearchPack(pack(), options())).rejects.toThrow("Status unavailable")
+    const other = { ...options(), scope: { ...scope, requestScope: { ...scope.requestScope, userId: "second-user" } } }
+    await expect(restoreWorkspaceResearchPack(pack(), other)).rejects.toThrow("Status unavailable")
+    expect(mocks.upload).toHaveBeenCalledTimes(2)
+    expect(localStorage.length).toBe(2)
+  })
+
+  it("does not restore one file in two tabs at the same time", async () => {
+    vi.stubGlobal("navigator", { locks: { request: (_key: string, _options: unknown, run: (lock: unknown) => unknown) => Promise.resolve().then(() => run(null)) } })
+    try {
+      await expect(restoreWorkspaceResearchPack(pack(), options())).rejects.toThrow(/another tab/i)
+      expect(mocks.upload).not.toHaveBeenCalled()
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it("keeps the progress of an import in this tab when shared browser storage is full", async () => {
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
+      if (this === localStorage) throw new DOMException("Full", "QuotaExceededError")
+      setItemOriginal.call(this, key, value)
+    })
+    try {
+      mocks.request.mockRejectedValue(new Error("Status unavailable"))
+      await expect(restoreWorkspaceResearchPack(pack(), options())).rejects.toThrow("Status unavailable")
+      await expect(restoreWorkspaceResearchPack(pack(), options())).rejects.toThrow("Status unavailable")
+      expect(mocks.upload).toHaveBeenCalledOnce()
+    } finally { setItem.mockRestore() }
   })
 
   it.each(["ready", "missing", "different identity", "different context", "deleted", "archived", "workspace changed", "account changed"])("checks a ready receipt read-only: %s", async outcome => {
@@ -160,12 +221,34 @@ describe("scoped complete research pack orchestration", () => {
     expect(mocks.persist).not.toHaveBeenCalled()
   })
 
-  it.each(["failed", "cancelled"])("does not treat a retained %s receipt with complete maps as success on reopen", async status => {
+  it.each(["failed", "cancelled"])("never treats a %s job with complete maps as success, and allows a new attempt", async status => {
     mocks.request.mockResolvedValue({ status, id_maps: { media: { "1": 42 }, notes: { "note-old": "note-new" } } })
-    await expect(restoreWorkspaceResearchPack(pack(), options())).rejects.toThrow(/Partial/)
+    await expect(restoreWorkspaceResearchPack(pack(), options())).rejects.toMatchObject({ message: expect.stringContaining("Partial"), recovery: { resume: true, startOver: false } })
     await expect(restoreWorkspaceResearchPack(pack(), options())).rejects.toThrow(/Partial/)
     expect(mocks.request.mock.calls.every(([request]) => request.method === "GET" && request.path.includes("/import/jobs/"))).toBe(true)
-    expect(mocks.upload).toHaveBeenCalledOnce()
+    expect(mocks.upload).toHaveBeenCalledTimes(2)
+  })
+
+  it("resumes when the server returns its own spelling of a Note's keywords after a lost answer", async () => {
+    const archive = pack()
+    archive.notes[0].keywords = ["Policy"]
+    let saved: Record<string, unknown> = { ...archive.notes[0], id: "note-new", version: 1, keywords: [], knowledge_provenance_version: 1 }
+    let lost = true
+    mocks.request.mockImplementation(async request => {
+      if (request.path.includes("/import/jobs/")) return { status: "completed", id_maps: { media: { "1": 42 }, notes: { "note-old": "note-new" } } }
+      if (request.path.includes("/notes/")) {
+        if (request.method === "PUT") {
+          saved = { ...request.body, keywords: request.body.keywords.map((word: string) => word.toLowerCase()), id: "note-new", version: 2, knowledge_provenance_version: 2, knowledge_provenance_state: "active" }
+          if (lost) { lost = false; throw new Error("answer lost") }
+        }
+        return saved
+      }
+      if (request.path.endsWith("/sources")) return request.method === "GET" ? [] : request.body
+      return { id: request.path.split("/").pop() }
+    })
+    await expect(restoreWorkspaceResearchPack(archive, options())).rejects.toThrow("answer lost")
+    await expect(restoreWorkspaceResearchPack(archive, options())).resolves.toHaveProperty("bundle")
+    expect(mocks.request.mock.calls.filter(([r]) => r.method === "PUT" && r.path.includes("/notes/"))).toHaveLength(1)
   })
   it("enrolls restored editable artifacts and mapped Notes before returning the destination", async () => {
     mocks.request.mockImplementation(async request => {
@@ -218,6 +301,8 @@ describe("scoped complete research pack orchestration", () => {
     await expect(restoreLegacyWorkspaceBundle(portableFixture(), options())).rejects.toThrow(/lost/)
     const restored = await restoreLegacyWorkspaceBundle(portableFixture(), options())
     expect(mocks.chatImport.mock.calls[0][0].body).toEqual(mocks.chatImport.mock.calls[1][0].body)
+    const copy = await restoreLegacyWorkspaceBundle(portableFixture(), options())
+    expect(copy.identity.id).not.toBe(restored.identity.id)
     expect(restored.bundle.workspace.chatSession?.serverChatId).toBe(mocks.chatImport.mock.calls[1][0].body.id)
   })
 
@@ -285,4 +370,30 @@ describe("scoped complete research pack orchestration", () => {
     expect(mocks.request.mock.calls.filter(([r]) => r.method === "PUT" && r.path.includes("/notes/"))).toHaveLength(1)
   })
 
+  it.each(["answer", "output", "Note"])("names the %s and the removed source it cites before anything is exported", async kind => {
+    const bundle = portableFixture()
+    const note = bundle.workspace.snapshot.currentNote
+    const chat = bundle.workspace.chatSession!.messages[0]
+    if (kind === "answer") Object.assign(chat.sources[0], { name: "Removed.pdf", metadata: { ...chat.sources[0].metadata, media_id: 9 } })
+    if (kind === "output") bundle.workspace.snapshot.generatedArtifacts[0].sourceLineage = [{ sourceId: "source-removed", mediaId: 9, title: "Removed.pdf" }]
+    if (kind === "Note") Object.assign(note.knowledge_provenance!.sources![0], { mediaId: 9, originalId: 9, title: "Removed.pdf" })
+    const name = kind === "answer" ? "Answer [1]" : kind === "output" ? "Chapter summary" : "Note"
+    mocks.request.mockImplementation(async request => request.path.includes("/notes/search/") ? { items: [], pagination: { has_more: false } } : note)
+    await expect(exportWorkspaceResearchPack(bundle, "workspace-old", options())).rejects.toThrow(
+      `The ${kind} “${name}” cites “Removed.pdf”, which is no longer in this workspace. Add that source again or delete the ${kind}, then export.`)
+    expect(mocks.export).not.toHaveBeenCalled()
+  })
+
+  it("exports an output again after its removed source was added back under a new ID", async () => {
+    const bundle = portableFixture()
+    const artifact = bundle.workspace.snapshot.generatedArtifacts[0]
+    artifact.sourceLineage = [{ sourceId: "source-before-removal", mediaId: 1, title: "Original PDF" }]
+    artifact.producerMetadata = { settings: { sections: [{ source_id: "source-before-removal", node_id: "old-node" }] } }
+    mocks.request.mockImplementation(async request => {
+      if (request.path.includes("/notes/search/")) return { items: [], pagination: { has_more: false } }
+      if (request.path.includes("/export/jobs/")) return { status: "completed" }
+      return bundle.workspace.snapshot.currentNote
+    })
+    await expect(exportWorkspaceResearchPack(bundle, "workspace-old", options())).resolves.toBeInstanceOf(Blob)
+  })
 })

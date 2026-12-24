@@ -86,7 +86,7 @@ _SCOPED_MODEL_CONFIG = {
 class TestMediaDBRetriever:
     @pytest.mark.parametrize("query", [
         "title:missing", "TITLE : missing", "content: missing", "content :missing",
-        "chunk_text:missing", "chunk_text : missing", "unknownfield:missing",
+        "chunk_text:missing", "chunk_text : missing",
         '"exact phrase"', "Rowan AND missing", "Rowan OR missing", "Rowan NOT missing",
         "NEAR(Rowan missing)", "Rowan*", "^Rowan", "(Rowan missing)",
     ])

@@ -175,7 +175,8 @@ export const ChatModelSelectorDropdown = React.memo(
           "aria-label": t("common:modelSelect.results", "Model results"),
           className: "no-scrollbar [&_.ant-dropdown-menu-item]:whitespace-normal [&_.ant-dropdown-menu-item-group-title]:!text-text",
           style: { minWidth: 0 },
-          activeKey: selectedModel ?? undefined
+          // A controlled activeKey would pin the arrow keys to one item.
+          selectedKeys: selectedModel ? [selectedModel] : []
         }}
         popupRender={(menu) => (
           <div

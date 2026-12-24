@@ -33,6 +33,7 @@ from tldw_Server_API.app.core.Embeddings import media_embeddings as _media_embed
 from tldw_Server_API.app.core.Embeddings.chroma_results import query_nearest, queue_store_work
 from tldw_Server_API.app.core.Embeddings.embedding_policy import unimplemented_provider_message
 from tldw_Server_API.app.core.Embeddings.media_embeddings import _MEDIA_EMBEDDINGS_NONCRITICAL_EXCEPTIONS
+from tldw_Server_API.app.core.exceptions import EmbeddingInputError
 
 
 def _refuse_unimplemented_provider(provider: str) -> None:
@@ -454,6 +455,8 @@ async def search_embeddings(
             model_id=embedding_model,
             metadata=query_metadata,
         )
+    except EmbeddingInputError as exc:
+        raise HTTPException(status_code=http_status.HTTP_400_BAD_REQUEST, detail=exc.message) from exc
     except Exception as exc:
         logger.error("Failed to embed search query")
         raise HTTPException(

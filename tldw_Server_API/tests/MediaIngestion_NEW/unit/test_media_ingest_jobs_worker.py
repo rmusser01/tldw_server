@@ -158,6 +158,97 @@ class _CollectionUpdateRecorder:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("analysis", [False, True])
+@pytest.mark.parametrize(
+    ("same_job", "same_file", "indexed", "skipped", "schedules", "original"),
+    [
+        # A retry finishes its own first attempt, and indexes only when that is still to do.
+        (True, True, False, False, True, b"Report text."),
+        (True, True, True, False, False, b"Report text."),
+        # Another upload stays a duplicate. Only the same bytes may fill in the original.
+        (False, True, False, True, False, b"Report text."),
+        (False, False, False, True, False, None),
+    ],
+)
+async def test_retry_finishes_the_item_its_first_attempt_saved(
+    monkeypatch, tmp_path, analysis, same_job, same_file, indexed, skipped, schedules, original,
+):
+    import tldw_Server_API.app.services.media_ingest_jobs_worker as worker
+    from tldw_Server_API.app.core import Storage
+    from tldw_Server_API.app.core.DB_Management.media_db.legacy_state import mark_media_as_processed
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+    from tldw_Server_API.app.core.Storage.filesystem_storage import FileSystemStorage
+    from tldw_Server_API.app.services import storage_quota_service
+
+    monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
+    monkeypatch.delenv("JOBS_DB_URL", raising=False)
+    monkeypatch.setattr(worker.DatabasePaths, "get_media_db_path", lambda _: tmp_path / "media.db")
+    storage = FileSystemStorage(base_path=tmp_path / "originals")
+    monkeypatch.setattr(Storage, "get_storage_backend", lambda: storage)
+
+    class Quota:
+        async def register_media_original(self, user_id, db, **metadata):
+            db.insert_media_file(file_type="original", replace_original=True, **metadata)
+
+    monkeypatch.setattr(storage_quota_service, "get_storage_quota_service", Quota)
+    monkeypatch.setattr(worker, "_enforce_and_record_media_bytes", AsyncMock())
+    monkeypatch.setattr(worker, "_admit_or_refuse_analysis", AsyncMock(return_value=None))
+    schedule = AsyncMock()
+    monkeypatch.setattr(worker, "_schedule_embeddings", schedule)
+    upload = tmp_path / "upload.txt"
+    jm = JobManager()
+
+    def acquire(perform_analysis):
+        jm.create_job(
+            domain="media_ingest", queue="default", job_type="media_ingest_item", owner_user_id="1",
+            payload={
+                "source": str(upload), "source_kind": "file", "input_ref": "report.txt", "temp_dir": str(tmp_path),
+                "options": {
+                    "media_type": "document", "keep_original_file": True, "perform_analysis": perform_analysis,
+                    "api_name": "openai", "generate_embeddings": True,
+                },
+            },
+        )
+        return jm.acquire_next_job(domain="media_ingest", queue="default", worker_id="w", lease_seconds=120)
+
+    upload.write_bytes(b"Report text.")
+    first = acquire(False)
+    with monkeypatch.context() as died:
+        died.setattr(worker, "store_original_files", AsyncMock(side_effect=RuntimeError("worker lost")))
+        with pytest.raises(RuntimeError, match="worker lost"):
+            await worker._handle_job(first, jm, worker._ProgressState())
+    db = worker._create_db("1")
+    try:
+        media_id = db.execute_query("SELECT id FROM Media").fetchone()["id"]
+        if indexed:
+            mark_media_as_processed(db, media_id)
+        if not same_file:
+            upload.write_bytes(b"Another report.")
+        second = acquire(analysis)
+        job = {**second, "uuid": first["uuid"]} if same_job else second
+        result = await worker._handle_job(job, jm, worker._ProgressState())
+
+        assert result["media_id"] == media_id
+        assert worker._is_skipped_existing_result(result) is skipped
+        assert schedule.called is schedules
+        record = db.get_media_file(media_id, "original")
+        assert (record and (storage.base_path / record["storage_path"]).read_bytes()) == original
+        assert result["original_file_stored"] is (original is not None)
+        if same_job:
+            assert result["status"] == "Success"
+            assert not result["warnings"]
+        assert db.get_media_by_id(media_id)["content"] == "Report text."
+    finally:
+        db.close_connection()
+
+
+def test_title_words_do_not_make_a_new_item_a_duplicate():
+    from tldw_Server_API.app.services import media_ingest_jobs_worker as worker
+
+    assert not worker._is_skipped_existing_result({"status": "Success", "db_message": "Media 'Duplicate keys' added."})
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("media_type", "source_kind", "input_ref", "owner", "overwrite", "skipped"),
     [

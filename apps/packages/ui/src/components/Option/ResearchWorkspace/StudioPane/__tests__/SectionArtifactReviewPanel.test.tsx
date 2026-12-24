@@ -1,6 +1,6 @@
 import React from "react"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { describe, expect, it, vi } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { GeneratedArtifact } from "@/types/workspace"
 import { getSectionReviewTarget, renderSectionReviewExport } from "@/utils/section-artifact-review"
 import { claimTextHash } from "@/utils/claim-verification"
@@ -12,6 +12,46 @@ const artifact: GeneratedArtifact = { id: "a", workspaceArtifactId: "saved", typ
   data: { sectionAnalysis: { fingerprint: "source", synthesis: "Original overview [E1.1.1]", sections: [{ title: "Chapter", content: "Chapter text", batches: [{ evidence: [{ id: "E1.1.1" }] }] }] } } }
 
 describe("section review controls", () => {
+  // Typed corrections outlive the viewer, so each test starts as a new account.
+  beforeEach(() => { window.dispatchEvent(new Event("tldw:auth-principal-changed")) })
+  const correction = () => screen.getByLabelText("Correction for this section")
+  const leavePage = () => { const event = new Event("beforeunload", { cancelable: true }); window.dispatchEvent(event); return event.defaultPrevented }
+  const panel = () => <SectionArtifactReviewPanel artifact={artifact} target={getSectionReviewTarget(artifact, "overview")!}
+    onSave={vi.fn(async (original, patch) => ({ ...original, ...patch }))} onSaved={vi.fn()} />
+
+  it("keeps typed corrections when the viewer closes, and warns before the page is left", async () => {
+    const view = render(panel())
+    expect(leavePage()).toBe(false)
+    fireEvent.change(correction(), { target: { value: "Long typed correction" } })
+    view.unmount()
+    expect(leavePage()).toBe(true)
+    render(panel())
+    expect(correction()).toHaveValue("Long typed correction")
+    expect(screen.getByText("Unsaved changes")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Save review" }))
+    await screen.findByText("Review saved. The original draft is retained.")
+    expect(leavePage()).toBe(false)
+  })
+
+  it("discards typed corrections only when asked, and returns focus to the field", () => {
+    render(panel())
+    fireEvent.change(correction(), { target: { value: "Mistake" } })
+    fireEvent.click(screen.getByRole("button", { name: "Discard changes" }))
+    expect(correction()).toHaveValue("")
+    expect(correction()).toHaveFocus()
+    expect(leavePage()).toBe(false)
+  })
+
+  it("does not show one account's typed corrections to the next account", () => {
+    const view = render(panel())
+    fireEvent.change(correction(), { target: { value: "Private note" } })
+    view.unmount()
+    window.dispatchEvent(new Event("tldw:auth-principal-changed"))
+    render(panel())
+    expect(correction()).toHaveValue("")
+    expect(leavePage()).toBe(false)
+  })
+
   const source = "The agency should act only after review."
   const original = "The agency must act [E1.1.1]."
   const flagged = (quote = source, content = original): GeneratedArtifact => {

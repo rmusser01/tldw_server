@@ -1509,13 +1509,17 @@ const OwnedDocumentWorkspace: React.FC<{operation: QuickIngestOperation}> = ({op
     const key = `${owner.authorityKey}:${owner.authorityRevision}:${autoOpenId}:${citationPage}`
     if (appliedCitationPage.current === key) return
     appliedCitationPage.current = key
+    // The cited page is applied once: a reload then returns to the saved reading position.
+    const next = new URLSearchParams(searchParams)
+    next.delete("page")
+    setSearchParams(next, { replace: true })
     const page = Number(citationPage)
     if (!Number.isSafeInteger(page) || page > totalPages) {
       message.error(t("option:documentWorkspace.citationPageUnavailable", "The cited PDF page is outside this document. Check the source reference."))
       return
     }
     useDocumentWorkspaceStore.getState().setCurrentPage(page)
-  }, [owner, activeDocumentId, activeDocumentType, autoOpenId, citationPage, loadingDocumentId, readingProgress.isPending, totalPages, message, t])
+  }, [owner, activeDocumentId, activeDocumentType, autoOpenId, citationPage, loadingDocumentId, readingProgress.isPending, totalPages, searchParams, setSearchParams, message, t])
 
   useEffect(() => {
     if (openingMediaIdRef.current !== null) {

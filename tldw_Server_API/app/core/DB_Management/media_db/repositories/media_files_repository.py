@@ -101,6 +101,15 @@ class MediaFilesRepository:
                 raise DatabaseError("Could not retire the previous original file")
         return rows[0]["id"] if rows else None
 
+    def retire_original_of_replaced_text(self, conn: Any, media_id: int, source_hash: str) -> None:
+        """Hide an original that is not the new text's file. Its bytes stay until another one replaces it."""
+        rows = self.session._fetchall_with_connection(
+            conn, """SELECT id, uuid, version FROM MediaFiles WHERE media_id = ? AND file_type = 'original'
+                     AND deleted = 0 AND COALESCE(checksum, '') <> ?""", (media_id, source_hash),
+        )
+        for row in rows:
+            self._mark_deleted(conn, row["id"], row["uuid"], int(row["version"] or 1) + 1)
+
     def retire_legacy_originals(self, media_id: int) -> int | None:
         """Reconcile latest-first registrations made before atomic replacement."""
         with self.session.transaction() as conn:

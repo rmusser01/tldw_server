@@ -33,7 +33,7 @@ import { parseHistorySelectionHandoff } from '@/utils/history-selection'
 import { saveResearchWorkspaceChatReference } from '../workspace-migration'
 import { hasWorkspaceArtifactOrigin } from '../workspace-artifact-codec'
 import { prepareLegacyWorkspaceImport } from '../workspace-import-authority'
-import { hasImportedWorkspaceChat } from '@/utils/workspace-chat-import'
+import { hasImportedWorkspaceChat, linkShownMessages } from '@/utils/workspace-chat-import'
 
 // TODO: These helpers need to be exported from workspace.ts
 import {
@@ -475,7 +475,7 @@ export const createWorkspaceListSlice: WorkspaceSlice<WorkspaceListSliceActions>
         ...(chatSession
           ? {
               chatSession: cloneWorkspaceBundleChatSession({
-                messages: chatSession.messages,
+                messages: linkShownMessages(chatSession.messages ?? []),
                 history: chatSession.history,
                 historyId: chatSession.historyId,
                 serverChatId: chatSession.serverChatId
@@ -528,10 +528,9 @@ export const createWorkspaceListSlice: WorkspaceSlice<WorkspaceListSliceActions>
       if (bundle.workspace.chatSession?.serverChatId &&
         !hasImportedWorkspaceChat(bundle.workspace.chatSession, options.verifiedCanonicalScopeKey, importedId)) return null
     } else {
-      try {
-        bundle = prepareLegacyWorkspaceImport(bundle, { id: importedId, name: importedName, tag: importedTag })
-        snapshotPayload = bundle.workspace.snapshot
-      } catch { return null }
+      // This throws with the reason when the snapshot cannot be opened.
+      bundle = prepareLegacyWorkspaceImport(bundle, { id: importedId, name: importedName, tag: importedTag })
+      snapshotPayload = bundle.workspace.snapshot
     }
 
     const importedSnapshot = hydrateWorkspaceBundleSnapshot(

@@ -208,13 +208,28 @@ export const useSpeechRecognition = (
       lastTranscriptRef.current = ""
       clearSilenceTimer()
 
+      let startedAt = 0
+      const startSession = () => {
+        startedAt = Date.now()
+        try {
+          recognition.current?.start()
+        } catch (error) {
+          handleError(createSyntheticErrorEvent("start-failed", error))
+        }
+      }
+
       if (recognition.current) {
         recognition.current.lang = lang
         recognition.current.interimResults = interimResults
         recognition.current.onresult = (event) => {
           processResult(event, argAutoStop, argAutoSubmit, argAutoStopTimeout)
         }
-        recognition.current.onerror = handleError
+        recognition.current.onerror = (event: SpeechRecognitionErrorEventLike) => {
+          // A pause in speech is no failure while auto-stop is off: the end event
+          // that follows restarts the session. One reported at once would loop.
+          if (event.error === "no-speech" && !argAutoStop && Date.now() - startedAt >= 1000) return
+          handleError(event)
+        }
         recognition.current.continuous = continuous
         recognition.current.maxAlternatives = maxAlternatives
 
@@ -223,23 +238,13 @@ export const useSpeechRecognition = (
         }
         recognition.current.onend = () => {
           if (recognition.current && !argAutoStop) {
-            try {
-              recognition.current.start()
-            } catch (error) {
-              handleError(createSyntheticErrorEvent("start-failed", error))
-            }
+            startSession()
           } else {
             detachSession()
             onEnd(Boolean(lastTranscriptRef.current.trim()))
           }
         }
-        if (recognition.current) {
-          try {
-            recognition.current.start()
-          } catch (error) {
-            handleError(createSyntheticErrorEvent("start-failed", error))
-          }
-        }
+        startSession()
       }
     },
     [

@@ -48,7 +48,7 @@ Edit the copied [sample configuration](../../Helper_Scripts/Evals/configs/politi
 | `source.media_id` | An existing Media item owned by the authenticated account and containing that exact original PDF. The runner does not upload or guess an item. |
 | `cases` | The frozen [case fixture](../../tldw_Server_API/tests/Research_Workspace/fixtures/political_pdf_claim_cases.json). Optional `case_ids` selects a nonempty subset. |
 | `models` | A list of unique `key`, exact `provider` and `model` IDs, and `max_tokens` values. Optional controls are `temperature`, `top_p` and QA-only `reasoning_effort`. |
-| `retrieval` | `modes`: `text`, `vector`, and/or `hybrid`; `top_k`; and `hybrid_alpha`. Required embeddings/indexes must already be available on the server. |
+| `retrieval` | `modes`: `text`, `vector`, and/or `hybrid`; `top_k`; and `hybrid_alpha`. Required embeddings/indexes must already be available on the server. Vector and hybrid modes also embed each question there; if the server uses a paid embedding provider, those calls are not part of the plan's paid counts. |
 | `workspace_id` | An existing owned workspace with the exact Media item enrolled; required for strict QA and fixed verification regressions as well as summaries. |
 | `verification.required` | The sample enables strict QA and saved-summary report checks. Omit this additive setting only to reproduce the legacy unverified runner mode in a new run. |
 | `verification.provider`, `verification.model` | Optional pair selecting the QA/regression verifier; otherwise each matrix entry supplies both. Summary Jobs use their own recorded generation provider/model for verification. |
@@ -308,7 +308,7 @@ python Helper_Scripts/Evals/run_political_pdf_eval.py resume \
   --retry-operation 'qa:candidate-a:R01:reference_pages'
 ```
 
-The flag creates another immutable attempt and can incur another provider call. It never erases the first failure. Repeat the flag for additional reviewed operation IDs; do not edit the ledger to manufacture success. One process holds the run-directory lock at a time.
+The flag creates another immutable attempt and can incur another provider call. It never erases the first failure. Repeat the flag for additional reviewed operation IDs; do not edit the ledger to manufacture success. Steps that use the retried result, such as the check of an answer, run again as new attempts and can also incur provider calls. The ledger records a SHA-256 of every evidence file, and a changed file is refused. One process holds the run-directory lock at a time.
 
 CLI exit codes are `0` when requested operations are recorded as completed, `1` for returned non-completed outcomes such as failure, unknown or pending, and `2` for validation/unsafe-resume errors. An HTTP 200 alone is not a pass: strict QA/summary checks require supported complete reports, and fixed regressions require their explicit expected statuses. Structural validity, automated support and human acceptance remain separate; inspect all three. Negative regression controls can succeed while correctly reporting an unsupported claim. `report` returning `0` means report generation succeeded.
 
@@ -324,7 +324,7 @@ python -m Helper_Scripts.Evals.recover_political_pdf_checks \
 
 Add `--execute` for a live run. The command verifies the source fingerprint and quote offsets before sending any claim. It submits only findings marked `error` or `not_checked`. Within one original answer, repeated copies with identical wording and ordered passage IDs share one retry. The journal records all original IDs in `prior_finding_ids` and retains `prior_finding` for the first copy. For older journals with no list, the result applies only to `prior_finding`.
 
-The command stops on an incomplete result. After resolving the provider issue, add `--resume` to the same command with `--execute`. Completed verdicts are reused. A pre-upgrade retry journal with separately submitted duplicates has a different input fingerprint. Use a new output directory for the grouped recheck. Reconcile unknown HTTP outcomes in the original runner separately. Keep recovery results separate from first-attempt scores because the surrounding answer context differs.
+The command stops on an incomplete result. After resolving the provider issue, add `--resume` to the same command with `--execute`. Completed verdicts are reused, and a check that got an HTTP error is sent again. A pre-upgrade retry journal with separately submitted duplicates has a different input fingerprint. Use a new output directory for the grouped recheck. Reconcile unknown HTTP outcomes in the original runner separately. Keep recovery results separate from first-attempt scores because the surrounding answer context differs.
 
 The eight [attribution and conditions controls](../../Helper_Scripts/Evals/configs/political_pdf_attribution_conditions.v1.json) cover contributor identity, what a trend indicates, the scope of a disagreement and limits on authority. They use the existing `verification_regressions` stage. Each positive and negative pair shares its exact source passage. The labels await human review.
 

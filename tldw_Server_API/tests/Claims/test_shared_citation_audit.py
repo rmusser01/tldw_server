@@ -1,5 +1,7 @@
 """One placement and support contract for generated text, independent of provider."""
 
+import json
+
 import pytest
 
 from tldw_Server_API.app.core.Claims_Extraction import citation_support
@@ -107,3 +109,62 @@ async def test_unknown_prompt_order_cannot_credit_an_agentic_synthetic_document(
     result = await engine.run("The mayor signs [1].", "Who signs?", [synthetic], citation_documents=[])
     assert result["summary"]["quality"]["citation_correctness"]["total"] == 0
     assert result["summary"]["citation_review"][0]["reason"] == "unknown_citation"
+
+
+def _document(title: str, content: str, **metadata) -> Document:
+    return Document(id=title, content=content, metadata={"title": title, "source": "media_db", **metadata})
+
+
+async def _rag_statuses(answer: str, docs: list[Document]) -> tuple[list[tuple[str, str, list[int] | None]], dict]:
+    """Run the RAG path with a judge that approves everything, to expose only the binding."""
+    def analyze(*args, **kwargs):
+        return json.dumps({"claims": [{"text": "Paris is the capital of France."}], "label": "supported",
+                           "confidence": 0.9, "rationale": "ok", "evidence": []})
+
+    result = await ClaimsEngine(analyze).run(answer, "capital?", docs, claim_extractor="llm",
+                                             claim_verifier="llm", citation_documents=docs)
+    return [(row["text"], row["status"], row["span"]) for row in result["claims"]], result["summary"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [
+    "Paris is the capital of France. See [the docs](https://example.org) for details.",
+    "Paris is the capital of France [sic].\n\nIt has many museums.",
+    "Paris is the capital of France, says the [2019] report.",
+    "Paris is the capital of France [99].",
+    "Paris is the capital of France [Source 9: Atlas (media_db)].",
+])
+async def test_a_bracket_that_names_no_source_keeps_normal_extraction(answer):
+    claims, summary = await _rag_statuses(answer, [_document("Atlas", "Paris is the capital of France.")])
+    assert [(text, status) for text, status, _ in claims] == [("Paris is the capital of France.", "verified")]
+    # The placement review still lists the reference that could not be matched.
+    assert "unknown_citation" in {gap["reason"] for gap in summary["citation_review"]}
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_number_beside_a_real_citation_is_still_not_found():
+    claims, _ = await _rag_statuses("Paris is the capital [1].\n\nIt is large [99].\n\nIt is old [1][99].",
+                                    [_document("Atlas", "Paris is the capital.")])
+    assert [status for _, status, _ in claims] == ["verified", "citation_not_found", "citation_not_found"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("title", ["Atlas", "Acts 1, 2, 3"])
+async def test_a_copied_prompt_label_cites_its_own_source(title):
+    """The RAG prompt labels passages "[Source 1: Title (source)]" when citations are off."""
+    docs = [_document(title, "Paris is the capital."), _document("Rivers", "The Seine is a river.")]
+    answer = f"Paris is the capital [Source 1: {title} (media_db)]. The Seine is a river [2]."
+    claims, summary = await _rag_statuses(answer, docs)
+    assert [status for _, status, _ in claims] == ["verified", "verified"]
+    assert claims[0][0] == "Paris is the capital"
+    assert answer[slice(*claims[0][2])] == f"Paris is the capital [Source 1: {title} (media_db)]"
+    assert summary["citation_review"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("page", "status"), [(12, "verified"), (872, "citation_not_found")])
+async def test_rag_citation_with_a_wrong_page_is_not_credited(page, status):
+    spans = [{"page_number": 12, "start_char": 0, "end_char": 21}]
+    claims, _ = await _rag_statuses(f"Paris is the capital [1, PDF p. {page}].",
+                                    [_document("Atlas", "Paris is the capital.", page_spans=spans)])
+    assert claims[0][1] == status

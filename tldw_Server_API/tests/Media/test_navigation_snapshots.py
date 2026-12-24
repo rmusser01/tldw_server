@@ -21,6 +21,9 @@ from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, Da
 from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend
 from tldw_Server_API.app.core.DB_Management.media_db import api
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+from tldw_Server_API.app.core.DB_Management.media_db.repositories.document_versions_repository import (
+    DocumentVersionsRepository,
+)
 from tldw_Server_API.app.core.Media import navigation as navigation_core
 from tldw_Server_API.app.main import app
 from tldw_Server_API.tests.Media.test_cache_index import _FakeRedis
@@ -199,6 +202,8 @@ def heading(title="Section", start=0, end=6):
 async def test_authorized_readers_reuse_their_own_entries_and_invalidation_index(database, reader, monkeypatch):
     cache = _FakeRedis()
     monkeypatch.setattr(navigation._cache, "get_cache_client", lambda: cache)
+    # The equal revisions below need versions that differ from the item's own text.
+    monkeypatch.setattr(navigation_core, "_stored_offsets_fit_text", lambda *_: True)
     first = database("one", content="initial")
     second = database("two", content="initial")
     # A restored Media DB can retain every source identifier and version stamp.
@@ -274,13 +279,133 @@ async def test_new_content_version_and_rebuilt_structure_supersede_caches(databa
         old_id = first["nodes"][0]["id"]
         assert (await client.get(f"{base}/{old_id}/content")).json()["content"] == "old"
         api.create_document_version(db, ident, "updated")
-        assert (await client.get(f"{base}/{old_id}/content")).json()["content"] == "upd"
+        assert (await client.get(f"{base}/{old_id}/content")).status_code == 404
         assert (await client.get(base)).json()["navigation_version"] != first["navigation_version"]
+        db.apply_media_item_update(media_id=ident, fields={"content": "updated"})
         db.write_document_structure_index(ident, [heading("Second", end=4)])
         new = (await client.get(base)).json()
         assert new["navigation_version"] != first["navigation_version"]
         assert new["nodes"][0]["title"] == "Second"
         assert (await client.get(f"{base}/{old_id}/content")).status_code == 404
+
+
+def test_repeated_flat_titles_keep_their_own_ranges(monkeypatch):
+    from tldw_Server_API.app.core.Media.page_provenance import resolve_navigation_span
+
+    titles = ["Article One", "Introduction", "Introduction", "Methods", "Article Two", "Introduction", "Methods"]
+    rows = [
+        {"chunk_index": index, "start_char": index * 10, "end_char": index * 10 + 10,
+         "metadata": json.dumps({"ancestry_titles": [title]})}
+        for index, title in enumerate(titles)
+    ]
+    monkeypatch.setattr(navigation_core, "list_chunk_metadata", lambda *_: rows)
+    nodes = navigation_core._extract_chunk_metadata_nodes(1, object())
+    assert [(node["title"], resolve_navigation_span(node, nodes, [], 70)) for node in nodes] == [
+        ("Article One", (0, 10)), ("Introduction", (10, 30)), ("Methods", (30, 40)),
+        ("Article Two", (40, 50)), ("Introduction", (50, 60)), ("Methods", (60, 70)),
+    ]
+    assert len({node["id"] for node in nodes}) == len(nodes)
+
+
+BODY = "".join(f"# Chapter {n}\n\n" + f"Chapter {n} text. " * 9 + "\n\n" for n in range(1, 4))
+
+
+def chapter_chunks(text):
+    """One chunk for each chapter, as ingestion stores them."""
+    starts = [text.index(f"# Chapter {n}") for n in range(1, 4)] + [len(text)]
+    return [
+        {"text": text[start:end].rstrip(), "start_char": start, "end_char": start + len(text[start:end].rstrip()),
+         "chunk_type": "text", "metadata": {"ancestry_titles": [f"Chapter {n}"]}}
+        for n, (start, end) in enumerate(zip(starts, starts[1:]), 1)
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [
+    "none", "same text", "edited version", "edited item", "edited item, then indexed", "rollback", "synced", "reprocessed",
+])
+@pytest.mark.parametrize("structure_index", [True, False])
+async def test_sections_are_never_cut_at_the_offsets_of_an_earlier_text(database, monkeypatch, change, structure_index):
+    from tldw_Server_API.app.core.DB_Management.media_db.legacy_state import mark_media_as_processed
+    from tldw_Server_API.app.core.Media.page_provenance import resolve_navigation_span
+
+    db, ident = database("edited", content="A short first text.")
+    db.add_media_with_keywords(
+        url="https://example.test/navigation", title="Reader", media_type="document", content=BODY, keywords=[],
+        chunks=chapter_chunks(BODY), overwrite=True,
+    )
+    if not structure_index:
+        db.delete_document_structure_for_media(ident)
+    edited = "A new preface. " * 5 + "\n\n" + BODY
+    if change == "same text":
+        api.create_document_version(db, ident, BODY)
+    elif change == "edited version":
+        api.create_document_version(db, ident, edited)
+    elif change == "synced":
+        db.apply_synced_document_content_update(media_id=ident, content=edited)
+    elif change == "rollback":
+        assert "success" in db.rollback_to_version(ident, 1)
+    elif change != "none":
+        db.apply_media_item_update(media_id=ident, fields={"content": edited})
+    if change == "edited item, then indexed":
+        mark_media_as_processed(db, ident)
+    elif change == "reprocessed":
+        media = db.get_media_by_id(ident)
+        rows = [{"chunk_text": row["text"], "chunk_index": n, **row} for n, row in enumerate(chapter_chunks(edited))]
+        db.update_media_reprocess_state(
+            ident, chunking_status="completed", reset_vector_processing=False, replacement_chunks=rows,
+            source_revision=(media["uuid"], media["version"]),
+        )
+
+    snapshot = await navigation_core.load_navigation_sections(ident, db)
+    nodes, content = snapshot["nodes"], snapshot["content"]
+    spans = [resolve_navigation_span(node, nodes, snapshot["page_map"], len(content), content=content) for node in nodes]
+    if change in {"none", "same text", "reprocessed"}:
+        assert [node["title"] for node in nodes] == ["Chapter 1", "Chapter 2", "Chapter 3"]
+        assert all(content[start:].startswith(f"# {node['title']}\n") for node, (start, _) in zip(nodes, spans))
+    else:
+        assert nodes == []
+
+
+@pytest.mark.parametrize("change, keeps_pages", [
+    ("new version", True), ("new version with metadata", True), ("item update", True), ("rollback", True),
+    ("older text again", True), ("metadata replaced", True), ("edited version", False), ("deleted version", False),
+])
+def test_page_map_stays_with_its_exact_text(database, change, keeps_pages):
+    db, ident = database("pages", content="page one page two")
+    text = "Page one.\n\nPage two."
+    pages = [{"page_number": 1, "start_char": 0, "end_char": 9}, {"page_number": 2, "start_char": 11, "end_char": 20}]
+    metadata = {"page_map": pages, "page_map_content_hash": hashlib.sha256(text.encode()).hexdigest()}
+    db.apply_synced_document_content_update(media_id=ident, content=text, safe_metadata=json.dumps(metadata))
+    if change == "new version":
+        api.create_document_version(db, ident, text)
+    elif change == "new version with metadata":
+        api.create_document_version(db, ident, text, safe_metadata=json.dumps({"doi": "10.1/x"}))
+    elif change == "item update":
+        db.apply_media_item_update(media_id=ident, fields={"content": text}, prompt="p")
+    elif change == "metadata replaced":
+        DocumentVersionsRepository.from_legacy_db(db).update_metadata(ident, {"doi": "10.1/x"}, merge=False)
+    else:
+        db.apply_media_item_update(media_id=ident, fields={"content": "Edited. " + text})
+        if change == "rollback":
+            assert "success" in db.rollback_to_version(ident, 2)
+        elif change == "older text again":
+            api.create_document_version(db, ident, text)
+        elif change == "deleted version":
+            api.soft_delete_document_version(db, api.get_active_document_version_uuid(db, ident, 2))
+            api.create_document_version(db, ident, text)
+
+    media = navigation_core.load_navigation_document(ident, db.get_media_by_id(ident), db)
+    content = navigation_core._get_media_text(ident, media, db)
+    assert navigation_core.get_media_page_map(media, content, db) == (pages if keeps_pages else [])
+    if change in {"new version with metadata", "metadata replaced"}:
+        assert json.loads(media["_navigation_document"]["safe_metadata"])["doi"] == "10.1/x"
+
+
+def test_empty_latest_version_falls_back_to_the_saved_text(database):
+    db, ident = database("empty", content="The saved text.")
+    api.create_document_version(db, ident, "")
+    assert navigation_core._get_media_text(ident, db.get_media_by_id(ident), db) == "The saved text."
 
 
 @pytest.mark.integration

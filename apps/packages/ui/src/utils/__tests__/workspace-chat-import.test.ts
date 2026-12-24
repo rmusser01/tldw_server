@@ -124,4 +124,59 @@ describe("portable chat graph", () => {
     bundle.workspace.chatSession!.messages[0].modelName = "Assistant"
     expect((await buildWorkspaceChatImport(bundle, "destination"))!.messages[0].metadata).toBeUndefined()
   })
+
+  it("keeps the shown version of a regenerated answer and a complete graph", async () => {
+    const original = session()
+    const older = { id: "answer-1", serverMessageId: "remote-answer-1", message: "First answer", createdAt: 1500 }
+    Object.assign(original.messages[1], { variants: [older, { id: "local-answer", serverMessageId: "remote-answer", message: "Answer", createdAt: 2000 }], activeVariantIndex: 1 })
+    // Asked while the first version was shown, before the reader switched versions; history still holds its text.
+    original.messages.push({ id: "next", isBot: false, name: "You", message: "Next question", createdAt: 3000, sources: [], parentMessageId: "remote-answer-1" })
+    original.history = [{ role: "user", content: "Question" }, { role: "assistant", content: "First answer" }, { role: "user", content: "Next question" }]
+    let sequence = 0
+    const result = remapImportedWorkspaceChat(original, () => `new-${++sequence}`)
+    expect(result.messages.map(row => [row.id, row.parentMessageId, row.message])).toEqual([
+      ["new-1", null, "Question"], ["new-2", "new-1", "Answer"], ["new-3", "new-2", "Next question"]])
+    expect(result.messages[1]).not.toHaveProperty("variants")
+    expect(result.messages[1]).not.toHaveProperty("activeVariantIndex")
+    expect(result.history.map(row => row.content)).toEqual(["Question", "Answer", "Next question"])
+    const bundle = portableFixture()
+    bundle.workspace.chatSession = result
+    expect((await buildWorkspaceChatImport(bundle, "destination"))!.messages).toHaveLength(3)
+  })
+
+  it("exports a conversation with an image question, an unanswered question and an empty answer", async () => {
+    const original = session()
+    original.messages[0].images = ["data:image/png;base64,AA=="]
+    original.messages.push(
+      { id: "cancelled", isBot: false, name: "You", message: "Cancelled question", createdAt: 3000, sources: [], parentMessageId: "local-answer" },
+      { id: "empty", isBot: true, name: "AI", message: "", createdAt: 3001, sources: [], parentMessageId: "cancelled" },
+      { id: "retry", isBot: false, name: "You", message: "Second question", createdAt: 4000, sources: [], parentMessageId: "empty" })
+    original.history = [{ role: "user", content: "Question", image: "data:image/png;base64,AA==" }, { role: "assistant", content: "Answer" }, { role: "user", content: "Second question", image: "" }]
+    let sequence = 0
+    const bundle = portableFixture()
+    bundle.workspace.chatSession = remapImportedWorkspaceChat(original, () => `new-${++sequence}`)
+    expect(bundle.workspace.chatSession.messages.map(row => [row.message, row.parentMessageId])).toEqual([
+      ["Question", null], ["Answer", "new-1"], ["Cancelled question", "new-2"], ["Second question", "new-3"]])
+    await expect(buildWorkspaceChatImport(bundle, "destination")).resolves.toMatchObject({ messages: { length: 4 } })
+  })
+
+  it.each(["unchanged", "excerpt", "mediaId", "title", "dropped source", "different page"])("checks a citation record saved before page details existed: %s", async change => {
+    const bundle = portableFixture()
+    const row = bundle.workspace.chatSession!.messages[0]
+    // Both literals are what commit ccab95b2cee wrote for one PDF passage.
+    const chunk = { id: "chunk-7", source_id: "17", chunk_id: "chunk-7", score: 0.8 }
+    row.sources = [{ ...chunk, name: "Policy.pdf", type: "pdf", mode: "rag", url: "", pageContent: "Exact quote",
+      metadata: { media_id: "17", title: "Policy.pdf", media_type: "pdf", page_number: 352, citation_index: 1, source: "media_db", ...chunk } }]
+    const record: Record<string, unknown> = { originalId: 17, excerpt: "Exact quote", mediaId: 17, title: "Policy.pdf", type: "pdf", sourceType: "pdf" }
+    const stored = { origin: "knowledge_qa", sources: [record] }
+    row.metadataExtra = { workspace_rag_sources_v1: stored }
+    if (change === "excerpt") record.excerpt = "Changed quote"
+    if (change === "mediaId") record.mediaId = 18
+    if (change === "title") record.title = "Other.pdf"
+    if (change === "dropped source") row.sources.push({ ...row.sources[0], pageContent: "Second quote" })
+    if (change === "different page") record.pageNumber = 12
+    const imported = buildWorkspaceChatImport(bundle, "destination")
+    if (change !== "unchanged") await expect(imported).rejects.toThrow(/citation evidence/)
+    else expect((await imported)!.messages[0].metadata_extra).toEqual({ workspace_rag_sources_v1: stored })
+  })
 })

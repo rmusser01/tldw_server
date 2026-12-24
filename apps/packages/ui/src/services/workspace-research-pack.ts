@@ -1,11 +1,12 @@
+import i18n from "i18next"
 import { bgRequest, bgUpload, type BgRequestInit } from "./background-proxy"
 import { tldwClient } from "./tldw/TldwApiClient"
 import { requestScopeFields, servicePromptAuthorityKey } from "./tldw/domains/service-prompts"
 import type { ServicePromptSnapshot } from "./service-prompts"
 import { createWorkspaceExportZipFilename, type WorkspaceExportBundle } from "@/store/workspace-bundle"
 import type { WorkspaceNote, GeneratedArtifact } from "@/types/workspace"
-import { buildCompleteResearchPack, readBlobBytes, sha256Bytes, type CompleteResearchPack } from "@/utils/workspace-research-pack"
-import { remapPortableWorkspace, remapPortableNote, type PortableWorkspaceIdentity, type VerifiedResearchImportMaps } from "@/utils/workspace-reference-remap"
+import { buildCompleteResearchPack, MAX_CHATBOOK_BYTES, readBlobBytes, sha256Bytes, type CompleteResearchPack } from "@/utils/workspace-research-pack"
+import { MissingResearchReferenceError, remapPortableWorkspace, remapPortableNote, type PortableWorkspaceIdentity, type VerifiedResearchImportMaps } from "@/utils/workspace-reference-remap"
 import { knowledgeNoteHead, knowledgeNoteWriteFields, retainKnowledgeNoteProvenance, resolveKnowledgeNoteProvenance } from "@/utils/knowledge-note-provenance"
 import { bindWorkspaceArtifactOrigin } from "@/store/workspace-artifact-codec"
 import { persistWorkspaceArtifact, rememberCanonicalArtifactWorkspace } from "./workspace-artifact-persistence"
@@ -29,7 +30,12 @@ type ImportReceipt = {
   jobId?: string
   maps?: VerifiedResearchImportMaps
   noteBaseVersions?: Record<string, number>
+  savedNoteVersions?: Record<string, number>
 }
+/** Set on a failed restore: whether trying again can continue, and whether saved progress must be dropped to begin anew. */
+export type ResearchPackRecovery = { resume: boolean; startOver: boolean }
+const text = (key: string, fallback: string, values: Record<string, string> = {}) =>
+  i18n.t(`playground:workspace.${key}`, { defaultValue: fallback, ...values }) || fallback
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value)
 const assertCurrent = (options: PackOperation) => {
   if (!options.isCurrent() || options.scope.scopeSignal.aborted || options.scope.scopeInvalidatedSignal.aborted)
@@ -61,7 +67,7 @@ const pollJob = async (kind: "export" | "import", id: string, options: PackOpera
     await pause(options)
   }
   throw new Error(kind === "import"
-    ? "The import job is still running. Its receipt is retained; reopen this file to check progress."
+    ? text("importStillRunning", "The server is still working on this import. Try again to check its progress.")
     : `Export job ${id} is still running. Check its progress in Chatbooks before starting another export.`)
 }
 const keywords = (value: unknown): string[] => Array.isArray(value) ? value.flatMap(item => typeof item === "string" ? [item] : record(item) && typeof (item.keyword ?? item.name) === "string" ? [String(item.keyword ?? item.name)] : []) : []
@@ -105,12 +111,24 @@ const validateLinkedInventory = (bundle: WorkspaceExportBundle, notes: Workspace
   notes.forEach(note => remapPortableNote(note, maps, identity))
   return remapped
 }
+const validateExport = (...args: Parameters<typeof validateLinkedInventory>) => {
+  try { return validateLinkedInventory(...args) } catch (error) {
+    if (!(error instanceof MissingResearchReferenceError) || !error.item) throw error
+    const name = error.item.name.replace(/\s+/g, " ").trim()
+    const values = { name: name.length > 80 ? `${name.slice(0, 80)}…` : name, source: error.source ?? error.id }
+    throw new Error(error.item.kind === "answer"
+      ? text("exportAnswerSourceMissing", "The answer “{{name}}” cites “{{source}}”, which is no longer in this workspace. Add that source again or delete the answer, then export.", values)
+      : error.item.kind === "output"
+        ? text("exportOutputSourceMissing", "The output “{{name}}” cites “{{source}}”, which is no longer in this workspace. Add that source again or delete the output, then export.", values)
+        : text("exportNoteSourceMissing", "The Note “{{name}}” cites “{{source}}”, which is no longer in this workspace. Add that source again or delete the Note, then export.", values))
+  }
+}
 
 export const exportWorkspaceResearchPack = async (bundle: WorkspaceExportBundle, workspaceId: string, options: PackOperation): Promise<Blob> => {
   assertCurrent(options)
   options.onProgress?.("Collecting all workspace Notes…")
   const notes = await collectWorkspacePackNotes(bundle, workspaceId, options)
-  await buildWorkspaceChatImport(validateLinkedInventory(bundle, notes, { id: workspaceId, name: bundle.workspace.name, tag: bundle.workspace.tag }), workspaceId)
+  await buildWorkspaceChatImport(validateExport(bundle, notes, { id: workspaceId, name: bundle.workspace.name, tag: bundle.workspace.tag }), workspaceId)
   assertCurrent(options)
   const media = [...new Set(bundle.workspace.snapshot.sources.map(source => String(source.mediaId)))]
   if (!media.length && !notes.length) throw new Error("Add a saved source or Note before exporting a complete research pack.")
@@ -130,31 +148,57 @@ export const exportWorkspaceResearchPack = async (bundle: WorkspaceExportBundle,
 }
 
 const receiptKey = (pack: CompleteResearchPack, options: PackOperation) => `tldw:research-pack-import:v1:${servicePromptAuthorityKey(options.scope.requestScope)}:${pack.fingerprint}`
-const saveReceipt = (key: string, receipt: ImportReceipt) => sessionStorage.setItem(key, JSON.stringify(receipt))
+// Another tab must see an import that is under way. When the shared store is full, this tab still remembers it.
+const saveReceipt = (key: string, receipt: ImportReceipt) => {
+  try { localStorage.setItem(key, JSON.stringify(receipt)); sessionStorage.removeItem(key) }
+  catch { sessionStorage.setItem(key, JSON.stringify(receipt)) }
+}
+const storedReceipt = (key: string) => sessionStorage.getItem(key) ?? localStorage.getItem(key)
+const clearReceipt = (key: string) => { sessionStorage.removeItem(key); localStorage.removeItem(key) }
+const readRecovery = (key: string): ResearchPackRecovery => {
+  const raw = storedReceipt(key)
+  try { return { resume: !raw || Boolean(JSON.parse(raw).jobId), startOver: Boolean(raw) } }
+  catch { return { resume: false, startOver: true } }
+}
 const readReceipt = (key: string, pack: CompleteResearchPack): ImportReceipt | null => {
-  const raw = sessionStorage.getItem(key)
+  const raw = storedReceipt(key)
   if (!raw) return null
   const value: unknown = JSON.parse(raw)
-  if (!record(value) || value.version !== 1 || value.fingerprint !== pack.fingerprint || !record(value.identity) || typeof value.identity.id !== "string" || typeof value.identity.name !== "string" || typeof value.identity.tag !== "string" || !["submitting", "restoring", "enrolling", "ready"].includes(String(value.phase)) || (value.jobId != null && typeof value.jobId !== "string")) throw new Error("The saved import receipt is invalid. Inspect this import in Chatbooks before retrying.")
+  if (!record(value) || value.version !== 1 || value.fingerprint !== pack.fingerprint || !record(value.identity) || typeof value.identity.id !== "string" || typeof value.identity.name !== "string" || typeof value.identity.tag !== "string" || !["submitting", "restoring", "enrolling", "ready"].includes(String(value.phase)) || (value.jobId != null && typeof value.jobId !== "string")) throw new Error(text("importReceiptInvalid", "The saved progress of this import cannot be read. Check Chatbooks for the import, or start over."))
   return value as ImportReceipt
 }
 
-export const restoreWorkspaceResearchPack = async (pack: CompleteResearchPack, options: PackOperation): Promise<
+type RestoredResearchPack =
   { bundle: WorkspaceExportBundle; identity: PortableWorkspaceIdentity } |
   { alreadyRestored: true; identity: PortableWorkspaceIdentity }
-> => {
-  assertCurrent(options)
-  if (pack.chatbook.byteLength > 100 * 1024 * 1024) throw new Error("The embedded source backup exceeds the server's 100 MiB Chatbook upload limit. Split the workspace into smaller research packs.")
-  await buildWorkspaceChatImport(validateLinkedInventory(pack.bundle, pack.notes, { id: pack.manifest.sourceWorkspaceId, name: pack.bundle.workspace.name, tag: pack.bundle.workspace.tag }), pack.manifest.sourceWorkspaceId)
+
+export const restoreWorkspaceResearchPack = async (pack: CompleteResearchPack, options: PackOperation & { startOver?: boolean }): Promise<RestoredResearchPack> => {
   assertCurrent(options)
   const key = receiptKey(pack, options)
+  const restore = async () => {
+    if (options.startOver) clearReceipt(key)
+    try { return await restorePack(pack, key, options) }
+    catch (error) { throw error instanceof Error ? Object.assign(error, { recovery: readRecovery(key) }) : error }
+  }
+  // Two tabs restoring one file would upload it twice. Without locks, the saved receipt is the only guard.
+  if (typeof navigator === "undefined" || !navigator.locks?.request) return restore()
+  return navigator.locks.request(key, { ifAvailable: true }, lock => {
+    if (!lock) throw new Error(text("importOtherTab", "Another tab is already restoring this file. Wait for it to finish, then choose the file again."))
+    return restore()
+  })
+}
+
+const restorePack = async (pack: CompleteResearchPack, key: string, options: PackOperation): Promise<RestoredResearchPack> => {
+  if (pack.chatbook.byteLength > MAX_CHATBOOK_BYTES) throw new Error("The embedded source backup exceeds the server's 100 MiB Chatbook upload limit. Split the workspace into smaller research packs.")
+  await buildWorkspaceChatImport(validateLinkedInventory(pack.bundle, pack.notes, { id: pack.manifest.sourceWorkspaceId, name: pack.bundle.workspace.name, tag: pack.bundle.workspace.tag }), pack.manifest.sourceWorkspaceId)
+  assertCurrent(options)
   let receipt = readReceipt(key, pack)
   if (receipt?.phase === "ready") {
     // A receipt is a locator, not authority to reopen or overwrite saved work.
     const context = await request<Record<string, unknown>>(options, { path: `/api/v1/workspaces/${encodeURIComponent(receipt.identity.id)}/context`, method: "GET" })
     const workspace = record(context) && record(context.workspace) ? context.workspace : null
     if (!workspace || context.workspace_id !== receipt.identity.id || workspace.id !== receipt.identity.id || workspace.deleted !== false || workspace.archived !== false)
-      throw new Error("The restored workspace identity is unavailable. Its receipt is retained; the current workspace has not changed.")
+      throw new Error(text("importedWorkspaceUnavailable", "The workspace restored from this file is no longer available. Start over to import it again. The current workspace has not changed."))
     return { alreadyRestored: true, identity: { ...receipt.identity, name: typeof workspace.name === "string" && workspace.name.trim() ? workspace.name : receipt.identity.name } }
   }
   if (!receipt) {
@@ -163,17 +207,34 @@ export const restoreWorkspaceResearchPack = async (pack: CompleteResearchPack, o
     // Store the intent before the unsafe request; a lost response must not cause blind duplicate uploads.
     saveReceipt(key, receipt)
     options.onProgress?.("Uploading original sources and saved Notes…")
-    const accepted = await bgUpload<Record<string, unknown>>({ ...scoped(options), path: "/api/v1/chatbooks/import", method: "POST", fileFieldName: "file", fields: { conflict_resolution: "rename", prefix_imported: "false", import_media: "true", import_embeddings: "false", async_mode: "true", source_format: "chatbook", content_selections: JSON.stringify({ media: pack.manifest.mediaIds, note: pack.manifest.noteIds }) }, file: { name: `research-pack-${pack.fingerprint}.zip`, type: "application/zip", data: pack.chatbook.slice().buffer } })
+    let accepted: Record<string, unknown>
+    try {
+      accepted = await bgUpload<Record<string, unknown>>({ ...scoped(options), path: "/api/v1/chatbooks/import", method: "POST", fileFieldName: "file", fields: { conflict_resolution: "rename", prefix_imported: "false", import_media: "true", import_embeddings: "false", async_mode: "true", source_format: "chatbook", content_selections: JSON.stringify({ media: pack.manifest.mediaIds, note: pack.manifest.noteIds }) }, file: { name: `research-pack-${pack.fingerprint}.zip`, type: "application/zip", data: pack.chatbook.slice().buffer } })
+    } catch (error) {
+      // A 4xx answer means nothing was started. Any other failure may have reached the server.
+      const status = Number((error as { status?: unknown } | null)?.status)
+      if (status >= 400 && status < 500 && status !== 408) { clearReceipt(key); throw error }
+      assertCurrent(options)
+      accepted = {}
+    }
     if (typeof accepted.job_id === "string") { receipt.jobId = accepted.job_id; receipt.phase = "restoring"; saveReceipt(key, receipt) }
     assertCurrent(options)
-    if (!receipt.jobId) throw new Error("Import submission is uncertain. Its receipt is retained; inspect Chatbooks before submitting again.")
   }
-  if (!receipt.jobId) throw new Error("A previous import submission has no confirmed job ID. Inspect Chatbooks before submitting again; no duplicate upload was sent.")
+  if (!receipt.jobId) throw new Error(text("importUnconfirmed", "The server did not confirm this upload, so it may already be importing the file. Check Chatbooks. If the import is not there, start over."))
   if (receipt.phase === "restoring" || !receipt.maps) {
     options.onProgress?.(`Restoring sources and Notes (job ${receipt.jobId})…`)
-    const status = await pollJob("import", receipt.jobId, options)
+    const status = await pollJob("import", receipt.jobId, options).catch(error => {
+      if ((error as { status?: unknown } | null)?.status !== 404) throw error
+      clearReceipt(key)
+      throw new Error(text("importJobGone", "The server no longer has this import. Try again to start a new one."))
+    })
+    if (status.status !== "completed" || Number(status.failed_items || 0) > 0) {
+      clearReceipt(key)
+      // The server lists general notes first and the reasons for failed items after them.
+      const reasons = (Array.isArray(status.warnings) ? status.warnings : []).filter(item => typeof item === "string").slice(-3).map(item => ` ${item}`).join("")
+      throw new Error(text("importJobFailed", "The server did not finish this import. Partial results may be in your library, and the current workspace has not changed. Try again to start a new import.") + reasons)
+    }
     if (record(status.id_maps)) { receipt.maps = status.id_maps as VerifiedResearchImportMaps; saveReceipt(key, receipt) }
-    if (status.status !== "completed" || Number(status.failed_items || 0) > 0) throw new Error(`Import ${receipt.jobId} ${String(status.status)}. Partial restored items and their receipt are retained in Chatbooks; the current workspace has not changed.`)
   }
   if (!receipt.maps) throw new Error("This server did not return verified restore mappings. The imported items remain in Chatbooks; the current workspace has not changed.")
   let sequence = 0
@@ -191,12 +252,15 @@ export const restoreWorkspaceResearchPack = async (pack: CompleteResearchPack, o
     if (String(current.id) !== String(note.id) || !Number.isSafeInteger(current.version)) throw new Error("Restored Note identity or version is unavailable.")
     const desiredProvenance = resolveKnowledgeNoteProvenance(note, note.content).provenance
     const payload = { title: note.title, content: note.content, keywords: note.keywords, ...knowledgeNoteWriteFields(note.content, current, { ...(desiredProvenance ? { replacement: desiredProvenance } : {}) }) }
-    const currentKeywords = keywords(current.keywords)
-    const unchanged = current.title === payload.title && current.content === payload.content && JSON.stringify([...currentKeywords].sort()) === JSON.stringify([...note.keywords].sort()) && !("knowledge_provenance" in payload)
+    // The server keeps one spelling per keyword and may return it instead of the one sent.
+    const keywordSet = (values: string[]) => JSON.stringify([...new Set(values.map(value => value.trim().toLowerCase()))].sort())
+    receipt.savedNoteVersions ??= {}
+    const unchanged = current.version === receipt.savedNoteVersions[String(note.id)] ||
+      (current.title === payload.title && current.content === payload.content && keywordSet(keywords(current.keywords)) === keywordSet(note.keywords) && !("knowledge_provenance" in payload))
     receipt.noteBaseVersions ??= {}
     const initialVersion = receipt.noteBaseVersions[String(note.id)]
     if (!unchanged && initialVersion !== undefined && current.version !== initialVersion)
-      throw new Error("A restored Note was edited after this import began. Its newer content is preserved; resolve the conflict before resuming.")
+      throw new Error(text("importNoteEdited", "The Note “{{title}}” was edited after this import began, so it was not overwritten. Start over to import a separate copy.", { title: note.title }))
     if (initialVersion === undefined) {
       receipt.noteBaseVersions[String(note.id)] = Number(current.version)
       saveReceipt(key, receipt)
@@ -204,6 +268,8 @@ export const restoreWorkspaceResearchPack = async (pack: CompleteResearchPack, o
     const accepted = unchanged ? current : await request<Record<string, unknown>>(options, { path, method: "PUT", headers: { "Content-Type": "application/json", "expected-version": String(current.version), "Idempotency-Key": `research-pack-${pack.fingerprint.slice(0, 24)}-${note.id}` }, body: payload })
     const resolved = record(accepted.note) ? accepted.note : accepted
     if (String(resolved.id) !== String(note.id) || !Number.isSafeInteger(resolved.version)) throw new Error("Restored Note save was not acknowledged. The restore receipt is retained.")
+    receipt.savedNoteVersions[String(note.id)] = Number(resolved.version)
+    saveReceipt(key, receipt)
     if (String(bundle.workspace.snapshot.currentNote.id) === String(note.id)) {
       bundle.workspace.snapshot.currentNote = { ...bundle.workspace.snapshot.currentNote, ...knowledgeNoteHead(resolved, note.content), version: Number(resolved.version) }
     }
@@ -211,6 +277,9 @@ export const restoreWorkspaceResearchPack = async (pack: CompleteResearchPack, o
   await enrollWorkspaceArtifacts(bundle, receipt.identity, options)
   await enrollWorkspaceChat(bundle, chatImport, options)
   receipt.phase = "ready"
+  delete receipt.maps
+  delete receipt.noteBaseVersions
+  delete receipt.savedNoteVersions
   saveReceipt(key, receipt)
   return { bundle, identity: receipt.identity }
 }
@@ -306,5 +375,7 @@ export const restoreLegacyWorkspaceBundle = async (original: WorkspaceExportBund
   await enrollWorkspaceSources(bundle, identity, options)
   await enrollWorkspaceArtifacts(bundle, identity, options)
   await enrollWorkspaceChat(bundle, chatImport, options)
+  // Choosing the same snapshot again later is a new import, not a retry of this one.
+  sessionStorage.removeItem(key)
   return { bundle, identity }
 }

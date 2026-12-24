@@ -5,10 +5,14 @@ that the writer answered the whole question. Only a rubric can assess that.
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
-from .citation_syntax import CITATION_RUN
+from .citation_syntax import CITATION_RUN, extract_citation_ids, wrong_page
+
+# The label that the RAG prompt puts above each source. Models copy it as a citation.
+_SOURCE_LABEL = re.compile(r"\[Source ([1-9]\d*):[^\[\]\n]*\]")
 
 
 def assessment(text: str, allowed: set[str], statuses: Iterable[str]) -> dict[str, Any]:
@@ -38,9 +42,15 @@ class NumberedEvidence:
     def __init__(self, answer: str, documents: Sequence[Any]) -> None:
         from .citation_support import LIMITS, _units
 
-        self.answer = answer
         self.documents = {str(n): doc for n, doc in enumerate(documents, 1)
                           if isinstance(getattr(doc, "content", None), str) and doc.content.strip()}
+        # Read a copied label as its number. Equal length keeps every offset.
+        answer = _SOURCE_LABEL.sub(
+            lambda m: f"[{m[1]}".ljust(len(m[0]) - 1) + "]" if m[1] in self.documents else m[0], answer)
+        self.answer = answer
+        ids = extract_citation_ids(answer)
+        # A link or "[sic]" is no citation. Without numbered sources every number is unresolved.
+        self.cited = any(key in self.documents or (not documents and key.isdecimal()) for key in ids)
         self.units = _units(answer, LIMITS["max_units"]) if len(answer) <= LIMITS["max_text_chars"] else []
         self.bindings = {unit["id"]: unit["evidence_ids"] for unit in self.units}
 
@@ -57,6 +67,9 @@ class NumberedEvidence:
     def selected(self, claim_id: str) -> list[Any]:
         ids = self.bindings[claim_id]
         if not ids or not self.documents.keys() >= set(ids):
+            return []
+        text = next(unit["text"] for unit in self.units if unit["id"] == claim_id)
+        if wrong_page(text, {key: (self.documents[key].metadata or {}).get("page_spans") for key in ids}):
             return []
         return [self.documents[key] for key in ids]
 

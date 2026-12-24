@@ -849,6 +849,15 @@ def list_chunk_metadata(db: MediaDbLike, media_id: int) -> list[Any]:
     ).fetchall() or []
 
 
+def get_last_chunk_end(db: MediaDbLike, media_id: int) -> int | None:
+    """Where the stored chunks end in the text they were cut from, or None without offsets."""
+    row = db.execute_query(
+        "SELECT MAX(end_char) AS last_end FROM UnvectorizedMediaChunks WHERE media_id = ? AND deleted = ?",
+        (media_id, _false_literal(db)),
+    ).fetchone()
+    return None if not row or row["last_end"] is None else int(row["last_end"])
+
+
 def get_active_document_version_uuid(db: MediaDbLike, media_id: int, version_number: int) -> str | None:
     """The uuid of a live version of a live, untrashed media item, or None."""
     row = db.execute_query(

@@ -61,6 +61,7 @@ from tldw_Server_API.app.core.Embeddings.provider_resolution import (
     _embedding_model_spec_from_config,
     _embedding_provider_from_config,
 )
+from tldw_Server_API.app.core.exceptions import EmbeddingInputError
 from tldw_Server_API.app.core.Kanban.vector_search import create_kanban_vector_search
 from tldw_Server_API.app.core.Media.page_provenance import page_map_for_content, page_spans_for_range
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
@@ -498,6 +499,13 @@ _MEDIA_QUOTE_REQUEST_PREFIX_RE = re.compile(
     re.IGNORECASE,
 )
 _MEDIA_NAMED_CHAPTER_RE = re.compile(r"\b((?:[A-Z][a-z]+\s+){2,5}[A-Z][a-z]+)\s+(?:chapter|section)\b")
+_MEDIA_REQUEST_WORDS = {"could", "would", "will", "please", "kindly", "need", "want", "like", "help"}
+_MEDIA_FTS_SCOPE_RE = re.compile(r"\b(?:title|content|chunk_text)\s*:", re.IGNORECASE)
+_MEDIA_PROSE_RE = re.compile(
+    r"\?|\b(?:an|the|is|are|was|were|do|does|did|can|could|will|would|should|how|what|when|where|which|who|why|"
+    r"of|in|to|for|about)\b",
+    re.IGNORECASE,
+)
 
 
 def _has_explicit_fts_syntax(query: str) -> bool:
@@ -510,13 +518,28 @@ def _has_explicit_fts_syntax(query: str) -> bool:
     )
     if re.search(r'["*()^]|\b(?:AND|OR|NOT|NEAR)\b', query):
         return True
-    # Natural questions use colons too. Preserve actual Media FTS scopes with
-    # optional whitespace and compact unknown scopes without broadening them.
-    return bool(re.search(
-        r"\b(?:title|content|chunk_text)\s*:|\b[A-Za-z_][A-Za-z0-9_]*:\S",
-        query,
-        re.IGNORECASE,
-    ))
+    # URLs and ordinary text use colons too. Only the indexed columns are scopes.
+    return _MEDIA_FTS_SCOPE_RE.search(query) is not None
+
+
+def _is_strict_fts_query(query: str, *, recover: bool = True) -> bool:
+    """A miss stays a miss for a deliberate expression, not for prose that contains quotes, brackets or capitals."""
+    return _has_explicit_fts_syntax(query) and (
+        not recover
+        or _MEDIA_FTS_SCOPE_RE.search(query) is not None
+        or _MEDIA_PROSE_RE.search(re.sub(r'"[^"]*"', " ", query)) is None
+    )
+
+
+def _topic_after_request(query: str) -> Optional[str]:
+    """Return X from "Could you write a summary of X", or None when the topic comes first."""
+    directive = _MEDIA_ANSWER_DIRECTIVE_RE.search(query)
+    if directive is None:
+        return None
+    lead = _derive_bounded_media_term_query(query[:directive.start()], max_terms=32)
+    if lead and not _MEDIA_REQUEST_WORDS.issuperset(lead.split(" OR ")):
+        return None
+    return query[directive.end():].strip() or None
 
 
 def _derive_bounded_media_term_query(query: Optional[str], *, max_terms: int = 3) -> Optional[str]:
@@ -543,7 +566,7 @@ def _derive_bounded_media_term_query(query: Optional[str], *, max_terms: int = 3
     seen: set[str] = set()
     for token in candidates:
         normalized = token.strip("'").lower()
-        short_acronym = 2 <= len(token) <= 3 and token.isalpha() and token.isupper()
+        short_acronym = 2 <= len(token) <= 3 and token.isalpha() and token.isupper() and normalized != "not"
         if (len(normalized) < 4 and not short_acronym) or normalized in _MEDIA_FALLBACK_STOP_WORDS or normalized in seen:
             continue
         seen.add(normalized)
@@ -1675,9 +1698,15 @@ class MediaDBRetriever(BaseRetriever):
         """Keep synchronous database and chunk work off the request event loop."""
         cancelled = threading.Event()
         try:
-            return await asyncio.to_thread(
+            documents = await asyncio.to_thread(
                 self._retrieve_sync, query, media_type, _cancelled=cancelled, **kwargs,
             )
+            topic = _topic_after_request(query) if not documents and kwargs.get("_recover", True) else None
+            if topic:
+                documents = await asyncio.to_thread(
+                    self._retrieve_sync, topic, media_type, _cancelled=cancelled, **kwargs,
+                )
+            return documents
         finally:
             cancelled.set()
 
@@ -1709,12 +1738,14 @@ class MediaDBRetriever(BaseRetriever):
                         if late_chunk_documents:
                             return late_chunk_documents
                         return media_documents
+                    if not re.search(r"\w", query):
+                        return []
                     chunk_documents, chunk_raw_count = self._retrieve_chunk_fts_with_stats(query, media_type, **kwargs)
                     if cancelled is not None and cancelled.is_set():
                         return []
                     if chunk_raw_count > 0:
                         return chunk_documents
-                    if _has_explicit_fts_syntax(query):
+                    if _is_strict_fts_query(query, recover=kwargs.get("_recover", True)):
                         return []
                     term_query = _derive_bounded_media_term_query(
                         query, max_terms=32 if kwargs.get("allowed_media_ids") else 8,
@@ -1903,12 +1934,6 @@ class MediaDBRetriever(BaseRetriever):
         if not media_documents:
             return []
 
-        # Large sources require ingestion-time chunks; never silently inspect a prefix.
-        if sum(len(doc.content or "") for doc in media_documents) > 200_000:
-            raise RAGDatabaseError(
-                "Prepare stored chunks for these sources before searching their full text.",
-                database_name="media", operation_type="late_chunk",
-            )
         cancelled = kwargs.get("_cancelled")
         if cancelled is not None and cancelled.is_set():
             return []
@@ -1942,7 +1967,14 @@ class MediaDBRetriever(BaseRetriever):
             late_chunk_doc_cap = 5
         late_chunk_docs: list[Document] = []
         max_results = kwargs.get("query_max_results", self.config.max_results)
-        for parent_rank, media_doc in enumerate(media_documents[: max(1, min(max_results, late_chunk_doc_cap))]):
+        media_documents = media_documents[: max(1, min(max_results, late_chunk_doc_cap))]
+        # Large sources require ingestion-time chunks; never silently inspect a prefix.
+        if any(len(doc.content or "") > 200_000 for doc in media_documents):
+            raise RAGDatabaseError(
+                "Prepare stored chunks for these sources before searching their full text.",
+                database_name="media", operation_type="late_chunk",
+            )
+        for parent_rank, media_doc in enumerate(media_documents):
             if cancelled is not None and cancelled.is_set():
                 return []
             parent_text = str(media_doc.content or "")
@@ -2166,6 +2198,14 @@ class MediaDBRetriever(BaseRetriever):
                 return [], 0
             cursor = execute_query(sql, tuple(params))
             rows = cursor.fetchall() if cursor is not None else []
+        except MediaDatabaseError:
+            # Stray quotes and capitalized AND/OR/NOT can be invalid syntax. Search the words instead, once.
+            words = " ".join(re.findall(r"\w+", query.lower()))
+            if words and words != query:
+                return self._retrieve_chunk_fts_with_stats(words, media_type, **kwargs)
+            raise RAGDatabaseError(
+                "Media search failed.", database_name="media", operation_type="search",
+            ) from None
         except (AttributeError, OSError, RuntimeError, TypeError, ValueError) as exc:
             logger.error(f"Chunk FTS query failed: {exc}")
             return [], 0
@@ -2319,10 +2359,20 @@ class MediaDBRetriever(BaseRetriever):
                 backend_type=backend_type,
                 apply_min_score=False,
             )
-        if documents or not self.config.use_fts or _has_explicit_fts_syntax(query):
+        if documents or not self.config.use_fts or raw_row_count > 0:
             return documents
-        if raw_row_count > 0:
-            return documents
+        recover = kwargs.get("_recover", True)
+        if _is_strict_fts_query(query, recover=recover):
+            if not recover or backend_type != BackendType.SQLITE or not _MEDIA_FTS_SCOPE_RE.search(query):
+                return documents
+            # The sanitizer drops the colon of a scope, so the first search only looked for its words.
+            results, _ = self._search_media_db(
+                search_query=FTSQueryTranslator.normalize_query(
+                    query, "sqlite", {"title": "title", "content": "content", "chunk_text": "content"},
+                ),
+                media_types=media_types, date_range=date_range, sort_by=sort_by, **kwargs,
+            )
+            return self._build_media_documents(results, backend_type=backend_type, apply_min_score=apply_min_score)
 
         # An explicit source allowlist bounds broader terms without discarding later question facets.
         fallback_query = _derive_bounded_media_term_query(
@@ -2820,6 +2870,12 @@ class MediaDBRetriever(BaseRetriever):
                     query_vector = embeddings[0]
                     if hasattr(query_vector, "tolist"):
                         query_vector = query_vector.tolist()
+                except EmbeddingInputError as exc:
+                    if self.config.require_existing_index:
+                        raise
+                    self.vector_warnings.add("query_too_long" if exc.code == "input_too_long" else "unavailable")
+                    logger.warning("Query embedding skipped (code={})", exc.code)
+                    return []
                 except (ByokResolutionError, ChatAPIError):
                     if self.config.require_existing_index or getattr(self, "credential_runtime", None) is not None:
                         raise
@@ -3175,7 +3231,9 @@ class MediaDBRetriever(BaseRetriever):
 
         # Retain usable documents across database failures. Provider/credential
         # errors and cancellation still propagate immediately through gather.
-        fts_task = self._retrieve_fts(query, media_type, **kwargs)
+        # Passages found by meaning keep their measured order: text recovery runs only when both searches
+        # find nothing, in the pipeline's own text search.
+        fts_task = self._retrieve_fts(query, media_type, _recover=False, **kwargs)
         vector_task = self._retrieve_vector(query, media_type, **kwargs)
 
         results = await asyncio.gather(
@@ -3294,14 +3352,17 @@ class MediaDBRetriever(BaseRetriever):
         if not text:
             return "*"
         if _has_explicit_fts_syntax(text):
-            return FTSQueryTranslator.normalize_query(text, "sqlite")
+            # The chunk index has one column. Other "word:" prefixes are text, except a title scope, which it lacks.
+            return FTSQueryTranslator.normalize_query(
+                text, "sqlite", {"chunk_text": "chunk_text", "content": "chunk_text", "title": "title"},
+            )
         # Normalize quotes
         safe = text.replace('"', '""')
         # Heuristic: phrase if contains whitespace, hyphens, or parentheses/quotes
         if any(ch in safe for ch in [" ", "-", "(", ")", "'", "\u2013", "\u2014"]):
             return f'"{safe}"'
-        # Single token: prefix
-        return f"{safe}*"
+        # Single token: prefix. Punctuation such as "supervision?" is only valid inside quotes.
+        return f"{safe}*" if re.fullmatch(r"\w+", safe) else f'"{safe}"*'
 
 
 class NotesDBRetriever(BaseRetriever):

@@ -2055,6 +2055,24 @@ describe("WorkspaceHeader workspace browser modal", () => {
     }
   })
 
+  it("lets an unconfirmed pack upload start over from the dialog, by keyboard too", async () => {
+    packMocks.parse.mockResolvedValue({ bundle: mockExportWorkspaceBundle(), fingerprint: "verified" })
+    packMocks.restore.mockRejectedValueOnce(Object.assign(new Error("The server did not confirm this upload."), { recovery: { resume: false, startOver: true } }))
+    renderAcpHeader()
+    fireEvent.change(await openImportInput(), { target: { files: [new File(["zip"], "pack.zip")] } })
+    const dialog = await screen.findByRole("dialog", { name: "Research pack transfer" })
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("The server did not confirm this upload.")
+    expect(within(dialog).queryByRole("button", { name: "Try again" })).not.toBeInTheDocument()
+    expect(within(dialog).getByRole("link", { name: /Check Chatbooks/ })).toHaveAttribute("href", "/chatbooks")
+    packMocks.restore.mockImplementation(() => new Promise(() => {}))
+    const startOver = within(dialog).getByRole("button", { name: "Start over" })
+    startOver.focus()
+    fireEvent.click(startOver)
+    await waitFor(() => expect(packMocks.restore).toHaveBeenCalledTimes(2))
+    expect(packMocks.restore).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ startOver: true }))
+    expect(within(dialog).getByRole("status")).toHaveFocus()
+  })
+
   it.each(["account", "workspace"])("retires the restored-workspace action when the %s changes", async changed => {
     packMocks.parse.mockResolvedValue({ bundle: mockExportWorkspaceBundle(), fingerprint: "verified" })
     packMocks.restore.mockResolvedValue({ alreadyRestored: true, identity: { id: "existing-destination", name: "Restored", tag: "workspace:existing-destination" } })
@@ -2112,7 +2130,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       expect(acpPersistence.request).not.toHaveBeenCalled()
       if (malformed) {
         expect(realStore.getState().workspaceId).toBe(startingId)
-        expect(screen.getByText(/older workspace snapshot could not be opened/i)).toBeInTheDocument()
+        expect(screen.getByText(/older workspace snapshot could not be opened.*unresolved message parent/i)).toBeInTheDocument()
         expect(mockMessageApi.warning).not.toHaveBeenCalled()
         expect(mockNavigate).not.toHaveBeenCalled()
       } else {

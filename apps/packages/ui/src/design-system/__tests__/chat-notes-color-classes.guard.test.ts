@@ -16,6 +16,8 @@ import { beforeAll, describe, expect, it } from "vitest"
 
 import { analyzeDriftSource, controlHeightPx } from "../../../scripts/design-system-drift-rules.mjs"
 import { buildTokenAuthority, TOKEN_SOURCE_PATHS } from "../../../scripts/design-system-drift-tokens.mjs"
+import { toolbar } from "../../styles/tokens/toolbar"
+import { fontSize } from "../../styles/tokens/typography"
 
 const require = createRequire(import.meta.url)
 const testDir = path.dirname(fileURLToPath(import.meta.url))
@@ -191,12 +193,29 @@ const scan = (files: string[]) => {
   return { locations, scaleViolations }
 }
 
+// Components read token classes by name, so the scan only sees them as rendered here.
+const scanTokens = (tokens: Record<string, string>) => collectCandidates(
+  "const view = <>" + Object.values(tokens).map(classes => `<button className="${classes}" />`).join("\n") + "</>"
+)
+
 describe("Chat and Notes typography and colour classes", () => {
   let shared: ReturnType<typeof scan>
   beforeAll(() => {
     expect(knowledgeFiles.length).toBeGreaterThan(0)
     shared = scan(sharedFiles)
+    for (const [name, tokens] of Object.entries({ toolbar, typography: fontSize })) {
+      const file = "packages/ui/src/styles/tokens/" + name + ".ts"
+      for (const candidate of scanTokens(tokens).candidates.keys()) {
+        shared.locations.set(candidate, [...(shared.locations.get(candidate) ?? []), file + " " + candidate])
+      }
+    }
   }, 60_000)
+
+  it("applies the same scale to the shared toolbar tokens", () => {
+    expect(scanTokens(toolbar).scaleViolations).toEqual([])
+    expect(scanTokens({ field: "h-9 rounded-md text-lg" }).scaleViolations).toHaveLength(3)
+    expect(shared.locations.get("text-control")).toContain("packages/ui/src/styles/tokens/toolbar.ts text-control")
+  })
 
   it("uses shared type and control sizes in Chat and Notes", () => {
     expect(shared.scaleViolations).toEqual([])

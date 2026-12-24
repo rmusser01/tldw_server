@@ -39,12 +39,29 @@ const navigateTurns = (event: React.KeyboardEvent<HTMLDivElement>) => {
 export const ChatTranscriptLog = ({ id, label, messages, isStreaming, stored = false, live = "polite", preserveScroll = false, className, children }: Props) => {
   const transcript = useRef<HTMLDivElement>(null)
   const populated = messages.length > 0
+  const following = useRef(true)
+  const lastScrollTop = useRef(0)
+  // A send or a retry adds a question with a new id.
+  const question = (messages as readonly { id?: unknown; role?: unknown }[]).findLast(message => message?.role === "user")?.id
+
+  useEffect(() => {
+    following.current = true
+  }, [question])
 
   useEffect(() => {
     const log = transcript.current
-    if (stored || preserveScroll || !log || !messages.length || log.contains(log.ownerDocument.activeElement)) return
+    if (stored || preserveScroll || !following.current || !log || !messages.length || log.contains(log.ownerDocument.activeElement)) return
     log.scrollTo?.({ top: log.scrollHeight, behavior: smoothScrollBehavior() })
   }, [messages, isStreaming, stored, preserveScroll])
+
+  // Following only moves down, so moving up is the reader. A distance check alone
+  // would stop following while a smooth scroll catches up with a large chunk.
+  const trackReader = ({ currentTarget: log }: React.UIEvent<HTMLDivElement>) => {
+    const distance = log.scrollHeight - log.scrollTop - log.clientHeight
+    if (log.scrollTop < lastScrollTop.current) following.current = distance <= 1
+    else if (distance <= 24) following.current = true
+    lastScrollTop.current = log.scrollTop
+  }
 
   return (
     <div
@@ -58,6 +75,7 @@ export const ChatTranscriptLog = ({ id, label, messages, isStreaming, stored = f
       aria-label={label}
       aria-keyshortcuts={populated ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
       tabIndex={populated ? 0 : undefined}
+      onScroll={trackReader}
       onKeyDown={populated ? navigateTurns : undefined}>
       {children}
     </div>

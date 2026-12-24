@@ -141,6 +141,7 @@ async def run_rag_search_adapter(config: dict[str, Any], context: dict[str, Any]
             top_k=top_k,
             hybrid_alpha=hybrid_alpha,
             media_db_path=media_db_path,
+            user_id=str(user_id),
             **kwargs,
         ))
     except HTTPException as exc:

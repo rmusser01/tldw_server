@@ -3,6 +3,7 @@
 #######################################################################################################################
 #
 # Imports
+import asyncio
 import bz2
 import contextlib
 import gzip
@@ -34,7 +35,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_reposi
 
 #
 # Local Imports
-from tldw_Server_API.app.core.exceptions import InvalidStoragePathError
+from tldw_Server_API.app.core.exceptions import EmbeddingInputError, InvalidStoragePathError
 from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock, LockAcquisitionError
 from tldw_Server_API.app.core.Utils.Utils import logging
 
@@ -43,6 +44,7 @@ try:  # Optional embeddings dependencies
     from tldw_Server_API.app.core.Embeddings.provider_runtime import (
         create_embeddings_batch_blocking,
         embeddings_refusal_code,
+        prepare_media_chunks_for_embedding,
     )
 except (ImportError, AttributeError):  # pragma: no cover - embeddings optional
     ChromaDBManager = None  # type: ignore
@@ -89,6 +91,7 @@ MEDIAWIKI_EMBEDDING_EXCEPTIONS = (
     KeyError,
     AttributeError,
     RuntimeError,
+    EmbeddingInputError,
 )
 
 
@@ -665,10 +668,11 @@ def _store_mediawiki_chunks_in_vector_db(
             return False, "Missing default embedding model ID."
         model_cfg = embedding_config["models"][model_id]
         provider = model_id.split(":", 1)[0]
-        try:
+
+        def embed() -> list[list[float]]:
             # The import's own key (the request's, else the yaml's) and a URL only for local_api: the config-shaped
             # runtime adapter would drop the request key and spend the server's instead (R2).
-            embeddings = create_embeddings_batch_blocking(
+            return create_embeddings_batch_blocking(
                 texts,
                 provider,
                 model_id,
@@ -676,6 +680,19 @@ def _store_mediawiki_chunks_in_vector_db(
                 api_url=model_cfg.get("api_url") if provider == "local_api" else None,
                 cache_scope_sensitive=bool(api_key_vector_db),
             )
+
+        try:
+            try:
+                embeddings = embed()
+            except EmbeddingInputError:
+                # A local model refuses text over its token limit. Split it, as media indexing does.
+                indexed_chunks = list(enumerate(asyncio.run(prepare_media_chunks_for_embedding(
+                    [{**ch, "text": text, "start": 0, "end": len(text)}
+                     for (_, ch), text in zip(indexed_chunks, texts, strict=True)],
+                    provider, model_id,
+                ))))
+                texts = [ch["text"] for _, ch in indexed_chunks]
+                embeddings = embed()
         except HTTPException as exc:
             # The blocking function raises only refusals as HTTPException (R8).
             return False, f"Embedding refused: {embeddings_refusal_code(exc)}"

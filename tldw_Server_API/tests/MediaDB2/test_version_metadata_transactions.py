@@ -127,6 +127,33 @@ def test_analysis_save_retains_only_exact_pdf_page_locations(version_store, sour
         assert resolve_navigation_span(chapter, [chapter], pages, len(text), content=text) == (6, 10)
 
 
+def test_only_responses_with_the_text_carry_the_page_map(version_store):
+    from tldw_Server_API.app.api.v1.utils.media_analysis import media_source_sha256
+
+    db, _, client, _, media_id, url = version_store
+    text = "First text"
+    page_map = {
+        "page_map_content_hash": media_source_sha256(text),
+        "page_map": [{"page_number": 1, "start_char": 0, "end_char": len(text)}],
+    }
+    assert client.patch(url + "/metadata", json={"safe_metadata": {**ALIASES, **page_map}}).status_code == 200
+
+    lists = [
+        client.get(url + "/versions", params={"include_content": False}).json(),
+        client.get("/api/v1/media/metadata-search", params={"q": "2301.01234"}).json()["results"],
+        client.get("/api/v1/media/by-identifier", params={"pmcid": "PMC456"}).json()["results"],
+    ]
+    for rows in lists:
+        assert [row["safe_metadata"]["pmcid"] for row in rows] == ["456"]
+        assert "page_map" not in rows[0]["safe_metadata"]
+    version = lists[0][0]["version_number"]
+    for row in (
+        client.get(url + "/versions", params={"include_content": True}).json()[0],
+        client.get(url + f"/versions/{version}", params={"include_content": True}).json(),
+    ):
+        assert {key: row["safe_metadata"][key] for key in page_map} == page_map
+
+
 def test_version_routes_use_the_same_identifiers_and_keep_historical_metadata(version_store):
     db, _, client, _, media_id, url = version_store
     assert client.post(url + "/versions", json={**ORDINARY, "safe_metadata": ALIASES}).status_code == 201  # nosec B101

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -30,6 +31,7 @@ from tldw_Server_API.app.api.v1.schemas.research_workspace_citations import (
     ResearchWorkspaceCitationVerifyRequest,
 )
 from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_READ
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.session import MediaDbSession
 from tldw_Server_API.app.core.RAG.rag_service.types import Document
 from tldw_Server_API.app.core.Research_Workspace.artifact_generation import (
     ResearchWorkspaceArtifactVerificationError,
@@ -188,11 +190,21 @@ async def _owned_evidence(
     """Resolve only the authenticated user's enrolled and unchanged passages."""
     from tldw_Server_API.app.core.Claims_Extraction.workspace_citations import resolve_workspace_citations
 
-    try:
+    async def resolve() -> dict[str, Any]:
         return await resolve_workspace_citations(
             body.workspace_id, [item.model_dump() for item in body.evidence],
             workspace_db=workspace_db, media_db=media_db, heading_only=heading_only,
         )
+
+    async def resolve_in_worker() -> dict[str, Any]:
+        with media_db.worker_connection_scope():
+            return await resolve()
+
+    try:
+        if isinstance(media_db, MediaDbSession) and media_db.can_offload_read():
+            # Reading and searching a whole document would hold up every other request.
+            return await asyncio.to_thread(asyncio.run, resolve_in_worker())
+        return await resolve()
     except LookupError as exc:
         raise HTTPException(status_code=404, detail="Workspace not found") from exc
 

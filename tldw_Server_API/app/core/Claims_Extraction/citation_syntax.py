@@ -1,13 +1,20 @@
 """Literal citation syntax shared by source verification and offline receipts."""
 
 import re
+from collections.abc import Mapping
+from typing import Any
 
+import regex
+
+# After a "[" with no "]" on its line, skip the line. Later "[" there cannot close either.
+_CLOSE = r"(?:\]|(*SKIP)(*FAIL))"
+_BRACKET = regex.compile(r"\[([^\]\n]+)" + _CLOSE)
 # Join only adjacent bracket groups, optionally separated by one list delimiter.
 # Sentence punctuation, words, ranges, bullets and blank lines are not separators.
-CITATION_RUN = re.compile(
-    r"\[[^\]\n]+\](?:[ \t]*(?:\r?\n[ \t]*)?(?:[,;][ \t]*(?:\r?\n[ \t]*)?)?\[[^\]\n]+\])*"
+CITATION_RUN = regex.compile(
+    r"\[[^\]\n]+" + _CLOSE + r"(?:[ \t]*(?:\r?\n[ \t]*)?(?:[,;][ \t]*(?:\r?\n[ \t]*)?)?\[[^\]\n]+\])*"
 )
-_PAGE = r"[1-9][0-9]*(?:[ \t]*[-–][ \t]*[1-9][0-9]*)?"
+_PAGE = r"([1-9][0-9]*)(?:[ \t]*[-–][ \t]*([1-9][0-9]*))?"
 _ANNOTATED_NUMERIC = re.compile(
     r"(?:Source )?([1-9][0-9]*)[ \t]*,[ \t]*PDF pp?\.[ \t]*" + _PAGE
     + r"(?:[ \t]*[,;][ \t]*printed pp?\.[ \t]*" + _PAGE + r")?\Z"
@@ -22,13 +29,45 @@ def extract_citation_ids(text: str) -> list[str]:
     expanded and this function supplies no source or page authority.
     """
     ids = []
-    for group in re.findall(r"\[([^\]\n]+)\]", text):
+    for group in _BRACKET.findall(text):
         annotated = _ANNOTATED_NUMERIC.fullmatch(group.strip())
         if annotated:
             ids.append(annotated[1])
         else:
             ids.extend(token.strip().removeprefix("Source ") for token in group.split(","))
     return list(dict.fromkeys(ids))
+
+
+def _pages(first: str, last: str | None) -> range:
+    """Read "112–13" as 112 to 113. No document has a page number of ten digits."""
+    last = last or first
+    if len(last) < len(first):
+        last = first[:len(first) - len(last)] + last
+    return range(int(first[:10]), int(last[:10]) + 1)
+
+
+def wrong_page(text: str, page_spans: Mapping[str, Any]) -> bool:
+    """Compare annotated PDF and printed pages with the page spans of each cited ID.
+
+    Only a full mismatch is wrong. A quote can come from one page of a longer cited
+    passage, and evidence without page numbers or numeric page labels proves nothing.
+    """
+    for group in _BRACKET.findall(text):
+        cited = _ANNOTATED_NUMERIC.fullmatch(group.strip())
+        spans = page_spans.get(cited[1]) if cited else None
+        if not cited or not isinstance(spans, list) or not all(isinstance(span, Mapping) for span in spans):
+            continue
+        numbers = [span.get("page_number") for span in spans]
+        labels = [str(span.get("printed_page_label")) for span in spans]
+        if all(type(number) is int for number in numbers):
+            pages = _pages(cited[2], cited[3])
+            if numbers and not any(number in pages for number in numbers):
+                return True
+        if cited[4] and all(re.fullmatch(r"[0-9]{1,9}", label) for label in labels):
+            pages = _pages(cited[4], cited[5])
+            if labels and not any(int(label) in pages for label in labels):
+                return True
+    return False
 
 
 def qa_copy_key(text: str, ids: list[str]) -> tuple[str, tuple[str, ...]] | None:
@@ -49,9 +88,14 @@ def qa_copy_key(text: str, ids: list[str]) -> tuple[str, tuple[str, ...]] | None
 
 def section_references(text: str) -> set[str]:
     """Collect literal evidence references, including malformed and passage-only IDs."""
-    references = set(re.findall(r"\bE\d+(?:\.\d+)*\b", text))
-    for match in CITATION_RUN.finditer(text):
-        for token in extract_citation_ids(match.group()):
+    # Prose can say "E15 fuel" or "grade E4", so an ID outside brackets needs its dots.
+    references = set(re.findall(r"\bE\d+(?:\.\d+)+\b", text))
+    for group in _BRACKET.findall(text):
+        # Section evidence IDs are dotted, so "[12]" or "[2015]" is the source's own note or year.
+        # Beside an ID, a number is a shortened ID: "[E1.1.1, 2]".
+        if all(token.strip().isdecimal() for token in group.split(",")):
+            continue
+        for token in extract_citation_ids(f"[{group}]"):
             if re.match(r"[EP]\d", token) or token.isdecimal():
                 references.add(token)
     return references

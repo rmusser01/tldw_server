@@ -587,6 +587,25 @@ def _parser_page_number(metadata: Any) -> int | None:
     return numbers[0] if all(number == numbers[0] for number in numbers) else None
 
 
+def _clean_parser_pages(
+    path: str, pages: list[dict[str, Any]], filename: str, result: dict[str, Any]
+) -> tuple[list[str], list[str]]:
+    """Repair and normalize each page. A failed repair must not cost the user the extracted text."""
+    parsed = [page["text"] for page in pages]
+    try:
+        native_pages = {
+            i: restore_column_order(page) for i, page in enumerate(pages, 1)
+            if result["parser_used"] == "pymupdf4llm" and _parser_page_number(page.get("metadata")) == i
+        }
+        repaired = restore_table_references(path, native_pages)
+        markdown = [repaired.get(i, text) for i, text in enumerate(parsed, 1)]
+        return markdown, [normalize_pdf_text_for_storage(text) for text in markdown]
+    except _PDF_NONCRITICAL_EXCEPTIONS as exc:
+        logging.warning(f"PDF page clean-up failed for {filename}: {type(exc).__name__}", exc_info=True)
+        result["warnings"].append("The layout of the text could not be cleaned up. The text is saved as it was read.")
+        return parsed, parsed
+
+
 def _normalize_extracted_pdf_text(
     result: dict[str, Any], content: str | None, filename: str, mapped_content: str | None = None
 ) -> str | None:
@@ -937,21 +956,14 @@ def process_pdf(
             )
 
             if isinstance(content, list):
-                native_pages = {
-                    i: restore_column_order(page) for i, page in enumerate(content, 1)
-                    if result["parser_used"] == "pymupdf4llm" and _parser_page_number(page.get("metadata")) == i
-                }
-                repaired = restore_table_references(path_for_processing, native_pages)
-                normalized_pages = []
+                markdown_pages, normalized_pages = _clean_parser_pages(path_for_processing, content, filename, result)
                 offset = 0
                 for index, page in enumerate(content, 1):
-                    markdown = repaired.get(index, page["text"])
                     # OCR retains native formatting by physical order. Citations below
                     # still require explicit, unambiguous page metadata.
                     if page_markdown is not None and index in page_markdown:
-                        page_markdown[index] = markdown
-                    page_text = normalize_pdf_text_for_storage(markdown)
-                    normalized_pages.append(page_text)
+                        page_markdown[index] = markdown_pages[index - 1]
+                    page_text = normalized_pages[index - 1]
                     extracted_page_map.append({
                         "page_number": _parser_page_number(page.get("metadata")),
                         "start_char": offset,

@@ -53,6 +53,29 @@ def test_column_order_requires_prose_continuity(data):
     assert pdf.restore_column_order(data) == data["text"]
 
 
+@pytest.mark.parametrize("step", ["restore_column_order", "restore_table_references", "normalize_pdf_text_for_storage"])
+def test_a_failed_clean_up_step_keeps_the_text_of_the_pdf(tmp_path, monkeypatch, step):
+    path = tmp_path / "book.pdf"
+    with pdf.pymupdf.open() as doc:
+        doc.new_page()
+        doc.new_page()
+        doc.save(path)
+    pages = [{"metadata": {"page_number": n}, "text": f"Text of page {n}."} for n in (1, 2)]
+
+    def fail(*_args):
+        raise KeyError("origin")
+
+    monkeypatch.setattr(pdf.pymupdf4llm, "to_markdown", lambda *a, **kw: pages)
+    monkeypatch.setattr(pdf, step, fail)
+    result = pdf.process_pdf(
+        path, filename=path.name, parser="pymupdf4llm", enable_ocr=False,
+        perform_analysis=False, perform_chunking=False,
+    )
+    assert result["content"] == "Text of page 1.\n\nText of page 2."
+    assert [page["page_number"] for page in result["metadata"]["page_map"]] == [1, 2]
+    assert result["status"] == "Warning" and len(result["warnings"]) == 1
+
+
 def test_inverted_prose_is_repaired_before_citation_offsets(tmp_path, monkeypatch):
     path = tmp_path / "two-columns.pdf"
     with pdf.pymupdf.open() as doc:

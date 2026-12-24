@@ -323,9 +323,14 @@ export const reconcileServerChatMessages = (
       id: local.id || remote.id, serverMessageId: canonicalId(remote) || canonicalId(local) || undefined,
       serverMessageVersion: Math.max(localVersion, remoteVersion) || undefined }
   })
+  const mergedByKey = new Map(incoming.map((remote, index) => [key(remote), merged[index]]))
+  let floor = 0
   for (const local of current) {
     const id = key(local)
-    if (id && incomingKeys.has(id)) continue
+    if (id && incomingKeys.has(id)) {
+      floor = Math.max(floor, merged.indexOf(mergedByKey.get(id)!, floor) + 1)
+      continue
+    }
     // The mirror collapses saved alternatives into one visible answer. Do not
     // append an unchanged copy again; retain edits in any local variant.
     if (local.isBot && isRepresentedVariant(local) && (local.variants || []).every(isRepresentedVariant)) continue
@@ -334,10 +339,11 @@ export const reconcileServerChatMessages = (
       hasServerGreeting) continue
     // Retained failed or unsaved turns belong at their original time. Insert
     // without sorting the canonical snapshot or guessing undated chronology.
+    // A slow browser clock must not lift them above server rows they followed.
     const localCreatedAt = canonicalCreatedAt(local.createdAt)
-    const position = localCreatedAt === undefined ? -1 : merged.findIndex(message => {
+    const position = localCreatedAt === undefined ? -1 : merged.findIndex((message, index) => {
       const createdAt = canonicalCreatedAt(message.createdAt)
-      return createdAt !== undefined && createdAt > localCreatedAt
+      return index >= floor && createdAt !== undefined && createdAt > localCreatedAt
     })
     if (position < 0) merged.push(local)
     else merged.splice(position, 0, local)

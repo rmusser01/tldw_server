@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
+import pytest
+
 from tldw_Server_API.app.core.LLM_Calls.providers.anthropic_adapter import AnthropicAdapter
 from tldw_Server_API.app.core.LLM_Calls.providers.google_adapter import GoogleAdapter
 from tldw_Server_API.app.core.LLM_Calls.providers.cohere_adapter import _cohere_request
@@ -54,10 +56,12 @@ def test_google_stream_preserves_provider_response():
     assert "\"provider_response\"" in payload
 
 
-def test_cohere_preserves_provider_response(monkeypatch):
+@pytest.mark.parametrize(("native", "shared"), [("COMPLETE", "stop"), ("MAX_TOKENS", "length"), ("ERROR", "ERROR")])
+def test_cohere_preserves_provider_response(monkeypatch, native, shared):
     response_payload = {
         "generation_id": "cohere-1",
         "text": "hello",
+        "finish_reason": native,
         "meta": {"billed_units": {"input_tokens": 1, "output_tokens": 2}},
         "extra_field": {"source": "cohere"},
     }
@@ -91,3 +95,5 @@ def test_cohere_preserves_provider_response(monkeypatch):
     )
 
     assert result["provider_response"]["extra_field"]["source"] == "cohere"
+    # Callers look for "length" to tell a reply that was cut off.
+    assert result["choices"][0]["finish_reason"] == shared

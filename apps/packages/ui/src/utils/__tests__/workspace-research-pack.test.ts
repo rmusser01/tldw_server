@@ -85,6 +85,24 @@ describe("complete research pack archive", () => {
     }
   )
 
+  it.each([
+    ["every line quoted", "  > Review first [E9.9.9].\n  > Then report.\n"],
+    ["every line quoted at the end of the text", "  > Review first [E9.9.9].\n  > Then report."],
+    ["an earlier output that quoted only the first line", "  > Review first [E9.9.9].\nThen report.\n"]
+  ])("keeps a source's own reference marks in a quotation: %s", async (_format, quotation) => {
+    const bundle = portableFixture()
+    const artifact = bundle.workspace.snapshot.generatedArtifacts[0]
+    const text = "Agency reform is proposed [E1.1.1]."
+    artifact.content = `${text}\n- [E1.1.1] Reform\n${quotation}`
+    artifact.data = { sectionAnalysis: { schemaVersion: 1, sections: [{ title: "Agency", status: "completed", content: text,
+      batches: [{ evidence: [{ id: "E1.1.1", quote: "Review first [E9.9.9].\nThen report." }] }] }] } }
+    const blob = await buildCompleteResearchPack({ bundle, chatbook: await chatbook(), notes: [bundle.workspace.snapshot.currentNote], sourceWorkspaceId: "old" })
+    const zip = await JSZip.loadAsync(await readBlobBytes(blob))
+    const report = await zip.file("offline/reports/artifact-1.md")!.async("string")
+    expect(report).toContain(text)
+    expect(report).not.toContain("Report withheld")
+  })
+
   it("keeps unresolved citations in the backup only and explains how to recover", async () => {
     const bundle = portableFixture()
     const artifact = bundle.workspace.snapshot.generatedArtifacts[0]
@@ -280,6 +298,25 @@ describe("complete research pack archive", () => {
     expect(links.map(link => link.textContent)).toEqual(["Summary — Project acceptance", "Compare Sources — Project acceptance"])
     expect(links[0].parentElement?.textContent).toContain("Review: Needs revision")
     expect(links[1].parentElement?.textContent).toContain("Review: Accepted")
+  })
+
+  it("restores a pack with an empty attachment and a table column named constructor", async () => {
+    const bundle = portableFixture()
+    bundle.workspace.snapshot.generatedArtifacts[0].data = { table: [{ constructor: "Gehry", prototype: "A1" }] }
+    const archive = await JSZip.loadAsync(await chatbook())
+    const media = JSON.parse(await archive.file("content/media/media_1.json")!.async("string"))
+    media.stored_artifacts.push({ file_type: "derived", archive_path: "content/media/files/empty.txt", mime_type: "text/plain", file_size: 0, bundled: true })
+    archive.file("content/media/files/empty.txt", "")
+    archive.file("content/media/media_1.json", JSON.stringify(media))
+    const blob = await buildCompleteResearchPack({ bundle, chatbook: await archive.generateAsync({ type: "uint8array" }), notes: [bundle.workspace.snapshot.currentNote], sourceWorkspaceId: "old" })
+    const parsed = await parseCompleteResearchPack(new File([blob], "complete.workspace.zip"))
+    expect(parsed?.bundle.workspace.snapshot.generatedArtifacts[0].data).toEqual({ table: [{ constructor: "Gehry", prototype: "A1" }] })
+  })
+
+  it("refuses to export more original files than a server can import", async () => {
+    const bundle = portableFixture()
+    await expect(buildCompleteResearchPack({ bundle, chatbook: new Uint8Array(100 * 1024 * 1024 + 1), notes: [], sourceWorkspaceId: "old" }))
+      .rejects.toThrow("larger than the 100 MiB that a server can import")
   })
 
   it("does not let the legacy snapshot importer bypass complete-pack identity restoration", async () => {

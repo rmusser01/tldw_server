@@ -7,7 +7,7 @@ import sqlite3
 import time
 from dataclasses import replace
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Literal, Optional
 
 from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
 
@@ -255,8 +255,8 @@ def _allows_lexical_fallback(state: "PipelineState") -> bool:
     return state.retrieval_search_mode == "fts" or (state.retrieval_search_mode == "hybrid" and state.hybrid_alpha < 1)
 
 
-async def merge_hyde_and_variants(rcfg: RagRunConfig, state: "PipelineState") -> None:
-    """Media DB fallback, HyDE merge and query-variant expansion retrieval."""
+async def _search_media_text(rcfg: RagRunConfig, state: "PipelineState", fts_level: Literal["media", "chunk"]) -> None:
+    """Search media text directly, only while no documents were found."""
     if (
         (not state.documents)
         and up._scope_includes_data_source(state.resolved_data_sources, up.DataSource.MEDIA_DB)
@@ -272,7 +272,7 @@ async def merge_hyde_and_variants(rcfg: RagRunConfig, state: "PipelineState") ->
                 use_fts=True,
                 use_vector=False,
                 include_metadata=True,
-                fts_level=state.fts_level,
+                fts_level=fts_level,
             )
             fb_retriever = _MDBR(
                 db_path=state.media_db_path,
@@ -301,6 +301,11 @@ async def merge_hyde_and_variants(rcfg: RagRunConfig, state: "PipelineState") ->
             sqlite3.Error,
         ) as _fb_err:
             state.result.errors.append(f"Media DB fallback retrieval failed: {str(_fb_err)}")
+
+
+async def merge_hyde_and_variants(rcfg: RagRunConfig, state: "PipelineState") -> None:
+    """Media DB fallback, HyDE merge and query-variant expansion retrieval."""
+    await _search_media_text(rcfg, state, state.fts_level)
 
     # Optionally run HyDE-enhanced media retrieval and merge
     if (
@@ -773,11 +778,24 @@ async def run_retrieval(rcfg: RagRunConfig, state: "PipelineState") -> None:
                 # Optional: guided query decomposition to broaden recall for multi-part queries
                 await run_decomposition(rcfg, state)
 
+                # The chunk index has no titles. A source that only matches by title is a last
+                # resort: it is added when no search found a passage, so it never displaces one.
+                if state.fts_level == "chunk" and not state.result.documents:
+                    state.documents = []
+                    await _search_media_text(rcfg, state, "media")
+                    state.result.documents = state.documents
+
                 # Report a degraded hybrid search even when lexical results were available.
                 if state.retrieval_search_mode in ("vector", "hybrid"):
                     sources = getattr(state.retriever, "retrievers", None)
                     media = sources.get(up.DataSource.MEDIA_DB) if isinstance(sources, dict) else None
-                    if "unavailable" in getattr(media, "vector_warnings", ()):
+                    vector_warnings = getattr(media, "vector_warnings", ())
+                    if "query_too_long" in vector_warnings:
+                        state.result.errors.append(
+                            "The question is too long for the embedding model, so vector search was skipped. "
+                            "Shorten the question, or use text search."
+                        )
+                    if "unavailable" in vector_warnings:
                         state.result.errors.append(
                             "Vector search unavailable. Use text search while you check the embedding "
                             "model and rebuild the source index."

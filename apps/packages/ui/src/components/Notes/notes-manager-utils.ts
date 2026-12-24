@@ -1904,14 +1904,25 @@ const endsInEscape = (text: string): boolean => {
   return (text.length - index) % 2 === 1
 }
 
+const CELL_BLOCKS = 'div, p, ul, ol, li, blockquote, pre, h1, h2, h3, h4, h5, h6'
+
+/** A cell is one Markdown line, so lines the browser split into blocks need a space between them. */
+const tableCellText = (cell: Element): string => {
+  const content = cell.cloneNode(true) as Element
+  for (const block of content.querySelectorAll(CELL_BLOCKS)) {
+    if (block.previousSibling) block.before('\n')
+    if (block.nextSibling) block.after('\n')
+  }
+  return Array.from(content.childNodes).map(inlineNodeToMarkdown).join('').replace(/\s*\n\s*/g, ' ').trim()
+}
+
 const tableRowToMarkdown = (row: Element): string => {
   const lead = row.getAttribute('data-md-lead')
   const trail = row.getAttribute('data-md-trail')
   const cells = Array.from(row.children)
     .filter((cell) => cell.tagName === 'TD' || cell.tagName === 'TH')
     .map((cell, index, columns) => {
-      const text = Array.from(cell.childNodes).map(inlineNodeToMarkdown).join('')
-        .replace(/\s*\n\s*/g, ' ').trim()
+      const text = tableCellText(cell)
       const escaped = text.split('|').map((part, i, parts) =>
         i === parts.length - 1 || endsInEscape(part) ? part : part + '\\'
       ).join('|')

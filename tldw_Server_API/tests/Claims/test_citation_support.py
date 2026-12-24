@@ -362,14 +362,14 @@ async def test_zero_or_one_unit_limit_preserves_all_remaining_text_without_more_
 @pytest.mark.parametrize("overflow", ["rationales", "provenance", "context"])
 async def test_report_byte_overflow_replaces_judgments_with_one_exact_unchecked_text(overflow):
     from tldw_Server_API.app.core.Claims_Extraction.citation_support_types import validate_claim_verification
-    from tldw_Server_API.app.core.Media.page_provenance import page_spans_for_range, validate_page_map
+    from tldw_Server_API.app.core.Media.page_provenance import page_spans_for_range
 
     text = "\n\n".join(f"Policy {i} [P1]" for i in range(256)) if overflow == "rationales" else "Policy [P1]"
     evidence = {"P1": {"text": "Policy"}}
     context = {"workspace_id": "owned-workspace"}
     if overflow == "provenance":
-        page_map = validate_page_map([{"page_number": 1, "start_char": 0, "end_char": 6,
-                                       "printed_page_label": "𐐀" * 500_000}], 6)
+        # A validated map drops a label of this size. The report limit must hold for any other caller.
+        page_map = [{"page_number": 1, "start_char": 0, "end_char": 6, "printed_page_label": "𐐀" * 500_000}]
         evidence["P1"]["page_spans"] = page_spans_for_range(page_map, 0, 6)
     if overflow == "context":
         context["padding"] = "𐐀" * 500_000
@@ -2370,3 +2370,230 @@ async def test_question_cannot_excuse_a_failed_local_check():
         question="What should the next President do?",
     )
     assert report["findings"][0]["status"] == "unsupported"
+
+
+@pytest.mark.parametrize("text", [
+    "[" * 50_000 + "\nfoo [P1]", "[a" * 25_000 + "\nfoo [P1]", "[P1] " + "[a" * 25_000,
+    "# H" + "\n" * 50_000 + "Body text here [P1]", "# H" + "\n " * 25_000 + "Body text here [P1]",
+    "*a " * 5_000 + "[P1]", "**a _b " * 2_000 + "[P1]", "The rule" + " " * 50_000 + "applies [P1]",
+])
+def test_untrusted_text_is_parsed_in_linear_time(text):
+    """Each of these inputs took between one second and half a minute."""
+    import time
+
+    from tldw_Server_API.app.core.Claims_Extraction import citation_support as support
+    from tldw_Server_API.app.core.Claims_Extraction.claims_engine import _literal_anchors
+
+    started = time.process_time()
+    for unit in support._units(text, 256):
+        support._contributor_conflict(unit, {"P1": {"text": "x"}, **dict.fromkeys(unit["evidence_ids"], {"text": "x"})})
+        support._independent_claims(unit["text"])
+        _literal_anchors(unit["text"], support.NEGATION_TERM)
+    support._measure_text(text)
+    assert time.process_time() - started < 0.5
+
+
+@pytest.mark.parametrize(("text", "visible"), [
+    ("*a* and _b_", "a and b"), ("**bold** *a _b_", "bold *a b"), ("*a *b c*", "a *b c"),
+    ("_*a*_", "*a*"), ("snake_case_name", "snake_case_name"), ("*a\nb*", "*a b*"), ("__a__ ** b **", "a * b *"),
+])
+def test_emphasis_is_removed_only_when_it_closes_on_its_line(text, visible):
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _measure_text
+
+    assert _measure_text(text) == visible
+
+
+_PAGES = [{"page_number": 12, "printed_page_label": "4", "start_char": 0, "end_char": 20},
+          {"page_number": 13, "printed_page_label": "5", "start_char": 20, "end_char": 36}]
+
+
+@pytest.mark.parametrize(("location", "spans", "status"), [
+    ("PDF p. 12", _PAGES, "supported"),
+    ("PDF p. 13; printed p. 5", _PAGES, "supported"),
+    ("PDF pp. 12–13, printed pp. 4–5", _PAGES, "supported"),
+    # The model can cite the whole chunk it was given for a quote on one of its pages.
+    ("PDF pp. 11-14", _PAGES, "supported"),
+    ("PDF p. 872", _PAGES, "not_checked"),
+    ("PDF p. 4", _PAGES, "not_checked"),
+    ("PDF p. 12; printed p. 839", _PAGES, "not_checked"),
+    ("PDF pp. 112–13", [{**_PAGES[0], "page_number": 113, "printed_page_label": "105"}], "supported"),
+    # Nothing here proves the page wrong.
+    ("PDF p. 872; printed p. 839", None, "supported"),
+    ("PDF p. 872", [], "supported"),
+    ("PDF p. 12; printed p. 839", [{"page_number": 12}], "supported"),
+    ("PDF p. 12; printed p. 839", [{**_PAGES[0], "printed_page_label": "xii"}], "supported"),
+])
+@pytest.mark.asyncio
+async def test_annotated_page_must_match_the_pages_of_the_cited_text(location, spans, status):
+    text = f"The office should publish the audit [1, {location}]"
+    evidence = {"1": {"text": "The office should publish the audit.", **({} if spans is None else {"page_spans": spans})}}
+    report = await verify_cited_text(text, evidence, provider="openai", model="test",
+                                     analyze_fn=lambda *args, **kwargs: response())
+    finding, = report["findings"]
+    assert finding["status"] == status
+    assert finding["evidence_ids"] == ["1"]
+    if status == "not_checked":
+        assert finding["reason"] == "citation_not_resolved"
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("The chapter urges year-round sales of E15 fuel [E1.1.1].", {"E1.1.1"}),
+    ("Pay grades E4 through E6 rise [E1.1.1].", {"E1.1.1"}),
+    ("See E9.9.9 for the rule [E1.1.1].", {"E1.1.1", "E9.9.9"}),
+    ("The rule applies [E15].", {"E15"}),
+    # A source's own note marker or year.
+    ("The board agreed in May [12] [E1.1.1].", {"E1.1.1"}),
+    ("The board agreed in May [E1.1.1][12, 13] [2015].", {"E1.1.1"}),
+    # An invented, shortened or misspelled ID.
+    ("The rule applies [E1.1.1, P3] [7].", {"E1.1.1", "P3"}),
+    ("The rule applies [E1.1.1, 2].", {"E1.1.1", "2"}),
+    ("The rule applies [E1.1.1-2] [E12] [P7, 8].", {"E1.1.1-2", "E12", "P7", "8", "E1.1.1"}),
+    ("The rule applies [1, PDF p. 12] and [Source 3].", {"1", "3"}),
+])
+def test_words_and_note_markers_are_not_evidence_ids(text, expected):
+    from tldw_Server_API.app.core.Claims_Extraction.citation_syntax import section_references
+
+    assert section_references(text) == expected
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_blank_line_separates_claims_with_either_line_ending(newline):
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _units
+
+    text = f"The moon is cheese.{newline} {newline}The office should{newline}publish the audit. [P1]"
+    first, second = _units(text)
+    assert (first["text"], first["evidence_ids"]) == ("The moon is cheese.", [])
+    assert second["text"] == f"The office should{newline}publish the audit. [P1]"
+
+
+async def _status(claim, source, propositions=None):
+    """Check one claim with a judge that approves it, so only the local checks can refuse."""
+    reply = response()
+    if propositions:
+        content = json.loads(reply["choices"][0]["message"]["content"])
+        content["propositions"] = [{"claim": c, "evidence": e, "supported": True} for c, e in propositions]
+        reply["choices"][0]["message"]["content"] = json.dumps(content)
+    report = await verify_cited_text(f"{claim} [P1]", {"P1": {"text": source}}, provider="openai", model="test",
+                                     analyze_fn=lambda *args, **kwargs: reply)
+    return report["findings"][0]["status"], report["findings"][0]["reason"]
+
+
+@pytest.mark.parametrize(("claim", "source", "quoted"), [
+    ("The plan covers 3,000 people.", "The plan covers 30,000 people.", "30,000 people"),
+    ("The rule covers 45 states.", "The rule covers\n54 states.", "54 states"),
+    ("The program started in 2001.", "The program started in 2010 and ended in 2015.", "in 2010"),
+    ("The panel met on March 31.", "The panel met on March 13.", "March 13"),
+    ("Rest for 150 minutes.", "Rest for 15 minutes and 40 seconds.", "15 minutes"),
+])
+@pytest.mark.asyncio
+async def test_a_miscopied_figure_fails_even_if_the_judge_approves(claim, source, quoted):
+    status, reason = await _status(claim, source)
+    assert status == "unsupported"
+    assert f"The cited text says “{quoted}”" in reason
+
+
+@pytest.mark.parametrize(("claim", "source"), [
+    # Same figures, however they are written.
+    ("The plan covers 30,000 people.", "The plan covers 30,000 people."),
+    ("The plan covers 30000 people.", "The plan covers 30,000 people."),
+    ("Rest for 28 days.", "Rest for twenty-eight days, then 82 days of work."),
+    ("Rest for 67 days.", "Rest for sixtyseven days, then 76 days of work."),
+    # Rounded, counted, added up, converted or limited.
+    ("The plan covers about 3,000 people.", "The plan covers 3,012 people."),
+    ("The plan covers 3,000 people.", "The plan covers 3,012 people."),
+    ("The plan opens three offices.", "The plan opens offices in Rome, Bonn and Lyon. It had 13 offices."),
+    ("The plan ran from 2010 to 2015.", "The plan began in 2010. It ended in 2015."),
+    ("The plan adds 25 offices.", "The plan adds 10 offices in May and 15 offices in June, not 52 offices."),
+    ("The review takes 12 months.", "The review takes one year. The appeal takes 21 months."),
+    ("The review takes 14 days.", "The review takes 2 weeks. The appeal takes 41 days."),
+    ("Fewer than 30 states joined.", "The states that joined were 20 states."),
+    ("The plan covers 200 people.", "The plan covers two hundred people. A pilot covered 250 people."),
+    ("Half of the staff, 150 people, joined.", "The staff is 300 people. Half joined, up from 105 people."),
+    ("As of November 15, the plan covers one city.", "The plan covers one city. It began on November 25."),
+    # A claim that a figure is missing has to name it.
+    ("The passage does not say that 3,000 people joined.", "The plan covers 30,000 people."),
+    # Different things.
+    ("The plan covers 3,000 schools.", "The plan covers 30,000 people."),
+])
+@pytest.mark.asyncio
+async def test_a_figure_that_can_follow_from_the_source_stays_with_the_judge(claim, source):
+    assert (await _status(claim, source, [(claim, source)]))[0] == "supported"
+
+
+@pytest.mark.parametrize("evidence", [
+    "The chapter doesn't describe the fund", "The chapter doesn’t describe the fund",
+])
+@pytest.mark.asyncio
+async def test_a_quote_matches_its_pdf_text_despite_typography(evidence):
+    claim = "The chapter doesn't describe the fund."
+    source = "The chapter doesn’t describe\nthe fund in its opening."
+    assert (await _status(claim, source, [(claim, evidence)]))[0] == "supported"
+    assert (await _status(claim, source.replace("fund", "bank"), [(claim, evidence)]))[0] == "unsupported"
+
+
+@pytest.mark.parametrize(("source", "quote", "matches"), [
+    ("The CBO says that the o\ufb03ce overspends.", "The CBO says that the office overspends", True),
+    ("The CBO says that the infor-\nmation is old.", "The CBO says that the information is old", True),
+    ("The CBO says that the well-\nknown plan is old.", "The CBO says that the well-known plan is old", True),
+    ("The CBO says that the “plan” ran 2010–2015.", 'The CBO says that the "plan" ran 2010-2015', True),
+    ("The CBO says that the plan is old.", "The CBO says that the plan is new", False),
+    ("The CBO says that the plan ran 2010–2015.", "The CBO says that the plan ran 2010-2016", False),
+    ("The CBO says that it grew by 10².", "The CBO says that it grew by 102", False),
+])
+@pytest.mark.asyncio
+async def test_a_folded_quote_still_has_to_contain_the_same_words(source, quote, matches):
+    status, _ = await _status("The CBO says that this holds.", source, [("The CBO says that this holds", quote)])
+    assert status == ("supported" if matches else "unsupported")
+
+
+@pytest.mark.parametrize(("copied", "expected"), [
+    ("the state’s broad\ufb01eld", "supported"), ("the state's broadfield", "supported"), ("the state's broad land", "unsupported"),
+])
+def test_listed_measures_need_the_same_words_in_any_typography(copied, expected):
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _measure_failures
+    from tldw_Server_API.app.core.RAG.rag_service.types import Document
+
+    source = Document(id="P1", content="Sell the state’s broad\ufb01eld. Close the port.", metadata={})
+    failures = _measure_failures(
+        ["selling the state’s broadfield", "closing the port"],
+        [{"claim": "selling the state's broadfield", "evidence": f"Sell {copied}"},
+         {"claim": "closing the port", "evidence": "Close the port"}], [source])
+    assert ("unsupported" if failures else "supported") == expected
+
+
+def test_one_quote_in_two_typographies_is_not_two_proofs():
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _measure_failures
+    from tldw_Server_API.app.core.RAG.rag_service.types import Document
+
+    source = Document(id="P1", content="Cut the agency’s budget.", metadata={})
+    assert _measure_failures(
+        ["cutting the budget", "lowering inflation"],
+        [{"claim": "cutting the budget", "evidence": "Cut the agency’s budget"},
+         {"claim": "lowering inflation", "evidence": "Cut the agency's budget"}], [source],
+    ) == ["Separate the inferred effect from the cited action: lowering inflation"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_figure_check_is_never_reported_as_supported(monkeypatch):
+    from tldw_Server_API.app.core.RAG.rag_service import guardrails
+
+    def broken(*args, **kwargs):
+        raise ValueError("unreadable figure")
+
+    monkeypatch.setattr(guardrails, "check_numeric_precision", broken)
+    assert (await _status("The plan costs $5 million.", "The plan costs $5 million."))[0] == "error"
+    assert (await _status("The plan is old.", "The plan is old."))[0] == "supported"
+
+
+@pytest.mark.parametrize(("claim", "current"), [
+    ("The plan covers 3,000 people. [E1.1.1]", False), ("The plan covers 30,000 people. [E1.1.1]", True),
+    # One saved approval must not cover an uncited paragraph before it.
+    ("The moon is cheese.\r\n\r\nThe plan covers 30,000 people. [E1.1.1]", False),
+    ("The plan covers\r\n30,000 people. [E1.1.1]", True),
+])
+def test_saved_decisions_are_rechecked_only_where_a_rule_changed(claim, current):
+    from tldw_Server_API.app.core.Claims_Extraction.citation_protocol import SUPPORT_PROTOCOL, compatible_finding
+
+    evidence = {"E1.1.1": {"text": "The plan covers 30,000 people."}}
+    assert compatible_finding("propositions-v43", claim, evidence) is current
+    assert compatible_finding(SUPPORT_PROTOCOL, claim, evidence)

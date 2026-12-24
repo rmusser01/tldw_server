@@ -32,7 +32,8 @@ import { tldwClient } from "@/services/tldw/TldwApiClient"
 import { inferUploadMediaTypeFromFile } from "@/services/tldw/media-routing"
 import { loadServicePromptSnapshot, type ServicePromptSnapshot } from "@/services/service-prompts"
 import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
-import { hasWorkspacePdfUploads, ingestWorkspacePdf, listWorkspacePdfUploads, markWorkspacePdfAttached, type WorkspacePdfUpload } from "@/services/tldw/workspace-pdf-ingest"
+import { watchChatAccountChanges } from "@/services/chat-account-boundary"
+import { dismissWorkspacePdfUpload, hasWorkspacePdfUploads, ingestWorkspacePdf, listWorkspacePdfUploads, markWorkspacePdfAttached, type WorkspacePdfUpload } from "@/services/tldw/workspace-pdf-ingest"
 import type {
   AddSourceTab,
   WorkspaceSourceStatus,
@@ -97,12 +98,13 @@ type AddSourceHandler = (
   sources: AddSourceCandidate[],
   options?: {
     closeModal?: boolean
+    needsReview?: boolean
     assertCurrent?: () => void
     requestScope?: ServicePromptRequestScope
   }
 ) => Promise<void>
 
-type UploadProgressStatus = "uploading" | "queued" | "processing" | "saved" | "ready" | "completed" | "error"
+type UploadProgressStatus = "uploading" | "queued" | "processing" | "saved" | "ready" | "completed" | "unconfirmed" | "error"
 
 type UploadProgressEntry = {
   id: string
@@ -113,6 +115,10 @@ type UploadProgressEntry = {
   message?: string
   progressPercent?: number
   receipt?: WorkspacePdfUpload
+  /** Kept for "Upload again"; gone after a reload, when the user chooses the file again. */
+  file?: File
+  /** This page is uploading the file or following its job now. */
+  running?: boolean
 }
 
 type AddSourceTabUsage = Record<AddSourceTab, number>
@@ -487,45 +493,26 @@ const SourceImportExpectations: React.FC = () => {
 }
 
 /**
- * UploadTab - Upload files via drag-and-drop
+ * Uploads live in the modal shell, which stays mounted: closing the dialog hides the list
+ * but does not stop an upload or the job that the server is running for it.
  */
-const UploadTab: React.FC<{
+const useSourceUploads = ({ isOpen, needsReview, onAddSources, setProcessing, setError }: {
+  isOpen: boolean
+  needsReview: boolean
   onAddSources: AddSourceHandler
   setProcessing: (p: boolean) => void
   setError: (e: string | null) => void
-}> = ({ onAddSources, setProcessing, setError }) => {
+}) => {
   const { t } = useTranslation(["playground", "common"])
-  const isMobile = useMobile()
-  const draggerContainerRef = React.useRef<HTMLDivElement | null>(null)
   const [uploadProgressEntries, setUploadProgressEntries] = React.useState<
     UploadProgressEntry[]
   >([])
   const activeUploadCountRef = React.useRef(0)
   const workspaceId = useWorkspaceStore(state => state.workspaceId)
   const pdfControllers = React.useRef(new Map<string, AbortController>())
-  const uploadSizeLimitBytes = React.useMemo(
-    () => getConfiguredSourceUploadMaxSizeBytes(),
-    []
-  )
-  const uploadSizeLimitLabel = React.useMemo(
-    () => formatSourceUploadSizeLimit(uploadSizeLimitBytes),
-    [uploadSizeLimitBytes]
-  )
-  const uploadSourceFilesLabel = t(
-    "playground:sources.uploadSourceFilesLabel",
-    "Upload source files"
-  )
-  const browseSourceFilesLabel = t(
-    "playground:sources.browseSourceFilesLabel",
-    "Browse source files"
-  )
-
-  React.useEffect(() => {
-    const uploadButton = draggerContainerRef.current?.querySelector<HTMLElement>(
-      ".ant-upload-btn[role='button']"
-    )
-    uploadButton?.setAttribute("aria-label", uploadSourceFilesLabel)
-  }, [uploadSourceFilesLabel])
+  // A job can finish hours later, so its result goes through the current handlers.
+  const latest = React.useRef({ onAddSources, needsReview })
+  React.useEffect(() => { latest.current = { onAddSources, needsReview } })
 
   const beginProcessing = React.useCallback(() => {
     activeUploadCountRef.current += 1
@@ -542,12 +529,14 @@ const UploadTab: React.FC<{
   const upsertUploadEntry = React.useCallback(
     (
       entryId: string,
-      updater: (previous: UploadProgressEntry | null) => UploadProgressEntry
+      updater: (previous: UploadProgressEntry | null) => UploadProgressEntry,
+      receiptId?: string
     ) => {
       setUploadProgressEntries((previous) => {
-        const index = previous.findIndex((entry) => entry.id === entryId)
+        const index = previous.findIndex((entry) => entry.id === entryId ||
+          Boolean(receiptId && entry.receipt?.id === receiptId))
         const existing = index >= 0 ? previous[index] : null
-        const nextEntry = updater(existing)
+        const nextEntry = { ...updater(existing), id: existing?.id ?? entryId }
         if (index < 0) {
           return [nextEntry, ...previous].slice(0, 20)
         }
@@ -559,46 +548,41 @@ const UploadTab: React.FC<{
     []
   )
 
-  const openFilePicker = React.useCallback(() => {
-    const fileInput = draggerContainerRef.current?.querySelector(
-      "input[type='file']"
-    ) as HTMLInputElement | null
-    fileInput?.click()
-  }, [])
+  const unconfirmedMessage = t("playground:sources.pdfUnconfirmed",
+    "The server did not confirm this upload, so it may already have this PDF. Check My Media, or upload it again. Uploading again does not create a second copy.")
 
-  const showPdfProgress = React.useCallback((entryId: string, receipt: WorkspacePdfUpload) => {
-    upsertUploadEntry(entryId, () => ({ id: entryId, fileName: receipt.fileName,
-      totalBytes: receipt.fileSize, bytesUploaded: null, receipt,
-      message: receipt.status === "interrupted" ? "Check saved upload to view current progress." : receipt.message,
+  const showPdfProgress = React.useCallback((entryId: string, receipt: WorkspacePdfUpload, run?: { file?: File; running: boolean }) => {
+    // Without a run this only lists a saved receipt, so an entry already shown is newer.
+    upsertUploadEntry(entryId, previous => !run && previous ? previous : ({ id: entryId, fileName: receipt.fileName,
+      totalBytes: receipt.fileSize, bytesUploaded: null, receipt, file: run?.file ?? previous?.file, running: run?.running,
+      message: receipt.status === "interrupted" ? "Check saved upload to view current progress."
+        : receipt.status === "unknown" ? unconfirmedMessage : receipt.message,
       progressPercent: receipt.progressPercent,
-      status: receipt.status === "submitting" ? "uploading" : receipt.status === "queued" ? "queued" : receipt.status === "processing" ? "processing" : receipt.status === "interrupted" ? "saved" : receipt.status === "completed" ? "ready" : receipt.status === "attached" ? "completed" : "error" }))
-  }, [upsertUploadEntry])
+      status: receipt.status === "submitting" ? "uploading" : receipt.status === "queued" ? "queued" : receipt.status === "processing" ? "processing" : receipt.status === "interrupted" ? "saved" : receipt.status === "completed" ? "ready" : receipt.status === "attached" ? "completed" : receipt.status === "unknown" ? "unconfirmed" : "error" }), receipt.id)
+  }, [unconfirmedMessage, upsertUploadEntry])
 
-  React.useEffect(() => {
-    const controller = new AbortController()
-    const uploads = pdfControllers.current
-    if (workspaceId && hasWorkspacePdfUploads(workspaceId)) {
-      void loadServicePromptSnapshot([], { signal: controller.signal }).then(snapshot => {
-        try {
-          if (controller.signal.aborted || snapshot.scopeInvalidatedSignal.aborted || useWorkspaceStore.getState().workspaceId !== workspaceId) return
-          for (const receipt of listWorkspacePdfUploads({ workspaceId, requestScope: snapshot.requestScope })) {
-            if (receipt.status !== "attached") showPdfProgress(receipt.id, receipt)
-          }
-        } finally { snapshot.release() }
-      }).catch(() => { /* Recovery remains available after connection/sign-in is restored. */ })
-    }
-    return () => { controller.abort(); uploads.forEach(item => item.abort()); uploads.clear() }
-  }, [workspaceId, showPdfProgress])
-
-  const handlePdfUpload = React.useCallback(async (file?: File, receipt?: WorkspacePdfUpload) => {
+  const handlePdfUpload = React.useCallback(async (
+    { file, receipt, uploadAgain, inBackground }: { file?: File; receipt?: WorkspacePdfUpload; uploadAgain?: boolean; inBackground?: boolean }
+  ) => {
     const entryId = receipt?.id || `${file!.name}-${file!.size}-${file!.lastModified}`
     if (pdfControllers.current.has(entryId)) return
     const controller = new AbortController()
     pdfControllers.current.set(entryId, controller)
-    beginProcessing()
-    setError(null)
+    const markForReview = latest.current.needsReview
+    // The dialog is blocked only until the server accepts the file, not while it prepares it.
+    let blocking = !inBackground
+    const stopBlocking = () => {
+      if (!blocking) return
+      blocking = false
+      if (!controller.signal.aborted) endProcessing()
+    }
+    if (blocking) {
+      beginProcessing()
+      setError(null)
+    }
     let snapshot: ServicePromptSnapshot | undefined
     let latestReceipt = receipt
+    const isDialogOpen = () => useWorkspaceStore.getState().addSourceModalOpen
     const assertCurrent = () => {
       controller.signal.throwIfAborted()
       snapshot?.scopeSignal.throwIfAborted()
@@ -611,42 +595,105 @@ const UploadTab: React.FC<{
       assertCurrent()
       const context = { workspaceId: workspaceId!, requestScope: snapshot.requestScope, assertCurrent,
         signal: AbortSignal.any([controller.signal, snapshot.scopeSignal, snapshot.scopeInvalidatedSignal]) }
-      const result = await ingestWorkspacePdf({ ...context, file, receipt,
-        onProgress: value => { assertCurrent(); latestReceipt = value; showPdfProgress(entryId, value) } })
+      const result = await ingestWorkspacePdf({ ...context, file, receipt, uploadAgain,
+        onProgress: value => {
+          assertCurrent()
+          latestReceipt = value
+          pdfControllers.current.set(value.id, controller)
+          if (value.tracking) stopBlocking()
+          showPdfProgress(entryId, value, { file, running: true })
+        } })
       assertCurrent()
       const added = extractMediaFromAddResponse(result.data)
-      await onAddSources([{ mediaId: result.mediaId, title: added.title || file?.name || receipt?.fileName || "PDF",
+      const isNew = !useWorkspaceStore.getState().sources?.some(source => source.mediaId === result.mediaId)
+      const title = added.title || file?.name || receipt?.fileName || "PDF"
+      await latest.current.onAddSources([{ mediaId: result.mediaId, title,
         type: "pdf", status: "processing", statusMessage: result.warning, pageCount: added.pageCount,
         fileSize: file?.size || receipt?.fileSize, sourceCreatedAt: added.sourceCreatedAt }],
-      { closeModal: false, assertCurrent, requestScope: snapshot.requestScope })
+      { closeModal: false, needsReview: markForReview, assertCurrent, requestScope: snapshot.requestScope })
       assertCurrent()
       markWorkspacePdfAttached(context, result.receipt)
-      showPdfProgress(entryId, { ...result.receipt, status: "attached" })
+      showPdfProgress(entryId, { ...result.receipt, status: "attached" }, { running: false })
+      if (isNew && !isDialogOpen())
+        message.success(t("playground:sources.pdfAddedAfterClose", "“{{name}}” was added to your sources.", { name: title }))
     } catch (error) {
       if (controller.signal.aborted || snapshot?.scopeInvalidatedSignal.aborted || useWorkspaceStore.getState().workspaceId !== workspaceId) return
-      const friendlyError = latestReceipt?.status === "unknown"
-        ? latestReceipt.message || "Upload acceptance is unknown. Check My Media before uploading again."
-        : latestReceipt?.tracking?.jobIds?.length && latestReceipt.status !== "failed"
+      const jobSaved = Boolean(latestReceipt?.tracking?.jobIds?.length) && latestReceipt!.status !== "failed"
+      const unconfirmed = latestReceipt?.status === "unknown"
+      const friendlyError = unconfirmed
+        ? unconfirmedMessage
+        : jobSaved
           ? "The PDF job is saved. Use Check saved upload to reconnect; do not upload it again."
           : mapSourceIngestionError(error)
-      setError(friendlyError)
+      if (isDialogOpen()) setError(friendlyError)
+      else message.error(t("playground:sources.pdfNeedsAttention", "“{{name}}” was not added. Open Add Sources to continue.",
+        { name: file?.name || receipt?.fileName || "PDF" }))
       upsertUploadEntry(entryId, previous => ({ ...previous, id: entryId, fileName: file?.name || receipt?.fileName || "PDF",
-        totalBytes: file?.size || receipt?.fileSize || 0, bytesUploaded: null,
-        status: latestReceipt?.tracking?.jobIds?.length && latestReceipt.status !== "failed" ? "saved" : "error", message: friendlyError }))
+        totalBytes: file?.size || receipt?.fileSize || 0, bytesUploaded: null, running: false,
+        status: unconfirmed ? "unconfirmed" : jobSaved ? "saved" : "error", message: friendlyError }), latestReceipt?.id)
     } finally {
       snapshot?.release()
-      pdfControllers.current.delete(entryId)
-      if (useWorkspaceStore.getState().workspaceId === workspaceId) endProcessing()
+      for (const [key, value] of pdfControllers.current) if (value === controller) pdfControllers.current.delete(key)
+      stopBlocking()
     }
-  }, [workspaceId, beginProcessing, endProcessing, onAddSources, setError, showPdfProgress, upsertUploadEntry])
+  }, [workspaceId, beginProcessing, endProcessing, setError, showPdfProgress, t, unconfirmedMessage, upsertUploadEntry])
+
+  const dismissPdfUpload = React.useCallback(async (receiptId: string) => {
+    let snapshot: ServicePromptSnapshot | undefined
+    try {
+      snapshot = await loadServicePromptSnapshot([])
+      if (!workspaceId || useWorkspaceStore.getState().workspaceId !== workspaceId) return
+      dismissWorkspacePdfUpload({ workspaceId, requestScope: snapshot.requestScope }, receiptId)
+      setUploadProgressEntries(previous => previous.filter(entry => entry.receipt?.id !== receiptId))
+      setError(null)
+    } catch (error) {
+      setError(mapSourceIngestionError(error))
+    } finally { snapshot?.release() }
+  }, [workspaceId, setError])
+
+  // Work stops, and its file names disappear, when the workspace or the account changes.
+  React.useEffect(() => {
+    const uploads = pdfControllers.current
+    const stopAll = () => {
+      uploads.forEach(item => item.abort())
+      uploads.clear()
+      if (activeUploadCountRef.current > 0) setProcessing(false)
+      activeUploadCountRef.current = 0
+      setUploadProgressEntries([])
+    }
+    const stopWatching = watchChatAccountChanges(invalidated => { if (invalidated) stopAll() })
+    return () => { stopWatching(); stopAll() }
+  }, [workspaceId, setProcessing])
+
+  // Opening the dialog lists saved uploads; while it is closed, accepted jobs are followed to the end.
+  const resume = React.useRef(handlePdfUpload)
+  React.useEffect(() => { resume.current = handlePdfUpload })
+  React.useEffect(() => {
+    if (isOpen) setUploadProgressEntries(previous => previous.filter(entry =>
+      entry.running || entry.status === "uploading" || (entry.receipt && entry.status !== "completed")))
+    if (!workspaceId || !hasWorkspacePdfUploads(workspaceId)) return
+    const controller = new AbortController()
+    void loadServicePromptSnapshot([], { signal: controller.signal }).then(snapshot => {
+      try {
+        if (controller.signal.aborted || snapshot.scopeInvalidatedSignal.aborted || useWorkspaceStore.getState().workspaceId !== workspaceId) return
+        for (const receipt of listWorkspacePdfUploads({ workspaceId, requestScope: snapshot.requestScope })) {
+          if (receipt.status === "attached") continue
+          if (isOpen) showPdfProgress(receipt.id, receipt)
+          else if (receipt.tracking && receipt.status !== "failed") void resume.current({ receipt, inBackground: true })
+        }
+      } finally { snapshot.release() }
+    }).catch(() => { /* Recovery remains available after connection/sign-in is restored. */ })
+    return () => controller.abort()
+  }, [workspaceId, isOpen, showPdfProgress])
 
   const handleUpload = React.useCallback(
-    async (file: File) => {
+    async (file: File, uploadAgain = false) => {
       if (inferUploadMediaTypeFromFile(file.name, file.type) === "pdf") {
-        await handlePdfUpload(file)
+        await handlePdfUpload({ file, uploadAgain })
         return
       }
       const entryId = `${file.name}-${file.size}-${file.lastModified}`
+      const markForReview = latest.current.needsReview
       beginProcessing()
       setError(null)
       upsertUploadEntry(entryId, () => ({
@@ -663,13 +710,14 @@ const UploadTab: React.FC<{
           media_type: uploadMediaType,
           ...WORKSPACE_UPLOAD_INGEST_FIELDS
         })
+        if (useWorkspaceStore.getState().workspaceId !== workspaceId) return
         const added = extractMediaFromAddResponse(response)
 
         if (added.mediaId != null) {
           const type = added.mediaType
             ? getSourceTypeFromMediaType(added.mediaType)
             : getSourceTypeFromFile(file)
-          await onAddSources([
+          await latest.current.onAddSources([
             {
               mediaId: added.mediaId,
               title: added.title || file.name,
@@ -682,7 +730,7 @@ const UploadTab: React.FC<{
               sourceCreatedAt: added.sourceCreatedAt,
               thumbnailUrl: added.thumbnailUrl
             }
-          ])
+          ], { needsReview: markForReview })
           upsertUploadEntry(entryId, (previous) => ({
             id: entryId,
             fileName: file.name,
@@ -710,6 +758,7 @@ const UploadTab: React.FC<{
           }))
         }
       } catch (err) {
+        if (useWorkspaceStore.getState().workspaceId !== workspaceId) return
         const friendlyError = mapSourceIngestionError(err)
         setError(friendlyError)
         upsertUploadEntry(entryId, (previous) => ({
@@ -724,8 +773,66 @@ const UploadTab: React.FC<{
         endProcessing()
       }
     },
-    [beginProcessing, endProcessing, handlePdfUpload, onAddSources, setError, t, upsertUploadEntry]
+    [workspaceId, beginProcessing, endProcessing, handlePdfUpload, setError, t, upsertUploadEntry]
   )
+
+  return { uploadProgressEntries, upsertUploadEntry, handlePdfUpload, dismissPdfUpload, handleUpload }
+}
+
+/**
+ * UploadTab - Upload files via drag-and-drop
+ */
+const UploadTab: React.FC<{
+  uploads: ReturnType<typeof useSourceUploads>
+  setError: (e: string | null) => void
+}> = ({ uploads, setError }) => {
+  const { t } = useTranslation(["playground", "common"])
+  const isMobile = useMobile()
+  const { uploadProgressEntries, upsertUploadEntry, handlePdfUpload, dismissPdfUpload, handleUpload } = uploads
+  const draggerContainerRef = React.useRef<HTMLDivElement | null>(null)
+  const chooseAgainRef = React.useRef<WorkspacePdfUpload | undefined>(undefined)
+  const uploadSizeLimitBytes = React.useMemo(
+    () => getConfiguredSourceUploadMaxSizeBytes(),
+    []
+  )
+  const uploadSizeLimitLabel = React.useMemo(
+    () => formatSourceUploadSizeLimit(uploadSizeLimitBytes),
+    [uploadSizeLimitBytes]
+  )
+  const uploadSourceFilesLabel = t(
+    "playground:sources.uploadSourceFilesLabel",
+    "Upload source files"
+  )
+  const browseSourceFilesLabel = t(
+    "playground:sources.browseSourceFilesLabel",
+    "Browse source files"
+  )
+
+  React.useEffect(() => {
+    const uploadButton = draggerContainerRef.current?.querySelector<HTMLElement>(
+      ".ant-upload-btn[role='button']"
+    )
+    uploadButton?.setAttribute("aria-label", uploadSourceFilesLabel)
+  }, [uploadSourceFilesLabel])
+
+  const openFilePicker = React.useCallback(() => {
+    const fileInput = draggerContainerRef.current?.querySelector(
+      "input[type='file']"
+    ) as HTMLInputElement | null
+    fileInput?.click()
+  }, [])
+
+  // The pressed button disappears, so focus moves to the entry whose progress replaces it.
+  const focusEntry = (button: HTMLElement) => button.closest<HTMLElement>("[data-upload-entry]")?.focus()
+  const uploadAgain = (entry: UploadProgressEntry, button: HTMLElement) => {
+    if (entry.file) {
+      focusEntry(button)
+      void handlePdfUpload({ file: entry.file, uploadAgain: true })
+    } else {
+      chooseAgainRef.current = entry.receipt
+      openFilePicker()
+    }
+  }
 
   const uploadProps: UploadProps = {
     name: "file",
@@ -767,7 +874,7 @@ const UploadTab: React.FC<{
         }))
         return Upload.LIST_IGNORE
       }
-      void handleUpload(file)
+      void handleUpload(file, chooseAgainRef.current?.fileName === file.name && chooseAgainRef.current.fileSize === file.size)
       return Upload.LIST_IGNORE
     },
     accept: buildSourceUploadAccept()
@@ -830,6 +937,10 @@ const UploadTab: React.FC<{
             return (
               <div
                 key={entry.id}
+                role="group"
+                aria-label={entry.fileName}
+                tabIndex={-1}
+                data-upload-entry
                 className="rounded border border-border bg-surface p-2"
                 data-testid={`upload-progress-item-${entry.id}`}
               >
@@ -853,6 +964,7 @@ const UploadTab: React.FC<{
                   {entry.status === "saved" && <span className="text-[11px] text-text-muted">Saved upload</span>}
                   {entry.status === "ready" && <span className="text-[11px] text-primary">Ready to add</span>}
                   {entry.status === "completed" && <span className="text-[11px] text-success">Added</span>}
+                  {entry.status === "unconfirmed" && <span className="text-[11px] text-text-muted">{t("playground:sources.pdfUnconfirmedLabel", "Not confirmed")}</span>}
                   {entry.status === "error" && (
                     <span className="inline-flex items-center gap-1 text-[11px] text-error">
                       <X className="h-3 w-3" />
@@ -890,8 +1002,24 @@ const UploadTab: React.FC<{
                 {hasNumericProgress && entry.message && (
                   <p className="mt-1 text-[11px] text-text-muted">{entry.message}</p>
                 )}
-                {Boolean(entry.receipt?.tracking?.jobIds?.length) && entry.status !== "completed" && !pdfControllers.current.has(entry.id) && <Button size="small"
-                  onClick={() => void handlePdfUpload(undefined, entry.receipt)}>Check saved upload</Button>}
+                {entry.receipt && entry.status !== "completed" && !entry.running && (
+                  <div className="mt-1 flex flex-wrap gap-2">
+                    {entry.status === "error" || entry.status === "unconfirmed" ? (
+                      <Button size="small" onClick={event => uploadAgain(entry, event.currentTarget)}>
+                        {t("playground:sources.pdfUploadAgain", "Upload again")}
+                      </Button>
+                    ) : (
+                      <Button size="small" onClick={event => {
+                        focusEntry(event.currentTarget)
+                        void handlePdfUpload({ receipt: entry.receipt })
+                      }}>Check saved upload</Button>
+                    )}
+                    <Button size="small" onClick={() => {
+                      draggerContainerRef.current?.querySelector<HTMLElement>(".ant-upload-btn[role='button']")?.focus()
+                      void dismissPdfUpload(entry.receipt!.id)
+                    }}>{t("playground:sources.pdfDismiss", "Dismiss")}</Button>
+                  </div>
+                )}
               </div>
             )
           })}
@@ -2291,7 +2419,7 @@ export const AddSourceModal: React.FC<AddSourceModalProps> = ({
     for (const source of newSources) {
       options?.assertCurrent?.()
       addSource(
-        addToNeedsReview
+        options?.needsReview ?? addToNeedsReview
           ? { ...source, reviewState: "needs_review" as const }
           : source
       )
@@ -2322,6 +2450,16 @@ export const AddSourceModal: React.FC<AddSourceModalProps> = ({
     }
   }
 
+  const uploads = useSourceUploads({
+    isOpen, needsReview: addToNeedsReview, onAddSources: handleAddSources, setProcessing, setError
+  })
+  const handleCancel = () => {
+    if (uploads.uploadProgressEntries.some(entry => entry.running))
+      message.info(t("playground:sources.pdfContinuesAfterClose",
+        "Your PDF is still being prepared. It will be added to your sources when it is ready."))
+    closeModal()
+  }
+
   const tabItems = [
     {
       key: "upload",
@@ -2332,11 +2470,7 @@ export const AddSourceModal: React.FC<AddSourceModalProps> = ({
         </span>
       ),
       children: (
-        <UploadTab
-          onAddSources={handleAddSources}
-          setProcessing={setProcessing}
-          setError={setError}
-        />
+        <UploadTab uploads={uploads} setError={setError} />
       )
     },
     {
@@ -2450,7 +2584,7 @@ export const AddSourceModal: React.FC<AddSourceModalProps> = ({
   return (
     <Modal
       open={isOpen}
-      onCancel={closeModal}
+      onCancel={handleCancel}
       title={t("playground:sources.addSourceTitle", "Add Sources")}
       footer={null}
       width={isMobile ? "100%" : 740}

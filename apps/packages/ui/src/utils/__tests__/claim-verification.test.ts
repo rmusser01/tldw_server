@@ -44,6 +44,27 @@ describe("saved citation support findings", () => {
     if (!checked) expect(verificationPresentation(value, draft).label).toBe("Not fully checked")
     expect(JSON.stringify(value)).toBe(before)
   })
+  const pages = [{ page_number: 12, printed_page_label: "4" }, { page_number: 13, printed_page_label: "5" }]
+  it.each([
+    ["PDF p. 12", pages, true],
+    ["PDF pp. 11-14, printed pp. 4–5", pages, true],
+    ["PDF pp. 112–13", [{ page_number: 113 }], true],
+    ["PDF p. 872", pages, false],
+    ["PDF p. 4", pages, false],
+    ["PDF p. 12; printed p. 839", pages, false],
+    ["PDF p. 872", undefined, true],
+    ["PDF p. 12; printed p. 839", [{ page_number: 12, printed_page_label: "xii" }], true],
+    ["PDF p. 12; printed p. 839", [{ page_number: 12 }], true]
+  ] as const)("does not show a saved approval of a wrong page: %s", (location, page_spans, accepted) => {
+    const draft = `Claim [1, ${location}].`
+    const value = (status: string) => ({ ...report(), text_sha256: claimTextHash(draft), verdict: status === "supported" ? "supported" : "needs_revision",
+      coverage: { ...report().coverage, supported: Number(status === "supported") },
+      evidence: { "1": { text_sha256: "a".repeat(64), page_spans } },
+      findings: [{ ...report().findings[0], text: draft, end: Array.from(draft).length, evidence_ids: ["1"], status }] })
+    expect(verificationPresentation(value("supported"), draft).status).toBe(accepted ? "supported" : "unverified")
+    // A refusal stays readable. Its page changes nothing.
+    expect(verificationPresentation(value("unsupported"), draft).status).toBe("needs_revision")
+  })
   it("preserves exact legacy IDs when adjacent groups mix recognized and unrecognized page separators", () => {
     const draft = "Claim [1, PDF p. 872; printed p. 839] [2, PDF p. 692, printed p. 659]."
     const evidenceIds = ["1", "2", "PDF p. 692", "printed p. 659"]

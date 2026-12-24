@@ -821,18 +821,27 @@ async def stream_rag_events(
         standard_pipeline=standard_pipeline, agentic_pipeline=agentic_pipeline,
         extra_context=extra_context,
     )
-    try:
-        async with asyncio.timeout(timeout if timeout and timeout > 0 else None):
-            async with aclosing(events):
-                async for event in events:
-                    output_emitted |= event.get("type") == "delta" and bool(event.get("text"))
-                    yield event
-    except TimeoutError:
-        yield _rag_terminal_event(
-            event_type="error", code="request_timeout",
-            message="Search exceeded its time limit. Try a narrower question or retry.",
-            upstream_dispatched=True, output_emitted=output_emitted,
-        )
+    deadline = asyncio.get_running_loop().time() + timeout if timeout and timeout > 0 else None
+    finished = False
+    async with aclosing(events):
+        while True:
+            # Time only the wait for the next event: a timeout held across a yield cancels the reader.
+            try:
+                async with asyncio.timeout_at(deadline):
+                    event = await events.__anext__()
+            except StopAsyncIteration:
+                return
+            except TimeoutError:
+                if not finished:
+                    yield _rag_terminal_event(
+                        event_type="error", code="request_timeout",
+                        message="Search exceeded its time limit. Try a narrower question or retry.",
+                        upstream_dispatched=True, output_emitted=output_emitted,
+                    )
+                return
+            finished = event.get("type") in {"complete", "error"}
+            output_emitted |= event.get("type") == "delta" and bool(event.get("text"))
+            yield event
 
 
 async def _stream_rag_events(

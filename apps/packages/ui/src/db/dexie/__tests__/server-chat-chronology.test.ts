@@ -183,6 +183,19 @@ describe("saved Chat canonical chronology", () => {
     expect(merged.filter(message => !message.serverMessageId)).toEqual(retained)
   })
 
+  it("keeps a failed turn below the server rows it followed when the browser clock is behind", () => {
+    const unsaved = (id: string, createdAt: number, isBot = false): ChatMessage => ({
+      id, role: isBot ? "assistant" : "user", isBot, name: id, message: id, sources: [], images: [], createdAt
+    })
+    const canonical = [...canonicalTurn(), remote("next-user", "user", "From another device", 3000)]
+    const current = [...canonicalTurn(), unsaved("failed", 100), unsaved("failure", 101, true)]
+    const merged = reconcileServerChatMessages(current, canonical)
+    expect(merged.map(message => message.id)).toEqual([
+      "server-user", "server-answer", "failed", "failure", "next-user"
+    ])
+    expect(reconcileServerChatMessages(merged, canonical).map(message => message.id)).toEqual(merged.map(message => message.id))
+  })
+
   it("does not reorder canonical rows whose timestamps arrive out of order", () => {
     const canonical = [remote("first", "user", "First", 2000), remote("answer", "assistant", "Answer", 1000)]
     const local = { id: "unsaved", role: "user" as const, isBot: false, name: "You", message: "Local",

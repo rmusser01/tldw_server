@@ -498,6 +498,23 @@ describe("ResearchWorkspace source status polling (WP-42)", () => {
     }
   )
 
+  it("stops polling for a source whose media item was deleted", async () => {
+    const deleted = { lifecycleState: "missing_media", statusReason: "media_not_found" }
+    testState.sources = [{
+      id: "source-1", mediaId: 808, title: "Deleted source", type: "pdf", status: "error",
+      statusDetails: deleted, addedAt: new Date("2026-02-18T12:00:00.000Z")
+    }]
+    mockGetWorkspaceSourcesStatus.mockResolvedValue(makeStatusPayload({
+      sources: [makeStatusSource({ state: "missing_media", status_reason: "media_not_found" })]
+    }))
+
+    render(<ResearchWorkspace />)
+    await waitForProjection()
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+
+    expect(mockGetWorkspaceSourcesStatus).toHaveBeenCalledTimes(1)
+  })
+
   it("issues no polls while the document is hidden and catches up once when visible", async () => {
     testState.sources = [
       {

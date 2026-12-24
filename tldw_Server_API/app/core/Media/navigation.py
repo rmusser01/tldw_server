@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import html as html_lib
 import json
@@ -14,6 +15,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     get_document_version,
+    get_last_chunk_end,
     get_latest_transcript_row,
     get_latest_transcription,
     get_navigation_source_revision,
@@ -24,6 +26,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbLike
 from tldw_Server_API.app.core.DB_Management.media_db.section_paths import (
     chunk_section_path,
+    section_runs,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.section_paths import (
     normalize_section_path as _normalize_section_path,
@@ -41,8 +44,8 @@ from tldw_Server_API.app.core.Media.navigation_schemas import (
     MediaNavigationQueryParams,
 )
 from tldw_Server_API.app.core.Media.page_provenance import page_map_for_content, resolve_navigation_span
+from tldw_Server_API.app.core.Media.pdf_original import OriginalLookupError, OriginalTooLarge, load_pdf_original
 from tldw_Server_API.app.core.Storage.storage_interface import StorageError
-from tldw_Server_API.app.services.media_pdf_original import OriginalLookupError, OriginalTooLarge, load_pdf_original
 
 NAVIGATION_SOURCE_PRIORITY = (
     "pdf_outline",
@@ -51,7 +54,7 @@ NAVIGATION_SOURCE_PRIORITY = (
     "transcript_segment",
     "chunk_metadata",
 )
-NAVIGATION_CACHE_VERSION = 4
+NAVIGATION_CACHE_VERSION = 5
 _WS_RE = re.compile(r"\s+")
 _MD_HEADING_LINE_RE = re.compile(
     r"(?m)^(?P<prefix>\s{0,3})(?P<marks>#{1,6})\s+(?P<title>[^\n#].*?)\s*$",
@@ -663,7 +666,7 @@ async def _extract_pdf_outline_nodes(
 
     try:
         with pdf_file:
-            entries, _total_pages = _extract_pdf_outline(pdf_file)
+            entries, _total_pages = await asyncio.to_thread(_extract_pdf_outline, pdf_file)
     except Exception:  # noqa: BLE001 - preserve optional source fallback on parser/backend failures
         logger.warning("Navigation source pdf_outline extraction failed")
         return []
@@ -1019,8 +1022,7 @@ def _extract_chunk_metadata_nodes(
     if not rows:
         return []
 
-    sections: dict[tuple[str, ...], dict[str, Any]] = {}
-    order_counter = 0
+    chunk_paths: list[tuple[list[str], int, int]] = []
 
     for row in rows:
         row_dict = dict(row) if not isinstance(row, dict) else row
@@ -1031,43 +1033,22 @@ def _extract_chunk_metadata_nodes(
 
         metadata = _parse_chunk_metadata(row_dict.get("metadata"))
         path_parts = _sanitize_navigation_path_parts(chunk_section_path(metadata, compact_arrow=True))
-        if not path_parts:
-            continue
-
-        for depth in range(1, len(path_parts) + 1):
-            key = tuple(path_parts[:depth])
-            parent_key = tuple(path_parts[: depth - 1]) if depth > 1 else None
-            rec = sections.get(key)
-            if rec is None:
-                sections[key] = {
-                    "key": key,
-                    "parent_key": parent_key,
-                    "title": str(path_parts[depth - 1]),
-                    "order": order_counter,
-                    "start_char": start_char,
-                    "end_char": end_char,
-                }
-                order_counter += 1
-            else:
-                rec["start_char"] = min(int(rec["start_char"]), start_char)
-                rec["end_char"] = max(int(rec["end_char"]), end_char)
-
-    if not sections:
-        return []
+        chunk_paths.append((path_parts, start_char, end_char))
 
     nodes: list[dict[str, Any]] = []
-    for rec in sorted(sections.values(), key=lambda item: (len(item["key"]), item["order"])):
-        key = tuple(rec["key"])
-        parent_key = rec.get("parent_key")
-        parent_id = _chunk_path_to_node_id(tuple(parent_key)) if parent_key else None
-        level = len(key)
+    repeats: dict[str, int] = defaultdict(int)
+    for rec in sorted(section_runs(chunk_paths), key=lambda item: (item["level"], item["order_index"])):
+        node_id = _chunk_path_to_node_id(rec["parts"])
+        repeats[node_id] += 1
+        # The first section of a path keeps the id that saved selections use.
+        rec["id"] = node_id if repeats[node_id] == 1 else f"{node_id}:{repeats[node_id]}"
         nodes.append(
             {
-                "id": _chunk_path_to_node_id(key),
-                "parent_id": parent_id,
-                "level": level,
+                "id": rec["id"],
+                "parent_id": rec["parent"]["id"] if rec["parent"] else None,
+                "level": rec["level"],
                 "title": str(rec["title"]),
-                "order": int(rec["order"]),
+                "order": int(rec["order_index"]),
                 "path_label": None,
                 "target_type": "char_range",
                 "target_start": int(rec["start_char"]),
@@ -1375,6 +1356,23 @@ def _extract_generated_fallback_nodes(
     return _extract_generated_chunk_nodes(content)
 
 
+def _stored_offsets_fit_text(media_id: int, db: MediaNavigationDb, media: dict[str, Any]) -> bool:
+    """Stored sections belong to the text they were cut from, never to a later edit of it."""
+    text = _get_media_text(media_id, media, db)
+    # Chunks are always cut from the item's own text. An edited version differs from it.
+    content_hash = media.get("content_hash")
+    if content_hash and hashlib.sha256(text.encode("utf-8")).hexdigest() != content_hash:
+        return False
+    try:
+        last_end = get_last_chunk_end(db, media_id)
+    except Exception:  # noqa: BLE001 - preserve optional source fallback on parser/backend failures
+        logger.debug("Failed to read the end of the stored chunks")
+        return True
+    # Editing or rolling back an item replaces its text and keeps the old chunks until they are rebuilt.
+    # ponytail: an edit that keeps the exact length passes; store the text's hash with the chunks to catch it.
+    return last_end is None or (last_end <= len(text) and not text[last_end:].strip())
+
+
 async def _select_source_nodes(
     media_id: int,
     db: MediaNavigationDb,
@@ -1399,6 +1397,8 @@ async def _select_source_nodes(
             nodes = _extract_transcript_segment_nodes(media_id, db, media)
         else:
             nodes = _extract_chunk_metadata_nodes(media_id, db)
+        if nodes and nodes[0]["target_type"] == "char_range" and not _stored_offsets_fit_text(media_id, db, media):
+            continue
         if nodes:
             return nodes, source_order_used
 
@@ -1451,7 +1451,7 @@ def _get_media_text(media_id: int, media: dict[str, Any], db: MediaNavigationDb)
     latest_doc = media.get("_navigation_document")
     if latest_doc:
         content = latest_doc.get("content")
-        if isinstance(content, str):
+        if isinstance(content, str) and content:
             return content
 
     media_type = str(media.get("type") or "").strip().lower()

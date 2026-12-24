@@ -689,6 +689,61 @@ async def test_original_storage_replaces_binary_and_preserves_plaintext_history(
         db.close_connection()
 
 
+OLD_FILE, NEW_FILE = b"Old report text.", b"New report text."
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "steps, text, original, last_stored",
+    [
+        ([(OLD_FILE, True, False)], OLD_FILE, OLD_FILE, True),
+        # The same name with other bytes: the saved item stays whole unless overwrite is on.
+        ([(OLD_FILE, True, False), (NEW_FILE, True, False)], OLD_FILE, OLD_FILE, False),
+        ([(OLD_FILE, True, False), (NEW_FILE, True, True)], NEW_FILE, NEW_FILE, True),
+        ([(OLD_FILE, True, False), (NEW_FILE, False, True)], NEW_FILE, None, None),
+        # An identical upload may still add the original that the first one did not store.
+        ([(OLD_FILE, True, False), (OLD_FILE, True, False)], OLD_FILE, OLD_FILE, True),
+        ([(OLD_FILE, True, False), (OLD_FILE, False, True)], OLD_FILE, OLD_FILE, None),
+        ([(OLD_FILE, False, False), (OLD_FILE, True, False)], OLD_FILE, OLD_FILE, True),
+        ([(OLD_FILE, False, False), (NEW_FILE, True, False)], OLD_FILE, None, False),
+    ],
+)
+async def test_original_is_always_the_file_the_saved_text_came_from(
+    monkeypatch, tmp_path, steps, text, original, last_stored,
+):
+    """Each step uploads (bytes, keep original, overwrite) under one file name."""
+    storage = FileSystemStorage(base_path=tmp_path / "storage")
+    monkeypatch.setattr(Storage, "get_storage_backend", lambda: storage)
+    db = create_media_database(db_path=str(tmp_path / "media.db"), client_id="1")
+    try:
+        for data, keep, overwrite in steps:
+            upload = tmp_path / "upload.txt"
+            upload.write_bytes(data)
+            form = AddMediaForm(
+                media_type="document", keep_original_file=keep, overwrite_existing=overwrite,
+                perform_analysis=False, perform_chunking=False,
+            )
+            result = await ingestion_persistence.process_document_like_item(
+                item_input_ref="report.txt", processing_source=str(upload), media_type="document",
+                is_url=False, form_data=form, chunk_options=None, temp_dir=tmp_path,
+                loop=asyncio.get_running_loop(), db_path=db.db_path_str, client_id="1",
+            )
+            await ingestion_persistence.store_original_files(
+                results=[result], form_data=form, db=db, user_id="1", temp_dir=tmp_path,
+                saved_files_info=[{"path": upload, "original_filename": "report.txt"}],
+            )
+        assert db.get_media_by_id(result["db_id"])["content"] == text.decode()
+        record = db.get_media_file(result["db_id"], "original")
+        assert (record and (storage.base_path / record["storage_path"]).read_bytes()) == original
+        assert result.get("original_file_stored") is last_stored
+        if last_stored is False:
+            assert result["status"] == "Warning"
+            assert any("overwrite" in warning for warning in result["warnings"])
+    finally:
+        db.close_connection()
+
+
 @pytest.mark.unit
 @pytest.mark.asyncio
 @pytest.mark.parametrize("include_new", [False, True])

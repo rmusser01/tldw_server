@@ -147,9 +147,9 @@ def run(args):
             op = "recover:" + job["key"]
             ids = [job["finding"]["id"], *(copy["id"] for copy in job.get("copies", []))]
             last = next((e for e in reversed(client.events) if e["operation_id"] == op), None)
-            if args.resume and last and last["event"] == "finished" and last.get("http_status") == 200:
-                previous = client.body(last)
-                if len(previous["findings"]) == 1 and pending(previous["findings"]):
+            if args.resume and last and last["event"] == "finished" and last["outcome"] != "unknown":
+                findings = client.body(last)["findings"] if last.get("http_status") == 200 else None
+                if findings is None or len(findings) == 1 and pending(findings):
                     client.retry_operations.add(op)
             event = client.request(
                 op,

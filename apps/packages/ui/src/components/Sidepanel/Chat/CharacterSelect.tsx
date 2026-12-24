@@ -1655,7 +1655,7 @@ export const CharacterSelect: React.FC<Props> = ({
               ? "menu-density-compact"
               : "menu-density-comfortable"
           }`,
-          activeKey: selectedCharacterId ?? undefined
+          selectedKeys: selectedCharacterId ? [selectedCharacterId] : []
         }}
         popupRender={(menu) => (
           <div

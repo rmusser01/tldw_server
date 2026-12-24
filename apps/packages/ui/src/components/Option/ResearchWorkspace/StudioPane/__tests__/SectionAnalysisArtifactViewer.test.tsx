@@ -80,6 +80,9 @@ describe("section reader checkpoint updates", () => {
     fireEvent.change(screen.getByRole("combobox", { name: "Chapter or section" }), { target: { value: "0" } })
     fireEvent.click(screen.getByText(/Findings and cited evidence/))
     expect(screen.getByRole("link", { name: "Printed 319 · PDF 352" })).toHaveAttribute("href", "/document-workspace?open=2&page=352")
+    // The viewer stays open behind the page, so typed corrections and the reading position are kept.
+    expect(screen.getByRole("link", { name: "Printed 319 · PDF 352" })).toHaveAttribute("target", "_blank")
+    expect(screen.getByRole("link", { name: "Printed 319 · PDF 352" })).toHaveAccessibleDescription("Opens in a new tab")
     expect(screen.queryByRole("link", { name: "[E1]" })).not.toBeInTheDocument()
     expect(screen.getByText(/Imported historical check; sources have not been checked again/)).toBeInTheDocument()
     expect(screen.getAllByRole("link").some(link => link.getAttribute("href")?.includes("open=1&"))).toBe(false)

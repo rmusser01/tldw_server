@@ -1185,7 +1185,8 @@ const PromptSelectForOwner: React.FC<Props & {
             overflowY: "auto"
           },
           className: `no-scrollbar ${menuDensity === 'compact' ? 'menu-density-compact' : 'menu-density-comfortable'}`,
-          activeKey: messageOnly ? undefined : selectedSystemPrompt
+          // A controlled activeKey would pin the arrow keys to one item.
+          selectedKeys: !messageOnly && selectedSystemPrompt ? [selectedSystemPrompt] : []
         }}
         popupRender={(menu) => (
           <div

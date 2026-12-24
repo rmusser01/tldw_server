@@ -9,6 +9,7 @@ import json
 import math
 import re
 import threading
+import unicodedata
 import weakref
 from collections.abc import Iterator, Mapping
 from typing import Any
@@ -32,9 +33,10 @@ from .citation_protocol import (
     question_guidance,
     rebuttal_clauses,
 )
+from .citation_quantities import miscopied_figure
 from .citation_relationships import relationship_failure, relationship_guidance, tentative_requirement
 from .citation_scope_checks import scope_conflict, source_review
-from .citation_syntax import CITATION_RUN, extract_citation_ids, qa_copy_key
+from .citation_syntax import CITATION_RUN, extract_citation_ids, qa_copy_key, wrong_page
 from .claims_engine import (
     CITATION_CHECKS,
     NEGATION_TERM,
@@ -59,7 +61,7 @@ LIMITS = {"max_units": 256, "max_text_chars": 100_000, "max_passage_chars": 16_0
 # Each event loop owns its waiters. Keep no report, provider or user data in
 # the pool and release the loop when its last verification finishes.
 _JUDGE_SLOTS: weakref.WeakValueDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = weakref.WeakValueDictionary()
-_PARAGRAPH = re.compile(r"\S[\s\S]*?(?=\n[ \t]*\n|\n[ \t]*(?:[-*+] |\d+[.)] )|\Z)")
+_PARAGRAPH = re.compile(r"\S[\s\S]*?(?=\n[ \t\r]*\n|\n[ \t]*(?:[-*+] |\d+[.)] )|\Z)")
 _CITATIONS = CITATION_RUN
 _ID = re.compile(r"(?:E\d+(?:\.\d+)+|P\d+|\d+)\Z")
 _PROVENANCE = ("source_id", "media_id", "start_char", "end_char", "navigation_version", "page_spans")
@@ -203,6 +205,8 @@ def _evidence_for_unit(
             if metadata and bounds and (chapter := _bound_chapter(context, *bounds)):
                 metadata["bound_chapter"] = chapter
         documents.append(Document(id=citation_id, content=text, metadata=metadata, score=0.0))
+    if wrong_page(unit.get("text", ""), {key: evidence[key].get("page_spans") for key in unit["evidence_ids"]}):
+        return [], "", "citation_not_resolved"
     context_text = "\n\n".join(
         "CITED PASSAGE CONTEXT BINDINGS (use the following context only for these cited IDs; "
         "source ranges are [start, end), null means unavailable):\n"
@@ -254,15 +258,52 @@ def _speaker_supported(actor: str, comparisons: list[dict[str, Any]], documents:
         quote = " ".join(item["evidence"].split())
         if actor not in _SPEAKER.findall(quote) and not according.search(quote):
             continue
-        if any(quote in " ".join(doc.content.split()) for doc in documents):
+        if any(_comparable(quote) in _comparable(doc.content) for doc in documents):
             return True
     return False
 
 
+_MARK = re.compile(r"(?<!\w)[*_]")
+_EMPHASIS = {mark: re.compile(re.escape(mark) + r"(\S(?:[^\n]*?\S)?)" + re.escape(mark) + r"(?!\w)")
+             for mark in ("**", "__", "*", "_")}
+
+
 def _measure_text(text: str) -> str:
     """Compare visible words across PDF emphasis and whitespace, retaining punctuation."""
-    visible = re.sub(r"(?<!\w)(\*\*|__|\*|_)(\S(?:[^\n]*?\S)?)\1(?!\w)", r"\2", text)
-    return " ".join(visible.split())
+    visible: list[str] = []
+    copied = position = 0
+    # A mark that cannot close cannot open again on the same line. Without this
+    # a line of stray marks is searched to its end for every one of them.
+    hopeless = dict.fromkeys(_EMPHASIS, 0)
+    while opening := _MARK.search(text, position):
+        start = position = opening.start()
+        for mark, pattern in _EMPHASIS.items():
+            inside = start + len(mark)
+            if start < hopeless[mark] or not text.startswith(mark, start) or not text[inside:inside + 1].strip():
+                continue
+            if match := pattern.match(text, start):
+                visible += text[copied:start], match[1]
+                copied = position = match.end()
+                break
+            line_end = text.find("\n", start)
+            hopeless[mark] = len(text) if line_end < 0 else line_end
+        else:
+            position = start + 1
+    visible.append(text[copied:])
+    return " ".join("".join(visible).split())
+
+
+# One character for one character, so offsets in the claim stay valid.
+_PUNCTUATION = str.maketrans("\u2018\u2019\u201c\u201d\u2010\u2011\u2012\u2013\u2014\u2212", "''\"\"------")
+_LIGATURES = str.maketrans({"\ufb00": "ff", "\ufb01": "fi", "\ufb02": "fl", "\ufb03": "ffi", "\ufb04": "ffl",
+                            "\u2026": "...", "\u00ad": None})
+
+
+def _comparable(text: str) -> str:
+    """Read a quote and its PDF text alike despite typography and hyphens. Never save this copy."""
+    text = unicodedata.normalize("NFC", _measure_text(text)).translate(_LIGATURES).translate(_PUNCTUATION)
+    # A hyphen at a line break can be part of the word or not, so drop it on both sides.
+    return re.sub(r"(?<=[^\W\d_])-\s?(?=[^\W\d_])", "", text)
 
 
 def _measure_passages(documents: list[Document]) -> list[str]:
@@ -284,13 +325,15 @@ def _measure_failures(
     measures: list[str], comparisons: list[dict[str, Any]], documents: list[Document],
 ) -> list[str]:
     """Require independent evidence for list items, allowing shared enumerations."""
-    passages = _measure_passages(documents)
-    proofs: dict[str, set[str]] = {measure: set() for measure in measures}
+    passages = [_comparable(passage) for passage in _measure_passages(documents)]
+    listed = {_comparable(measure): measure for measure in measures}
+    # Compare quotes without their typography, but take their words from the quote itself.
+    proofs: dict[str, dict[str, str]] = {measure: {} for measure in measures}
     for item in comparisons:
-        measure = item["claim"].strip()
-        if measure not in proofs:
+        measure = listed.get(_comparable(item["claim"]))
+        if measure is None:
             continue
-        fragments = [_measure_text(part) for part in item["evidence"].split("||")]
+        fragments = {_comparable(part): _measure_text(part) for part in item["evidence"].split("||")}
         if all(q and q.casefold() != "missing" and any(q in p for p in passages) for q in fragments):
             proofs[measure].update(fragments)
 
@@ -311,7 +354,7 @@ def _measure_failures(
             # A shared sentence can, however, name both objects explicitly.
             if all(any(q in alt or alt in q for alt in alternatives) for q in quotes):
                 distinct = terms(measure) - terms(other)
-                if not distinct.intersection(terms(" ".join(quotes))):
+                if not distinct.intersection(terms(" ".join(quotes.values()))):
                     failures.append(f"Separate the inferred effect from the cited action: {measure}")
                     break
     return failures
@@ -523,6 +566,8 @@ def _qualification_failures(claim: str, documents: list[Document]) -> list[str]:
         if (any(re.search(r"\ban? (?:president|administration)\b", text, re.I) for text in passages)
                 and not any(_TERM_EVIDENCE.search(text) for text in passages)):
             return ["The passage names a generic officeholder. Cite evidence for the specific term"]
+    if conflict := miscopied_figure(CITATION_RUN.sub(" ", claim), sources):
+        return [conflict]
     deadlines = list(_DEADLINE.finditer(claim))
     mandates = list(_MANDATE.finditer(claim))
     directives = list(_DIRECTIVE.finditer(claim)) if not _LEGAL_LIMIT.search(claim) else []
@@ -616,12 +661,12 @@ def _strict_response(raw: Any, claim_text: str = "", documents: list[Document] |
         # cannot establish a negative about the whole chapter or document.
         for absence in _WHOLE_SOURCE_ABSENCE.finditer(claim_text):
             if not any(
-                absence.group().casefold() in item["claim"].casefold()
+                _comparable(absence.group()).casefold() in _comparable(item["claim"]).casefold()
                 and any(
                     match["scope"].casefold() == absence["scope"].casefold()
                     for match in _WHOLE_SOURCE_ABSENCE.finditer(item["evidence"])
                 )
-                and any(item["evidence"] in doc.content for doc in documents or [])
+                and any(_comparable(item["evidence"]) in _comparable(doc.content) for doc in documents or [])
                 for item in comparisons
             ):
                 failed.append("Limit the absence claim to the cited passages or cite an explicit disclaimer")
@@ -631,15 +676,15 @@ def _strict_response(raw: Any, claim_text: str = "", documents: list[Document] |
                 failed.append(f"No cited quote attributes this statement to {actor}")
         for actor, action in shared_agency_actions(claim_text):
             if not any(
-                item["claim"] == action
+                _comparable(item["claim"]) == _comparable(action)
                 and re.search(r"\b" + re.escape(actor) + r"\b", item["evidence"])
-                and any(_measure_text(item["evidence"]) in _measure_text(doc.content) for doc in documents or [])
+                and any(_comparable(item["evidence"]) in _comparable(doc.content) for doc in documents or [])
                 for item in comparisons
             ):
                 failed.append(f"Cite the passage assigning this action to {actor}: {action}")
         if not failed:
-            anchors = {item["claim"].lstrip("#").strip() for item in comparisons}
-            if any(title.strip() not in anchors for title in OBLIGATION_HEADING.findall(claim_text)):
+            anchors = {_comparable(item["claim"].lstrip("#")) for item in comparisons}
+            if any(_comparable(title) not in anchors for title in OBLIGATION_HEADING.findall(claim_text)):
                 raise ValueError("judge_response_invalid")
         for term_pattern in (PERMISSION_TERM, NEGATION_TERM):
             if failed or not term_pattern.search(claim_text):
@@ -651,7 +696,7 @@ def _strict_response(raw: Any, claim_text: str = "", documents: list[Document] |
                 anchor = item["claim"]
                 if len(anchor.split()) < 2 or not term_pattern.search(anchor):
                     continue
-                for match in re.finditer(re.escape(anchor), claim_text):
+                for match in re.finditer(re.escape(anchor.translate(_PUNCTUATION)), claim_text.translate(_PUNCTUATION)):
                     uncovered.difference_update(term.start() for term in term_pattern.finditer(
                         claim_text, match.start(), match.end(),
                     ))
@@ -854,7 +899,7 @@ _ACTOR = r"(?:the\s+)?[A-Z][\w-]+"
 _BOUNDARY = re.compile(
     r"(?<!\b[A-Z]\.)(?<!\bDr\.)(?<!\bMr\.)(?<!\bMs\.)(?<!\bMrs\.)(?<!\bNo\.)(?<!\bSt\.)"
     r"(?<!\bv\.)(?<!\bvs\.)"
-    rf"(?:(?<=[.!?;])\s+(?=[A-Z])|,?\s+and\s+(?={_ACTOR}(?:\s+and\s+{_ACTOR})?\s+{_ACTION}\b))"
+    rf"(?:(?<=[.!?;])\s+(?=[A-Z])|(?:,\s+|(?<!\s)\s+|(?<=\.\s)\s+)and\s+(?={_ACTOR}(?:\s+and\s+{_ACTOR})?\s+{_ACTION}\b))"
 )
 _LEFT_ACTION = re.compile(rf"\b{_ACTION}\s+(?!that\b|whether\b)\S+", re.I)
 _SHARED_CONDITION = re.compile(
@@ -867,7 +912,7 @@ _DEPENDENT = re.compile(
     r"its|his|her|their|in that case|if so|but|which|and|or|yet)\b", re.IGNORECASE,
 )
 _ATTRIBUTION = re.compile(
-    r"(?:^|[\n.!?]\s*|Attributed to:\s+)(?P<name>(?:[A-Z][a-zÀ-ÿ’'-]+|de|van|von)"
+    r"(?:^|[.!?]\s*|(?<!\s)[^\S\n]*\n\s*|Attributed to:\s+)(?P<name>(?:[A-Z][a-zÀ-ÿ’'-]+|de|van|von)"
     r"(?:\s+(?:[A-Z][a-zÀ-ÿ’'-]+|[A-Z]\.|de|van|von)){0,4})"
     r"(?=\s+(?:argues|recommends|proposes|writes|says|advocates|supports|opposes)\b|[.,]?\s*(?:\[|$))"
 )

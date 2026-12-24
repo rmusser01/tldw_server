@@ -89,6 +89,7 @@ const STUDIO_SOURCE_CHAR_LIMIT = 6000
 const STUDIO_TOTAL_SOURCE_CHAR_LIMIT = 18000
 const FLASHCARD_GENERATION_TEXT_LIMIT = 8000
 const MEDIA_OUTPUT_POLL_INTERVAL_MS = 1500
+const HIDDEN_MEDIA_OUTPUT_POLL_INTERVAL_MS = 10_000
 const MEDIA_OUTPUT_POLL_TIMEOUT_MS = 5 * 60 * 1000
 
 const TEXT_FAILURE_SENTINELS: Partial<Record<ArtifactType, string[]>> = {
@@ -1271,17 +1272,28 @@ const waitForMediaOutputPoll = (
       reject(buildAbortError())
       return
     }
-    let timeoutId: number
-    const finish = () => {
+    // A hidden page checks less often, then once at the moment it is shown again.
+    const hidden = document.visibilityState === "hidden"
+    const stop = () => {
+      window.clearTimeout(timeoutId)
       signal?.removeEventListener("abort", handleAbort)
+      document.removeEventListener("visibilitychange", handleVisibility)
+    }
+    const finish = () => {
+      stop()
       resolve()
     }
     const handleAbort = () => {
-      window.clearTimeout(timeoutId)
+      stop()
       reject(buildAbortError())
     }
-    timeoutId = window.setTimeout(finish, delayMs)
+    const handleVisibility = () => {
+      if (hidden && document.visibilityState !== "hidden") finish()
+    }
+    const timeoutId = window.setTimeout(finish,
+      hidden ? Math.max(delayMs, HIDDEN_MEDIA_OUTPUT_POLL_INTERVAL_MS) : delayMs)
     signal?.addEventListener("abort", handleAbort, { once: true })
+    document.addEventListener("visibilitychange", handleVisibility)
   })
 
 const getWorkspaceArtifactReadyExportRef = (
@@ -1450,12 +1462,21 @@ const generateBackendMediaOutput = async (
     }
     throw new SavedOutputStatusUnavailableError()
   }
+  // The server keeps a complete output complete when a retry ends before writing new text.
+  const endedResult = (
+    status: ResearchWorkspaceOutputStatusResponse, saved: WorkspaceArtifactApiResponse
+  ): GenerationResult => {
+    const result = toGeneratedArtifactFromWorkspaceArtifact(saved, type)
+    return status.status === "completed" || result.partial ? result : {
+      ...result, recoveryMessage: "The retry did not finish, so this output is unchanged. Try again to generate a new version."
+    }
+  }
   const completedResult = (status: ResearchWorkspaceOutputStatusResponse) => {
     if (!status.artifact) throw new Error("Media output completed without an artifact.")
     if (status.artifact.workspace_id !== workspaceId ||
         !status.artifact.id || !Number.isSafeInteger(status.artifact.version) || status.artifact.version < 1)
       throw new Error("Media output has an invalid workspace identity.")
-    return toGeneratedArtifactFromWorkspaceArtifact(status.artifact, type)
+    return endedResult(status, status.artifact)
   }
   const previousJob = options.resumeArtifact?.producerMetadata?.job_id
   const existingStatus = typeof previousJob === "number" ? await readStatus(previousJob) : null
@@ -1506,11 +1527,13 @@ const generateBackendMediaOutput = async (
 
     if (status.status === "failed") {
       if (status.artifact?.content && ["summary", "compare_sources", "report"].includes(type))
-        return toGeneratedArtifactFromWorkspaceArtifact(status.artifact, type)
+        return endedResult(status, status.artifact)
       throw new Error(status.error || "Media output generation failed.")
     }
 
     if (status.status === "cancelled") {
+      if (status.artifact?.content && ["complete", "completed"].includes(status.artifact.status))
+        return endedResult(status, status.artifact)
       throw new Error("Media output generation was cancelled.")
     }
 
@@ -3652,10 +3675,13 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
         // Phase: generating output
         setGenerationPhase("generating")
 
+        let writtenVersion: number | undefined
         const onSectionProgress = (status: ResearchWorkspaceOutputStatusResponse) => {
           assertCurrent()
           setSectionProgress(status.progress_message || "Preparing selected sections")
-          if (artifact && status.artifact) {
+          // Each write re-renders and saves the whole workspace, so an unchanged checkpoint is not written again.
+          if (artifact && status.artifact && status.artifact.version !== writtenVersion) {
+            writtenVersion = status.artifact.version
             const clientPayload = readWorkspaceArtifactClientPayload(status.artifact.version_metadata)
             updateArtifactStatus(artifact.id, "generating", { ...clientPayload,
               workspaceArtifactId: status.artifact.id, workspaceArtifactVersion: status.artifact.version,
@@ -3989,7 +4015,7 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
         })
 
         const completed: GeneratedArtifact = { ...artifact, status: result.partial ? "failed" : "completed",
-          errorMessage: result.partial ? result.recoveryMessage || INCOMPLETE_SECTIONS_MESSAGE : undefined,
+          errorMessage: result.recoveryMessage || (result.partial ? INCOMPLETE_SECTIONS_MESSAGE : undefined),
           workspaceArtifactId: result.workspaceArtifactId ?? artifact.workspaceArtifactId,
           workspaceArtifactVersion: result.workspaceArtifactVersion ?? artifact.workspaceArtifactVersion,
           serverId: result.serverId,
@@ -4052,7 +4078,7 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
               updateOnly: result.workspaceArtifactId ? "client" : undefined,
             })
             if (!saveIsCurrent()) return
-            updateArtifactStatus(saved.id, saved.status, { ...saved, errorMessage: result.partial ? completed.errorMessage : undefined })
+            updateArtifactStatus(saved.id, saved.status, { ...saved, errorMessage: completed.errorMessage })
           } catch {
             if (!isCurrent() || !isVisibleArtifactDraft(completed)) return
             pendingSaveRef.current = {
@@ -4071,7 +4097,7 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
           }
         }
 
-        if (result.partial) { messageApi.warning(completed.errorMessage || "Partial output saved. Retry incomplete sections to finish."); return }
+        if (completed.errorMessage) { messageApi.warning(completed.errorMessage); return }
         messageApi.success(
           t("playground:studio.generateSuccess", "{{type}} generated successfully", {
             type: outputButtons.find((b) => b.type === type)?.label || type
@@ -4090,7 +4116,12 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
         if (artifact) {
           const checkpoint = useWorkspaceStore.getState().generatedArtifacts.find(entry => entry.id === artifact!.id)
           const sectionCheckpoint = ["summary", "report", "compare_sources"].includes(type) && checkpoint?.producerMetadata?.job_id
-          const failureStatus = statusUnavailable ? "generating" : sectionCheckpoint ? "failed" : previousArtifact?.status ?? "failed"
+          // A retry that never reached the server leaves the saved output as it was.
+          const retryNeverStarted = !outputJobRef.current && previousArtifact && previousArtifact.status !== "generating"
+          const failureStatus = retryNeverStarted ? previousArtifact!.status
+            : statusUnavailable ? "generating"
+            : sectionCheckpoint && !(previousArtifact?.status === "completed" && checkpoint.content === previousArtifact.content)
+              ? "failed" : previousArtifact?.status ?? "failed"
           updateArtifactStatus(artifact.id, failureStatus, {
             ...(sectionCheckpoint ? checkpoint : previousArtifact ?? { sourceCoverage }),
             status: failureStatus,

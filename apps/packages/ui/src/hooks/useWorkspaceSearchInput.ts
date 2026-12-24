@@ -7,6 +7,13 @@ export function useWorkspaceSearchInput(value: string, commit: (text: string) =>
   // A reset from outside the field supersedes any pending composition.
   if (draft && draft.original !== value) setDraft(null)
 
+  // The browser keeps composed text when focus leaves, sometimes before compositionend.
+  const finishComposition = (event: React.SyntheticEvent<HTMLInputElement>) => {
+    if (!draft) return
+    setDraft(null)
+    commit(event.currentTarget.value)
+  }
+
   return {
     value: draft?.text ?? value,
     onCompositionStart: () => setDraft({ original: value, text: value }),
@@ -15,12 +22,8 @@ export function useWorkspaceSearchInput(value: string, commit: (text: string) =>
       if (draft) setDraft({ ...draft, text })
       else commit(text)
     },
-    onCompositionEnd: (event: React.CompositionEvent<HTMLInputElement>) => {
-      if (!draft) return
-      setDraft(null)
-      commit(event.currentTarget.value)
-    },
-    onBlur: () => setDraft(null),
+    onCompositionEnd: finishComposition,
+    onBlur: finishComposition,
     onKeyDownCapture: (event: React.KeyboardEvent<HTMLInputElement>) => {
       // Leave native candidate handling intact, including Escape inside a drawer.
       if (event.key !== "Tab" && isComposerComposing(event, draft !== null)) event.stopPropagation()

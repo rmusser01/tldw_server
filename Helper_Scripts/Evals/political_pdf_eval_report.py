@@ -116,6 +116,9 @@ def _load(root: Path) -> tuple[dict, dict[str, dict], dict[str, dict], list[dict
                     raise ValueError("Evidence path collides with a derived report")
                 if not evidence.is_file():
                     raise ValueError("Evidence path is not a saved file")
+                recorded = (record.get("sha256") or {}).get(key)
+                if recorded and hashlib.sha256(evidence.read_bytes()).hexdigest() != recorded:
+                    raise ValueError(f"Saved evidence changed after it was recorded: {record[key]}")
         elapsed = record.get("elapsed_seconds")
         if elapsed is not None and (type(elapsed) not in (float, int) or not math.isfinite(elapsed) or elapsed < 0):
             raise ValueError("Attempt latency must be finite and nonnegative")

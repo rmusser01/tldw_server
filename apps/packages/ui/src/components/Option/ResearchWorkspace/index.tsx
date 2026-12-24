@@ -1825,8 +1825,10 @@ const ResearchWorkspaceBody: React.FC = () => {
   // disturbs the polling effect.
   const workspaceStatusTickRef = React.useRef<(() => void) | null>(null)
   const processingSourceTickRef = React.useRef<(() => void) | null>(null)
+  // A deleted media item does not come back by waiting, so it alone does not keep the poll running.
   const sourceStatusNeedsPoll = processingMediaIds.length > 0 ||
-    sources.some((source) => isWorkspaceSourceAvailabilityUnknown(source.statusDetails))
+    sources.some(({ statusDetails }) =>
+      isWorkspaceSourceAvailabilityUnknown(statusDetails) && statusDetails?.statusReason !== "media_not_found")
   const sourceStatusNeedsPollRef = React.useRef(sourceStatusNeedsPoll)
   React.useEffect(() => {
     sourceStatusNeedsPollRef.current = sourceStatusNeedsPoll

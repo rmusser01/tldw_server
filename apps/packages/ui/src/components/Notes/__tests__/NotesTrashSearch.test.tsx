@@ -41,6 +41,18 @@ describe("NotesTrashSearch (NL-05)", () => {
     expect(search).toHaveBeenCalledExactlyOnceWith("東京")
   })
 
+  it("searches for unfinished text when the field loses focus before the composition ends", () => {
+    const search = vi.fn()
+    render(<NotesTrashSearch value="old" onSearch={search} />)
+    fireEvent.compositionStart(input())
+    fireEvent.change(input(), { target: { value: "東京" } })
+    fireEvent.blur(input())
+    expect(input()).toHaveValue("東京")
+    fireEvent.compositionEnd(input())
+    act(() => vi.advanceTimersByTime(500))
+    expect(search).toHaveBeenCalledExactlyOnceWith("東京")
+  })
+
   it("keeps a trailing space typed before a pause, so the next word joins it", async () => {
     render(<Harness />)
     fireEvent.change(input(), { target: { value: "budget " } })

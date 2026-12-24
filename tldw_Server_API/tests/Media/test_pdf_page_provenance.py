@@ -98,6 +98,55 @@ def test_printed_toc_page_requires_explicit_matching_label():
     assert resolve_navigation_span(node, [node], page_map, 70) is None
 
 
+@pytest.mark.parametrize("source", ["pdf_outline", "generated_toc"])
+def test_sections_that_share_a_page_start_at_their_own_headings(source):
+    from tldw_Server_API.app.core.Media.page_provenance import resolve_navigation_span
+
+    pages = ["Chapter 1\n\nFirst text.", "Chapter 2\n\nSecond text.\n\n## Chapter 3\n\nThird text.", "Chapter 4\n\nEnd."]
+    content = "\n\n".join(pages)
+    page_map, offset = [], 0
+    for number, page in enumerate(pages, 1):
+        page_map.append({"page_number": number, "start_char": offset, "end_char": offset + len(page),
+                         "printed_page_label": str(number)})
+        offset += len(page) + 2
+
+    def outline(*rows):
+        return [{"id": str(index), "level": level, "title": title, "target_type": "page", "target_start": page,
+                 "source": source} for index, (level, title, page) in enumerate(rows)]
+
+    def texts(nodes):
+        spans = [resolve_navigation_span(node, nodes, page_map, len(content), content=content) for node in nodes]
+        return [span and content[slice(*span)].strip() for span in spans]
+
+    nodes = outline((1, "Chapter 1", 1), (1, "Chapter 2", 2), (1, "Chapter 3", 2), (1, "Chapter 4", 3))
+    assert texts(nodes) == [pages[0], "Chapter 2\n\nSecond text.", "## Chapter 3\n\nThird text.", pages[2]]
+    # Without its heading on the page, the second section's start is unknown, and so is the first one's end.
+    nodes[2]["title"] = "Not on this page"
+    assert texts(nodes) == [pages[0], None, None, pages[2]]
+    # A section may share the page with the chapter that holds it.
+    nodes = outline((1, "Chapter 2", 2), (2, "Opening", 2), (1, "Chapter 4", 3))
+    assert texts(nodes) == [pages[1], pages[1], pages[2]]
+
+
+def test_overlong_printed_label_is_dropped_and_never_matches_a_toc_page():
+    from tldw_Server_API.app.core.Media.page_provenance import (
+        page_spans_for_range,
+        resolve_navigation_span,
+        validate_page_map,
+    )
+
+    def loaded(label):
+        page = {"page_number": 1, "start_char": 0, "end_char": 70, "printed_page_label": label}
+        return validate_page_map([page], 70)
+
+    assert page_spans_for_range(loaded("x" * 64), 0, 70)[0]["printed_page_label"] == "x" * 64
+    assert "printed_page_label" not in page_spans_for_range(loaded("x" * 65), 0, 70)[0]
+    # Cut to 64 characters, this label would be read as page "1" when the map is validated again.
+    node = {"id": "toc", "level": 1, "target_type": "page", "target_start": 1, "source": "generated_toc"}
+    assert resolve_navigation_span(node, [node], loaded("1"), 70) == (0, 70)
+    assert resolve_navigation_span(node, [node], loaded("1" + " " * 70 + "x"), 70) is None
+
+
 def test_missing_next_chapter_page_does_not_expand_scope_to_document_end():
     from tldw_Server_API.app.core.Media.page_provenance import resolve_navigation_span
 

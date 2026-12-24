@@ -123,4 +123,17 @@ describe("verified portable workspace remapping", () => {
     const result = remapPortableWorkspace(bundle, maps, identity)
     expect(result.workspace.snapshot.generatedArtifacts[0].data?.sectionAnalysis).toMatchObject({ fingerprint: "original-fingerprint", sections: [{ media_id: 42 }] })
   })
+
+  it("restores a vector citation whose source ID is only its chunk ID", () => {
+    const bundle = portableFixture()
+    const chunk = { id: "1f0c-chunk", source_id: "1f0c-chunk", chunk_id: "1f0c-chunk" }
+    const sources = bundle.workspace.chatSession!.messages[0].sources as Array<Record<string, unknown>>
+    sources.push({ ...chunk, name: "PDF", type: "pdf", pageContent: "Vector passage", metadata: { ...chunk, media_id: 1, source: "media_db" } })
+    const restored = remapPortableWorkspace(bundle, maps, identity).workspace.chatSession!.messages[0].sources[1]
+    expect(restored).toMatchObject({ pageContent: "Vector passage", metadata: { media_id: 42 } })
+    expect(restored).not.toHaveProperty("source_id")
+    expect(restored.metadata).not.toHaveProperty("source_id")
+    sources.push({ source_id: "removed-source", content: "Another passage" })
+    expect(() => remapPortableWorkspace(bundle, maps, identity)).toThrow(/reference/i)
+  })
 })

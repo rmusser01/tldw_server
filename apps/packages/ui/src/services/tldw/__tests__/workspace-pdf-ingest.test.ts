@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { webcrypto } from "node:crypto"
-import { ingestWorkspacePdf, listWorkspacePdfUploads } from "../workspace-pdf-ingest"
+import { dismissWorkspacePdfUpload, ingestWorkspacePdf, listWorkspacePdfUploads, markWorkspacePdfAttached } from "../workspace-pdf-ingest"
 import { servicePromptAuthorityKey } from "../domains/service-prompts"
 
 const io = vi.hoisted(() => ({ upload: vi.fn(), request: vi.fn() }))
@@ -70,6 +70,85 @@ describe("workspace PDF Jobs uploads", () => {
     await expect(ingestWorkspacePdf({ ...context(), file: file() })).rejects.toThrow()
     await expect(ingestWorkspacePdf({ ...context(), file: file() })).rejects.toThrow(/may still be running/)
     expect(io.upload).toHaveBeenCalledTimes(1)
+  })
+
+  it("uploads an unconfirmed file again only when asked, with the same key so the server returns the same job", async () => {
+    io.upload.mockRejectedValueOnce(new Error("connection lost during submit"))
+      .mockResolvedValue({ batch_id: "batch", jobs: [{ id: 7 }] })
+    io.request.mockResolvedValue({ status: "completed", result: { status: "Success", media_id: 92 } })
+    await expect(ingestWorkspacePdf({ ...context(), file: file() })).rejects.toThrow()
+    const progress = vi.fn()
+    await expect(ingestWorkspacePdf({ ...context(), file: file(), onProgress: progress })).rejects.toThrow(/may still be running/)
+    expect(progress).toHaveBeenLastCalledWith(expect.objectContaining({ status: "unknown" }))
+    await expect(ingestWorkspacePdf({ ...context(), file: file(), uploadAgain: true })).resolves.toMatchObject({ mediaId: 92 })
+    const keys = io.upload.mock.calls.map(([request]) => request.fields.idempotency_key)
+    expect(keys[0]).toEqual(expect.any(String))
+    expect(keys).toEqual([keys[0], keys[0]])
+  })
+
+  it("lets the user dismiss an unconfirmed upload and start afresh", async () => {
+    io.upload.mockRejectedValueOnce(new Error("connection lost during submit"))
+      .mockResolvedValue({ batch_id: "batch", jobs: [{ id: 7 }] })
+    io.request.mockResolvedValue({ status: "completed", result: { status: "Success", media_id: 92 } })
+    await expect(ingestWorkspacePdf({ ...context(), file: file() })).rejects.toThrow()
+    dismissWorkspacePdfUpload(context(), listWorkspacePdfUploads(context())[0].id)
+    expect(listWorkspacePdfUploads(context())).toEqual([])
+    await expect(ingestWorkspacePdf({ ...context(), file: file() })).resolves.toMatchObject({ mediaId: 92 })
+  })
+
+  it("reports an upload that the page was closed on as unconfirmed, and one still running here as running", async () => {
+    let accept!: (value: unknown) => void
+    io.upload.mockImplementation(() => new Promise(resolve => { accept = resolve }))
+    io.request.mockResolvedValue({ status: "completed", result: { status: "Success", media_id: 92 } })
+    const first = ingestWorkspacePdf({ ...context(), file: file() })
+    await vi.waitFor(() => expect(io.upload).toHaveBeenCalledTimes(1))
+    expect(listWorkspacePdfUploads(context())[0].status).toBe("submitting")
+    await expect(ingestWorkspacePdf({ ...context(), file: file(), uploadAgain: true })).rejects.toThrow(/already being/)
+    const afterReload = sessionStorage.getItem(Object.keys(sessionStorage)[0])!
+    accept({ batch_id: "batch", jobs: [{ id: 7 }] })
+    await first
+    expect(io.upload).toHaveBeenCalledTimes(1)
+    sessionStorage.setItem(Object.keys(sessionStorage)[0], afterReload)
+    expect(listWorkspacePdfUploads(context())[0].status).toBe("unknown")
+  })
+
+  it.each([
+    ["the server refuses the upload", () => io.upload.mockRejectedValueOnce(Object.assign(new Error("Too large"), { status: 413 })), "Too large"],
+    ["the job is gone", () => io.request.mockRejectedValueOnce(Object.assign(new Error("Not found"), { status: 404 })), "no longer has this upload"],
+    ["the job saved nothing", () => io.request.mockResolvedValueOnce({ status: "completed", result: { status: "Success" } }), "no saved media"],
+  ])("allows a new attempt with a new key after %s", async (_case, fail, message) => {
+    io.upload.mockResolvedValue({ batch_id: "batch", jobs: [{ id: 7 }] })
+    io.request.mockResolvedValue({ status: "completed", result: { status: "Success", media_id: 92 } })
+    fail()
+    await expect(ingestWorkspacePdf({ ...context(), file: file() })).rejects.toThrow()
+    expect(listWorkspacePdfUploads(context())[0]).toMatchObject({ status: "failed", message: expect.stringContaining(message) })
+    await expect(ingestWorkspacePdf({ ...context(), file: file() })).resolves.toMatchObject({ mediaId: 92 })
+    const keys = io.upload.mock.calls.map(([request]) => request.fields.idempotency_key)
+    expect(new Set(keys).size).toBe(2)
+  })
+
+  it("uploads an attached file again, because its media item may have been deleted since", async () => {
+    io.upload.mockResolvedValueOnce({ batch_id: "batch", jobs: [{ id: 7 }] }).mockResolvedValue({ batch_id: "batch-2", jobs: [{ id: 8 }] })
+    io.request.mockImplementation(async ({ path }) => ({ status: "completed", result: { status: "Success", media_id: path.endsWith("/8") ? 93 : 92 } }))
+    const { receipt } = await ingestWorkspacePdf({ ...context(), file: file() })
+    markWorkspacePdfAttached(context(), receipt)
+    await expect(ingestWorkspacePdf({ ...context(), file: file() })).resolves.toMatchObject({ mediaId: 93 })
+  })
+
+  it("stops waiting at once when the workspace closes, so the next page can reconnect", async () => {
+    io.upload.mockResolvedValue({ batch_id: "batch", jobs: [{ id: 7 }] })
+    io.request.mockResolvedValueOnce({ status: "processing" })
+      .mockResolvedValue({ status: "completed", result: { status: "Success", media_id: 92 } })
+    const controller = new AbortController()
+    const first = ingestWorkspacePdf({ ...context(), signal: controller.signal, file: file() })
+    await vi.waitFor(() => expect(io.request).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(listWorkspacePdfUploads(context())[0].status).toBe("processing"))
+    controller.abort()
+    const [receipt] = listWorkspacePdfUploads(context())
+    const second = ingestWorkspacePdf({ ...context(), receipt })
+    await expect(first).rejects.toMatchObject({ name: "AbortError" })
+    await expect(second).resolves.toMatchObject({ mediaId: 92 })
+    expect(listWorkspacePdfUploads(context())[0].status).toBe("completed")
   })
 
   it("rejects completed jobs containing failed results and permits a fresh upload after known failure", async () => {

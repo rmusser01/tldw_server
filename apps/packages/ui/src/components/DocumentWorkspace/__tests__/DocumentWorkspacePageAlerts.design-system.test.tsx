@@ -206,6 +206,17 @@ describe("DocumentWorkspacePage design-system alerts", () => {
     expect(store.getState().currentPage).toBe(583)
   })
 
+  it("drops the citation page from the address once shown, so a reload keeps the reading position", async () => {
+    store.setState({activeDocumentId: 42, activeDocumentType: "pdf", totalPages: 922,
+      currentPage: 1, openDocuments: [{id: 42, type: "pdf", title: "Book"}] } as never)
+    testState.searchParams = new URLSearchParams("open=42&page=352")
+    render(<DocumentWorkspacePage />)
+    await waitFor(() => expect(store.getState().currentPage).toBe(352))
+    expect(testState.setSearchParams).toHaveBeenCalledTimes(1)
+    expect(String(vi.mocked(testState.setSearchParams).mock.calls[0][0])).toBe("open=42")
+    expect(vi.mocked(testState.setSearchParams).mock.calls[0][1]).toEqual({ replace: true })
+  })
+
   it.each(["0", "-1", "1.5", "999", "2oops"])("ignores invalid citation page %s", (page) => {
     store.setState({activeDocumentId: 42, activeDocumentType: "pdf", totalPages: 922,
       currentPage: 10, openDocuments: [{id: 42, type: "pdf", title: "Book"}] } as never)

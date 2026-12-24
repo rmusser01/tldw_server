@@ -442,3 +442,28 @@ def test_compact_byline_keeps_the_subheading_and_contributor_separate_from_body(
     assert "Ada Example" in context and "Bea Example" in context
     assert "Other people's arguments" not in context and "Unrelated text" not in context
     assert "different contributors" in context
+
+
+@pytest.mark.parametrize("path", ["context", "verify"])
+def test_resolving_citations_leaves_the_event_loop_free(client, monkeypatch, path):
+    import threading
+
+    from tldw_Server_API.app.core.DB_Management.media_db.runtime.session import MediaDbSession
+
+    http, _, _, _, _ = client
+    media_db = http.app.dependency_overrides[get_media_db_for_user]()
+    loop_threads, threads, resolve = [], [], workspace_citations._resolve_quote
+
+    async def session():
+        loop_threads.append(threading.get_ident())
+        return MediaDbSession(db_path=media_db.db_path_str, client_id="verification-test", database=media_db)
+
+    def record(*args):
+        threads.append(threading.get_ident())
+        return resolve(*args)
+
+    http.app.dependency_overrides[get_media_db_for_user] = session
+    monkeypatch.setattr(workspace_citations, "_resolve_quote", record)
+    body = payload() if path == "verify" else {key: payload()[key] for key in ("workspace_id", "evidence")}
+    assert http.post(f"/api/v1/research-workspace/citations/{path}", json=body).status_code == 200
+    assert threads and set(threads).isdisjoint(loop_threads)

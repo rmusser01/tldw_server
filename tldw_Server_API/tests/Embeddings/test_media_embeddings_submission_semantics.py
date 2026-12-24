@@ -396,6 +396,26 @@ async def test_search_embeddings_sanitizes_embedding_failure_log(logger_stub, mo
 
 
 @pytest.mark.asyncio
+async def test_search_embeddings_says_when_the_query_is_too_long(monkeypatch):
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
+    from tldw_Server_API.app.core.exceptions import EmbeddingInputError
+
+    async def _too_long(*_args, **_kwargs):
+        raise EmbeddingInputError("input_too_long", "The text exceeds the model's 256-token limit.")
+
+    monkeypatch.setattr(core_media_embeddings, "_resolve_model_provider", lambda *_: ("model-a", "provider-a"))
+    monkeypatch.setattr(emb_runtime, "create_embeddings_batch_async", _too_long)
+
+    with pytest.raises(HTTPException) as excinfo:
+        await media_embeddings.search_embeddings(
+            request=media_embeddings.EmbeddingsSearchRequest(query="needle"),
+            current_user=_user(),
+        )
+
+    assert (excinfo.value.status_code, excinfo.value.detail) == (400, "The text exceeds the model's 256-token limit.")
+
+
+@pytest.mark.asyncio
 async def test_search_embeddings_sanitizes_chroma_query_failure_log(logger_stub, monkeypatch):
     import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 

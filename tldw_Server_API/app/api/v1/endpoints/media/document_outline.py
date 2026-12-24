@@ -3,6 +3,7 @@
 #
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, status
@@ -18,8 +19,8 @@ from tldw_Server_API.app.core.Media.document_outline import (
     _check_pymupdf_available,
     _extract_pdf_outline,
 )
+from tldw_Server_API.app.core.Media.pdf_original import OriginalLookupError, OriginalTooLarge, load_pdf_original
 from tldw_Server_API.app.core.Storage.storage_interface import StorageError
-from tldw_Server_API.app.services.media_pdf_original import OriginalLookupError, OriginalTooLarge, load_pdf_original
 
 router = APIRouter(tags=["Document Workspace"])
 
@@ -134,7 +135,7 @@ async def get_document_outline(
 
     try:
         with pdf_file:
-            entries, total_pages = _extract_pdf_outline(pdf_file)
+            entries, total_pages = await asyncio.to_thread(_extract_pdf_outline, pdf_file)
 
         return DocumentOutlineResponse(
             media_id=media_id,

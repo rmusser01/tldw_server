@@ -120,6 +120,19 @@ describe.each([false, true])("model picker keyboard (catalog controls=%s)", (cat
     expect(search).toHaveFocus()
   })
 
+  it("moves through the list one model at a time", async () => {
+    const { search, first } = await openPicker(catalog)
+    const second = screen.getByRole("menuitem", { name: "Second model" })
+    // The antd menu skips items without a layout box, which jsdom never gives.
+    for (const item of [first, second]) Object.defineProperty(item, "offsetParent", { value: item.parentElement })
+
+    fireEvent.keyDown(search, { key: "ArrowDown", keyCode: 40 })
+    fireEvent.keyDown(first, { key: "ArrowDown", keyCode: 40 })
+    await waitFor(() => expect(second).toHaveFocus())
+    fireEvent.keyDown(second, { key: "ArrowUp", keyCode: 38 })
+    await waitFor(() => expect(first).toHaveFocus())
+  })
+
   it("moves from a closed Sort control into the list with ArrowDown", async () => {
     await openPicker(catalog)
     const sort = screen.getByRole("combobox", { name: "Sort models" })

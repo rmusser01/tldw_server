@@ -338,6 +338,11 @@ async def run_gap_analysis(rcfg: RagRunConfig, state: "PipelineState") -> None:
                 complete_edges=verify_vector_locations and bool(rcfg.scope.include_media_ids),
             )
         state.result.metadata.update(context_metadata)
+        if context_metadata.get("context_hidden_count") and up.get_scope() is None and not owner.isdigit():
+            state.result.errors.append(
+                "Some sources were left out because this search could not confirm that you may read them. "
+                "Check which account runs it."
+            )
         state.result.timings["context_expansion"] = time.time() - context_start
         state.apply_workspace_filtering_to_result()
 

@@ -59,10 +59,11 @@ export function MenuButton({
   placement
 }: MenuButtonProps) {
   const { getPopupContainer: clientContainer } = React.useContext(ConfigProvider.ConfigContext)
-  // A modal focus trap rejects menu items portaled outside its dialog.
+  // A modal focus trap rejects menu items portaled outside its dialog. Ant turns
+  // off pointer events on a modal's dialog, but not on the container inside it.
   const menuContainer = React.useCallback(
     (trigger: HTMLElement) =>
-      trigger.closest<HTMLElement>('[role="dialog"], dialog') ??
+      trigger.closest<HTMLElement>('.ant-modal-container, [role="dialog"], dialog') ??
       clientContainer?.(trigger) ?? trigger.ownerDocument.body,
     [clientContainer]
   )

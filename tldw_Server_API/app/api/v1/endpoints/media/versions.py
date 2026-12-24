@@ -47,7 +47,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.document_versions_repository import (
     DocumentVersionsRepository,
 )
-from tldw_Server_API.app.core.Media.page_provenance import page_map_for_content
+from tldw_Server_API.app.core.Media.page_provenance import without_page_map
 from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Utils.metadata_utils import normalize_safe_metadata
 
@@ -204,7 +204,7 @@ async def list_versions(
                     created_at=created_at_dt,
                     prompt=rv.get("prompt"),
                     analysis_content=rv.get("analysis_content"),
-                    safe_metadata=safe_md,
+                    safe_metadata=safe_md if include_content else without_page_map(safe_md),
                     content=rv.get("content") if include_content else None,
                 )
             )
@@ -388,18 +388,6 @@ async def create_version(
                         "code": "media_analysis_source_changed",
                         "message": "This item changed during analysis. Run the analysis again.",
                     })
-                # Readers resolve page numbers against the newest version. Only inherit
-                # locations that validate against the locked text, never an older outline.
-                latest = get_document_version(db, media_id=media_id, include_content=False)
-                metadata = latest.get("safe_metadata") if latest else None
-                if isinstance(metadata, str):
-                    try:
-                        metadata = json.loads(metadata)
-                    except ValueError:
-                        metadata = None
-                pages = page_map_for_content(metadata, content)
-                if pages:
-                    normalized = {**(normalized or {}), "page_map": pages, "page_map_content_hash": request_body.source_sha256}
             try:
                 safe_metadata_json = json.dumps(normalized, ensure_ascii=False) if normalized is not None else None
             except (TypeError, ValueError) as exc:

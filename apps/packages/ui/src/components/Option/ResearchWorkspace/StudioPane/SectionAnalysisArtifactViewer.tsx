@@ -63,7 +63,7 @@ const PageLinks: React.FC<{ mediaId: unknown; spans: unknown; range?: boolean }>
   return <span className="inline-flex flex-wrap gap-x-2 gap-y-1">
     {visible.map((page, index) => <React.Fragment key={`${page.path}:${index}`}>
       {index > 0 && <span aria-hidden="true">{range ? "–" : ";"}</span>}
-      <Link to={page.path} className="text-primary underline underline-offset-2 hover:no-underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">
+      <Link to={page.path} target="_blank" rel="noopener noreferrer" title={t("studio.sectionReader.newTab", "Opens in a new tab")} className="text-primary underline underline-offset-2 hover:no-underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">
         {page.printed ? `${t("studio.sectionReader.printed", "Printed")} ${page.printed} · ` : ""}
         {`PDF ${page.page}`}
       </Link>

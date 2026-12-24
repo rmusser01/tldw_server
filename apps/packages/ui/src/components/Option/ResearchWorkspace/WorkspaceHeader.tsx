@@ -64,7 +64,7 @@ import { bindWorkspaceArtifactOrigin } from "@/store/workspace-artifact-codec"
 import { mapServerArtifactToLocal } from "@/store/workspace-api"
 import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import { loadServicePromptSnapshot, type ServicePromptSnapshot } from "@/services/service-prompts"
-import { exportWorkspaceResearchPack, restoreWorkspaceResearchPack, restoreLegacyWorkspaceBundle } from "@/services/workspace-research-pack"
+import { exportWorkspaceResearchPack, restoreWorkspaceResearchPack, restoreLegacyWorkspaceBundle, type ResearchPackRecovery } from "@/services/workspace-research-pack"
 import { parseCompleteResearchPack } from "@/utils/workspace-research-pack"
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 import { useConnectionStore } from "@/store/connection"
@@ -389,7 +389,10 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
   }, [])
   const [shareDialogOpen, setShareDialogOpen] = React.useState(false)
   const [importDialogOpen, setImportDialogOpen] = React.useState(false)
-  const [packTransfer, setPackTransfer] = React.useState<{ message: string; failed?: boolean; restoredWorkspaceId?: string } | null>(null)
+  const [packTransfer, setPackTransfer] = React.useState<{
+    message: string; failed?: boolean; restoredWorkspaceId?: string; file?: File; recovery?: ResearchPackRecovery
+  } | null>(null)
+  const packTransferMessageRef = React.useRef<HTMLParagraphElement | null>(null)
   const packOperationRef = React.useRef<AbortController | null>(null)
   const [bannerModalOpen, setBannerModalOpen] = React.useState(false)
   const [bannerTitleDraft, setBannerTitleDraft] = React.useState("")
@@ -1677,7 +1680,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
     )
   }
 
-  const runPackTransfer = async (work: (scope: ServicePromptSnapshot, isCurrent: () => boolean, onProgress: (text: string) => void) => Promise<"keep-notice" | void>) => {
+  const runPackTransfer = async (work: (scope: ServicePromptSnapshot, isCurrent: () => boolean, onProgress: (text: string) => void) => Promise<"keep-notice" | void>, file?: File) => {
     if (packOperationRef.current) return
     const controller = new AbortController()
     packOperationRef.current = controller
@@ -1691,7 +1694,8 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
       const result = await work(scope, isCurrent, text => { if (isCurrent()) setPackTransfer({ message: text }) })
       if (isCurrent() && result !== "keep-notice") setPackTransfer(null)
     } catch (error) {
-      if (isCurrent()) setPackTransfer({ failed: true, message: error instanceof Error ? error.message : "Workspace transfer failed. The current workspace has not changed." })
+      if (isCurrent()) setPackTransfer({ failed: true, file, recovery: (error as { recovery?: ResearchPackRecovery } | null)?.recovery,
+        message: error instanceof Error ? error.message : "Workspace transfer failed. The current workspace has not changed." })
     } finally {
       scope?.release()
       if (packOperationRef.current === controller) packOperationRef.current = null
@@ -1832,13 +1836,20 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
     }
 
     setImportDialogOpen(false)
+    await importWorkspaceFile(file)
+  }
+
+  const importWorkspaceFile = async (file: File, startOver = false) => {
     await runPackTransfer(async (scope, isCurrent, onProgress) => {
       const pack = await parseCompleteResearchPack(file)
       if (!isCurrent() || scope.scopeSignal.aborted || scope.scopeInvalidatedSignal.aborted) return
       const bundle = pack ? pack.bundle : await parseWorkspaceImportFile(file)
       if (!isCurrent() || scope.scopeSignal.aborted || scope.scopeInvalidatedSignal.aborted) return
       if (!pack && bundle.workspace.chatSession?.messages.some(row => row.createdAt == null)) {
-        if (!importWorkspaceBundle(bundle)) throw new Error("This older workspace snapshot could not be opened. The current workspace has not changed.")
+        let openedId: string | null = null
+        let reason = ""
+        try { openedId = importWorkspaceBundle(bundle) } catch (error) { reason = error instanceof Error ? ` ${error.message}` : "" }
+        if (!openedId) throw new Error(`${t("playground:workspace.importOlderSnapshotFailed", "This older workspace snapshot could not be opened. The current workspace has not changed.")}${reason}`)
         messageApi.warning(t(
           "playground:workspace.importLegacyBrowserOnly",
           "The conversation from this older export stays in this browser. Its missing message dates prevent chat recovery in another browser. Keep your export as a backup."
@@ -1848,7 +1859,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
         return
       }
       const result = pack
-        ? await restoreWorkspaceResearchPack(pack, { scope, isCurrent, onProgress })
+        ? await restoreWorkspaceResearchPack(pack, { scope, isCurrent, onProgress, startOver })
         : await restoreLegacyWorkspaceBundle(bundle, { scope, isCurrent, onProgress })
       if (!isCurrent() || scope.scopeSignal.aborted || scope.scopeInvalidatedSignal.aborted) return
       if ("alreadyRestored" in result) {
@@ -1864,7 +1875,13 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
       messageApi.success(t("playground:workspace.importSuccessNamed", "Workspace imported: {{name}}", { name: result.bundle.workspace.name }))
       setPackTransfer(null)
       navigate(buildResearchWorkspaceReturnPath({ sourceWorkspaceId: importedWorkspaceId }), { replace: true })
-    })
+    }, file)
+  }
+
+  const retryPackImport = (file: File, startOver: boolean) => {
+    // The buttons go away while the import runs, so keep the keyboard position on the status text.
+    packTransferMessageRef.current?.focus()
+    void importWorkspaceFile(file, startOver)
   }
 
   const savedCountLabel = (workspace: SavedWorkspace) =>
@@ -2892,7 +2909,24 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
 
       {packTransfer && <Modal title="Research pack transfer" open footer={null}
         onCancel={() => { packOperationRef.current?.abort(); packOperationRef.current = null; setPackTransfer(null) }}>
-        <p role={packTransfer?.failed ? "alert" : "status"} className="text-text">{packTransfer?.message}</p>
+        <p ref={packTransferMessageRef} tabIndex={-1} role={packTransfer?.failed ? "alert" : "status"} className="text-text">{packTransfer?.message}</p>
+        {packTransfer.file && packTransfer.recovery && <>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            {packTransfer.recovery.resume && <Button type="primary" onClick={() => retryPackImport(packTransfer.file!, false)}>
+              {t("playground:workspace.importTryAgain", "Try again")}
+            </Button>}
+            {packTransfer.recovery.startOver && <Button onClick={() => retryPackImport(packTransfer.file!, true)}>
+              {t("playground:workspace.importStartOver", "Start over")}
+            </Button>}
+            {packTransfer.recovery.startOver && <Link to="/chatbooks" target="_blank" rel="noopener noreferrer"
+              className="rounded text-primary underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">
+              {t("playground:workspace.importCheckChatbooks", "Check Chatbooks (opens in a new tab)")}
+            </Link>}
+          </div>
+          {packTransfer.recovery.startOver && <p className="mt-3 text-sm text-text-muted">
+            {t("playground:workspace.importStartOverHelp", "Starting over uploads the file again. Anything the first import added stays in your library.")}
+          </p>}
+        </>}
         {packTransfer?.restoredWorkspaceId ? <Button className="mt-3" onClick={() => {
           saveCurrentWorkspace()
           setPackTransfer(null)

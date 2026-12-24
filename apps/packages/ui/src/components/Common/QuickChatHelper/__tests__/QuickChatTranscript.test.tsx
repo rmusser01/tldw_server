@@ -115,3 +115,42 @@ it("keeps reading focus and scroll position as a documentation reply streams", (
   expect(log).not.toHaveAttribute("aria-busy")
   expect(scroll).toHaveBeenCalled()
 })
+
+it("follows a streaming reply until the reader scrolls up, and again at the bottom or on a send", () => {
+  const { rerender } = render(view(turns, true))
+  const log = screen.getByRole("log")
+  const box = { scrollTop: 600, scrollHeight: 1000, clientHeight: 400 }
+  for (const key of Object.keys(box) as (keyof typeof box)[]) {
+    Object.defineProperty(log, key, { configurable: true, get: () => box[key] })
+  }
+  const follow = vi.fn()
+  log.scrollTo = follow
+  const scrollTo = (top: number) => { box.scrollTop = top; fireEvent.scroll(log) }
+  const stream = (messages: QuickChatMessage[], added = 200) => {
+    follow.mockClear()
+    box.scrollHeight += added
+    rerender(view([...messages], true))
+  }
+  scrollTo(600)
+  stream(turns)
+  expect(follow).toHaveBeenCalledTimes(1)
+  // A smooth scroll still far from the new bottom keeps following.
+  scrollTo(650)
+  stream(turns)
+  expect(follow).toHaveBeenCalledTimes(1)
+
+  scrollTo(500)
+  stream(turns)
+  scrollTo(550)
+  stream(turns)
+  expect(follow).not.toHaveBeenCalled()
+
+  scrollTo(box.scrollHeight - box.clientHeight)
+  stream(turns)
+  expect(follow).toHaveBeenCalledTimes(1)
+
+  scrollTo(500)
+  // A retry replaces the last question, so the turn count stays the same.
+  stream([{ ...turns[0], id: "3" }, { ...turns[1], id: "4" }])
+  expect(follow).toHaveBeenCalledTimes(1)
+})
