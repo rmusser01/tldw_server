@@ -330,11 +330,6 @@ async def _embed_texts_via_runtime(
     from tldw_Server_API.app.core.Embeddings.async_embeddings import EmbeddingProviderError
 
     provider, model_id, api_key, api_url = embedding_call_target(user_app_config, model_id_override)
-    approved_destination = None
-    if cache_scope_sensitive and provider == "openai":
-        from .vector_search_space import openai_destination
-
-        approved_destination = openai_destination(user_app_config)
     handle = None
     if provider != "local_api" and credential_runtime is not None and provider in hosted_providers:
         spec = _embedding_model_spec_from_config(user_app_config, model_id_override)
@@ -343,10 +338,6 @@ async def _embed_texts_via_runtime(
             # The credential resolves for the bare model name.
             model = _embedding_model_from_config(user_app_config, model_id_override)
             handle, _ = await _resolve_runtime_embedding_call(credential_runtime, provider, model)
-    if approved_destination is not None:
-        from .vector_search_space import check_openai_destination
-
-        check_openai_destination(approved_destination, handle)
     explicit = credential_runtime is not None and provider in {"openai", "local_api"}
     mark = partial(_mark_runtime_used_for_embeddings, credential_runtime=credential_runtime, handle=handle)
     try:

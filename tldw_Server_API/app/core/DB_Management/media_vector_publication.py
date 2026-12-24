@@ -25,6 +25,7 @@ from .media_vector_proof import (
     VectorSpace,
     page_size,
     validate_candidate,
+    vector_digest,
     verify_generation,
 )
 
@@ -111,12 +112,22 @@ def media_status_current(user_id, config, media_id: int, generation: int):
         row = db.execute("SELECT generation, chunks FROM published WHERE media=?", (media_id,)).fetchone()
         abandoned = (
             _extended(db)
-            and db.execute("SELECT 1 FROM abandoned WHERE media=? AND generation>=?", (media_id, generation)).fetchone()
+            and db.execute("SELECT 1 FROM abandoned WHERE media=? AND generation=?", (media_id, generation)).fetchone()
         )
         if (row and row[0] > generation) or abandoned:
             yield MediaGenerationSuperseded(row[1] if row else 0).result
         else:
             yield None
+
+
+# Fences one attempt only: nothing newer was published, so older reserved work may still settle.
+_ABANDONED = "CREATE TABLE abandoned(media INTEGER NOT NULL, generation INTEGER NOT NULL, PRIMARY KEY(media, generation))"
+
+
+def _fences_attempts(db: sqlite3.Connection) -> bool:
+    """An earlier build kept one fence per item, so another attempt's fence was silently dropped."""
+    keys = db.execute("SELECT count(*) FROM pragma_table_info('abandoned') WHERE pk>0").fetchone()[0]
+    return bool(keys == 2)
 
 
 def _extended(db: sqlite3.Connection) -> bool:
@@ -132,11 +143,16 @@ def _extend(db: sqlite3.Connection) -> None:
     release cannot maintain a proof: the triggers drop one as soon as it arms or settles
     undo, and ``published_detail`` counts only for the generation that wrote it.
     """
-    if _extended(db):
+    if _extended(db) and _fences_attempts(db):
         return
     with db:
         db.execute("BEGIN IMMEDIATE")
         if _extended(db):
+            if not _fences_attempts(db):
+                fences = db.execute("SELECT media, generation FROM abandoned").fetchall()
+                db.execute("DROP TABLE abandoned")
+                db.execute(_ABANDONED)
+                db.executemany("INSERT INTO abandoned VALUES (?,?)", fences)
             return
         if db.execute("SELECT 1 FROM pending").fetchone() or db.execute("SELECT 1 FROM prior").fetchone():
             raise ChromaStorageError("media_vector_journal_invalid", retryable=False)
@@ -149,7 +165,7 @@ def _extend(db: sqlite3.Connection) -> None:
             "fingerprint TEXT NOT NULL, tombstone INTEGER NOT NULL, deletion_revision TEXT)"
         )
         db.execute("CREATE TABLE media_vector_proof(media INTEGER PRIMARY KEY, data TEXT NOT NULL)")
-        db.execute("CREATE TABLE abandoned(media INTEGER PRIMARY KEY, generation INTEGER NOT NULL)")
+        db.execute(_ABANDONED)
         # A newer publication can replace live proof before Jobs observes the commit.
         db.execute(
             "CREATE TABLE committed(job TEXT PRIMARY KEY, media INTEGER NOT NULL, generation INTEGER NOT NULL UNIQUE, "
@@ -232,7 +248,7 @@ def _undo_rows(target: Any, media_id: int, bounded: bool) -> Iterator[tuple[str,
 def _snapshot(db: sqlite3.Connection, target: Any, candidate: VectorCandidate) -> None:
     """Capture old rows and reject ID collisions before the first native mutation."""
     media_id = candidate.media_id
-    bounded = candidate.provenance is not None or not candidate.texts
+    bounded = candidate.provenance is not None
     count = 0
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -245,6 +261,46 @@ def _snapshot(db: sqlite3.Connection, target: Any, candidate: VectorCandidate) -
                     raise ValueError("Canonical vector ID belongs to another Media item")
         db.execute("INSERT INTO pending_detail VALUES (?,?,?)", (media_id, len(candidate.texts), count))
         db.execute("INSERT INTO pending VALUES (?,?,?)", (target.name, media_id, str(target.id)))
+
+
+def _advance_head(
+    db: sqlite3.Connection, candidate: VectorCandidate, tombstone: bool, fingerprint: str, deletion_revision: str | None
+) -> None:
+    """Name the item's latest generation, inside the caller's transaction."""
+    media_id, generation = candidate.media_id, candidate.generation
+    db.execute("UPDATE sequence SET value=MAX(value, ?)", (generation,))
+    db.execute("INSERT OR REPLACE INTO published VALUES (?,?,?)", (media_id, generation, len(candidate.texts)))
+    db.execute(
+        "INSERT OR REPLACE INTO published_detail VALUES (?,?,?,?,?)",
+        (media_id, generation, fingerprint, tombstone, deletion_revision),
+    )
+
+
+def _arm_deletion(
+    db: sqlite3.Connection, target: Any, candidate: VectorCandidate, fingerprint: str, deletion_revision: str | None
+) -> None:
+    """Record a deletion with nothing to put back, so recovery in either release finishes it.
+
+    It is never undone, so its tombstone is written here: a caller that dies may never retry,
+    and late work must stay fenced. Readers refuse the head until the undo record is retired.
+    """
+    media_id = candidate.media_id
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        _advance_head(db, candidate, True, fingerprint, deletion_revision)
+        # Its rows are about to go and will never be restored.
+        db.execute("DELETE FROM media_vector_proof WHERE media=?", (media_id,))
+        db.execute("INSERT INTO pending_detail VALUES (?,0,0)", (media_id,))
+        db.execute("INSERT INTO pending VALUES (?,?,?)", (target.name, media_id, str(target.id)))
+
+
+def _remove_rows(collection: Any, media_id: int) -> None:
+    """Drain the media filter from offset zero and detect silent or partial deletes."""
+    size = page_size(collection)
+    while ids := collection.get(where={"media_id": str(media_id)}, limit=size, include=[])["ids"]:
+        delete_media_vector_ids(collection, ids)
+        if collection.get(ids=ids, include=[])["ids"]:
+            raise ChromaStorageError("media_vector_undo_incomplete", retryable=True)
 
 
 def _prior_matches(db: sqlite3.Connection, collection: Any, media_id: int, count: int) -> bool:
@@ -281,10 +337,7 @@ def _restore(db: sqlite3.Connection, collection: Any, media_id: int) -> None:
             if collection.get(ids=ids, include=[])["ids"]:
                 raise ChromaStorageError("media_vector_undo_incomplete", retryable=True)
     if not _prior_matches(db, collection, media_id, count):
-        while ids := collection.get(where={"media_id": str(media_id)}, limit=size, include=[])["ids"]:
-            collection.delete(ids=ids)
-            if collection.get(ids=ids, include=[])["ids"]:
-                raise ChromaStorageError("media_vector_undo_incomplete", retryable=True)
+        _remove_rows(collection, media_id)
         rows = db.execute("SELECT id, data FROM prior ORDER BY id")
         while page := rows.fetchmany(size):
             documents, embeddings, metadatas = zip(*(json.loads(data) for _, data in page), strict=True)
@@ -378,12 +431,7 @@ def _commit(
     """Advance the publication head and retire undo in one journal transaction."""
     media_id, generation = candidate.media_id, candidate.generation
     with db:
-        db.execute("UPDATE sequence SET value=MAX(value, ?)", (generation,))
-        db.execute("INSERT OR REPLACE INTO published VALUES (?,?,?)", (media_id, generation, len(candidate.texts)))
-        db.execute(
-            "INSERT OR REPLACE INTO published_detail VALUES (?,?,?,?,?)",
-            (media_id, generation, fingerprint, tombstone, deletion_revision),
-        )
+        _advance_head(db, candidate, tombstone, fingerprint, deletion_revision)
         db.execute("DELETE FROM media_vector_proof WHERE media=?", (media_id,))
         if proof and proof.valid:
             db.execute("INSERT INTO media_vector_proof VALUES (?,?)", (media_id, json.dumps(asdict(proof))))
@@ -421,8 +469,8 @@ def _publish(
         "LEFT JOIN published_detail d ON d.media=p.media AND d.generation=p.generation WHERE p.media=?",
         (media_id,),
     ).fetchone()
-    fence = db.execute("SELECT generation FROM abandoned WHERE media=?", (media_id,)).fetchone()
-    if (last and generation < last[0]) or (fence and generation <= fence[0]):
+    fence = db.execute("SELECT 1 FROM abandoned WHERE media=? AND generation=?", (media_id, generation)).fetchone()
+    if (last and generation < last[0]) or fence:
         raise MediaGenerationSuperseded(last[1] if last else 0)
     if candidate.provenance and (
         not manager.is_persistent or generation > db.execute("SELECT value FROM sequence WHERE id=1").fetchone()[0]
@@ -455,6 +503,11 @@ def _publish(
             return
         # The manager may have recreated an empty, wrong-dimension collection.
         collection = target
+        if tombstone:
+            _arm_deletion(db, target, candidate, fingerprint, deletion_revision)
+            armed = True
+            _remove_rows(target, media_id)
+            return
         _snapshot(db, target, candidate)
         armed = True
         # Upsert merges old metadata; deleting first prevents obsolete fields
@@ -492,6 +545,8 @@ def _publish(
                 (media_id, generation, fingerprint),
             ).fetchone()
             pending = db.execute("SELECT 1 FROM pending").fetchone()
+            if tombstone and pending:
+                committed = None  # Arming already wrote the head. The rows may still be there.
             if not committed and pending:
                 _restore(db, collection, media_id)
             elif not committed or pending:
@@ -625,6 +680,7 @@ def _journal_state(
                         proof.provider,
                         proof.model,
                         proof.verified_at,
+                        proof.vector_digest,
                     )
                 )
             ):
@@ -701,19 +757,23 @@ def _matches_documents(collection: Any, snapshot: VectorSnapshot, proof: VectorP
 
 
 def _matches_vectors(collection: Any, proof: VectorProof) -> bool:
-    """Check exact canonical IDs, width and native vector validity in bounded pages."""
+    """Check exact canonical IDs, width and the published values in bounded pages."""
     space = VectorSpace(proof.provider, proof.model, proof.dimensions, proof.space_fingerprint)
     ids = [f"media_{proof.media_id}_chunk_{i}" for i in range(proof.chunks)]
-    for page in _pages(ids, page_size(collection)):
-        rows = collection.get(ids=page, include=["embeddings"])
-        if sorted(rows["ids"]) != sorted(page):
-            return False
-        for _, values in zip(rows["ids"], rows["embeddings"], strict=True):
-            try:
-                space.query_vector(values)
-            except VectorSearchUnavailable:
-                return False
-    return True
+
+    def stored() -> Iterator[list[float]]:
+        for page in _pages(ids, page_size(collection)):
+            rows = collection.get(ids=page, include=["embeddings"])
+            if sorted(rows["ids"]) != sorted(page):
+                raise VectorSearchUnavailable("media_vector_result_invalid")
+            found = dict(zip(rows["ids"], rows["embeddings"], strict=True))
+            for key in page:
+                yield space.query_vector(found[key])
+
+    try:
+        return vector_digest(stored()) == proof.vector_digest
+    except VectorSearchUnavailable:
+        return False
 
 
 def recheck_publication(manager: Any, snapshot: VectorSnapshot, proof: VectorProof, check_id: str) -> VectorProof:
@@ -820,11 +880,13 @@ def bind_collection(
     return heads, kept, uncertain & kept.keys()
 
 
-def proofs_match_sources(owner: str, proofs: Iterable[VectorProof]) -> bool:
+def proofs_match_sources(
+    owner: str, proofs: tuple[VectorProof, ...], hashed: tuple[Any, ...] = ()
+) -> tuple[Any, ...] | None:
     """Compare each receipt with the owner's current text, so an edit retires its vectors at once.
 
-    ponytail: rereads every selected chunk once per search; keep a content revision beside
-    the proof if large selections make that slow.
+    Returns the markers to offer as ``hashed`` on a later pass over the same receipts, which
+    then rereads the text only if they moved. None means that some text changed.
     """
     from .media_db import api as media
     from .media_db.errors import InputError
@@ -836,14 +898,18 @@ def proofs_match_sources(owner: str, proofs: Iterable[VectorProof]) -> bool:
             owner, db_path=str(DatabasePaths.get_media_db_path(owner)), initialize=False
         ) as db,
     ):
+        # Read first: an edit during the hashing below then moves the next pass's markers.
+        markers = media.read_vector_markers(db, [proof.media_id for proof in proofs])
+        if markers == hashed:
+            return markers
         for proof in proofs:
             try:
                 snapshot = media.read_vector_snapshot(db, proof.media_id)
             except InputError:
-                return False
+                return None
             if (snapshot.media_uuid, snapshot.input_revision) != (proof.media_uuid, proof.input_revision):
-                return False
-    return True
+                return None
+    return markers
 
 
 def _read_session_evidence(
@@ -969,7 +1035,7 @@ def _check_generation(db: sqlite3.Connection, media: int, generation: int) -> No
         raise ChromaStorageError("media_vector_unreserved_generation", retryable=False)
     head = db.execute("SELECT generation, chunks FROM published WHERE media=?", (media,)).fetchone()
     if (head and head[0] >= generation) or db.execute(
-        "SELECT 1 FROM abandoned WHERE media=? AND generation>=?", (media, generation)
+        "SELECT 1 FROM abandoned WHERE media=? AND generation=?", (media, generation)
     ).fetchone():
         raise MediaGenerationSuperseded(head[1] if head else 0)
 
@@ -1094,6 +1160,35 @@ def fence_absent_media(
         _delete(db, user_id, media_id, sweep, deletion_revision=deletion_revision)
 
 
+def unsettled_tombstones(
+    manager: Any, owner: str, config: dict[str, Any], tombstones: list[tuple[int, str]]
+) -> list[tuple[int, str]]:
+    """Keep the deletions of one page that are not yet recorded, or whose rows came back since.
+
+    An owner without a store or a journal has reserved no write that could still arrive.
+    """
+    if manager is None:
+        path = DatabasePaths.resolve_user_chroma_directory(owner, base_dir_override=config["USER_DB_BASE_DIR"])
+        if not _journal_exists(journal_path(path)):
+            return []
+        database, collection = _absent_database(owner, config), None
+    else:
+        database, collection = manager.media_publication_database(), _existing_collection(manager, owner)
+    with database as db:
+        recorded = set(db.execute(
+            "SELECT p.media, d.deletion_revision FROM published p JOIN published_detail d "
+            "ON d.media=p.media AND d.generation=p.generation "
+            "WHERE d.tombstone=1 AND p.media IN (SELECT value FROM json_each(?))",
+            (json.dumps([mid for mid, _ in tombstones]),),
+        ))
+    settled = [str(item[0]) for item in tombstones if item in recorded]
+    if settled and collection is not None and collection.get(
+        where={"media_id": {"$in": settled}}, limit=1, include=[]
+    )["ids"]:
+        return tombstones  # A raw write came later. Let the exact deletions below find it.
+    return [item for item in tombstones if item not in recorded]
+
+
 def _settle(db: sqlite3.Connection, attempt: PublicationAttempt) -> PublicationOutcome:
     """Preserve an older proof when fencing a later abandoned write."""
     with db:
@@ -1110,9 +1205,7 @@ def _settle(db: sqlite3.Connection, attempt: PublicationAttempt) -> PublicationO
         if db.execute("SELECT value FROM sequence WHERE id=1").fetchone()[0] < attempt.generation:
             raise ChromaStorageError("media_vector_journal_rewound", retryable=False)
         db.execute(
-            "INSERT INTO abandoned(media, generation) VALUES (?,?) ON CONFLICT(media) "
-            "DO UPDATE SET generation=MAX(generation, excluded.generation)",
-            (attempt.media_id, attempt.generation),
+            "INSERT OR IGNORE INTO abandoned(media, generation) VALUES (?,?)", (attempt.media_id, attempt.generation)
         )
         return PublicationOutcome(False, attempt.generation, 0)
 

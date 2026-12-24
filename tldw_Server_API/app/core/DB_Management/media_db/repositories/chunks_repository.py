@@ -3,7 +3,8 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -108,15 +109,14 @@ class ChunksRepository:
     def from_legacy_db(cls, db: MediaDbLike) -> ChunksRepository:
         return cls(session=db)
 
-    def read_vector_snapshot(self, media_id: int) -> VectorSnapshot:
-        """Read all live chunks together, including those already indexed."""
+    @contextmanager
+    def _vector_read(self, media_ids: Sequence[int]) -> Iterator[tuple[Any, int]]:
+        """Hold one consistent read as the owner in scope, on either backend."""
         db = self.session
         scope = get_scope()
         owner = scope.user_id if scope else None
         if (
-            isinstance(media_id, bool)
-            or not isinstance(media_id, int)
-            or media_id <= 0
+            any(isinstance(mid, bool) or not isinstance(mid, int) or mid <= 0 for mid in media_ids)
             or not isinstance(owner, int)
             or isinstance(owner, bool)
             or owner <= 0
@@ -131,9 +131,39 @@ class ChunksRepository:
             with backend.transaction() as conn:
                 backend.apply_and_verify_scope(conn, fallback_user_id=db.client_id)
                 db._execute_with_connection(conn, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-                return self._read_vector_input(conn, media_id, owner)
+                yield conn, owner
+            return
         with media_read_transaction(db) as conn:
+            yield conn, owner
+
+    def read_vector_snapshot(self, media_id: int) -> VectorSnapshot:
+        """Read all live chunks together, including those already indexed."""
+        with self._vector_read([media_id]) as (conn, owner):
             return self._read_vector_input(conn, media_id, owner)
+
+    def read_vector_markers(self, media_ids: Sequence[int]) -> tuple[tuple[Any, ...], ...]:
+        """Tell whether vector input may have changed, without reading any text.
+
+        New chunk rows take a higher ID, removed ones lower the count and every update raises a row
+        version, including deletions. The parent's version covers edits, trash and chunking state.
+        """
+        markers: list[tuple[Any, ...]] = []
+        with self._vector_read(media_ids) as (conn, owner):
+            for start in range(0, len(media_ids), 500):
+                page = media_ids[start : start + 500]
+                rows = self.session._fetchall_with_connection(
+                    conn,
+                    "SELECT m.id AS id, m.uuid AS uuid, m.version AS version, COUNT(c.id) AS chunks, "  # nosec B608 - placeholders only; values bound
+                    "MAX(c.id) AS newest, SUM(c.version) AS versions, MAX(c.last_modified) AS changed "
+                    "FROM Media m JOIN UnvectorizedMediaChunks c ON c.media_id = m.id "
+                    f"WHERE m.id IN ({','.join('?' * len(page))}) AND m.deleted = 0 AND m.is_trash = 0 "
+                    "AND m.system_operation_id IS NULL AND COALESCE(CAST(m.owner_user_id AS TEXT), m.client_id) = ? "
+                    "GROUP BY m.id, m.uuid, m.version ORDER BY m.id",
+                    (*page, str(owner)),
+                )
+                names = ("id", "uuid", "version", "chunks", "newest", "versions", "changed")
+                markers.extend(tuple(row[name] for name in names) for row in rows)
+        return tuple(markers)
 
     def _read_vector_input(self, conn: Any, media_id: int, owner: int) -> VectorSnapshot:
         """Bound each projection in SQL; never materialize an oversized text in Python."""

@@ -843,6 +843,76 @@ def test_reconcile_fences_abandoned_work_without_hiding_older_proof(durable_owne
     assert journal.reconcile_generation(attempt).committed
 
 
+@pytest.mark.parametrize("newer_head", [False, True])
+def test_abandoned_attempt_does_not_supersede_other_reserved_work(durable_owner, newer_head):
+    """Generation 2 gave up. Generation 1 wrote nothing yet, so only a newer head makes it obsolete."""
+    from tldw_Server_API.app.core.DB_Management import media_vector_publication as journal
+
+    assert [journal.reserve_media_generation("43", durable_owner) for _ in range(4)] == [1, 2, 3, 4]
+    for number in (3, 2):  # Settling an older attempt must not lift the newer fence either.
+        attempt = journal.PublicationAttempt("43", durable_owner, 1, number, f"job-{number}", 5)
+        assert not journal.reconcile_generation(attempt).committed
+    with ChromaDBManager("43", durable_owner) as manager:
+        if newer_head:
+            _publish(manager, 4, ["newest"])
+            with pytest.raises(journal.MediaGenerationSuperseded):
+                _publish(manager, 1, ["ordinary"])
+        else:
+            _publish(manager, 1, ["ordinary"])
+        stored = manager.get_collection("user_43_media_embeddings").get()["documents"]
+        assert stored == (["newest"] if newer_head else ["ordinary"])
+        for number in (2, 3):
+            with pytest.raises(journal.MediaGenerationSuperseded):
+                _proven(manager, number, job=f"job-{number}")
+    with journal.media_status_current("43", durable_owner, 1, 1) as superseded:
+        assert bool(superseded) is newer_head
+    for number in (2, 3):
+        with journal.media_status_current("43", durable_owner, 1, number) as superseded:
+            assert superseded
+
+
+def test_journal_that_fenced_one_attempt_per_item_is_rebuilt(durable_owner):
+    """An earlier build of this branch kept one fence per item, so a second would be dropped silently."""
+    import sqlite3
+    from contextlib import closing
+
+    from tldw_Server_API.app.core.DB_Management import media_vector_publication as journal
+
+    assert [journal.reserve_media_generation("43", durable_owner) for _ in range(3)] == [1, 2, 3]
+    attempts = {n: journal.PublicationAttempt("43", durable_owner, 1, n, f"job-{n}", 5) for n in (2, 3)}
+    assert not journal.reconcile_generation(attempts[3]).committed
+    with ChromaDBManager("43", durable_owner) as manager:
+        path = journal.journal_path(manager.user_chroma_path)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript("""
+            DROP TABLE abandoned;
+            CREATE TABLE abandoned(media INTEGER PRIMARY KEY, generation INTEGER NOT NULL);
+            INSERT INTO abandoned VALUES(1, 3);
+        """)
+    assert not journal.reconcile_generation(attempts[2]).committed
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT media, generation FROM abandoned ORDER BY generation").fetchall() == [(1, 2), (1, 3)]
+    for number in (2, 3):
+        with journal.media_status_current("43", durable_owner, 1, number) as superseded:
+            assert superseded
+
+
+def test_proof_without_a_digest_is_not_verified(durable_owner):
+    import sqlite3
+    from contextlib import closing
+
+    from tldw_Server_API.app.core.DB_Management import media_vector_publication as journal
+
+    journal.reserve_media_generation("43", durable_owner)
+    with ChromaDBManager("43", durable_owner) as manager:
+        _proven(manager)
+        path = journal.journal_path(manager.user_chroma_path)
+    assert journal.read_proofs("43", [1], config=durable_owner)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("UPDATE media_vector_proof SET data=json_remove(data, '$.vector_digest')")
+    assert journal.read_proofs("43", [1], config=durable_owner) == {}
+
+
 def test_replay_and_rollback_reject_wrong_identity(durable_owner):
     from tldw_Server_API.app.core.DB_Management import media_vector_publication as journal
 
@@ -1092,7 +1162,8 @@ def test_inexact_undo_readback_keeps_pending(durable_owner, monkeypatch, fault):
         assert sorted(rows["documents"]) == ["first", "second"]  # nosec B101
 
 
-def test_oversized_prior_rejected_before_destructive_writes(durable_owner):
+def test_only_proven_publications_limit_what_they_replace(durable_owner):
+    """A person can always delete a large item; the undo budget protects workspace writes only."""
     from tldw_Server_API.app.core.DB_Management import media_vector_publication as journal
     from tldw_Server_API.app.core.DB_Management.chroma_storage_errors import ChromaStorageError
 
@@ -1100,14 +1171,191 @@ def test_oversized_prior_rejected_before_destructive_writes(durable_owner):
         _publish(manager, 1, ["old"] * 1025)
         _publish(manager, 2, ["large"] * 1025)  # Positive legacy replacements remain supported.
         collection = manager.get_collection(journal.media_embedding_collection("43"))
-        for sweep in (False, True):
-            with pytest.raises(ChromaStorageError, match="undo_limit"):
-                journal.delete_media_generation(manager, 1, sweep=sweep)
-        with pytest.raises(ChromaStorageError, match="undo_limit"):
-            _publish(manager, journal.reserve_media_generation("43", durable_owner), [])
         # Positive writes run preflight inside the Chroma writer's wrapped callback.
         with pytest.raises(RuntimeError, match="media_vector_undo_limit") as failure:
             _proven(manager, journal.reserve_media_generation("43", durable_owner))
         assert isinstance(failure.value.__cause__, ChromaStorageError)  # nosec B101
         assert collection.count() == 1025  # nosec B101
         assert collection.get(limit=1)["documents"] == ["large"]  # nosec B101
+        _publish(manager, journal.reserve_media_generation("43", durable_owner), [])
+        assert collection.count() == 0  # nosec B101
+
+
+@pytest.mark.parametrize("sweep", [False, True])
+def test_deletion_of_a_large_item_copies_nothing(durable_owner, monkeypatch, sweep):
+    from tldw_Server_API.app.core.DB_Management import media_vector_publication as journal
+
+    with ChromaDBManager("43", durable_owner) as manager:
+        _publish(manager, 1, ["large"] * 1025)
+        _publish(manager, 2, ["sibling"], media=2)
+        monkeypatch.setattr(journal, "_undo_rows", Mock(side_effect=AssertionError("copied old vectors")))
+        assert journal.delete_media_generation(manager, 1, sweep=sweep, deletion_revision="stable:2")  # nosec B101
+        assert manager.get_collection("user_43_media_embeddings").get()["documents"] == ["sibling"]  # nosec B101
+        assert not journal.delete_media_generation(manager, 1, sweep=True, deletion_revision="stable:2")  # nosec B101
+
+
+@pytest.mark.parametrize("moment", ["before", "during", "after"])
+def test_interrupted_deletion_is_finished_and_never_undone(durable_owner, monkeypatch, moment):
+    """Process death anywhere in a deletion must not bring the deleted text back."""
+    from tldw_Server_API.app.core.DB_Management import media_vector_publication as journal
+    from tldw_Server_API.app.core.DB_Management.chroma_storage_errors import ChromaStorageError
+
+    base = durable_owner["USER_DB_BASE_DIR"]
+    with ChromaDBManager("43", durable_owner) as manager:
+        _proven(manager, journal.reserve_media_generation("43", durable_owner))
+        _publish(manager, 2, ["sibling"], media=2)
+        rows = manager.get_collection("user_43_media_embeddings")
+        for start in range(1, 1025, 128):
+            keys = [f"legacy_{i}" for i in range(start, start + 128)]
+            rows.upsert(ids=keys, documents=["old"] * 128, embeddings=[[1.0, 1.0]] * 128,
+                        metadatas=[{"media_id": "1"}] * 128)
+        assert rows.count() > 1024 + 1  # nosec B101
+        late = journal.reserve_media_generation("43", durable_owner)
+        with monkeypatch.context() as dying:
+            # Losing the process also loses the in-process undo.
+            dying.setattr(journal, "_restore", Mock(side_effect=OSError("process died")))
+            if moment == "after":
+                dying.setattr(journal, "_commit", Mock(side_effect=OSError("process died")))
+            else:
+                delete, calls = journal.delete_media_vector_ids, []
+
+                def die(collection, ids):
+                    if moment == "before" or calls:
+                        raise OSError("process died")
+                    calls.append(ids)
+                    delete(collection, ids)
+
+                dying.setattr(journal, "delete_media_vector_ids", die)
+            with pytest.raises(OSError, match="process died"):
+                journal.delete_media_generation(manager, 1, sweep=True, deletion_revision="stable:2")
+    with pytest.raises(ChromaStorageError, match="recovery_required"):
+        journal.read_proofs("43", [1], config=durable_owner)
+    with ChromaDBManager("43", durable_owner) as manager:
+        rows = manager.get_collection("user_43_media_embeddings")
+        assert rows.get()["documents"] == ["sibling"]  # nosec B101
+        assert journal.read_proofs("43", [1], config=durable_owner) == {}  # nosec B101
+        with pytest.raises(journal.MediaGenerationSuperseded):
+            _publish(manager, late, ["late provider result"])
+        assert not journal.delete_media_generation(manager, 1, sweep=True, deletion_revision="stable:2")  # nosec B101
+        assert journal.read_publication_state("43", [1], base=base)[0][1][1] is True  # nosec B101
+        with pytest.raises(journal.MediaGenerationSuperseded):
+            _publish(manager, late, ["late provider result"])
+
+
+@pytest.mark.parametrize("removed", [True, False])
+def test_failed_deletion_is_fenced_whether_or_not_its_rows_are_gone(durable_owner, monkeypatch, removed):
+    from tldw_Server_API.app.core.DB_Management import media_vector_publication as journal
+    from tldw_Server_API.app.core.DB_Management.chroma_storage_errors import ChromaStorageError
+
+    base = durable_owner["USER_DB_BASE_DIR"]
+    with ChromaDBManager("43", durable_owner) as manager:
+        _publish(manager, 1, ["old"])
+        late = journal.reserve_media_generation("43", durable_owner)
+        delete, calls = journal.delete_media_vector_ids, []
+
+        def fail(collection, ids):
+            calls.append(ids)
+            if len(calls) == 1 or not removed:
+                raise OSError(f"delete {len(calls)} failed")
+            delete(collection, ids)
+
+        with monkeypatch.context() as fault:
+            fault.setattr(journal, "delete_media_vector_ids", fail)
+            with pytest.raises(OSError, match="delete 1 failed" if removed else "delete 2 failed"):
+                journal.delete_media_generation(manager, 1, deletion_revision="stable:2")
+        assert len(calls) == 2  # nosec B101
+    if not removed:
+        # The fence is recorded, but nobody may read it as settled while rows remain.
+        with pytest.raises(ChromaStorageError, match="recovery_required"):
+            journal.read_publication_state("43", [1], base=base)
+    with ChromaDBManager("43", durable_owner) as manager:
+        assert manager.get_collection("user_43_media_embeddings").get()["ids"] == []  # nosec B101
+        assert journal.read_publication_state("43", [1], base=base)[0] == {1: (late + 1, True)}  # nosec B101
+        with pytest.raises(journal.MediaGenerationSuperseded):
+            _publish(manager, late, ["late"])
+
+
+def test_deletion_is_fenced_even_if_its_last_journal_write_fails(durable_owner, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management import media_vector_publication as journal
+
+    with ChromaDBManager("43", durable_owner) as manager:
+        _publish(manager, 1, ["old"])
+        late = journal.reserve_media_generation("43", durable_owner)
+        commit = Mock(side_effect=[OSError("first failure"), AssertionError("second try")])
+        with monkeypatch.context() as fault:
+            fault.setattr(journal, "_commit", commit)
+            with pytest.raises(OSError, match="first failure"):
+                journal.delete_media_generation(manager, 1)
+        assert commit.call_count == 1  # nosec B101
+        with pytest.raises(journal.MediaGenerationSuperseded):
+            _publish(manager, late, ["late"])
+        # The rows are gone and the store stays usable, so an explicit retry still works.
+        assert not journal.delete_media_generation(manager, 1)  # nosec B101
+
+
+def test_deletion_that_cannot_record_its_fence_removes_nothing(durable_owner):
+    import sqlite3
+    from contextlib import closing
+
+    from tldw_Server_API.app.core.DB_Management import media_vector_publication as journal
+
+    with ChromaDBManager("43", durable_owner) as manager:
+        proof = _proven(manager, journal.reserve_media_generation("43", durable_owner))
+        path = journal.journal_path(manager.user_chroma_path)
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute(
+                "CREATE TRIGGER refuse BEFORE INSERT ON published_detail BEGIN SELECT RAISE(ABORT, 'no fence'); END"
+            )
+        with pytest.raises(sqlite3.IntegrityError, match="no fence"):
+            journal.delete_media_generation(manager, 1)
+        assert manager.get_collection("user_43_media_embeddings").get()["documents"] == ["fact"]  # nosec B101
+    assert journal.read_proofs("43", [1], config=durable_owner) == {1: proof}  # nosec B101
+
+
+def test_process_death_after_arming_a_deletion_leaves_it_fenced(tmp_path, durable_owner):
+    """Trash is never repeated, so the one attempt must fence late work even if its process dies."""
+    import subprocess  # nosec B404
+    import sys
+
+    from tldw_Server_API.app.core.DB_Management import media_vector_publication as journal
+    from tldw_Server_API.app.core.DB_Management.chroma_storage_errors import ChromaStorageError
+
+    base = durable_owner["USER_DB_BASE_DIR"]
+    with ChromaDBManager("43", durable_owner) as manager:
+        _publish(manager, 1, ["trashed"])
+        _publish(manager, 2, ["sibling"], media=2)
+    late = journal.reserve_media_generation("43", durable_owner)
+    script = """
+import os, sys
+from tldw_Server_API.app.core.DB_Management import media_vector_publication as journal
+from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
+
+journal._remove_rows = lambda *args: os._exit(24)
+with ChromaDBManager("43", {"USER_DB_BASE_DIR": sys.argv[1], "chroma_client_settings": {"backend":"persistent"}}) as m:
+    journal.delete_media_generation(m, 1, deletion_revision="stable:2")
+"""
+    child = subprocess.run([sys.executable, "-c", script, str(tmp_path)], timeout=90, check=False)  # nosec B603
+    assert child.returncode == 24  # nosec B101
+    with pytest.raises(ChromaStorageError, match="recovery_required"):
+        journal.read_publication_state("43", [1], base=base)
+    with ChromaDBManager("43", durable_owner) as manager:
+        assert manager.get_collection("user_43_media_embeddings").get()["documents"] == ["sibling"]  # nosec B101
+        assert journal.read_publication_state("43", [1], base=base)[0] == {1: (late + 1, True)}  # nosec B101
+        with manager.storage_access():
+            assert journal.unsettled_tombstones(manager, "43", durable_owner, [(1, "stable:2")]) == []  # nosec B101
+        with pytest.raises(journal.MediaGenerationSuperseded):
+            _publish(manager, late, ["late provider result"])
+
+
+def test_failed_deletion_in_a_live_process_is_finished_at_once(durable_owner, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management import media_vector_publication as journal
+
+    with ChromaDBManager("43", durable_owner) as manager:
+        _proven(manager, journal.reserve_media_generation("43", durable_owner))
+        with monkeypatch.context() as fault:
+            fault.setattr(journal, "_commit", Mock(side_effect=OSError("journal write failed")))
+            with pytest.raises(OSError, match="journal write failed"):
+                journal.delete_media_generation(manager, 1)
+        assert manager.get_collection("user_43_media_embeddings").get()["ids"] == []  # nosec B101
+    # The rows are gone, so nothing may still certify them.
+    assert journal.read_proofs("43", [1], config=durable_owner) == {}  # nosec B101

@@ -121,9 +121,21 @@ class _CompactionPass:
         except _COMPACTOR_NONCRITICAL_EXCEPTIONS as exc:
             logger.warning("Compactor failed in collection {} ({}), retrying next pass", name, type(exc).__name__)
 
+    def record_deletion(self, user_id: str, config: dict[str, Any], media_id: int, revision: str) -> None:
+        """Remove shared rows and fence late writers. A failure leaves the item for the next pass."""
+        shared = publication.media_embedding_collection(user_id)
+        try:
+            if self.manager is None:
+                publication.fence_absent_media(user_id, config, media_id, sweep=True, deletion_revision=revision)
+            elif publication.delete_media_generation(self.manager, media_id, sweep=True, deletion_revision=revision):
+                self.attempted = True
+                self.touched.add(shared)
+        except _COMPACTOR_NONCRITICAL_EXCEPTIONS as exc:
+            self.attempted = True
+            logger.warning("Compactor failed in collection {} ({}), retrying next pass", shared, type(exc).__name__)
+
     def run(self, db: Any, user_id: str, config: dict[str, Any]) -> int:
         """Recheck eligibility under the same storage lock used by publication."""
-        shared = publication.media_embedding_collection(user_id)
         names = set()
         try:
             if self.manager is not None:
@@ -137,18 +149,13 @@ class _CompactionPass:
                 tombstones = list_media_vector_tombstones(
                     db, owner_id=int(user_id), after_id=after_id, limit=_PAGE_SIZE, include_revisions=True
                 )
+                try:
+                    unsettled = publication.unsettled_tombstones(self.manager, user_id, config, tombstones)
+                except _COMPACTOR_NONCRITICAL_EXCEPTIONS:
+                    unsettled = tombstones  # Each deletion below reports its own failure.
                 for mid, revision in tombstones:
-                    try:
-                        if self.manager is None:
-                            publication.fence_absent_media(user_id, config, mid, sweep=True, deletion_revision=revision)
-                        elif publication.delete_media_generation(
-                            self.manager, mid, sweep=True, deletion_revision=revision
-                        ):
-                            self.attempted = True
-                            self.touched.add(shared)
-                    except _COMPACTOR_NONCRITICAL_EXCEPTIONS as exc:
-                        self.attempted = True
-                        logger.warning("Compactor failed in collection {} ({}), retrying next pass", shared, type(exc).__name__)
+                    if (mid, revision) in unsettled:
+                        self.record_deletion(user_id, config, mid, revision)
                     legacy = f"user_{user_id}_media_{mid}"
                     if legacy in names:
                         self.remove_legacy(legacy, mid)

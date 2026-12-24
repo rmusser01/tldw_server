@@ -38,6 +38,8 @@ async def run_research_loop(rcfg: RagRunConfig, state: "PipelineState") -> None:
                 "min_score": state.retrieval_min_score,
                 "db_paths": state.build_pipeline_db_paths(),
             }
+            if state.vector_selection is not None:
+                _db_ctx["vector_options"] = state.workspace_vector_options()
             if rcfg.runtime.media_db is not None:
                 _db_ctx["media_db"] = rcfg.runtime.media_db
             if rcfg.runtime.chacha_db is not None:
@@ -138,6 +140,7 @@ async def run_research_loop(rcfg: RagRunConfig, state: "PipelineState") -> None:
                     )
                 )
 
+            _research_docs = state.filter_vector_selection(_research_docs)
             state.result.documents = _research_docs
             state.result.timings["research_loop"] = time.time() - _research_start
             state.result.metadata["research"] = {

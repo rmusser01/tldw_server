@@ -1,6 +1,10 @@
 """Free readback of existing, journal-bound workspace vectors."""
 
+import asyncio
+import sqlite3
+from contextlib import closing
 from dataclasses import replace
+from functools import partial
 from shutil import copyfile
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
@@ -11,9 +15,14 @@ from tldw_Server_API.app.core.DB_Management import media_vector_publication as j
 from tldw_Server_API.app.core.DB_Management.chroma_storage_errors import ChromaStorageError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db import api as media
+from tldw_Server_API.app.core.DB_Management.media_vector_proof import VectorSearchUnavailable
 from tldw_Server_API.app.core.Embeddings.chroma_storage import ExistingCollection
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
+from tldw_Server_API.app.core.Jobs.resource_contracts import ResourceAttempt, ResourceBinding, ResourceScope
+from tldw_Server_API.app.core.RAG.rag_service.vector_stores.base import VectorStoreConfig, VectorStoreType
+from tldw_Server_API.app.core.RAG.rag_service.vector_stores.chromadb_adapter import ChromaDBAdapter
+from tldw_Server_API.app.core.workspace_vector_contract import DOMAIN, RESOURCE
 from tldw_Server_API.app.core.Workspaces import vector_publication as worker
 from tldw_Server_API.tests.Workspaces.test_workspace_vector_publication import (
     OWNER,
@@ -88,7 +97,7 @@ def test_free_check_refresh_damage_and_restore(published, storage, monkeypatch):
     assert journal.reserve_media_generation(OWNER, storage) == proof.generation + 1
 
 
-@pytest.mark.parametrize("fault", ["document", "mapping", "vector", "tail"])
+@pytest.mark.parametrize("fault", ["document", "mapping", "vector", "swapped", "tail"])
 def test_confirmed_damage_is_durable(published, storage, fault):
     from tldw_Server_API.app.core.Workspaces import vector_recheck as checks
 
@@ -103,6 +112,9 @@ def test_confirmed_damage_is_durable(published, storage, fault):
             collection.update(ids=[key], metadatas=[{"chunk_index": 8}])
         elif fault == "document":
             collection.update(ids=[key], documents=["changed"], embeddings=VALUES[:1])
+        elif fault == "swapped":
+            # Present, finite and of the right width, yet not what was published.
+            collection.update(ids=[key], embeddings=[[value + 0.125 for value in VALUES[0]]])
         else:
             collection.update(ids=[key], embeddings=[[0.0, 0.0]])
     assert not checks.recheck_vectors(OWNER, current, proof).valid
@@ -402,3 +414,81 @@ def test_unconfigured_first_admission_does_not_create_root(tmp_path, monkeypatch
     monkeypatch.setenv("USER_DB_BASE_DIR", str(base))
     assert checks.read_vector_state(OWNER, [1]) == ({}, {})
     assert not base.exists()
+
+
+@pytest.mark.parametrize("source", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize("change", ["none", "title", "text", "republished", "damaged"])
+def test_later_passes_reuse_the_pin_and_hash_the_text_once(source, published, storage, space, monkeypatch, change):
+    """A second pass may skip the work only while both the journal and the source are unchanged."""
+    db, _, _, payload = source
+    current, proof = published
+    mid = current.media_id
+    adapter = ChromaDBAdapter(VectorStoreConfig(VectorStoreType.CHROMADB, {}, 2, user_id=OWNER))
+    hashed = Mock(side_effect=media.read_vector_snapshot)
+    opened = Mock(side_effect=ChromaDBManager.existing_media_writer)
+
+    async def scenario():
+        first = await adapter.vector_search_snapshot((mid,))
+        assert (hashed.call_count, opened.call_count) == (1, 1)
+        if change == "title":
+            db.apply_media_item_update(media_id=mid, fields={"title": "Renamed"})
+        elif change == "text":
+            db.replace_unvectorized_chunk_snapshot(mid, [{"chunk_text": "revised", "chunk_index": 0}])
+        elif change == "republished":
+            generation = journal.reserve_media_generation(OWNER, storage)
+            binding = ResourceBinding(ResourceScope(DOMAIN, OWNER, RESOURCE), str(uuid4()), 18)
+            again = ResourceAttempt(2, str(uuid4()), "worker", "lease", binding)
+            newer = {**payload, "media_generation": generation}
+            snapshot = media.read_vector_snapshot(db, mid)
+            worker.prepare_publication(again, newer, snapshot, space)
+            worker.publish_vectors(again, newer, snapshot, space, VALUES)
+        elif change == "damaged":
+            check = journal.begin_recheck(OWNER, storage["USER_DB_BASE_DIR"], proof)
+            assert check
+        hashed.reset_mock()
+        opened.reset_mock()
+        if change in ("text", "damaged"):
+            with pytest.raises(VectorSearchUnavailable):
+                await adapter.vector_search_snapshot((mid,), first)
+        else:
+            later = await adapter.vector_search_snapshot((mid,), first)
+            assert (later == first) is (change != "republished")
+        assert hashed.call_count == {"none": 0, "damaged": 0}.get(change, 1)
+        assert opened.call_count == {"republished": 1, "damaged": 1}.get(change, 0)
+        if change == "title":
+            # The refreshed marker counts from here on.
+            assert await adapter.vector_search_snapshot((mid,), later) == first
+            assert hashed.call_count == 1
+
+    with monkeypatch.context() as counting:
+        counting.setattr(media, "read_vector_snapshot", hashed)
+        counting.setattr(ChromaDBManager, "existing_media_writer", opened)
+        counting.setattr(adapter, "_embedding_config", lambda: storage)
+        asyncio.run(scenario())
+
+
+def test_locked_journal_sends_a_later_pass_through_the_guard(published, storage, monkeypatch):
+    """An ordinary write can hold the journal for seconds. Waiting for it must not cost the pinned vectors."""
+    current, _ = published
+    adapter = ChromaDBAdapter(VectorStoreConfig(VectorStoreType.CHROMADB, {}, 2, user_id=OWNER))
+    monkeypatch.setattr(adapter, "_embedding_config", lambda: storage)
+    first = asyncio.run(adapter.vector_search_snapshot((current.media_id,)))
+    path = journal.journal_path(DatabasePaths.resolve_user_chroma_directory(OWNER))
+    read, refused = journal.read_publication_state, []
+    with closing(sqlite3.connect(path, check_same_thread=False, isolation_level=None)) as writer:
+        writer.execute("BEGIN EXCLUSIVE")
+
+        def read_until_released(*args, **kwargs):
+            try:
+                with monkeypatch.context() as impatient:
+                    # SQLite's default wait only delays the same refusal.
+                    impatient.setattr(sqlite3, "connect", partial(sqlite3.connect, timeout=0))
+                    return read(*args, **kwargs)
+            except sqlite3.OperationalError as exc:
+                refused.append(str(exc))
+                writer.execute("ROLLBACK")
+                raise
+
+        monkeypatch.setattr(journal, "read_publication_state", read_until_released)
+        assert asyncio.run(adapter.vector_search_snapshot((current.media_id,), first)) == first
+    assert refused == ["database is locked"]

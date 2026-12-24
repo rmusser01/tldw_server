@@ -19,7 +19,7 @@ import time
 import urllib.parse as _urlparse
 from abc import ABC, abstractmethod
 from collections import OrderedDict
-from collections.abc import Awaitable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import datetime
@@ -691,6 +691,17 @@ class VectorSelection:
     invalidated: bool = False
     diagnostic: dict[str, Any] | None = None
     _text_scores: dict[tuple[str, float], float] = dataclass_field(default_factory=dict, init=False, repr=False)
+
+    @classmethod
+    def for_workspace(cls, workspace_id: str | None, media_ids: Any) -> "VectorSelection | None":
+        """Pin a workspace request that names its sources, even if it names none."""
+        if workspace_id is None or media_ids is None or not is_truthy(os.getenv("WORKSPACE_VECTOR_INDEX_ENABLED")):
+            return None
+        return cls()
+
+    def options(self, hybrid_alpha: float) -> dict[str, Any]:
+        """Retrieval settings every pass of the pinned request shares."""
+        return {"workspace_vector_scope": True, "vector_selection": self, "hybrid_alpha": hybrid_alpha}
 
     def invalidate(self) -> None:
         """Withdraw all hits from a pin which no longer certifies the request."""
@@ -2417,16 +2428,17 @@ class MediaDBRetriever(BaseRetriever):
             )
         return None
 
-    def _uses_selected_chroma(self) -> bool:
-        """Only an enabled workspace needs publication proofs; ordinary vectors have none.
+    def searches_chroma(self) -> bool:
+        """A missing store counts, so a scoped vector miss cannot masquerade as FTS."""
+        return self.vector_store is None or isinstance(self.vector_store, ChromaDBAdapter)
 
-        A missing store counts, so a scoped vector miss cannot masquerade as FTS.
-        """
+    def _uses_selected_chroma(self) -> bool:
+        """Only an enabled workspace needs publication proofs; ordinary vectors have none."""
         return (
             self.config.workspace_vector_scope
             and is_truthy(os.getenv("WORKSPACE_VECTOR_INDEX_ENABLED"))
             and not self.config.require_existing_index
-            and (self.vector_store is None or isinstance(self.vector_store, ChromaDBAdapter))
+            and self.searches_chroma()
         )
 
     @staticmethod
@@ -2523,6 +2535,140 @@ class MediaDBRetriever(BaseRetriever):
             )
         return embeddings
 
+    @staticmethod
+    async def _refreshed_snapshot(
+        store: ChromaDBAdapter, snapshot: VectorSearchSnapshot, selection: VectorSelection | None
+    ) -> VectorSearchSnapshot:
+        """Take a new pin after a change between reads, but only for the same sources and route."""
+        current = await store.vector_search_snapshot(snapshot.allowed_ids)
+        if (
+            current.owner != snapshot.owner or current.allowed_ids != snapshot.allowed_ids
+            or current.space != snapshot.space
+        ):
+            raise VectorSearchUnavailable("media_vector_selection_changed") from None
+        if selection is not None:
+            selection.check(current)
+        return current
+
+    async def _selected_snapshot(
+        self, store: ChromaDBAdapter, ids: tuple[int, ...], selection: VectorSelection | None
+    ) -> VectorSearchSnapshot:
+        """Read the evidence for exactly these sources and hold it to the request's pin."""
+        snapshot = await store.vector_search_snapshot(ids, selection.snapshot if selection else None)
+        if snapshot.owner != str(self.user_id) or snapshot.allowed_ids != ids:
+            raise VectorSearchUnavailable("media_vector_scope_invalid")
+        if selection is not None:
+            selection.check(snapshot)
+        return snapshot
+
+    async def _search_selected(
+        self,
+        store: ChromaDBAdapter,
+        snapshot: VectorSearchSnapshot,
+        selection: VectorSelection | None,
+        query_vector: Any,
+        k: int,
+        where: dict[str, Any] | None,
+    ) -> Any:
+        """Re-resolve after embedding and between reads, including the retry."""
+        if selection is not None:
+            selection.check(snapshot)
+        self._selected_vector_model(snapshot)
+        return await store.search(
+            collection_name=f"user_{snapshot.owner}_media_embeddings",
+            query_vector=query_vector,
+            k=k,
+            filter=where,
+            include_metadata=True,
+            snapshot=snapshot,
+        )
+
+    @staticmethod
+    def _finish_vector_documents(
+        documents: list[Document], snapshot: VectorSearchSnapshot | None, selection: VectorSelection | None
+    ) -> list[Document]:
+        """Finalize every vector result; a workspace's also carry their mode and pin the request."""
+        _finalize_vector_documents(documents)
+        if snapshot is not None:
+            for doc in documents:
+                doc.metadata["retrieval_mode"] = "vector"
+        if snapshot is not None and selection is not None:
+            # Check and pin without yielding: a concurrent variant may have finished first.
+            selection.check(snapshot)
+            selection.snapshot = snapshot
+        return documents
+
+    @staticmethod
+    def _note_unavailable_selection(
+        selection: VectorSelection | None, ids: tuple[int, ...], exc: VectorSearchUnavailable
+    ) -> None:
+        """Withdraw a pin that no longer holds, or say why the sources could not be searched together."""
+        if selection is None:
+            return
+        if selection.snapshot is not None:
+            selection.invalidate()
+        elif ids and exc.args == ("media_vector_space_mixed",):
+            selection.diagnostic = {"code": "media_vector_space_mixed", "media_ids": list(ids)}
+
+    @staticmethod
+    def _merge_hyde_by_parent(
+        base_results: Any, hyde_results: Any, hyde_weight: float, allowed_media_ids: Any
+    ) -> list[Document]:
+        """Keep the best result per parent chunk, ranked."""
+        # Build best-per-parent maps for base and HYDE
+        base_by_parent: dict[str, tuple[float, Any]] = {}
+        for r in base_results:
+            parent = str(r.metadata.get("parent_chunk_id") or r.id)
+            sc = float(r.score)
+            if parent not in base_by_parent or sc > base_by_parent[parent][0]:
+                base_by_parent[parent] = (sc, r)
+
+        hyde_by_parent: dict[str, tuple[float, Any]] = {}
+        for r in hyde_results:
+            parent = str(r.metadata.get("parent_chunk_id") or r.id)
+            sc = min(1.0, float(r.score) + hyde_weight)
+            if parent not in hyde_by_parent or sc > hyde_by_parent[parent][0]:
+                hyde_by_parent[parent] = (sc, r)
+
+        # Combine per parent key
+        chunk_keys = set(base_by_parent.keys()) | set(hyde_by_parent.keys())
+        chunk_docs: list[Document] = []
+        for ck in chunk_keys:
+            base_tuple = base_by_parent.get(ck)
+            hyde_tuple = hyde_by_parent.get(ck)
+            base_sc = base_tuple[0] if base_tuple else 0.0
+            hyde_sc = hyde_tuple[0] if hyde_tuple else 0.0
+            best_sc = max(base_sc, hyde_sc)
+            # Prefer base result's metadata/content when present; else use HYDE
+            src = base_tuple[1] if base_tuple else (hyde_tuple[1] if hyde_tuple else None)
+            if not src:
+                continue
+            d_id = src.metadata.get("media_id", src.id)
+            d = Document(
+                id=d_id,
+                content=src.content,
+                metadata=src.metadata,
+                score=best_sc,
+                source=DataSource.MEDIA_DB,
+            )
+            chunk_docs.append(d)
+
+        # Apply allowed_media_ids filter
+        allowed_set = {int(x) for x in allowed_media_ids} if allowed_media_ids else None
+        if allowed_set is not None:
+            filtered: list[Document] = []
+            for d in chunk_docs:
+                try:
+                    mid = int(str(d.metadata.get("media_id", d.id)))
+                except (TypeError, ValueError):
+                    mid = None
+                if mid is not None and mid in allowed_set:
+                    filtered.append(d)
+            chunk_docs = filtered
+
+        chunk_docs.sort(key=lambda d: d.score, reverse=True)
+        return chunk_docs
+
     async def _retrieve_vector(self, query: str, media_type: Optional[str] = None, **kwargs) -> list[Document]:
         """Retrieve documents using vector search without changing shared defaults.
 
@@ -2552,17 +2698,6 @@ class MediaDBRetriever(BaseRetriever):
         snapshot: VectorSearchSnapshot | None = None
         ids: tuple[int, ...] = ()
 
-        def _finalize_docs(documents: list[Document]) -> list[Document]:
-            _finalize_vector_documents(documents)
-            if snapshot is not None:
-                for doc in documents:
-                    doc.metadata["retrieval_mode"] = "vector"
-            if snapshot is not None and selection is not None:
-                # Check and pin without yielding: a concurrent variant may have finished first.
-                selection.check(snapshot)
-                selection.snapshot = snapshot
-            return documents
-
         try:
             # Allow callers to provide a precomputed query vector (e.g., HyDE)
             provided_vector = kwargs.get("query_vector", self.config.query_vector)
@@ -2574,11 +2709,7 @@ class MediaDBRetriever(BaseRetriever):
                     return []
                 ids = self._selected_vector_ids(kwargs.get("allowed_media_ids"))
                 kwargs["allowed_media_ids"] = ids
-                snapshot = await scoped_store.vector_search_snapshot(ids)
-                if snapshot.owner != str(self.user_id) or snapshot.allowed_ids != ids:
-                    raise VectorSearchUnavailable("media_vector_scope_invalid")
-                if selection is not None:
-                    selection.check(snapshot)
+                snapshot = await self._selected_snapshot(scoped_store, ids, selection)
             elif not vector_store._initialized:
                 await vector_store.initialize()
 
@@ -2767,18 +2898,7 @@ class MediaDBRetriever(BaseRetriever):
                     f = base_filter if base_filter else None
 
                 if snapshot is not None and scoped_store is not None:
-                    # Re-resolve after embedding and between reads, including the retry.
-                    if selection is not None:
-                        selection.check(snapshot)
-                    self._selected_vector_model(snapshot)
-                    return await scoped_store.search(
-                        collection_name=f"user_{snapshot.owner}_media_embeddings",
-                        query_vector=query_vector,
-                        k=k_,
-                        filter=f,
-                        include_metadata=True,
-                        snapshot=snapshot,
-                    )
+                    return await self._search_selected(scoped_store, snapshot, selection, query_vector, k_, f)
 
                 try:
                     # Multi-namespace search when patterns provided
@@ -2822,15 +2942,7 @@ class MediaDBRetriever(BaseRetriever):
                     raise
                 if selection is not None and selection.snapshot is not None:
                     raise
-                current = await scoped_store.vector_search_snapshot(snapshot.allowed_ids)
-                if (
-                    current.owner != snapshot.owner or current.allowed_ids != snapshot.allowed_ids
-                    or current.space != snapshot.space
-                ):
-                    raise VectorSearchUnavailable("media_vector_selection_changed") from None
-                if selection is not None:
-                    selection.check(current)
-                snapshot = current
+                snapshot = await self._refreshed_snapshot(scoped_store, snapshot, selection)
                 base_results, hyde_results = await _read_passes()
 
             if hyde_results is None:
@@ -2856,7 +2968,7 @@ class MediaDBRetriever(BaseRetriever):
                         )
                     )
                 logger.debug(f"Retrieved {len(documents)} documents from vector search (baseline)")
-                return _finalize_docs(documents)
+                return self._finish_vector_documents(documents, snapshot, selection)
 
             # Merge by media (default) or by parent chunk.
             try:
@@ -2924,72 +3036,16 @@ class MediaDBRetriever(BaseRetriever):
                 merged.sort(key=lambda d: d.score, reverse=True)
                 documents = merged[:k]
                 logger.debug(f"Retrieved {len(documents)} documents from vector search (HYDE merged, media-level)")
-                return _finalize_docs(documents)
+                return self._finish_vector_documents(documents, snapshot, selection)
 
-            # Chunk-level merge (by parent_chunk_id)
-            # Build best-per-parent maps for base and HYDE
-            base_by_parent: dict[str, tuple[float, Any]] = {}
-            for r in base_results:
-                parent = str(r.metadata.get("parent_chunk_id") or r.id)
-                sc = float(r.score)
-                if parent not in base_by_parent or sc > base_by_parent[parent][0]:
-                    base_by_parent[parent] = (sc, r)
-
-            hyde_by_parent: dict[str, tuple[float, Any]] = {}
-            for r in hyde_results:
-                parent = str(r.metadata.get("parent_chunk_id") or r.id)
-                sc = min(1.0, float(r.score) + hyde_weight)
-                if parent not in hyde_by_parent or sc > hyde_by_parent[parent][0]:
-                    hyde_by_parent[parent] = (sc, r)
-
-            # Combine per parent key
-            chunk_keys = set(base_by_parent.keys()) | set(hyde_by_parent.keys())
-            chunk_docs: list[Document] = []
-            for ck in chunk_keys:
-                base_tuple = base_by_parent.get(ck)
-                hyde_tuple = hyde_by_parent.get(ck)
-                base_sc = base_tuple[0] if base_tuple else 0.0
-                hyde_sc = hyde_tuple[0] if hyde_tuple else 0.0
-                best_sc = max(base_sc, hyde_sc)
-                # Prefer base result's metadata/content when present; else use HYDE
-                src = base_tuple[1] if base_tuple else (hyde_tuple[1] if hyde_tuple else None)
-                if not src:
-                    continue
-                d_id = src.metadata.get("media_id", src.id)
-                d = Document(
-                    id=d_id,
-                    content=src.content,
-                    metadata=src.metadata,
-                    score=best_sc,
-                    source=DataSource.MEDIA_DB,
-                )
-                chunk_docs.append(d)
-
-            # Apply allowed_media_ids filter
-            allowed_media_ids = kwargs.get("allowed_media_ids")
-            allowed_set = {int(x) for x in allowed_media_ids} if allowed_media_ids else None
-            if allowed_set is not None:
-                filtered: list[Document] = []
-                for d in chunk_docs:
-                    try:
-                        mid = int(str(d.metadata.get("media_id", d.id)))
-                    except (TypeError, ValueError):
-                        mid = None
-                    if mid is not None and mid in allowed_set:
-                        filtered.append(d)
-                chunk_docs = filtered
-
-            chunk_docs.sort(key=lambda d: d.score, reverse=True)
-            documents = chunk_docs[:k]
+            documents = self._merge_hyde_by_parent(
+                base_results, hyde_results, hyde_weight, kwargs.get("allowed_media_ids")
+            )[:k]
             logger.debug(f"Retrieved {len(documents)} documents from vector search (HYDE merged, chunk-level)")
-            return _finalize_docs(documents)
+            return self._finish_vector_documents(documents, snapshot, selection)
 
         except VectorSearchUnavailable as exc:
-            if selection is not None:
-                if selection.snapshot is not None:
-                    selection.invalidate()
-                elif ids and exc.args == ("media_vector_space_mixed",):
-                    selection.diagnostic = {"code": "media_vector_space_mixed", "media_ids": list(ids)}
+            self._note_unavailable_selection(selection, ids, exc)
             return []
         except (ByokResolutionError, ChatAPIError):
             if scoped_store is not None or self.config.require_existing_index or self.credential_runtime is not None:
@@ -5852,6 +5908,36 @@ class ClaimsRetriever(BaseRetriever):
             return {}
 
     # (no second retrieve method inside ClaimsRetriever)
+
+
+@dataclass
+class SelectedSearch:
+    """Search a workspace again after its answer, within the same sources and pinned vectors."""
+
+    retriever: MultiDatabaseRetriever
+    config: RetrievalConfig
+    sources: list[DataSource]
+    media_ids: list[int] | None
+    note_ids: list[str] | None
+    index_namespace: str | None
+    filter: Callable[[list[Document]], list[Document]]
+
+    async def retrieve(self, query: str, limit: int, *, media_only: bool = False) -> list[Document]:
+        """Return only what the request may still use; a changed pin leaves independent text."""
+        documents = await self.retriever.retrieve(
+            query=query,
+            # The retrievers read an empty list of Media as the whole library.
+            sources=[
+                source
+                for source in self.sources
+                if (self.media_ids if source is DataSource.MEDIA_DB else not media_only)
+            ],
+            config=replace(self.config, max_results=limit),
+            index_namespace=self.index_namespace,
+            allowed_media_ids=self.media_ids,
+            allowed_note_ids=self.note_ids,
+        )
+        return self.filter(documents)
 
 
 # ---------------------------------------------------------------------------

@@ -1,6 +1,8 @@
 """Publication proof against the owner's persistent native Chroma store."""
 
+import hashlib
 import json
+import struct
 from dataclasses import asdict, replace
 from datetime import datetime
 
@@ -49,6 +51,7 @@ def test_verify_native_generation(collection):
         "provider": "local",
         "model": "fixture",
         "dimensions": 2,
+        "vector_digest": hashlib.sha256(struct.pack("<2f", 0.1, -0.7)).hexdigest(),
     }
     assert datetime.fromisoformat(result.verified_at).tzinfo is not None
     legacy = asdict(result)
@@ -212,12 +215,44 @@ def test_each_read_path_checks_payload_and_caps_pages(collection, monkeypatch):
             proof.verify_generation(candidate, collection)
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-@pytest.mark.parametrize("bad", [[], [1], [0, 0], [float("nan"), 1], [float("inf"), 2], [1e50, 0], [1e-60, 0]])
+_ZERO_VECTORS = [[0, 0], [1e-60, 0]]
+
+
+@pytest.mark.parametrize(
+    ("bad", "legacy"),
+    [
+        (bad, legacy)
+        for bad in ([], [1], [float("nan"), 1], [float("inf"), 2], [1e50, 0], *_ZERO_VECTORS)
+        for legacy in (False, True)
+        if not (legacy and bad in _ZERO_VECTORS)
+    ],
+)
 def test_reject_bad_or_inconsistent_vectors(bad, legacy):
     candidate = _candidate(legacy=legacy)
     with pytest.raises(ValueError):
         proof.validate_candidate(replace(candidate, embeddings=[[1, 2], bad]))
+
+
+@pytest.mark.parametrize("zero", _ZERO_VECTORS)
+def test_ordinary_indexing_keeps_an_all_zero_vector(tmp_path, monkeypatch, zero):
+    """A blank chunk can embed to zeros. Only a workspace proof needs every vector to rank."""
+    monkeypatch.setenv("CHROMADB_FORCE_STUB", "0")
+    config = {"USER_DB_BASE_DIR": str(tmp_path), "chroma_client_settings": {"backend": "persistent"}}
+    ordinary = _candidate(legacy=True)
+    with ChromaDBManager("43", config) as manager:
+        manager.publish_media_vectors(
+            ordinary.media_id,
+            reserve_media_generation("43", config),
+            texts=ordinary.texts,
+            embeddings=[zero, [0.5, 0.5]],
+            metadatas=ordinary.metadatas,
+            model=ordinary.model,
+        )
+        rows = manager.get_collection("user_43_media_embeddings").get(ids=ordinary.ids, include=["embeddings"])
+    assert dict(zip(rows["ids"], rows["embeddings"].tolist(), strict=True)) == {
+        "media_8_chunk_0": [0.0, 0.0],
+        "media_8_chunk_1": [0.5, 0.5],
+    }
 
 
 @pytest.mark.parametrize("field", ["media_id", "chunk_index", "chunk_id", "embedding_model", "embedding_provider"])

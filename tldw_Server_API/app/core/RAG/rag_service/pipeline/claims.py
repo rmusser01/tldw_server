@@ -94,9 +94,12 @@ def prepare_claims_job(rcfg: RagRunConfig, state: "PipelineState") -> None:
     # Build a per-claim retrieval that uses MultiDatabaseRetriever and hybrid search when available
     async def _retrieve_for_claim(c_text: str, top_k: int = 5):
         if state.latched_optional_provider_failure("per_claim") is not None:
-            return state.result.documents[:top_k] if state.result.documents else []
+            return state.filter_vector_selection(state.result.documents or [])[:top_k]
         try:
             if up.MultiDatabaseRetriever and up.RetrievalConfig:
+                selected = state.selected_search()
+                if selected is not None:
+                    return await selected.retrieve(c_text, top_k)
                 db_paths = state.build_pipeline_db_paths()
                 # Initialize multi retriever scoped to user's databases
                 mdr = state.build_multi_retriever(db_paths)
@@ -143,7 +146,7 @@ def prepare_claims_job(rcfg: RagRunConfig, state: "PipelineState") -> None:
             if rcfg.runtime.credential_runtime is None:
                 raise
             state.latch_optional_provider_failure("per_claim", exc)
-            return state.result.documents[:top_k] if state.result.documents else []
+            return state.filter_vector_selection(state.result.documents or [])[:top_k]
         except (
             AttributeError,
             ConnectionError,
@@ -154,7 +157,7 @@ def prepare_claims_job(rcfg: RagRunConfig, state: "PipelineState") -> None:
             asyncio.TimeoutError,
         ) as e:
             up.logger.debug(f"Per-claim retrieval fallback to base docs due to error: {e}")
-        return state.result.documents[:top_k] if state.result.documents else []
+        return state.filter_vector_selection(state.result.documents or [])[:top_k]
     state._retrieve_for_claim = _retrieve_for_claim
 
 

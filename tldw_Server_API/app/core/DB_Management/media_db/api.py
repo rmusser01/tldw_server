@@ -401,6 +401,11 @@ def read_vector_snapshot(db: MediaDbLike, media_id: int) -> VectorSnapshot:
     return ChunksRepository(unwrap_media_database_like(db)).read_vector_snapshot(media_id)
 
 
+def read_vector_markers(db: MediaDbLike, media_ids: list[int]) -> tuple[tuple[Any, ...], ...]:
+    """Return one comparable row per scoped, active item; equal rows mean unchanged embedding input."""
+    return ChunksRepository(unwrap_media_database_like(db)).read_vector_markers(media_ids)
+
+
 def has_unvectorized_chunks(
     db: MediaDbLike | MediaDbReadLike,
     media_id: int,
@@ -1697,6 +1702,7 @@ __all__ = [
     "OperationOwnedMediaResult",
     "VectorChunk",
     "VectorSnapshot",
+    "read_vector_markers",
     "read_vector_snapshot",
     "confirm_operation_owned_clone_media",
     "create_media_database",

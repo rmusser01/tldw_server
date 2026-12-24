@@ -316,7 +316,12 @@ async def merge_hyde_and_variants(rcfg: RagRunConfig, state: "PipelineState") ->
         try:
             media_retr = state.retriever.retrievers.get(up.DataSource.MEDIA_DB)
             if media_retr and hasattr(media_retr, "retrieve_hybrid"):
-                if state.hyde_query and cast("MediaDBRetriever", media_retr)._uses_selected_chroma():
+                # The shared retriever has no request config, so only the request state knows its scope.
+                if (
+                    state.hyde_query
+                    and state.vector_selection is not None
+                    and cast("MediaDBRetriever", media_retr).searches_chroma()
+                ):
                     hyde_docs = await state.retriever.retrieve(
                         query=state.hyde_query,
                         sources=[up.DataSource.MEDIA_DB],

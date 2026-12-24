@@ -70,6 +70,7 @@ RERUN_KEYWORDS: tuple[str, ...] = (
     "keyword_filter",
     "include_media_ids",
     "include_note_ids",
+    "workspace_id",
     "enable_security_filter",
     "detect_pii",
     "redact_pii",
@@ -135,6 +136,7 @@ RERUN_COMPUTED: dict[str, str] = {
     "enable_post_verification": "False",
     "_adaptive_rerun": "True",
     "enable_claims": "False",
+    "workspace_id": "None if selected is None else workspace_id",
 }
 
 
