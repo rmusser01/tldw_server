@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from hypothesis import given, strategies as st
+from hypothesis import HealthCheck, given, settings, strategies as st
 
 from tldw_Server_API.app.api.v1.endpoints import agent_client_protocol as endpoint
 from tldw_Server_API.app.core.Agent_Client_Protocol.config import ACPRunnerConfig, ACPSandboxConfig
@@ -24,7 +24,7 @@ pytestmark = pytest.mark.unit
 
 
 @pytest.fixture(params=["local", "sandbox"])
-def runner(request, monkeypatch):
+def runner(request, tmp_path, monkeypatch):
     wire = SimpleNamespace(
         rpc_timeout_sec=0,
         call=AsyncMock(return_value=SimpleNamespace(result={"stopReason": "end"})),
@@ -43,10 +43,17 @@ def runner(request, monkeypatch):
     monkeypatch.setattr(client._governance, "validate_change", evaluate)
     monkeypatch.setattr(client, "_resolve_governance_rollout_mode", lambda metadata: "enforce")
     monkeypatch.setattr(client, "_record_governance_check", metric)
-    store = SimpleNamespace(check_and_enforce_budget=AsyncMock(return_value=False))
-    monkeypatch.setattr(endpoint, "get_acp_session_store", AsyncMock(return_value=store))
-    monkeypatch.setattr(endpoint, "_record_acp_prompt", AsyncMock(return_value=None))
-    monkeypatch.setattr(endpoint, "_acp_record_audit_event", Mock())
+    from tldw_Server_API.app.core.DB_Management.ACP_Audit_DB import ACPAuditDB
+
+    store = SimpleNamespace(
+        check_and_enforce_budget=AsyncMock(return_value=False),
+        record_prompt=AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr("tldw_Server_API.app.services.admin_acp_sessions_service._store", store)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.DB_Management.ACP_Audit_DB._audit_db",
+        ACPAuditDB(str(tmp_path / "audit.db")),
+    )
     return client, store, evaluate, metric, wire
 
 
@@ -145,6 +152,7 @@ async def test_large_prompt_does_not_serialize_whole_payload_for_diagnostics(run
     ),
     st.integers(min_value=0, max_value=300),
 )
+@settings(suppress_health_check=[HealthCheck.too_slow])
 def test_summary_is_exact_sorted_json_prefix(payload, limit):
     assert bounded_json_summary(payload, max_chars=limit) == json.dumps(payload, sort_keys=True)[:limit]
 
