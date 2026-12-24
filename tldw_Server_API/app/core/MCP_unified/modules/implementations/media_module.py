@@ -21,6 +21,7 @@ from collections import OrderedDict
 from collections.abc import MutableMapping
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlsplit
@@ -304,7 +305,7 @@ class MediaModule(BaseModule):
             ),
             create_tool_definition(
                 name="search_media",
-                description="Search for media content using keywords or semantic search",
+                description="Search media by keyword, semantic similarity, or a hybrid of both rankings",
                 parameters={
                     "properties": {
                         "query": {
@@ -1360,7 +1361,7 @@ class MediaModule(BaseModule):
         self,
         dbi: MediaDbLike,
         query: str,
-        size: int,
+        fetch_size: int,
         *,
         search_fields: Optional[list[str]],
         media_types: Optional[list[str]],
@@ -1372,8 +1373,6 @@ class MediaModule(BaseModule):
         include_trash: bool,
         include_deleted: bool,
     ) -> tuple[list[dict[str, Any]], int]:
-        fetch_ceiling = int(self.config.settings.get("hybrid_fetch_ceiling", 200))
-        fetch_size = max(1, min(int(size), fetch_ceiling))
         rows, total = search_media(
             dbi,
             search_query=query,
@@ -1441,6 +1440,7 @@ class MediaModule(BaseModule):
         self,
         *,
         query: str,
+        allow_fts_fallback: bool = True,
         limit: int,
         offset: int,
         media_types: Optional[list[str]],
@@ -1466,6 +1466,7 @@ class MediaModule(BaseModule):
                 index_namespace=index_namespace,
                 allowed_media_ids=media_ids_filter,
                 query_vector=query_vector,
+                allow_fts_fallback=allow_fts_fallback,
             )
         except HTTPException as exc:
             from tldw_Server_API.app.core.Embeddings.provider_runtime import is_embeddings_refusal
@@ -1539,8 +1540,10 @@ class MediaModule(BaseModule):
         retriever: Any | None,
         query_vector: Any,
     ) -> tuple[list[dict[str, Any]], int]:
-        fetch_size = limit + offset
-        keyword_rows_all, keyword_total = await asyncio.to_thread(
+        # Growing the candidate window with the offset would let newly discovered
+        # overlaps reorder earlier pages. Use the same bounded heads on every page.
+        fetch_size = max(1, int(self.config.settings.get("hybrid_fetch_ceiling", 200)))
+        keyword_rows, _ = await asyncio.to_thread(
             self._keyword_search_head,
             dbi,
             query,
@@ -1556,9 +1559,10 @@ class MediaModule(BaseModule):
             include_deleted=include_deleted,
         )
 
-        semantic_rows_all, semantic_total = await self._semantic_search(
+        search_vectors = partial(
+            self._semantic_search,
             query=query,
-            limit=max(1, fetch_size),
+            allow_fts_fallback=False,
             offset=0,
             media_types=media_types,
             metadata_filter=metadata_filter,
@@ -1568,34 +1572,41 @@ class MediaModule(BaseModule):
             query_vector=query_vector,
         )
 
-        combined: OrderedDict[Any, dict[str, Any]] = OrderedDict()
-        for row in keyword_rows_all:
-            key = row.get("id")
-            if key is None:
-                continue
-            merged = dict(row)
-            merged.setdefault("score_type", "fts")
-            combined[key] = merged
+        # With no lexical hits, vector ranks cannot be boosted by an overlap.
+        # Keep the smaller page request unless repeated chunks leave gaps.
+        vector_limit = fetch_size if keyword_rows else min(fetch_size, offset + limit)
+        semantic_rows, _ = await search_vectors(limit=vector_limit)
+        combined = self._fuse_hybrid_rows(keyword_rows, semantic_rows)
+        if vector_limit < fetch_size and len(semantic_rows) == vector_limit and len(combined) < vector_limit:
+            semantic_rows, _ = await search_vectors(limit=fetch_size)
+            combined = self._fuse_hybrid_rows(keyword_rows, semantic_rows)
+        return combined[offset : offset + limit], len(combined)
 
-        for row in semantic_rows_all:
-            key = row.get("id")
-            if key is None:
-                continue
-            merged = dict(row)
-            existing = combined.get(key)
-            if existing:
-                if "semantic_score" in merged:
-                    existing["semantic_score"] = merged["semantic_score"]
-                existing["score_type"] = "hybrid"
-            else:
-                combined[key] = merged
+    @staticmethod
+    def _fuse_hybrid_rows(
+        keyword_rows: list[dict[str, Any]], semantic_rows: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """Fuse by reciprocal rank (ADR-053), retaining native MCP scores and keyword-first ties."""
+        scores: dict[str, float] = {}
+        combined: dict[str, dict[str, Any]] = {}
+        for source, rows in (("fts", keyword_rows), ("semantic", semantic_rows)):
+            seen: set[str] = set()
+            for rank, row in enumerate(rows, start=1):
+                if row.get("id") is None:
+                    continue
+                key = str(row["id"])
+                if key in seen:
+                    continue  # Only the highest-ranked chunk for each media item contributes.
+                seen.add(key)
+                scores[key] = scores.get(key, 0.0) + 1.0 / (60 + rank)
+                if key in combined:
+                    combined[key]["score_type"] = "hybrid"
+                    combined[key]["semantic_score"] = row["semantic_score"]
+                else:
+                    combined[key] = {**row, "score_type": source}
 
-        combined_rows = list(combined.values())
-        total_estimate = max(keyword_total, semantic_total, len(combined_rows))
-        paged = combined_rows[offset: offset + limit]
-        for row in paged:
-            row.setdefault("score_type", "hybrid")
-        return paged, total_estimate
+        ordered = sorted(scores, key=scores.__getitem__, reverse=True)
+        return [combined[key] for key in ordered]
 
     async def _get_transcript(
         self,

@@ -433,28 +433,10 @@ def _decode_gmail_base64url(value: str | None) -> str:
 
 
 def _gmail_headers_map(payload: dict[str, Any] | None) -> dict[str, str]:
-    out: dict[str, str] = {}
+    """Keep the first nonblank value per case-insensitive Gmail message or part header."""
     if not isinstance(payload, dict):
-        return out
-    headers = payload.get("headers") or []
-    if not isinstance(headers, list):
-        return out
-    for header in headers:
-        if not isinstance(header, dict):
-            continue
-        key = str(header.get("name") or "").strip().lower()
-        value = str(header.get("value") or "").strip()
-        if not key or not value:
-            continue
-        if key not in out:
-            out[key] = value
-    return out
-
-
-def _gmail_part_headers_map(part: dict[str, Any] | None) -> dict[str, str]:
-    if not isinstance(part, dict):
         return {}
-    headers = part.get("headers")
+    headers = payload.get("headers")
     if not isinstance(headers, list):
         return {}
     out: dict[str, str] = {}
@@ -466,11 +448,6 @@ def _gmail_part_headers_map(part: dict[str, Any] | None) -> dict[str, str]:
         if key and value and key not in out:
             out[key] = value
     return out
-
-
-def _gmail_attachment_disposition(part: dict[str, Any] | None) -> str:
-    headers_map = _gmail_part_headers_map(part)
-    return str(headers_map.get("content-disposition") or "").strip().lower()
 
 
 def _html_to_text(value: str) -> str:
@@ -634,7 +611,7 @@ def _collect_gmail_body_text(payload: dict[str, Any] | None) -> str:
     def _walk(part: dict[str, Any]) -> None:
         mime = str(part.get("mimeType") or "").strip().lower()
         body = part.get("body") if isinstance(part.get("body"), dict) else {}
-        disposition = _gmail_attachment_disposition(part)
+        disposition = _gmail_headers_map(part).get("content-disposition", "").lower()
         filename = str(part.get("filename") or "").strip()
         is_attachment = bool(filename) or ("attachment" in disposition)
         if not is_attachment and mime.startswith("text/"):
@@ -673,12 +650,12 @@ def _collect_gmail_attachments(payload: dict[str, Any] | None) -> list[dict[str,
         body = part.get("body") if isinstance(part.get("body"), dict) else {}
         filename = str(part.get("filename") or "").strip()
         attachment_id = str(body.get("attachmentId") or "").strip()
-        disposition = _gmail_attachment_disposition(part)
+        headers_map = _gmail_headers_map(part)
+        disposition = headers_map.get("content-disposition", "").lower()
         has_attachment_like_disposition = ("attachment" in disposition) or (
             "inline" in disposition and bool(filename or attachment_id)
         )
         if filename or attachment_id or has_attachment_like_disposition:
-            headers_map = _gmail_part_headers_map(part)
             content_type = str(part.get("mimeType") or "").strip().lower() or None
             size_bytes = _safe_int_or_zero(body.get("size"))
             dedupe_key = (

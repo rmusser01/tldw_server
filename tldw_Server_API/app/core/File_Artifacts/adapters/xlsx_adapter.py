@@ -2,8 +2,13 @@ from __future__ import annotations
 
 import re
 import sys
+from contextlib import ExitStack
+from datetime import datetime, timezone
 from io import BytesIO
 from typing import Any, ClassVar
+from zipfile import ZIP_DEFLATED, ZipFile
+
+from loguru import logger
 
 from tldw_Server_API.app.core.exceptions import FileArtifactsError, FileArtifactsValidationError
 from tldw_Server_API.app.core.File_Artifacts.adapters.base import ExportResult, ValidationIssue
@@ -136,6 +141,7 @@ class XlsxAdapter:
             raise FileArtifactsValidationError("unsupported_format")
         try:
             from openpyxl import Workbook
+            from openpyxl.writer.excel import ExcelWriter
         except Exception as exc:
             raise FileArtifactsError("xlsx_export_unavailable", detail="xlsx export backend unavailable") from exc
 
@@ -145,33 +151,60 @@ class XlsxAdapter:
             error = next((issue for issue in self.validate(structured) if issue.level == "error"), None)
             if error is not None:
                 raise FileArtifactsValidationError(error.code)
-        wb = Workbook()
-        default = wb.active
-        if sheets:
-            # Remove default sheet to avoid empty extra sheet when we add custom sheets.
-            wb.remove(default)
-        else:
-            # Ensure there's always at least one worksheet for empty payloads.
-            default.title = "Sheet1"
+        wb = Workbook(write_only=True)
+        try:
+            if not sheets:
+                wb.create_sheet(title="Sheet1")
+            for sheet in sheets:
+                ws = wb.create_sheet(title=sheet["name"])
+                ws.append([self._sanitize_spreadsheet_value(c) for c in sheet["columns"]])
+                for row in sheet["rows"]:
+                    ws.append([self._sanitize_spreadsheet_value(c) for c in row])
+                # Finish the XML stream before opening the next sheet.
+                ws.close()
 
-        for sheet in sheets:
-            name = sheet.get("name") or "Sheet1"
-            ws = wb.create_sheet(title=str(name)[:31])
-            columns = sheet.get("columns") or []
-            rows = sheet.get("rows") or []
-            ws.append([self._sanitize_spreadsheet_value(c) for c in columns])
-            for row in rows:
-                ws.append([self._sanitize_spreadsheet_value(c) for c in row])
+            # Workbook.save closes its ZIP only on success. Own the archive
+            # so it always closes before the buffer, even on a partial write.
+            wb.properties.modified = datetime.now(timezone.utc).replace(tzinfo=None)
+            with BytesIO() as buf:
+                with ZipFile(buf, "w", ZIP_DEFLATED) as archive:
+                    ExcelWriter(wb, archive).write_data()
+                data = buf.getvalue()
+        except BaseException:
+            self._discard_worksheet_files(wb)
+            raise
+        finally:
+            wb.close()
 
-        buf = BytesIO()
-        wb.save(buf)
-        data = buf.getvalue()
         return ExportResult(
             status="ready",
             content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             bytes_len=len(data),
             content=data,
         )
+
+    @staticmethod
+    def _discard_worksheet_files(workbook: Any) -> None:
+        """Release this export's openpyxl temporary XML on interrupted append or save."""
+        # Workbook.close() only closes an archive. openpyxl exposes no public
+        # abort method for write-only sheets, so unwind their streams in order.
+        for sheet in workbook.worksheets:
+            writer = getattr(sheet, "_writer", None)
+            if writer is None:
+                continue
+            try:
+                with ExitStack() as cleanup:
+                    cleanup.callback(writer.cleanup)
+                    if not sheet.closed:
+                        cleanup.callback(writer.close)
+                        rows = getattr(sheet, "_rows", None)
+                        if rows is not None:
+                            rows.close()
+            except FileNotFoundError:
+                # An interrupted save may already have archived and removed this sheet.
+                continue
+            except Exception:  # noqa: BLE001 - keep the original failure and clean up subsequent sheets
+                logger.warning("Failed to discard an interrupted XLSX worksheet")
 
     @staticmethod
     def _sanitize_spreadsheet_value(value: Any) -> Any:
