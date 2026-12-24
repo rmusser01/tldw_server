@@ -249,7 +249,9 @@
             "chunk_language": null,
             "require_existing_index": false,
             "hybrid_alpha": 0.7,
-            "query_vector": null
+            "query_vector": null,
+            "workspace_vector_scope": false,
+            "vector_selection": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -570,7 +572,9 @@
             "chunk_language": null,
             "require_existing_index": false,
             "hybrid_alpha": 0.7,
-            "query_vector": null
+            "query_vector": null,
+            "workspace_vector_scope": false,
+            "vector_selection": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -1232,7 +1236,9 @@
             "chunk_language": null,
             "require_existing_index": false,
             "hybrid_alpha": 0.7,
-            "query_vector": null
+            "query_vector": null,
+            "workspace_vector_scope": false,
+            "vector_selection": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -1641,7 +1647,9 @@
             "chunk_language": null,
             "require_existing_index": false,
             "hybrid_alpha": 0.4,
-            "query_vector": null
+            "query_vector": null,
+            "workspace_vector_scope": false,
+            "vector_selection": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -1698,7 +1706,9 @@
             "chunk_language": null,
             "require_existing_index": false,
             "hybrid_alpha": 0.4,
-            "query_vector": null
+            "query_vector": null,
+            "workspace_vector_scope": false,
+            "vector_selection": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -1755,7 +1765,9 @@
             "chunk_language": null,
             "require_existing_index": false,
             "hybrid_alpha": 0.4,
-            "query_vector": null
+            "query_vector": null,
+            "workspace_vector_scope": false,
+            "vector_selection": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -2104,7 +2116,9 @@
             "chunk_language": null,
             "require_existing_index": false,
             "hybrid_alpha": 0.7,
-            "query_vector": null
+            "query_vector": null,
+            "workspace_vector_scope": false,
+            "vector_selection": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -2217,7 +2231,9 @@
             "chunk_language": null,
             "require_existing_index": false,
             "hybrid_alpha": 0.7,
-            "query_vector": null
+            "query_vector": null,
+            "workspace_vector_scope": false,
+            "vector_selection": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -2274,7 +2290,9 @@
             "chunk_language": null,
             "require_existing_index": false,
             "hybrid_alpha": 0.7,
-            "query_vector": null
+            "query_vector": null,
+            "workspace_vector_scope": false,
+            "vector_selection": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -2614,7 +2632,9 @@
             "chunk_language": null,
             "require_existing_index": false,
             "hybrid_alpha": 0.7,
-            "query_vector": null
+            "query_vector": null,
+            "workspace_vector_scope": false,
+            "vector_selection": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -3133,7 +3153,9 @@
             "chunk_language": null,
             "require_existing_index": false,
             "hybrid_alpha": 0.7,
-            "query_vector": null
+            "query_vector": null,
+            "workspace_vector_scope": false,
+            "vector_selection": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -3816,7 +3838,9 @@
             "chunk_language": null,
             "require_existing_index": false,
             "hybrid_alpha": 0.7,
-            "query_vector": null
+            "query_vector": null,
+            "workspace_vector_scope": false,
+            "vector_selection": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -3887,7 +3911,9 @@
             "chunk_language": null,
             "require_existing_index": false,
             "hybrid_alpha": 0.7,
-            "query_vector": null
+            "query_vector": null,
+            "workspace_vector_scope": false,
+            "vector_selection": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -3941,7 +3967,9 @@
             "chunk_language": null,
             "require_existing_index": false,
             "hybrid_alpha": 0.7,
-            "query_vector": null
+            "query_vector": null,
+            "workspace_vector_scope": false,
+            "vector_selection": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -4080,6 +4108,7 @@
           "keyword_filter": null,
           "include_media_ids": null,
           "include_note_ids": null,
+          "workspace_id": null,
           "enable_security_filter": false,
           "detect_pii": false,
           "redact_pii": false,
@@ -4198,7 +4227,9 @@
             "chunk_language": null,
             "require_existing_index": false,
             "hybrid_alpha": 0.7,
-            "query_vector": null
+            "query_vector": null,
+            "workspace_vector_scope": false,
+            "vector_selection": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -4635,7 +4666,9 @@
             "chunk_language": null,
             "require_existing_index": false,
             "hybrid_alpha": 0.7,
-            "query_vector": null
+            "query_vector": null,
+            "workspace_vector_scope": false,
+            "vector_selection": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -5017,7 +5050,9 @@
             "chunk_language": null,
             "require_existing_index": false,
             "hybrid_alpha": 0.7,
-            "query_vector": null
+            "query_vector": null,
+            "workspace_vector_scope": false,
+            "vector_selection": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -5512,7 +5547,9 @@
             "chunk_language": null,
             "require_existing_index": false,
             "hybrid_alpha": 0.7,
-            "query_vector": null
+            "query_vector": null,
+            "workspace_vector_scope": false,
+            "vector_selection": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -6006,7 +6043,9 @@
             "chunk_language": null,
             "require_existing_index": false,
             "hybrid_alpha": 0.7,
-            "query_vector": null
+            "query_vector": null,
+            "workspace_vector_scope": false,
+            "vector_selection": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -6397,7 +6436,9 @@
             "chunk_language": null,
             "require_existing_index": false,
             "hybrid_alpha": 0.7,
-            "query_vector": null
+            "query_vector": null,
+            "workspace_vector_scope": false,
+            "vector_selection": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -6466,7 +6507,9 @@
             "chunk_language": null,
             "require_existing_index": false,
             "hybrid_alpha": 0.7,
-            "query_vector": null
+            "query_vector": null,
+            "workspace_vector_scope": false,
+            "vector_selection": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -6520,7 +6563,9 @@
             "chunk_language": null,
             "require_existing_index": false,
             "hybrid_alpha": 0.7,
-            "query_vector": null
+            "query_vector": null,
+            "workspace_vector_scope": false,
+            "vector_selection": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -6677,7 +6722,9 @@
             "chunk_language": null,
             "require_existing_index": false,
             "hybrid_alpha": 0.7,
-            "query_vector": null
+            "query_vector": null,
+            "workspace_vector_scope": false,
+            "vector_selection": null
           },
           "source_failures": [],
           "index_namespace": "user_0_media_embeddings",
@@ -6804,7 +6851,9 @@
             "chunk_language": null,
             "require_existing_index": false,
             "hybrid_alpha": 0.7,
-            "query_vector": null
+            "query_vector": null,
+            "workspace_vector_scope": false,
+            "vector_selection": null
           },
           "source_failures": [],
           "index_namespace": "user_0_media_embeddings",
@@ -7329,7 +7378,9 @@
             "chunk_language": null,
             "require_existing_index": false,
             "hybrid_alpha": 0.7,
-            "query_vector": null
+            "query_vector": null,
+            "workspace_vector_scope": false,
+            "vector_selection": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -7852,7 +7903,9 @@
             "chunk_language": null,
             "require_existing_index": false,
             "hybrid_alpha": 0.7,
-            "query_vector": null
+            "query_vector": null,
+            "workspace_vector_scope": false,
+            "vector_selection": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -9071,7 +9124,9 @@
             "chunk_language": null,
             "require_existing_index": false,
             "hybrid_alpha": 0.7,
-            "query_vector": null
+            "query_vector": null,
+            "workspace_vector_scope": false,
+            "vector_selection": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -9136,7 +9191,9 @@
             "chunk_language": null,
             "require_existing_index": false,
             "hybrid_alpha": 0.7,
-            "query_vector": null
+            "query_vector": null,
+            "workspace_vector_scope": false,
+            "vector_selection": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -9563,7 +9620,9 @@
             "chunk_language": null,
             "require_existing_index": false,
             "hybrid_alpha": 0.7,
-            "query_vector": null
+            "query_vector": null,
+            "workspace_vector_scope": false,
+            "vector_selection": null
           },
           "allowed_media_ids": [
             101,
