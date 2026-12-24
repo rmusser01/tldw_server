@@ -213,8 +213,8 @@ def test_import_survives_chroma_evicting_the_source_index(library, monkeypatch):
 
     def evict_before_second_page(self, *args, **kwargs):
         if self.name == SOURCE and kwargs.get("offset") == 2 and not evicted:
-            # The cache is sharded by collection, so fill it until the source is gone.
-            for number in range(200):
+            # The cache has 64 shards, so a new collection evicts the source one time in 64.
+            for number in range(2_000):
                 other = manager.client.create_collection(f"other-{number}")
                 other.add(ids=["x"], embeddings=[[1.0, 2.0]])
                 other.get(include=["embeddings"])

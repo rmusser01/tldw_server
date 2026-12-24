@@ -49,7 +49,7 @@ _CHROMA_PROCESS_PID = os.getpid()
 
 
 def _is_transient_chroma_segment_error(error: BaseException) -> bool:
-    """Return True for Chroma's transient HNSW segment-reader race."""
+    """Return True when this client no longer holds an index that was never saved to disk."""
     message = str(error).lower()
     return "hnsw segment reader" in message and "nothing found on disk" in message
 
