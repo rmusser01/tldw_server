@@ -122,7 +122,8 @@ def test_evidence_reresolution_fails_closed_after_loss(selection, loss):
         selection.rows[2]["owner_user_id"] = 202
     else:
         selection.rows[2]["is_trash"] = True
-    with pytest.raises(ReviewUnavailable):
+    refused = pytest.raises(ReviewUnavailable) if loss == "workspace" else pytest.raises(CannotCheck, match="^source_unavailable$")
+    with refused:
         _resolve(selection)
 
 
