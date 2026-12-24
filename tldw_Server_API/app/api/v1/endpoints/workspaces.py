@@ -846,12 +846,18 @@ def _list_workspace_runtime_bindings_sync(
     include_archived: bool,
     limit: int,
 ) -> list[dict[str, Any]]:
-    """List runtime bindings with synchronous DB work isolated for threadpool use."""
+    """Check workspace visibility before rejecting unsupported binding filters."""
     _require_workspace(db, workspace_id)
+    normalized_kind = _validate_runtime_binding_query_filter(
+        binding_kind, "binding_kind", WORKSPACE_RUNTIME_BINDING_KINDS
+    )
+    normalized_owner = _validate_runtime_binding_query_filter(
+        owner_domain, "owner_domain", WORKSPACE_RUNTIME_BINDING_OWNER_DOMAINS
+    )
     return db.workspace_store.list_workspace_runtime_bindings(
         workspace_id,
-        binding_kind=binding_kind,
-        owner_domain=owner_domain,
+        binding_kind=normalized_kind,
+        owner_domain=normalized_owner,
         include_deleted=include_archived,
         limit=limit,
     )
@@ -1491,23 +1497,12 @@ async def list_workspace_runtime_bindings(
     """List descriptor-only runtime bindings for a workspace."""
     _ = current_user
     try:
-        _require_workspace(db, workspace_id)
-        normalized_kind = _validate_runtime_binding_query_filter(
-            binding_kind,
-            "binding_kind",
-            WORKSPACE_RUNTIME_BINDING_KINDS,
-        )
-        normalized_owner = _validate_runtime_binding_query_filter(
-            owner_domain,
-            "owner_domain",
-            WORKSPACE_RUNTIME_BINDING_OWNER_DOMAINS,
-        )
         bindings = await run_in_threadpool(
             _list_workspace_runtime_bindings_sync,
             db,
             workspace_id,
-            binding_kind=normalized_kind,
-            owner_domain=normalized_owner,
+            binding_kind=binding_kind,
+            owner_domain=owner_domain,
             include_archived=include_archived,
             limit=limit,
         )

@@ -842,7 +842,7 @@ Scrape MCP metrics at `GET /api/v1/mcp/metrics/prometheus` (text exposition form
 Security: The Prometheus endpoint is gated by `RequirePermission(SYSTEM_LOGS)` on `AuthPrincipal` (admin-style principals also pass). Unauthenticated scraping is not supported; use credentials or an auth proxy for Prometheus.
 
 ### Health Checks
-- `/api/v1/mcp/health` - Overall health
+- `/api/v1/mcp/health` - Load-balancer liveness. The built-in server returns 503 before initialization and 200 once initialized. Polling does not trigger module checks. Use `/api/v1/mcp/status` for a refreshed summary.
 - `/api/v1/mcp/modules/health` - Module-specific health
 
 ## ⚙️ Module Runtime Controls
