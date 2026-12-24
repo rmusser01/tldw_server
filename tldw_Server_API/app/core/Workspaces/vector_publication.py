@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
-from contextlib import nullcontext
+import os
+import re
+from contextlib import nullcontext, suppress
 from dataclasses import asdict
 from functools import lru_cache
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from stat import S_ISREG
+from tempfile import TemporaryDirectory, mkstemp
 from typing import Any
+from uuid import uuid4
 
 from tldw_Server_API.app.core import config
 from tldw_Server_API.app.core.DB_Management import media_vector_publication as journal
@@ -26,6 +30,8 @@ from tldw_Server_API.app.core.Jobs.resource_contracts import ResourceAttempt, Re
 from tldw_Server_API.app.core.RAG.rag_service.vector_search_space import resolve_vector_space
 from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.app.core.workspace_vector_contract import DOMAIN, RESOURCE, validate_vector_payload
+
+_RECOVERY_ID_FILE = ".workspace-vector-storage-id"
 
 
 def _storage() -> dict[str, Any]:
@@ -73,6 +79,30 @@ def vector_storage_id() -> str:
     return _probe(
         base, stat.st_dev, stat.st_ino, float(storage.get("chroma_client_settings", {}).get("storage_lock_timeout", 5))
     )
+
+
+def vector_recovery_id() -> str:
+    """Name this storage root for life. Unlike its path, inode or signing key, the name moves with the data."""
+    path = Path(_storage()["USER_DB_BASE_DIR"]).resolve(strict=True) / _RECOVERY_ID_FILE
+    if not os.path.lexists(path):
+        descriptor, temporary = mkstemp(dir=path.parent)  # mode 0600
+        try:
+            with os.fdopen(descriptor, "w") as created:
+                created.write(uuid4().hex)
+                created.flush()
+                os.fsync(created.fileno())
+            # Processes that start together share the first name published, never a partly written one.
+            with suppress(FileExistsError):
+                os.link(temporary, path)
+        finally:
+            os.unlink(temporary)
+    # Never replace an unreadable name. A new one would strand every attempt that carries the old one.
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    with os.fdopen(descriptor, "rb") as stored:
+        name = stored.read(33) if S_ISREG(os.fstat(descriptor).st_mode) else b""
+    if not re.fullmatch(rb"[0-9a-f]{32}", name):
+        raise RuntimeError("vector_storage_unavailable")
+    return name.decode()
 
 
 def _validate(snapshot: VectorSnapshot, space: VectorSpace) -> None:

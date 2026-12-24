@@ -36,7 +36,7 @@ from ..Provider_Credentials import llm_provider_overrides as overrides
 from ..testing import is_truthy
 from .vector_limits import plan_batches
 from .vector_provider import ApprovedRoute, embedding_deployment_revision, resolve_approved_route
-from .vector_publication import preflight_vectors, vector_storage_id
+from .vector_publication import preflight_vectors, vector_recovery_id, vector_storage_id
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,14 +99,14 @@ def vector_deployment_id() -> str:
     storage = vector_storage_id()
     if not isinstance(storage, str) or not storage.strip():
         raise RuntimeError("vector_storage_unavailable")
-    # A key rotation must not strand an already-published attempt. Keep the
-    # journal authority stable while requiring both tags for every paid claim.
-    digest = settings_fingerprint({**identity, "storage": storage})
-    key = derive_hmac_key()
-    storage_tag = hmac.digest(key, b"workspace-vector-journal-v1:" + digest.encode(), "sha256").hex()
-    revision = embedding_deployment_revision()
-    paid_tag = hmac.digest(key, b"workspace-vector-paid-v1:" + revision.encode(), "sha256").hex()
-    return storage_tag[:contract.RECOVERY_TAG_HEX] + paid_tag[contract.RECOVERY_TAG_HEX:]
+    # Settling an interrupted publication needs only the journal that recorded it, so its tag
+    # follows the stored data through a key rotation, a move or a restore. Every paid claim must
+    # also match this exact place, authority, key and provider route.
+    identity.update(storage=storage, revision=embedding_deployment_revision())
+    paid_tag = hmac.digest(
+        derive_hmac_key(), b"workspace-vector-paid-v1:" + settings_fingerprint(identity).encode(), "sha256"
+    ).hex()
+    return vector_recovery_id() + paid_tag[contract.RECOVERY_TAG_HEX:]
 
 
 def _account(owner: int) -> tuple[list[str], list[str]]:
