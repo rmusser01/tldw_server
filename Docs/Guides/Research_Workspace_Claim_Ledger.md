@@ -19,9 +19,9 @@ The native owner of a saved Studio table with Media read access can use **Owner 
 
 5. A contested row can also offer **Compare evidence**. It opens a private comparison of what your sources say about that row. See [Compare what your sources say](Research_Workspace_Compare_Evidence.md).
 
-**When something changes.** Choose **Refresh ledger** to check freshness. Studio also checks when the window regains focus or workspace sources change. If evidence is stale or unavailable, Studio hides passages and decisions. Check source access and run a full recheck. If another tab changed the ledger, read the latest result before deciding again. Reopen a changed saved version or switch back to the owner account if needed.
+**When something changes.** Choose **Refresh ledger** to check freshness. Studio also checks when the window regains focus or workspace sources change. It does this in the background, so a reason you are typing stays. If evidence is stale or unavailable, Studio hides passages and decisions. Check source access and run a full recheck. If the table itself cannot be checked, for example because it has more than 120 rows or two selected sources are the same document, the ledger names the reason. If another tab changed the ledger, read the latest result before deciding again. Reopen a changed saved version or switch back to the owner account if needed.
 
-**If a request is interrupted.** Use **Retry request** in the open ledger to reuse the same operation. After admission, Studio checks the existing job. Closing the viewer stops local polling. The worker can still finish. Reopen the saved table to see installed results. A failed, cancelled or superseded recheck cannot replace the current run.
+**If a request is interrupted.** Use **Retry request** in the open ledger to reuse the same operation. After admission, Studio checks the existing job. A long check keeps running with the ledger on screen. Closing the viewer stops local polling. The worker can still finish. Reopen the saved table to see installed results. A failed, cancelled or superseded recheck cannot replace the current run.
 
 ## Download a private worksheet
 
@@ -36,6 +36,8 @@ The server checks access and freshness again before releasing the file. If the r
 ## Availability
 
 Local tables and generation diagnostics remain read-only. Literature templates, the separate Data Tables product and shared recipient views have different evidence contracts. Studio does not save private ledger responses in the workspace cache or portable history. The server keeps the review history.
+
+An administrator can switch the ledger off for the whole server with `RESEARCH_WORKSPACE_CLAIM_LEDGER_ENABLED=false` and a restart. Saved runs and decisions stay in each owner's database and come back when it is on again.
 
 The Studio host can pass `claimLedgerEnabled={false}` to `StudioPane` to return to the previous detail layout. This changes no stored data or verifier settings. See [backend configuration and limits](../Design/research-workspace-claim-review.md#operating-the-phase-2b-backend) for the required Jobs worker.
 

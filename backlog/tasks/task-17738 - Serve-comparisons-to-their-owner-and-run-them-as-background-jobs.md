@@ -46,6 +46,7 @@ An independent review found nothing critical and six important problems. All six
 Found on the way: on PostgreSQL the worker could not save a result, because closing its connection ended its database operation. Claim Ledger rechecks failed the same way, and both are fixed. Also on PostgreSQL, a savepoint transaction after a plain read in the same operation is never committed, so its write is lost. The private stores no longer use it. Other modules still do: TASK-17739.
 
 Not covered: no real model was used, and Jobs ran on SQLite in every test.
+Branch review 2026-12-23 (Fable): the ten server findings are fixed. The comparison rules are now comparison-v6.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

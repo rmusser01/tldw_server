@@ -26,6 +26,7 @@ The 30 frozen pairs showed which rules to change (TASK-17748), so they are no lo
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Measure the rules comparison-v6. The branch review of 2026-12-23 changed them after run 2, so run 2 (comparison-v5, 8 of 10 conflicts) says nothing certain about them.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

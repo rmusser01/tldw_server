@@ -16,11 +16,11 @@ vi.mock("react-i18next", () => ({
 }))
 
 const BASE = "/api/v1/admin/data-subject-requests"
-const CATEGORIES = ["media_records", "chat_messages", "notes", "audit_events", "embeddings"]
+const CATEGORIES = ["media_records", "chat_messages", "notes", "audit_events", "embeddings", "workspaces"]
 const PREVIEW = {
   requester_identifier: "admin@example.test", resolved_user_id: 1, request_type: "export",
   selected_categories: CATEGORIES,
-  counts: { media_records: 1, chat_messages: 13, notes: 3, audit_events: 26, embeddings: 0 },
+  counts: { media_records: 1, chat_messages: 13, notes: 3, audit_events: 26, embeddings: 0, workspaces: 2 },
   summary: [], coverage_metadata: {}
 }
 const ITEM = {
@@ -146,12 +146,12 @@ describe("DSR intake contract", () => {
     await mountDsr()
     fireEvent.change(screen.getByRole("textbox", { name: "Requester Identifier" }), { target: { value: "1" } })
     await select("Request Type", "Data Export")
-    for (const label of ["Media", "Chats", "Notes", "Audit log", "Embeddings"]) await select("Categories (optional)", label)
+    for (const label of ["Media", "Chats", "Notes", "Audit log", "Embeddings", "Research workspaces"]) await select("Categories (optional)", label)
     fireEvent.click(screen.getByRole("button", { name: /Preview$/ }))
     await screen.findByRole("dialog", { name: "DSR Preview" })
-    expect(requests(`${BASE}/preview`)[0].body).toEqual({ requester_identifier: "1", request_type: "export", categories: ["media_records", "chat_messages", "notes", "audit_events", "embeddings"] })
+    expect(requests(`${BASE}/preview`)[0].body).toEqual({ requester_identifier: "1", request_type: "export", categories: ["media_records", "chat_messages", "notes", "audit_events", "embeddings", "workspaces"] })
     const request = await record()
-    expect(request.body?.categories).toEqual(["media_records", "chat_messages", "notes", "audit_events", "embeddings"])
+    expect(request.body?.categories).toEqual(["media_records", "chat_messages", "notes", "audit_events", "embeddings", "workspaces"])
     expect(request.body?.client_request_id).toEqual(expect.any(String))
     expect(screen.queryByText("Profile", { selector: ".ant-select-item-option-content" })).not.toBeInTheDocument()
   }, 30000)

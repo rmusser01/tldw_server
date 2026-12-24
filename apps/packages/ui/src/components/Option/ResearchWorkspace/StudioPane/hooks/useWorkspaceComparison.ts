@@ -297,18 +297,27 @@ export function useWorkspaceComparison(workspace: string, scope: string) {
         const seen = await client.preflight(sourceIds, signal)
         if (!signal.aborted) setPreview(seen)
       }),
-    start: (draft: Draft) =>
-      perform(async (signal) => {
+    /** "changed" only when the server refused the version: after a lost reply the run may well exist. */
+    start: async (draft: Draft): Promise<"started" | "changed" | "failed"> => {
+      let changed = false
+      const started = await perform(async (signal) => {
         if (!preview) return
         const fingerprint = preview.selection_fingerprint
-        const seen = await client.submit(draft, fingerprint, attemptFor("run", draft, fingerprint).id, signal)
+        const seen = await client
+          .submit(draft, fingerprint, attemptFor("run", draft, fingerprint).id, signal)
+          .catch((error) => {
+            changed = statusOf(error) === 409
+            throw error
+          })
         if (signal.aborted) return
         // Answered. The next press is a new run, even for the same question.
         attempt.current = undefined
         opened.current = undefined
         hide()
         void follow(seen.operation_id, seen.state)
-      }),
+      })
+      return started ? "started" : changed ? "changed" : "failed"
+    },
     stop: () =>
       perform(async (signal) => {
         if (!run) return

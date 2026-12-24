@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react"
+import React, { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import type { GeneratedArtifact, WorkspaceSource } from "@/types/workspace"
 import { reviewableTable } from "@/services/workspace-claim-ledger"
@@ -72,7 +72,23 @@ function OwnerLedger(props: Props & { artifact: GeneratedArtifact; scopeKey: str
 function LedgerView({ artifact, workspaceId, scopeKey, sources, onJump, onCompare, review, units }: Props & {
   review?: ClaimReview; units?: Units
 }) {
-  const { t } = useTranslation(["playground"])
+  const { t, i18n } = useTranslation(["playground"])
+  const heading = useRef<HTMLHeadingElement>(null)
+  // An action disables or replaces its own button. Give the focus back once the ledger can be used again.
+  const pressed = useRef<{ button: HTMLButtonElement; row: HTMLElement | null }>()
+  const busy = !!review?.busy
+  useEffect(() => {
+    const from = pressed.current
+    if (!from) return
+    if (!busy) pressed.current = undefined
+    const at = document.activeElement
+    if (at && at !== document.body && at !== heading.current && at !== from.button) return
+    const usable = from.button.isConnected && !from.button.disabled
+    if (usable && at === from.button) return
+    const next = usable ? from.button : from.row?.querySelector<HTMLButtonElement>("button:not(:disabled)")
+    if (!busy) (next?.isConnected ? next : heading.current)?.focus({ preventScroll: true })
+    else if (!from.button.isConnected) heading.current?.focus({ preventScroll: true })
+  }, [busy])
   const original = useMemo(() => ledgerRows(artifact), [artifact])
   const { view, total } = original
   const snapshot = review?.snapshot
@@ -132,8 +148,12 @@ function LedgerView({ artifact, workspaceId, scopeKey, sources, onJump, onCompar
   const label = (value: keyof typeof claimLabels) => t("playground:ledger." + value, claimLabels[value])
 
   return (
-    <section aria-label={t("playground:ledger.title", "Claim Ledger")} className="min-w-0 space-y-2 text-xs">
-      <h4 className="font-semibold">{t("playground:ledger.title", "Claim Ledger")}</h4>
+    <section aria-label={t("playground:ledger.title", "Claim Ledger")} className="min-w-0 space-y-2 text-xs"
+      onClickCapture={review && (event => {
+        const button = (event.target as Element).closest("button")
+        if (button) pressed.current = { button, row: button.closest("li") }
+      })}>
+      <h4 ref={heading} tabIndex={-1} className="font-semibold">{t("playground:ledger.title", "Claim Ledger")}</h4>
       {view.verdict && <p>{t("playground:ledger.verdict", "Original verdict")} · {view.verdict}</p>}
       {review && <ReviewToolbar review={review} />}
       {(!review || (snapshot && snapshot.state !== "stale")) && <>
@@ -143,7 +163,7 @@ function LedgerView({ artifact, workspaceId, scopeKey, sources, onJump, onCompar
         {!review && <>{" · "}{t("playground:ledger.noReview", "Human review unavailable")}</>}
       </p>
       {live ? <p className="text-text-muted">{t("playground:ledger.latest", "Latest check · Whole rows against selected sources")}</p> : <p className="text-text-muted">
-        {view.generatedAt && <time dateTime={view.generatedAt}>{new Date(view.generatedAt).toLocaleString()} · </time>}
+        {view.generatedAt && <time dateTime={view.generatedAt}>{new Date(view.generatedAt).toLocaleString(i18n?.language)} · </time>}
         {t("playground:ledger.scope", "Checks apply to whole rows. Source freshness unknown.")}
       </p>}
       {!live && (!view.complete || checked !== total) && (
@@ -184,7 +204,7 @@ function LedgerView({ artifact, workspaceId, scopeKey, sources, onJump, onCompar
           <li key={live && row.row ? live.occurrences[row.row - 1].occurrence_id : index} className="space-y-1 rounded border border-border bg-surface p-2 [overflow-wrap:anywhere]">
             <div className="flex flex-wrap items-center gap-2">
               {row.row && onJump
-                ? <button type="button" className="font-medium text-primary underline" onClick={() => { if (row.row) onJump(row.row) }}>
+                ? <button type="button" className="min-h-9 font-medium text-primary underline" onClick={() => { if (row.row) onJump(row.row) }}>
                     {t("playground:ledger.row", "Row {{n}}", { n: row.row })}
                   </button>
                 : <span>{t("playground:ledger.unmapped", "Location unavailable")}</span>}
@@ -199,7 +219,7 @@ function LedgerView({ artifact, workspaceId, scopeKey, sources, onJump, onCompar
               : row.evidence.map((evidence, i) => {
               const source = allowed.get(evidence.docId ?? "")
               return source ? (
-                <button key={i} type="button" className="mr-2 text-primary underline"
+                <button key={i} type="button" className="mr-2 min-h-9 text-primary underline"
                   onClick={event => { trigger.current = event.currentTarget; setSelection({ source, evidence }) }}>
                   {source.title}
                 </button>

@@ -4,6 +4,7 @@ import { MemoryRouter } from "react-router-dom"
 import { beforeEach, expect, it, vi } from "vitest"
 import { rememberCanonicalArtifactWorkspace } from "@/services/workspace-artifact-persistence"
 import { isServicePromptRequestPath } from "@/services/tldw/service-prompt-scope-error"
+import { tldwClient } from "@/services/tldw/TldwApiClient"
 import { useWorkspaceStore } from "@/store/workspace"
 import type { WorkspaceSource } from "@/types/workspace"
 import DisagreementExplorer from "../DisagreementExplorer"
@@ -19,16 +20,21 @@ import {
   uuid
 } from "./comparison-fixture"
 
-const io = vi.hoisted(() => ({ request: vi.fn(), scope: vi.fn() }))
+const io = vi.hoisted(() => ({ request: vi.fn(), scope: vi.fn(), said: vi.fn() }))
 vi.mock("@/services/background-proxy", () => ({
   bgRequest: io.request,
   sanitizeResponseData: (data: unknown) => data
 }))
-vi.mock("@/services/service-prompts", () => ({ loadServicePromptSnapshot: io.scope }))
+vi.mock("@/services/service-prompts", () => ({
+  loadServicePromptSnapshot: io.scope,
+  resolveServicePromptScope: async () => ({ scopeKey: "scope" })
+}))
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (_key: string, fallback: string, params?: Record<string, unknown>) =>
-      fallback.replace(/{{(\w+)}}/g, (_, key) => String(params?.[key]))
+    t: (key: string, fallback: string, params?: Record<string, unknown>) => {
+      io.said(key)
+      return fallback.replace(/{{(\w+)}}/g, (_, name) => String(params?.[name]))
+    }
   })
 }))
 
@@ -190,6 +196,7 @@ it("shows each pair in the order of the sources, whatever order the server used"
   answers[`GET ${one}`] = { ...current, relations }
   await openSaved()
   click("Change label", pair("A", "B"))
+  choose("New label", "unresolved")
   type("Reason", "The groups overlap.")
   click("Save change")
   await waitFor(() => expect(edits()).toHaveLength(1))
@@ -254,6 +261,7 @@ it("moves to the question when a change filters its own pair away", async () => 
   await openSaved()
   choose("Filter by result", "direct_conflict")
   click("Change label", pair("A", "C"))
+  choose("New label", "unresolved")
   type("Reason", "The groups differ.")
   answers[`GET ${one}`] = {
     ...current,
@@ -792,4 +800,118 @@ it("lists earlier changes with their reasons", async () => {
   click("Show history")
   expect(await screen.findByText("Same staff.")).toBeVisible()
   expect(screen.getByText(/Label changed/)).toBeVisible()
+})
+
+it("asks for the source from the place of the passage", async () => {
+  const preview = vi.spyOn(tldwClient, "getWorkspaceSourcePreview").mockRejectedValue(new Error("none"))
+  answers[`GET ${one}`] = {
+    ...current,
+    positions: current.positions.map((p) => ({
+      ...p,
+      passages: p.passages.map((q) => ({ ...q, start: q.start + 9960, end: q.end + 9960 }))
+    }))
+  }
+  await openSaved()
+  const card = within(screen.getByRole("article", { name: "Report B" }))
+  fireEvent.click(card.getAllByLabelText("Open Report B")[0])
+  await waitFor(() => expect(preview).toHaveBeenCalled())
+  expect(preview.mock.calls[0].slice(0, 2)).toEqual(["w", "b"])
+  expect(preview.mock.calls[0][2]).toEqual({ max_chars: 5400, chunk_limit: 0, start_char: 8200 })
+})
+
+it("retries a lost start with the same request, even after the result has arrived", async () => {
+  await openSaved()
+  click("Compare again")
+  click("Check sources")
+  answers[`POST ${root}`] = refuse()
+  fireEvent.click(await screen.findByText("Start comparison", asButton))
+  expect(await screen.findByText(/could not be confirmed/)).toBeVisible()
+  answers[`GET ${one}`] = { ...current, revision: 4, run_id: uuid(3) }
+  fireEvent.focus(window)
+  await waitFor(() => expect(sent("GET", one)).toHaveLength(2))
+  await waitFor(() => expect(button("Start comparison")).toBeEnabled())
+  fireEvent.click(button("Start comparison"))
+  await waitFor(() => expect(sent("POST", root)).toHaveLength(2))
+  const [first, second] = sent("POST", root).map((r) => r.body)
+  expect(second).toEqual(first)
+})
+
+it("keeps a refusal in view beside a form far down the page", async () => {
+  await openSaved()
+  expect(screen.getAllByRole("status")[0]).toHaveClass("sticky", "top-0")
+})
+
+it("drops a filter that no longer has anything to show", async () => {
+  const [A, B, C] = [positionIds.a, positionIds.b, positionIds.c]
+  const two = {
+    ...current,
+    positions: current.positions.map((p) =>
+      p.source_id === "a" ? p : { ...p, scope: { ...p.scope, period: { ...p.scope.period, value: "2024" } } }
+    ),
+    groups: [
+      { id: uuid(21), position_ids: [A], dismissed: false },
+      { id: uuid(22), position_ids: [B, C], dismissed: false }
+    ]
+  }
+  answers[`GET ${one}`] = two
+  await openSaved()
+  choose("Filter by period", "2024")
+  expect(screen.getByText("Showing 2 of 3 findings and 1 of 3 pairs")).toBeVisible()
+  answers[`GET ${one}`] = { ...two, revision: 4, groups: [two.groups[0], { ...two.groups[1], dismissed: true }] }
+  fireEvent.focus(window)
+  expect(await screen.findByText("1 dismissed group")).toBeVisible()
+  expect(screen.getByLabelText("Filter by period")).toHaveValue("")
+  expect(screen.getByText("Showing 1 of 1 findings and 0 of 0 pairs")).toBeVisible()
+})
+
+it("says how many sources fit when too many are chosen", async () => {
+  const many = Array.from({ length: 101 }, (_, i) => ({ ...sources[0], id: "s" + i, title: "Paper " + i, mediaId: i + 1 }))
+  useWorkspaceStore.setState({ sources: many, selectedSourceIds: many.map((source) => source.id) })
+  show()
+  fireEvent.click(await screen.findByText("New comparison", asButton))
+  type("Question", question)
+  expect(button("Check sources")).toBeDisabled()
+  expect(screen.getByText("Choose at most 100 sources.")).toBeVisible()
+  fireEvent.click(screen.getByLabelText("Paper 7"))
+  expect(screen.queryByText("Choose at most 100 sources.")).toBeNull()
+  expect(button("Check sources")).toBeEnabled()
+})
+
+it("never proposes a label of its own when the owner changes one", async () => {
+  await openSaved()
+  click("Change label", pair("A", "B"))
+  type("Reason", "The groups overlap.")
+  expect(screen.getByLabelText("New label")).toHaveValue("")
+  expect(button("Save change")).toBeDisabled()
+  choose("New label", "unresolved")
+  expect(button("Save change")).toBeEnabled()
+})
+
+it("keeps the compared pairs a list", async () => {
+  await openSaved()
+  const group = screen.getByRole("group", { name: "Report A and Report B" })
+  const item = group.closest("li")
+  expect(item).not.toBeNull()
+  expect(item).not.toHaveAttribute("role")
+})
+
+it("counts one in the singular", async () => {
+  answers[`GET ${one}`] = {
+    ...current,
+    skipped_pairs: 1,
+    searches: current.searches.map((search) => (search.source_id === "d" ? { ...search, state: "incomplete", omitted: 1 } : search))
+  }
+  await openSaved()
+  expect(screen.getByText("Search incomplete: 1 possible finding left out")).toBeVisible()
+  expect(screen.getByText("1 pair was not compared because of the limit.")).toBeVisible()
+})
+
+it("drafts the research question in the words of the screen", async () => {
+  await openSaved()
+  click("Preview research")
+  const draft = (await screen.findByLabelText<HTMLTextAreaElement>("Research question")).value
+  expect(draft).toContain("Direct conflict, unknown: definition. Not verified by a person.")
+  expect(io.said).toHaveBeenCalledWith("playground:comparison.dimension.definition")
+  for (const key of ["openPoints", "draftUnknown", "unverified"])
+    expect(io.said).toHaveBeenCalledWith("playground:comparison." + key)
 })

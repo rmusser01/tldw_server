@@ -160,7 +160,7 @@ function useNames(ids: string[], sources: WorkspaceSource[]) {
 type Relation = ComparisonResult["relations"][number]
 type Seed = { question: string; sourceIds: string[] }
 type Setup = Draft & { key: string }
-type Reading = { sourceId: string; excerpt?: string }
+type Reading = { sourceId: string; excerpt?: string; start?: number }
 type Click = React.MouseEvent<HTMLElement>
 type OpenSource = (reading: Reading, event: Click) => void
 type Props = {
@@ -212,7 +212,7 @@ export default function DisagreementExplorer({
   const target = useMemo(
     () =>
       readable && reading
-        ? { title: readable.title, sourceId: readable.id, excerpt: reading.excerpt }
+        ? { title: readable.title, sourceId: readable.id, excerpt: reading.excerpt, start: reading.start }
         : null,
     [readable, reading]
   )
@@ -237,7 +237,8 @@ export default function DisagreementExplorer({
         <p className="text-text-muted">
           {say("private", "Private to you. A suggestion is never an approval of a finding.")}
         </p>
-        <div role="status" className="space-y-1">
+        {/* It stays in view, because a refusal can belong to a form far down the page. */}
+        <div role="status" className={"sticky top-0 z-10 space-y-1 bg-surface" + (run || notice ? " py-2" : "")}>
           {run && <p>{say("running", "Comparing sources…")}</p>}
           {notice ? (
             <p className={notice === "finished" || notice === "ready" ? "" : "text-warn"}>{of("notice", notice)}</p>
@@ -369,12 +370,14 @@ function SetupForm({
   const name = useNames(ids, sources)
   const picked = ids.filter((id) => chosen.includes(id))
   const { preview, busy, run, view } = comparison
+  const [target, setTarget] = useState(initial.target)
   const [refused, setRefused] = useState(false)
-  // After a refusal the owner has been told that something changed, so the next start is a decision on the new version.
-  const target =
-    initial.target && refused && view?.comparison_id === initial.target.comparison_id
-      ? { ...initial.target, expected_revision: view.revision }
-      : initial.target
+  // Only after a refusal has the owner been told that something changed, so the next start is a decision on the new
+  // version. After a lost reply the same request must go out again: a newer version may be its own result.
+  if (refused && target && view?.comparison_id === target.comparison_id) {
+    setRefused(false)
+    setTarget({ ...target, expected_revision: view.revision })
+  }
   // A preview counts only for the exact sources it was made for.
   const seen = preview?.coverage.map((item) => item.source_id).join() === picked.join() ? preview : undefined
   const usable = seen?.coverage.filter((item) => item.state === "usable").length ?? 0
@@ -433,6 +436,11 @@ function SetupForm({
             total: number(ids.length)
           })}
         </legend>
+        {picked.length > MAX_SOURCES && (
+          <p className="text-warn">
+            {say("tooMany", "Choose at most {{limit}} sources.", { limit: number(MAX_SOURCES) })}
+          </p>
+        )}
         {!ids.length && <p>{say("noSources", "Select sources in this workspace first.")}</p>}
         <ul className="max-h-64 space-y-1 overflow-auto">
           {ids.map((id) => (
@@ -511,8 +519,9 @@ function SetupForm({
             className={primary}
             disabled={busy || !!run || !seen.can_run || !modelAvailable || !question.trim()}
             onClick={async () => {
-              if (await comparison.start({ question, scope, sourceIds: picked, target })) onClose()
-              else setRefused(true)
+              const outcome = await comparison.start({ question, scope, sourceIds: picked, target })
+              if (outcome === "started") onClose()
+              else setRefused(outcome === "changed")
             }}
           >
             {say("start", "Start comparison")}
@@ -818,8 +827,8 @@ function Result({
   const { say, of, number } = useText()
   const name = useNames(view.source_ids, sources)
   const { action, begin, busy, reason, marked, setMarked } = change
-  const [filter, setFilter] = useState({ source: "", label: "", period: "", method: "" })
-  const [label, setLabel] = useState<Label>("unresolved")
+  const [wanted, setFilter] = useState({ source: "", label: "", period: "", method: "" })
+  const [label, setLabel] = useState<Label | "">("")
   const at = (id: string) => view.positions.find((position) => position.id === id)!
 
   const rows = useMemo(() => {
@@ -828,6 +837,22 @@ function Result({
     const relations = view.relations.filter((relation) => relation.position_ids.every((id) => visible.has(id)))
     return { positions, relations }
   }, [view])
+  const [periods, methods] = useMemo(
+    () =>
+      (["period", "method"] as const).map((dimension) =>
+        [...new Set(rows.positions.flatMap((position) => position.scope[dimension].value ?? []))].sort()
+      ),
+    [rows]
+  )
+  // A change can take away the last finding with a chosen value. Its filter must not keep hiding the rest.
+  const filter = useMemo(
+    () => ({
+      ...wanted,
+      period: periods.includes(wanted.period) ? wanted.period : "",
+      method: methods.includes(wanted.method) ? wanted.method : ""
+    }),
+    [wanted, periods, methods]
+  )
   const shown = useMemo(() => {
     const fits = new Set(
       rows.positions
@@ -867,14 +892,12 @@ function Result({
   }, [rows, view.source_ids, name, say])
   const relabel = useCallback(
     (relation: Relation, event: Click) => {
-      setLabel(LABELS.find((value) => value !== relation.label)!)
+      setLabel("")
       const pair = relation.position_ids
       begin({ kind: "relabel", at: pair.join(), pair, revision: view.revision }, event)
     },
     [begin, view.revision]
   )
-  const values = (dimension: Dimension) =>
-    [...new Set(rows.positions.flatMap((position) => position.scope[dimension].value ?? []))].sort()
   const count = (value: Label) => rows.relations.filter((relation) => relation.label === value).length
 
   const searches = new Map(view.searches.map((search) => [search.source_id, search]))
@@ -926,9 +949,11 @@ function Result({
                     : search.state === "no_position"
                       ? say("noPosition", "No position found")
                       : search.state === "incomplete"
-                        ? say("incomplete", "Search incomplete: {{n}} possible findings left out", {
-                            n: number(search.omitted)
-                          })
+                        ? search.omitted === 1
+                          ? say("incompleteOne", "Search incomplete: 1 possible finding left out")
+                          : say("incomplete", "Search incomplete: {{n}} possible findings left out", {
+                              n: number(search.omitted)
+                            })
                         : say("found", "{{n}} found", {
                             n: number(view.positions.filter((p) => p.source_id === source_id).length)
                           })}
@@ -942,9 +967,11 @@ function Result({
         </p>
         {view.skipped_pairs > 0 && (
           <p className="text-warn">
-            {say("pairLimit", "{{n}} pairs were not compared because of the limit.", {
-              n: number(view.skipped_pairs)
-            })}
+            {view.skipped_pairs === 1
+              ? say("pairLimitOne", "1 pair was not compared because of the limit.")
+              : say("pairLimit", "{{n}} pairs were not compared because of the limit.", {
+                  n: number(view.skipped_pairs)
+                })}
           </p>
         )}
       </div>
@@ -990,13 +1017,13 @@ function Result({
               "period",
               say("filterPeriod", "Filter by period"),
               say("allPeriods", "All periods"),
-              values("period").map((value) => [value, value])
+              periods.map((value) => [value, value])
             )}
             {select(
               "method",
               say("filterMethod", "Filter by method"),
               say("allMethods", "All methods"),
-              values("method").map((value) => [value, value])
+              methods.map((value) => [value, value])
             )}
           </div>
           <p role="status">
@@ -1092,39 +1119,36 @@ function Result({
             {pairs.map(({ relation, left, right, title }) => {
               const key = relation.position_ids.join()
               return (
-                <li
-                  key={key}
-                  role="group"
-                  aria-label={title}
-                  hidden={!shown.relations.has(relation)}
-                  className={box + " space-y-1"}
-                >
-                  <Pair relation={relation} left={left} right={right} name={name} busy={busy} relabel={relabel} />
-                  {action?.kind === "relabel" && action.at === key && (
-                    <ChangeForm
-                      change={change}
-                      edit={
-                        label === relation.label
-                          ? undefined
-                          : { kind: "relabel", position_ids: action.pair, label, reason }
-                      }
-                    >
-                      <label className="block space-y-1">
-                        <span className="font-medium">{say("newLabel", "New label")}</span>
-                        <select
-                          className={field}
-                          value={label}
-                          onChange={(event) => setLabel(event.target.value as Label)}
-                        >
-                          {LABELS.map((value) => (
-                            <option key={value} value={value} disabled={value === relation.label}>
-                              {say("useLabel", "Use: {{label}}", { label: of("label", value) })}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    </ChangeForm>
-                  )}
+                <li key={key} hidden={!shown.relations.has(relation)}>
+                  <div role="group" aria-label={title} className={box + " space-y-1"}>
+                    <Pair relation={relation} left={left} right={right} name={name} busy={busy} relabel={relabel} />
+                    {action?.kind === "relabel" && action.at === key && (
+                      <ChangeForm
+                        change={change}
+                        edit={
+                          !label || label === relation.label
+                            ? undefined
+                            : { kind: "relabel", position_ids: action.pair, label, reason }
+                        }
+                      >
+                        <label className="block space-y-1">
+                          <span className="font-medium">{say("newLabel", "New label")}</span>
+                          <select
+                            className={field}
+                            value={label}
+                            onChange={(event) => setLabel(event.target.value as Label)}
+                          >
+                            <option value="">{say("chooseLabel", "Choose a label")}</option>
+                            {LABELS.map((value) => (
+                              <option key={value} value={value} disabled={value === relation.label}>
+                                {say("useLabel", "Use: {{label}}", { label: of("label", value) })}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </ChangeForm>
+                    )}
+                  </div>
                 </li>
               )
             })}
@@ -1241,7 +1265,7 @@ const Finding = React.memo(function Finding({
           type="button"
           className="min-h-6 text-primary underline"
           aria-label={say("openSource", "Open {{title}}", { title })}
-          onClick={(event) => openSource({ sourceId: position.source_id, excerpt: passage.snippet }, event)}
+          onClick={(event) => openSource({ sourceId: position.source_id, excerpt: passage.snippet, start: passage.start }, event)}
         >
           {say("open", "Open")}
         </button>
@@ -1326,10 +1350,10 @@ function Next({
   const text = note?.text ?? saved
   const drafting = change.action?.kind === "research"
   // Untouched, the draft follows the comparison. Once edited, it is the owner's own text.
-  const draft = useMemo(() => {
-    const labels = Object.fromEntries(LABELS.map((value) => [value, of("label", value)]))
-    return drafting ? buildComparisonResearchQuery(view, name, labels as Record<Label, string>) : ""
-  }, [drafting, view, name, of])
+  const draft = useMemo(
+    () => (drafting ? buildComparisonResearchQuery(view, name, { say, of }) : ""),
+    [drafting, view, name, say, of]
+  )
   const query = typed.query ?? draft
   const endDraft = () => {
     setQuery(undefined)

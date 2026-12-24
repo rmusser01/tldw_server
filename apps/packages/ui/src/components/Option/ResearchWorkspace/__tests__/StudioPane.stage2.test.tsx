@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ConfigProvider, Modal } from "antd"
 import { bindWorkspaceArtifactOrigin, readWorkspaceArtifactClientPayload, workspaceArtifactDraftPayload } from "@/store/workspace-artifact-codec"
 import type { GeneratedArtifact, WorkspaceSource } from "@/types/workspace"
+import { normalizeResearchWorkspaceCapabilities } from "../research-workspace-capabilities"
 import { StudioPane } from "../StudioPane"
 import { createGroundedClaimVerification } from "./studio-test-fixtures"
 const editIO = vi.hoisted(() => ({ save: vi.fn(), release: vi.fn() }))
@@ -403,12 +404,12 @@ const expandMoreOutputsSection = (container: HTMLElement) => {
   }
 }
 
-const renderSavedOutputs = () => render(
-  <ConfigProvider theme={{ token: { motion: false } }}><StudioPane /></ConfigProvider>
+const renderSavedOutputs = (props: Partial<React.ComponentProps<typeof StudioPane>> = {}) => render(
+  <ConfigProvider theme={{ token: { motion: false } }}><StudioPane {...props} /></ConfigProvider>
 )
 
-const renderStudioPane = () => {
-  const renderResult = renderSavedOutputs()
+const renderStudioPane = (props?: Partial<React.ComponentProps<typeof StudioPane>>) => {
+  const renderResult = renderSavedOutputs(props)
   expandOutputTypesSection(renderResult.container);
   expandGeneratedOutputsSection(renderResult.container);
   return renderResult
@@ -2028,6 +2029,22 @@ describe("StudioPane Stage 2 workflows", () => {
     fireEvent.click(ledger.getAllByRole("button", { name: /Row/ })[0])
     await waitFor(() => expect(screen.getByText("13%").closest("tr")).toHaveFocus())
     expect(mockGenerateResearchWorkspaceArtifact).toHaveBeenCalledTimes(1)
+  }, 60000)
+
+  it("shows no claim ledger for a saved table while the server has it switched off", async () => {
+    workspaceStoreState.generatedArtifacts = [{
+      id: "off", type: "data_table", title: "Table", status: "completed", createdAt: new Date(),
+      content: "| Output |\n| --- |\n| 13% |"
+    }]
+    const claim_ledger = { status: "unavailable", mode: "block", dependencies: [], reason_code: "claim_ledger_disabled" }
+    renderStudioPane({
+      researchWorkspaceCapabilities: normalizeResearchWorkspaceCapabilities({ status: "ready", capabilities: { claim_ledger } })
+    })
+    fireEvent.click(screen.getByRole("button", { name: "View" }))
+    await screen.findByLabelText("Filter table rows", {}, { timeout: 15000 })
+    const details = screen.queryByText("Claims verification, review state & provenance")
+    if (details) fireEvent.click(details)
+    expect(screen.queryByRole("region", { name: "Claim Ledger" })).toBeNull()
   }, 60000)
 
   it("explains rejected table claims without saving a completed artifact", async () => {

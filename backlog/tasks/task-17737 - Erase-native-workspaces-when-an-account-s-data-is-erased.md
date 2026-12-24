@@ -1,7 +1,7 @@
 ---
 id: TASK-17737
 title: Erase native workspaces when an account's data is erased
-status: To Do
+status: Done
 created_date: 2026-12-23 00:28
 labels:
 - research-workspace
@@ -15,28 +15,28 @@ Data subject erasure removes media, chats, notes, embeddings and audit events, b
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 An erasure request removes the owner's workspaces with every private child on SQLite and PostgreSQL.
-- [ ] #2 Other owners' workspaces are untouched.
+- [x] #1 An erasure request removes the owner's workspaces with every private child on SQLite and PostgreSQL.
+- [x] #2 Other owners' workspaces are untouched.
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
-
+The erasure service has a workspaces category. It runs in the owner's own scope, hard-deletes every workspace the account owns with its private children, releases clone reservations and ends shares. Both admin screens offer the category.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-
+Erasure tests on SQLite and PostgreSQL remove the owner's workspaces, ledgers and comparisons and leave another owner's untouched (test_claim_review_store.py, test_dsr_sqlite_erasure_integration.py, test_data_subject_requests_api.py). Admin screen tests cover the new category. Bandit: no new findings. Known limit: the stand-alone admin screen still does not list embeddings, as before.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

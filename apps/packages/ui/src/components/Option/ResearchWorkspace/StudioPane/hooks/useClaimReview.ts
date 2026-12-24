@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { downloadBlob } from "@/utils/download-blob"
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 import {
+  CANNOT_CHECK,
+  type CannotCheck,
   claimLedgerClient,
   type LedgerRow,
   type LedgerSnapshot,
@@ -17,7 +19,9 @@ import { newUuid } from "@/utils/uuid"
 type Client = ReturnType<typeof claimLedgerClient>
 type Job = Awaited<ReturnType<Client["poll"]>>
 type Notice =
+  | CannotCheck
   | "retired"
+  | "offline"
   | "changed"
   | "unavailable"
   | "failed"
@@ -27,11 +31,39 @@ type Notice =
   | "quota"
   | "invalid"
   | "checking"
+  | "still"
   | "installing"
   | "retry"
   | "installed"
 type Request = (signal: AbortSignal) => Promise<void>
-type History = { id: string; earlier: boolean; events: ReviewEvent[]; more: boolean }
+type History = { id: string; revision: number; earlier: boolean; events: ReviewEvent[]; more: boolean }
+type Workspace = Pick<ReturnType<typeof useWorkspaceStore.getState>, "sources" | "selectedSourceIds">
+type Held = { view: LedgerSnapshot; read: Workspace }
+
+const LOST = [401, 403, 404, 412]
+const revisionOf = (view?: LedgerSnapshot) => (view && "revision" in view ? view.revision : -1)
+
+/** Only a missing answer may leave private passages on screen. Every other failure takes them away. */
+function unanswered(error: unknown) {
+  const { status, name } = (error ?? {}) as { status?: number; name?: string }
+  if (status === undefined) return error instanceof TypeError || name === "TimeoutError"
+  return status === 0 || status === 408 || status === 429 || status >= 500
+}
+
+/** A server read can race a local source change. Never show a passage whose source is gone or replaced here. */
+function shown({ view, read }: Held, now: Workspace): LedgerSnapshot {
+  if (view.state !== "current") return view
+  const media = (id: string, { sources, selectedSourceIds }: Workspace) =>
+    selectedSourceIds.includes(id) ? sources.find((source) => source.id === id)?.mediaId : undefined
+  const same = view.occurrences.every((row) =>
+    row.evidence.every(
+      (p) => media(p.source_id, now) !== undefined && media(p.source_id, now) === media(p.source_id, read)
+    )
+  )
+  if (same) return view
+  const { artifact_version_id, ledger_id, run_id, revision } = view
+  return { artifact_version_id, ledger_id, run_id, revision, state: "stale", occurrences: [] }
+}
 
 /** The owner projection lives only for this open table, never in the persisted workspace. */
 export function useClaimReview(
@@ -51,48 +83,54 @@ export function useClaimReview(
     () => JSON.stringify([buildResearchWorkspaceServerSourceSignature(sources), selected, revision]),
     [sources, selected, revision]
   )
-  const [snapshot, setSnapshot] = useState<LedgerSnapshot>()
+  const [held, setHeld] = useState<Held>()
+  // Checked while drawing, so a removed source takes its passages away in the same frame.
+  const snapshot = useMemo(
+    () => held && shown(held, { sources, selectedSourceIds: selected }),
+    [held, sources, selected]
+  )
   const [notice, setNotice] = useState<Notice>()
   const [busy, setBusy] = useState(true)
   const [history, setHistory] = useState<History>()
-  const [confirm, setConfirm] = useState<"full" | LedgerRow>()
+  const [asked, setAsked] = useState<{ what: string; revision: number }>()
+  // A newer ledger ends an open question and an open history: both were about the old one.
+  const confirm = asked?.revision === revisionOf(snapshot) ? asked.what : undefined
   const session = useRef<AbortController | null>(null)
   const running = useRef(false)
+  const reading = useRef<Promise<void> | undefined>(undefined)
   const retry = useRef<Request | undefined>(undefined)
 
   function clear() {
-    setSnapshot(undefined)
-    setConfirm(undefined)
+    setHeld(undefined)
+    setAsked(undefined)
     setHistory(undefined)
   }
 
-  const refresh = useCallback(
-    async (signal: AbortSignal, message?: Notice) => {
-      clear()
-      try {
-        const data = await client.read(signal)
-        if (signal.aborted) return
-        // A server read can race a local source removal or deselection. Never restore that passage.
-        const state = useWorkspaceStore.getState()
-        const available = new Set(state.sources.map((source) => source.id))
-        const selectedIds = new Set(state.selectedSourceIds)
-        if (
-          data.state === "current" &&
-          data.occurrences.some((row) =>
-            row.evidence.some((p) => !available.has(p.source_id) || !selectedIds.has(p.source_id))
-          )
-        ) {
-          setSnapshot({ ...data, state: "stale", occurrences: [] })
-          setNotice(undefined)
-          return
-        }
-        setSnapshot(data)
-        setNotice(message)
-      } catch {
-        if (!signal.aborted) setNotice("unavailable")
-      }
+  /** Every read of the ledger goes through here, so none can skip the check against the local sources. */
+  const read = useCallback(
+    async (signal: AbortSignal) => {
+      const before = useWorkspaceStore.getState()
+      const next = { view: await client.read(signal), read: before }
+      if (signal.aborted) return
+      setHeld(next)
+      return shown(next, useWorkspaceStore.getState())
     },
     [client]
+  )
+
+  const refresh = useCallback(
+    async (signal: AbortSignal, message?: Notice) => {
+      try {
+        await read(signal)
+        if (!signal.aborted) setNotice(message)
+      } catch (error) {
+        if (signal.aborted) return
+        const waiting = unanswered(error)
+        if (!waiting) clear()
+        setNotice(waiting ? "offline" : "unavailable")
+      }
+    },
+    [read]
   )
 
   const run = useCallback(
@@ -101,7 +139,10 @@ export function useClaimReview(
       if (!signal || signal.aborted || running.current) return
       running.current = true
       setBusy(true)
-      setConfirm(undefined)
+      // Wait for a background read, so a press is never lost.
+      if (reading.current) await reading.current
+      if (signal.aborted) return
+      setAsked(undefined)
       setNotice(undefined)
       retry.current = recover
       try {
@@ -109,14 +150,15 @@ export function useClaimReview(
         if (!signal.aborted) retry.current = undefined
       } catch (error) {
         if (signal.aborted) return
-        const status = (error as { status?: number })?.status
+        const { status, details } = (error ?? {}) as { status?: number; details?: { code?: string } }
         if (status === 409 || status === 422 || status === 429) {
           retry.current = undefined
-          await refresh(signal, status === 409 ? "changed" : status === 429 ? "quota" : "invalid")
+          const why = CANNOT_CHECK.find((code) => code === details?.code) ?? "invalid"
+          await refresh(signal, status === 409 ? "changed" : status === 429 ? "quota" : why)
         } else {
-          clear()
-          if (status === 401 || status === 403 || status === 404 || status === 412) retry.current = undefined
-          setNotice(retry.current ? "retry" : "unavailable")
+          if (status && LOST.includes(status)) retry.current = undefined
+          if (!unanswered(error)) clear()
+          setNotice(retry.current ? "retry" : unanswered(error) ? "offline" : "unavailable")
         }
       } finally {
         if (!signal.aborted) {
@@ -132,6 +174,7 @@ export function useClaimReview(
     const controller = new AbortController()
     session.current = controller
     running.current = false
+    reading.current = undefined
     const invalidate = () => {
       controller.abort()
       retry.current = undefined
@@ -145,8 +188,13 @@ export function useClaimReview(
     const stopWorkspace = useWorkspaceStore.subscribe((state) => {
       if (state.workspaceId !== workspace || !state.generatedArtifacts.includes(artifact)) invalidate()
     })
+    // In the background: nothing is disabled or taken down, so the owner keeps their place.
     const focus = () => {
-      if (!retry.current) void run(refresh)
+      if (retry.current || running.current || reading.current || controller.signal.aborted) return
+      const mine = refresh(controller.signal).then(() => {
+        if (reading.current === mine) reading.current = undefined
+      })
+      reading.current = mine
     }
     window.addEventListener("focus", focus)
     void run(refresh)
@@ -171,12 +219,11 @@ export function useClaimReview(
   /** Read the row again first. A comparison starts only from a row that is still contested. */
   function compare(row: LedgerRow, open: (sourceIds: string[]) => void) {
     void run(async (signal) => {
-      const latest = await client.read(signal)
-      if (signal.aborted) return
+      const latest = await read(signal)
+      if (!latest) return
       const found =
         latest.state === "current" &&
         latest.occurrences.find((item) => item.occurrence_id === row.occurrence_id)
-      setSnapshot(latest)
       if (found && found.machine_status === "contested")
         open([...new Set(found.evidence.map((passage) => passage.source_id))])
       else setNotice("changed")
@@ -194,7 +241,7 @@ export function useClaimReview(
   function recheck() {
     if (!snapshot || !confirm) return
     const operation = newUuid()
-    const target = confirm === "full" ? null : confirm.occurrence_id
+    const target = confirm === "full" ? null : confirm
     let base: Awaited<ReturnType<Client["enroll"]>> | undefined =
       snapshot.state === "uninitialized" ? undefined : snapshot
     let admitted = false
@@ -212,9 +259,9 @@ export function useClaimReview(
         if (job.state === "cancelled" || job.state === "canceled") return refresh(signal, "cancelled")
         if (!["queued", "processing", "running", "retrying", "awaiting_installation"].includes(job.state))
           return refresh(signal, "failed")
-        if (attempts >= 60) throw new Error("Check status again.")
-        setNotice(job.state === "awaiting_installation" ? "installing" : "checking")
-        await pause(signal, attempts < 5 ? 1000 : 3000)
+        const waiting = attempts < 30 ? "checking" : "still"
+        setNotice(job.state === "awaiting_installation" ? "installing" : waiting)
+        await pause(signal, attempts < 5 ? 1000 : attempts < 30 ? 3000 : 10_000)
         job = await poll()
       }
     }
@@ -226,7 +273,7 @@ export function useClaimReview(
     const runId = earlier ? row.origin_run_id : snapshot.run_id
     const occurrence = earlier ? row.origin_occurrence_id : row.occurrence_id
     if (!runId || !occurrence) return
-    const prior = next && history ? history.events : []
+    const prior = next && history?.revision === snapshot.revision ? history.events : []
     void run(async (signal) => {
       const page = await client.history(
         snapshot.ledger_id,
@@ -238,6 +285,7 @@ export function useClaimReview(
       if (!signal.aborted)
         setHistory({
           id: row.occurrence_id,
+          revision: snapshot.revision,
           earlier,
           events: [...prior, ...page],
           more: page.length === 100
@@ -250,12 +298,13 @@ export function useClaimReview(
     busy,
     notice,
     confirm,
-    setConfirm,
+    setConfirm: (what?: string) =>
+      setAsked(what === undefined ? undefined : { what, revision: revisionOf(snapshot) }),
     recheck,
     downloadWorksheet,
     decide,
     compare,
-    history,
+    history: history?.revision === revisionOf(snapshot) ? history : undefined,
     loadHistory,
     closeHistory: () => setHistory(undefined),
     refresh: () => void run(refresh),

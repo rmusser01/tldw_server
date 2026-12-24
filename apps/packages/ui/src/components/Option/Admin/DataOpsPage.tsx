@@ -783,7 +783,8 @@ const DsrTab: React.FC<{ onGuardError: (err: any) => void }> = ({ onGuardError }
                   { value: "chat_messages", label: t("settings:adminDataOps.categoryChats", "Chats") },
                   { value: "notes", label: t("settings:adminDataOps.categoryNotes", "Notes") },
                   { value: "audit_events", label: t("settings:adminDataOps.datasetAudit", "Audit log") },
-                  { value: "embeddings", label: t("settings:adminDataOps.categoryEmbeddings", "Embeddings") }
+                  { value: "embeddings", label: t("settings:adminDataOps.categoryEmbeddings", "Embeddings") },
+                  { value: "workspaces", label: t("settings:adminDataOps.categoryWorkspaces", "Research workspaces") }
                 ]}
               />
             </Form.Item>

@@ -10,6 +10,7 @@ export const RESEARCH_WORKSPACE_CAPABILITY_IDS = [
   "image_generation",
   "infographic_generation",
   "evidence_comparison",
+  "claim_ledger",
   "export_download",
   "sync_share"
 ] as const
@@ -122,6 +123,13 @@ export function comparisonsOffered(
 ): boolean {
   const { dependencies, reason_code } = getCapability(payload, "evidence_comparison")
   return dependencies.length > 0 && reason_code !== "comparisons_disabled"
+}
+
+/** An older server has the ledger but does not report it, so only its switch hides it. */
+export function ledgerOffered(
+  payload: ResearchWorkspaceCapabilitiesResponse | null | undefined
+): boolean {
+  return getCapability(payload, "claim_ledger").reason_code !== "claim_ledger_disabled"
 }
 
 export function getArtifactCapabilityId(

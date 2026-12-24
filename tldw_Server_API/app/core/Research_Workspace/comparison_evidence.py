@@ -203,7 +203,7 @@ def resolve_selection(db: Any, media_db: Any, workspace_id: str, source_ids: tup
     policy = digest(
         canonical(
             [
-                "comparison-v5",
+                "comparison-v6",
                 digest(_SYSTEM),
                 digest(_SAME),
                 digest(canonical(_SCHEMA)),

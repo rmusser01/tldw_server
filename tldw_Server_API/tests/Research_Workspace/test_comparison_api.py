@@ -19,7 +19,9 @@ from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaCha
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Research_Workspace import comparison_evidence as evidence
-from tldw_Server_API.tests.DB_Management.test_postgres_nonowner_runtime import migrated_runtime  # noqa: F401 -- pytest fixture
+from tldw_Server_API.tests.DB_Management.test_postgres_nonowner_runtime import (
+    migrated_runtime,  # noqa: F401 -- pytest fixture
+)
 from tldw_Server_API.tests.Research_Workspace.test_claim_review_store import _scope
 from tldw_Server_API.tests.Research_Workspace.test_comparison_evidence import SCOPE, STATED, _item, _reply, _verdict
 

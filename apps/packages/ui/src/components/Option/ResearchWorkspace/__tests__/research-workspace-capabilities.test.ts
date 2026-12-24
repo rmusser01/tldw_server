@@ -3,6 +3,7 @@ import {
   RESEARCH_WORKSPACE_CAPABILITY_IDS,
   buildUnknownResearchWorkspaceCapabilities,
   comparisonsOffered,
+  ledgerOffered,
   getArtifactCapabilityId,
   getCapability,
   isResearchWorkspaceCapabilitiesStale,
@@ -136,5 +137,14 @@ describe("Research Workspace capabilities", () => {
     const evidence_comparison = capability && { ...capability, dependencies: ["source_browse", "llm", "jobs_worker"] }
     const payload = normalizeResearchWorkspaceCapabilities({ status: "ready", capabilities: { evidence_comparison } })
     expect(comparisonsOffered(payload)).toBe(offered)
+  })
+
+  it.each([
+    ["the server switched it off", { status: "unavailable", mode: "block", reason_code: "claim_ledger_disabled" }, false],
+    ["an older server does not report it", undefined, true],
+    ["it is on", { status: "ready", mode: "allow", reason_code: null }, true]
+  ])("offers the claim ledger by its switch alone: %s", (_when, claim_ledger, offered) => {
+    expect(ledgerOffered(normalizeResearchWorkspaceCapabilities({ status: "ready", capabilities: { claim_ledger } }))).toBe(offered)
+    expect(ledgerOffered(undefined)).toBe(true)
   })
 })

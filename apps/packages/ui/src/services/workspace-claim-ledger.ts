@@ -5,6 +5,18 @@ import { withWorkspaceFileAccess } from "@/services/workspace-artifact-audio"
 import { isSavedStudioArtifact, hasWorkspaceArtifactOrigin } from "@/store/workspace-artifact-codec"
 import type { GeneratedArtifact } from "@/types/workspace"
 
+/** Fixed words from the server for a table that a recheck cannot take. */
+export const CANNOT_CHECK = [
+  "no_sources",
+  "too_many_sources",
+  "duplicate_document",
+  "empty_source",
+  "sources_too_large",
+  "too_many_rows",
+  "row_too_long"
+] as const
+export type CannotCheck = (typeof CANNOT_CHECK)[number]
+
 const id = z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/)
 const count = z.int().nonnegative()
 const head = z.object({
@@ -67,7 +79,13 @@ const empty = z.array(z.never()).max(0)
 const snapshot = z.discriminatedUnion("state", [
   z.object({ state: z.literal("uninitialized"), artifact_version_id: z.string(), occurrences: empty }),
   head.extend({ state: z.literal("pending"), run_id: z.null(), occurrences: empty }),
-  head.extend({ state: z.literal("stale"), run_id: id, occurrences: empty }),
+  head.extend({
+    state: z.literal("stale"),
+    run_id: id,
+    occurrences: empty,
+    // A newer server may know more reasons. An unknown one must not take the ledger away.
+    reason: z.enum(CANNOT_CHECK).nullish().catch(null)
+  }),
   head.extend({
     state: z.literal("current"),
     run_id: id,

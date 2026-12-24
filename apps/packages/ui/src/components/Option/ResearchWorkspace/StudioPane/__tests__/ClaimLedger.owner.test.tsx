@@ -14,8 +14,10 @@ vi.mock("@/services/background-proxy", () => ({
   sanitizeResponseData: (data: unknown) => data
 }))
 vi.mock("@/services/service-prompts", () => ({ loadServicePromptSnapshot: io.scope }))
+const language = vi.hoisted(() => ({ value: undefined as string | undefined }))
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
+    i18n: { language: language.value },
     t: (_key: string, fallback: string, params?: Record<string, unknown>) =>
       fallback.replace(/{{(\w+)}}/g, (_, key) => String(params?.[key]))
   })
@@ -72,6 +74,7 @@ const click = (name: string) => fireEvent.click(screen.getByRole("button", { nam
 const sent = () => io.request.mock.calls.map(([request]) => request).filter((r) => r.method === "POST")
 
 beforeEach(() => {
+  language.value = undefined
   const signal = new AbortController().signal
   io.download.mockReset()
   io.scope.mockReset().mockResolvedValue({
@@ -431,4 +434,154 @@ it("discards a late worksheet after switching away from the table", async () => 
     finish("late worksheet")
   })
   expect(io.download).not.toHaveBeenCalled()
+})
+
+const reason = (n: number) => row(n).getByLabelText("Review reason")
+const approved = {
+  ...current,
+  revision: 6,
+  occurrences: [{ ...rows[0], action: "approve", review_version: 1 }, rows[1]]
+}
+
+it("reads again in the background without taking the list, a typed reason or the focus away", async () => {
+  open()
+  await screen.findByText("Live statement")
+  const item = screen.getAllByRole("listitem")[1]
+  reason(2).focus()
+  fireEvent.change(reason(2), { target: { value: "Wrong year" } })
+  let finish!: (value: unknown) => void
+  io.request.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
+  fireEvent.focus(window)
+  await waitFor(() => expect(io.request).toHaveBeenCalledTimes(2))
+  expect(screen.getAllByRole("listitem")[1]).toBe(item)
+  expect(row(1).getByRole("button", { name: "Approve" })).toBeEnabled()
+  await act(async () => finish(current))
+  expect(screen.getAllByRole("listitem")[1]).toBe(item)
+  expect(reason(2)).toHaveValue("Wrong year")
+  expect(reason(2)).toHaveFocus()
+})
+
+it("keeps a press made during a background read", async () => {
+  open()
+  await screen.findByText("Live statement")
+  let finish!: (value: unknown) => void
+  io.request.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
+  fireEvent.focus(window)
+  await waitFor(() => expect(io.request).toHaveBeenCalledTimes(2))
+  io.request.mockResolvedValueOnce({ ...head, revision: 6, event_id: id(6) }).mockResolvedValue(approved)
+  fireEvent.click(row(1).getByRole("button", { name: "Approve" }))
+  await act(async () => finish(current))
+  expect(await screen.findByText("Approved")).toBeVisible()
+  expect(sent()).toHaveLength(1)
+})
+
+it("moves the focus to the row's next control after a decision and keeps other reasons", async () => {
+  io.request
+    .mockResolvedValueOnce(current)
+    .mockResolvedValueOnce({ ...head, revision: 6, event_id: id(6) })
+    .mockResolvedValue(approved)
+  open()
+  await screen.findByText("Live statement")
+  fireEvent.change(reason(1), { target: { value: "Matches the table" } })
+  fireEvent.change(reason(2), { target: { value: "Check later" } })
+  const approve = row(1).getByRole("button", { name: "Approve" })
+  approve.focus()
+  fireEvent.click(approve)
+  await screen.findByText("Approved")
+  await waitFor(() => expect(row(1).getByRole("button", { name: "Reopen" })).toHaveFocus())
+  expect(reason(1)).toHaveValue("")
+  expect(reason(2)).toHaveValue("Check later")
+})
+
+it("ends an open confirmation when the ledger moved on, so nothing stays locked", async () => {
+  open()
+  await screen.findByText("Live statement")
+  fireEvent.click(row(2).getByRole("button", { name: "Recheck row" }))
+  fireEvent.focus(window)
+  await waitFor(() => expect(io.request).toHaveBeenCalledTimes(2))
+  expect(screen.getByRole("button", { name: "Start recheck" })).toBeVisible()
+  io.request.mockResolvedValue(approved)
+  fireEvent.focus(window)
+  expect(await screen.findByText("Approved")).toBeVisible()
+  expect(screen.queryByRole("button", { name: "Start recheck" })).toBeNull()
+  expect(row(2).getByRole("button", { name: "Recheck row" })).toBeEnabled()
+})
+
+it("keeps the list when the server does not answer, but never an answer that does not fit", async () => {
+  open()
+  await screen.findByText("Live statement")
+  io.request.mockRejectedValueOnce({ status: 502 })
+  fireEvent.focus(window)
+  expect(await screen.findByText(/did not answer/)).toBeVisible()
+  expect(screen.getByText("Live statement")).toBeVisible()
+  io.request.mockResolvedValueOnce({ ...current, artifact_version_id: "saved:v1" })
+  fireEvent.focus(window)
+  expect(await screen.findByText(/Owner review unavailable/)).toBeVisible()
+  expect(screen.queryByText("Live statement")).toBeNull()
+})
+
+it("does not compare, or show, a passage whose source has just left the workspace", async () => {
+  const compare = vi.fn()
+  const contested = { ...current, occurrences: [{ ...rows[0], machine_status: "contested" }, rows[1]] }
+  io.request.mockResolvedValue(contested)
+  open({}, compare)
+  const start = await screen.findByRole("button", { name: "Compare evidence" })
+  let finish!: (value: unknown) => void
+  io.request.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
+  fireEvent.click(start)
+  await waitFor(() => expect(io.request).toHaveBeenCalledTimes(2))
+  await act(async () => {
+    useWorkspaceStore.setState({ sources: [], selectedSourceIds: [] })
+    finish(contested)
+  })
+  expect(compare).not.toHaveBeenCalled()
+  expect(screen.queryByText("Live statement")).toBeNull()
+})
+
+it("follows a long recheck to its end with the ledger on screen", async () => {
+  vi.useFakeTimers()
+  try {
+    let polls = 0
+    io.request.mockImplementation(async (request) => {
+      const job = { operation_id: "", job_uuid: id(5), run_id: null as string | null, state: "running" }
+      if (request.method === "POST") return { ...job, operation_id: (job.operation_id = request.body.operation_id) }
+      if (!request.path.includes("/rechecks/")) return current
+      const operation_id = request.path.split("/rechecks/")[1].split("?")[0]
+      return ++polls < 90 ? { ...job, operation_id } : { ...job, operation_id, state: "installed", run_id: id(7) }
+    })
+    open()
+    await act(async () => void (await vi.advanceTimersByTimeAsync(0)))
+    click("Recheck table")
+    click("Start recheck")
+    await act(async () => void (await vi.advanceTimersByTimeAsync(400_000)))
+    expect(polls).toBeGreaterThan(60)
+    expect(polls).toBeLessThan(90)
+    expect(screen.getByText(/Still checking/)).toBeVisible()
+    expect(screen.getByText("Live statement")).toBeVisible()
+    expect(screen.queryByRole("button", { name: "Retry request" })).toBeNull()
+    await act(async () => void (await vi.advanceTimersByTimeAsync(600_000)))
+    expect(screen.getByText(/Recheck installed/)).toBeVisible()
+    expect(sent()).toHaveLength(1)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it("says why this table cannot be checked", async () => {
+  io.request.mockResolvedValueOnce({ ...stale, reason: "too_many_rows" })
+  open()
+  expect(await screen.findByText(/too many rows/i)).toBeVisible()
+  io.request.mockRejectedValueOnce({ status: 422, details: { detail: "No.", code: "empty_source" } })
+  io.request.mockResolvedValue({ ...stale, reason: "empty_source" })
+  click("Recheck table")
+  click("Start recheck")
+  expect(await screen.findByText(/no readable text/i)).toBeVisible()
+  expect(screen.queryByText(/too many rows/i)).toBeNull()
+})
+
+it("writes dates in the language of the app", async () => {
+  language.value = "de-DE"
+  open()
+  await screen.findByText("Live statement")
+  expect(row(1).getByText("Checked " + new Date(time).toLocaleString("de-DE"))).toBeVisible()
 })

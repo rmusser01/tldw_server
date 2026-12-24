@@ -463,21 +463,28 @@ export const buildLiteratureDeepResearchLaunchPath = (
 const COMPARISON_QUERY_LIMIT = 4000
 const COMPARISON_OPEN_PAIRS = 5
 
+type Words = {
+  say: (key: string, fallback: string, values?: Record<string, unknown>) => string
+  of: (kind: "label" | "dimension", value: string) => string
+}
+
 /**
- * Draft a research question from the open points of a private comparison. The owner edits it before it is
- * sent. Both sides keep their source, and the open label keeps its doubt.
+ * Draft a research question from the open points of a private comparison, in the words of the screen. The owner
+ * edits it before it is sent. Both sides keep their source, and the open label keeps its doubt.
  */
 export const buildComparisonResearchQuery = (
   view: ComparisonResult,
   sourceName: (sourceId: string) => string,
-  labels: Record<Label, string>
+  { say, of }: Words
 ): string => {
   const shown = new Set(
     view.groups.flatMap((group) => (group.dismissed ? [] : group.position_ids))
   )
   const statement = (id: string) => {
     const found = view.positions.find((position) => position.id === id)!
-    const caveat = found.limitations ? ` (Limitation: ${found.limitations})` : ""
+    const caveat = found.limitations
+      ? " " + say("draftLimitation", "(Limitation: {{text}})", { text: found.limitations })
+      : ""
     return `${sourceName(found.source_id)}: ${found.assertion}${caveat}`
   }
   const open = view.relations
@@ -488,15 +495,19 @@ export const buildComparisonResearchQuery = (
     )
     .slice(0, COMPARISON_OPEN_PAIRS)
     .map((relation) => {
-      const unknown = relation.unknown.length ? `, unknown: ${relation.unknown.join(", ")}` : ""
+      const what = relation.unknown.map((name) => of("dimension", name).toLocaleLowerCase()).join(", ")
+      const label = of("label", relation.label)
+      const point = what ? say("draftUnknown", "{{label}}, unknown: {{what}}.", { label, what }) : `${label}.`
       const judged =
-        relation.label === relation.machine_label ? "Not verified by a person" : "My own label"
-      return `- ${relation.position_ids.map(statement).join("\n  ")}\n  ${labels[relation.label]}${unknown}. ${judged}.`
+        relation.label === relation.machine_label
+          ? say("unverified", "Not verified by a person.")
+          : say("ownLabel", "My own label.")
+      return `- ${relation.position_ids.map(statement).join("\n  ")}\n  ${point} ${judged}`
     })
   return [
     view.question,
-    view.note ? `What would settle this: ${view.note.text}` : "",
-    open.length ? `Open points in the sources I have:\n${open.join("\n")}` : ""
+    view.note ? say("draftSettle", "What would settle this: {{text}}", { text: view.note.text }) : "",
+    open.length ? `${say("openPoints", "Open points in the sources I have:")}\n${open.join("\n")}` : ""
   ]
     .filter(Boolean)
     .join("\n\n")

@@ -1,5 +1,5 @@
 import React from "react"
-import { fireEvent, render, screen, within } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { MemoryRouter } from "react-router-dom"
 import { describe, expect, it, vi } from "vitest"
 import { workspaceArtifactDraftPayload, readWorkspaceArtifactClientPayload } from "@/store/workspace-artifact-codec"
@@ -96,7 +96,7 @@ describe("read-only ledger", () => {
     open()
     const button = screen.getAllByRole("button", { name: "Study" })[0]
     fireEvent.click(button)
-    expect(await screen.findByText("Exact passage unavailable")).toBeVisible()
+    expect(await screen.findByText("The passage is not in the part of the source shown here.")).toBeVisible()
     expect(screen.queryByText("Private passage")).toBeNull()
     fireEvent.click(screen.getByRole("button", { name: /close/i }))
     expect(button).toHaveFocus()
@@ -128,5 +128,53 @@ describe("read-only ledger", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "Study" })[0])
     expect(await screen.findByText("Source preview unavailable")).toBeVisible()
     expect(screen.queryByText("Private passage")).toBeNull()
+  })
+})
+
+describe("more context in the source drawer", () => {
+  const answer = { workspace_id: "w", source_id: source.id, media_id: 42, content_available: true,
+    snippets: [{ source_id: source.id, media_id: 42, text: "Opening pages", chunk_index: 0 }] }
+  const openDrawer = async () => {
+    preview.mockReset().mockImplementation(async (_w, _s, query: { max_chars: number; chunk_limit: number }) => {
+      if (query.max_chars > 12000 || query.chunk_limit > 10) throw Object.assign(new Error("No"), { status: 422 })
+      return answer
+    })
+    open()
+    fireEvent.click(screen.getAllByRole("button", { name: "Study" })[0])
+    const drawer = within(await screen.findByTestId("workspace-evidence-drawer"))
+    await drawer.findByText("Opening pages")
+    return { drawer, expand: drawer.getByRole("button", { name: "Expand context" }) }
+  }
+
+  it("never asks for more than the server allows, and stops offering more", async () => {
+    const { drawer, expand } = await openDrawer()
+    for (let i = 2; i < 5; i++) {
+      fireEvent.click(expand)
+      expect(drawer.getByText("Opening pages")).toBeVisible()
+      await waitFor(() => expect(preview).toHaveBeenCalledTimes(i))
+    }
+    expect(expand).toBeDisabled()
+    expect(await drawer.findByText("Opening pages")).toBeVisible()
+    expect(preview.mock.lastCall?.[2]).toMatchObject({ max_chars: 12000, chunk_limit: 10 })
+  })
+
+  it("keeps the text when a larger part does not arrive, and tries the same part again", async () => {
+    const { drawer, expand } = await openDrawer()
+    preview.mockRejectedValueOnce(Object.assign(new Error("Busy"), { status: 502 }))
+    fireEvent.click(expand)
+    expect(await drawer.findByText("More of the source could not be loaded. Try again.")).toBeVisible()
+    expect(drawer.getByText("Opening pages")).toBeVisible()
+    fireEvent.click(expand)
+    await waitFor(() => expect(preview).toHaveBeenCalledTimes(3))
+    expect(preview.mock.calls[2][2]).toEqual(preview.mock.calls[1][2])
+    await waitFor(() => expect(drawer.queryByText(/could not be loaded/)).toBeNull())
+  })
+
+  it("takes the text away when access is lost", async () => {
+    const { drawer, expand } = await openDrawer()
+    preview.mockRejectedValueOnce(Object.assign(new Error("Forbidden"), { status: 403 }))
+    fireEvent.click(expand)
+    expect(await drawer.findByText("Source preview unavailable")).toBeVisible()
+    expect(drawer.queryByText("Opening pages")).toBeNull()
   })
 })

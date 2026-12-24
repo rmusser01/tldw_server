@@ -48,15 +48,14 @@ Whether two sources are independent of each other is unknown. Two reports can re
 
 ## Turn it on
 
-For administrators. Set both, then restart:
+For administrators. Set this, then restart:
 
 ```sh
 RESEARCH_WORKSPACE_COMPARISONS_ENABLED=true
-RESEARCH_WORKSPACE_OUTPUT_JOBS_WORKER_ENABLED=true
 ```
 
-- The first shows the feature. The second runs the comparisons. Without it, a comparison stays queued and the screen says so before the start.
+- The Research Workspace output worker runs the comparisons. The server starts it unless you set `RESEARCH_WORKSPACE_OUTPUT_JOBS_WORKER_ENABLED=false` or run workers separately (`TLDW_WORKERS_SIDECAR_MODE=true`). Without it, a comparison stays queued and the screen says so before the start.
 - Comparisons use the provider and model set for Claims (`CLAIMS_VERIFICATION_PROVIDER` and `CLAIMS_VERIFICATION_MODEL`, or else `CLAIMS_LLM_PROVIDER`).
-- **To turn it off**, unset the first setting and restart. Saved comparisons stay in each owner's database and come back when it is on again.
+- **To turn it off**, unset it and restart. Saved comparisons stay in each owner's database and come back when it is on again.
 
 **Release status.** The release rule is at least 9 of 10 true conflicts found and no conflict label on 20 other pairs. A local 30B model found 8 of 10 and gave no false conflict label, so it did not pass. Until a model passes, treat every label as a prompt to read the quotes. The [plan](../superpowers/plans/2026-12-17-disagreement-explorer.md#evaluation-and-release-record) has the details.

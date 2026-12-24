@@ -8,6 +8,18 @@ const button =
   "min-h-9 rounded-md border border-border bg-surface px-2.5 py-1 text-xs font-medium hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50"
 const primary = button + " border-primary text-primary"
 const notices = {
+  no_sources: "This table cannot be checked because no source is selected. Select a source, then recheck.",
+  too_many_sources:
+    "This table cannot be checked with more than 120 selected sources. Deselect some, then recheck.",
+  duplicate_document:
+    "This table cannot be checked because two selected sources are the same document. Deselect one, then recheck.",
+  empty_source:
+    "This table cannot be checked because a selected source has no readable text. Deselect it, then recheck.",
+  sources_too_large:
+    "This table cannot be checked because the selected sources are too large together. Deselect some, then recheck.",
+  too_many_rows: "This table has too many rows to check. The limit is 120.",
+  row_too_long: "A row in this table is too long to check. The limit is 2,000 characters.",
+  offline: "The server did not answer. What you see may be out of date.",
   retired: "Reopen this table in the current workspace to review it.",
   unavailable: "Owner review unavailable. Reopen this saved table or refresh the ledger.",
   changed: "The ledger changed. Check the latest evidence before deciding again.",
@@ -15,6 +27,7 @@ const notices = {
   invalid: "This action is unavailable for the current table or evidence.",
   retry: "The request could not be confirmed. Retry the same request to check its outcome.",
   checking: "Rechecking saved rows…",
+  still: "Still checking. A long table can take several minutes. You can close this and come back later.",
   installing: "Verification finished. Waiting for the ledger to update…",
   installed: "Recheck installed. Review the updated rows.",
   superseded: "Recheck superseded. The table, evidence or review changed.",
@@ -59,7 +72,9 @@ function ConfirmRecheck({ review }: { review: ClaimReview }) {
 
 export function ReviewToolbar({ review }: { review: ClaimReview }) {
   const { t } = useTranslation(["playground"])
-  const { snapshot, notice, busy } = review
+  const { snapshot, busy } = review
+  // The outcome of the owner's own action comes first. Then the reason that the server gives for a stale ledger.
+  const notice = review.notice ?? (snapshot?.state === "stale" ? (snapshot.reason ?? undefined) : undefined)
   const rows = snapshot?.state === "current" ? snapshot.occurrences : []
   return (
     <div className="space-y-2 border-y border-border py-2">
@@ -171,8 +186,14 @@ export function RowReview({
   sources: WorkspaceSource[]
   onCompare?: CompareRow
 }) {
-  const { t } = useTranslation(["playground"])
+  const { t, i18n } = useTranslation(["playground"])
   const [reason, setReason] = useState("")
+  // A saved decision took the reason with it. A decision on another row did not.
+  const [decided, setDecided] = useState(row.review_version)
+  if (decided !== row.review_version) {
+    setDecided(row.review_version)
+    setReason("")
+  }
   const history = review.history?.id === row.occurrence_id ? review.history : undefined
   const supported = row.machine_status === "verified" && !row.issues.length && !!row.evidence.length
   const choices: ReviewAction[] = row.action === "pending" ? ["approve", "flag", "reject"] : ["reopen"]
@@ -201,7 +222,7 @@ export function RowReview({
         <strong>{label(row.action)}</strong>
         <time className="text-text-muted" dateTime={row.checked_at}>
           {t("playground:ledger.checkedAt", "Checked {{date}}", {
-            date: new Date(row.checked_at).toLocaleString()
+            date: new Date(row.checked_at).toLocaleString(i18n?.language)
           })}
         </time>
         {row.origin_run_id && !row.review_version && (
@@ -215,7 +236,7 @@ export function RowReview({
         value={reason}
         maxLength={1000}
         placeholder={t("playground:ledger.reasonHint", "Reason (required to flag)")}
-        disabled={disabled}
+        disabled={!!review.confirm}
         onChange={(event) => setReason(event.target.value)}
       />
       <div className="flex flex-wrap gap-2">
@@ -232,7 +253,12 @@ export function RowReview({
             {t("playground:ledger.action." + choice, actions[choice])}
           </button>
         ))}
-        <button type="button" className={button} disabled={disabled} onClick={() => review.setConfirm(row)}>
+        <button
+          type="button"
+          className={button}
+          disabled={disabled}
+          onClick={() => review.setConfirm(row.occurrence_id)}
+        >
           {t("playground:ledger.target", "Recheck row")}
         </button>
         {onCompare && row.machine_status === "contested" && (
@@ -271,7 +297,7 @@ export function RowReview({
           </button>
         )}
       </div>
-      {review.confirm === row && <ConfirmRecheck review={review} />}
+      {review.confirm === row.occurrence_id && <ConfirmRecheck review={review} />}
       {history && (
         <div className="space-y-2 rounded bg-surface2 p-2">
           <strong>
@@ -285,7 +311,9 @@ export function RowReview({
           {history.events.map((event) => (
             <div key={event.event_id}>
               {label(event.action)} ·{" "}
-              <time dateTime={event.decided_at}>{new Date(event.decided_at).toLocaleString()}</time>
+              <time dateTime={event.decided_at}>
+                {new Date(event.decided_at).toLocaleString(i18n?.language)}
+              </time>
               {event.reason && <p className="whitespace-pre-wrap">{event.reason}</p>}
             </div>
           ))}

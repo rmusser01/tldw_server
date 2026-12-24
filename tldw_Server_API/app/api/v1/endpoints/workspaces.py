@@ -2409,6 +2409,7 @@ async def get_source_preview(
     source_id: str,
     max_chars: int = Query(default=3000, ge=1, le=12000),
     chunk_limit: int = Query(default=3, ge=0, le=10),
+    start_char: int = Query(default=0, ge=0, description="Where the text excerpt starts, such as at a cited passage."),
     version_number: int | None = Query(default=None, ge=1),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     media_db: Any | None = Depends(try_get_media_db_for_user),
@@ -2443,6 +2444,7 @@ async def get_source_preview(
         max_chars=max_chars,
         chunk_limit=chunk_limit,
         version_number=version_number,
+        start_char=start_char,
     )
     if version_number is not None and not payload["content_available"]:
         raise HTTPException(status_code=404, detail="Workspace source document version unavailable")

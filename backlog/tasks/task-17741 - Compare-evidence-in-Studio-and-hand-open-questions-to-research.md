@@ -46,6 +46,7 @@ run_local_ci.py --fast stops on this machine for two reasons that are not in the
 Not done here:
 - No real model has been measured, and the five-person check has not taken place (step 4.6 of the plan). The switch stays off.
 - PostgreSQL was not part of the browser runs. The Stage 3 tests cover the store there.
+Branch review 2026-12-23 (Fable): the comparison screen and source drawer findings are fixed, each with a test that failed on the old code. The drawer opens at the cited passage through the preview route's new start_char, and notices stay in view.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

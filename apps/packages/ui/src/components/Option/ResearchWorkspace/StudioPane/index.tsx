@@ -120,6 +120,7 @@ import {
   getCapability,
   getCapabilityCopy,
   comparisonsOffered,
+  ledgerOffered,
   type ResearchWorkspaceCapabilityId,
   type ResearchWorkspaceCapabilityMode,
   type ResearchWorkspaceCapabilitiesResponse
@@ -1815,7 +1816,7 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
         content: renderArtifactModalContent(
           <DataTableArtifactViewer title={artifact.title} content={artifact.content}
             renderDetails={jump => withProvenanceDisclosure(null,
-              claimLedgerEnabled && workspaceId && (!artifact.ownerScope || artifact.ownerScope === "user") && !artifact.templateId
+              claimLedgerEnabled && ledgerOffered(researchWorkspaceCapabilities) && workspaceId && (!artifact.ownerScope || artifact.ownerScope === "user") && !artifact.templateId
                 ? <SavedTableLedger artifact={artifact} workspaceId={workspaceId} onJump={jump} comparisons={comparisons} />
                 : undefined
             )} />,
