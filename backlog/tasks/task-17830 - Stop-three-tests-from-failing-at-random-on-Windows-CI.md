@@ -37,7 +37,7 @@ Also covers test_process_creation_is_bounded_by_analyzer_local_timeout, which fa
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-A Claims autouse fixture stops the shared rebuild worker after each test, waits for its thread to end, and drops it. The arXiv pacing floor is 0.1 s for a 0.15 s interval, which allows for coarse clocks and still catches missing pacing. The persona Parakeet tests load the app config before their timed waits start.
+A Claims autouse fixture stops the shared rebuild worker after each test, waits for its thread to end, and drops it. The arXiv pacing floor is 0.1 s for a 0.15 s interval, which allows for coarse clocks and still catches missing pacing. The persona Parakeet tests load the app config before their timed waits start. A fourth test, the preflight process-creation timeout, failed the same way on Ubuntu; its outer guard is now 5 seconds, so a stalled runner can't beat the adapter's own limit.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
