@@ -35,6 +35,7 @@ try:
 except ImportError:  # pragma: no cover - defensive fallback for future pydantic changes
     _pydantic_encoder = None
 
+from ..jsonrpc_limits import jsonrpc_batch_limit_error
 from .runtime import GatewayPolicyDenied, GatewayRequestContext, GatewayRuntime
 from .external_runtime import GatewayExternalRuntimeError
 
@@ -444,6 +445,8 @@ async def handle_jsonrpc(
     if isinstance(payload, list):
         if not payload:
             return jsonrpc_error(INVALID_REQUEST, "Batch request must not be empty", None)
+        if error := jsonrpc_batch_limit_error(len(payload)):
+            return jsonrpc_error(INVALID_REQUEST, error, None)
         responses: list[GatewayJSONRPCResponse] = []
         for item in payload:
             response = await handle_single_jsonrpc(

@@ -117,6 +117,18 @@ choice fails the step and the report with `real_llm_invalid_response`.
 A successful step reports completion metadata only. Without provider
 configuration the step is skipped, including in strict mode.
 
+### JSON-RPC batch limits
+
+Set `MCP_MAX_BATCH_ITEMS` to an integer from 1 through 1000 for the legacy HTTP,
+WebSocket and line-based stdio gateway. The default is 100, including when the
+setting is invalid. Every array member counts, including notifications. An
+oversized array produces one JSON-RPC error with code `-32600` and a null ID
+before any member runs. Split large requests into smaller arrays. Accepted
+notification-only batches remain silent (HTTP 204).
+
+Strict stdio uses its own `GatewayLimits.max_batch_items` and the negotiated
+revision's batch policy.
+
 ### Embed The Strict Stdio Server
 
 The public `mcp_unified.gateway` API supports these exact protocol profiles:
