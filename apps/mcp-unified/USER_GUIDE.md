@@ -405,6 +405,21 @@ recommended, then check `policy_document.allowed_tools`, path grants, external
 server registration, credential grants, and approval/session state. Use
 `patch-profile` for small policy updates after creation.
 
+### Concurrent gateway edits
+
+A PATCH to a profile, credential grant, or external server applies only to the
+document the gateway read and validated. If another edit wins, HTTP 409 with
+`profile_patch_conflict`, `credential_grant_patch_conflict`, or
+`external_server_patch_conflict` means the gateway did not apply your change.
+Reload the resource and review the current values before retrying your patch.
+A retry runs validation and any applicable governance checks again. A deleted
+resource stays deleted.
+
+Injected management stores must accept the keyword-only `expected` document
+on `upsert_profile`, `upsert_grant`, and `update_server` where implemented.
+When supplied, compare and update atomically and raise `GatewayPatchConflictError`
+if the expected revision has changed. Never insert a missing row in this mode.
+
 ### Profile Tooling Discovery
 
 `list-presets` includes compact tooling discovery metadata for role presets.
@@ -1007,8 +1022,18 @@ mcp-unified-gateway import-config \
   --config ./gateway.json
 ```
 
-Snapshots preserve profile, assignment, external server, and credential grant
-metadata. They do not store secret values.
+Snapshots preserve profiles, the effective global default, external servers,
+and credential grant metadata. They do not store secret values.
+
+Export uses the same enabled global default as the running gateway. The most
+recently updated assignment wins, with the lowest ID breaking ties. Export
+writes a copy under the required snapshot ID `gateway-default` and leaves the
+stored ID unchanged. If no global default is active, the exported
+`default_assignment` is null.
+
+Import checks references before writing. A profile or server in the snapshot
+takes precedence over the stored version. Both dry runs and imports look up
+only referenced profiles and servers missing from the snapshot, once per ID.
 
 ## 7. Use Remote Runtime Commands
 

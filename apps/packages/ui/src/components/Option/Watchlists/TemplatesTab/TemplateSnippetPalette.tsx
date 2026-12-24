@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react"
-import { Button, Input, Tag } from "antd"
+import { Button, Input } from "antd"
+import { Badge } from "@/components/ui/primitives"
 import { useTranslation } from "react-i18next"
 
 export interface TemplateSnippet {
@@ -120,6 +121,7 @@ export const TemplateSnippetPalette: React.FC<TemplateSnippetPaletteProps> = ({ 
   return (
     <div className="space-y-3" data-testid="template-snippet-palette">
       <Input
+        aria-label={t("watchlists:templates.snippets.searchPlaceholder", "Search snippets…")}
         placeholder={t("watchlists:templates.snippets.searchPlaceholder", "Search snippets…")}
         value={search}
         onChange={(e) => setSearch(e.target.value)}
@@ -131,7 +133,7 @@ export const TemplateSnippetPalette: React.FC<TemplateSnippetPaletteProps> = ({ 
           <div key={cat}>
             <div className="text-xs font-semibold text-text-muted mb-1">
               {t(`watchlists:templates.snippets.categories.${cat.toLowerCase()}`, cat)}{" "}
-              <Tag className="ml-1">{grouped[cat].length}</Tag>
+              <Badge variant="secondary" size="sm" className="ms-1">{grouped[cat].length}</Badge>
             </div>
             <div className="space-y-1 ml-1">
               {grouped[cat].map((s) => (
@@ -141,7 +143,7 @@ export const TemplateSnippetPalette: React.FC<TemplateSnippetPaletteProps> = ({ 
                 >
                   <div className="min-w-0 flex-1">
                     <div className="text-xs font-medium">{s.label}</div>
-                    <div className="text-[11px] text-text-muted">{s.description}</div>
+                    <div className="text-xs text-text-muted">{s.description}</div>
                   </div>
                   <Button
                     size="small"

@@ -18,6 +18,7 @@ from mcp_unified.interfaces.storage import (
     ExternalRegistryStore,
     ExternalRegistryStoreUnavailableError,
     ExternalServerAlreadyExistsError,
+    GatewayPatchConflictError,
 )
 from mcp_unified.storage.models import AuditEvent, ExternalServerDefinition
 
@@ -258,7 +259,19 @@ class GatewayExternalRegistryManager:
             deep=True,
         )
         try:
-            stored = await self.external_registry_store.update_server(updated)
+            stored = await self.external_registry_store.update_server(updated, expected=server)
+        except GatewayPatchConflictError as exc:
+            await self._audit_expected_failure(
+                "external_server.patch_failed",
+                reason_code="external_server_patch_conflict",
+                server_id=normalized_server_id,
+                target_id=normalized_server_id,
+            )
+            raise self._error(
+                "External server changed during patch. Reload and retry.",
+                reason_code="external_server_patch_conflict",
+                server_id=normalized_server_id,
+            ) from exc
         except ExternalRegistryStoreUnavailableError as exc:
             await self._audit_expected_failure(
                 "external_server.patch_failed",

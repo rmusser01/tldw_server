@@ -9,6 +9,7 @@ allow/deny/ask rules) — this module does not re-implement domain policy.
 
 from __future__ import annotations
 
+import asyncio
 import codecs
 import html as html_lib
 import re
@@ -417,7 +418,8 @@ class WebFetchModule(WebToolBase):
             )
 
         try:
-            content, title = self._extract(response, fmt)
+            # Decode and parse the bounded body together. Keep cache updates on the loop.
+            content, title = await asyncio.to_thread(self._extract, response, fmt)
         except WebToolError as exc:
             logger.bind(
                 stage="web.fetch",
