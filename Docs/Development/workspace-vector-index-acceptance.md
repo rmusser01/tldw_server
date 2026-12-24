@@ -99,6 +99,8 @@ and the run's `apps/tldw-frontend/.next-live-tier-vector-*`.
   `workspaces.sources.index` plus write access to the recipient-owned
   copy for indexing. Do not grant an administrator role. Revocation must
   take effect again at execution. No background indexing on clone.
+  Indexing commands need a signed-in session. API keys that belong to an
+  account are refused, whatever their scope or the account's permissions.
 - Upgrade all readers and writers together. Use the same AuthNZ, signing
   keys, Jobs database, owner storage, persistent Chroma and embedding
   deployment on the API and worker. After validation only, set
@@ -117,6 +119,54 @@ and the run's `apps/tldw-frontend/.next-live-tier-vector-*`.
   per call, ten minutes per attempt. Model and deployment limits can be
   lower. A failed dispatch may already have incurred a charge. Recheck
   is free; do not replay a paid attempt to diagnose missing storage.
+- A chunk longer than the model can read is refused before any charge, with
+  the reason `vector_chunk_too_long`. Text is never shortened. The limit
+  counts UTF-8 bytes, because a token covers at least one byte:
+
+  | Embedding model | Largest chunk |
+  |---|---|
+  | `sentence-transformers/all-MiniLM-L6-v2` | 254 bytes |
+  | `sentence-transformers/all-mpnet-base-v2` | 382 bytes |
+  | Any other `local_api` model | 512 bytes, or its configured window up to 32 KiB |
+
+  **Sources imported with the default chunk size (400 words, usually 2 to
+  3 KB) are refused with both named models.** Import with smaller chunks, or
+  use a model with a larger window. State that model's vector width and window
+  in `config.txt`, on the API and the worker, then restart both:
+
+  ```ini
+  [Embeddings]
+  embedding_provider = local_api
+  embedding_model = bge-m3
+  embedding_api_url = http://localhost:8080/v1/embeddings
+  embedding_dimension = 1024
+  embedding_max_tokens = 8192
+  ```
+
+  `embedding_max_tokens` sets the `EMBEDDING_MODEL_MAX_TOKENS` entry of the
+  configured model, which the embeddings API also honors. It can lower but not
+  raise the limit of the two named models. Take the numbers from the model and
+  its server: too large a window lets the server refuse or shorten a chunk.
+- The first start creates `.workspace-vector-storage-id` in
+  `USER_DB_BASE_DIR`. It names this storage, so that a worker can finish an
+  interrupted publication after a signing key rotation, a move or a restore.
+  Keep it with the data in every backup and move. Never edit it, and never run
+  two copies of the data against one Jobs database.
+- If that file or the publication journal is lost, no worker can finish an
+  interrupted attempt, and its owner cannot index. Nothing releases it by
+  itself. Stop the vector workers, wait for the lease to expire, then end that
+  one Job as a Jobs administrator:
+
+  ```bash
+  curl -X POST "$TLDW_URL/api/v1/jobs/batch/cancel" \
+    -H "Authorization: Bearer $ADMIN_TOKEN" -H "X-Confirm: true" -H "Content-Type: application/json" \
+    -d '{"domain": "media_ingest", "job_id": 123, "force": true}'
+  ```
+
+  `affected` is 1 when it was released. The Job fails with the warning that the
+  provider may have charged, and the owner can confirm a new index. A live
+  lease, work not yet sent and other Jobs are unaffected. Use `"dry_run": true`
+  to check first.
 - To roll back, close API admission first. Keep compatible workers available
   until outstanding jobs drain and interrupted publications are reconciled.
   Verify Jobs, publication journal and owner data together. Disable the
