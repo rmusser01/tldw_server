@@ -66,6 +66,11 @@ def batch_cancel(jm: JobManager, *, domain: str, queue: str | None, job_type: st
             params.append(int(job_id))
         if dry_run and domain not in ("claims", VECTOR_DOMAIN):
             return _preview_count(jm, conn, [*where, "status IN ('queued','processing')"], params)
+        if dry_run:
+            return jm._preview_resource_mutation(
+                conn, where="(" + " AND ".join(where) + ") AND status IN ('queued','processing')",
+                params=tuple(params), action="cancel",
+            )
         if jm.backend == "postgres":
             counters_enabled = env_flag_enabled("JOBS_COUNTERS_ENABLED")
             affected = 0
@@ -78,11 +83,8 @@ def batch_cancel(jm: JobManager, *, domain: str, queue: str | None, job_type: st
                             where="(" + " AND ".join(where) + ") AND status IN ('queued','processing')",
                             params=tuple(params),
                             action="cancel",
-                            read_only=dry_run,
                         )
                     )
-                    if dry_run:
-                        return len(mutation.rows)
                     where, params = [mutation.where], list(mutation.params)
                     cur.execute(
                         (
@@ -146,11 +148,8 @@ def batch_cancel(jm: JobManager, *, domain: str, queue: str | None, job_type: st
                         where="(" + " AND ".join(where) + ") AND status IN ('queued','processing')",
                         params=tuple(params),
                         action="cancel",
-                        read_only=dry_run,
                     )
                 )
-                if dry_run:
-                    return len(mutation.rows)
                 where, params = [mutation.where], list(mutation.params)
                 groups = []
                 if counters_enabled:
@@ -447,6 +446,10 @@ def batch_requeue_quarantined(jm: JobManager, *, domain: str, queue: str | None,
                 params.append(int(job_id))
             if dry_run and domain not in ("claims", VECTOR_DOMAIN):
                 return _preview_count(jm, conn, where, params)
+            if dry_run:
+                return jm._preview_resource_mutation(
+                    conn, where=" AND ".join(where), params=tuple(params), reactivating=True
+                )
             counters_enabled = env_flag_enabled("JOBS_COUNTERS_ENABLED")
             affected = 0
             with conn:  # noqa: SIM117
@@ -458,11 +461,8 @@ def batch_requeue_quarantined(jm: JobManager, *, domain: str, queue: str | None,
                             where=" AND ".join(where),
                             params=tuple(params),
                             reactivating=True,
-                            read_only=dry_run,
                         )
                     )
-                    if dry_run:
-                        return len(mutation.rows)
                     where, params = [mutation.where], list(mutation.params)
                     cur.execute(
                         (
@@ -520,6 +520,10 @@ def batch_requeue_quarantined(jm: JobManager, *, domain: str, queue: str | None,
                 params2.append(int(job_id))
             if dry_run and domain not in ("claims", VECTOR_DOMAIN):
                 return _preview_count(jm, conn, where, params2)
+            if dry_run:
+                return jm._preview_resource_mutation(
+                    conn, where=" AND ".join(where), params=tuple(params2), reactivating=True
+                )
             counters_enabled = env_flag_enabled("JOBS_COUNTERS_ENABLED")
             affected = 0
             with conn, contextlib.ExitStack() as lifecycle:
@@ -530,11 +534,8 @@ def batch_requeue_quarantined(jm: JobManager, *, domain: str, queue: str | None,
                         where=" AND ".join(where),
                         params=tuple(params2),
                         reactivating=True,
-                        read_only=dry_run,
                     )
                 )
-                if dry_run:
-                    return len(mutation.rows)
                 where, params2 = [mutation.where], list(mutation.params)
                 groups = []
                 if counters_enabled:

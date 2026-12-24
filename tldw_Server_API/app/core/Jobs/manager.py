@@ -5393,6 +5393,19 @@ class JobManager:
         """Use Jobs' injected clock at the executing, locked lifecycle boundary."""
         return resource_mutation(executor, clock=self._clock.now_utc, **kwargs)
 
+    def _preview_resource_mutation(self, conn: Any, **kwargs: Any) -> int:
+        """Count what a mutation would change, on a fresh connection's one unlocked snapshot."""
+        if self.backend == "postgres":
+            from psycopg import IsolationLevel
+
+            # Heads, Jobs and pointers are separate reads. Without locks they must still agree.
+            conn.isolation_level = IsolationLevel.REPEATABLE_READ
+            with self._resource_pg_cursor(conn, preview=True, **kwargs) as (_, mutation):
+                return len(mutation.rows)
+        conn.execute("BEGIN")
+        with self._resource_mutation(conn, preview=True, **kwargs) as mutation:
+            return len(mutation.rows)
+
     @contextlib.contextmanager
     def _resource_sqlite_transaction(self, conn: Any, **kwargs: Any) -> Iterator[ResourceMutation]:
         """Reserve SQLite's writer before discovering resource mutation targets."""
@@ -11900,6 +11913,10 @@ class JobManager:
                             tuple(params),
                         )
                         return int(cur.fetchone()["c"])
+                if dry_run:
+                    return self._preview_resource_mutation(
+                        conn, where=f"({wh}) AND ({eligibility})", params=tuple(params), reactivating=True,
+                    )
                 count = 0
                 counters_enabled = JobManager._is_truthy(
                     os.getenv("JOBS_COUNTERS_ENABLED", "")
@@ -11907,10 +11924,8 @@ class JobManager:
                 with conn:  # noqa: SIM117
                     with self._resource_pg_cursor(
                         conn, where=f"({wh}) AND ({eligibility})", params=tuple(params),
-                        reactivating=True, read_only=dry_run,
+                        reactivating=True,
                     ) as (cur, mutation):
-                        if dry_run:
-                            return len(mutation.rows)
                         wh, params = mutation.where, list(mutation.params)
                         cur.execute(
                             (
@@ -12020,14 +12035,16 @@ class JobManager:
                         tuple(params),
                     ).fetchone()
                     return int(row[0])
+                if dry_run:
+                    return self._preview_resource_mutation(
+                        conn, where=f"({wh}) AND ({eligibility})", params=tuple(params), reactivating=True,
+                    )
                 count = 0
                 counters_enabled = JobManager._is_truthy(os.getenv("JOBS_COUNTERS_ENABLED", ""))
                 with self._resource_sqlite_transaction(
                     conn, where=f"({wh}) AND ({eligibility})", params=tuple(params),
-                    reactivating=True, read_only=dry_run,
+                    reactivating=True,
                 ) as mutation:
-                    if dry_run:
-                        return len(mutation.rows)
                     wh, params = mutation.where, list(mutation.params)
                     failed_groups = []
                     if counters_enabled:

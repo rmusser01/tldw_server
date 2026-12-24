@@ -10,6 +10,7 @@ from tldw_Server_API.app.core.Jobs import admin_operations
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.operations.contracts import EnsureLeaseHorizonCommand
 from tldw_Server_API.app.core.Jobs.operations.postgres import lifecycle as postgres
+from tldw_Server_API.app.core.Jobs.operations.resource import ResourceAdmissionStore
 from tldw_Server_API.app.core.Jobs.operations.sqlite import lifecycle as sqlite
 from tldw_Server_API.app.core.Jobs.resource_contracts import ResourceAttempt
 from tldw_Server_API.tests.Jobs.test_jobs_resource_admission_sqlite import make_command, make_request, sql
@@ -120,6 +121,85 @@ def test_claims_retry_preview_respects_active_successor(vector_manager: JobManag
     )
     assert jm.admit_resource_job(make_command(), request=make_request(key="next")).kind == "created"
     assert jm.retry_now_jobs(domain="claims", dry_run=True) == jm.retry_now_jobs(domain="claims") == 0
+
+
+def _population(jm: JobManager, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mix ordinary, queued, protected, finished and superseded work under both resource domains."""
+    monkeypatch.setenv("JOBS_QUARANTINE_THRESHOLD", "1")
+    admit(jm)
+    publishing = acquire(jm)
+    assert jm.mark_vector_dispatched(publishing) and jm.begin_vector_publication(publishing)
+    admit(jm, owner_user_id="2")
+    admit(jm, owner_user_id="3")
+    cancelled = admit(jm, owner_user_id="4").job
+    assert jm.cancel_job(cancelled["id"], expected_uuid=cancelled["uuid"])
+    for retryable in (False, False, True):
+        jm.create_job(
+            domain="media_ingest", queue="default", job_type="ordinary", payload={"text": "private body"},
+            owner_user_id="1",
+        )
+        job = jm.acquire_next_job(domain="media_ingest", queue="default", worker_id="worker", lease_seconds=60)
+        assert jm.fail_job(
+            job["id"], worker_id="worker", lease_id=job["lease_id"], error="stopped", error_code="stopped",
+            retryable=retryable,
+        )
+    jm.create_job(domain="media_ingest", queue="default", job_type="ordinary", payload={}, owner_user_id="1")
+    failed = jm.admit_resource_job(make_command(), request=make_request(key="old")).job
+    lease = jm.acquire_next_job(domain="claims", queue="default", worker_id="claims", lease_seconds=60)
+    assert jm.fail_job(failed["id"], worker_id="claims", lease_id=lease["lease_id"], error="test", retryable=False)
+    assert jm.admit_resource_job(make_command(), request=make_request(key="next")).kind == "created"
+
+
+_PREVIEWS = {
+    "cancel": lambda jm, domain, dry_run: admin_operations.batch_cancel(
+        jm, domain=domain, queue=None, job_type=None, job_id=None, dry_run=dry_run),
+    "requeue": lambda jm, domain, dry_run: admin_operations.batch_requeue_quarantined(
+        jm, domain=domain, queue=None, job_type=None, job_id=None, dry_run=dry_run),
+    "retry": lambda jm, domain, dry_run: jm.retry_now_jobs(domain=domain, dry_run=dry_run),
+    "retry-everywhere": lambda jm, domain, dry_run: jm.retry_now_jobs(only_failed=False, dry_run=dry_run),
+}
+
+
+@pytest.mark.parametrize("operation,domain,count", [
+    ("cancel", "media_ingest", 3), ("cancel", "claims", 1), ("requeue", "media_ingest", 1),
+    ("retry", "media_ingest", 2), ("retry", "claims", 0), ("retry-everywhere", None, 2),
+])
+def test_preview_counts_the_change_without_reading_payloads_or_locking(
+    vector_manager: JobManager, monkeypatch: pytest.MonkeyPatch, operation: str, domain: str | None, count: int
+) -> None:
+    """A dry run touches only what it matches on, and names exactly what the operation then changes."""
+    jm = vector_manager
+    _population(jm, monkeypatch)
+    statements: list[str] = []
+    execute = ResourceAdmissionStore.execute
+
+    def record(store: ResourceAdmissionStore, statement: str, values: tuple = ()) -> object:
+        """Observe the preview's own SQL and still run it."""
+        statements.append(statement)
+        return execute(store, statement, values)
+
+    run = _PREVIEWS[operation]
+    with monkeypatch.context() as watched:
+        watched.setattr(ResourceAdmissionStore, "execute", record)
+        assert run(jm, domain, True) == count
+    assert statements
+    for statement in statements:
+        assert "FOR UPDATE" not in statement and "payload" not in statement
+        assert not ("SELECT *" in statement and "FROM jobs" in statement), statement
+    assert run(jm, domain, False) == count
+
+
+@pytest.mark.pg_jobs
+@pytest.mark.parametrize("vector_manager", ["postgres"], indirect=True)
+def test_preview_neither_waits_for_nor_takes_row_locks(vector_manager: JobManager, jobs_pg_dsn: str) -> None:
+    """Counting must not stall behind the workers it counts."""
+    import psycopg
+
+    admit(vector_manager)
+    with psycopg.connect(jobs_pg_dsn) as blocker:
+        for table in ("job_resource_heads", "jobs", "workspace_vector_attempts"):
+            blocker.execute(f"SELECT * FROM {table} FOR UPDATE")
+        assert _PREVIEWS["cancel"](vector_manager, "media_ingest", True) == 1
 
 
 @pytest.mark.pg_jobs
