@@ -396,6 +396,7 @@ def measure(predict):
 - **22** (conflict, labeled not settled): both sources give a comparator that the check did not confirm.
 - **03, 11 and 23** (not settled, labeled different context): the model called a detail different where the vague text only leaves it open.
 - The Mac was busy, so the run allowed 15 minutes per call. The app itself stops a custom provider after 120 seconds (TASK-17740), so the same comparison in the app could have left more pairs open.
+- The ten development pairs gave 9 of 10 right labels under the same rules. Pair dev-08 (not settled) was labeled different context, the same kind of error as 03, 11 and 23. An earlier repeat had it right, so labels can vary between runs.
 - This set was seen before the rules changed, so 8 of 10 is a regression result, not an estimate for new documents.
 
 **Current evidence** — TASK-16547 covers the dependency review, proposed ADR and test harness only. The initial run had 11 passing dependency checks and six missing-scorer failures. All 17 passed with the test assets in place. The regression run passed 207 tests and two subtests, including verifier, FVA, adjudication, Research synthesis, Ledger, worksheet and Studio history exchange suites. The eleven planned Stage 1 cases separately reproduced the missing interfaces. No classifier, provider benchmark, migrations, API, Jobs registration, user trial or browser feature has shipped in this task.
