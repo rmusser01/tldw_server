@@ -2586,7 +2586,7 @@ class MediaDBRetriever(BaseRetriever):
                     return []
                 ids = self._selected_vector_ids(kwargs.get("allowed_media_ids"))
                 kwargs["allowed_media_ids"] = ids
-                snapshot = await scoped_store.vector_search_snapshot(ids)
+                snapshot = await scoped_store.vector_search_snapshot(ids, selection.snapshot if selection else None)
                 if snapshot.owner != str(self.user_id) or snapshot.allowed_ids != ids:
                     raise VectorSearchUnavailable("media_vector_scope_invalid")
                 if selection is not None:

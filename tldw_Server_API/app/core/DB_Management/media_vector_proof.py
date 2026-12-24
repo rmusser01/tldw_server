@@ -6,7 +6,7 @@ import hashlib
 import json
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
@@ -118,6 +118,8 @@ class VectorSearchSnapshot:
     allowed_ids: tuple[int, ...]
     generations: tuple[VectorProof, ...]
     space: VectorSpace
+    # What the source text looked like when it was last hashed against these proofs.
+    sources: tuple[Any, ...] = field(default=(), compare=False, repr=False)
 
 
 @contextmanager

@@ -108,6 +108,92 @@ def test_vector_snapshot_full_order_and_revision(snapshot_source: tuple[MediaDat
         media_api.read_vector_snapshot(db, media_id)
 
 
+def _overwrite_media(db: MediaDatabase, media_id: int) -> None:
+    """Store the same item again with other chunks, as a new ingestion does."""
+    url = db.get_media_by_id(media_id)["url"]
+    again, _, _ = db.add_media_with_keywords(
+        url=url, title="Vector source", media_type="document", content="other text", owner_user_id=401,
+        overwrite=True, chunks=[{"text": "other", "chunk_type": "text"}, {"text": "text", "chunk_type": "text"}],
+    )
+    assert again == media_id  # nosec B101
+
+
+def _reprocess(db: MediaDatabase, media_id: int) -> None:
+    parent = db.get_media_by_id(media_id)
+    db.update_media_reprocess_state(
+        media_id,
+        chunking_status="completed",
+        reset_vector_processing=True,
+        source_revision=(parent["uuid"], parent["version"]),
+        replacement_chunks=[{"chunk_text": "other", "chunk_index": 0}, {"chunk_text": "last", "chunk_index": 1}],
+    )
+
+
+_OTHER_CHUNKS = [{"chunk_text": "other", "chunk_index": 0}, {"chunk_text": "last", "chunk_index": 1}]
+_CHUNK_WRITERS = {
+    "added": lambda db, mid: db.process_unvectorized_chunks(mid, [{"chunk_text": "third", "chunk_index": 2}]),
+    "cleared": lambda db, mid: db.clear_unvectorized_chunks(mid),
+    "replaced": lambda db, mid: db.replace_unvectorized_chunk_snapshot(mid, _OTHER_CHUNKS),
+    "ingested_again": _overwrite_media,
+    "reprocessed": _reprocess,
+    "content_edited": lambda db, mid: db.apply_media_item_update(media_id=mid, fields={"content": "revised"}),
+    "trashed": lambda db, mid: db.mark_as_trash(mid),
+    "deleted": lambda db, mid: db.soft_delete_media(mid),
+    # What synchronization applies: another device's row, with its next version.
+    "updated_in_place": lambda db, mid: db.execute_query(
+        "UPDATE UnvectorizedMediaChunks SET chunk_text = ?, version = version + 1 WHERE media_id = ? AND chunk_index = 0",
+        ("other", mid),
+        commit=True,
+    ),
+}
+
+
+@pytest.mark.parametrize("writer", _CHUNK_WRITERS)
+def test_every_chunk_writer_moves_the_vector_marker(
+    snapshot_source: tuple[MediaDatabase, int], monkeypatch: pytest.MonkeyPatch, writer: str
+) -> None:
+    """Search trusts an unmoved marker instead of hashing the text again, so none may miss a change."""
+    db, media_id = snapshot_source
+    # The coarsest possible clock: the marker must not depend on two writes having different times.
+    now = db._get_current_utc_timestamp_str()
+    monkeypatch.setattr(db, "_get_current_utc_timestamp_str", lambda: now)
+    db.process_unvectorized_chunks(
+        media_id, [{"chunk_text": "first", "chunk_index": 0}, {"chunk_text": "last", "chunk_index": 1}]
+    )
+    markers = media_api.read_vector_markers(db, [media_id])
+    text = media_api.read_vector_snapshot(db, media_id).input_revision
+    assert len(markers) == 1 and markers == media_api.read_vector_markers(db, [media_id])  # nosec B101
+
+    _CHUNK_WRITERS[writer](db, media_id)
+
+    try:
+        changed = media_api.read_vector_snapshot(db, media_id).input_revision != text
+    except InputError:
+        changed = True
+    assert changed  # nosec B101
+    assert media_api.read_vector_markers(db, [media_id]) != markers  # nosec B101
+
+
+def test_vector_markers_are_owner_scoped_and_read_once(
+    snapshot_source: tuple[MediaDatabase, int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db, media_id = snapshot_source
+    db.process_unvectorized_chunks(media_id, [{"chunk_text": "first", "chunk_index": 0}])
+    second, _, _ = db.add_media_with_keywords(
+        title="Second", media_type="document", content="second", owner_user_id=401, chunks=[{"text": "second"}]
+    )
+    reads = []
+    fetch = db._fetchall_with_connection
+    monkeypatch.setattr(db, "_fetchall_with_connection", lambda *args: reads.append(args[1]) or fetch(*args))
+    markers = media_api.read_vector_markers(db, [second, media_id])
+    assert [marker[0] for marker in markers] == sorted([media_id, second])  # nosec B101
+    assert len(reads) == 1 and "chunk_text" not in reads[0]  # nosec B101
+    with pytest.raises(InputError):
+        media_api.read_vector_markers(db, [True])
+    with scoped_context(user_id=402), pytest.raises(InputError):
+        media_api.read_vector_markers(db, [media_id])
+
+
 def test_vector_snapshot_owner_and_active_only(snapshot_source: tuple[MediaDatabase, int]) -> None:
     db, media_id = snapshot_source
     db.process_unvectorized_chunks(media_id, [{"chunk_text": "first", "chunk_index": 0}])

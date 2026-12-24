@@ -9,11 +9,13 @@ import asyncio
 import re
 from collections.abc import Iterator, Sequence, Sized
 from contextlib import contextmanager, nullcontext
+from dataclasses import replace
 from typing import Any, Literal, Optional, TypedDict, cast
 
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management import media_vector_publication as publication
+from tldw_Server_API.app.core.DB_Management.chroma_storage_errors import ChromaStorageError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_vector_proof import (
     VectorSearchChanged,
@@ -425,18 +427,45 @@ class ChromaDBAdapter(VectorStoreAdapter):
         except Exception:  # noqa: BLE001 - native errors may disclose private rows.
             raise VectorSearchUnavailable("media_vector_search_unavailable") from None
 
-    async def vector_search_snapshot(self, allowed_ids: tuple[int, ...]) -> VectorSearchSnapshot:
-        """Release storage before the caller performs asynchronous query embedding."""
+    def _still_published(self, pinned: VectorSearchSnapshot) -> bool:
+        """Compare a pin with the journal alone. The search itself rechecks the native collection."""
+        base = self._embedding_config()["USER_DB_BASE_DIR"]
+        try:
+            _, evidence, uncertain = publication.read_publication_state(
+                pinned.owner, list(pinned.allowed_ids), base=base
+            )
+        except ChromaStorageError:
+            return False  # Opening the store recovers an interrupted write, or says why it cannot.
+        return not uncertain and evidence == {proof.media_id: proof for proof in pinned.generations}
+
+    async def vector_search_snapshot(
+        self, allowed_ids: tuple[int, ...], pinned: VectorSearchSnapshot | None = None
+    ) -> VectorSearchSnapshot:
+        """Release storage before the caller performs asynchronous query embedding.
+
+        A request's later passes offer their pin, which spares an unchanged selection a second
+        opening of the store and a second hash of its text.
+        """
         def read() -> VectorSearchSnapshot:
-            with self._search_session(allowed_ids) as (_, snapshot):
-                pass
             try:
-                current = publication.proofs_match_sources(snapshot.owner, snapshot.generations)
+                if (
+                    pinned is not None
+                    and (pinned.owner, pinned.allowed_ids) == (self.config.user_id, allowed_ids)
+                    and self._still_published(pinned)
+                ):
+                    snapshot = pinned
+                else:
+                    with self._search_session(allowed_ids) as (_, snapshot):
+                        pass
+                hashed = pinned.sources if pinned == snapshot else ()
+                sources = publication.proofs_match_sources(snapshot.owner, snapshot.generations, hashed)
+            except VectorSearchUnavailable:
+                raise
             except Exception:  # noqa: BLE001 - database errors may disclose private rows.
                 raise VectorSearchUnavailable("media_vector_search_unavailable") from None
-            if not current:
+            if not sources:
                 raise VectorSearchUnavailable("media_vector_source_changed")
-            return snapshot
+            return replace(snapshot, sources=sources)
 
         return await asyncio.to_thread(read)
 

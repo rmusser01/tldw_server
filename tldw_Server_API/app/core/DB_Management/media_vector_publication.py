@@ -850,11 +850,13 @@ def bind_collection(
     return heads, kept, uncertain & kept.keys()
 
 
-def proofs_match_sources(owner: str, proofs: Iterable[VectorProof]) -> bool:
+def proofs_match_sources(
+    owner: str, proofs: tuple[VectorProof, ...], hashed: tuple[Any, ...] = ()
+) -> tuple[Any, ...] | None:
     """Compare each receipt with the owner's current text, so an edit retires its vectors at once.
 
-    ponytail: rereads every selected chunk once per search; keep a content revision beside
-    the proof if large selections make that slow.
+    Returns the markers to offer as ``hashed`` on a later pass over the same receipts, which
+    then rereads the text only if they moved. None means that some text changed.
     """
     from .media_db import api as media
     from .media_db.errors import InputError
@@ -866,14 +868,18 @@ def proofs_match_sources(owner: str, proofs: Iterable[VectorProof]) -> bool:
             owner, db_path=str(DatabasePaths.get_media_db_path(owner)), initialize=False
         ) as db,
     ):
+        # Read first: an edit during the hashing below then moves the next pass's markers.
+        markers = media.read_vector_markers(db, [proof.media_id for proof in proofs])
+        if markers == hashed:
+            return markers
         for proof in proofs:
             try:
                 snapshot = media.read_vector_snapshot(db, proof.media_id)
             except InputError:
-                return False
+                return None
             if (snapshot.media_uuid, snapshot.input_revision) != (proof.media_uuid, proof.input_revision):
-                return False
-    return True
+                return None
+    return markers
 
 
 def _read_session_evidence(
