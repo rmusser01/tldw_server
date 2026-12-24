@@ -2093,19 +2093,6 @@ class MediaDBRetriever(BaseRetriever):
         max_results = kwargs.get("query_max_results", self.config.max_results)
         candidate_limit = 256 if comparison_pool else 128 if fallback_terms else max_results
         backend_type = getattr(self.media_db, "backend_type", None)
-        if backend_type == BackendType.SQLITE:
-            # Ensure FTS virtual table exists; rebuild if empty to prime content
-            try:
-                ensure = getattr(self.media_db, "ensure_chunk_fts", None)
-                if callable(ensure):
-                    self.media_db.ensure_chunk_fts()
-                # Optionally prime FTS if empty (cheap count)
-                check = getattr(self.media_db, "maybe_rebuild_chunk_fts_if_empty", None)
-                if callable(check):
-                    self.media_db.maybe_rebuild_chunk_fts_if_empty()
-            except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
-                logger.debug(f"Chunk FTS ensure/rebuild skipped: {exc}")
-
         params: list[Any] = []
         if backend_type == BackendType.SQLITE:
             # Build SQLite FTS query and SQL

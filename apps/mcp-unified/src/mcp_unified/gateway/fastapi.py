@@ -15,10 +15,10 @@ from fastapi.routing import APIRoute
 from loguru import logger
 from pydantic import BaseModel, ConfigDict
 
-from mcp_unified.storage.models import CredentialGrant, ExternalServerDefinition
 from mcp_unified.interfaces.storage import AuditStore
 from mcp_unified.package_metadata import package_metadata_summary
 from mcp_unified.profiles import MCPProfile
+from mcp_unified.storage.models import CredentialGrant, ExternalServerDefinition
 
 from .admin_auth import (
     DefaultGatewayAdminPermissionChecker,
@@ -57,6 +57,7 @@ from .jsonrpc import (
     GatewayJSONRPCResponse,
     GatewayJSONRPCResult,
     GatewayNoResponse,
+    encode_jsonrpc_response,
     handle_jsonrpc,
 )
 from .jsonrpc import (
@@ -66,7 +67,7 @@ from .jsonrpc import (
     parse_json_payload as _parse_json_payload,
 )
 from .jsonrpc import (
-    response_to_json as _response_to_json,
+    response_to_json as _response_to_json,  # noqa: F401 - compatibility import for mapping callers
 )
 from .jsonrpc import (
     runtime_name as _runtime_name,
@@ -78,7 +79,6 @@ from .lifecycle import (
     GatewayExternalRuntimeLifecycleConfig,
     normalize_external_runtime_lifecycle_config,
 )
-from .profiles import GatewayProfileManagementError, GatewayProfileManager
 from .policy_explain import (
     GatewayPolicyExplainError,
     GatewayPolicyExplainService,
@@ -88,6 +88,7 @@ from .policy_explain import (
     parse_policy_explain_request,
     parse_profile_tool_preview_request,
 )
+from .profiles import GatewayProfileManagementError, GatewayProfileManager
 from .runtime import GatewayRequestContext, GatewayRuntime
 
 _PROFILE_HEADER_NAMES = ("x-mcp-profile", "x-mcp-profile-id")
@@ -712,10 +713,7 @@ async def _send_websocket_response(
 
     if isinstance(response, GatewayNoResponse):
         return
-    if isinstance(response, list):
-        await websocket.send_json([_response_to_json(item) for item in response])
-        return
-    await websocket.send_json(_response_to_json(response))
+    await websocket.send_text(encode_jsonrpc_response(response))
 
 
 def _websocket_message_payload(message: dict[str, Any]) -> str | bytes | None:
@@ -740,9 +738,7 @@ def _to_http_response(response: GatewayJSONRPCResult) -> Response:
 
     if isinstance(response, GatewayNoResponse):
         return Response(status_code=204)
-    if isinstance(response, list):
-        return JSONResponse(content=[_response_to_json(item) for item in response])
-    return JSONResponse(content=_response_to_json(response))
+    return Response(content=encode_jsonrpc_response(response, allow_nan=False), media_type="application/json")
 
 
 def _profile_management_error_response(exc: GatewayProfileManagementError) -> JSONResponse:
@@ -2107,13 +2103,13 @@ def create_gateway_router(
             while True:
                 raw_payload = _websocket_message_payload(await websocket.receive())
                 if raw_payload is None:
-                    await websocket.send_json(
-                        _response_to_json(_jsonrpc_error(_INVALID_REQUEST, "Invalid WebSocket message", None))
+                    await _send_websocket_response(
+                        websocket, _jsonrpc_error(_INVALID_REQUEST, "Invalid WebSocket message", None)
                     )
                     continue
                 payload = _parse_json_payload(raw_payload)
                 if isinstance(payload, _GATEWAY_RESPONSE_TYPES):
-                    await websocket.send_json(_response_to_json(payload))
+                    await _send_websocket_response(websocket, payload)
                     continue
                 response = await handle_jsonrpc(
                     runtime,

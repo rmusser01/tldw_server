@@ -47,7 +47,7 @@ from tldw_Server_API.app.core.Web_Scraping.runtime import (
     RuntimeRequestContext,
 )
 from tldw_Server_API.app.core.Web_Scraping.runtime.controls import ParentStop
-from tldw_Server_API.app.core.Web_Scraping.scraper_router import DEFAULT_HANDLER, ScraperRouter
+from tldw_Server_API.app.core.Web_Scraping.scraper_router import DEFAULT_HANDLER, ScraperRouter, resolve_yaml_plan
 
 from ..contracts.execution import DiscoveryResult, PageData
 from ..runtime.controls import PageControls, ParentControls, PhysicalWork, WorkHandle, owned_to_thread, physical_work
@@ -1220,16 +1220,17 @@ def _build_default_dependencies(
     def resolve_plan(url: str, config: Mapping[str, Any]) -> ArticlePlan:
         values = _web_scraper_values(config)
         rules_path = values.get("custom_scrapers_yaml_path", _default_rules_path())
-        rules = ScraperRouter.load_rules_from_yaml(rules_path)
         ua_mode = str(values.get("web_scraper_ua_mode", "fixed") or "fixed")
         respect_robots = values.get("web_scraper_respect_robots", True)
         if isinstance(respect_robots, str):
             respect_robots = is_truthy(respect_robots.strip())
-        route = ScraperRouter(
-            rules,
+        route = resolve_yaml_plan(
+            ScraperRouter,
+            url,
+            rules_path,
             ua_mode=ua_mode,
             default_respect_robots=bool(respect_robots),
-        ).resolve(url)
+        )
         plan = ArticlePlan.from_routing_plan(route, config, custom_cookies)
         resolved_backend_settings[id(plan)] = _bounded_backend(getattr(route, "backend", _AUTO_BACKEND))
         return plan
