@@ -19,7 +19,7 @@ Since TASK-15721.3442, PromptStudioDatabase keeps every thread's PostgreSQL read
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 close_connection returns the calling thread's reader and the readers of ended threads, and keeps readers of live threads
-- [x] #2 A finished request returns the readers of ended threads while another lease is still active
+- [x] #2 A finished request returns the readers of ended threads while another thread's lease is still active
 - [x] #3 The prompt_studio suite no longer hangs on PostgreSQL
 <!-- AC:END -->
 
@@ -36,13 +36,15 @@ The 3 failures are identical on dev and come from the local PostgreSQL using a P
 
 Running app: a server from dev without the fix, on PostgreSQL, was sent ordinary requests, 80 parallel requests and an open event stream. No ended thread left a transaction open; the result was the same with the fix. An open event stream keeps one read transaction open until the stream ends, with or without this change; that is not addressed here.
 
+Known limit: a finished request returns nothing while its own thread still holds another lease on the same database, or when a different thread ends the lease beside active ones. On the server, overlapping requests share the event loop thread, so ended threads' readers would then wait for the last lease. This is accepted: no server route was found where a reading thread ends.
+
 Ruff and Bandit are clean on the touched code. No documentation needed changing.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Closing a Prompt Studio database connection now also returns PostgreSQL readers left by threads that have ended, so their open transactions no longer block TRUNCATE and the prompt_studio suite finishes. Two regression tests cover direct closes and finished requests beside another active lease.
+Closing a Prompt Studio database connection now also returns PostgreSQL readers left by threads that have ended, so their open transactions no longer block TRUNCATE and the prompt_studio suite finishes. Two regression tests cover direct closes and finished requests beside a lease held by another thread.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
