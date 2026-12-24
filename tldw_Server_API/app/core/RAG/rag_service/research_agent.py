@@ -334,6 +334,7 @@ def _create_local_db_search_action(credential_runtime: Any = None) -> ResearchAc
                 min_score=float(params.get("min_score", 0.0)),
                 use_fts=mode in {"fts", "hybrid"},
                 use_vector=mode in {"vector", "hybrid"},
+                **(params.get("vector_options") or {}),
             )
             path_aliases = {
                 "media_db_path": "media_db",
@@ -1567,7 +1568,7 @@ async def research_loop(
                 "db_paths", "media_db_path", "notes_db_path", "character_db_path", "kanban_db_path",
                 "prompts_db_path", "world_books_db_path", "chat_dictionaries_db_path",
                 "media_db", "chacha_db", "prompts_db", "user_id", "allowed_sources", "allowed_media_ids", "allowed_note_ids",
-                "search_mode", "max_results", "min_score", "index_namespace", "workspace_id",
+                "search_mode", "max_results", "min_score", "index_namespace", "workspace_id", "vector_options",
             )
             execution_params = {**action_params, **{key: db_context[key] for key in context_keys if key in db_context}}
 

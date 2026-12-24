@@ -27,7 +27,7 @@ import re
 import sqlite3
 import time
 from collections.abc import Iterator
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import Any, Literal
 
 from loguru import logger
@@ -45,7 +45,7 @@ from tldw_Server_API.app.core.RAG.exceptions import RAGDatabaseError
 
 from . import agentic_execution as _agentic_execution
 from .advanced_cache import AGENTIC_CACHE
-from .database_retrievers import MultiDatabaseRetriever, RetrievalConfig
+from .database_retrievers import MultiDatabaseRetriever, RetrievalConfig, SelectedSearch, VectorSelection
 from .evidence_models import RetrievedEvidence
 from .request_resolution import ResolvedRAGRequest
 from .retrieval_executor import execute_retrieval_phase
@@ -204,6 +204,35 @@ def _resolve_agentic_request_contract(
     if retrieval_plan is None:
         retrieval_plan = build_retrieval_plan(resolved_request)
     return resolved_request, retrieval_plan
+
+
+def _workspace_selection(
+    request: ResolvedRAGRequest, plan: RetrievalPlan
+) -> tuple[VectorSelection | None, RetrievalPlan]:
+    """Pin an enabled workspace; naming no Media is not permission to search the owner's library."""
+    payload = request.payload or {}
+    media_ids = payload.get("include_media_ids")
+    selection = VectorSelection.for_workspace(str(payload.get("workspace_id") or "").strip() or None, media_ids)
+    if selection is not None and not media_ids:
+        plan = replace(plan, sources=tuple(s for s in plan.sources if s != DataSource.MEDIA_DB.value))
+    return selection, plan
+
+
+def _no_documents(
+    query: str, plan: RetrievalPlan, started: float, selection: VectorSelection | None
+) -> UnifiedSearchResult:
+    """Report an empty search, and why a workspace's vectors could not be used."""
+    elapsed = time.time() - started
+    result = UnifiedSearchResult(
+        documents=[],
+        query=query,
+        metadata={"strategy": "agentic", "retrieval_plan": _serialize_retrieval_plan(plan)},
+        timings={"total": elapsed},
+        total_time=elapsed,
+    )
+    if selection is not None and selection.diagnostic is not None:
+        result.metadata["media_vector_search"] = selection.diagnostic
+    return result
 
 
 def _agentic_chunk_metrics(
@@ -402,7 +431,10 @@ async def agentic_rag_pipeline(
         resolved_request=resolved_request,
         retrieval_plan=retrieval_plan,
     )
+    selection, effective_retrieval_plan = _workspace_selection(resolved_request, effective_retrieval_plan)
     effective_query = str(resolved_request.query or query)
+    if selection is not None and not effective_retrieval_plan.sources:
+        return _no_documents(effective_query, effective_retrieval_plan, t0, selection)
     effective_search_mode = effective_retrieval_plan.search_mode
     effective_top_k = max(1, int(effective_retrieval_plan.top_k or top_k or 10))
     effective_min_score = float(effective_retrieval_plan.min_score if effective_retrieval_plan.min_score is not None else min_score or 0.0)
@@ -448,6 +480,11 @@ async def agentic_rag_pipeline(
         use_vector=(effective_search_mode in ("vector", "hybrid")),
         include_metadata=True,
         fts_level=_normalize_fts_level(fts_level),
+        **({} if selection is None else selection.options(effective_hybrid_alpha)),
+    )
+    selected = None if selection is None else SelectedSearch(
+        retriever, config, [DataSource.MEDIA_DB], allowed_media_ids, None, effective_index_namespace,
+        selection.filter_documents,
     )
 
     retrieval_failed = False
@@ -481,8 +518,7 @@ async def agentic_rag_pipeline(
     ):
         try:
             from .database_retrievers import MediaDBRetriever as _MDBR
-            from .database_retrievers import RetrievalConfig as _RCfg
-            fb_cfg = _RCfg(
+            fb_cfg = RetrievalConfig(
                 max_results=effective_top_k,
                 min_score=effective_min_score,
                 use_fts=True,
@@ -514,14 +550,7 @@ async def agentic_rag_pipeline(
     if not docs:
         if retrieval_failed or source_failures:
             raise RAGDatabaseError("Document retrieval failed.", operation_type="search")
-        elapsed = time.time() - t0
-        return UnifiedSearchResult(
-            documents=[],
-            query=effective_query,
-            metadata={"strategy": "agentic", "retrieval_plan": _serialize_retrieval_plan(effective_retrieval_plan)},
-            timings={"total": elapsed},
-            total_time=elapsed,
-        )
+        return _no_documents(effective_query, effective_retrieval_plan, t0, selection)
 
     # Optional: VLM late chunking to add table/figure hints for PDFs
     if cfg.agentic_enable_vlm_late_chunking and docs:
@@ -977,28 +1006,23 @@ async def agentic_rag_pipeline(
                                     mdr = MultiDatabaseRetriever(
                                         {"media_db": media_db_path},
                                         user_id=str(resolved_request.user_id or "rag_agentic"),
-                                        media_db=media_db,
-                                        chacha_db=chacha_db,
-                                        credential_runtime=credential_runtime,
+                                        media_db=media_db, chacha_db=chacha_db, credential_runtime=credential_runtime,
                                     )
                                     conf = RetrievalConfig(
                                         max_results=min(10, effective_top_k),
                                         min_score=effective_min_score,
-                                        use_fts=True,
-                                        use_vector=True,
-                                        include_metadata=True,
+                                        use_fts=True, use_vector=True, include_metadata=True,
                                         fts_level=_normalize_fts_level(fts_level),
                                     )
                                     added = []
                                     for tok in list(nf.missing)[:3]:
                                         try:
+                                            retry_query = f"{effective_query} {tok}"
                                             added.extend(
                                                 await mdr.retrieve(
-                                                    query=f"{effective_query} {tok}",
-                                                    sources=[DataSource.MEDIA_DB],
-                                                    config=conf,
+                                                    query=retry_query, sources=[DataSource.MEDIA_DB], config=conf,
                                                     index_namespace=effective_index_namespace,
-                                                )
+                                                ) if selected is None else await selected.retrieve(retry_query, conf.max_results)
                                             )
                                         except (ByokResolutionError, ChatAPIError) as exc:
                                             if credential_runtime is None:
@@ -1010,6 +1034,8 @@ async def agentic_rag_pipeline(
                                             break
                                         except (AttributeError, ConnectionError, OSError, RuntimeError, TypeError, ValueError, TimeoutError):
                                             continue
+                                    if selected is not None:
+                                        added = selected.filter(added)
                                     if added:
                                         by_id: dict[str, Document] = {getattr(d, 'id', ''): d for d in (result.documents or [])}
                                         for d in added:
@@ -1056,6 +1082,7 @@ async def agentic_rag_pipeline(
                     unsupported_threshold=float(adaptive_unsupported_threshold or 0.15),
                     max_claims=min(10, int(claims_max or 25)),
                     credential_runtime=credential_runtime,
+                    **dict[str, Any]({} if selected is None else {"selected": selected}),
                 )
                 vres = await verifier.verify_and_maybe_fix(
                     query=effective_query,
@@ -1150,6 +1177,8 @@ async def agentic_rag_pipeline(
         with contextlib.suppress(AttributeError, TypeError, ValueError):
             result.metadata["tool_trace"] = tool_trace
 
+    if selection is not None and selection.diagnostic is not None:
+        result.metadata["media_vector_search"] = selection.diagnostic
     # Timings
     result.total_time = time.time() - t0
     result.timings["total"] = result.total_time

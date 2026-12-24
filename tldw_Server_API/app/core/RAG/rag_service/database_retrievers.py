@@ -19,7 +19,7 @@ import time
 import urllib.parse as _urlparse
 from abc import ABC, abstractmethod
 from collections import OrderedDict
-from collections.abc import Awaitable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import datetime
@@ -691,6 +691,17 @@ class VectorSelection:
     invalidated: bool = False
     diagnostic: dict[str, Any] | None = None
     _text_scores: dict[tuple[str, float], float] = dataclass_field(default_factory=dict, init=False, repr=False)
+
+    @classmethod
+    def for_workspace(cls, workspace_id: str | None, media_ids: Any) -> "VectorSelection | None":
+        """Pin a workspace request that names its sources, even if it names none."""
+        if workspace_id is None or media_ids is None or not is_truthy(os.getenv("WORKSPACE_VECTOR_INDEX_ENABLED")):
+            return None
+        return cls()
+
+    def options(self, hybrid_alpha: float) -> dict[str, Any]:
+        """Retrieval settings every pass of the pinned request shares."""
+        return {"workspace_vector_scope": True, "vector_selection": self, "hybrid_alpha": hybrid_alpha}
 
     def invalidate(self) -> None:
         """Withdraw all hits from a pin which no longer certifies the request."""
@@ -2417,16 +2428,17 @@ class MediaDBRetriever(BaseRetriever):
             )
         return None
 
-    def _uses_selected_chroma(self) -> bool:
-        """Only an enabled workspace needs publication proofs; ordinary vectors have none.
+    def searches_chroma(self) -> bool:
+        """A missing store counts, so a scoped vector miss cannot masquerade as FTS."""
+        return self.vector_store is None or isinstance(self.vector_store, ChromaDBAdapter)
 
-        A missing store counts, so a scoped vector miss cannot masquerade as FTS.
-        """
+    def _uses_selected_chroma(self) -> bool:
+        """Only an enabled workspace needs publication proofs; ordinary vectors have none."""
         return (
             self.config.workspace_vector_scope
             and is_truthy(os.getenv("WORKSPACE_VECTOR_INDEX_ENABLED"))
             and not self.config.require_existing_index
-            and (self.vector_store is None or isinstance(self.vector_store, ChromaDBAdapter))
+            and self.searches_chroma()
         )
 
     @staticmethod
@@ -5852,6 +5864,36 @@ class ClaimsRetriever(BaseRetriever):
             return {}
 
     # (no second retrieve method inside ClaimsRetriever)
+
+
+@dataclass
+class SelectedSearch:
+    """Search a workspace again after its answer, within the same sources and pinned vectors."""
+
+    retriever: MultiDatabaseRetriever
+    config: RetrievalConfig
+    sources: list[DataSource]
+    media_ids: list[int] | None
+    note_ids: list[str] | None
+    index_namespace: str | None
+    filter: Callable[[list[Document]], list[Document]]
+
+    async def retrieve(self, query: str, limit: int, *, media_only: bool = False) -> list[Document]:
+        """Return only what the request may still use; a changed pin leaves independent text."""
+        documents = await self.retriever.retrieve(
+            query=query,
+            # The retrievers read an empty list of Media as the whole library.
+            sources=[
+                source
+                for source in self.sources
+                if (self.media_ids if source is DataSource.MEDIA_DB else not media_only)
+            ],
+            config=replace(self.config, max_results=limit),
+            index_namespace=self.index_namespace,
+            allowed_media_ids=self.media_ids,
+            allowed_note_ids=self.note_ids,
+        )
+        return self.filter(documents)
 
 
 # ---------------------------------------------------------------------------

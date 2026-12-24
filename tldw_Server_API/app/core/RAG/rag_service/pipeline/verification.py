@@ -2,7 +2,7 @@
 
 import asyncio
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
 
@@ -153,6 +153,7 @@ async def run_numeric_fidelity(rcfg: RagRunConfig, state: "PipelineState") -> No
                                     conf = up.RetrievalConfig(
                                         max_results=min(10, state.top_k),
                                         min_score=rcfg.retrieval.min_score,
+                                        **state.workspace_vector_options(),
                                         use_fts=True,
                                         use_vector=True,
                                         include_metadata=True,
@@ -175,7 +176,17 @@ async def run_numeric_fidelity(rcfg: RagRunConfig, state: "PipelineState") -> No
                                             )
                                             break
                                         try:
-                                            numeric_added.extend(await mdr.retrieve(query=f"{state.query} {tok}", sources=[up.DataSource.MEDIA_DB], config=conf, index_namespace=rcfg.retrieval.index_namespace))
+                                            numeric_added.extend(await mdr.retrieve(
+                                                query=f"{state.query} {tok}",
+                                                sources=[up.DataSource.MEDIA_DB],
+                                                config=conf,
+                                                index_namespace=(
+                                                    rcfg.retrieval.index_namespace
+                                                    if state.vector_selection is None
+                                                    else state.retrieval_index_namespace
+                                                ),
+                                                **state.workspace_source_ids(),
+                                            ))
                                         except up._RAG_PROVIDER_FAILURES as exc:
                                             if rcfg.runtime.credential_runtime is None:
                                                 raise
@@ -198,16 +209,17 @@ async def run_numeric_fidelity(rcfg: RagRunConfig, state: "PipelineState") -> No
                                             asyncio.TimeoutError,
                                         ):
                                             continue
+                                    # A later number can revoke the vectors an earlier one found.
+                                    numeric_added = state.filter_vector_selection(numeric_added)
                                     if numeric_added:
                                         # Merge with existing docs and optionally re-rerank in place
                                         by_id_numeric: dict[str, up.Document] = {
-                                            getattr(d, "id", ""): d for d in (state.result.documents or [])
+                                            getattr(d, "id", ""): d
+                                            for d in state.filter_vector_selection(state.result.documents or [])
                                         }
                                         for d in numeric_added:
                                             cur = by_id_numeric.get(getattr(d, "id", ""))
-                                            if cur is None or float(getattr(d, "score", 0.0)) > float(
-                                                getattr(cur, "score", 0.0)
-                                            ):
+                                            if state.prefer_variant(d, cur):
                                                 by_id_numeric[getattr(d, "id", "")] = d
                                         state.result.documents = sorted(
                                             by_id_numeric.values(),
@@ -278,6 +290,7 @@ async def run_numeric_fidelity(rcfg: RagRunConfig, state: "PipelineState") -> No
 
 async def verify_answer(rcfg: RagRunConfig, state: "PipelineState") -> None:
     """Run the post-generation verifier and record its outcome."""
+    selected = state.selected_search()
     verifier = up.PostGenerationVerifier(
         max_retries=rcfg.verification.adaptive_max_retries,
         unsupported_threshold=rcfg.verification.adaptive_unsupported_threshold,
@@ -285,6 +298,7 @@ async def verify_answer(rcfg: RagRunConfig, state: "PipelineState") -> None:
         time_budget_sec=state.adaptive_time_budget_sec,
         use_advanced_rewrites=rcfg.verification.adaptive_advanced_rewrites,
         credential_runtime=rcfg.runtime.credential_runtime,
+        **dict[str, Any]({} if selected is None else {"selected": selected}),
     )
     state.vres = await verifier.verify_and_maybe_fix(
         query=state.query,
@@ -393,6 +407,7 @@ async def adaptive_rerun(rcfg: RagRunConfig, state: "PipelineState") -> None:
         rerun_start = time.time()
         # Prefer to broaden recall on rerun
         rerun_expand = state.expand_query if state.expand_query else True
+        selected = state.selected_search()
         # Build rerun with post-verification off and a guard to prevent nesting
         new_result = await up.unified_rag_pipeline(
             query=state.query,
@@ -419,6 +434,8 @@ async def adaptive_rerun(rcfg: RagRunConfig, state: "PipelineState") -> None:
             keyword_filter=rcfg.scope.keyword_filter,
             include_media_ids=rcfg.scope.include_media_ids,
             include_note_ids=rcfg.scope.include_note_ids,
+            # Without its workspace the rerun would search unverified vectors.
+            workspace_id=None if selected is None else state.workspace_id,
             enable_security_filter=rcfg.safety.enable_security_filter,
             detect_pii=rcfg.safety.detect_pii,
             redact_pii=rcfg.safety.redact_pii,
@@ -487,6 +504,7 @@ async def adaptive_rerun(rcfg: RagRunConfig, state: "PipelineState") -> None:
                 max_retries=0,
                 max_claims=min(10, rcfg.verification.adaptive_max_claims),
                 credential_runtime=rcfg.runtime.credential_runtime,
+                **dict[str, Any]({} if selected is None else {"selected": selected}),
             ).verify_and_maybe_fix(
                 query=state.query,
                 answer=new_result.generated_answer,

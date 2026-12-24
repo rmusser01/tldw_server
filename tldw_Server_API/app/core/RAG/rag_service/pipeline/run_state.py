@@ -33,8 +33,8 @@ if TYPE_CHECKING:
     from ..claims import ClaimsEngine as ClaimsEngineType
     from ..database_retrievers import MultiDatabaseRetriever as MultiDatabaseRetrieverType
     from ..database_retrievers import RetrievalConfig as RetrievalConfigType
+    from ..database_retrievers import SelectedSearch, VectorSelection
     from ..database_retrievers import SQLRetriever as SQLRetrieverType
-    from ..database_retrievers import VectorSelection
     from ..generation import AnswerGenerator as AnswerGeneratorType
     from ..post_generation_verifier import VerificationOutcome
     from ..query_classifier import QueryClassification
@@ -436,13 +436,38 @@ class PipelineState:
 
     def workspace_vector_options(self) -> dict[str, Any]:
         """Retrieval settings only an enabled workspace adds; every other pass keeps its own defaults."""
+        return {} if self.vector_selection is None else self.vector_selection.options(self.hybrid_alpha)
+
+    def workspace_source_ids(self) -> dict[str, Any]:
+        """The sources only an enabled workspace adds to passes that never had a source filter."""
         if self.vector_selection is None:
             return {}
         return {
-            "workspace_vector_scope": True,
-            "vector_selection": self.vector_selection,
-            "hybrid_alpha": self.hybrid_alpha,
+            "allowed_media_ids": self.rcfg.scope.include_media_ids,
+            "allowed_note_ids": self.rcfg.scope.include_note_ids,
         }
+
+    def selected_search(self) -> "SelectedSearch | None":
+        """Bind later passes to an enabled workspace's sources and pin; None keeps the ordinary ones."""
+        if self.vector_selection is None:
+            return None
+        from ..database_retrievers import SelectedSearch
+
+        return SelectedSearch(
+            retriever=self.build_multi_retriever(self.build_pipeline_db_paths()),
+            config=up.RetrievalConfig(
+                min_score=self.rcfg.retrieval.min_score,
+                use_fts=self.rcfg.retrieval.search_mode in ("fts", "hybrid"),
+                use_vector=self.rcfg.retrieval.search_mode in ("vector", "hybrid"),
+                fts_level=self.fts_level,
+                **self.workspace_vector_options(),
+            ),
+            sources=list(self.resolved_data_sources),
+            media_ids=self.rcfg.scope.include_media_ids,
+            note_ids=self.rcfg.scope.include_note_ids,
+            index_namespace=self.retrieval_index_namespace,
+            filter=self.filter_vector_selection,
+        )
 
     def filter_vector_selection(self, documents: list[up.Document]) -> list[up.Document]:
         """Recheck buffered evidence after a pass may have invalidated the request pin."""
