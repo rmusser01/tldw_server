@@ -148,6 +148,43 @@ async def test_recovery_opt_in_returns_unverified_without_public_metadata_author
 
 @pytest.mark.integration
 @pytest.mark.asyncio
+@pytest.mark.parametrize("include_images", [False, True])
+async def test_recovery_page_batches_images_and_requested_metadata(listing_state, monkeypatch, include_images):
+    """Keep raw content and recovery proof independent of optional response metadata."""
+    db, chat_id, message_id, content = listing_state
+    db.set_message_metadata_extra(message_id, {"pinned": True})
+    db.add_message({"conversation_id": chat_id, "sender": "assistant", "content": "Next"})
+    queries = []
+    execute = db.execute_query
+
+    def trace(query, *args, **kwargs):
+        queries.append(" ".join(query.lower().split()))
+        return execute(query, *args, **kwargs)
+
+    monkeypatch.setattr(db, "execute_query", trace)
+    app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
+    app.include_router(character_messages.router, prefix="/api/v1")
+    app.dependency_overrides[character_messages.get_request_user] = lambda: SimpleNamespace(id=41)
+    app.dependency_overrides[character_messages.get_chacha_db_for_user] = lambda: db
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get(f"/api/v1/chats/{chat_id}/messages", params={
+            "include_history_recovery_v1": True, "render_placeholders": False,
+            "include_metadata": True, "include_images": include_images, "scope_type": "global",
+        })
+    assert response.status_code == 200
+    messages = response.json()["messages"]
+    assert len(messages) == 2
+    item = next(row for row in messages if row["id"] == message_id)
+    assert item["content"] == content
+    assert item["metadata_extra"] == {"pinned": True}
+    assert item["tldw_history_recovery_v1"]["status"] == "unverified"
+    assert sum(" from message_images " in sql for sql in queries) == 1
+    assert sum(" from message_metadata " in sql for sql in queries) == 1
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
 async def test_recovery_api_get_and_list_use_normal_operation_checkout(listing_state):
     """GET's preliminary message/image reads must leave isolation configurable."""
     db, chat_id, message_id, content = listing_state
@@ -354,9 +391,9 @@ def test_image_helper_retains_ordered_bytes_and_proven_placeholder_policy(for_co
                       {"image_data": png, "image_mime_type": "image/png"}]}
     db = Mock(spec=CharactersRAGDB)
     db.get_messages_for_conversation.return_value = [row]
-    db.get_message_metadata.return_value = {"extra": {
+    db.get_message_metadata_map.return_value = {"image-turn": {"extra": {
         "image_details": ["high", "low"], "content_placeholder_reason": "image_attachment",
-    }}
+    }}}
     messages, urls = read_messages_with_images(db, "owned", limit=2, for_completions=for_completions)
     assert urls == {"image-turn": ["data:image/png;base64," + base64.b64encode(png).decode("ascii")] * 2}
     assert messages[0]["content"] == ("" if for_completions else "<Image attachment x2>")

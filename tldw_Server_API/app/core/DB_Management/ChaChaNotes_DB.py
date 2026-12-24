@@ -1156,6 +1156,10 @@ class CharactersRAGDB:
             self, message_id: str, *, conn: Any | None = None, strict: bool = True
         ) -> dict[str, Any] | None: ...
 
+        def get_message_metadata_map(
+            self, message_ids: list[str], *, required_ids: set[str] | None = None
+        ) -> dict[str, dict[str, Any]]: ...
+
         def create_note_studio_document(
             self,
             *,

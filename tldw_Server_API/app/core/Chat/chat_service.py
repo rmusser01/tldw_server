@@ -1973,10 +1973,9 @@ async def _message_metadata_map(chat_db: Any, message_ids: list[Any]) -> dict[st
         return {}
     if hasattr(chat_db, "get_message_metadata_map"):
         return await asyncio.to_thread(chat_db.get_message_metadata_map, message_ids)
-    return {
-        message_id: await asyncio.to_thread(chat_db.get_message_metadata, message_id)
-        for message_id in message_ids
-    }
+    return await asyncio.to_thread(
+        lambda: {message_id: chat_db.get_message_metadata(message_id) for message_id in message_ids}
+    )
 
 
 def _estimate_tokens_from_messages(messages: list[dict[str, Any]]) -> int:
@@ -3251,16 +3250,44 @@ async def _resolve_tldw_continuation_history(
     history_order: str,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Resolve continuation anchor/chain and return history records + metadata."""
-    anchor_record = await asyncio.to_thread(chat_db.get_message_by_id, from_message_id)
-    if not anchor_record:
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import ConflictError
+
+    def load_chain() -> list[dict[str, Any]]:
+        """Keep the whole selection in one worker, including legacy adapters."""
+        limit = max(1, history_limit)
+        store = getattr(chat_db, "message_store", None)
+        chain: list[dict[str, Any]]
+        if store is not None and hasattr(store, "get_message_ancestry"):
+            chain = store.get_message_ancestry(conversation_id, from_message_id, limit)
+            return chain
+
+        chain = []
+        visited = set()
+        current_id = from_message_id
+        while current_id and len(chain) < limit:
+            if current_id in visited:
+                raise ConflictError("Detected a cycle while resolving continuation ancestry.")
+            visited.add(current_id)
+            record = chat_db.get_message_by_id(current_id)
+            if not record:
+                break
+            if str(record.get("conversation_id") or "") != str(conversation_id):
+                if not chain:
+                    return []
+                raise ConflictError("Continuation parent chain crossed conversation boundary.")
+            chain.append(record)
+            parent = record.get("parent_message_id")
+            current_id = parent.strip() if isinstance(parent, str) else ""
+        return chain
+
+    try:
+        chain_reversed = await asyncio.to_thread(load_chain)
+    except ConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    if not chain_reversed:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Continuation anchor message was not found.",
-        )
-    if str(anchor_record.get("conversation_id") or "") != str(conversation_id):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Continuation anchor does not belong to the requested conversation.",
         )
 
     if mode == "append":
@@ -3277,48 +3304,9 @@ async def _resolve_tldw_continuation_history(
                 ),
             )
 
-    chain_reversed: list[dict[str, Any]] = []
-    visited_ids: set[str] = set()
-    current_record = anchor_record
-    # Parent links are chronological, so the final slice keeps the most recent
-    # `history_limit` records; walking further would only fetch records the
-    # slice discards. Bound the walk to that many fetches.
-    max_chain_records = history_limit if history_limit > 0 else 0
-    while current_record:
-        message_id = str(current_record.get("id") or "")
-        if not message_id:
-            break
-        if message_id in visited_ids:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Detected a cycle while resolving continuation ancestry.",
-            )
-        visited_ids.add(message_id)
-        chain_reversed.append(current_record)
-        if len(chain_reversed) >= max_chain_records:
-            break
-
-        parent_id_raw = current_record.get("parent_message_id")
-        parent_id = parent_id_raw.strip() if isinstance(parent_id_raw, str) else ""
-        if not parent_id:
-            break
-        parent_record = await asyncio.to_thread(chat_db.get_message_by_id, parent_id)
-        if not parent_record:
-            break
-        if str(parent_record.get("conversation_id") or "") != str(conversation_id):
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Continuation parent chain crossed conversation boundary.",
-            )
-        current_record = parent_record
-
-    ordered_chain = list(reversed(chain_reversed))
-    if history_limit > 0:
-        ordered_chain = ordered_chain[-history_limit:]
-    else:
-        ordered_chain = []
-    if history_order == "desc":
-        ordered_chain = list(reversed(ordered_chain))
+    ordered_chain = chain_reversed if history_limit > 0 else []
+    if history_order != "desc":
+        ordered_chain.reverse()
 
     metadata = {
         "applied": True,

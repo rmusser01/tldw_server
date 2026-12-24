@@ -224,3 +224,101 @@ async def test_versioned_saved_character_uses_snapshot_after_live_card_edit(popu
     assert "live override" not in system
     assert returned_cid == cid and persist
     assert db.count_messages_for_conversation(cid) == 1
+
+
+@pytest.mark.parametrize("count", [0, 20, 200])
+@pytest.mark.parametrize("continuation", [False, True])
+@pytest.mark.asyncio
+async def test_history_window_batches_roles_and_metadata(populated_chacha_db, monkeypatch, count, continuation):
+    """Bound worker dispatches and actual queries as real saved ancestry grows."""
+    db = populated_chacha_db
+    char = db.get_character_card_by_name(DEFAULT_CHARACTER_NAME)
+    cid = db.add_conversation({"character_id": char["id"], "title": "Window"})
+    tools = [{"id": "call", "function": {"name": "lookup", "arguments": "{}"}}]
+    function = {"name": "legacy", "arguments": "{}"}
+    parent = None
+    for index in range(count):
+        content = ["{{user}}", "[tool_calls]", "[empty tool result]", "[function_call]"][index % 4]
+        parent = db.add_message(
+            {"conversation_id": cid, "parent_message_id": parent, "sender": "user", "content": content}
+        )
+        if index % 4 == 1:
+            db.add_message_metadata(
+                parent,
+                tools,
+                {"sender_role": "assistant", "sender_name": "Archivist", "content_placeholder_reason": "tool_calls"},
+            )
+        elif index % 4 == 2:
+            db.add_message_metadata(
+                parent,
+                None,
+                {
+                    "sender_role": "tool",
+                    "tool_call_id": "call",
+                    "tool_name": "lookup",
+                    "content_placeholder_reason": "empty_tool_result",
+                },
+            )
+        elif index % 4 == 3:
+            db.add_message_metadata(
+                parent,
+                None,
+                {
+                    "sender_role": "assistant",
+                    "sender_name": "Classic",
+                    "function_call": function,
+                    "content_placeholder_reason": "function_call",
+                },
+            )
+    request = ChatCompletionRequest(
+        model="gpt-3.5-turbo",
+        conversation_id=cid,
+        history_message_limit=200,
+        history_message_order="asc",
+        save_to_db=False,
+        messages=[{"role": "user", "content": "next"}],
+        tldw_continuation={"from_message_id": parent or "absent", "mode": "branch"} if continuation else None,
+    )
+    queries = []
+    dispatches = []
+    loop = asyncio.get_running_loop()
+    execute = db.execute_query
+    dispatch = loop.run_in_executor
+
+    def trace(query, *args, **kwargs):
+        queries.append(" ".join(query.lower().split()))
+        return execute(query, *args, **kwargs)
+
+    def submit(*args, **kwargs):
+        dispatches.append(1)
+        return dispatch(*args, **kwargs)
+
+    monkeypatch.setattr(db, "execute_query", trace)
+    monkeypatch.setattr(loop, "run_in_executor", submit)
+    build = build_context_and_messages(
+        chat_db=db,
+        request_data=request,
+        loop=loop,
+        metrics=get_chat_metrics(),
+        default_save_to_db=False,
+        final_conversation_id=cid,
+        save_message_fn=_save_message_turn_to_db,
+    )
+    if continuation and not count:
+        with pytest.raises(HTTPException) as error:
+            await build
+        assert error.value.status_code == 404
+        assert not any(" from message_metadata " in sql for sql in queries)
+        assert len(dispatches) <= 8
+        return
+    _, _, _, _, messages, _ = await build
+    assert messages[:-1] == [
+        {"role": "user", "content": [{"type": "text", "text": "User"}]},
+        {"role": "assistant", "name": "Archivist", "content": None, "tool_calls": tools},
+        {"role": "tool", "name": "lookup", "tool_call_id": "call", "content": ""},
+        {"role": "assistant", "name": "Classic", "content": None, "function_call": function},
+    ] * (count // 4)
+    assert _message_text(messages[-1]) == "next"
+    assert sum(" from message_metadata " in sql for sql in queries) == int(count > 0)
+    assert sum(" from message_images " in sql for sql in queries) <= 1
+    assert len(dispatches) <= 8

@@ -272,6 +272,22 @@ class CharacterStore:
             logger.error(f"Database error fetching character card ID {character_id}: {e}")
             raise
 
+    def get_message_character(
+        self, character_id: int, *, include_context: bool = False, include_prompt: bool = False,
+    ) -> dict[str, Any] | None:
+        """Read only live, owner-scoped fields used to render a message page."""
+        query = "SELECT name"
+        if include_context or include_prompt:
+            query += ", description, personality, system_prompt"
+        if include_prompt:
+            query += ", scenario, message_example, post_history_instructions, extensions"
+        query += " FROM character_cards WHERE id = ? AND deleted = FALSE"
+        owner_filter, owner_params = self._owner_filter()
+        row = self._db.execute_query(
+            query + owner_filter, (character_id, *owner_params), read_only=True,
+        ).fetchone()
+        return dict(row) if row else None
+
     def get_character_cards_by_ids(
         self,
         character_ids: list[int],
