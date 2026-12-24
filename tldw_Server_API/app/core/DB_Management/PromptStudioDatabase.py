@@ -519,24 +519,21 @@ class BackendPromptStudioDatabaseBase:
         return self._get_thread_connection()
 
     def close_connection(self) -> None:
-        """Return only the calling thread's reader."""
-        with self._reader_lock:
-            wrapper = self._readers.pop(threading.current_thread(), None)
-        if wrapper is not None:
-            self._return_reader(wrapper)
+        """Return the calling thread's reader and any left by threads that ended."""
+        self.detach_readers(threading.current_thread())()
 
     def detach_readers(self, thread: threading.Thread | None = None) -> Callable[[], None]:
-        """Detach idle readers now and return them to the pool outside lease locks."""
+        """Detach idle readers now and return them to the pool outside lease locks.
+
+        With ``thread``, detach that thread's reader and those of threads that have
+        ended. An ended thread can no longer return its own reader, whose open
+        transaction would keep blocking writers.
+        """
         cleanup = ExitStack()
         with self._reader_lock:
-            if thread is None:
-                for wrapper in self._readers.values():
-                    cleanup.callback(self._return_reader, wrapper)
-                self._readers.clear()
-            else:
-                reader = self._readers.pop(thread, None)
-                if reader is not None:
-                    cleanup.callback(self._return_reader, reader)
+            for owner in list(self._readers):
+                if thread is None or owner is thread or not owner.is_alive():
+                    cleanup.callback(self._return_reader, self._readers.pop(owner))
         return cleanup.close
 
     def _return_reader(self, wrapper: PromptStudioBackendConnectionWrapper) -> None:
