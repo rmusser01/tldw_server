@@ -163,6 +163,7 @@ const OptionChatbooksPlayground = lazy(() => import("./option-chatbooks-playgrou
 const OptionWatchlists = lazy(() => import("./option-watchlists"))
 const OptionIntegrations = lazy(() => import("./option-integrations"))
 const OptionAdminIntegrations = lazy(() => import("./option-admin-integrations"))
+const OptionCalendar = lazy(() => import("./option-calendar"))
 const OptionScheduledTasks = lazy(() => import("./option-scheduled-tasks"))
 const OptionCompanion = lazy(() => import("./option-companion"))
 const OptionCompanionConversation = lazy(
@@ -171,6 +172,7 @@ const OptionCompanionConversation = lazy(
 const OptionKanbanPlayground = lazy(() => import("./option-kanban-playground"))
 const OptionDataTables = lazy(() => import("./option-data-tables"))
 const OptionCollections = lazy(() => import("./option-collections"))
+const OptionPersonalCollections = lazy(() => import("./option-personal-collections"))
 const OptionSources = lazy(() => import("./option-sources"))
 const OptionSourcesNew = lazy(() => import("./option-sources-new"))
 const OptionSourcesDetail = lazy(() => import("./option-sources-detail"))
@@ -393,6 +395,7 @@ export const ROUTE_DEFINITIONS: RouteDefinition[] = [
     path: "/scheduled-tasks/results",
     element: <OptionScheduledTasks />,
   },
+  { kind: "options", path: "/calendar", element: <OptionCalendar /> },
   { kind: "options", path: "/kanban", element: <OptionKanbanPlayground /> },
   {
     kind: "options",
@@ -404,6 +407,7 @@ export const ROUTE_DEFINITIONS: RouteDefinition[] = [
     path: "/collections",
     element: <OptionCollections />,
   },
+  { kind: "options", path: "/personal-collections", element: <OptionPersonalCollections /> },
   {
     kind: "options",
     path: "/sources",

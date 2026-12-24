@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from functools import cached_property
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Annotated, Any, Callable, Literal, NoReturn, Optional, TypeVar, cast, get_args
+from typing import Annotated, Any, Callable, Literal, NoReturn, Optional, TypedDict, TypeVar, cast, get_args
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -41,6 +41,14 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from loguru import logger
 from pydantic import BaseModel, Field
 
+import tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps as _ChaCha_Notes_DB_Deps
+import tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps as _Prompts_DB_Deps
+import tldw_Server_API.app.core.config as _config
+import tldw_Server_API.app.core.Notes.organization_capture as _organization_capture
+import tldw_Server_API.app.core.Notes.studio_service as _studio_service
+import tldw_Server_API.app.core.Prompt_Management.service_prompts as _service_prompts
+import tldw_Server_API.app.core.Sync.v2.server_origin as _server_origin
+import tldw_Server_API.app.core.Writing.note_title as _note_title
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RateLimiter,
     User,
@@ -48,17 +56,14 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     get_request_user,
     rbac_rate_limit,
     require_expected_user,
+    require_expected_user_if_present,
 )
 
 # Dependency to get user-specific ChaChaNotes_DB instance
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import (
     get_chacha_db_for_user,
 )
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
-from tldw_Server_API.app.api.v1.utils.notes_sync_errors import (
-    NOTES_SYNC_EXCEPTIONS,
-    notes_sync_http_error,
-)
+from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesRecoveryRoute, require_product_notes_admission
 from tldw_Server_API.app.api.v1.schemas.notes_attachments import (
     NotesAttachmentFromUploadRequest,
     NotesAttachmentItem,
@@ -121,12 +126,14 @@ from tldw_Server_API.app.api.v1.schemas.notes_schemas import (
     NotesExportResponse,
     NotesForKeywordResponse,
     NotesImportFileResult,
+    NotesImportItem,
     NotesImportRequest,
     NotesImportResponse,
     NotesListResponse,
     NotesSearchResponse,
     NotesTrashListResponse,
     NoteUpdate,
+    ResearchQuickNoteResult,
     TitleSuggestRequest,
     TitleSuggestResponse,
     WikilinkIdResolution,
@@ -153,6 +160,12 @@ from tldw_Server_API.app.api.v1.schemas.notes_studio import (
     NoteStudioRegenerateRequest,
     NoteStudioStateResponse,
 )
+from tldw_Server_API.app.api.v1.utils.notes_sync_errors import (
+    NOTES_SYNC_EXCEPTIONS,
+    notes_sync_http_error,
+)
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
+from tldw_Server_API.app.core.config_sections.notes import notes_trash_retention_days
 
 #
 # Local Imports
@@ -167,6 +180,17 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (  # Corrected
     InputError,
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.legacy_attachment_source import (
+    LEGACY_ATTACHMENT_META_SUFFIX as _NOTES_ATTACHMENT_META_SUFFIX,
+)
+from tldw_Server_API.app.core.DB_Management.legacy_attachment_source import (
+    legacy_attachment_base_directory,
+    legacy_attachment_has_ambiguous_sidecar,
+    legacy_attachment_is_payload_name,
+    legacy_attachment_metadata_path,
+    legacy_attachment_note_directory,
+    safe_legacy_note_attachment_dirname,
+)
 from tldw_Server_API.app.core.exceptions import (
     NoteAttachmentPolicyError,
     NotesAttachmentMutationError,
@@ -175,6 +199,8 @@ from tldw_Server_API.app.core.exceptions import (
 from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import get_topic_monitoring_service
 from tldw_Server_API.app.core.Notes.attachment_policy import (
     NOTE_ATTACHMENT_DEFAULT_MAX_BYTES as _NOTES_ATTACHMENT_MAX_BYTES,
+)
+from tldw_Server_API.app.core.Notes.attachment_policy import (
     NOTE_ATTACHMENT_MAX_FILENAME_LEN as _NOTES_ATTACHMENT_MAX_FILENAME_LEN,
 )
 from tldw_Server_API.app.core.Notes.attachment_policy import (
@@ -184,24 +210,12 @@ from tldw_Server_API.app.core.Notes.attachment_policy import (
     validate_note_attachment_original_file_name,
     validate_note_attachment_upload_content,
 )
-from tldw_Server_API.app.core.Notes.legacy_attachment_source import (
-    LEGACY_ATTACHMENT_META_SUFFIX as _NOTES_ATTACHMENT_META_SUFFIX,
-)
-from tldw_Server_API.app.core.Notes.legacy_attachment_source import (
-    legacy_attachment_base_directory,
-    legacy_attachment_has_ambiguous_sidecar,
-    legacy_attachment_is_payload_name,
-    legacy_attachment_metadata_path,
-    legacy_attachment_note_directory,
-    safe_legacy_note_attachment_dirname,
-)
 from tldw_Server_API.app.core.Notes.organization_capture import (
     compound_note_id,
     compound_note_request_fingerprint,
 )
 from tldw_Server_API.app.core.Notes.provenance import provenance_response, save_local_note
-from tldw_Server_API.app.core.Notes.studio_service import NotesStudioService
-from tldw_Server_API.app.core.config_sections.notes import notes_trash_retention_days
+from tldw_Server_API.app.core.Notes.studio_service import NotesStudioService as NotesStudioService
 from tldw_Server_API.app.core.Notes.trash_purge import empty_trash as _empty_notes_trash
 from tldw_Server_API.app.core.Notes.trash_purge import (
     purge_sync_service_for_user as _purge_sync_service_for_user,
@@ -231,12 +245,16 @@ from tldw_Server_API.app.core.Personalization import (
 )
 from tldw_Server_API.app.core.Prompt_Management.service_prompts import (
     ResolvedServicePrompt,
-    resolve_service_prompt,
 )
 from tldw_Server_API.app.core.Sync.v2.errors import (
+    SyncHeadConflictError,
     SyncIdempotencyConflictError,
     SyncNoteAlreadyExistsError,
     SyncStoreError,
+)
+from tldw_Server_API.app.core.Sync.v2.materializers.guarded_product_mutation import (
+    GuardedProductMutation,
+    ResearchNoteMembershipConflict,
 )
 from tldw_Server_API.app.core.Sync.v2.models import NOTE_CREATE_ONLY_ROUTING_KEY, SyncDomain, SyncEnvelope
 from tldw_Server_API.app.core.Sync.v2.notes_attachment_coordinator import (
@@ -261,6 +279,7 @@ from tldw_Server_API.app.core.Sync.v2.notes_provenance_contract import (
     validate_notes_provenance_payload,
 )
 from tldw_Server_API.app.core.Sync.v2.server_origin import (
+    NOTES_WIKILINK_REWRITE_SOURCE,
     SyncServerOriginIdempotencyConflictError,
     SyncServerOriginMaterializationError,
     SyncServerOriginMutationNotSupportedError,
@@ -282,14 +301,6 @@ from tldw_Server_API.app.core.Utils.base64url import verify_signed_token
 from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
 from tldw_Server_API.app.core.Writing.note_title import TitleGenOptions
-import tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps as _ChaCha_Notes_DB_Deps
-import tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps as _Prompts_DB_Deps
-import tldw_Server_API.app.core.Notes.organization_capture as _organization_capture
-import tldw_Server_API.app.core.Notes.studio_service as _studio_service
-import tldw_Server_API.app.core.Prompt_Management.service_prompts as _service_prompts
-import tldw_Server_API.app.core.Sync.v2.server_origin as _server_origin
-import tldw_Server_API.app.core.Writing.note_title as _note_title
-import tldw_Server_API.app.core.config as _config
 
 #
 #
@@ -319,7 +330,7 @@ _NOTES_NONCRITICAL_EXCEPTIONS = (
     SyncStoreError,
 )
 
-router = APIRouter()
+router = APIRouter(route_class=NotesRecoveryRoute)
 
 _NOTES_TITLE_SERVICE_PROMPT_ID = "notes.title.generate"
 
@@ -382,6 +393,13 @@ def _ensure_note_exists_or_404(db: CharactersRAGDB, note_id: str) -> None:
 def _note_sync_http_error(exc: Exception) -> HTTPException:
     if isinstance(exc, SyncNoteAlreadyExistsError):
         return HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Note ID already exists.")
+    if isinstance(exc, SyncStoreError) and str(exc) == "note_purged":
+        return HTTPException(status_code=409, detail={"error_code": "note_purged", "message": "Note was permanently deleted."})
+    if isinstance(exc, SyncHeadConflictError) or (isinstance(exc, SyncStoreError) and str(exc) == "notes_first_link_source_changed"):
+        return HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"error_code": str(exc), "message": "The Note changed or requires first-link review."},
+        )
     if isinstance(exc, SyncStoreError) and str(exc).startswith(("notes_provenance_", "notes_note_")):
         return HTTPException(
             status_code=409,
@@ -452,6 +470,8 @@ def _note_sync_http_error(exc: Exception) -> HTTPException:
     if isinstance(exc, SyncServerOriginBatchMaterializationError):
         if any(event.apply_error_code == SyncNoteAlreadyExistsError.error_code for event in exc.result.envelopes):
             return HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Note ID already exists.")
+        if any(envelope.apply_error_code == "research_note_membership_changed" for envelope in exc.result.envelopes):
+            return _research_note_conflict()
         group_id = (
             exc.result.envelopes[0].mutation_group_id
             if exc.result.envelopes
@@ -554,6 +574,72 @@ def _note_payload_from_row(note: dict[str, Any]) -> dict[str, object]:
         "conversation_id": note.get("conversation_id"),
         "message_id": note.get("message_id"),
     }
+
+
+def _require_quick_note_workspace(db: CharactersRAGDB, workspace_id: str | None, user: User) -> None:
+    if workspace_id is None:
+        return
+    workspace = db.workspace_store.get_workspace(workspace_id)
+    if (str(user.id) != db.owner_user_id or not workspace or workspace.get("deleted")
+            or workspace.get("system_operation_state") is not None
+            or (db.backend_type.value == "postgresql" and workspace.get("client_id") != db.owner_user_id)):
+        raise HTTPException(status_code=404, detail="Research workspace unavailable")
+
+
+def _research_note_conflict() -> HTTPException:
+    return HTTPException(status_code=409, detail="Research Note membership changed. Reload the workspace note.")
+
+
+def _apply_quick_note_attachment(db, note_in, note_id, key, *, validate_only=False, receipt_only=False, conn=None):
+    from tldw_Server_API.app.core.DB_Management.chacha.research_quick_notes import browser_attachment
+
+    if not key or not key.strip():
+        raise HTTPException(status_code=422, detail="Research Quick Notes require an Idempotency-Key")
+    try:
+        return browser_attachment(
+            db.workspace_store,
+            note_in.research_workspace_id,
+            note_id,
+            key.strip(),
+            note_in.research_workspace_tags,
+            note_in.expected_workspace_link_version,
+            message_ids=note_in.research_workspace_message_ids,
+            validate_only=validate_only,
+            receipt_only=receipt_only,
+            conn=conn,
+        )
+    except ConflictError as exc:
+        if conn is not None:
+            raise ResearchNoteMembershipConflict() from exc
+        raise _research_note_conflict() from exc
+
+
+def _quick_note_product_guard(db, note_in, note_id, key):
+    if not note_in.research_workspace_id:
+        return None
+    from tldw_Server_API.app.core.DB_Management.chacha.research_quick_notes import browser_receipt_committed
+
+    # Reject an already stale request before Sync appends a mutation. The
+    # callbacks repeat the fence on the canonical writer's own connection.
+    _apply_quick_note_attachment(db, note_in, note_id, key, validate_only=True)
+    return GuardedProductMutation(
+        "notes.note", note_id,
+        lambda conn: _apply_quick_note_attachment(db, note_in, note_id, key, validate_only=True, conn=conn),
+        lambda conn, saved: _apply_quick_note_attachment(db, note_in, saved, key, conn=conn),
+        committed_receipt=lambda conn: browser_receipt_committed(
+            conn, db.owner_user_id, key, note_in.research_workspace_id, note_id,
+        ),
+    )
+
+
+def _quick_note_request_fields(note_in) -> dict:
+    if not note_in.research_workspace_id:
+        return {}
+    fields = {"research_workspace_id", "research_workspace_tags", "expected_workspace_link_version"}
+    if note_in.research_workspace_message_ids is not None:
+        fields.add("research_workspace_message_ids")
+    workspace_fields: dict[str, Any] = note_in.model_dump(include=fields)
+    return workspace_fields
 
 
 def _active_notes_sync_service(current_user: User) -> SyncV2Service | None:
@@ -1109,12 +1195,17 @@ def _replay_notes_organization_plan(
         raise _note_sync_http_error(exc) from exc
 
 
+class _MutationGuardArgs(TypedDict, total=False):
+    guarded_mutation: GuardedProductMutation
+
+
 def _capture_notes_organization_plan(
     coordinator: NotesOrganizationCoordinator,
     plan: PlannedNotesMutation,
     *,
     idempotency_key: str,
     source: str,
+    product_guard: GuardedProductMutation | None = None,
 ) -> object:
     try:
         require_notes_provenance_read_policy(service=coordinator.service, user_id=coordinator.user_id)
@@ -1124,6 +1215,10 @@ def _capture_notes_organization_plan(
             plain_pair = any(step.domain == "notes.provenance" for step in plan.steps) and all(
                 step.domain in {"notes.note", "notes.provenance"} for step in plan.steps
             )
+            guarded_core = product_guard is not None and all(
+                step.domain in {"notes.note", "notes.provenance"} for step in plan.steps
+            )
+            guard_args: _MutationGuardArgs = {"guarded_mutation": product_guard} if product_guard is not None else {}
             result = (
                 capture_server_origin_mutation_batch(
                     service=coordinator.service,
@@ -1131,9 +1226,10 @@ def _capture_notes_organization_plan(
                     steps=plan.steps,
                     source=source,
                     idempotency_key=idempotency_key,
+                    **guard_args,
                 )
-                if plain_pair
-                else coordinator.capture(steps=plan.steps, source=source, idempotency_key=idempotency_key)
+                if plain_pair or guarded_core
+                else coordinator.capture(steps=plan.steps, source=source, idempotency_key=idempotency_key, **guard_args)
             )
             if not result.fully_applied:
                 raise SyncStoreError("Notes organization projection is incomplete")
@@ -1147,6 +1243,39 @@ def _capture_notes_organization_plan(
                 ),
                 None,
             )
+            if child is None:
+                parent = next(
+                    (
+                        item
+                        for item in result.envelopes
+                        if item.domain == "notes.note" and item.object_id == response.get("id")
+                    ),
+                    None,
+                )
+                if parent is not None:
+                    if parent.object_id is None:
+                        raise SyncStoreError("notes_provenance_projection_incomplete")
+                    # Omission retains the child or its absence at this group's ACK boundary.
+                    child = coordinator.service.store.get_envelope_for_entity_at_or_before(
+                        parent.dataset_id,
+                        "notes.provenance",
+                        entity_id=parent.object_id,
+                        server_sequence=max(int(item.server_cursor or 0) for item in result.envelopes),
+                    )
+                    if (
+                        parent.apply_status != "applied"
+                        or parent.object_revision != response.get("version")
+                        or str(coordinator.note_db.owner_user_id) != coordinator.user_id
+                        or (
+                            child is not None
+                            and (child.apply_status != "applied" or child.parent_id != parent.object_id)
+                        )
+                    ):
+                        raise SyncStoreError("notes_provenance_projection_incomplete")
+                    if child is None:
+                        provenance_response(
+                            response, None, supported=getattr(coordinator.note_db, "note_provenance_store", None) is not None
+                        )
             if child is not None:
                 provenance_response(
                     response,
@@ -1177,6 +1306,7 @@ class _SyncNoteCreate:
     operation: Literal["note.create", "note.bulk_create"]
     key: str | None
     request_key: str
+    product_guard: GuardedProductMutation | None = None
 
     @cached_property
     def keywords(self) -> list[str] | None:
@@ -1192,7 +1322,7 @@ class _SyncNoteCreate:
 
     @property
     def compound(self) -> bool:
-        return self.organized or self.item.knowledge_provenance is not None
+        return self.organized or self.item.knowledge_provenance is not None or self.product_guard is not None
 
     @cached_property
     def raw_note(self) -> dict[str, object]:
@@ -1211,6 +1341,7 @@ class _SyncNoteCreate:
             "title_strategy": self.item.title_strategy,
             "title_max_len": self.item.title_max_len,
             "language": self.item.language,
+            **_quick_note_request_fields(self.item),
         }
         return compound_note_request_fingerprint(
             self.coordinator,
@@ -1313,7 +1444,7 @@ class _SyncNoteCreate:
 
     def _group_receipt(self, plan: PlannedNotesMutation) -> dict[str, Any]:
         note = _capture_notes_organization_plan(
-            self.coordinator, plan, idempotency_key=self.request_key, source="notes-api"
+            self.coordinator, plan, idempotency_key=self.request_key, source="notes-api", product_guard=self.product_guard
         )
         if not isinstance(note, dict):
             raise SyncStoreError("Compound note projection did not return a note")
@@ -1462,6 +1593,7 @@ def _save_local_provenance_note(
     receipt_key: str | None = None,
     request_fingerprint: str | None = None,
     restore: bool = False,
+    product_guard: GuardedProductMutation | None = None,
 ) -> dict[str, Any]:
     """Include organization and the validated acknowledgment in the shared local save."""
 
@@ -1477,18 +1609,22 @@ def _save_local_provenance_note(
             response["keyword_sync"] = {key: summary[key] for key in ("failed_count", "failed_keywords")}
         return NoteResponse.model_validate(response).model_dump(mode="json")
 
-    return save_local_note(
-        db,
-        note_id=note_id,
-        fields=fields,
-        expected_note_version=expected_version,
-        provenance=provenance,
-        expected_provenance_version=provenance_version,
-        receipt_key=receipt_key.strip() if receipt_key and receipt_key.strip() else None,
-        request_fingerprint=request_fingerprint,
-        load_result=load_result,
-        restore=restore,
-    )
+    try:
+        return save_local_note(
+            db,
+            note_id=note_id,
+            fields=fields,
+            expected_note_version=expected_version,
+            provenance=provenance,
+            expected_provenance_version=provenance_version,
+            receipt_key=receipt_key.strip() if receipt_key and receipt_key.strip() else None,
+            request_fingerprint=request_fingerprint,
+            load_result=load_result,
+            restore=restore,
+            product_guard=product_guard,
+        )
+    except ResearchNoteMembershipConflict as exc:
+        raise _research_note_conflict() from exc
 
 
 def _attach_provenance_bulk(db: CharactersRAGDB, notes: list[dict[str, Any]], *, portable: bool = False) -> None:
@@ -1515,13 +1651,8 @@ def _reconcile_note_tasks_after_save(
             content=str(note_data.get("content") or ""),
             actor=TaskActor(actor_type="user", actor_id=str(current_user.id)),
         )
-    except Exception as exc:  # noqa: BLE001 - saved notes must survive task reconciliation failure.
-        logger.warning(
-            "Note task reconciliation failed after saved note {} version {}: {}",
-            note_id,
-            note_version,
-            exc,
-        )
+    except Exception:  # noqa: BLE001 - saved notes must survive task reconciliation failure.
+        logger.warning("notes_task_reconciliation_failed")
 
 
 def _safe_note_attachment_dirname(note_id: str) -> str:
@@ -1829,7 +1960,7 @@ def _validate_note_links(
     normalized_message_id = _normalize_optional_id(message_id)
 
     if normalized_conversation_id:
-        conv = db.get_conversation_by_id(normalized_conversation_id)
+        conv = db.conversation_store.get_conversation_by_id(normalized_conversation_id)
         if not conv:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
 
@@ -2502,6 +2633,14 @@ def _sync_collection_keywords(
 
 # --- Helper for Exception Handling (largely the same) ---
 def handle_db_errors(e: Exception, entity_type: str = "resource") -> NoReturn:
+    from tldw_Server_API.app.core.DB_Management.notes_deletion_ledger import LedgerUnavailable
+
+    if isinstance(e, LedgerUnavailable):
+        from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import _detail
+
+        raise HTTPException(status_code=503, detail=_detail(e)) from None
+    if isinstance(e, ConflictError) and e.args and e.args[0] == "note_purged":
+        raise HTTPException(status_code=409, detail={"error_code": "note_purged", "message": "Note was permanently deleted."})
     if isinstance(e, SyncStoreError):
         raise _note_sync_http_error(e)
     if isinstance(e, HTTPException):  # If it's already an HTTPException, re-raise
@@ -2660,6 +2799,10 @@ async def notes_health() -> dict[str, Any]:
     health["components"]["storage"] = storage_info
     return health
 
+# The public health endpoint above carries no owner content. Subsequent routes require owner admission.
+router.dependencies.append(Depends(require_product_notes_admission))
+
+
 @router.post(
     "/",
     response_model=NoteResponse,
@@ -2690,10 +2833,8 @@ async def create_note(
 
         # The user context (user_id) is implicitly handled by `get_chacha_db_for_user`
         # The `db` instance is already specific to the authenticated user.
-        safe_title_log = (note_in.title or "").strip()
-        if len(safe_title_log) > 30:
-            safe_title_log = safe_title_log[:30] + "..."
-        logger.info(f"User (via DB instance client_id: {db.client_id}) creating note: Title='{safe_title_log}'")
+        _require_quick_note_workspace(db, note_in.research_workspace_id, current_user)
+        logger.info("notes_create_requested")
         sync_service = _active_notes_sync_service(current_user)
         idempotency_key = request.headers.get("Idempotency-Key")
         keywords_supplied = _field_supplied(note_in, "keywords")
@@ -2705,10 +2846,11 @@ async def create_note(
         provenance = note_in.knowledge_provenance
         provenance_version = note_in.expected_provenance_version
         organization_supplied = keywords_supplied or folders_supplied
-        compound_supplied = organization_supplied or provenance is not None
+        compound_supplied = organization_supplied or provenance is not None or note_in.research_workspace_id is not None
         request_key = _organization_request_key(idempotency_key)
         note_id = (
             note_in.id
+            or (compound_note_id(request_key) if note_in.research_workspace_id and idempotency_key else None)
             or (
                 compound_note_id(request_key)
                 if sync_service is not None and compound_supplied
@@ -2716,11 +2858,13 @@ async def create_note(
             )
             or str(uuid4())
         )
+        product_guard = _quick_note_product_guard(db, note_in, note_id, idempotency_key)
         compound_note: dict[str, Any] | None = None
         compound_replayed = False
         receipt = (
             _SyncNoteCreate(
                 coordinator=NotesOrganizationCoordinator(service=sync_service, note_db=db, user_id=str(current_user.id)),
+                product_guard=product_guard,
                 item=note_in, note_id=note_id, operation="note.create", key=idempotency_key, request_key=request_key,
             )
             if sync_service is not None else None
@@ -2797,6 +2941,7 @@ async def create_note(
                 keywords=kw_list,
                 folder_paths=folder_paths,
                 receipt_key=idempotency_key,
+                product_guard=product_guard,
                 request_fingerprint=request_fingerprint,
             )
             note_id = compound_note["id"]
@@ -2842,16 +2987,15 @@ async def create_note(
         try:
             if sync_service is None and compound_note is None and kw_list:
                 keyword_sync_summary = _sync_note_keywords(db, note_id=note_id, keywords=kw_list)
-        except _NOTES_NONCRITICAL_EXCEPTIONS as kw_outer_err:
-            logger.warning(f"Keyword processing encountered an issue for note {note_id}: {kw_outer_err}")
+        except _NOTES_NONCRITICAL_EXCEPTIONS:
+            logger.warning("notes_create_keywords_unavailable")
 
         if sync_service is None and compound_note is None and folders_supplied:
             db.sync_note_folders(note_id, folder_paths or [])
 
         created_note_data = compound_note or db.get_note_by_id(note_id=note_id)
         if not created_note_data:
-            logger.error(
-                f"Failed to retrieve note '{note_id}' immediately after creation for user (DB client_id: {db.client_id}).")
+            logger.error("notes_create_readback_failed")
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                                 detail="Note created but could not be retrieved.")
         if not compound_replayed:
@@ -2870,8 +3014,10 @@ async def create_note(
                 "failed_keywords": list(keyword_sync_summary.get("failed_keywords", [])),
             }
 
+        if note_in.research_workspace_id:
+            created_note_data["research_workspace_link"] = _apply_quick_note_attachment(db, note_in, note_id, idempotency_key, receipt_only=True)
         record_note_created(user_id=current_user.id, note=created_note_data)
-        logger.info(f"Note '{note_id}' created successfully for user (DB client_id: {db.client_id}).")
+        logger.info("notes_create_completed")
         return _attach_note_provenance(
             db, created_note_data
         )  # Pydantic will convert dict to NoteResponse (including keywords)
@@ -3191,6 +3337,7 @@ def _empty_trash_message(
 
 @router.post(
     "/trash/empty",
+    dependencies=[Depends(require_expected_user_if_present)],
     response_model=NotesTrashEmptyResponse,
     summary="Permanently delete all soft-deleted notes in Trash",
     tags=["notes"],
@@ -3432,18 +3579,36 @@ def _normalize_note_search_sort(
 
 
 @router.get(
+    "/research-workspace/{workspace_id}", response_model=list[ResearchQuickNoteResult],
+    dependencies=[Depends(require_expected_user)], summary="Find canonical Quick Notes for a Research workspace",
+)
+async def research_quick_notes(
+    workspace_id: str, tag: str = Query("", max_length=255), query: str = Query("", max_length=4096),
+    limit: int = Query(20, ge=1, le=100), offset: int = Query(0, ge=0),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user), current_user: User = Depends(get_request_user),
+    rate_limiter: RateLimiter = Depends(get_rate_limiter_dep),
+):
+    _require_quick_note_workspace(db, workspace_id, current_user)
+    await _require_note_rate_limit(rate_limiter, current_user, "notes.search")
+    rows = db.workspace_store.search_research_quick_notes(workspace_id, tag, query, limit, offset)
+    _attach_keywords_bulk(db, rows)
+    _attach_provenance_bulk(db, rows)
+    return rows
+
+
+@router.get(
     "/search",
     response_model=NotesSearchResponse,
+    dependencies=[Depends(require_expected_user)],
     summary="Search notes for the current user",
     tags=["notes"],
-    dependencies=[Depends(require_expected_user)],
 )
 @router.get(
     "/search/",
     response_model=NotesSearchResponse,
+    dependencies=[Depends(require_expected_user)],
     summary="Search notes for the current user",
     tags=["notes"],
-    dependencies=[Depends(require_expected_user)],
 )
 async def search_notes_endpoint(  # Renamed to avoid conflict with imported search_notes
         query: Optional[str] = Query(
@@ -3626,6 +3791,7 @@ async def search_notes_endpoint(  # Renamed to avoid conflict with imported sear
 @router.post(
     "/wikilinks/resolve",
     response_model=WikilinkResolveResponse,
+    dependencies=[Depends(require_expected_user)],
     summary="Resolve [[Title]] and [[id:UUID]] wikilinks for the current user",
     tags=["notes"],
 )
@@ -3701,10 +3867,9 @@ def _wikilink_rename_saver(db: CharactersRAGDB, current_user: User) -> SaveNoteC
     """Write one rewritten note the way ``PUT /notes/{id}`` writes a content edit.
 
     Without Sync the write is one version-checked transaction. With Sync v2
-    active it is captured as a server-origin mutation, like ``PUT``: the
-    caller has just compared the note's version, but the capture itself is not
-    conditional on it, and a capture that fails after it was accepted may
-    still be applied later.
+    active the owner-bound product-version guard survives capture and replay.
+    A capture that fails after acceptance remains a recorded Sync mutation;
+    it is not reported as a pre-accept version skip.
     """
 
     sync_service = _active_notes_sync_service(current_user)
@@ -3714,14 +3879,15 @@ def _wikilink_rename_saver(db: CharactersRAGDB, current_user: User) -> SaveNoteC
         if sync_service is not None:
             payload = _note_payload_from_row(note)
             payload["content"] = content
-            capture_server_origin_mutation(
+            _server_origin.capture_server_origin_mutation(
                 sync_service,
                 user_id=str(current_user.id),
                 domain="notes.note",
                 operation="upsert",
                 object_id=note_id,
                 payload=payload,
-                source="server_api",
+                source=NOTES_WIKILINK_REWRITE_SOURCE,
+                expected_product_version=int(note["version"]),
             )
             return
         db.update_note(
@@ -4222,6 +4388,39 @@ async def export_notes_post_csv(
         handle_db_errors(e, "notes export (POST csv)")
 
 
+def _parse_notes_import_file(
+    item: NotesImportItem, file_result: NotesImportFileResult,
+) -> list[dict[str, Any]]:
+    """Parse one upload, retaining per-row failures for the import result."""
+    fallback_title = _fallback_title_from_filename(item.file_name)
+    parsed_notes: list[dict[str, Any]] = []
+
+    try:
+        if item.format == "json":
+            raw_payload = json.loads(item.content)
+            raw_rows = _extract_json_note_rows(raw_payload)
+            file_result.detected_notes = len(raw_rows)
+            for row_index, row in enumerate(raw_rows, start=1):
+                try:
+                    if not isinstance(row, dict):
+                        raise InputError("A note row must be a JSON object.")
+                    parsed_notes.append(_normalize_import_note_row(row, fallback_title=fallback_title))
+                except _NOTES_NONCRITICAL_EXCEPTIONS as row_err:
+                    file_result.failed_count += 1
+                    file_result.errors.append(f"Row {row_index}: {row_err}")
+        else:
+            file_result.detected_notes = 1
+            parsed_notes = [_parse_markdown_import_note(item.content, fallback_title=fallback_title)]
+    except json.JSONDecodeError as decode_err:
+        file_result.failed_count += 1
+        file_result.errors.append(f"JSON parse error: {decode_err.msg}")
+    except _NOTES_NONCRITICAL_EXCEPTIONS as parse_err:
+        file_result.failed_count += 1
+        file_result.errors.append(f"Could not parse import content: {parse_err}")
+
+    return parsed_notes
+
+
 @router.post(
     "/import",
     response_model=NotesImportResponse,
@@ -4278,31 +4477,7 @@ async def import_notes(
                 file_name=item.file_name,
                 source_format=item.format,
             )
-            fallback_title = _fallback_title_from_filename(item.file_name)
-            parsed_notes: list[dict[str, Any]] = []
-
-            try:
-                if item.format == "json":
-                    raw_payload = json.loads(item.content)
-                    raw_rows = _extract_json_note_rows(raw_payload)
-                    file_result.detected_notes = len(raw_rows)
-                    for row_index, row in enumerate(raw_rows, start=1):
-                        try:
-                            if not isinstance(row, dict):
-                                raise InputError("A note row must be a JSON object.")  # noqa: TRY003
-                            parsed_notes.append(_normalize_import_note_row(row, fallback_title=fallback_title))
-                        except _NOTES_NONCRITICAL_EXCEPTIONS as row_err:
-                            file_result.failed_count += 1
-                            file_result.errors.append(f"Row {row_index}: {row_err}")
-                else:
-                    file_result.detected_notes = 1
-                    parsed_notes = [_parse_markdown_import_note(item.content, fallback_title=fallback_title)]
-            except json.JSONDecodeError as decode_err:
-                file_result.failed_count += 1
-                file_result.errors.append(f"JSON parse error: {decode_err.msg}")
-            except _NOTES_NONCRITICAL_EXCEPTIONS as parse_err:
-                file_result.failed_count += 1
-                file_result.errors.append(f"Could not parse import content: {parse_err}")
+            parsed_notes = _parse_notes_import_file(item, file_result)
 
             for note_index, parsed_note in enumerate(parsed_notes, start=1):
                 try:
@@ -4364,6 +4539,7 @@ async def import_notes(
                             idempotency_key=request_key,
                             request_fingerprint=request_fingerprint,
                             result_domain="notes.note",
+                            require_organization=keywords is not None,
                         )
                         if replay is not None:
                             replayed_note = _capture_notes_organization_plan(
@@ -5422,7 +5598,7 @@ async def link_conversation_to_keyword_endpoint(
                 headers={"Retry-After": str(meta.get("retry_after", 60))}
             )
 
-        conv = db.get_conversation_by_id(conversation_id)
+        conv = db.conversation_store.get_conversation_by_id(conversation_id)
         if not conv:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
         keyword = db.get_keyword_by_id(keyword_id)
@@ -5490,7 +5666,7 @@ async def unlink_conversation_from_keyword_endpoint(
             )
         coordinator = _active_notes_organization_coordinator(db, current_user)
         if coordinator is not None:
-            conv = db.get_conversation_by_id(conversation_id)
+            conv = db.conversation_store.get_conversation_by_id(conversation_id)
             keyword = db.get_keyword_by_id(keyword_id)
             if not conv:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
@@ -5559,7 +5735,7 @@ async def list_keywords_for_conversation_endpoint(
                 headers={"Retry-After": str(meta.get("retry_after", 60))}
             )
 
-        conv = db.get_conversation_by_id(conversation_id=conversation_id)
+        conv = db.conversation_store.get_conversation_by_id(conversation_id=conversation_id)
         if not conv:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
         return db.get_keywords_for_conversation(conversation_id=conversation_id)
@@ -6117,7 +6293,7 @@ async def get_note(
         current_user: User = Depends(get_request_user),
         _: None = Depends(rbac_rate_limit("notes.get")),
 ):
-    logger.debug(f"User (DB client_id: {db.client_id}) fetching note: ID='{note_id}'")
+    logger.debug("notes_read_requested")
     try:  # Added try block here to catch DB errors during fetch
         try:
             allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.get")
@@ -6132,7 +6308,7 @@ async def get_note(
         handle_db_errors(e, "note")  # This will reraise appropriately
 
     if not note_data:
-        logger.warning(f"Note ID '{note_id}' not found for user (DB client_id: {db.client_id}).")
+        logger.warning("notes_read_missing")
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Note not found")
 
     # If note_data is found, it's a dict from the DB. Pydantic will validate it on return.
@@ -6146,6 +6322,7 @@ async def get_note(
     "/{note_id}/attachments",
     response_model=NoteAttachmentResponse,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_expected_user_if_present)],
     summary="Upload an attachment for a note",
     tags=["notes"],
 )
@@ -6387,6 +6564,7 @@ async def upload_note_attachment(
 @router.get(
     "/{note_id}/attachments",
     response_model=NoteAttachmentsListResponse,
+    dependencies=[Depends(require_expected_user_if_present)],
     summary="List attachments for a note",
     tags=["notes"],
 )
@@ -6469,6 +6647,7 @@ async def list_note_attachments(
 @router.get(
     "/{note_id}/attachments/canonical",
     response_model=NotesAttachmentPage,
+    dependencies=[Depends(require_expected_user_if_present)],
     summary="List canonical attachments for a note",
     tags=["notes"],
 )
@@ -7409,6 +7588,8 @@ async def update_note(
         task_service: NotesTaskService = Depends(get_notes_task_service),
         _: None = Depends(rbac_rate_limit("notes.update")),
 ):
+    _require_quick_note_workspace(db, note_in.research_workspace_id, current_user)
+    product_guard = _quick_note_product_guard(db, note_in, note_id, idempotency_key)
     provenance = note_in.knowledge_provenance
     provenance_version = note_in.expected_provenance_version
     if provenance is not None and expected_version is None:
@@ -7435,7 +7616,7 @@ async def update_note(
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                                 detail="Title cannot be empty or whitespace.")
         update_data["title"] = stripped_title
-    if not update_data and not keywords_supplied and not folders_supplied and provenance is None:
+    if not update_data and not keywords_supplied and not folders_supplied and provenance is None and product_guard is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No valid fields provided for update.")
     try:
         current_note: Optional[dict[str, Any]] = None
@@ -7464,7 +7645,7 @@ async def update_note(
                 note_db=db,
                 user_id=str(current_user.id),
             )
-            if sync_service is not None and (keywords_supplied or folders_supplied or provenance is not None)
+            if sync_service is not None and (keywords_supplied or folders_supplied or provenance is not None or product_guard is not None)
             else None
         )
         request_key = _organization_request_key(idempotency_key)
@@ -7484,7 +7665,7 @@ async def update_note(
                 coordinator,
                 operation="note.update",
                 note_id=note_id,
-                note_fields=update_data,
+                note_fields={**update_data, **_quick_note_request_fields(note_in)},
                 keywords=(kw_list or []) if keywords_supplied else None,
                 folder_paths=(folder_paths or []) if folders_supplied else None,
                 expected_version=expected_version,
@@ -7504,6 +7685,7 @@ async def update_note(
                     replay,
                     idempotency_key=request_key,
                     source="notes-api",
+                    product_guard=product_guard,
                 )
                 if not isinstance(replayed, dict):
                     raise SyncStoreError("Compound note replay did not return a note")
@@ -7538,13 +7720,7 @@ async def update_note(
                 update_data["conversation_id"] = validated_conversation_id
             if message_supplied:
                 update_data["message_id"] = validated_message_id
-        data_keys = list(update_data.keys())
-        if keywords_supplied:
-            data_keys.append("keywords")
-        if folders_supplied:
-            data_keys.append("folder_paths")
-        logger.info(
-            f"User (DB client_id: {db.client_id}) updating note: ID='{note_id}', Version={expected_version}, DataKeys={data_keys}")
+        logger.info("notes_update_requested")
         # Topic monitoring (non-blocking) for updated fields
         try:
             mon = get_topic_monitoring_service()
@@ -7598,11 +7774,12 @@ async def update_note(
                 compound_plan,
                 idempotency_key=request_key,
                 source="notes-api",
+                product_guard=product_guard,
             )
             if not isinstance(compound_result, dict):
                 raise SyncStoreError("Compound note projection did not return a note")
             compound_note = compound_result
-        elif compound_note is None and (update_data or provenance is not None):
+        elif compound_note is None and (update_data or provenance is not None or product_guard is not None):
             if sync_service is not None:
                 current_note = _get_current_note()
                 current_version = current_note.get("version")
@@ -7623,6 +7800,7 @@ async def update_note(
                         object_id=note_id,
                         payload=_note_payload_from_row(projected_note),
                         source="server_api",
+                        existing_note=current_note,
                     )
                 except Exception as sync_exc:
                     raise _note_sync_http_error(sync_exc) from sync_exc
@@ -7637,6 +7815,7 @@ async def update_note(
                     keywords=(kw_list or []) if keywords_supplied else None,
                     folder_paths=(folder_paths or []) if folders_supplied else None,
                     receipt_key=idempotency_key,
+                    product_guard=product_guard,
                     request_fingerprint=request_fingerprint,
                 )
             else:
@@ -7660,7 +7839,7 @@ async def update_note(
 
         updated_note_data = compound_note or db.get_note_by_id(note_id=note_id)
         if not updated_note_data:
-            logger.error(f"Note '{note_id}' not found after successful update for user (DB client_id: {db.client_id}).")
+            logger.error("notes_update_readback_failed")
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Note not found after update.")
         if not compound_replayed:
             _reconcile_note_tasks_after_save(
@@ -7677,6 +7856,8 @@ async def update_note(
                 "failed_count": int(keyword_sync_summary.get("failed_count", 0)),
                 "failed_keywords": list(keyword_sync_summary.get("failed_keywords", [])),
             }
+        if note_in.research_workspace_id:
+            updated_note_data["research_workspace_link"] = _apply_quick_note_attachment(db, note_in, note_id, idempotency_key, receipt_only=True)
         record_note_updated(
             user_id=current_user.id,
             note=updated_note_data,
@@ -7684,8 +7865,7 @@ async def update_note(
             action="update",
             patch=raw_data,
         )
-        logger.info(
-            f"Note '{note_id}' updated successfully for user (DB client_id: {db.client_id}) to version {updated_note_data['version']}.")
+        logger.info("notes_update_completed")
         return _attach_note_provenance(db, updated_note_data)
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
         handle_db_errors(e, "note")
@@ -7857,13 +8037,7 @@ async def patch_note(
                 update_data["conversation_id"] = validated_conversation_id
             if message_supplied:
                 update_data["message_id"] = validated_message_id
-        data_keys = list(update_data.keys())
-        if keywords_supplied:
-            data_keys.append("keywords")
-        if folders_supplied:
-            data_keys.append("folder_paths")
-        logger.info(
-            f"User (DB client_id: {db.client_id}) partially updating note: ID='{note_id}', Version={expected_version}, DataKeys={data_keys}")
+        logger.info("notes_patch_requested")
         if compound_note is None:
             if expected_version is None:
                 raise ConflictError("Note version mismatch")
@@ -7920,6 +8094,7 @@ async def patch_note(
                             object_id=note_id,
                             payload=payload,
                             source="server_api",
+                            existing_note=current,
                         )
                     except Exception as sync_exc:
                         raise _note_sync_http_error(sync_exc) from sync_exc
@@ -8025,8 +8200,7 @@ async def delete_note(
             raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                                 detail="Rate limit exceeded for notes.delete",
                                 headers={"Retry-After": str(meta.get("retry_after", 60))})
-        logger.info(
-            f"User (DB client_id: {db.client_id}) soft-deleting note: ID='{note_id}', Version={expected_version}")
+        logger.info("notes_trash_requested")
         sync_service = _active_notes_sync_service(current_user)
         if sync_service is not None:
             if not existing_note:
@@ -8051,6 +8225,7 @@ async def delete_note(
                         "reason": "user_deleted",
                     },
                     source="server_api",
+                    existing_note=existing_note,
                 )
             except Exception as sync_exc:
                 raise _note_sync_http_error(sync_exc) from sync_exc
@@ -8067,8 +8242,7 @@ async def delete_note(
                 note=note_for_activity,
                 deleted_version=expected_version + 1,
             )
-        logger.info(
-            f"Note '{note_id}' soft-deleted successfully (or was already deleted) for user (DB client_id: {db.client_id}).")
+        logger.info("notes_trash_completed")
         return Response(status_code=status.HTTP_204_NO_CONTENT)
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
         handle_db_errors(e, "note")
@@ -8076,6 +8250,7 @@ async def delete_note(
 
 @router.delete(
     "/{note_id}/purge",
+    dependencies=[Depends(require_expected_user_if_present)],
     response_model=NotePurgeResponse,
     summary="Permanently delete a soft-deleted note from Trash",
     tags=["notes"],
@@ -8267,8 +8442,7 @@ async def restore_note(
                                 detail="Rate limit exceeded for notes.restore",
                                 headers={"Retry-After": str(meta.get("retry_after", 60))})
 
-        logger.info(
-            f"User (DB client_id: {db.client_id}) restoring note: ID='{note_id}', Version={expected_version}")
+        logger.info("notes_restore_requested")
 
         sync_service = _active_notes_sync_service(current_user)
         if sync_service is not None:
@@ -8294,8 +8468,7 @@ async def restore_note(
             if not success:
                 raise CharactersRAGDBError("Note restore reported non-success without specific exception.")
 
-        logger.info(
-            f"Note '{note_id}' restored successfully for user (DB client_id: {db.client_id}).")
+        logger.info("notes_restore_completed")
 
         # Fetch the restored note to return it
         restored_note = await _run_db_call(db.get_note_by_id, note_id)
@@ -8704,7 +8877,7 @@ async def bulk_create_notes(
             )
             created += 1
         except _NOTES_NONCRITICAL_EXCEPTIONS as e:
-            logger.warning(f"Bulk note create failed for title='{getattr(item, 'title', '')}': {e}")
+            logger.warning("notes_bulk_create_item_failed")
             results.append(NoteBulkCreateItemResult(success=False, error=str(e)))
             failed += 1
 

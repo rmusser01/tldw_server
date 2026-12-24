@@ -176,7 +176,9 @@
     },
     "boundaries": {
       "alerts": "Varsler for innholdstreff kommer senere. Dette oppsettet definerer overvåkingslisten og det første innsamlingsomfanget."
-    }
+    },
+    "dailyName": "Daglig oversikt",
+    "startDaily": "Opprett en daglig oversikt"
   },
   "orientation": {
     "showTabGuidance": "Vis veiledning for faner",
@@ -516,7 +518,8 @@
       "briefing": {
         "question": "Hva lager du?",
         "help": "Velg redaksjonell form. Alle alternativene er fortsatt forankret i de valgte feedene.",
-        "advanced": "Avanserte innstillinger for orienteringen"
+        "advanced": "Avanserte innstillinger for orienteringen",
+        "relevance": "Valgene endrer teksten. Avgrens emner under Overvåking → Filtre i avansert modus."
       },
       "formats": {
         "concise_briefing": "Kort orientering",
@@ -644,11 +647,15 @@
           "skipped": "Hoppet over",
           "cancelled": "Avbrutt"
         },
-        "turnOffAudio": "Slå av lyd"
+        "turnOffAudio": "Slå av lyd",
+        "manualReady": "Test fullført. Lagre for manuell bruk og velg Kjør nå under Overvåking.",
+        "manualReview": "Ingen automatisk sjekk ved lagring. Kjør nå under Overvåking oppretter rapporten med valgt levering.",
+        "sendDisabledHint": "Aktiver e-post- eller Chatbook-levering i trinn 4 for å sende en testlevering."
       },
       "activate": {
         "ready": "Tidsplan aktivert.",
-        "failed": "Tidsplanen kunne ikke aktiveres. Utkastet er lagret. {{message}}"
+        "failed": "Tidsplanen kunne ikke aktiveres. Utkastet er lagret. {{message}}",
+        "saveFailed": "Kunne ikke lagre overvåkingen. {{message}}"
       },
       "validation": {
         "sourcesRequired": "Velg minst én feed før du fortsetter.",
@@ -668,7 +675,20 @@
         "audioMinutesInvalid": "Skriv inn en varighet fra 1 til 60 minutter.",
         "emailInvalid": "Skriv inn minst én gyldig e-postadresse."
       },
-      "validationError": "Se gjennom de uthevede feltene før du fortsetter."
+      "validationError": "Se gjennom de uthevede feltene før du fortsetter.",
+      "manualSaved": "Lagret for manuell bruk. Velg Kjør nå under Overvåking.",
+      "feedSearch": "Søk etter navn eller URL",
+      "feedCount": "{{visible}} / {{total}} vist · {{count}} valgt",
+      "processing": {
+        "text": "Malen {{template}} hentes etter navn. Endringer kan påvirke senere rapporter. En språkmodell er kanskje unødvendig.",
+        "audio": "Taletjeneste {{provider}} · Modell {{model}} · Prøve opptil 60 s. Slå av lyd for bare tekst.",
+        "default": "Serverstandard",
+        "noSpeech": "Teksttester bruker ikke talesyntese.",
+        "unknown": "Pris og minnebruk er ukjent. Tilgjengelighet og lokal behandling er ubekreftet. Eksterne tjenester kan motta kildeinnhold.",
+        "guidance": "Eksterne leverandører kan motta kildeutdrag ved generering av sammendrag eller lyd. Kjør en test nedenfor for å bekrefte serverens konfigurerte leverandør."
+      },
+      "manualSave": "Lagre for manuell bruk",
+      "newMonitor": "Ny oppdateringsovervåking"
     },
     "setupComplete": {
       "title": "Oppsettet er fullført",
@@ -798,7 +818,10 @@
         "downloadAudioAria": "Last ned lyd: {{name}}",
         "retryExactAria": "Prøv igjen {{stage}}: {{name}}",
         "reviewScript": "Se gjennom lyd rapport",
-        "reviewScriptAria": "Se gjennom lyd rapport: {{name}}"
+        "reviewScriptAria": "Se gjennom lyd rapport: {{name}}",
+        "runDeliverHint": "Kjører denne overvåkningen nå og sender konfigurerte leveringer.",
+        "runDeliverNow": "Kjør og lever nå",
+        "runNowHint": "Kjører denne overvåkningen nå for å lage en ny oppdatering."
       },
       "announcements": {
         "blockingFailure": "{{name}} mislyktes. Undersøk kjøring {{runId}} for å rette opp.",
@@ -873,13 +896,40 @@
     },
     "allClear": {
       "scheduled": "Ingen problemer funnet. {{nextRun}}.",
-      "manual": "Ingen problemer funnet. Ingen monitorer er planlagt."
+      "manual": "Ingen problemer funnet. Ingen monitorer er planlagt.",
+      "healthy": "All feeds and monitors are healthy."
     },
     "stats": {
       "feedProblems": "{{count}} med problemer",
       "monitorsActive": "{{active}} av {{total}} aktive",
       "unread": "{{count}} uleste",
-      "running": "{{count}} kjører"
+      "running": "{{count}} kjører",
+      "allCaughtUp": "All caught up",
+      "noOpenAlerts": "None open"
+    },
+    "manualSaved": "Lagret for manuell bruk uten automatiske kontroller. Velg Kjør nå i Monitorer for å lage en rapport.",
+    "scheduledNext": "Orienteringen er planlagt. Neste kontroll i lokal tid er {{date}}. Finn utgavene i Rapporter.",
+    "scheduledSaved": "Orienteringen er planlagt. Se neste kjøring i Monitorer og utgavene i Rapporter.",
+    "editFuture": "Rediger kommende orienteringer",
+    "openMonitors": "Åpne Monitorer",
+    "dismissReceipt": "Lukk",
+    "operation": {
+      "repeatStage": "Request this step again?",
+      "checkStage": "Check Activity for run #{{id}} before repeating this step.",
+      "retryAgain": "Request again",
+      "repeatRun": "Start another run?",
+      "repeatWarning": "A previous request may already have run. Another run can produce duplicate reports or deliveries.",
+      "runAgain": "Run again",
+      "unknown": "Run request unconfirmed. Check Activity before trying again.",
+      "regenerate": "Audio regeneration requested · Run #{{id}}",
+      "retry": "Retry requested · {{stage}} · Run #{{id}}",
+      "run": "Run #{{id}} · {{status}}",
+      "accepted": "Accepted"
+    },
+    "noMonitorBanner": {
+      "cta": "Create daily monitor for these feeds",
+      "description": "Set a daily schedule and report format in one guided step.",
+      "title": "You have {{count}} feeds ready — create a monitor to start collecting updates"
     }
   },
   "guide": {
@@ -979,7 +1029,8 @@
       "delete": "slette",
       "cancel": "avbryte",
       "update": "oppdatere",
-      "apply": "bruke"
+      "apply": "bruke",
+      "validate": "validate"
     },
     "title": "Kunne ikke {{operation}} {{context}}.",
     "details": "Detaljer: {{message}}",
@@ -993,7 +1044,8 @@
       "network": "Kontroller servertilkoblingen og prøv igjen.",
       "server": "Prøv igjen om litt. Hvis det fortsetter å mislykkes, kontroller serverloggene.",
       "notFound": "Oppdater listen og kontroller at de forespurte postene fortsatt finnes.",
-      "generic": "Prøv forespørselen på nytt. Hvis problemet fortsetter, se gjennom serverdiagnostikken."
+      "generic": "Prøv forespørselen på nytt. Hvis problemet fortsetter, se gjennom serverdiagnostikken.",
+      "publishedTemplateReadOnly": "Published default templates are read-only. Use Save as copy to create an editable template."
     }
   },
   "commandPalette": {
@@ -1017,7 +1069,8 @@
       "exportRuns": "Eksporter aktivitet som CSV",
       "exportSources": "Eksporter feeder som OPML",
       "discoverFeeds": "Oppdag feeder med AI",
-      "browseStarterLists": "Bla gjennom startlister for feeder"
+      "browseStarterLists": "Bla gjennom startlister for feeder",
+      "switchWatchlist": "Switch Watchlist: {{name}}"
     },
     "keyHint": "Trykk . på denne siden for å åpne kommandoer.",
     "categories": {
@@ -1033,7 +1086,8 @@
     "newEntity": "Legg til en feed (eller en monitor, i Monitorer)",
     "refresh": "Oppdater",
     "focusSearch": "Gå til søkefeltet",
-    "showHelp": "Vis snarveier"
+    "showHelp": "Vis snarveier",
+    "readerTitle": "Updates reader shortcuts"
   },
   "emptyState": {
     "feeds": {
@@ -1112,7 +1166,8 @@
       "testSamplePlaceholder": "Paste a sample headline or snippet to preview matches...",
       "invalidRegexBadge": "Invalid regex",
       "sampleMatched": "Matches: {{match}}",
-      "sampleNoMatch": "No match"
+      "sampleNoMatch": "No match",
+      "advancedOptions": "Advanced scope, testing & lifecycle"
     },
     "filters": {
       "status": "Varselstatus",
@@ -1128,7 +1183,9 @@
       "ruleKind": "Filter rules by kind",
       "allKinds": "All kinds",
       "ruleState": "Filter rules by state",
-      "allStates": "All states"
+      "allStates": "All states",
+      "showingFeedsOfTotal": "Showing {{shown}} of {{total}} feeds in filter list.",
+      "moreFilters": "More filters"
     },
     "actions": {
       "markRead": "Merk som lest",
@@ -1155,7 +1212,8 @@
       "entity": "Entity",
       "ioc": "IOC",
       "cve": "CVE",
-      "regex": "Regex"
+      "regex": "Regex",
+      "phrase": "Phrase"
     },
     "ruleGuidance": {
       "keywordPlaceholder": "e.g., supply chain compromise",
@@ -1171,7 +1229,8 @@
       "cvePlaceholder": "e.g., CVE-2026-12345",
       "cveHelper": "Matches CVE vulnerability identifiers (exact or prefix match).",
       "regexPlaceholder": "e.g., CVE-202[56]-\\\\d{4,}",
-      "regexHelper": "Matches using a regular expression (always uses regex match mode)."
+      "regexHelper": "Matches using a regular expression (always uses regex match mode).",
+      "phrasePlaceholder": "e.g., supply chain compromise"
     },
     "matchModes": {
       "contains": "Contains",
@@ -1214,7 +1273,60 @@
     "selectRuleAria": "Select rule {{name}}",
     "toggleRuleAria": "Toggle rule {{name}}",
     "editRuleAria": "Edit rule {{name}}",
-    "deleteRuleAria": "Delete rule {{name}}"
+    "deleteRuleAria": "Delete rule {{name}}",
+    "trial": {
+      "action": "Test på nylige elementer",
+      "limit": "Tester opptil 50 nylig innsamlede elementer. Det opprettes ingen regel, innboksoppføring eller varsling.",
+      "error": "Kunne ikke kjøre testen. Sjekk mønsteret, forenkle eventuelle regulære uttrykk og prøv igjen.",
+      "counts": "{{checked}} sjekket · {{eligible}} innenfor utvalget · {{matched}} treff",
+      "empty": "Ingen nye data. Sjekk monitorkjøringer i Aktivitet.",
+      "scope": "Ingen av feedene i utvalget oppfyller kravene. Sjekk tagger og feed-ID-er.",
+      "quiet": "Ingen treff i utvalget. Prøv en kortere frase eller Inneholder."
+    },
+    "feedIds": "Feed-ID-er",
+    "feedTypes": "Feedtyper",
+    "urlContains": "Nettadressen til feeden inneholder",
+    "fixedScope": "Feedbegrensninger (skrivebeskyttet)",
+    "monitoringDescription": "Regler sjekker nye elementer når de samles inn. Alvorlighetsgrad angir viktighet og endrer ikke tidsplanen. Treff i innboksen bekrefter ikke levering. En pause stopper nye treff til du aktiverer regelen igjen.",
+    "checkMonitors": "Sjekk tidsplanene for monitorene",
+    "checkActivity": "Se gjennom Aktivitet",
+    "matchHelp": "Entitet og Klassifisering er tekstetiketter. Regex i ett av feltene aktiverer regulære uttrykk. Inneholder og Regex skiller som standard ikke mellom store og små bokstaver. Søket kombinerer tittel, sammendrag, innhold, nettadresse og tagger med linjeskift. Skill feedtagger med komma for å godta treff på minst én av dem.",
+    "resume": "Gjenoppta varsler",
+    "snooze": "Demp i 24 timer",
+    "until": "Varsler dempet til {{time}}",
+    "muteHint": "Lagre for å ta i bruk. Treff vises fortsatt i innboksen mens varsler er dempet.",
+    "history": "Treffhistorikk",
+    "ruleSaved": "Regel lagret · {{name}}",
+    "expired": "Utløpt · {{time}}",
+    "expires": "Utløper · {{time}}",
+    "stopMatching": "Stopp søk etter treff (UTC)",
+    "stopHint": "La feltet stå tomt for å unngå sluttdato. Når regelen utløper, stopper både nye treff i innboksen og varsler.",
+    "notifier": {
+      "logged": "Logget lokalt",
+      "failed": "Lokal logging mislyktes",
+      "skipped": "Hoppet over på grunn av grensen for alvorlighetsgrad",
+      "batched": "I kø til sammendrag",
+      "error": "Feil i varslingstjenesten",
+      "snoozed": "Varsler var satt på pause da treffet kom",
+      "unknown": "Ukjent resultat",
+      "label": "Varsel"
+    },
+    "invalidExpiry": "Velg et fremtidig tidspunkt i UTC, eller fjern sluttdatoen.",
+    "exactHint": "Hele den samlede teksten, skiller mellom store og små bokstaver",
+    "caseHint": "Skiller som standard ikke mellom store og små bokstaver.",
+    "showAllAlerts": "Show all alerts",
+    "noRecordedAlerts": "No alerts recorded for this Watchlist.",
+    "finishDraft": "Finish or cancel your current rule before starting one from an update.",
+    "historyUnavailable": "Evaluation history unavailable. Check Activity for recent feed runs or review your rules and filters.",
+    "allWatchlistsInboxTitle": "All Watchlists alert inbox",
+    "editRuleTitle": "Edit alert rule",
+    "exactHintWord": "Whole word / exact token (ignores case)",
+    "inboxZeroCalm": "All clear — rules check new updates automatically as your monitors run.",
+    "invalidExpiryLocal": "Choose a future local date/time or clear the end date.",
+    "matchHelpHonest": "Matches against item title, summary, content, URL, and tags. Keyword/Phrase match text (whole-word in Exact mode), CVE/IOC enforce token boundaries, and Regex runs case-insensitive regular expressions.",
+    "topics": {
+      "context": "tracked topics"
+    }
   },
   "healthBar": {
     "toggleLabel": "Vis/skjul statuslinjen",
@@ -1232,7 +1344,7 @@
     "monitorsAttention": "{{count}} må rettes",
     "runsRunning": "{{count}} kjører",
     "runsFailed": "{{count}} mislyktes",
-    "runsOk": "OK",
+    "runsOk": "Healthy",
     "runsFailedDetail": "{{count}} nylige feil",
     "openActivityFailures": "Åpne Aktivitet ({{count}} mislykkede)",
     "articlesUnread": "uleste",
@@ -1249,7 +1361,11 @@
     "runsSourceErrors_one": "{{count}} feedfeil",
     "runsSourceErrors_other": "{{count}} feedfeil",
     "runsZeroItemSourceErrors_one": "{{count}} kjøring uten elementer på grunn av feedfeil",
-    "runsZeroItemSourceErrors_other": "{{count}} kjøringer uten elementer på grunn av feedfeil"
+    "runsZeroItemSourceErrors_other": "{{count}} kjøringer uten elementer på grunn av feedfeil",
+    "runsAttention": "{{count}} need review",
+    "runsAttention_one": "{{count}} needs review",
+    "runsAttention_other": "{{count}} need review",
+    "reportsCount": "{{count}} saved"
   },
   "help": {
     "docs": "Dokumentasjon for Overvåkingslister",
@@ -1297,7 +1413,9 @@
       "clusters": {
         "description": "Subscribe to claim clusters to follow how the same claim evolves across feeds without manual tagging."
       }
-    }
+    },
+    "shortLabel": "Guide",
+    "startTour": "Start guided tour"
   },
   "sources": {
     "title": "Feeder",
@@ -1485,7 +1603,12 @@
       "topN": "Maks. antall topplenker",
       "topNHelp": "For nettsteder uten skraperegler: velg hvor mange oppdagede lenker som skal undersøkes.",
       "topNPlaceholder": "f.eks. 10",
-      "validationDiagnostics": "Valideringsdiagnostikk"
+      "validationDiagnostics": "Valideringsdiagnostikk",
+      "autoDetectedRss": "Auto-detected RSS/Atom feed from URL.",
+      "autoDetectedSite": "Auto-detected Website from URL.",
+      "skipArticleFetch": "Use feed summary only (skip full article fetch)",
+      "skipArticleFetchHelp": "Keep RSS/Atom entry summaries without downloading each linked article page.",
+      "groupsHelp": "Assign this feed to one or more groups."
     },
     "unchangedChecks": "Ingen nye elementer på {{count}} kontroller",
     "nextCheck": "Neste kontroll {{time}}",
@@ -1600,7 +1723,12 @@
       "seenCount": "Antall sett",
       "targetUserId": "Bruker-ID",
       "resetSuccess_one": "Tømte {{count}} sett element",
-      "resetSuccess_other": "Tømte {{count}} sette elementer"
+      "resetSuccess_other": "Tømte {{count}} sette elementer",
+      "pausedBackoff": "Paused after errors",
+      "errorBackoff": "Error backoff ({{n}})",
+      "deferredBackoff": "Deferred",
+      "context": "seen stats",
+      "loadError": "Failed to load seen stats"
     },
     "tableAria": "Tabell over feeder",
     "viewRuns": "Vis kjøringer",
@@ -1609,7 +1737,32 @@
     "checkNowMultiConfirmTitle_one": "Kontrollere {{count}} feed nå?",
     "checkNowMultiConfirmTitle_other": "Kontrollere {{count}} feeder nå?",
     "checkNowSelectedTooltip_one": "Kontroller {{count}} valgt feed nå",
-    "checkNowSelectedTooltip_other": "Kontroller {{count}} valgte feeder nå"
+    "checkNowSelectedTooltip_other": "Kontroller {{count}} valgte feeder nå",
+    "addFeed": "Add Feed",
+    "feedTools": "Feed tools",
+    "importFailedTableAria": "Failed OPML imports table",
+    "importPreviewTableAria": "OPML preflight feeds table",
+    "importPreviewTruncated": "Showing {{shown}} of {{total}} feeds in preview. All {{ready}} ready feeds will still be imported.",
+    "detachedTitle": "Removed {{name}} from this watchlist",
+    "detachedDescription": "The feed remains active in its other watchlists. Undo re-attaches it here.",
+    "detachError": "Failed to remove feed from this watchlist",
+    "deleteOrDetachTitle": "Remove or delete shared feed?",
+    "sharedAcrossWatchlistsNotice": "This feed belongs to {{count}} watchlists. You can detach it from this watchlist only, or delete it everywhere.",
+    "detachFromWatchlist": "Detach from this watchlist",
+    "deleteEverywhere": "Delete everywhere",
+    "filterByStatus": "Filter by status",
+    "allStatuses": "All statuses",
+    "healthOptions": {
+      "healthy": "Healthy",
+      "paused": "Paused",
+      "error": "Error / Backoff",
+      "inactive": "Inactive"
+    },
+    "resumePausedCount": "Resume paused ({{count}})",
+    "resumedPausedSuccess": "Resumed {{count}} paused feeds",
+    "resumedPausedSuccess_one": "Resumed {{count}} paused feed",
+    "resumedPausedSuccess_other": "Resumed {{count}} paused feeds",
+    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed"
   },
   "groups": {
     "title": "Grupper",
@@ -1861,7 +2014,17 @@
         "legacy": "Eldre mal for overvåkingslister",
         "outputs": "Rapportmal"
       },
-      "updateOutputPreset": "Oppdater valgt"
+      "updateOutputPreset": "Oppdater valgt",
+      "templateResolution": "Planlagte rapporter henter malen etter navn. Endringer i malen påvirker fremtidige rapporter selv om en versjon er lagret tidligere.",
+      "retentionDefaultUnit": "Default retention unit",
+      "retentionTemporaryUnit": "Temporary retention unit",
+      "basicFiltersTitle": "Optional content filters",
+      "basicFiltersHint": "Include, exclude, or flag matching items without leaving Basic setup.",
+      "basicFiltersHide": "Hide filters",
+      "basicFiltersShow": "Configure filters",
+      "savedPresetsCount": "{{count}} saved",
+      "savedPresetsOptional": "Optional",
+      "topicSubscriptionError": "Failed to update tracked topic subscription"
     },
     "noFeeds": "Ingen feeder valgt",
     "scope": {
@@ -1881,7 +2044,14 @@
         "groupCount_other": "{{count}} grupper",
         "tagCount_one": "{{count}} etikett",
         "tagCount_other": "{{count}} etiketter"
-      }
+      },
+      "incomplete": "Noen feeder kunne ikke lastes inn. Listen kan være ufullstendig.",
+      "showingGroupsOfTotal": "Showing {{shown}} of {{total}} groups.",
+      "showingTagsOfTotal": "Showing {{shown}} of {{total}} tags.",
+      "unionHelp": "Selections across Feeds, Groups, and Tags are combined (OR) — a feed is included if it matches any selection.",
+      "resolvedFeedCount": "{{count}} unique feeds matched",
+      "pausedSelectionWarning": "{{count}} matched feed(s) are paused and will be skipped until resumed.",
+      "inactiveFeedsHint": "Inactive or paused feeds are disabled. Enable them in Feeds to include them here."
     },
     "preview": {
       "button": "Forhåndsvis",
@@ -1895,7 +2065,9 @@
         "source": "Kilde",
         "reason": "Årsak"
       },
-      "loadError": "Kunne ikke laste inn forhåndsvisningen av monitoren."
+      "loadError": "Kunne ikke laste inn forhåndsvisningen av monitoren.",
+      "tableAria": "Monitor preview items table",
+      "showingSample": "Showing {{shown}} of {{total}} candidates in preview."
     },
     "outputLinkage": {
       "label": "Utdata",
@@ -1931,7 +2103,26 @@
         "regex": "regex"
       }
     },
-    "tableAria": "Tabell over monitorer"
+    "tableAria": "Tabell over monitorer",
+    "cloneReview": "Kopi opprettet på pause med samme omfang, filtre, tidsplan og resultatinnstillinger. E-postmottakere er fjernet, og levering via e-post og Chatbook er slått av. Sjekk kopien før aktivering.",
+    "scopeCatalogTruncated": "Showing {{shown}} of {{total}} feed labels.",
+    "groupCatalogTruncated": "Showing {{shown}} of {{total}} group labels.",
+    "runNowAria": "Run {{name}} now",
+    "runNowDisabledAria": "Activate {{name}} to run it manually",
+    "searchPlaceholder": "Search monitors...",
+    "searchAria": "Search monitors",
+    "statusFilterAria": "Filter monitors by status",
+    "statusFilterAll": "All statuses",
+    "statusActive": "Active",
+    "statusInactive": "Inactive",
+    "clearFilters": "Clear filters",
+    "emptyNoFeeds": "Add feeds to this Watchlist first, then create a monitor to check them on a schedule.",
+    "emptyFiltered": "No monitors match your current filter.",
+    "empty": "No monitors yet. Create one to check feeds on a schedule.",
+    "emptyGoToFeeds": "Add feeds",
+    "previewMonitorAria": "Preview {{name}}",
+    "allScheduledTasks": "All scheduled tasks",
+    "viewActivity": "View Activity"
   },
   "filters": {
     "noFilters": "Ingen filtre konfigurert. Alle elementer tas med.",
@@ -1989,7 +2180,31 @@
     "moveUp": "Flytt opp",
     "presets": "Forhåndsvalg",
     "priority": "Prioritet",
-    "selectPreset": "Velg et forhåndsvalg"
+    "selectPreset": "Velg et forhåndsvalg",
+    "conditionalSummary": "{{ingestable}} skal samles inn, {{filtered}} filtrert ut, {{count}} avhenger av de arvede reglene for inkludering.",
+    "noMatch": "Ingen regel ga treff",
+    "dependent": "{{count}} eksempler avhenger av de arvede reglene for inkludering. Velg en praksis i Filtre for å avklare dem.",
+    "includePolicy": "Når det finnes inkluderingsregler",
+    "inherit": "Bruk organisasjonens eller serverens praksis",
+    "require": "Krev treff på en inkluderingsregel",
+    "optional": "Tillat elementer uten treff",
+    "policyHelp": "Første treff i prioritert rekkefølge gjelder. Et flagg teller ikke som inkludering. Også deaktiverte inkluderingsregler utløser denne praksisen. Det lokale anslaget bruker bare felter fra utvalget. Serverens søk etter regulære uttrykk og datoer kan gi andre treff.",
+    "policyUnknown": "Depends on inherited policy",
+    "includeGatingLabel": "Include-only gating",
+    "includeGatingOn": "Require match (job override)",
+    "includeGatingOff": "Optional (job override)",
+    "includeGatingInheritOn": "Inherit (currently: On)",
+    "includeGatingInheritOff": "Inherit (currently: Off)",
+    "includeGatingInherit": "Inherit default",
+    "includeGatingOptionOn": "Require match",
+    "includeGatingOptionOff": "Optional",
+    "sampleTitlePlaceholder": "Sample article title...",
+    "sampleTitleAria": "Test filters on sample title",
+    "sampleSummaryPlaceholder": "Sample summary or body text (optional)...",
+    "sampleSummaryAria": "Test filters on sample text",
+    "sampleAuthorPlaceholder": "Sample author (optional)...",
+    "sampleAuthorAria": "Test filters on sample author",
+    "sampleDateAria": "Test filters on sample published date"
   },
   "schedule": {
     "presets": "Forhåndsvalgte tidsplaner",
@@ -2063,7 +2278,12 @@
     "intervalValue": "Hver",
     "intervalValueA11y": "Intervallverdi",
     "minuteA11y": "Minutt",
-    "weekdayA11y": "Ukedag"
+    "weekdayA11y": "Ukedag",
+    "intervalUnitOption": {
+      "hours": "hours",
+      "minutes": "minutes"
+    },
+    "unappliedWarning": "Unapplied cron changes — click Apply to update the schedule."
   },
   "runs": {
     "title": "Aktivitet",
@@ -2094,7 +2314,11 @@
       "viewFailedRun": "Vis nyeste mislykkede kjøring",
       "filterFailed": "Vis mislykkede kjøringer",
       "failed": "{{count}} mislyktes.",
-      "stalled": "{{count}} har stoppet opp."
+      "stalled": "{{count}} har stoppet opp.",
+      "showFailedPartial": "Show failed & partial",
+      "showActive": "Show active runs",
+      "partial": "{{count}} partly completed.",
+      "viewNewestProblemRun": "View newest problem run"
     },
     "autoRefreshing": "Oppdateres automatisk",
     "lastRefreshed": "Sist oppdatert {{time}}",
@@ -2265,7 +2489,31 @@
       "retryDelivery": "Prøv leveringen på nytt",
       "talliesEmpty": "Ingen tellinger å eksportere",
       "talliesExportError": "Kunne ikke eksportere tellinger som CSV",
-      "talliesExported": "Tellinger er eksportert som CSV"
+      "talliesExported": "Tellinger er eksportert som CSV",
+      "cancelledTitle": "Cancelled by user",
+      "cancelledDescription": "This run was stopped before finishing. Items already collected remain available.",
+      "briefingPipelineSubtitle": "Inspect or retry individual report, audio, and delivery stages without re-running feed collection.",
+      "briefingPipelineTitle": "Briefing pipeline stages",
+      "retryStageAction": "Retry {{stage}}",
+      "stageRetryError": "Failed to retry briefing stage",
+      "stageRetrySkipped": "Stage retry was not started.",
+      "stageRetryStarted": "Retry started for {{stage}}.",
+      "stages": {
+        "composeAudioScript": "Compose audio script",
+        "deliverChatbook": "Chatbook delivery",
+        "deliverEmail": "Email delivery",
+        "generateAudio": "Generate audio",
+        "persistAudio": "Save audio",
+        "persistAudioScript": "Save audio script",
+        "persistText": "Save report",
+        "renderText": "Generate report"
+      },
+      "filterLogsPlaceholder": "Filter logs...",
+      "filterLogsAria": "Filter logs",
+      "logMatchCount": "{{matched}} / {{total}} lines",
+      "copyLogs": "Copy logs",
+      "noMatchingLogLines": "No matching log lines.",
+      "audioStatusContext": "audio status"
     },
     "sources": {
       "title": "Feeder i denne kjøringen",
@@ -2277,7 +2525,8 @@
       "unknown": "Ukjent feed",
       "count": "{{ingested}} av {{found}}",
       "edit": "Rediger feed",
-      "editAria": "Rediger feed: {{name}}"
+      "editAria": "Rediger feed: {{name}}",
+      "resumed": "Resumed"
     },
     "totalItems_one": "{{total}} kjøring",
     "totalItems_other": "{{total}} kjøringer",
@@ -2290,7 +2539,20 @@
       "standard": "Standard-CSV"
     },
     "exportError": "Kunne ikke eksportere aktivitet som CSV",
-    "exported": "Aktivitet er eksportert som CSV"
+    "exported": "Aktivitet er eksportert som CSV",
+    "cancelConfirm": "Cancel this run?",
+    "viewDetailsAria": "View details for run #{{id}}",
+    "openReportsAria": "Open reports for run #{{id}}",
+    "cancelRunConfirm": "Stop this active run now?",
+    "cancellingAria": "Cancelling run #{{id}}",
+    "cancelFailedRetryAria": "Cancel failed for run #{{id}}. Retry.",
+    "cancelRunAria": "Cancel run #{{id}}",
+    "empty": "No monitor activity yet. Run a monitor to see results here.",
+    "emptyFiltered": "No activity runs match your current filters.",
+    "statusFailedPartial": "Failed & partial",
+    "hideAdvancedColumns": "Hide advanced columns",
+    "showAdvancedColumns": "Show advanced columns",
+    "monitorFallback": "Monitor #{{id}}"
   },
   "items": {
     "description": "Se gjennom innsamlede oppdateringer, varseltreff og kandidater til orienteringer i alle overvåkingslistene dine.",
@@ -2421,7 +2683,11 @@
       "confirmSelectedUnreadTitle": "Mark selected updates as unread?",
       "queuedSelected": "Queued {{count}} selected updates for briefing.",
       "markSelectedUnread": "Mark selected unread",
-      "queueSelected": "Queue for briefing"
+      "queueSelected": "Queue for report",
+      "report": "Rapport fra {{count}}",
+      "pageOnly": "Bytte av side eller filtre fjerner avmerkingene. Rapportkøen forblir lagret.",
+      "singleRun": "Velg oppdateringer fra én kjøring for å lage en rapport.",
+      "chooseScope": "Velg en overvåkingsliste før du kombinerer oppdateringer fra flere kjøringer."
     },
     "savedViews": {
       "label": "Lagrede visninger",
@@ -2453,7 +2719,8 @@
       "imported_one": "Importerte {{count}} lagret visning.",
       "imported_other": "Importerte {{count}} lagrede visninger.",
       "importPartialError_one": "{{count}} lagret visning kunne ikke importeres. Du kan prøve igjen.",
-      "importPartialError_other": "{{count}} lagrede visninger kunne ikke importeres. Du kan prøve igjen."
+      "importPartialError_other": "{{count}} lagrede visninger kunne ikke importeres. Du kan prøve igjen.",
+      "nameAria": "Saved view name"
     },
     "shortcuts": {
       "button": "Snarveier",
@@ -2479,7 +2746,11 @@
     },
     "live": {
       "selectionChanged": "Valgte {{title}} fra {{source}} ({{state}}).",
-      "selectionCleared": "Ingen oppdatering er valgt."
+      "selectionCleared": "Ingen oppdatering er valgt.",
+      "markedReviewed": "Marked {{title}} as read.",
+      "markedUnreviewed": "Marked {{title}} as unread.",
+      "queuedForReport": "Added {{title}} to the report queue.",
+      "removedFromReport": "Removed {{title}} from the report queue."
     },
     "alertSummary": {
       "openAlerts": "Åpne Varsler",
@@ -2523,7 +2794,7 @@
     "openCollections": "Open Collections",
     "saveToReadingListError": "Failed to save to Reading List.",
     "unstarItem": "Remove star / briefing queue (s)",
-    "starItem": "Star / queue for briefing (s)",
+    "starItem": "Queue for report (s)",
     "starred": "Starred",
     "star": "Star",
     "saveToReadingListHint": "Save to Reading List",
@@ -2535,7 +2806,34 @@
     "showPipelineFilters": "Show pipeline filters",
     "bulkToolsToggle": "Bulk actions",
     "previousUpdate": "Previous update",
-    "nextUpdate": "Next update"
+    "nextUpdate": "Next update",
+    "reportIncluded": "Lagt til i rapportkøen.",
+    "reportRemoved": "Fjernet fra rapportkøen.",
+    "reportQueueError": "Kunne ikke oppdatere rapportkøen.",
+    "reportQueue": "Rapportkø",
+    "removeFromReportQueue": "Fjern fra rapportkø",
+    "addToReportQueue": "Legg til i rapportkø",
+    "seedAlert": "Opprett varsel fra artikkel",
+    "descriptionRows": "Beskrivelseslinjer",
+    "openNotes": "Open Notes",
+    "openReadingList": "Open Reading List",
+    "queueForReport": "Queue for report",
+    "queueForReportHint": "Queue for report (s)",
+    "removeFromReportQueueHint": "Remove from report queue (s)",
+    "saveToNotes": "Save to Notes",
+    "saveToNotesError": "Failed to save to Notes.",
+    "saveToNotesHint": "Save article to Notes",
+    "savedToNotes": "Saved to Notes.",
+    "savedToNotesButton": "Saved to Notes",
+    "showHidden": "Show hidden",
+    "showHiddenTooltip": "Include filtered and duplicate items excluded from the default feed",
+    "articleImageAlt": "Article image",
+    "moreViews": "More views",
+    "filtersAndDisplay": "Filters",
+    "markReadHint": "Mark as read (m)",
+    "markUnreadHint": "Mark as unread (m)",
+    "openOriginalHint": "Open original article (o)",
+    "moreActions": "More actions"
   },
   "reports": {
     "builder": {
@@ -2576,7 +2874,12 @@
       "allowWeakEvidence": "Allow weak evidence",
       "queueErrorTitle": "Failed to load queued updates",
       "selectedOfTotal": "{{selected}} of {{total}} selected",
-      "queueUnavailable": "Queued updates unavailable"
+      "queueUnavailable": "Queued updates unavailable",
+      "queuedCount": "{{count}} oppdateringer i kø",
+      "sourceCount": "{{count}} kilder",
+      "excludedCount": "{{count}} oppdateringer utenfor køen",
+      "showingRunsOfTotal": "Showing {{shown}} of {{total}} recent runs.",
+      "open": "Create report"
     },
     "presets": {
       "cti": "CTI / OSINT",
@@ -2626,8 +2929,28 @@
         "link": "Lenke"
       },
       "errorFallback": "Evidence snapshot could not be loaded.",
-      "openInUpdates": "Open in Updates"
-    }
+      "openInUpdates": "Open in Updates",
+      "origin": "{{source}} · Kjøring nr. {{run}} · Monitor nr. {{job}}"
+    },
+    "only": "Lagre bare i Rapporter. E-post, Chatbook og lyd er slått av.",
+    "templateMissing": "Malen er ikke tilgjengelig. Velg en annen mal eller gjenopprett den valgte versjonen.",
+    "uncertain": "Kunne ikke bekrefte at rapporten ble opprettet. Sjekk Rapporter før du prøver igjen.",
+    "changed": "Rapportgrunnlaget er endret eller kunne ikke lastes inn. Sjekk hele utvalget før du lager rapporten.",
+    "refreshInputs": "Last inn oppdateringer på nytt",
+    "sample": "Viser {{shown}} av {{total}}",
+    "less": "Vis de første åtte",
+    "all": "Vis alle oppdateringer",
+    "fixedCount": "{{count}} valgte oppdateringer",
+    "coverage": "Artikkeltekst tilgjengelig {{text}} · Bare sammendrag {{summaries}} · Ingen tekst {{missing}} · Mangler nettadresse {{origin}}",
+    "unverified": "Sjekk det lagrede kildegrunnlaget etter at rapporten er opprettet. Påstandene er ikke bekreftet.",
+    "basicChecks": "Grunnleggende kontroller bestått",
+    "otherUpdates": "{{count}} utenfor utvalget",
+    "reviewSelection": "Se gjennom utvalget i Oppdateringer",
+    "combined": "{{count}} kjøringer ({{runs}}). Lagres under kjøring nr. {{primary}}. Bare avmerkede artikler tas med.",
+    "itemRun": "Kjøring nr. {{id}}",
+    "combined_one": "{{count}} kjøring ({{runs}}). Lagres under kjøring nr. {{primary}}. Bare avmerkede artikler tas med.",
+    "sourceChoice": "Hvilke oppdateringer skal rapporten inneholde?",
+    "fixedCount_one": "{{count}} valgt oppdatering"
   },
   "outputs": {
     "title": "Rapporter",
@@ -2660,7 +2983,8 @@
       "regenerated": "{{title}} ble generert på nytt.",
       "regenerateError": "Kunne ikke generere {{title}} på nytt.",
       "deliveryChangedSingle": "Leveringsstatus oppdatert for {{title}}.",
-      "deliveryChangedMultiple": "Leveringsstatus oppdatert for {{count}} rapporter."
+      "deliveryChangedMultiple": "Leveringsstatus oppdatert for {{count}} rapporter.",
+      "deleted": "Deleted {{title}}."
     },
     "deliveryOverflowTitle": "Flere leveringsstatuser",
     "deliveryOverflowAria": "Vis flere leveringsstatuser",
@@ -2759,7 +3083,52 @@
     "retryDeliveryAdapter": "Retry {{adapter}} delivery",
     "pageIndicator": "Page {{page}} of {{total}}",
     "deliveryIssuesShowIssues": "Show issues",
-    "deliveryIssuesOpenActivity": "Open Activity"
+    "deliveryIssuesOpenActivity": "Open Activity",
+    "audioRetry": "Åpne Aktivitet for å se det opprinnelige lydtrinnet og prøve på nytt når det er mulig.",
+    "openActivity": "Åpne Aktivitet",
+    "loadingOriginals": "Sjekker det opprinnelige grunnlaget…",
+    "missingOriginals": "Det opprinnelige grunnlaget er ikke tilgjengelig. Velg oppdateringer på nytt for å lage en ny rapport.",
+    "reselect": "Velg oppdateringer",
+    "sameInputs": "{{count}} opprinnelige oppdateringer · Ingen tillegg eller fjerninger · {{format}} · Malversjon {{version}}",
+    "latest": "nyeste/standard",
+    "untitledReplacement": "Untitled report",
+    "replacementHelp": "Original inputs for “{{title}}” are unavailable. Choose updates for a new report.",
+    "cancelReplacement": "Cancel replacement",
+    "createReplacement": "New report from {{count}}",
+    "audioSkipBack": "Back 15 seconds",
+    "audioSkipForward": "Forward 15 seconds",
+    "audioSpeedAria": "Playback speed",
+    "audioSpeedLabel": "Speed",
+    "inlineAudioError": "Could not play audio inline. Open preview for details.",
+    "searchAria": "Search reports",
+    "searchPlaceholder": "Search reports...",
+    "stageRecoveryAvailable": "Stage recovery available",
+    "tabs": {
+      "aria": "Report sections",
+      "audio": "Audio",
+      "deliveryStages": "Delivery & Stages",
+      "evidence": "Evidence",
+      "report": "Report"
+    },
+    "typeFilter": {
+      "all": "All",
+      "audio": "Audio",
+      "written": "Written"
+    },
+    "typeFilterAria": "Filter by report type",
+    "deletedTitle": "Deleted {{title}}",
+    "deletedUndoDescription": "Undo restores this report to Reports.",
+    "deleteError": "Failed to delete report",
+    "deleteConfirmTitle": "Delete report?",
+    "deleteConfirmDescription": "\"{{title}}\" will be removed from Reports. You can undo right after deleting.",
+    "delete": "Delete",
+    "deleteAria": "Delete {{title}}",
+    "previewAria": "Preview {{title}}",
+    "regenerateAria": "Regenerate {{title}}",
+    "emptyFiltered": "No reports match your current filters.",
+    "empty": "No reports yet. Run a monitor or build a report from your Updates.",
+    "previewContext": "report preview",
+    "previewError": "Failed to load report content"
   },
   "templates": {
     "title": "Maler",
@@ -2866,7 +3235,13 @@
       "liveEmpty": "Ikke noe innhold å forhåndsvise ennå. Malen gjengis etter en kort stund.",
       "sampleDataOption": "Sample briefing data (built-in)",
       "sampleNote": "Live preview is rendering locally with built-in sample briefing data.",
-      "useSampleData": "Preview with sample data"
+      "useSampleData": "Preview with sample data",
+      "runAria": "Preview run or sample data",
+      "runLabel": "Monitor",
+      "context": "template preview",
+      "error": "Preview failed",
+      "flowCheckContext": "template flow check",
+      "flowCheckError": "Flow-check failed"
     },
     "docs": {
       "tab": "Variabler",
@@ -2941,7 +3316,7 @@
       "title": "Visual block composer",
       "addBlock": "Add {{label}}",
       "addRawCode": "Add Raw Code",
-      "sectionGeneration": "Manual section generation",
+      "sectionGeneration": "Run-backed section draft (deterministic)",
       "selectRunPlaceholder": "Select run for section generation",
       "emptyTitle": "No visual blocks yet",
       "emptyDescription": "Add blocks above to start building this template.",
@@ -2959,7 +3334,20 @@
         "long": "Long"
       },
       "sourcePlaceholder": "Block content/Jinja source",
-      "generateDisabledHint": "Select a completed run above to generate this section with AI."
+      "generateDisabledHint": "Select a completed run above to generate this section with AI.",
+      "blocks": {
+        "CtaFooterBlock": "CTA Footer",
+        "FinalFlowCheckBlock": "Final Flow Check",
+        "GroupSectionBlock": "Group Section",
+        "HeaderBlock": "Header",
+        "IntroSummaryBlock": "Intro Summary",
+        "ItemLoopBlock": "Item Loop",
+        "RawCodeBlock": "Raw Code"
+      },
+      "lengthAria": "{{label}} length",
+      "promptAria": "{{label}} prompt",
+      "sourceAria": "{{label}} content source",
+      "styleAria": "{{label}} style hint"
     },
     "flowCheck": {
       "title": "Final flow-check",
@@ -2973,19 +3361,34 @@
       "reject": "Reject",
       "revert": "Revert",
       "sampleEmptySections": "Add at least one section to run flow-check against sample data.",
-      "run": "Run flow-check"
+      "run": "Run flow-check",
+      "selectCompletedRunTooltip": "Select a completed run to run structural lint"
     },
     "hideReferencePanel": "Hide variables & snippets",
     "showReferencePanel": "Show variables & snippets",
     "formatLockedHint": "Format is locked after creation to keep template keys consistent.",
     "snippets": {
       "searchPlaceholder": "Search snippets…",
-      "empty": "No matching snippets found."
+      "empty": "No matching snippets found.",
+      "categories": {
+        "basic": "Basic",
+        "conditional": "Conditional",
+        "groups": "Groups",
+        "summary": "Summary"
+      }
     },
     "insert": "Insert",
     "variables": {
       "searchPlaceholder": "Search variables…",
-      "empty": "No matching variables found."
+      "empty": "No matching variables found.",
+      "categories": {
+        "conditional": "Conditional / Summary",
+        "groups": "Groups",
+        "item": "Item (inside loop)",
+        "job": "Job",
+        "run": "Run",
+        "top_level": "Top-level"
+      }
     },
     "assignedSuccess": "Assigned {{template}} to {{monitor}}.",
     "assignError": "Failed to assign template to monitor.",
@@ -2994,8 +3397,28 @@
     "assignToMonitor": "Assign to monitor",
     "assignModalTitle": "Assign template to monitor",
     "assignAction": "Assign",
-    "assignModalDescription": "Choose a monitor to use \\",
-    "assignMonitorPlaceholder": "Select a monitor"
+    "assignModalDescription": "Choose a monitor to use \"{{name}}\" for its written briefings.",
+    "assignMonitorPlaceholder": "Select a monitor",
+    "context": "template",
+    "readOnlyCannotDelete": "Published default templates are read-only",
+    "readOnlyDefaultBadge": "Read-only default — Save as copy",
+    "readOnlyDefaultDescription": "Published default templates cannot be overwritten in place. Save a copy to customize this template.",
+    "readOnlySaveError": "Published default templates are read-only. Click \"Save as copy\" to save your changes under a new name.",
+    "saveAsCopy": "Save as copy",
+    "saveAsCopyNotice": "Saving as a new editable copy ({{name}}). You can customize the name before saving.",
+    "saveCopyAction": "Save copy",
+    "validationContext": "template syntax",
+    "validationUnavailable": "Template syntax check could not reach the server.",
+    "validationUnavailableWarning": "Server syntax check was unavailable; proceeding to save.",
+    "validationWarningTitle": "Syntax verification unavailable",
+    "viewOrCopy": "View / Save as copy",
+    "sharedWithCollectionsNotice": "Templates are shared across your Watchlists and Collections outputs.",
+    "assignCurrentTemplate": "Currently using: {{current}}. Assigning updates the monitor format to {{format}} and clears any pinned version.",
+    "assignNoCurrentTemplate": "Currently using default briefing template. Assigning sets format to {{format}}.",
+    "assignToMonitorAria": "Assign {{name}} to monitor",
+    "viewOrCopyAria": "View or copy {{name}}",
+    "editAria": "Edit {{name}}",
+    "deleteAria": "Delete {{name}}"
   },
   "settings": {
     "title": "Innstillinger",
@@ -3037,7 +3460,10 @@
         "subscribed": "Inkludert",
         "topic": "Tracked topic"
       },
-      "trackedTopicsTitle": "Tracked topics"
+      "trackedTopicsTitle": "Tracked topics",
+      "movedHint": "Manage tracked topic subscriptions per monitor under Alerts → Tracked topics.",
+      "openInAlerts": "Open Tracked topics in Alerts",
+      "showingMonitorsOfTotal": "Showing {{shown}} of {{total}} monitors."
     },
     "notificationsLink": "Notification preferences"
   },
@@ -3086,12 +3512,27 @@
     "statusLabel": "Status",
     "tagsLabel": "Etiketter",
     "tagsPlaceholder": "løsepengevirus, sykehus",
-    "updated": "Overvåkingslisten er oppdatert"
+    "updated": "Overvåkingslisten er oppdatert",
+    "showingOfTotal": "Showing {{shown}} of {{total}} watchlists — type to filter or switch pages.",
+    "morePagesHint": "Showing {{shown}} watchlists on this page — use page controls to browse more.",
+    "emptyPresets": {
+      "newsTitle": "Daily News Digest",
+      "newsDescription": "Track developing news with a scheduled written briefing and optional spoken audio.",
+      "ctiTitle": "CTI / Advisory Watch",
+      "ctiDescription": "Monitor advisories, CVEs, and threat feeds with briefings and content alert rules.",
+      "researchTitle": "Research & Release Tracker",
+      "researchDescription": "Follow releases, papers, or blogs and turn new updates into a clean written digest.",
+      "opmlDescription": "Create a Watchlist and jump straight into importing your existing RSS feed subscriptions."
+    }
   },
   "audioProvider": {
     "title": "Ingen taleleverandør er klar",
     "action": "Åpne taleinnstillinger",
-    "description": "Lyd vil mislykkes til serveren har en fungerende taleleverandør. Skriftlige orienteringer påvirkes ikke."
+    "description": "Lyd vil mislykkes til serveren har en fungerende taleleverandør. Skriftlige orienteringer påvirkes ikke.",
+    "noVoicesDescription": "The speech service is reachable, but no voices are configured for audio briefings. Written briefings are not affected.",
+    "noVoicesTitle": "No speech voices available",
+    "unknownDescription": "Audio briefings may fail if a speech provider is not configured on this server. Written briefings are not affected.",
+    "unknownTitle": "Speech provider status could not be verified"
   },
   "setupRequired": "Overvåkingslister krever at tldw-serveren din er tilkoblet for å overvåke feeder, kjøre planlagte jobber og lagre utdata.",
   "catalog": {
@@ -3214,6 +3655,53 @@
     "appliedSummary_other": "La til {{count}} feeder i {{name}}.",
     "appliedSummaryWithExisting_one": "La til {{count}} ny feed ({{existing}} allerede fulgt) i {{name}}.",
     "appliedSummaryWithExisting_other": "La til {{count}} nye feeder ({{existing}} allerede fulgt) i {{name}}.",
-    "discoverMoreWithAi": "Oppdag mer med AI"
+    "discoverMoreWithAi": "Oppdag mer med AI",
+    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News."
+  },
+  "setup": {
+    "scheduledSuccess": "Orienteringen er planlagt. Rediger feeder, filtre eller levering i Monitorer.",
+    "savedSuccess": "Monitor lagret. Kjør eller rediger den i Monitorer."
+  },
+  "assist": {
+    "loading": "Sjekker konfigurerte modeller…",
+    "unavailable": "Ingen konfigurert modell er tilgjengelig. Skriv inn en frase selv, eller sjekk modellinnstillingene.",
+    "retry": "Prøv igjen",
+    "privacy": "Bare spørsmålet nedenfor sendes til den valgte modellen. Leverandøren kan være ekstern og ta betalt for bruken. Utelat private opplysninger.",
+    "model": "Leverandør og modell",
+    "choose": "Velg modell",
+    "question": "Hva vil du følge med på?",
+    "send": "Send spørsmål",
+    "failed": "Ingen brukbare forslag. Prøv et enklere spørsmål eller skriv en frase selv.",
+    "review": "Velg én frase for å erstatte mønsteret med Nøkkelord og Inneholder. Unntak, tidsstyring og kombinerte vilkår støttes ikke. Test før du lagrer.",
+    "phrase": "Foreslått frase {{number}}",
+    "use": "Bruk frase",
+    "remove": "Fjern",
+    "close": "Lukk forslag",
+    "open": "Få KI til å foreslå en frase"
+  },
+  "draft": {
+    "unavailable": "Utkast kan ikke lagres. Hold redigeringsvinduet åpent for å beholde endringene.",
+    "unsafe": "Fjern påloggingsinformasjon og private lenker før du lagrer et utkast.",
+    "invalid": "Utkastet er utløpt eller ikke lenger gyldig.",
+    "restored": "Utkast gjenopprettet. Se gjennom endringene før du sender inn.",
+    "notice": "Lagrede utkast blir i denne nettleserfanen i opptil 24 timer. Utelat hemmelige opplysninger.",
+    "save": "Lagre utkast i denne fanen",
+    "resume": "Fortsett med utkast",
+    "discard": "Forkast utkast",
+    "saved": "Utkast lagret {{date}}.",
+    "reportFields": "Lagrer tittel og rapportinnstillinger. Åpne kjøringen igjen eller merk av de samme artiklene for å fortsette. Sjekk det gjeldende grunnlaget før du lager rapporten.",
+    "briefingFields": "Lagre valgte feeder, tidsplan og skriveinnstillinger. Sjekk feedene etter gjenoppretting. Nettadresser, levering, stemmer, leverandører og testresultater utelates. Se etter tidligere testede utkast i Monitorer før du oppretter et nytt."
+  },
+  "allWatchlists": {
+    "noResults": "No matching watchlists"
+  },
+  "forms": {
+    "discardTitle": "Discard unsaved changes?",
+    "discardBody": "You have unsaved edits in this form. Closing now will discard them.",
+    "discardAction": "Discard changes",
+    "keepEditing": "Keep editing"
+  },
+  "header": {
+    "moreActionsAria": "Watchlist actions"
   }
 }

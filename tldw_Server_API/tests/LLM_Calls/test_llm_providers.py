@@ -1219,7 +1219,9 @@ class TestSSENormalization:
                 return self
             def __exit__(self, exc_type, exc, tb):
                 return False
-            def stream(self, method, url, *, headers=None, json=None):
+            def stream(self, method, url, *, headers=None, json=None, content=None):
+                assert json is None
+                assert isinstance(content, (bytes, bytearray))
                 class _Resp:
                     status_code = 200
                     def raise_for_status(self):
@@ -1257,7 +1259,9 @@ class TestSSENormalization:
                 return self
             def __exit__(self, exc_type, exc, tb):
                 return False
-            def stream(self, method, url, *, headers=None, json=None):
+            def stream(self, method, url, *, headers=None, json=None, content=None):
+                assert json is None
+                assert isinstance(content, (bytes, bytearray))
                 class _Resp:
                     status_code = 200
                     def raise_for_status(self):

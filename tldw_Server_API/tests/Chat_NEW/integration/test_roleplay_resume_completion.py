@@ -255,6 +255,75 @@ def test_unchanged_protected_generation_dispatches_saved_prompt_and_persists_onc
     assert db.count_messages_for_conversation(cid) == 4
 
 
+def test_saved_roleplay_settles_clean_text_and_emotes_in_one_revision(resume_api, monkeypatch) -> None:
+    """The saved reply, receipt, and UTF-16 offsets must describe the same visible text."""
+    client, db, cid, headers = resume_api
+    body = generation_request(client, db, cid, headers)
+    headers = {**headers, "Origin": "http://localhost:3000"}
+    content = "Emote: joyful\n😀\nEmote: Sad Smile\nEmote: sad smile\n```\nEmote: fenced\n```"
+    clean = "😀\n```\nEmote: fenced\n```"
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", lambda **kwargs: content)
+
+    response = client.post(f"/api/v1/chats/{cid}/complete-v2", headers=headers, json=body)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["saved"] is True
+    assert result["assistant_content"] == clean
+    assert response.headers.get("Idempotency-Replayed") == "false"
+    exposed = response.headers.get("Access-Control-Expose-Headers", "")
+    assert "idempotency-replayed" in {name.strip().lower() for name in exposed.split(",")}
+    assert result["mood_label"] == "sad-smile"
+    assert result["character_id"] == db.get_conversation_by_id(cid)["character_id"]
+    receipt = result["tldw_roleplay_resume_v1"]
+    assert receipt["fence"]["history_version"] == receipt["expected"]["history_version"] + 1
+    assert db.get_message_by_id("resume-assistant")["content"] == clean
+    extra = db.get_message_metadata("resume-assistant")["extra"]
+    assert extra["mood_label"] == "sad-smile"
+    assert extra["emote_events"] == [{"state": "joyful", "at_char": 0}, {"state": "sad-smile", "at_char": 3}]
+    replay = client.post(f"/api/v1/chats/{cid}/complete-v2", headers=headers, json=body)
+    assert replay.json() == result
+    assert replay.headers.get("Idempotency-Replayed") == "true"
+
+
+def test_saved_roleplay_failed_metadata_rolls_back_message(resume_api, monkeypatch) -> None:
+    """A metadata failure must preserve the original fence and retain only clean recovery text."""
+    client, db, cid, headers = resume_api
+    body = generation_request(client, db, cid, headers)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", lambda **kwargs: "Emote: calm\nHello"
+    )
+    monkeypatch.setattr(db.message_store, "_add_message_metadata_with_conn", lambda *args, **kwargs: False)
+    response = client.post(f"/api/v1/chats/{cid}/complete-v2", headers=headers, json=body)
+    assert response.status_code == 200, response.text
+    assert response.json()["saved"] is False
+    assert response.json()["assistant_content"] == "Hello"
+    assert "Idempotency-Replayed" not in response.headers
+    assert db.get_message_by_id("resume-assistant") is None
+    state = db.conversation_resume_store.get_roleplay_resume_state(cid)
+    assert roleplay_resume_fence(state) == body["tldw_roleplay_resume_v1"]["expected"]
+
+
+def test_saved_roleplay_second_commit_is_marked_as_replay(resume_api, monkeypatch) -> None:
+    """Another successful writer between prepare and commit owns the only fresh reply."""
+    client, db, cid, headers = resume_api
+    body = generation_request(client, db, cid, headers)
+    prepared = prepare_roleplay_resume(db, cid, body["tldw_roleplay_resume_v1"], owner_client_id="1")
+
+    def competing_provider(**kwargs) -> str:
+        """Commit the matching operation while the second request is in flight."""
+        db.conversation_resume_store.commit_roleplay_resume_generation(
+            cid, prepared, "Same answer", owner_client_id="1"
+        )
+        return "Same answer"
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", competing_provider)
+    response = client.post(f"/api/v1/chats/{cid}/complete-v2", headers=headers, json=body)
+    assert response.status_code == 200, response.text
+    assert response.json()["saved"] is True
+    assert response.headers.get("Idempotency-Replayed") == "true"
+    assert db.count_messages_for_conversation(cid) == 4
+
+
 @pytest.mark.parametrize("mutation", ["ancestor-edit", "append", "settings", "input-delete", "sync"])
 def test_concurrent_writer_retains_generated_content_without_wrong_save(resume_api, monkeypatch, mutation):
     from concurrent.futures import ThreadPoolExecutor
@@ -270,7 +339,7 @@ def test_concurrent_writer_retains_generated_content_without_wrong_save(resume_a
     def provider(**kwargs):
         started.set()
         assert release.wait(8), "Test did not release owned provider"
-        return {"choices": [{"message": {"content": content}}]}
+        return {"choices": [{"message": {"content": "Emote: calm\n" + content}}]}
 
     monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", provider)
     with ThreadPoolExecutor(max_workers=1) as executor:
@@ -305,6 +374,7 @@ def test_concurrent_writer_retains_generated_content_without_wrong_save(resume_a
     assert response.status_code == 200, response.text
     result = response.json()
     assert result["saved"] is False
+    assert "Idempotency-Replayed" not in response.headers
     assert result["assistant_content"] == content
     assert result["assistant_message_id"] is None
     assert result["tldw_roleplay_resume_v1"]["unsaved_reason"]
@@ -317,6 +387,7 @@ def test_concurrent_writer_retains_generated_content_without_wrong_save(resume_a
         {},
         {"choices": []},
         {"choices": [{"message": {"content": "   "}}]},
+        {"choices": [{"message": {"content": "Emote: happy\n  "}}]},
         {"error": {"message": "private-provider-detail"}},
     ],
 )

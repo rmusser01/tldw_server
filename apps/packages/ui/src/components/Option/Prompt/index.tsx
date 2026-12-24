@@ -33,7 +33,8 @@ import { FacetedFilters } from "./FacetedFilters"
 import { FilterPresets } from "./FilterPresets"
 import { useContextualHints } from "./useContextualHints"
 import { useFilterPresets, type FilterPreset } from "./useFilterPresets"
-import type { PromptListQueryState, PromptRowVM, PromptSavedView } from "./prompt-workspace-types"
+import { normalizePromptSegment, type PromptSegment, type PromptListQueryState, type PromptRowVM, type PromptSavedView } from "./prompt-workspace-types"
+import { HomePromptLibrary } from "./HomePromptLibrary"
 // buildSyncBatchPlan moved to usePromptFilteredData hook
 import React, { Suspense, useMemo, useRef, useState, useEffect } from "react"
 import { useTranslation } from "react-i18next"
@@ -132,17 +133,6 @@ const VersionHistoryDrawer = React.lazy(() =>
     default: module.VersionHistoryDrawer
   }))
 )
-
-type SegmentType = "custom" | "copilot" | "studio" | "trash"
-
-const VALID_SEGMENTS: SegmentType[] = ["custom", "copilot", "studio", "trash"]
-
-const getSegmentFromParam = (param: string | null): SegmentType => {
-  if (param && VALID_SEGMENTS.includes(param as SegmentType)) {
-    return param as SegmentType
-  }
-  return "custom"
-}
 
 type PromptSortKey = "title" | "modifiedAt" | null
 type PromptSortOrder = "ascend" | "descend" | null
@@ -247,7 +237,7 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
     [canonicalConnectionConfig, canonicalConnectionLoading]
   )
   // Get initial segment from URL param
-  const initialSegment = getSegmentFromParam(searchParams.get("tab"))
+  const initialSegment = normalizePromptSegment(searchParams.get("tab"))
 
   // Track the last processed prompt deep-link so later prompt links still work.
   const lastProcessedPromptIdRef = useRef<string | null>(null)
@@ -2982,7 +2972,7 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
             collapsed={sidebarCollapsed}
             onToggleCollapsed={() => setSidebarCollapsed((p) => !p)}
             selectedSegment={selectedSegment}
-            onSegmentChange={(s) => setSelectedSegment(s as SegmentType)}
+            onSegmentChange={(s) => setSelectedSegment(s as PromptSegment)}
             trashCount={trashData?.length}
             isOnline={isOnline}
             hasStudio={hasStudio}
@@ -3046,6 +3036,10 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
               value: "custom"
             },
             {
+              label: t("managePrompts.segmented.home", { defaultValue: "Home library" }),
+              value: "home"
+            },
+            {
               label: (
                 <Tooltip title={t("managePrompts.segmented.copilotTooltip", {
                   defaultValue: "Browser-local Copilot prompt templates for quick actions"
@@ -3087,7 +3081,7 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
           data-testid="prompts-segmented"
           value={selectedSegment}
           onChange={(value) => {
-            setSelectedSegment(value as SegmentType)
+            setSelectedSegment(value as PromptSegment)
           }}
         />
         <p className="text-xs text-text-muted ">
@@ -3096,6 +3090,8 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
                 defaultValue:
                   "Create and manage reusable prompts you can insert into chat."
               })
+            : selectedSegment === "home"
+            ? t("managePrompts.segmented.helpHome", { defaultValue: "Prompts and recipes saved on your server." })
             : selectedSegment === "copilot"
             ? t("managePrompts.segmented.helpCopilot", {
                 defaultValue:
@@ -3115,6 +3111,7 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
       )}
       <div className={isCompactViewport ? "px-4" : "p-4"}>
       {selectedSegment === "custom" && customPrompts()}
+      {selectedSegment === "home" && <HomePromptLibrary key={ownerId} ownerId={ownerId} online={isOnline} />}
       {selectedSegment === "copilot" && copilotPrompts()}
       {selectedSegment === "studio" && renderStudioTabContainer()}
       {selectedSegment === "trash" && trashPrompts()}

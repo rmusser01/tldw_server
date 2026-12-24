@@ -2,6 +2,7 @@
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI
@@ -10,7 +11,9 @@ from fastapi.testclient import TestClient
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import require_expected_user
 from tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps import get_prompt_studio_db, get_prompt_studio_user
 from tldw_Server_API.app.api.v1.endpoints.prompt_studio import prompt_studio_evaluations as endpoint
+from tldw_Server_API.app.core import testing
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.evaluation_manager import EvaluationManager
+from tldw_Server_API.app.core.Provider_Credentials import provider_credential_runtime
 
 pytestmark = pytest.mark.integration
 URL = "/api/v1/prompt-studio/evaluations"
@@ -76,9 +79,9 @@ def test_submitted_metrics_receive_independent_durable_identities(studio, monkey
     def unexpected(*args, **kwargs):
         pytest.fail("Submitted metrics must not resolve credentials or execute a provider")
 
-    monkeypatch.setattr(endpoint._provider_credential_runtime, "ProviderCredentialRuntime", unexpected)
+    monkeypatch.setattr(provider_credential_runtime, "ProviderCredentialRuntime", unexpected)
     monkeypatch.setattr(EvaluationManager, "_call_adapter_text", unexpected)
-    monkeypatch.setattr(endpoint._testing, "is_test_context", lambda: False)
+    monkeypatch.setattr(testing, "is_test_context", lambda: False)
     records = []
     for index in (0, 1):
         metrics = {"accuracy": index, "custom_metrics": {"counts": [index, 2]}}
@@ -144,13 +147,13 @@ def provider(monkeypatch):
         calls.append(kwargs)
         return kwargs["messages_payload"][-1]["content"].split()[-1]
 
-    monkeypatch.setattr(endpoint._provider_credential_runtime, "ProviderCredentialRuntime", lambda **kw: Runtime())
+    monkeypatch.setattr(provider_credential_runtime, "ProviderCredentialRuntime", lambda **kw: Runtime())
     monkeypatch.setattr(EvaluationManager, "_call_adapter_text", staticmethod(echo))
     return calls
 
 
 def test_inference_still_requires_credentials_before_creating_a_record(studio, provider, monkeypatch):
-    monkeypatch.setattr(endpoint._testing, "is_test_context", lambda: False)
+    monkeypatch.setattr(testing, "is_test_context", lambda: False)
     response = studio.client.post(URL, json={**studio.identity, "test_case_ids": studio.ids})
     assert response.status_code == 503  # nosec B101
     assert response.json()["detail"]["error_code"] == "missing_provider_credentials"  # nosec B101
@@ -168,11 +171,59 @@ def test_computed_default_model_settings_survive_reload(studio, provider, run_as
     assert all(call["model"] == expected["model"] for call in provider) and len(provider) == 2  # nosec B101
 
 
+@pytest.mark.parametrize("run_async", [False, True])
+def test_manual_only_public_evaluation_preserves_null_grades(studio, provider, monkeypatch, run_async):
+    if run_async:
+        monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+        monkeypatch.setattr(testing, "is_test_mode", lambda: False)
+    manual = studio.db.create_reviewed_case(
+        studio.identity["project_id"],
+        {"name": "Review answer", "inputs": {"word": "red"}},
+        {
+            "capture_uuid": str(uuid4()),
+            "source_prompt_id": studio.identity["prompt_id"],
+            "grading_mode": "human_review",
+        },
+        creator="1",
+        limit=10,
+    )
+    response = studio.client.post(
+        URL,
+        json={
+            **studio.identity,
+            "test_case_ids": [manual["id"]],
+            "run_async": run_async,
+            "config": {"provider": "ollama", "model": "local-model"},
+        },
+    )
+    assert response.status_code == 200, response.text
+    created = response.json()
+    assert created["status"] == ("running" if run_async else "completed")
+    detail, listed = reads(studio, created["id"])
+    assert listed == detail
+    assert detail["status"] == "completed"
+    assert (
+        detail["metrics"]
+        == detail["aggregate_metrics"]
+        == {
+            "average_score": None,
+            "total_tests": 1,
+            "passed": 0,
+            "failed": 0,
+            "unscored": 1,
+            "pass_rate": None,
+        }
+    )
+    if not run_async:
+        assert created == detail
+    assert len(provider) == len(detail["test_run_ids"]) == 1
+
+
 @pytest.mark.parametrize("mode", ["sync", "background", "inline-background"])
 def test_computed_evaluations_keep_recorded_settings_and_runs(studio, monkeypatch, provider, mode):
     if mode == "background":
         monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
-        monkeypatch.setattr(endpoint._testing, "is_test_mode", lambda: False)
+        monkeypatch.setattr(testing, "is_test_mode", lambda: False)
     config = {
         "provider": "ollama",
         "model_name": "local-model",

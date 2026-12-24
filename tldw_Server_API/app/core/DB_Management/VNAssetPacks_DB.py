@@ -5,19 +5,26 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import AbstractContextManager, closing
+from contextlib import AbstractContextManager, closing, contextmanager
 from contextvars import copy_context
 from functools import partial
+from itertools import batched
 from threading import Lock
-from typing import Any
+from typing import Any, ParamSpec, TypeVar
+from uuid import uuid4
+
+from anyio.to_thread import current_default_thread_limiter
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.schema_once import ensure_once
 from tldw_Server_API.app.core.DB_Management.vn_asset_constants import (
+    DEFAULT_VN_ASSET_PACK_ITEM_LIMIT,
     DEFAULT_VN_ASSET_SLOT_VARIANT_LIMIT,
     ERROR_ITEM_LIMIT_EXCEEDED,
+    ERROR_SLOT_VARIANT_LIMIT_EXCEEDED,
 )
 from tldw_Server_API.app.core.DB_Management.vn_asset_contracts import VNAssetApprovalFile
 from tldw_Server_API.app.core.DB_Management.vn_asset_slot_state import derive_slot_status
@@ -27,9 +34,19 @@ from tldw_Server_API.app.core.exceptions import (
     VNAssetGenerationError,
 )
 
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+_ReplayResult = TypeVar("_ReplayResult", bound=dict[str, Any] | None)
+
+# Leave room for non-ID bindings even on SQLite builds limited to 999 parameters.
+_ID_BATCH_SIZE = 400
+
 LegacyActivityReader = Callable[
     [int, int, int, Mapping[int, str], set[tuple[int, int, str]], tuple[int, str] | None], tuple[bool, bool]
 ]
+
+# Limit each JSON parameter and result set even for large custom matrices.
+_SLOT_LOOKUP_BATCH_SIZE = 500
 
 _VARIANT_OUTCOME_QUERY = """
     SELECT outcome_status, item_id, claim_token, claim_lease_id, deleted_item_json
@@ -75,6 +92,7 @@ CREATE TABLE IF NOT EXISTS vn_asset_packs (
     default_dimensions_json TEXT,
     style_lock_json TEXT,
     generation_budget_json TEXT,
+    cast_json TEXT,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     version INTEGER NOT NULL DEFAULT 1,
@@ -267,6 +285,8 @@ CREATE TABLE IF NOT EXISTS vn_asset_idempotency_records (
     payload_hash TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'completed',
     batch_id INTEGER REFERENCES vn_asset_batches(id),
+    storage_token TEXT,
+    storage_progress_json TEXT,
     response_json TEXT NOT NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -295,8 +315,6 @@ CREATE INDEX IF NOT EXISTS idx_vn_asset_batches_job_batch_id
     ON vn_asset_batches(job_batch_id);
 CREATE INDEX IF NOT EXISTS idx_vn_pack_portability_jobs_owner_user_id
     ON vn_pack_portability_jobs(owner_user_id);
-CREATE INDEX IF NOT EXISTS idx_vn_pack_portability_jobs_job_id
-    ON vn_pack_portability_jobs(job_id);
 CREATE INDEX IF NOT EXISTS idx_vn_pack_portability_jobs_status
     ON vn_pack_portability_jobs(status);
 CREATE INDEX IF NOT EXISTS idx_vn_pack_portability_jobs_expires_at
@@ -323,8 +341,6 @@ CREATE INDEX IF NOT EXISTS idx_vn_pack_import_journal_target_pack_id
     ON vn_pack_import_journal(target_pack_id);
 CREATE INDEX IF NOT EXISTS idx_vn_pack_import_journal_fingerprint
     ON vn_pack_import_journal(canonical_payload_fingerprint);
-CREATE INDEX IF NOT EXISTS idx_vn_asset_idempotency_records_lookup
-    ON vn_asset_idempotency_records(owner_user_id, scope, resource_id, idempotency_key);
 """
 
 VN_ASSET_SCHEMA_STATEMENTS = tuple(
@@ -340,9 +356,30 @@ def ensure_vn_asset_tables(db: CharactersRAGDB) -> None:
     with db.transaction() as conn:
         for statement in VN_ASSET_SCHEMA_STATEMENTS:
             conn.execute(statement)
+        if "cast_json" not in {row[1] for row in conn.execute("PRAGMA table_info(vn_asset_packs)")}:
+            conn.execute("ALTER TABLE vn_asset_packs ADD COLUMN cast_json TEXT")
         _ensure_batch_fanout_columns(conn)
         _ensure_recipe_outcome_columns(conn)
         _ensure_slot_failure_column(conn)
+
+
+@contextmanager
+def pack_worker_connection(db: CharactersRAGDB) -> Iterator[None]:
+    """Close just the file-backed SQLite connection opened by this worker call.
+
+    A FastAPI dependency and its sync handler can run on different pool
+    threads. Each releases only its own handle, including on exceptions.
+    """
+    owns_connection = (
+        db.backend_type == BackendType.SQLITE
+        and not db.is_memory_db
+        and getattr(db._local, "conn", None) is None
+    )
+    try:
+        yield
+    finally:
+        if owns_connection:
+            db.close_connection()
 
 
 class VNAssetPacksRepository:
@@ -364,8 +401,33 @@ class VNAssetPacksRepository:
         return repo
 
     def initialize_schema(self) -> None:
-        ensure_vn_asset_tables(self.db)
+        """Serialize schema setup per physical file and verify upgrades on warm opens."""
+        ensure_once(
+            "vn_asset:1",
+            getattr(self.db, "db_path_str", None),
+            lambda: ensure_vn_asset_tables(self.db),
+            verify=self._schema_current,
+        )
         self._schema_initialized = True
+
+    def _schema_current(self) -> bool:
+        """Resolve tables and migrated columns without reading rows, even after an in-place restore."""
+        self.db.get_connection().execute(
+            """
+            SELECT b.planned_count, b.enqueued_count, b.enqueue_error, b.recipe_version, b.recipe_json,
+                   b.legacy_plan_json, b.legacy_dispatch_queue, b.legacy_reserved_count,
+                   b.execution_recipe_json, b.source_batch_id, i.status, i.batch_id,
+                   i.storage_token, i.storage_progress_json,
+                   s.last_failed_batch_id, s.latest_generation_batch_id,
+                   r.outcome_status, r.item_id, r.deleted_item_json, r.claim_lease_id, r.claim_token
+            FROM vn_asset_batches AS b, vn_asset_idempotency_records AS i, vn_asset_slots AS s,
+                 vn_asset_generation_recipes AS r INDEXED BY idx_vn_asset_generation_recipes_item_outcome,
+                 vn_asset_packs, vn_asset_items, vn_asset_legacy_variant_outcomes,
+                 vn_pack_portability_jobs, vn_pack_import_previews, vn_pack_import_journal
+            LIMIT 0
+            """
+        )
+        return True
 
     def generation_transaction(self) -> AbstractContextManager[Any]:
         """Admit a complete generation/receipt operation on the owning database.
@@ -425,6 +487,8 @@ class VNAssetPacksRepository:
             if existing is not None:
                 if str(existing["payload_hash"]) != payload_hash:
                     raise ValueError("idempotency_key_conflict")
+                if existing["storage_token"] is not None:
+                    raise ValueError("idempotency_key_in_progress")
                 conn.execute(
                     """
                     UPDATE vn_asset_idempotency_records
@@ -489,11 +553,12 @@ class VNAssetPacksRepository:
         resource_id: str,
         idempotency_key: str,
         payload_hash: str,
+        storage_token: str | None = None,
     ) -> tuple[dict[str, Any], bool]:
         """Atomically claim an idempotency key before side effects run.
 
-        Returns the record and True when this caller created the in-progress
-        claim. Returns the existing record and False for replay/in-progress
+        Returns the record and True when this caller created or reclaimed
+        the claim. Returns the existing record and False for replay/in-progress
         cases. Raises ValueError when the same key was used for a different
         payload.
         """
@@ -509,9 +574,10 @@ class VNAssetPacksRepository:
                         idempotency_key,
                         payload_hash,
                         status,
+                        storage_token,
                         response_json
                     )
-                    VALUES (?, ?, ?, ?, ?, 'in_progress', '{}')
+                    VALUES (?, ?, ?, ?, ?, 'in_progress', ?, '{}')
                     """,
                     (
                         owner_user_id,
@@ -519,6 +585,7 @@ class VNAssetPacksRepository:
                         resource_id,
                         idempotency_key,
                         payload_hash,
+                        storage_token,
                     ),
                 )
                 claimed = True
@@ -558,7 +625,77 @@ class VNAssetPacksRepository:
                     (record["id"],),
                 )
                 claimed = reclaimed.rowcount == 1
+            if not claimed and storage_token and scope in {"vn_asset_cleanup", "vn_asset_item_upload"}:
+                # Old uploads lack a stable item reference. Never guess which
+                # of the owner's items belongs to a pre-upgrade claim.
+                takeover = conn.execute(
+                    """
+                    UPDATE vn_asset_idempotency_records SET storage_token = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ? AND status = 'in_progress' AND batch_id IS NULL
+                      AND (storage_token IS NOT NULL OR scope = 'vn_asset_cleanup')
+                      AND (storage_token = '' OR updated_at <= datetime('now', '-2 minutes'))
+                    """,
+                    (storage_token, record["id"]),
+                )
+                claimed = takeover.rowcount == 1
+                if claimed:
+                    record = dict(
+                        conn.execute(
+                            "SELECT * FROM vn_asset_idempotency_records WHERE id = ?", (record["id"],)
+                        ).fetchone()
+                    )
             return record, claimed
+
+    @contextmanager
+    def storage_transaction(
+        self,
+        *,
+        owner_user_id: int,
+        scope: str,
+        resource_id: str,
+        storage_token: str,
+    ) -> Iterator[dict[str, Any]]:
+        """Fence a short local mutation and its recovery state with the current attempt.
+
+        The first write serializes takeover with the local effect. Never await
+        storage I/O here. An attached upload commits its replay snapshot in
+        this same transaction, before returning to the HTTP layer.
+        """
+        self._ensure_schema_initialized()
+        with self.db.transaction() as conn:
+            params = (owner_user_id, scope, resource_id, storage_token)
+            cursor = conn.execute(
+                """
+                UPDATE vn_asset_idempotency_records SET updated_at = CURRENT_TIMESTAMP
+                WHERE owner_user_id = ? AND scope = ? AND resource_id = ? AND storage_token = ?
+                  AND status = 'in_progress'
+                """,
+                params,
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("idempotency_key_in_progress")
+            row = conn.execute(
+                """
+                SELECT id, storage_progress_json FROM vn_asset_idempotency_records
+                WHERE owner_user_id = ? AND scope = ? AND resource_id = ? AND storage_token = ?
+                """,
+                params,
+            ).fetchone()
+            progress = json.loads(row["storage_progress_json"] or "{}")
+            yield progress
+            if "uploaded" in progress:
+                conn.execute(
+                    """
+                    UPDATE vn_asset_idempotency_records SET status = 'completed', response_json = ?,
+                        storage_progress_json = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?
+                    """,
+                    (_json_dump(progress["uploaded"]), row["id"]),
+                )
+            else:
+                conn.execute(
+                    "UPDATE vn_asset_idempotency_records SET storage_progress_json = ? WHERE id = ?",
+                    (_json_dump(progress), row["id"]),
+                )
 
     def complete_idempotency_record(
         self,
@@ -589,6 +726,7 @@ class VNAssetPacksRepository:
                     response_json = excluded.response_json,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE vn_asset_idempotency_records.status = 'in_progress'
+                  AND vn_asset_idempotency_records.storage_token IS NULL
                   AND vn_asset_idempotency_records.payload_hash = excluded.payload_hash
                 """,
                 (
@@ -610,6 +748,8 @@ class VNAssetPacksRepository:
                 raise RuntimeError("completed_idempotency_record_not_found")
             if record["payload_hash"] != payload_hash:
                 raise ValueError("idempotency_key_conflict")
+            if record["status"] != "completed":
+                raise ValueError("idempotency_key_in_progress")
             return record
 
     def save_cleanup_checkpoint(
@@ -620,6 +760,8 @@ class VNAssetPacksRepository:
         pack_id: int,
         snapshot: Mapping[str, Any],
         complete: bool = False,
+        storage_token: str | None = None,
+        progress: Mapping[str, Any] | None = None,
     ) -> None:
         """Persist progress for an admitted cleanup or finalize its replay result."""
         self._ensure_schema_initialized()
@@ -627,21 +769,23 @@ class VNAssetPacksRepository:
             cursor = conn.execute(
                 """
                 UPDATE vn_asset_idempotency_records
-                SET response_json = ?, status = ?, updated_at = CURRENT_TIMESTAMP
+                SET response_json = ?, status = ?, storage_progress_json = ?, updated_at = CURRENT_TIMESTAMP
                 WHERE id = ? AND owner_user_id = ? AND resource_id = ?
                   AND scope = 'vn_asset_cleanup' AND status = 'in_progress'
-                  AND batch_id IS NULL
+                  AND batch_id IS NULL AND storage_token IS ?
                 """,
                 (
                     _json_dump(dict(snapshot)),
                     "completed" if complete else "in_progress",
+                    None if complete else _json_or_none(progress),
                     audit_id,
                     owner_user_id,
                     f"pack:{pack_id}",
+                    storage_token,
                 ),
             )
             if cursor.rowcount != 1:
-                raise RuntimeError("cleanup_audit_claim_not_found")
+                raise ValueError("idempotency_key_in_progress")
 
     def list_cleanup_receipts(
         self,
@@ -673,8 +817,10 @@ class VNAssetPacksRepository:
         scope: str,
         resource_id: str,
         idempotency_key: str,
+        storage_token: str | None = None,
     ) -> None:
-        """Release a failed claim while retaining started cleanup receipts."""
+        """Release a failed claim while retaining bound cleanup and upload receipts."""
+
         self._ensure_schema_initialized()
         with self.db.transaction() as conn:
             conn.execute(
@@ -685,10 +831,10 @@ class VNAssetPacksRepository:
                   AND resource_id = ?
                   AND idempotency_key = ?
                   AND status = 'in_progress'
-                  AND batch_id IS NULL
+                  AND batch_id IS NULL AND storage_token IS ? AND storage_progress_json IS NULL
                   AND (scope <> 'vn_asset_cleanup' OR response_json = '{}')
                 """,
-                (owner_user_id, scope, resource_id, idempotency_key),
+                (owner_user_id, scope, resource_id, idempotency_key, storage_token),
             )
 
     def create_portability_job(
@@ -997,7 +1143,12 @@ class VNAssetPacksRepository:
     def import_staging_ids(self, *, pack_id: int | None = None) -> dict[str, set[int]]:
         """Read local row IDs that remain private until their import journal commits."""
         self._ensure_schema_initialized()
-        rows = self.db.execute_query(
+        return self._import_staging_ids(self.db.get_connection(), pack_id)
+
+    @staticmethod
+    def _import_staging_ids(conn: Any, pack_id: int | None) -> dict[str, set[int]]:
+        """Read import checkpoints on the caller's connection, including within a review."""
+        rows = conn.execute(
             """
             SELECT target_mode, created_records_json FROM vn_pack_import_journal
             WHERE completed_at IS NULL
@@ -1177,6 +1328,7 @@ class VNAssetPacksRepository:
         default_dimensions: Mapping[str, Any] | None = None,
         style_lock: Mapping[str, Any] | None = None,
         generation_budget: Mapping[str, Any] | None = None,
+        cast: Mapping[str, int] | None = None,
     ) -> dict[str, Any]:
         self._ensure_schema_initialized()
 
@@ -1205,9 +1357,9 @@ class VNAssetPacksRepository:
                     default_model,
                     default_dimensions_json,
                     style_lock_json,
-                    generation_budget_json
+                    generation_budget_json, cast_json
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     owner_user_id,
@@ -1224,6 +1376,7 @@ class VNAssetPacksRepository:
                     default_dimensions_json,
                     style_lock_json,
                     generation_budget_json,
+                    _json_or_none(cast),
                 ),
             )
             pack_id = cursor.lastrowid
@@ -1256,6 +1409,41 @@ class VNAssetPacksRepository:
             )
         staged = self.import_staging_ids()["packs"]
         return [dict(row) for row in cursor.fetchall() if row["id"] not in staged]
+
+    def planned_output_counts(self, *, owner_user_id: int, pack_id: int | None = None) -> dict[int, int]:
+        """Sum visible variants for one owned pack or all of them, defaulting absent groups to zero.
+
+        Exclude slots from pending checkpoints in the same snapshot as the aggregate.
+        Keep the checkpoint predicate in sync with import_staging_ids.
+        """
+        self._ensure_schema_initialized()
+        rows = self.db.execute_query(
+            """
+            WITH private_slots AS (
+                SELECT slot.value AS slot_id
+                FROM vn_pack_import_journal AS journal, json_each(journal.created_records_json, '$.slot_ids') AS slot
+                WHERE journal.completed_at IS NULL
+                  AND json_extract(journal.created_records_json, '$.checkpoint_version') = 1
+                  AND COALESCE(json_extract(journal.cleanup_status_json, '$.status'), '') NOT IN ('completed', 'discarded')
+                  AND (:pack_id IS NULL OR json_extract(journal.created_records_json, '$.pack_id') = :pack_id)
+                  AND slot.value IS NOT NULL
+            )
+            SELECT slot.pack_id, SUM(slot.variant_count) AS planned_output_count
+            FROM vn_asset_slots AS slot
+            WHERE slot.pack_id IN (
+                -- Keep single-pack reads on the primary key instead of walking every active pack.
+                SELECT id FROM vn_asset_packs
+                WHERE id = :pack_id AND owner_user_id = :owner_user_id AND deleted = 0
+                UNION ALL
+                SELECT id FROM vn_asset_packs
+                WHERE :pack_id IS NULL AND owner_user_id = :owner_user_id AND deleted = 0
+            )
+              AND slot.id NOT IN (SELECT slot_id FROM private_slots)
+            GROUP BY slot.pack_id
+            """,
+            {"pack_id": pack_id, "owner_user_id": owner_user_id},
+        )
+        return {int(row["pack_id"]): int(row["planned_output_count"]) for row in rows.fetchall()}
 
     def list_packs_for_setup(
         self,
@@ -1314,28 +1502,29 @@ class VNAssetPacksRepository:
         if not normalized_pack_ids:
             return {}
 
-        placeholders = ",".join("?" for _ in normalized_pack_ids)
-        cursor = self.db.execute_query(
-            f"""
-            SELECT * FROM vn_pack_import_journal
-            WHERE owner_user_id = ?
-              AND status = 'completed'
-              AND target_pack_id IN ({placeholders})
-            ORDER BY
-              target_pack_id ASC,
-              COALESCE(completed_at, updated_at, created_at) DESC,
-              id DESC
-            """,  # nosec B608
-            (owner_user_id, *normalized_pack_ids),
-        )
         provenance: dict[int, dict[str, Any]] = {}
-        for row in cursor.fetchall():
-            journal = dict(row)
-            target_pack_id = journal.get("target_pack_id")
-            if target_pack_id is None:
-                continue
-            pack_id = int(target_pack_id)
-            provenance.setdefault(pack_id, journal)
+        for batch in batched(normalized_pack_ids, _ID_BATCH_SIZE):
+            placeholders = ",".join("?" for _ in batch)
+            cursor = self.db.execute_query(
+                f"""
+                WITH ranked AS (
+                    SELECT id, ROW_NUMBER() OVER (
+                        PARTITION BY target_pack_id
+                        ORDER BY COALESCE(completed_at, updated_at, created_at) DESC, id DESC
+                    ) AS position
+                    FROM vn_pack_import_journal
+                    WHERE owner_user_id = ? AND status = 'completed'
+                      AND target_pack_id IN ({placeholders})
+                )
+                SELECT journal.* FROM ranked
+                JOIN vn_pack_import_journal AS journal ON journal.id = ranked.id
+                WHERE ranked.position = 1
+                ORDER BY journal.target_pack_id
+                """,  # nosec B608
+                (owner_user_id, *batch),
+            )
+            for row in cursor.fetchall():
+                provenance[int(row["target_pack_id"])] = dict(row)
         return provenance
 
     def update_pack(self, pack_id: int, fields: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -1406,9 +1595,12 @@ class VNAssetPacksRepository:
         depends_on_slot_id: int | None = None,
         status: str = "planned",
         last_error: str | None = None,
+        item_limit: int | None = DEFAULT_VN_ASSET_PACK_ITEM_LIMIT,
     ) -> dict[str, Any]:
         self._ensure_schema_initialized()
         with self.db.transaction() as conn:
+            if item_limit is not None:
+                _check_planned_outputs(conn, pack_id, (variant_count,), item_limit)
             slot_id = self._insert_slot_row(
                 conn,
                 pack_id=pack_id,
@@ -1440,13 +1632,15 @@ class VNAssetPacksRepository:
         *,
         pack_id: int,
         slot_specs: list[Mapping[str, Any]],
+        item_limit: int = DEFAULT_VN_ASSET_PACK_ITEM_LIMIT,
     ) -> list[dict[str, Any]]:
         self._ensure_schema_initialized()
         if not slot_specs:
             return []
 
         created_slot_ids: list[int] = []
-        with self.db.transaction() as conn:
+        with self.db.savepoint_transaction() as conn:
+            _check_planned_outputs(conn, pack_id, (spec.get("variant_count", 1) for spec in slot_specs), item_limit)
             slot_keys = [str(spec["slot_key"]) for spec in slot_specs]
             if len(set(slot_keys)) != len(slot_keys):
                 raise ValueError("slot_already_exists")
@@ -1488,11 +1682,17 @@ class VNAssetPacksRepository:
                     raise ValueError("dependent_slot_not_found")
                 pending_dependent_specs = unresolved_specs
 
-        return [
-            slot
-            for slot_id in created_slot_ids
-            if (slot := self.get_slot(slot_id)) is not None
-        ]
+            # Read inside the transaction so a failed lookup rolls back the matrix.
+            rows_by_id: dict[int, dict[str, Any]] = {}
+            for ids in batched(created_slot_ids, _SLOT_LOOKUP_BATCH_SIZE):
+                rows = conn.execute(
+                    "SELECT * FROM vn_asset_slots WHERE pack_id = ? AND id IN (SELECT value FROM json_each(?))",
+                    (pack_id, json.dumps(ids)),
+                )
+                rows_by_id.update((row["id"], dict(row)) for row in rows)
+            if len(rows_by_id) != len(created_slot_ids):
+                raise RuntimeError("created_slot_not_found")
+            return [rows_by_id[slot_id] for slot_id in created_slot_ids]
 
     def _insert_slot_row(
         self,
@@ -1516,6 +1716,19 @@ class VNAssetPacksRepository:
         status: str = "planned",
         last_error: str | None = None,
     ) -> int:
+        if asset_type == "sprite" and labels and "member_key" in labels:
+            # Check inside the same transaction for custom slots and starter matrices.
+            dimensions = ("member_key", "emotion", "pose", "action")
+            rows = conn.execute(
+                """SELECT s.labels_json FROM vn_asset_slots s
+                   JOIN vn_asset_packs p ON p.id = s.pack_id
+                   WHERE s.pack_id = ? AND s.asset_type = 'sprite' AND p.cast_json IS NOT NULL""",
+                (pack_id,),
+            )
+            for row in rows:
+                existing = json.loads(row[0])
+                if all(existing.get(key) == labels.get(key) for key in dimensions):
+                    raise ValueError("duplicate_cast_sprite")
         cursor = conn.execute(
             """
             INSERT INTO vn_asset_slots (
@@ -1582,17 +1795,18 @@ class VNAssetPacksRepository:
 
     def _existing_slot_keys(self, conn: Any, pack_id: int, slot_keys: list[str]) -> set[str]:
         existing: set[str] = set()
-        for slot_key in slot_keys:
-            cursor = conn.execute(
-                "SELECT slot_key FROM vn_asset_slots WHERE pack_id = ? AND slot_key = ?",
-                (pack_id, slot_key),
+        for keys in batched(slot_keys, _SLOT_LOOKUP_BATCH_SIZE):
+            rows = conn.execute(
+                "SELECT slot_key FROM vn_asset_slots WHERE pack_id = ? "
+                "AND slot_key IN (SELECT value FROM json_each(?))",
+                (pack_id, json.dumps(keys)),
             )
-            row = cursor.fetchone()
-            if row is not None:
-                existing.add(str(row["slot_key"]))
+            existing.update(str(row["slot_key"]) for row in rows)
         return existing
 
-    def update_slot(self, slot_id: int, fields: Mapping[str, Any]) -> dict[str, Any] | None:
+    def update_slot(
+        self, slot_id: int, fields: Mapping[str, Any], *, item_limit: int = DEFAULT_VN_ASSET_PACK_ITEM_LIMIT
+    ) -> dict[str, Any] | None:
         self._ensure_schema_initialized()
         json_fields = {"labels", "seed_policy"}
         bool_fields = {"requires_review", "required_for_runtime"}
@@ -1611,7 +1825,12 @@ class VNAssetPacksRepository:
         if not update_values:
             return self.get_slot(slot_id)
 
-        with self.db.transaction() as conn:
+        with self.db.savepoint_transaction() as conn:
+            if "variant_count" in fields:
+                slot = conn.execute("SELECT pack_id FROM vn_asset_slots WHERE id = ?", (slot_id,)).fetchone()
+                if slot is None:
+                    return None
+                _check_planned_outputs(conn, slot["pack_id"], (fields["variant_count"],), item_limit, replace_id=slot_id)
             for field_name, value in update_values:
                 statement = _slot_update_statement(field_name)
                 if statement is None:
@@ -1690,6 +1909,54 @@ class VNAssetPacksRepository:
             if active_recipe is not None:
                 raise ValueError("slot_has_active_generation")
             conn.execute("DELETE FROM vn_asset_slots WHERE id = ?", (slot_id,))
+
+    def retry_upload_attachment(self, *, owner_user_id: int, resource_id: str, storage_token: str) -> None:
+        """Relinquish only the current attempt after a known attachment rollback."""
+        with self.db.transaction() as conn:
+            conn.execute(
+                """
+                UPDATE vn_asset_idempotency_records
+                SET storage_token = '', updated_at = CURRENT_TIMESTAMP
+                WHERE owner_user_id = ? AND resource_id = ? AND storage_token = ?
+                  AND scope = 'vn_asset_item_upload' AND status = 'in_progress'
+                  AND storage_progress_json IS NOT NULL
+                """,
+                (owner_user_id, resource_id, storage_token),
+            )
+
+    def reserve_upload_item(
+        self, *, pack_id: int, slot_id: int, progress: dict[str, Any], direct_hash: str | None, **fields: Any,
+    ) -> dict[str, Any]:
+        """Reuse the fenced HTTP reservation or match an unfinished direct upload."""
+        self._ensure_schema_initialized()
+        with self.db.transaction() as conn:
+            item_id = progress.get("item_id")
+            if direct_hash is not None:
+                fields["backend_metadata"] = {"pending_upload": direct_hash}
+                row = conn.execute(
+                    """SELECT id FROM vn_asset_items
+                       WHERE pack_id = ? AND slot_id = ? AND variant_index = ? AND source = 'uploaded'
+                       AND review_status = 'hidden' AND generated_file_id IS NULL AND backend_metadata_json = ?""",
+                    (pack_id, slot_id, fields["variant_index"], _json_dump(fields["backend_metadata"])),
+                ).fetchone()
+                item_id = row["id"] if row else None
+            if item_id is not None:
+                item = self.get_item(item_id)
+                if (
+                    item is None
+                    or item["pack_id"] != pack_id
+                    or item["slot_id"] != slot_id
+                    or item["source"] != "uploaded"
+                    or item["variant_index"] != fields["variant_index"]
+                    or item["parent_item_id"] != fields.get("parent_item_id")
+                ):
+                    raise ValueError("vn_asset_upload_item_not_found")
+                return item
+            item = self.create_item(
+                pack_id=pack_id, slot_id=slot_id, review_status="hidden", source="uploaded", **fields,
+            )
+            progress["item_id"] = item["id"]
+            return item
 
     def create_item(
         self,
@@ -1822,7 +2089,7 @@ class VNAssetPacksRepository:
         return dict(row) if row is not None else None
 
     def item_is_unpublished(self, item_id: int) -> bool:
-        """Return whether item_id belongs to a generation or import awaiting publication.
+        """Return whether item_id is awaiting generation, upload or import publication.
 
         Planned, failed and cancelled reservations are not reviewable, even if
         file metadata is attached. False does not establish item existence or
@@ -1842,9 +2109,12 @@ class VNAssetPacksRepository:
             JOIN vn_pack_import_journal AS journal ON journal.id = CASE WHEN json_valid(item.source_context_snapshot_json)
                 THEN json_extract(item.source_context_snapshot_json, '$.vnpack_import.import_id') END
             WHERE item.id = ? AND journal.completed_at IS NULL
+            UNION ALL
+            SELECT 1 FROM vn_asset_items WHERE id = ? AND source = 'uploaded'
+              AND review_status = 'hidden' AND generated_file_id IS NULL
             LIMIT 1
             """,
-            (item_id, item_id, item_id),
+            (item_id, item_id, item_id, item_id),
         ).fetchone()
         return row is not None
 
@@ -1903,6 +2173,28 @@ class VNAssetPacksRepository:
             )
             cursor = conn.execute("DELETE FROM vn_asset_items WHERE id = ?", (item_id,))
             return cursor.rowcount > 0
+
+    def attach_registered_item(self, item_id: int, **storage: Any) -> dict[str, Any]:
+        """Require an actual attachment. Preserve the reservation on uncertain writes."""
+        try:
+            item = self.update_item_storage(item_id, **storage)
+        except VNAssetGenerationError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - a lost acknowledgement also requires replay
+            raise VNAssetGenerationError(
+                "vn_asset_storage_handoff_retryable",
+                retryable=True,
+                item_id=item_id,
+            ) from exc
+        if (
+            not item
+            or item["id"] != item_id
+            or not item["generated_file_id"]
+            or item["generated_file_id"] != storage["generated_file_id"]
+            or item["storage_ref"] != storage["storage_ref"]
+        ):
+            raise VNAssetGenerationError("vn_asset_storage_handoff_retryable", retryable=True, item_id=item_id)
+        return item
 
     def update_item_storage(
         self,
@@ -1973,6 +2265,8 @@ class VNAssetPacksRepository:
                     height = ?,
                     bytes = ?,
                     backend_metadata_json = COALESCE(?, backend_metadata_json),
+                    review_status = CASE WHEN source = 'uploaded' AND review_status = 'hidden'
+                        AND generated_file_id IS NULL AND ? IS NOT NULL THEN 'draft' ELSE review_status END,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
                 """,
@@ -1984,6 +2278,7 @@ class VNAssetPacksRepository:
                     height,
                     bytes,
                     _json_or_none(backend_metadata),
+                    generated_file_id,
                     item_id,
                 ),
             )
@@ -1994,7 +2289,9 @@ class VNAssetPacksRepository:
         cursor = self.db.execute_query(
             """
             SELECT * FROM vn_asset_items AS item
-            WHERE item.pack_id = ? AND NOT EXISTS (
+            WHERE item.pack_id = ?
+              AND NOT (item.source = 'uploaded' AND item.review_status = 'hidden' AND item.generated_file_id IS NULL)
+              AND NOT EXISTS (
                 SELECT 1 FROM vn_asset_generation_recipes AS recipe
                 WHERE recipe.item_id = item.id AND recipe.outcome_status != 'completed'
             ) AND NOT EXISTS (
@@ -2236,19 +2533,24 @@ class VNAssetPacksRepository:
         self._ensure_schema_initialized()
         with self.db.transaction() as conn:
             _lock_variant(conn, batch_id, slot_id, variant_index)
-            with closing(conn.execute(
-                """WITH receipt AS (
-                    SELECT batch_id, slot_id, item_id, 1 AS version FROM vn_asset_generation_recipes
-                    WHERE batch_id = ? AND slot_id = ? AND variant_index = ? AND outcome_status = 'cancelled'
+            with closing(
+                conn.execute(
+                    """WITH receipt AS (
+                    SELECT batch_id, slot_id, item_id, outcome_status, 1 AS version FROM vn_asset_generation_recipes
+                    WHERE batch_id = ? AND slot_id = ? AND variant_index = ? AND outcome_status IN ('cancelled', 'failed')
                     UNION ALL
-                    SELECT batch_id, slot_id, item_id, 0 AS version FROM vn_asset_legacy_variant_outcomes
+                    SELECT batch_id, slot_id, item_id, outcome_status, 0 AS version FROM vn_asset_legacy_variant_outcomes
                     WHERE batch_id = ? AND slot_id = ? AND variant_index = ? AND outcome_status IN ('cancelled', 'failed')
                 ) SELECT item.* FROM receipt AS recipe
                 JOIN vn_asset_batches AS batch ON batch.id = recipe.batch_id
                 JOIN vn_asset_items AS item ON item.id = recipe.item_id
                 JOIN vn_asset_packs AS pack ON pack.id = item.pack_id
                 WHERE batch.recipe_version = recipe.version
-                  AND (batch.status = 'cancelled' OR (recipe.version = 0 AND batch.status IN ('failed', 'completed')))
+                  AND ((batch.status = 'cancelled' AND (recipe.version = 0 OR recipe.outcome_status = 'cancelled'))
+                       OR (recipe.version = 1 AND recipe.outcome_status = 'failed'
+                           AND CASE WHEN json_valid(item.backend_metadata_json)
+                               THEN json_extract(item.backend_metadata_json, '$.failed_storage_handoff') END = 1)
+                       OR (recipe.version = 0 AND batch.status IN ('failed', 'completed')))
                   AND batch.pack_id = ? AND batch.requested_by_user_id = ?
                   AND item.pack_id = batch.pack_id AND item.slot_id = recipe.slot_id
                   AND pack.owner_user_id = ? AND item.review_status = 'hidden'
@@ -2257,10 +2559,23 @@ class VNAssetPacksRepository:
                       SELECT 1 FROM vn_asset_items
                       WHERE generated_file_id = ? AND id != item.id
                   ))""",
-                (batch_id, slot_id, variant_index, batch_id, slot_id, variant_index, pack_id, user_id, user_id,
-                 generated_file_id, generated_file_id,
-                 generated_file_id, generated_file_id),
-            )) as cursor:
+                    (
+                        batch_id,
+                        slot_id,
+                        variant_index,
+                        batch_id,
+                        slot_id,
+                        variant_index,
+                        pack_id,
+                        user_id,
+                        user_id,
+                        generated_file_id,
+                        generated_file_id,
+                        generated_file_id,
+                        generated_file_id,
+                    ),
+                )
+            ) as cursor:
                 row = cursor.fetchone()
             if row is None:
                 return None
@@ -2347,47 +2662,122 @@ class VNAssetPacksRepository:
                 raise VNAssetApprovalConflict(item_id)
         return self.get_item(item_id)
 
+    def review_references(
+        self,
+        item_ids: list[int],
+        *,
+        owner_user_id: int,
+        pack_id: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Resolve every distinct reviewable item in first-seen order or raise before mutation."""
+        self._ensure_schema_initialized()
+        return self._review_references(self.db.get_connection(), item_ids, owner_user_id, pack_id)
+
+    def _review_references(
+        self, conn: Any, item_ids: list[int], owner_user_id: int, pack_id: int | None
+    ) -> list[dict[str, Any]]:
+        """Use one connection for the pack, staging and batched visibility checks."""
+        staged = self._import_staging_ids(conn, pack_id)
+        if pack_id is not None and (
+            pack_id in staged["packs"]
+            or conn.execute(
+                "SELECT 1 FROM vn_asset_packs WHERE id = ? AND owner_user_id = ? AND deleted = 0",
+                (pack_id, owner_user_id),
+            ).fetchone() is None
+        ):
+            raise ValueError("pack_not_found")
+        references: list[dict[str, Any]] = []
+        for batch in batched(dict.fromkeys(item_ids), _ID_BATCH_SIZE):
+            placeholders = ",".join("?" for _ in batch)
+            rows = conn.execute(
+                f"""
+                SELECT item.id, item.pack_id, item.generated_file_id, item.mime_type
+                FROM vn_asset_items AS item
+                JOIN vn_asset_packs AS pack ON pack.id = item.pack_id
+                WHERE item.id IN ({placeholders})
+                  AND pack.owner_user_id = ? AND pack.deleted = 0 AND (? IS NULL OR pack.id = ?)
+                  AND NOT (
+                      item.source = 'uploaded' AND item.review_status = 'hidden' AND item.generated_file_id IS NULL
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM vn_asset_generation_recipes
+                      WHERE item_id = item.id AND outcome_status != 'completed'
+                  ) AND NOT EXISTS (
+                      SELECT 1 FROM vn_asset_legacy_variant_outcomes
+                      WHERE item_id = item.id AND outcome_status != 'completed'
+                  ) AND NOT EXISTS (
+                      SELECT 1 FROM vn_pack_import_journal
+                      WHERE id = CASE WHEN json_valid(item.source_context_snapshot_json)
+                          THEN json_extract(item.source_context_snapshot_json, '$.vnpack_import.import_id') END
+                        AND completed_at IS NULL
+                  )
+                """,  # nosec B608
+                (*batch, owner_user_id, pack_id, pack_id),
+            ).fetchall()
+            visible = {
+                row["id"]: dict(row)
+                for row in rows
+                if row["pack_id"] not in staged["packs"] and row["id"] not in staged["items"]
+            }
+            if len(visible) != len(batch):
+                raise ValueError("item_not_found")
+            references.extend(visible[item_id] for item_id in batch)
+        return references
+
     def bulk_update_item_review(
         self,
         item_ids: list[int],
         *,
+        owner_user_id: int,
+        pack_id: int | None = None,
         review_status: str,
         verified_files: Mapping[int, VNAssetApprovalFile] | None = None,
     ) -> list[dict[str, Any]]:
-        """Apply review state atomically, rolling back if an approval reference changed."""
+        """Validate all targets, update and hydrate within the same SQLite write transaction."""
         self._ensure_schema_initialized()
         if not item_ids:
             return []
 
-        with self.db.transaction() as conn:
-            for item_id in item_ids:
-                if review_status == "approved":
-                    file_id, mime_type = verified_files[item_id] if verified_files is not None else (None, None)
-                    cursor = conn.execute(
-                        """
-                        UPDATE vn_asset_items
-                        SET review_status = ?, updated_at = CURRENT_TIMESTAMP
-                        WHERE id = ? AND (? = 0 OR (generated_file_id = ? AND COALESCE(mime_type, '') = ?))
-                        """,
-                        (review_status, item_id, int(verified_files is not None), file_id, mime_type or ""),
-                    )
-                    if verified_files is not None and cursor.rowcount != 1:
-                        raise VNAssetApprovalConflict(item_id)
-                else:
-                    conn.execute(
-                        """
-                        UPDATE vn_asset_items
-                        SET review_status = ?, preferred = 0, updated_at = CURRENT_TIMESTAMP
-                        WHERE id = ?
-                        """,
-                        (review_status, item_id),
-                    )
+        # External file checks precede this transaction. Verify their identities again
+        # after BEGIN IMMEDIATE, while no other writer can change the references.
+        updated: dict[int, dict[str, Any]] = {}
+        with self.db.savepoint_transaction() as conn:
+            references = self._review_references(conn, item_ids, owner_user_id, pack_id)
+            if review_status == "approved" and verified_files is not None:
+                for row in references:
+                    checked = verified_files.get(row["id"])
+                    if (
+                        checked is None
+                        or row["generated_file_id"] != checked[0]
+                        or (row["mime_type"] or "") != (checked[1] or "")
+                    ):
+                        raise VNAssetApprovalConflict(row["id"])
 
-        return [
-            item
-            for item_id in item_ids
-            if (item := self.get_item(item_id)) is not None
-        ]
+            for batch in batched((row["id"] for row in references), _ID_BATCH_SIZE):
+                placeholders = ",".join("?" for _ in batch)
+                cursor = conn.execute(
+                    f"""
+                    UPDATE vn_asset_items
+                    SET review_status = ?, preferred = CASE WHEN ? = 'approved' THEN preferred ELSE 0 END,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id IN ({placeholders})
+                    """,  # nosec B608
+                    (review_status, review_status, *batch),
+                )
+                if cursor.rowcount != len(batch):
+                    raise ValueError("item_not_found")
+                rows = conn.execute(
+                    f"""
+                    SELECT item.*, slot.asset_type AS slot_asset_type
+                    FROM vn_asset_items AS item JOIN vn_asset_slots AS slot ON slot.id = item.slot_id
+                    WHERE item.id IN ({placeholders})
+                    """,  # nosec B608
+                    batch,
+                ).fetchall()
+                if len(rows) != len(batch):
+                    raise ValueError("item_not_found")
+                updated.update((row["id"], dict(row)) for row in rows)
+        return [updated[item_id] for item_id in item_ids]
 
     def create_batch(
         self,
@@ -3262,43 +3652,59 @@ class VNAssetPacksRepository:
         )
 
     async def run_worker_replay_operation(
-        self, operation: Callable[[], dict[str, Any] | None],
-    ) -> dict[str, Any] | None:
+        self, operation: Callable[[], _ReplayResult],
+    ) -> _ReplayResult:
         """Await a complete worker replay read/transition on a fresh owning thread.
 
         The callback must materialize its result and finish all cursor/transaction
         work before returning. Only dict/None crosses the boundary. Close only the
         fresh thread's repository handle, including after an exception. Cancellation
         waits for commit/rollback/close and wins over a concurrent operation error.
-        Without cancellation native operation errors propagate. Private-memory databases
-        and active caller transactions retain the owner-thread fallback; schema
-        setup stays caller-owned. This is not universally asynchronous DB access.
+        Without cancellation native operation errors propagate. Any required schema
+        setup runs on the same thread as the operation. File-backed calls wait for
+        a shared worker permit before dispatch. Private-memory databases and active
+        caller transactions retain the synchronous owner-thread fallback.
         """
-        self._ensure_schema_initialized()
-        if self.db.is_memory_db or self.db.get_connection().in_transaction:
-            return operation()
+        return await self.run_pack_operation(operation)
 
-        def run_owned() -> dict[str, Any] | None:
+    async def run_pack_operation(
+        self, operation: Callable[_P, _R], /, *args: _P.args, **kwargs: _P.kwargs,
+    ) -> _R:
+        """Finish a synchronous pack phase and close its SQLite handle before returning.
+
+        The callback must return materialized data and finish its transactions.
+        Private in-memory data and an existing transaction stay on the caller.
+        Inspect the SQLite thread-local directly to avoid opening or probing a
+        database connection on the event loop just to decide where to run.
+        """
+        connection = getattr(self.db._local, "conn", None)
+        if self.db.is_memory_db or (connection is not None and connection.in_transaction):
+            self._ensure_schema_initialized()
+            return operation(*args, **kwargs)
+
+        def run_owned() -> _R:
             """Dispose only the new thread's connection after the full operation."""
-            try:
-                return operation()
-            finally:
-                self.db.close_connection()
+            with pack_worker_connection(self.db):
+                self._ensure_schema_initialized()
+                return operation(*args, **kwargs)
 
-        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="vn-replay") as executor:
-            pending = asyncio.get_running_loop().run_in_executor(executor, copy_context().run, run_owned)
-            completion = asyncio.create_task(asyncio.wait({pending}))
-            cancellation: asyncio.CancelledError | None = None
-            while not completion.done():
-                try:
-                    await asyncio.shield(completion)
-                except asyncio.CancelledError as exc:
-                    cancellation = exc
-            if cancellation is not None:
-                if not pending.cancelled():
-                    pending.exception()
-                raise cancellation
-            return pending.result()
+        # Queue before creating a thread. Cancellation while waiting must not
+        # dispatch a mutation. Once started, keep the permit through close.
+        async with current_default_thread_limiter():
+            with ThreadPoolExecutor(max_workers=1, thread_name_prefix="vn-replay") as executor:
+                pending = asyncio.get_running_loop().run_in_executor(executor, copy_context().run, run_owned)
+                completion = asyncio.create_task(asyncio.wait({pending}))
+                cancellation: asyncio.CancelledError | None = None
+                while not completion.done():
+                    try:
+                        await asyncio.shield(completion)
+                    except asyncio.CancelledError as exc:
+                        cancellation = exc
+                if cancellation is not None:
+                    if not pending.cancelled():
+                        pending.exception()
+                    raise cancellation
+                return pending.result()
 
     def claim_variant(
         self,
@@ -3615,6 +4021,17 @@ class VNAssetPacksRepository:
             )
             if not updated.rowcount:
                 return
+            if error in {"vn_asset_storage_handoff_retryable", "vn_asset_publication_retryable"}:
+                # Only a publication failure may release a failed variant's bytes.
+                # Provider and integrity failures must not authorize file removal.
+                conn.execute(
+                    """UPDATE vn_asset_items SET backend_metadata_json = json_set(
+                           COALESCE(backend_metadata_json, '{}'), '$.failed_storage_handoff', 1)
+                       WHERE review_status = 'hidden' AND id = (
+                           SELECT item_id FROM vn_asset_generation_recipes
+                           WHERE batch_id = ? AND slot_id = ? AND variant_index = ?)""",
+                    (batch_id, slot_id, variant_index),
+                )
             _refresh_batch_outcome_counts(conn, batch_id)
             self._refresh_slot_generation_status(conn, slot_id)
             conn.execute(
@@ -3673,6 +4090,34 @@ class VNAssetPacksRepository:
                 (batch_id,),
             )
         return self.get_batch(batch_id)
+
+    def retire_import_character(self, *, character_id: int, pack_id: int) -> bool:
+        """Retire an unchanged import card unless another record has adopted it."""
+        self._ensure_schema_initialized()
+        with self.db.transaction() as conn:
+            card = self.get_character(character_id)
+            if card is None or card["version"] != 1 or card["client_id"] != self.db.client_id:
+                return False
+            referenced = conn.execute(
+                """
+                SELECT 1 FROM vn_asset_packs WHERE primary_character_id = ? AND id <> ?
+                UNION ALL SELECT 1 FROM conversations WHERE character_id = ?
+                UNION ALL SELECT 1 FROM character_exemplars WHERE character_id = ?
+                UNION ALL SELECT 1 FROM persona_profiles WHERE character_card_id = ?
+                LIMIT 1
+                """,
+                (character_id, pack_id, character_id, character_id, character_id),
+            ).fetchone()
+            if referenced:
+                return False
+            # Deleted cards still occupy their unique name. Free it for retries
+            # while preserving the deleted pack's foreign key and sync history.
+            store = self.db.character_store
+            if not store.update_character_card(character_id, {"name": f"Discarded VN import {uuid4()}"}, 1):
+                raise RuntimeError("import_character_rename_failed")
+            if not store.soft_delete_character_card(character_id, 2):
+                raise RuntimeError("import_character_delete_failed")
+            return True
 
     def get_character(self, character_id: int) -> dict[str, Any] | None:
         self._ensure_schema_initialized()
@@ -3858,6 +4303,31 @@ def _execute_portability_update(
     )
 
 
+def _check_planned_outputs(
+    conn: sqlite3.Connection,
+    pack_id: int,
+    incoming: Iterable[int],
+    item_limit: int,
+    *,
+    replace_id: int | None = None,
+) -> None:
+    """Check capacity under ChaCha's BEGIN IMMEDIATE, including slots awaiting import publication.
+
+    Excluding the edited slot by ID avoids subtracting a stale variant count read before admission.
+    """
+    requested = 0
+    for count in incoming:
+        if type(count) is not int or not 0 <= count <= DEFAULT_VN_ASSET_SLOT_VARIANT_LIMIT:
+            raise ValueError(ERROR_SLOT_VARIANT_LIMIT_EXCEEDED)
+        requested += count
+    row = conn.execute(
+        "SELECT COALESCE(SUM(variant_count), 0) AS reserved FROM vn_asset_slots WHERE pack_id = ? AND id IS NOT ?",
+        (pack_id, replace_id),
+    ).fetchone()
+    if int(row["reserved"]) + requested > item_limit:
+        raise ValueError(ERROR_ITEM_LIMIT_EXCEEDED)
+
+
 def _slot_insert_kwargs(spec: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "asset_type": spec["asset_type"],
@@ -3991,6 +4461,10 @@ def _ensure_batch_fanout_columns(conn: Any) -> None:
             "ALTER TABLE vn_asset_idempotency_records "
             "ADD COLUMN status TEXT NOT NULL DEFAULT 'completed'"
         )
+    if "storage_token" not in idempotency_columns:
+        conn.execute("ALTER TABLE vn_asset_idempotency_records ADD COLUMN storage_token TEXT")
+    if "storage_progress_json" not in idempotency_columns:
+        conn.execute("ALTER TABLE vn_asset_idempotency_records ADD COLUMN storage_progress_json TEXT")
     if "batch_id" not in idempotency_columns:
         conn.execute(
             "ALTER TABLE vn_asset_idempotency_records "

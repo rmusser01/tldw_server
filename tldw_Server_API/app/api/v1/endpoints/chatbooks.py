@@ -19,7 +19,8 @@ from typing import Optional
 from uuid import uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
+from starlette.background import BackgroundTask
 from loguru import logger
 
 # Unified audit service
@@ -97,7 +98,9 @@ _CHATBOOKS_NONCRITICAL_EXCEPTIONS = (
     HTTPException,
 )
 
-router = APIRouter(prefix="/chatbooks", tags=["chatbooks"])
+from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesRecoveryRoute, require_product_notes_admission
+
+router = APIRouter(prefix="/chatbooks", tags=["chatbooks"], route_class=NotesRecoveryRoute)
 
 # Use central limiter instance
 
@@ -453,7 +456,8 @@ def _persist_completed_sync_export_job(
 
 
 def get_chatbook_service(
-    user: User = Depends(get_request_user), db: CharactersRAGDB = Depends(get_chacha_db)
+    user: User = Depends(get_request_user), db: CharactersRAGDB = Depends(get_chacha_db),
+    _admitted: None = Depends(require_product_notes_admission),
 ) -> ChatbookService:
     """Get chatbook service for the current user."""
     user_int = user.id_int if hasattr(user, "id_int") else None
@@ -465,6 +469,8 @@ async def chatbooks_health():
     """Lightweight health endpoint for the Chatbooks subsystem."""
     from datetime import datetime, timezone
 
+    from tldw_Server_API.app.core.exceptions import StoragePathValidationError
+
     health = {
         "service": "chatbooks",
         "status": "healthy",
@@ -473,30 +479,13 @@ async def chatbooks_health():
     }
 
     try:
-        base_data_dir = DatabasePaths.get_user_db_base_dir()
-
-        def _check_storage() -> tuple[bool, bool]:
-            _exists = base_data_dir.exists()
-            _writable = False
-            if _exists:
-                try:
-                    test_file = base_data_dir / ".chatbooks_health_check"
-                    test_file.parent.mkdir(parents=True, exist_ok=True)
-                    with open(test_file, "w") as f:
-                        f.write("ok")
-                    os.remove(test_file)
-                    _writable = True
-                except _CHATBOOKS_NONCRITICAL_EXCEPTIONS:
-                    pass
-            return _exists, _writable
-
-        exists, writable = await asyncio.to_thread(_check_storage)
+        base_data_dir, exists, writable = await asyncio.to_thread(DatabasePaths.probe_user_db_storage)
 
         health["components"]["storage_base"] = {"path": str(base_data_dir), "exists": exists, "writable": writable}
 
         if not exists or not writable:
             health["status"] = "degraded"
-    except _CHATBOOKS_NONCRITICAL_EXCEPTIONS:
+    except (*_CHATBOOKS_NONCRITICAL_EXCEPTIONS, StoragePathValidationError):
         health["status"] = "unhealthy"
         health["error"] = "Chatbooks health check failed"
 
@@ -800,6 +789,7 @@ async def import_chatbook(
         ImportChatbookResponse with job ID (async) or import results (sync)
     """
     temp_file: Optional[Path] = None  # Initialize for proper cleanup in finally
+    queue_owns_upload = False
     try:
         source_format_value = source_format or import_request.source_format
         import_request.source_format = source_format_value
@@ -909,15 +899,15 @@ async def import_chatbook(
                 try:
                     # lgtm[py/path-injection] temp_file is resolved by _resolve_chatbook_temp_file.
                     temp_file.unlink()
-                except _CHATBOOKS_NONCRITICAL_EXCEPTIONS as e:
-                    logger.warning(
-                        f"Failed to remove invalid uploaded file during import: path={temp_file}, user={user.id}, error={e}"
+                except FileNotFoundError:
+                    pass  # Already removed.
+                except _CHATBOOKS_NONCRITICAL_EXCEPTIONS as exc:
+                    logger.warning("Failed to remove invalid import upload ({})", type(exc).__name__)
+                    _safe_increment_metric(
+                        "app_warning_events_total",
+                        labels={"component": "chatbooks", "event": "import_invalid_upload_cleanup_failed"},
+                        error_context="chatbooks import_invalid_upload_cleanup_failed",
                     )
-                _safe_increment_metric(
-                    "app_warning_events_total",
-                    labels={"component": "chatbooks", "event": "import_invalid_upload_cleanup_failed"},
-                    error_context="chatbooks import_invalid_upload_cleanup_failed",
-                )
                 raise HTTPException(status_code=400, detail=error)
 
         # Import chatbook
@@ -937,6 +927,7 @@ async def import_chatbook(
             selected_openwebui_user_id=import_request.selected_openwebui_user_id,
         )
 
+        queue_owns_upload = bool(success and import_request.async_mode and result)
         if success:
             if import_request.async_mode:
                 # Async mode - return job ID
@@ -1010,21 +1001,6 @@ async def import_chatbook(
         else:
             # For async jobs, return a failure response with job_id so clients can inspect status.
             if import_request.async_mode and result:
-                # Enqueue failed; cleanup temp file since no worker will consume it.
-                # lgtm[py/path-injection]: temp_file is resolved by _resolve_chatbook_temp_file.
-                if temp_file is not None and temp_file.exists():
-                    try:
-                        # lgtm[py/path-injection] temp_file is resolved by _resolve_chatbook_temp_file.
-                        temp_file.unlink()
-                    except _CHATBOOKS_NONCRITICAL_EXCEPTIONS as e:
-                        logger.warning(
-                            f"Cleanup of temp import file failed after enqueue failure: path={temp_file}, user={user.id}, error={e}"
-                        )
-                        _safe_increment_metric(
-                            "app_warning_events_total",
-                            labels={"component": "chatbooks", "event": "import_cleanup_failed"},
-                            error_context="chatbooks import_cleanup_failed",
-                        )
                 return ImportChatbookResponse(
                     success=False,
                     message=message,
@@ -1046,9 +1022,9 @@ async def import_chatbook(
         ).exception(f"Error importing chatbook for user {user.id}")
         raise HTTPException(status_code=500, detail="An error occurred while importing the chatbook") from None
     finally:
-        # Cleanup uploaded file if not async
+        # The endpoint owns every temporary upload until a durable Job accepts it.
         # lgtm[py/path-injection]: temp_file is resolved by _resolve_chatbook_temp_file.
-        if temp_file is not None and not import_request.async_mode and temp_file.exists():
+        if temp_file is not None and not queue_owns_upload and temp_file.exists():
             try:
                 # lgtm[py/path-injection] temp_file is resolved by _resolve_chatbook_temp_file.
                 temp_file.unlink()
@@ -1141,15 +1117,15 @@ async def preview_chatbook(
                 try:
                     # lgtm[py/path-injection] temp_file is resolved by _resolve_chatbook_temp_file.
                     temp_file.unlink()
-                except _CHATBOOKS_NONCRITICAL_EXCEPTIONS as e:
-                    logger.warning(
-                        f"Failed to remove invalid uploaded file during preview: path={temp_file}, user={user.id}, error={e}"
+                except FileNotFoundError:
+                    pass  # Already removed.
+                except _CHATBOOKS_NONCRITICAL_EXCEPTIONS as exc:
+                    logger.warning("Failed to remove invalid preview upload ({})", type(exc).__name__)
+                    _safe_increment_metric(
+                        "app_warning_events_total",
+                        labels={"component": "chatbooks", "event": "preview_invalid_upload_cleanup_failed"},
+                        error_context="chatbooks preview_invalid_upload_cleanup_failed",
                     )
-                _safe_increment_metric(
-                    "app_warning_events_total",
-                    labels={"component": "chatbooks", "event": "preview_invalid_upload_cleanup_failed"},
-                    error_context="chatbooks preview_invalid_upload_cleanup_failed",
-                )
                 raise HTTPException(status_code=400, detail=err or "Invalid archive")
 
         if source_format == ChatbookImportSourceFormat.OPENWEBUI_JSON:
@@ -1823,6 +1799,22 @@ async def download_chatbook(
         }
 
         # Return file with security headers
+        from tldw_Server_API.app.core.DB_Management import notes_purge_exports
+        from tldw_Server_API.app.core.DB_Management.notes_deletion_ledger import LedgerUnavailable
+
+        archive = file_path.open("rb")
+        try:
+            protected = await asyncio.to_thread(notes_purge_exports.verify_download, service.db, archive)
+        except LedgerUnavailable as error:
+            archive.close()
+            raise HTTPException(status_code=409, detail="Regenerate the export after Notes deletion.") from error
+        except BaseException:
+            archive.close()
+            raise
+        if protected:
+            return StreamingResponse(iter(lambda: archive.read(65536), b""), headers=headers,
+                                     media_type="application/zip", background=BackgroundTask(archive.close))
+        archive.close()
         return FileResponse(
             path=str(file_path),
             filename=filename,

@@ -6,16 +6,15 @@ from typing import Any
 
 import pytest
 
-from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistContentAlertRuleRow, WatchlistsDatabase
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistContentAlertRuleRow, WatchlistsDatabase
 from tldw_Server_API.app.core.Watchlists import pipeline as wl_pipeline
 from tldw_Server_API.app.core.Watchlists.content_alerts import (
     _match_rule,
     _source_constraints_match,
     evaluate_content_alert_rules_for_item,
 )
-
 
 pytestmark = pytest.mark.unit
 
@@ -213,6 +212,9 @@ def test_evaluate_content_alert_rules_ignores_notification_failures(tmp_path):
     assert len(created) == 1
     assert total == 1
     assert alerts[0].status == "unread"
+    evidence = json.loads(alerts[0].evidence_json)
+    assert evidence["notification"]["outcome"] == "error"
+    assert "sink unavailable" not in alerts[0].evidence_json
 
 
 @pytest.mark.asyncio
@@ -475,3 +477,70 @@ def test_source_tag_constraints_compare_tag_identities() -> None:
 
     assert _source_constraints_match(rule, tagged)
     assert not _source_constraints_match(rule, untagged)
+
+
+@pytest.mark.parametrize("until, expected", [("2099-01-01T00:00:00Z", 0), ("2000-01-01T00:00:00Z", 1)])
+def test_notification_snooze_keeps_inbox_records(tmp_path, until, expected):
+    """Snooze suppresses only outbound attempts and ends automatically."""
+    db = _make_db(tmp_path)
+    watchlist, _, _, _, item = _seed_item(db)
+    db.create_content_alert_rule(
+        watchlist_id=watchlist.id, name="Trial", rule_kind="keyword", pattern="hospital",
+        metadata={"notification_snooze_until": until},
+    )
+    sent = []
+
+    class Capture:
+        def notify_or_batch(self, payload):
+            sent.append(payload)
+            return "logged"
+
+    created = evaluate_content_alert_rules_for_item(db, watchlist_id=watchlist.id, item=item, notifier=Capture())
+    assert len(created) == 1
+    assert len(sent) == expected
+    outcome = json.loads(created[0].evidence_json)["notification"]["outcome"]
+    assert outcome == ("logged" if expected else "snoozed")
+
+
+
+@pytest.mark.parametrize("outcome", ["logged", "skipped", "failed", "batched", "sensitive details"])
+def test_notification_evidence_only_stores_known_outcomes(tmp_path, outcome: str) -> None:
+    """Record the local notifier result once per alert and preserve original evidence."""
+    db = _make_db(tmp_path)
+    watchlist, _, _, _, item = _seed_item(db)
+    db.create_content_alert_rule(
+        watchlist_id=watchlist.id, name="Trial", rule_kind="keyword", pattern="hospital",
+        metadata={"alert_expires_at": "2099-01-01T00:00:00+05:30"},
+    )
+
+    class Capture:
+        def notify_or_batch(self, payload: dict[str, Any]) -> str:
+            return outcome
+
+    created = evaluate_content_alert_rules_for_item(db, watchlist_id=watchlist.id, item=item, notifier=Capture())
+    alert = db.get_content_alert(created[0].id, watchlist_id=watchlist.id)
+    evidence = json.loads(alert.evidence_json)
+    assert evidence["url"] == item.url
+    assert evidence["notification"]["outcome"] == ("unknown" if outcome == "sensitive details" else outcome)
+    assert evidence["notification"]["recorded_at"].endswith("+00:00")
+    assert "sensitive details" not in alert.evidence_json
+
+
+def test_expired_rule_skips_matches_until_expiry_is_removed(tmp_path) -> None:
+    """Expiry is independent of the enabled flag and can be cleared."""
+    db = _make_db(tmp_path)
+    watchlist, _, _, _, item = _seed_item(db)
+    rule = db.create_content_alert_rule(
+        watchlist_id=watchlist.id, name="Trial", rule_kind="keyword", pattern="hospital",
+        metadata={"alert_expires_at": "2000-01-01T00:00:00-08:00"},
+    )
+    assert evaluate_content_alert_rules_for_item(db, watchlist_id=watchlist.id, item=item, notifier=_FailingNotifier()) == []
+    assert db.list_content_alerts(watchlist.id)[1] == 0
+    with pytest.raises(ValueError, match="alert_expires_at"):
+        db.update_content_alert_rule(
+            rule.id, watchlist_id=watchlist.id, fields={"metadata": {"alert_expires_at": "2099-12-31T15:00"}}
+        )
+    db.update_content_alert_rule(rule.id, watchlist_id=watchlist.id, fields={"metadata": {"alert_expires_at": None}})
+    assert len(evaluate_content_alert_rules_for_item(
+        db, watchlist_id=watchlist.id, item=item, notifier=_FailingNotifier()
+    )) == 1

@@ -319,6 +319,7 @@ describe("OverviewTab canonical setup", { timeout: 60_000 }, () => {
 
     fireEvent.click(await readyPipelineAction("Activate schedule"))
     await waitFor(() => expect(mocks.updateJob).toHaveBeenCalledWith(303, { active: true }))
+    expect(await screen.findByRole("button", { name: "Edit future briefings" })).toBeInTheDocument()
     expect(mocks.createJob).toHaveBeenCalledTimes(1)
   })
 

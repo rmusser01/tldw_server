@@ -62,6 +62,7 @@ async def test_login_db_connection_uses_statement_autocommit_without_request_tra
 def _sqlite_pool(db_path: str) -> DatabasePool:
     pool = DatabasePool.__new__(DatabasePool)
     pool.pool = None
+    pool._read_only = False
     pool.db_path = db_path
     pool._sqlite_uri = False
     pool._initialized = True

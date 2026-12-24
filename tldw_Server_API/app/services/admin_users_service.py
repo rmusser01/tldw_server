@@ -60,10 +60,11 @@ from tldw_Server_API.app.services.admin_data_ops_service import (
 from tldw_Server_API.app.services.admin_data_ops_service import (
     build_users_json as svc_build_users_json,
 )
-from tldw_Server_API.app.services.admin_guardrails_service import verify_privileged_action
+from tldw_Server_API.app.services.admin_guardrails_service import step_up_transaction, verify_privileged_action
 from tldw_Server_API.app.services.storage_quota_service import (
     STORAGE_QUOTA_KEY,
     with_resolved_storage_quota,
+    with_resolved_storage_quotas,
 )
 
 
@@ -92,23 +93,6 @@ def _parse_user_metadata(raw_metadata: Any) -> dict[str, Any]:
         except Exception:
             return {}
     return {}
-
-
-async def _lock_user_for_role_change(db, *, user_id: int, is_pg: bool) -> None:
-    """Verify and serialize the target user before replacing role membership."""
-    if is_pg:
-        row = await db.fetchrow(
-            "SELECT id FROM users WHERE id = $1 FOR UPDATE",
-            user_id,
-        )
-    else:
-        cursor = await db.execute(
-            "SELECT id FROM users WHERE id = ?",
-            (user_id,),
-        )
-        row = await cursor.fetchone()
-    if not row:
-        raise UserNotFoundError(f"User {user_id}")
 
 
 async def _sync_system_role_membership(
@@ -377,10 +361,7 @@ async def export_users(
             search=search,
             org_ids=org_ids,
         )
-        # ponytail: up to ~5 resolver queries per user on a cold 60 s cache when quotas are on
-        # (free when off); batch by user ids (one user_config_overrides IN-query plus the
-        # membership queries) if exports pass a few thousand users
-        users = [await with_resolved_storage_quota(u) for u in users]
+        users = await with_resolved_storage_quotas(users)
         if format == "json":
             content = svc_build_users_json(users, total=total, limit=limit, offset=offset)
             media_type = "application/json"
@@ -454,6 +435,7 @@ async def update_user(
             request.email is not None and principal.user_id is not None and int(principal.user_id) == int(user_id)
         )
         if request.role is not None or request.is_active is not None or own_email_change:
+            # must stay first: a refused step-up commits (TASK-16022)
             reason = await verify_privileged_action(
                 principal,
                 db,
@@ -617,10 +599,10 @@ async def security_unlock(
     """Unlock an account its owner locked; ``unlocked`` is False when it was not locked.
 
     No write transaction may be open while ``clear_lock`` runs (SQLite would wait out its busy timeout), so the
-    step-up check reads on a short-lived connection that is released first.
+    step-up check runs in its own short transaction, committed before ``clear_lock``.
     """
     await admin_scope_service.enforce_admin_user_scope(principal, user_id, require_hierarchy=True)
-    async with (await get_db_pool()).acquire() as conn:
+    async with step_up_transaction(await get_db_pool()) as conn:
         reason = await verify_privileged_action(
             principal,
             conn,
@@ -662,6 +644,7 @@ async def reset_user_password(
             user_id,
             require_hierarchy=True,
         )
+        # must stay first: a refused step-up commits (TASK-16022)
         reason = await verify_privileged_action(
             principal,
             db,
@@ -678,7 +661,7 @@ async def reset_user_password(
         is_pg = await is_pg_fn()
         if is_pg:
             row = await db.fetchrow(
-                "SELECT metadata FROM public.users WHERE id = $1 FOR UPDATE",
+                "SELECT metadata FROM public.users WHERE id = $1 FOR NO KEY UPDATE",
                 user_id,
             )
             if not row:
@@ -787,6 +770,7 @@ async def set_user_mfa_requirement(
             user_id,
             require_hierarchy=True,
         )
+        # must stay first: a refused step-up commits (TASK-16022)
         reason = await verify_privileged_action(
             principal,
             db,
@@ -800,7 +784,7 @@ async def set_user_mfa_requirement(
         is_pg = await is_pg_fn()
         if is_pg:
             row = await db.fetchrow(
-                "SELECT metadata FROM public.users WHERE id = $1 FOR UPDATE",
+                "SELECT metadata FROM public.users WHERE id = $1 FOR NO KEY UPDATE",
                 user_id,
             )
             if not row:
@@ -922,7 +906,8 @@ async def delete_user(
         )
         gateway = VersionedUserWriteGateway("postgres" if is_pg else "sqlite")
         reason: str | None = None
-        async with pool.transaction() as db:
+        async with step_up_transaction(pool) as db:
+            # must stay first: a refused step-up commits (TASK-16022)
             reason = await verify_privileged_action(
                 principal,
                 db,
@@ -937,7 +922,7 @@ async def delete_user(
             )
             if is_pg:
                 row = await db.fetchrow(
-                    "SELECT is_active, created_at FROM users WHERE id = $1 FOR UPDATE",
+                    "SELECT is_active, created_at FROM users WHERE id = $1 FOR NO KEY UPDATE",
                     user_id,
                 )
             else:

@@ -2,16 +2,18 @@ import asyncio
 import uuid as _uuid_mod
 from collections.abc import Callable
 from datetime import datetime, timezone
-from typing import Annotated, Any, Optional
+from typing import Annotated, Any, Optional, TypeVar
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from fastapi.exceptions import RequestValidationError
-from fastapi.routing import APIRoute
 from loguru import logger
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import Response
 
+import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
+import tldw_Server_API.app.core.Notes_Graph.graph_service as _graph_service
+import tldw_Server_API.app.core.Sync.v2.notes_link_coordinator as _notes_link_coordinator
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
     TokenScopeGuard,
@@ -22,7 +24,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     rbac_rate_limit,
 )
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
-from tldw_Server_API.app.api.v1.utils.notes_sync_errors import notes_sync_http_error
+from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesRecoveryRoute, require_product_notes_admission
 from tldw_Server_API.app.api.v1.schemas.notes_graph import (
     EdgeType,
     GraphFormat,
@@ -33,6 +35,7 @@ from tldw_Server_API.app.api.v1.schemas.notes_graph import (
     NoteLinkUpdate,
 )
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.notes_sync_errors import notes_sync_http_error
 from tldw_Server_API.app.core.AuthNZ.permissions import (
     NOTES_GRAPH_ADMIN,
     NOTES_GRAPH_READ,
@@ -83,17 +86,10 @@ from tldw_Server_API.app.core.Sync.v2.notes_link_coordinator import (
 from tldw_Server_API.app.services.notes_semantic_audit import (
     emit_semantic_audit_event,
 )
-import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
-import tldw_Server_API.app.core.Notes_Graph.graph_service as _graph_service
-import tldw_Server_API.app.core.Sync.v2.notes_link_coordinator as _notes_link_coordinator
 
 
 def _semantic_edge_requested(request: Request) -> bool:
-    return any(
-        part.strip() == EdgeType.semantic.value
-        for raw_value in request.query_params.getlist("edge_types")
-        for part in raw_value.split(",")
-    )
+    return EdgeType.semantic.value in NoteGraphRequest.edge_type_tokens(request.query_params.getlist("edge_types"))
 
 
 def _semantic_graph_query_present(request: Request) -> bool:
@@ -150,17 +146,20 @@ def _with_time_filter(formatted: dict[str, Any], graph: NoteGraphResponse) -> di
     return formatted
 
 
-def _invalid_edge_type(request: Request) -> str | None:
-    valid = {edge_type.value for edge_type in EdgeType}
-    for raw_value in request.query_params.getlist("edge_types"):
-        for part in raw_value.split(","):
-            candidate = part.strip()
-            if candidate and candidate not in valid:
-                return candidate
-    return None
+def _query_edge_types(raw: list[str]) -> list[EdgeType] | None:
+    """Use the graph model's selection while keeping the HTTP 400 invalid-name detail."""
+    try:
+        return NoteGraphRequest.normalize_edge_types(raw)
+    except ValueError as exc:
+        valid = [edge.value for edge in EdgeType]
+        invalid = next(token for token in NoteGraphRequest.edge_type_tokens(raw) if token not in valid)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid edge_type: '{invalid}'. Valid: {valid}",
+        ) from exc
 
 
-class _NotesGraphRoute(APIRoute):
+class _NotesGraphRoute(NotesRecoveryRoute):
     """Map semantic graph validation failures to the stable feature contract."""
 
     def get_route_handler(self) -> Callable[[Request], Any]:
@@ -184,19 +183,13 @@ class _NotesGraphRoute(APIRoute):
                 if request.method == "GET" and self.path.endswith("/graph"):
                     if _semantic_graph_query_present(request) and _is_semantic_graph_validation_error(exc):
                         raise _invalid_semantic_graph_request() from exc
-                    invalid_edge_type = _invalid_edge_type(request)
-                    if invalid_edge_type is not None:
-                        valid = [edge_type.value for edge_type in EdgeType]
-                        raise HTTPException(
-                            status_code=status.HTTP_400_BAD_REQUEST,
-                            detail=(f"Invalid edge_type: '{invalid_edge_type}'. Valid: {valid}"),
-                        ) from exc
+                    _query_edge_types(request.query_params.getlist("edge_types"))
                 raise
 
         return handler
 
 
-router = APIRouter(route_class=_NotesGraphRoute)
+router = APIRouter(dependencies=[Depends(require_product_notes_admission)], route_class=_NotesGraphRoute)
 _GRAPH_CACHE = GraphCache()
 
 
@@ -216,6 +209,24 @@ _enforce_graph_request_rate_limit._tldw_rate_limit_resources = (
 )
 
 
+_GraphRead = TypeVar("_GraphRead")
+
+
+async def _read_graph_off_loop(read: Callable[[], _GraphRead], db: CharactersRAGDB) -> _GraphRead:
+    """Run a blocking graph read while preserving request-owned connection state."""
+
+    def run() -> _GraphRead:
+        try:
+            return read()
+        finally:
+            try:
+                _release_worker_checkout(db)
+            except Exception:  # noqa: BLE001 - a failed release must not fail a completed read
+                logger.warning("Notes graph worker database release failed")
+
+    return await run_in_threadpool(run)
+
+
 async def _generate_graph_off_loop(
     service: NoteGraphService,
     req: NoteGraphRequest,
@@ -223,16 +234,7 @@ async def _generate_graph_off_loop(
 ) -> NoteGraphResponse:
     """Build the graph on a worker thread so its database reads do not block the event loop (W7-2)."""
 
-    def build() -> NoteGraphResponse:
-        try:
-            return service.generate_graph(req)
-        finally:
-            try:
-                _release_worker_checkout(db)
-            except Exception:  # noqa: BLE001 - a failed release must not fail a built graph
-                logger.warning("Notes graph worker database release failed")
-
-    return await run_in_threadpool(build)
+    return await _read_graph_off_loop(lambda: service.generate_graph(req), db)
 
 
 def _release_worker_checkout(db: CharactersRAGDB) -> None:
@@ -688,6 +690,36 @@ async def list_orphan_notes(
 
 
 @router.get(
+    "/graph/hub",
+    summary="The live note with the most note-to-note relationships",
+    tags=["notes", "notes-graph"],
+)
+async def get_graph_hub_note(
+    dataset_id: str | None = Query(default=None),
+    current_user: User = Depends(get_request_user),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    _: None = Depends(rbac_rate_limit("notes.graph.read")),
+    __: None = Depends(RequirePermission(NOTES_GRAPH_READ)),
+    ___: None = Depends(TokenScopeGuard("notes", require_if_present=True, endpoint_id="notes.graph.read")),
+) -> dict[str, str | None]:
+    """Where the graph opens when no note is open; null when nothing is linked or the projection rebuilds."""
+
+    try:
+        owner_id = str(current_user.id_str)
+        service = NoteGraphService(
+            user_id=owner_id,
+            dataset_id=_graph_dataset_key(user_id=owner_id, dataset_id=dataset_id),
+            db=db,
+            cache=_GRAPH_CACHE,
+        )
+        return {"note_id": await _read_graph_off_loop(service.most_linked_note_id, db)}
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001 - use the established graph/link mapping.
+        raise _link_error(exc) from exc
+
+
+@router.get(
     "/{note_id}/neighbors",
     summary="Fetch neighbors for a note",
     description=(
@@ -720,22 +752,9 @@ async def get_note_neighbors(
     if not _graph_service.NOTES_GRAPH_ENABLED():
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Notes graph is disabled")
     try:
-        # Re-parse edge_types from query params (FastAPI Depends may not handle list[Enum] well)
-        raw_et = request.query_params.getlist("edge_types")
-        if raw_et:
-            parsed = []
-            for val in raw_et:
-                for part in val.split(","):
-                    part = part.strip()
-                    if part:
-                        try:
-                            parsed.append(EdgeType(part))
-                        except ValueError:
-                            raise HTTPException(
-                                status_code=400,
-                                detail=f"Invalid edge_type: '{part}'. Valid: {[e.value for e in EdgeType]}",
-                            ) from None
-            req.edge_types = parsed or None
+        # Depends() does not bind a repeated list from the query string.
+        if raw_edges := request.query_params.getlist("edge_types"):
+            req.edge_types = _query_edge_types(raw_edges)
         normalized_note_id = _normalize_note_id(note_id)
         req.center_note_id = normalized_note_id
         req.radius = 1

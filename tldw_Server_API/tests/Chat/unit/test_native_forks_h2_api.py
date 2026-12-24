@@ -6,10 +6,12 @@ import base64
 import json
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from httpx import Response
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import (
     get_chacha_db_for_user,
@@ -75,6 +77,110 @@ def _seed_settled_conversation(db: CharactersRAGDB, *, with_image: bool = False)
                 (json.dumps({"version": 1, "interpretation": {"kind": "parent_graph_v1"}, "settled": True}), mid),
             )
     return conv_id, [m1, m2]
+
+
+def _capture_strict(client: TestClient, source_id: str, cursor_msg_id: str) -> Response:
+    """Capture the selected ancestry without creating a child."""
+    owner_key = client.get("/api/v1/chat/native-forks/capabilities").json()["owner_key"]
+    return client.post(
+        "/api/v1/chat/native-forks/capture",
+        json={
+            "view": {
+                "view_session_id": f"sess-{uuid.uuid4().hex[:6]}",
+                "owner_key": owner_key,
+                "conversation_id": source_id,
+                "interpretation": {"kind": "parent_graph_v1"},
+                "cursor": {"kind": "after_message", "message_id": cursor_msg_id},
+                "selection_revision": 1,
+            },
+            "fidelity": "strict",
+        },
+    )
+
+
+def _capture_and_fork(client: TestClient, source_id: str, cursor_msg_id: str, title: str) -> tuple[str, dict]:
+    cap_resp = _capture_strict(client, source_id, cursor_msg_id)
+    assert cap_resp.status_code == 200, cap_resp.text
+    cap = cap_resp.json()
+    op_id = str(uuid.uuid4())
+    req_data = {
+        "protocol": cap["protocol"],
+        "projection_version": cap["projection_version"],
+        "owner_key": cap["owner_key"],
+        "scope": cap["scope"],
+        "source_conversation_id": cap["source_conversation_id"],
+        "input": cap["input"],
+        "retained_context_digest": cap["retained_context_digest"],
+        "asset_manifest": cap["asset_manifest"],
+        "fidelity": cap["fidelity"],
+        "operation_id": op_id,
+        "child_title": title,
+        "request_digest": "0" * 64,
+    }
+    req_data["request_digest"] = native_fork_request_digest(NativeForkRequestV1.model_validate(req_data))
+    exec_resp = client.post("/api/v1/chat/native-forks", json={"request": req_data})
+    assert exec_resp.status_code == 200, exec_resp.text
+    body = exec_resp.json()
+    return body["child_conversation_id"], body["receipt"]["message_map"]
+
+
+@pytest.mark.parametrize("prefix", [[], [{"state": "happy", "at_char": 0}, {"state": "joy", "at_char": 2}]])
+def test_strict_fork_after_shortening_assistant_reply(tmp_path, prefix) -> None:
+    """An edit invalidating the last cue must not poison capture or a subsequent fork."""
+    client, db = _make_client(tmp_path)
+    cid, (_, mid) = _seed_settled_conversation(db)
+    other = {"sender_role": "assistant", "sender_name": "Ada"} if prefix else {}
+    assert db.add_message_metadata(
+        mid,
+        extra={
+            **other,
+            "mood_label": "calm",
+            "emote_events": [*prefix, {"state": "calm", "at_char": 6}],
+        },
+    )
+    assert db.update_message(mid, {"content": "OK"}, expected_version=1)
+    preserved = {**other, "emote_events": prefix, "mood_label": "joy"} if prefix else {}
+    assert db.get_message_metadata(mid)["extra"] == preserved
+    child, mapping = _capture_and_fork(client, cid, mid, "Short answer")
+    copied = mapping[mid]
+    assert db.get_message_by_id(copied)["content"] == "OK"
+    assert (db.get_message_metadata(copied) or {}).get("extra", {}) == preserved
+    _, next_mapping = _capture_and_fork(client, child, copied, "Another copy")
+    assert (db.get_message_metadata(next_mapping[copied]) or {}).get("extra", {}) == preserved
+
+
+def test_legacy_emote_offset_requires_exclusion_or_explicit_owner_edits(tmp_path: Path) -> None:
+    """Strict capture leaves stale cues intact until the owner restores and shortens the reply."""
+    client, db = _make_client(tmp_path)
+    cid, (user_id, mid) = _seed_settled_conversation(db)
+    original = db.get_message_by_id(mid)["content"]
+    boundary = {"state": "joy", "at_char": 2}
+    sender = {"sender_role": "assistant", "sender_name": "Ada"}
+    stale = {
+        **sender,
+        "mood_label": "calm",
+        "emote_events": [boundary, {"state": "calm", "at_char": 6}],
+    }
+    # Reconstruct an older server's text-only edit without bypassing today's edit checks.
+    assert db.update_message(mid, {"content": "😀"}, expected_version=1)
+    assert db.add_message_metadata(mid, extra=stale)
+
+    rejected = _capture_strict(client, cid, mid)
+    assert rejected.status_code == 409
+    assert rejected.json()["detail"]["code"] == "unsupported_native_fork_metadata"
+    _, earlier = _capture_and_fork(client, cid, user_id, "Before the reply")
+    assert set(earlier) == {user_id}
+    assert db.get_message_by_id(mid)["content"] == "😀"
+    assert db.get_message_metadata(mid)["extra"] == stale
+
+    assert db.update_message(mid, {"content": original}, expected_version=2)
+    assert db.get_message_metadata(mid)["extra"] == stale
+    assert db.update_message(mid, {"content": "😀"}, expected_version=3)
+    expected = {**sender, "mood_label": "joy", "emote_events": [boundary]}
+    assert db.get_message_metadata(mid)["extra"] == expected
+    _, recovered = _capture_and_fork(client, cid, mid, "Recovered reply")
+    assert db.get_message_by_id(recovered[mid])["content"] == "😀"
+    assert db.get_message_metadata(recovered[mid])["extra"] == expected
 
 
 def test_capabilities_capture_commit_idempotent_resolve_and_burned_receipt(tmp_path) -> None:
@@ -276,6 +382,7 @@ def test_resolve_frozen_child_behavior_extracts_immutable_snapshot() -> None:
 def test_native_fork_propagates_asset_claims_and_references_surviving_parent_deletion(tmp_path) -> None:
     """Critical #2: child native_chat_asset_claims/references survive parent deletion and pass read_native_asset_context."""
     import hashlib
+
     from tldw_Server_API.app.core.Chat.native_fork_projection import AuthorizedNativeOwner
     from tldw_Server_API.app.core.Chat.native_fork_schemas import NativeScopeV1
     from tldw_Server_API.app.core.Sync_Contracts.blob_keys import namespace_storage_key
@@ -483,48 +590,14 @@ def test_character_fork_projects_history_context_and_supports_second_fork(tmp_pa
                 (json.dumps({"version": 1, "interpretation": {"kind": "parent_graph_v1"}, "settled": True}), mid),
             )
 
-    owner_key = client.get("/api/v1/chat/native-forks/capabilities").json()["owner_key"]
-
-    def _capture_and_fork(source_id: str, cursor_msg_id: str, title: str) -> tuple[str, dict]:
-        cap_resp = client.post(
-            "/api/v1/chat/native-forks/capture",
-            json={
-                "view": {
-                    "view_session_id": f"sess-{uuid.uuid4().hex[:6]}",
-                    "owner_key": owner_key,
-                    "conversation_id": source_id,
-                    "interpretation": {"kind": "parent_graph_v1"},
-                    "cursor": {"kind": "after_message", "message_id": cursor_msg_id},
-                    "selection_revision": 1,
-                },
-                "fidelity": "strict",
-            },
-        )
-        assert cap_resp.status_code == 200, cap_resp.text
-        cap = cap_resp.json()
-        op_id = str(uuid.uuid4())
-        req_data = {
-            "protocol": cap["protocol"],
-            "projection_version": cap["projection_version"],
-            "owner_key": cap["owner_key"],
-            "scope": cap["scope"],
-            "source_conversation_id": cap["source_conversation_id"],
-            "input": cap["input"],
-            "retained_context_digest": cap["retained_context_digest"],
-            "asset_manifest": cap["asset_manifest"],
-            "fidelity": cap["fidelity"],
-            "operation_id": op_id,
-            "child_title": title,
-            "request_digest": "0" * 64,
-        }
-        req_data["request_digest"] = native_fork_request_digest(NativeForkRequestV1.model_validate(req_data))
-        exec_resp = client.post("/api/v1/chat/native-forks", json={"request": req_data})
-        assert exec_resp.status_code == 200, exec_resp.text
-        body = exec_resp.json()
-        return body["child_conversation_id"], body["receipt"]["message_map"]
+    emotes = {"mood_label": "calm", "emote_events": [{"state": "calm", "at_char": 0}]}
+    db.add_message_metadata(m2, extra=emotes)
 
     # 1. Fork character conversation -> child
-    child_id, child_map = _capture_and_fork(conv_id, m2, "Character Fork 1")
+    child_id, child_map = _capture_and_fork(client, conv_id, m2, "Character Fork 1")
+    copied = db.get_message_metadata(child_map[m2])["extra"]
+    assert copied["mood_label"] == emotes["mood_label"]
+    assert copied["emote_events"] == emotes["emote_events"]
     child_row = db.get_conversation_by_id(child_id)
     assert child_row is not None
     assert child_row["assistant_kind"] == "character"
@@ -556,7 +629,7 @@ def test_character_fork_projects_history_context_and_supports_second_fork(tmp_pa
     assert ctx["assistant_id"] == f"snapshot:{child_id}"
 
     # 3. Forking the character fork a SECOND time succeeds and grandchild ALSO projects history context!
-    grandchild_id, _ = _capture_and_fork(child_id, child_map[m2], "Character Fork 2")
+    grandchild_id, _ = _capture_and_fork(client, child_id, child_map[m2], "Character Fork 2")
     with db.transaction() as conn:
         grand_state = db.conversation_resume_store.get_roleplay_resume_state(
             grandchild_id, conn=conn, owner_client_id="owner-1"

@@ -328,7 +328,10 @@ describe("PlaygroundMessage Mermaid rendering gates", () => {
       message_type: resolveCharacterMessageType(root, 0, true), serverChatId: "saved-chat",
       characterIdentityEnabled: true, characterIdentity: { id: "12", name: "Guide $'" } }
     const view = render(<PlaygroundMessage {...props} />)
-    await waitFor(() => expect(markdownCalls.at(-1)?.message).toBe("Viewer $& meets Guide $'\n  exact  "))
+    await waitFor(() => expect(markdownCalls.at(-1)).toMatchObject({
+      message: "Viewer $& meets Guide $'\n  exact  ",
+      variant: "compact"
+    }))
     storageState.values.set("chatUserDisplayName", "")
     view.rerender(<PlaygroundMessage {...props} characterIdentity={{ id: "12", name: "Updated Guide" }} />)
     await waitFor(() => expect(markdownCalls.at(-1)?.message).toBe("User meets Updated Guide\n  exact  "))
@@ -567,6 +570,25 @@ describe("TASK-13274 actual streaming reasoning disclosure", () => {
     storageState.values.clear()
     const actual = await vi.importActual<typeof import("@/libs/reasoning")>("@/libs/reasoning")
     parseReasoningMock.mockImplementation(actual.parseReasoning)
+  })
+
+  it("nests both the reply and the expanded reasoning inside a transcript turn", async () => {
+    const thought = "# Reasoning outline"
+    const answer = "# Reply outline"
+    render(
+      <PlaygroundMessage
+        {...baseProps}
+        dynamicUISurface="web-chat"
+        message={`<think>${thought}</think>${answer}`}
+        openReasoning
+      />
+    )
+
+    await waitFor(() => {
+      for (const message of [thought, answer]) {
+        expect(markdownCalls).toContainEqual(expect.objectContaining({ message, nestHeadings: true }))
+      }
+    })
   })
   afterEach(() => { reasoningPresentation.actual = false })
 

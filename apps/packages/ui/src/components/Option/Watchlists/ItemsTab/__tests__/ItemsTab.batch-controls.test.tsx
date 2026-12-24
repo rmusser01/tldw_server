@@ -113,6 +113,9 @@ vi.mock("@/services/watchlists", () => ({
     serviceMocks.fetchScrapedItemSmartCounts(...args),
   fetchWatchlistItemViews: (...args: unknown[]) =>
     serviceMocks.fetchWatchlistItemViews(...args),
+  fetchWatchlistJobs: async () => ({ items: [] }),
+  fetchWatchlistTemplates: async () => ({ items: [] }),
+  fetchWatchlists: async () => ({ items: [] }),
   fetchWatchlistSources: (...args: unknown[]) => serviceMocks.fetchWatchlistSources(...args),
   fetchWatchlistRuns: (...args: unknown[]) => serviceMocks.fetchWatchlistRuns(...args),
   fetchScrapedItems: (...args: unknown[]) => serviceMocks.fetchScrapedItems(...args),
@@ -1058,7 +1061,7 @@ describe("ItemsTab batch throughput controls", () => {
     expect(uiMocks.messageSuccess).toHaveBeenCalledWith("Marked 1200 all filtered updates as reviewed.")
   })
 
-  it("supports item handoff to monitor/run/reports and briefing queue action", async () => {
+  it("supports item handoff to monitor/run/reports and report queue action", async () => {
     serviceMocks.updateScrapedItem.mockImplementation(async (itemId: number, updates?: Record<string, unknown>) => {
       const item = makeItems().find((entry) => entry.id === itemId)
       return {
@@ -1084,7 +1087,15 @@ describe("ItemsTab batch throughput controls", () => {
     await waitFor(() => {
       expect(serviceMocks.updateScrapedItem).toHaveBeenCalledWith(103, { queued_for_briefing: true })
     })
-    expect(uiMocks.messageSuccess).toHaveBeenCalledWith("Added to the next briefing queue.")
+    expect(screen.getByTestId("watchlists-items-live-region")).toHaveTextContent(
+      "Added Item Three to the report queue."
+    )
+    expect(uiMocks.messageSuccess).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByTestId("watchlists-item-more-actions"))
+    fireEvent.click(screen.getByText("Create alert from article"))
+    expect(useWatchlistsStore.getState().alertSeed).toEqual({ title: "Item Three", sourceId: 1 })
+    expect(useWatchlistsStore.getState().activeTab).toBe("alerts")
 
     fireEvent.click(screen.getByTestId("watchlists-item-jump-monitor"))
     expect(useWatchlistsStore.getState().activeTab).toBe("jobs")
@@ -1103,7 +1114,7 @@ describe("ItemsTab batch throughput controls", () => {
     expect(useWatchlistsStore.getState().outputsRunFilter).toBe(1)
   })
 
-  it("keeps queue action stateful as items move in and out of briefing queue", async () => {
+  it("keeps queue action stateful as items move in and out of report queue", async () => {
     serviceMocks.updateScrapedItem.mockImplementation(async (itemId: number, updates?: Record<string, unknown>) => {
       const item = makeItems().find((entry) => entry.id === itemId)
       return {
@@ -1125,8 +1136,9 @@ describe("ItemsTab batch throughput controls", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Open update: Item One" }))
     expect(screen.getByTestId("watchlists-item-include-briefing")).toHaveTextContent(
-      "Include in next briefing"
+      "Queue for report"
     )
+    expect(screen.queryByTestId("watchlists-item-star")).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole("button", { name: "Open update: Item Three" }))
     const includeButton = screen.getByTestId("watchlists-item-include-briefing")
@@ -1135,10 +1147,12 @@ describe("ItemsTab batch throughput controls", () => {
     await waitFor(() => {
       expect(serviceMocks.updateScrapedItem).toHaveBeenCalledWith(103, { queued_for_briefing: true })
     })
-    expect(uiMocks.messageSuccess).toHaveBeenCalledWith("Added to the next briefing queue.")
+    expect(screen.getByTestId("watchlists-items-live-region")).toHaveTextContent(
+      "Added Item Three to the report queue."
+    )
     await waitFor(() => {
       expect(screen.getByTestId("watchlists-item-include-briefing")).toHaveTextContent(
-        "Remove from briefing queue"
+        "Remove from report queue"
       )
     })
 
@@ -1146,7 +1160,78 @@ describe("ItemsTab batch throughput controls", () => {
     await waitFor(() => {
       expect(serviceMocks.updateScrapedItem).toHaveBeenCalledWith(103, { queued_for_briefing: false })
     })
-    expect(uiMocks.messageSuccess).toHaveBeenCalledWith("Removed from the briefing queue.")
+    expect(screen.getByTestId("watchlists-items-live-region")).toHaveTextContent(
+      "Removed Item Three from the report queue."
+    )
+    expect(uiMocks.messageSuccess).not.toHaveBeenCalled()
+  })
+
+  it("returns from Reports to the page with the checked articles", async () => {
+    window.localStorage.setItem(ITEMS_PAGE_SIZE_STORAGE_KEY, "25")
+    const rows = Array.from({ length: 27 }, (_, i) => ({ ...makeItems()[0], id: i + 1 }))
+    setupFetchScrapedItemsMock(rows)
+    const view = render(<ItemsTab />)
+    await screen.findByTestId("watchlists-item-select-1")
+    fireEvent.click(screen.getByText("2", { selector: "li[title] > a" }))
+    fireEvent.click(await screen.findByTestId("watchlists-item-select-27"))
+    view.unmount()
+    render(<ItemsTab />)
+    expect(await screen.findByTestId("watchlists-item-select-27")).toBeChecked()
+  })
+
+  it("explains replacement selection and allows leaving it without generating", async () => {
+    useWatchlistsStore.getState().setReplacementReport("Morning report")
+    setupFetchScrapedItemsMock(makeItems())
+    render(<ItemsTab />)
+    expect(await screen.findByText(/Original inputs for .*Morning report/)).toBeVisible()
+    fireEvent.click(await screen.findByTestId("watchlists-item-select-101"))
+    const reportAction = screen.getByTestId("watchlists-items-report-selected")
+    expect(reportAction).toHaveAccessibleName("New report from 1")
+    expect(reportAction).toBeEnabled()
+    fireEvent.click(screen.getByText("Cancel replacement"))
+    expect(reportAction).toHaveAccessibleName("Report from 1")
+    expect(reportAction).toBeEnabled()
+    expect(serviceMocks.createWatchlistOutput).not.toHaveBeenCalled()
+  })
+
+  it("freezes checked updates without adding other queued articles", async () => {
+    setupFetchScrapedItemsMock(makeItems().map(item => ({ ...item, queued_for_briefing: item.id === 103 })))
+    render(<ItemsTab />)
+    fireEvent.click(await screen.findByTestId("watchlists-item-select-101"))
+    fireEvent.click(screen.getByTestId("watchlists-item-select-102"))
+    fireEvent.click(screen.getByTestId("watchlists-items-report-selected"))
+    fireEvent.click(await screen.findByText("Proceed with warnings", {}, { timeout: 5000 }))
+    await waitFor(() => expect(serviceMocks.createWatchlistOutput).toHaveBeenCalledWith(
+      expect.objectContaining({ item_ids: [101, 102] })
+    ))
+  })
+
+  it("combines checked articles across runs only in the active Watchlist", async () => {
+    setupFetchScrapedItemsMock(makeItems().map(item => ({ ...item, run_id: item.id })))
+    render(<ItemsTab />)
+    fireEvent.click(await screen.findByTestId("watchlists-item-select-101"))
+    fireEvent.click(screen.getByTestId("watchlists-item-select-102"))
+    fireEvent.click(screen.getByTestId("watchlists-items-report-selected"))
+    expect(await screen.findByText(/2 runs.*#101.*#102/)).toBeVisible()
+    expect(screen.queryByText("Include excluded trail")).toBeNull()
+    fireEvent.click(await screen.findByText("Proceed with warnings", {}, { timeout: 5000 }))
+    await waitFor(() => expect(serviceMocks.createWatchlistOutput).toHaveBeenCalledWith(
+      expect.objectContaining({
+        selection_watchlist_id: 42, item_ids: [101, 102], include_excluded_items: false,
+        generate_audio: false, generate_tts: false,
+        deliveries: { email: { enabled: false }, chatbook: { enabled: false } }
+      })
+    ))
+  })
+
+  it("requires a Watchlist to combine runs", async () => {
+    useWatchlistsStore.getState().setSelectedWatchlistId(null)
+    setupFetchScrapedItemsMock(makeItems().map(item => ({ ...item, run_id: item.id })))
+    render(<ItemsTab />)
+    fireEvent.click(await screen.findByTestId("watchlists-item-select-101"))
+    fireEvent.click(screen.getByTestId("watchlists-item-select-102"))
+    expect(screen.getByTestId("watchlists-items-report-selected")).toBeDisabled()
+    expect(screen.getByText(/choose a watchlist/i)).toBeInTheDocument()
   })
 
   it("supports explicit queued view and run-scoped report generation", async () => {
@@ -1206,15 +1291,21 @@ describe("ItemsTab batch throughput controls", () => {
 
     fireEvent.click(screen.getByTestId("watchlists-items-queue-generate-report"))
 
+    fireEvent.click(await screen.findByText("Proceed with warnings", {}, { timeout: 5000 }))
     await waitFor(() => {
-      expect(serviceMocks.createWatchlistOutput).toHaveBeenCalledWith({
+      expect(serviceMocks.createWatchlistOutput).toHaveBeenCalledWith(expect.objectContaining({
         run_id: 1,
-        item_ids: [101]
-      })
+        item_ids: [101],
+        deliveries: { email: { enabled: false }, chatbook: { enabled: false } },
+        generate_audio: false,
+        generate_tts: false
+      }))
     })
-    expect(uiMocks.messageSuccess).toHaveBeenCalledWith("Created report from 1 queued item.")
+    expect(uiMocks.messageSuccess).toHaveBeenCalledWith("Report generated.")
     expect(useWatchlistsStore.getState().activeTab).toBe("outputs")
     expect(useWatchlistsStore.getState().outputsRunFilter).toBe(1)
+    expect(useWatchlistsStore.getState().selectedOutputId).toBe(9001)
+    expect(useWatchlistsStore.getState().outputPreviewOpen).toBe(true)
   })
 
   it("marks all filtered items as reviewed with scoped confirmation messaging when >= 50 items", async () => {

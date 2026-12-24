@@ -69,14 +69,13 @@ describe("NotesSidebar toggle and help-button accessibility", () => {
     render(<NotesSidebar {...baseProps} listViewMode="timeline" />)
     await openNotesViewSelect()
 
-    const selected = ["list", "timeline", "inbox", "moodboard", "graph"].map((mode) => [
+    const selected = ["list", "timeline", "moodboard", "graph"].map((mode) => [
       mode,
       screen.getByTestId(`notes-view-mode-${mode}`).getAttribute("aria-selected")
     ])
     expect(selected).toEqual([
       ["list", "false"],
       ["timeline", "true"],
-      ["inbox", "false"],
       ["moodboard", "false"],
       ["graph", "false"]
     ])
@@ -94,7 +93,7 @@ describe("NotesSidebar toggle and help-button accessibility", () => {
   it("gives section help icons a 24px target and a focus ring", () => {
     render(<NotesSidebar {...baseProps} />)
 
-    const help = screen.getByRole("button", { name: "Organize help" })
+    const help = screen.getByRole("button", { name: "Saved filters help" })
     expect(help).toHaveClass("min-h-6", "min-w-6")
     expect(help).toHaveClass("focus-visible:ring-focus")
   })
@@ -108,8 +107,8 @@ describe("NotesSidebar toggle and help-button accessibility", () => {
       "aria-expanded",
       "true"
     )
-    // Organize sits inside Views.
-    expect(screen.getByRole("heading", { level: 3, name: "Organize" })).toBeInTheDocument()
+    // Saved filters sit inside Views, named for what they hold (R2-ORG-02).
+    expect(screen.getByRole("heading", { level: 3, name: "Saved filters" })).toBeInTheDocument()
     expect(screen.getByRole("heading", { level: 2, name: "Filters" })).toBeInTheDocument()
   })
 

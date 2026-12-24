@@ -421,7 +421,7 @@ def test_the_factory_gives_every_service_a_drainer_bound_to_the_owners_chacha_no
     from types import SimpleNamespace
 
     note_db = SimpleNamespace(task_store=object())
-    monkeypatch.setattr(factory, "_sync_v2_store_for_user", lambda *args: object())
+    monkeypatch.setattr(factory, "_sync_v2_store_for_user", lambda *args: SimpleNamespace(db=object()))
     monkeypatch.setattr(factory, "_chacha_notes_db_for_user", lambda user_id: note_db)
     monkeypatch.setattr(factory, "_sync_v2_blob_store_for_user", lambda user_id: None)
     monkeypatch.setenv("SYNC_V2_OUTBOX_DRAIN_BATCH", "50")

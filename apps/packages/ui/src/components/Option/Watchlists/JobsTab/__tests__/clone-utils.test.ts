@@ -47,7 +47,7 @@ const buildJob = (): WatchlistJob => ({
 })
 
 describe("buildClonedWatchlistJobPayload", () => {
-  it("preserves monitor scope, cadence, filters, output, delivery, and audio config while resetting runtime state", () => {
+  it("preserves scope, cadence and format but clears recipient delivery and runtime state", () => {
     const original = buildJob()
 
     const clone = buildClonedWatchlistJobPayload(original)
@@ -64,11 +64,30 @@ describe("buildClonedWatchlistJobPayload", () => {
       per_host_delay_ms: 2500,
       retry_policy: original.retry_policy,
       job_filters: original.job_filters,
-      output_prefs: original.output_prefs
+      output_prefs: {
+        ...original.output_prefs,
+        deliveries: {
+          ...original.output_prefs?.deliveries,
+          email: { enabled: false, recipients: [] },
+          chatbook: { enabled: false, title: "Daily brief" }
+        }
+      }
     })
     expect(JSON.stringify(clone)).not.toContain("last_run_at")
     expect(JSON.stringify(clone)).not.toContain("next_run_at")
     expect(JSON.stringify(clone)).not.toContain("wf_schedule_id")
+  })
+
+  it("clears legacy and pipeline recipients without mutating the source", () => {
+    const original = buildJob()
+    const email = "briefing@example.com"
+    Object.assign(original.output_prefs!, {
+      email_recipients: [email],
+      delivery_config: { email_recipients: [email] },
+      briefing_pipeline: { delivery: { email: { enabled: true, recipients: [email] } } }
+    })
+    expect(JSON.stringify(buildClonedWatchlistJobPayload(original))).not.toContain(email)
+    expect(original.output_prefs?.briefing_pipeline?.delivery.email.recipients).toEqual([email])
   })
 
   it("deep clones nested config so edits to the clone cannot mutate the original monitor", () => {

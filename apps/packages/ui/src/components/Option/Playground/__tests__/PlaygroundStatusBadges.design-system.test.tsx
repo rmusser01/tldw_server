@@ -43,6 +43,7 @@ describe("Playground status design-system badges", () => {
     )
 
     const rows = screen.getAllByTestId("research-run-status-row")
+    expect(rows[0]).toHaveClass("bg-bg/70")
     const reviewBadge = within(rows[0]).getByTestId(
       "research-run-status-badge-research-run-1"
     )

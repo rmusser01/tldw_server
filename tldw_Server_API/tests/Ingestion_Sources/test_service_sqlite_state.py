@@ -75,6 +75,7 @@ async def test_create_source_works_through_guarded_authnz_transaction(
     pool.pool = None
     pool.db_path = str(db_path)
     pool._sqlite_uri = False
+    pool._read_only = False
     pool._initialized = True
 
     async with pool.transaction() as db:

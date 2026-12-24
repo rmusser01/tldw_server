@@ -42,6 +42,7 @@ def assemble_prompt_definition(
     variables: Mapping[str, Any] | None,
     *,
     extras: Mapping[str, Any] | None = None,
+    resolved_inputs: bool = False,
 ) -> PromptAssemblyResult | SingleTextRecipeRenderResult:
     prompt_definition = _coerce_definition(definition)
     if isinstance(prompt_definition, SingleTextRecipeDefinitionV2):
@@ -58,7 +59,9 @@ def assemble_prompt_definition(
             first_issue.message,
         )
 
-    resolved_variables = _resolve_variables(prompt_definition, variables or {})
+    resolved_variables = (
+        dict(variables or {}) if resolved_inputs else _resolve_variables(prompt_definition, variables or {})
+    )
     rendered_messages = _render_block_messages(prompt_definition, resolved_variables)
     messages = _insert_fixed_sections(rendered_messages, extras or {})
     legacy = render_legacy_snapshot(messages, prompt_definition)
@@ -81,6 +84,32 @@ def _coerce_definition(
     if legacy_version == 1:
         return PromptDefinition.model_validate({**definition, "schema_version": 1})
     return parse_prompt_definition(definition)
+
+
+def consumed_variables(definition: PromptDefinition) -> set[str]:
+    """Return only fields substituted by enabled template blocks."""
+    return {
+        match[1]
+        for block in definition.blocks
+        if block.enabled and block.is_template
+        for match in _TEMPLATE_VARIABLE_PATTERN.finditer(block.content)
+    }
+
+
+def resolve_consumed_inputs(definition: PromptDefinition, inputs: Mapping[str, str], max_length: int) -> dict[str, str]:
+    """Resolve enabled placeholders and bound expansion before allocating the rendered text."""
+    names = consumed_variables(definition)
+    values = {var.name: str(_resolve_variable(var, inputs)) for var in definition.variables if var.name in names}
+    for block in definition.blocks:
+        if not block.enabled:
+            continue
+        max_length -= len(block.content)
+        if block.is_template:
+            for match in _TEMPLATE_VARIABLE_PATTERN.finditer(block.content):
+                max_length -= len(values[match[1]]) - len(match[0])
+    if max_length < 0:
+        raise StructuredPromptAssemblyError("prompt_length_limit", "Prompt exceeds the rendering limit")
+    return values
 
 
 def _resolve_variables(
@@ -159,7 +188,7 @@ def _insert_fixed_sections(
     extras: Mapping[str, Any],
 ) -> list[dict[str, str]]:
     inserted_messages = _render_module_messages(extras.get("modules_config"))
-    inserted_messages.extend(_render_example_messages(extras.get("few_shot_examples")))
+    inserted_messages.extend(render_example_messages(extras.get("few_shot_examples")))
 
     if not inserted_messages:
         return list(rendered_messages)
@@ -203,7 +232,8 @@ def _stringify_module_value(value: Any) -> str:
     return str(value)
 
 
-def _render_example_messages(few_shot_examples: Any) -> list[dict[str, str]]:
+def render_example_messages(few_shot_examples: Any) -> list[dict[str, str]]:
+    """Render literal stored examples as user and assistant messages."""
     if not isinstance(few_shot_examples, list):
         return []
 

@@ -126,7 +126,7 @@ def test_an_interrupted_upgrade_rolls_back_the_table_and_the_version(
 ) -> None:
     previous_version, postgres = _open_previous(db_factory, monkeypatch)
     module: Any = postgres_steps if postgres else sqlite_steps
-    step_name = "_migrate_from_v98_to_v99_postgres" if postgres else "_migrate_from_v92_to_v93_sqlite"
+    step_name = "_migrate_from_v107_to_v108_postgres" if postgres else "_migrate_from_v101_to_v102_sqlite"
     step = getattr(module, step_name)
 
     def interrupted(ctx: Any, conn: Any) -> None:

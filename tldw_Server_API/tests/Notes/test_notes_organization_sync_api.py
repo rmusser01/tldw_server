@@ -1550,6 +1550,12 @@ def test_inline_note_create_captures_one_complete_ordered_group(
     stored_note = chacha_db.get_note_by_id(note["id"])
     assert stored_note is not None
     assert stored_note["version"] == 1
+    # The canonical Note has to prove its physical origin to a later Research
+    # placement even when its initial save also authored keywords or folders.
+    from tldw_Server_API.app.core.DB_Management.research_quick_note_exchange import _note_target
+
+    with chacha_db.transaction() as conn:
+        _note_target(sync_service, chacha_db, conn, group[0].dataset_id, note["id"])
 
 
 def _organization_labels(note: dict) -> tuple[list[str], list[str]]:
@@ -1634,6 +1640,25 @@ def test_local_patch_with_unchanged_keywords_keeps_version(
 
     assert same.status_code == 200, same.text
     assert same.json()["version"] == read_version
+
+
+@pytest.mark.parametrize("method", ["put", "patch"])
+def test_first_compound_edit_preserves_existing_product_revision(method, chacha_db, client, sync_service):
+    """A legacy Note edited with a keyword keeps its real optimistic base."""
+    note_id = chacha_db.add_note("Existing", "Initial body")
+    chacha_db.update_note(note_id, {"content": "Second body"}, expected_version=1)
+    key = f"first-compound-{method}"
+    response = client.request(
+        method, f"/api/v1/notes/{note_id}",
+        headers={"expected-version": "2", "Idempotency-Key": key},
+        json={"content": "Third body", "keywords": ["Retained"]},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["version"] == 3
+    stored = chacha_db.get_note_by_id(note_id)
+    assert (stored["content"], stored["version"]) == ("Third body", 3)
+    [note_event] = [item for item in _notes_api_group(sync_service, key) if item.domain == "notes.note"]
+    assert (note_event.base_object_revision, note_event.object_revision) == (2, 3)
 
 
 @pytest.mark.parametrize(("method", "path"), [("put", ""), ("patch", "")])
@@ -2079,6 +2104,15 @@ def test_literal_import_overwrite_replays_raw_request_before_mutable_lookup(
     assert strategy_drift.status_code == 409, strategy_drift.text
 
 
+def _forbid_replay_reconciliation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail if replay attempts to repeat the original write's task reconciliation."""
+    monkeypatch.setattr(
+        notes_endpoint,
+        "_reconcile_note_tasks_after_save",
+        lambda **_kwargs: pytest.fail("durable replay must not reconcile"),
+    )
+
+
 def test_literal_import_create_durable_replay_skips_stale_reconciliation(
     monkeypatch: pytest.MonkeyPatch,
     client: TestClient,
@@ -2110,11 +2144,7 @@ def test_literal_import_create_durable_replay_skips_stale_reconciliation(
     )
     assert deleted.status_code == 204, deleted.text
 
-    monkeypatch.setattr(
-        notes_endpoint,
-        "_reconcile_note_tasks_after_save",
-        lambda **_kwargs: pytest.fail("durable replay must not reconcile"),
-    )
+    _forbid_replay_reconciliation(monkeypatch)
     replay = client.post("/api/v1/notes/import", headers=headers, json=body)
 
     assert replay.status_code == 200, replay.text
@@ -2258,11 +2288,7 @@ def test_inline_durable_create_replays_after_later_note_deletion(
     assert deleted.status_code == 204, deleted.text
     assert chacha_db.get_note_by_id(note_id) is None
 
-    monkeypatch.setattr(
-        notes_endpoint,
-        "_reconcile_note_tasks_after_save",
-        lambda **_kwargs: pytest.fail("durable replay must not reconcile"),
-    )
+    _forbid_replay_reconciliation(monkeypatch)
     replay = client.post("/api/v1/notes/", headers=headers, json=payload)
 
     assert replay.status_code == 201, replay.text
@@ -2300,11 +2326,7 @@ def test_inline_durable_update_replays_after_later_note_deletion(
     assert deleted.status_code == 204, deleted.text
     assert chacha_db.get_note_by_id(note_id) is None
 
-    monkeypatch.setattr(
-        notes_endpoint,
-        "_reconcile_note_tasks_after_save",
-        lambda **_kwargs: pytest.fail("durable replay must not reconcile"),
-    )
+    _forbid_replay_reconciliation(monkeypatch)
     replay = client.put(f"/api/v1/notes/{note_id}", headers=headers, json=payload)
 
     assert replay.status_code == 200, replay.text

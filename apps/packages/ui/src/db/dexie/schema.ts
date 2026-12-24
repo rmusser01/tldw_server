@@ -17,6 +17,7 @@ import {
   ConversationKeywordLink,
   ProcessedMedia,
   CompareState,
+  ChatToolStateRecord,
   ContentDraft,
   DraftBatch,
   DraftAsset,
@@ -56,6 +57,7 @@ export class PageAssistDexieDB extends Dexie {
   modelNickname!: Table<ModelNickname>
   processedMedia!: Table<ProcessedMedia>
   compareStates!: Table<CompareState>
+  chatToolStates!: Table<ChatToolStateRecord>
   contentDrafts!: Table<ContentDraft>
   draftBatches!: Table<DraftBatch>
   draftAssets!: Table<DraftAsset>
@@ -491,6 +493,11 @@ export class PageAssistDexieDB extends Dexie {
       syncOutbox: 'clientEnvelopeId, scopeKey, datasetId, consentRevision, domain, objectId, status, createdAt',
       syncConflicts: 'conflictId, scopeKey, datasetId, domain, objectId, status, createdAt',
       syncAttachmentManifests: 'manifestId, scopeKey, datasetId, conversationId, state, updatedAt'
+    });
+
+    // Version 21: each chat's tool state (web search, model tools, instructions, style)
+    this.version(21).stores({
+      chatToolStates: 'history_id'
     });
   }
 }

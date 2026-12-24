@@ -14,12 +14,21 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
 
 from .errors import SyncMaterializationContractError, SyncNoteAlreadyExistsError, SyncStoreError
 from .materializers.base import MaterializationResult
-from .materializers.guarded_product_mutation import GuardedProductMutation
-from .materializers.notes import NotesMaterializer
+from .materializers.guarded_product_mutation import (
+    GuardedProductMutation,
+    ResearchNoteMembershipConflict,
+    has_guard_required_routing_key,
+)
+from .materializers.notes import (
+    NOTES_EXPECTED_PRODUCT_VERSION_KEY,
+    NOTES_WIKILINK_REWRITE_SOURCE,
+    NotesMaterializer,
+    _conflict_result,
+)
 from .models import (
     SyncDataset,
     SyncDomain,
@@ -95,13 +104,28 @@ def is_notes_provenance_bootstrap(envelope: SyncEnvelope | SyncEnvelopeCreate, o
     )
 
 
+def source_note_payload(note: Mapping[str, object]) -> dict[str, object]:
+    """Extract the portable core fields of an existing product Note."""
+    return dict(validate_notes_note_upsert_payload(
+        {key: note.get(key) for key in ("title", "content", "conversation_id", "message_id")}
+    ))
+
+
 def notes_provenance_bootstrap_matches_source(
-    note_db: CharactersRAGDB, envelope: SyncEnvelope | SyncEnvelopeCreate
+    note_db: CharactersRAGDB, envelope: SyncEnvelope | SyncEnvelopeCreate, *, claim_first_link: bool = False,
 ) -> bool:
     """Verify retained product versions instead of replaying old bootstrap bytes."""
     owner = str(note_db.owner_user_id)
     if not is_notes_provenance_bootstrap(envelope, owner) or envelope.object_id is None:
         return False
+    if envelope.domain == "notes.note" and envelope.routing_metadata.get("bootstrap_id") == f"notes-first-link:{envelope.dataset_id}":
+        if type(envelope.object_revision) is not int or envelope.object_revision != envelope.routing_metadata.get("notes_provenance_parent_version"):
+            return False
+        return note_db.note_store.verify_first_link_source(
+            dataset_id=envelope.dataset_id, note_id=envelope.object_id, version=envelope.object_revision,
+            deleted=envelope.operation == "tombstone", payload=envelope.payload,
+            claim=claim_first_link and envelope.server_cursor is None,
+        )
     note = note_db.get_note_by_id(envelope.object_id, include_deleted=True)
     if (
         note is None
@@ -110,12 +134,9 @@ def notes_provenance_bootstrap_matches_source(
     ):
         return False
     if envelope.domain == "notes.note":
-        payload = validate_notes_note_upsert_payload(
-            {key: note.get(key) for key in ("title", "content", "conversation_id", "message_id")}
-        )
         return (
             envelope.object_revision == note["version"]
-            and envelope.payload == payload
+            and envelope.payload == source_note_payload(note)
             and (envelope.operation == "tombstone") == bool(note["deleted"])
         )
     record = note_db.note_provenance_store.get(envelope.object_id, include_deleted=True)
@@ -129,7 +150,8 @@ def notes_provenance_bootstrap_matches_source(
 
 
 def project_notes_provenance(
-    envelope: SyncEnvelope, *, store: SyncV2Store, note_db: CharactersRAGDB
+    envelope: SyncEnvelope, *, store: SyncV2Store, note_db: CharactersRAGDB,
+    guarded_mutation: GuardedProductMutation | None = None,
 ) -> MaterializationResult:
     """Commit both product records before atomically checkpointing both Sync states."""
     core = NotesMaterializer(note_db)
@@ -173,15 +195,33 @@ def project_notes_provenance(
                 ),
             )
         )
+    guarded_parent = next((
+        member for member, _ in pending
+        if member.domain == "notes.note" and has_guard_required_routing_key(member.routing_metadata)
+    ), None)
+    if guarded_parent is not None:
+        if guarded_parent.object_id is None or guarded_mutation is None or not guarded_mutation.supports_step(
+            "notes.note", guarded_parent.operation, guarded_parent.routing_metadata
+        ):
+            raise SyncMaterializationContractError()
+        guarded_mutation.require_identity("notes.note", guarded_parent.object_id)
     try:
-        with note_db.transaction() as conn:
+        with note_db.savepoint_transaction() if guarded_parent is not None else note_db.transaction() as conn:
+            if guarded_parent is not None and guarded_mutation is not None:
+                guarded_mutation.before(conn)
             for member, projected_state in pending:
                 if is_notes_provenance_bootstrap(member, str(note_db.owner_user_id)):
                     if not notes_provenance_bootstrap_matches_source(note_db, member):
                         raise SyncStoreError("notes_provenance_bootstrap_source_changed")
                     continue
                 if member.domain == "notes.note":
-                    core.project_product(member, object_revision=projected_state.object_revision, conn=conn)
+                    if guarded_parent is not None and core.verify_research_receipt(conn, member, projected_state.object_revision, guarded_mutation):
+                        continue
+                    receipt = None
+                    if guarded_parent is not None and member.base_server_cursor is None:
+                        receipt = core.first_create_receipt(member, store, projected_state.object_revision)
+                    core.project_product(member, object_revision=projected_state.object_revision, conn=conn,
+                                         store=store, first_create_receipt=receipt)
                 else:
                     # Applied parent state is authoritative at this projection position;
                     # a later accepted delete may already be the durable current head.
@@ -200,6 +240,16 @@ def project_notes_provenance(
                         conn=conn,
                         restore=member.routing_metadata.get("restore_intent") is True,
                     )
+            if (guarded_parent is not None and guarded_parent.object_id is not None
+                    and guarded_mutation is not None and guarded_mutation.after is not None):
+                guarded_mutation.after(conn, guarded_parent.object_id)
+    except ResearchNoteMembershipConflict:
+        if guarded_parent is None or guarded_parent.server_cursor is None:
+            raise
+        store.mark_envelope_apply_status(
+            guarded_parent.server_cursor, apply_status="conflict", apply_error_code="research_note_membership_changed"
+        )
+        return MaterializationResult(status="conflict", error_code="research_note_membership_changed")
     except SyncNoteAlreadyExistsError as exc:
         for _, projected_state in pending:
             store.mark_envelope_apply_status(
@@ -207,7 +257,29 @@ def project_notes_provenance(
                 apply_error_code=exc.error_code, apply_error_message="Note already exists.",
             )
         return MaterializationResult(status="conflict", error_code=exc.error_code, message="Note already exists.")
-    except Exception:  # noqa: BLE001 - product rollback is replayable, never expose source bytes.
+    except Exception as exc:  # noqa: BLE001 - product rollback is replayable, never expose source bytes.
+        if (
+            isinstance(exc, ConflictError)
+            and member.domain == "notes.note"
+            and member.object_id is not None
+            and member.device_id == "server-origin"
+            and member.routing_metadata.get("source") == NOTES_WIKILINK_REWRITE_SOURCE
+        ):
+            conflict = _conflict_result(
+                reason="product_version_changed", envelope=member,
+                current_state=store.get_object_state(member.dataset_id, member.domain, member.object_id),
+            )
+            conflict.metadata["expected_product_version"] = member.routing_metadata.get(
+                NOTES_EXPECTED_PRODUCT_VERSION_KEY
+            )
+            for _, failed_state in pending:
+                store.mark_envelope_apply_status(
+                    failed_state.latest_server_cursor,
+                    apply_status="conflict",
+                    apply_error_code="whole_object_conflict",
+                    apply_error_message=conflict.message,
+                )
+            return conflict
         for _, projected_state in pending:
             store.mark_envelope_apply_status(
                 projected_state.latest_server_cursor,
@@ -403,13 +475,6 @@ def ensure_notes_provenance_ready(
             raise SyncStoreError("notes_provenance_bootstrap_source_invalid")
         return note
 
-    def core_payload(note: Mapping[str, object]) -> dict:
-        return dict(
-            validate_notes_note_upsert_payload(
-                {key: note.get(key) for key in ("title", "content", "conversation_id", "message_id")}
-            )
-        )
-
     def verified(envelope: SyncEnvelope | SyncEnvelopeCreate) -> bool:
         return notes_provenance_bootstrap_matches_source(note_db, envelope)
 
@@ -477,7 +542,7 @@ def ensure_notes_provenance_ready(
                         domain="notes.note",
                         operation="tombstone" if note["deleted"] else "upsert",
                         object_id=note_id,
-                        payload=core_payload(note),
+                        payload=source_note_payload(note),
                         object_revision=note["version"],
                         routing_metadata=routing,
                     )
@@ -487,7 +552,7 @@ def ensure_notes_provenance_ready(
                 or parent.operation != ("tombstone" if note["deleted"] else "upsert")
                 or (
                     parent.operation == "upsert"
-                    and parent.payload_hash != canonical_payload_hash(core_payload(note))[0]
+                    and parent.payload_hash != canonical_payload_hash(source_note_payload(note))[0]
                 )
             ):
                 raise SyncStoreError("notes_provenance_bootstrap_parent_changed")

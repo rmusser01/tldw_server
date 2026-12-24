@@ -338,7 +338,7 @@ describe("PlaygroundContextRail first-slice controls", () => {
       },
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Clear prompt" }));
+    fireEvent.click(screen.getByRole("button", { name: "Clear instructions" }));
     fireEvent.click(
       screen.getByRole("button", { name: "Add sources from Search & Context" }),
     );
@@ -474,7 +474,7 @@ describe("PlaygroundContextRail first-slice controls", () => {
       screen.getByRole("button", { name: "Select a prompt" }),
     ).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Clear prompt" }));
+    fireEvent.click(screen.getByRole("button", { name: "Clear instructions" }));
 
     expect(props.onClearPrompt).toHaveBeenCalledTimes(1);
     expect(props.onClearFiles).not.toHaveBeenCalled();

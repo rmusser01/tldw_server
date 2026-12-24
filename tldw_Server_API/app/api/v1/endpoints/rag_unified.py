@@ -798,21 +798,23 @@ def _build_source_health_source_sets(
     )
 
 
-from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS, PLATFORM_ADMIN_ROLES
-from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
+import tldw_Server_API.app.api.v1.API_Deps.billing_deps as _billing_deps
 import tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps as _ChaCha_Notes_DB_Deps
 import tldw_Server_API.app.api.v1.API_Deps.DB_Deps as _DB_Deps
 import tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps as _Prompts_DB_Deps
-import tldw_Server_API.app.api.v1.API_Deps.billing_deps as _billing_deps
+import tldw_Server_API.app.core.config as _config
 import tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime as _provider_credential_runtime
 import tldw_Server_API.app.core.RAG.rag_service.agentic_chunker as _agentic_chunker
 import tldw_Server_API.app.core.RAG.rag_service.analytics_system as _analytics_system
 import tldw_Server_API.app.core.RAG.rag_service.response_mapping as _response_mapping
 import tldw_Server_API.app.core.RAG.rag_service.streaming_executor as _streaming_executor
 import tldw_Server_API.app.core.RAG.rag_service.unified_pipeline as _unified_pipeline
-import tldw_Server_API.app.core.config as _config
+from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesPublicationRoute
+from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS, PLATFORM_ADMIN_ROLES
+from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
+from tldw_Server_API.app.core.DB_Management.notes_purge_exports import owner_epoch as _notes_deletion_epoch
 
-router = APIRouter(prefix="/api/v1/rag", tags=["rag-unified"])
+router = APIRouter(prefix="/api/v1/rag", tags=["rag-unified"], route_class=NotesPublicationRoute)
 
 # Use central limiter instance for consistency across the app
 
@@ -887,7 +889,6 @@ async def rag_ablate(
 
         common = {
             "query": request.query,
-            "user_id": owner,
             "sources": ["media_db"],
             "media_db_path": db_paths["media_db_path"],
             "notes_db_path": db_paths["notes_db_path"],
@@ -906,7 +907,9 @@ async def rag_ablate(
 
         runs = []
 
-        r1 = await _unified_pipeline.run_rag_pipeline(_unified_pipeline.RagRunConfig.from_kwargs(**common, enable_reranking=False))
+        r1 = await _unified_pipeline.run_rag_pipeline(_unified_pipeline.RagRunConfig.from_kwargs(
+            **common, user_id=owner, enable_reranking=False,
+        ))
         runs.append({
             "label": "baseline",
             "result": _response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(r1)),
@@ -914,6 +917,7 @@ async def rag_ablate(
 
         r2 = await _unified_pipeline.run_rag_pipeline(_unified_pipeline.RagRunConfig.from_kwargs(
             **common,
+            user_id=owner,
             enable_reranking=True,
             reranking_strategy=request.reranking_strategy,
         ))
@@ -922,6 +926,22 @@ async def rag_ablate(
             "result": _response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(r2)),
         })
 
+        agentic_request = ResolvedRAGRequest(
+            query=request.query,
+            strategy="agentic",
+            payload={
+                "query": request.query,
+                "sources": common["sources"],
+                "search_mode": request.search_mode,
+                "top_k": request.top_k,
+                "min_score": 0.0,
+                "index_namespace": None,
+            },
+            index_namespace=None,
+            rag_profile=None,
+            user_id=owner,
+            feedback_user_id=owner,
+        )
         a_cfg = AgenticConfig(
             top_k_docs=request.agentic_top_k_docs,
             window_chars=request.agentic_window_chars,
@@ -934,6 +954,7 @@ async def rag_ablate(
         )
         r3 = await _agentic_chunker.agentic_rag_pipeline(
             **common,
+            resolved_request=agentic_request,
             agentic=a_cfg,
             enable_citations=False,
         )
@@ -955,6 +976,7 @@ async def rag_ablate(
         )
         r4 = await _agentic_chunker.agentic_rag_pipeline(
             **common,
+            resolved_request=agentic_request,
             agentic=a_cfg_strict,
             enable_citations=False,
         )
@@ -1669,9 +1691,17 @@ async def rag_implicit_feedback(
             message_id=request.message_id,
             dwell_ms=request.dwell_ms,
         )
-    except Exception as e:  # noqa: BLE001 - feedback should surface as 400
-        logger.warning(f"Failed to record implicit feedback: {e}")
-        raise HTTPException(status_code=400, detail="Could not record feedback") from e
+    except _analytics_system.PersonalizationPersistenceError:
+        raise_detached_error(
+            HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Could not save personalization feedback",
+                headers={"Retry-After": "1"},
+            )
+        )
+    except Exception:  # noqa: BLE001 - expose only a detached, bounded failure
+        logger.warning("Failed to record implicit feedback")
+        raise_detached_error(HTTPException(status_code=400, detail="Could not record feedback"))
     else:
         return {"ok": True}
 
@@ -1782,6 +1812,10 @@ async def unified_batch_endpoint(
             checkpoint_config["queries"] = list(request.queries)
             checkpoint_config["max_concurrent"] = request.max_concurrent
             checkpoint_metadata = _checkpoint_creation_metadata(credential_scope)
+            if any(source in {"notes", "sql"} for source in (request.sources or ())):
+                deletion_epoch = await asyncio.to_thread(_notes_deletion_epoch, str(current_user.id))
+                if deletion_epoch is not None:
+                    checkpoint_metadata["notes_deletion_epoch"] = deletion_epoch
             checkpoint_state = checkpoint_manager.create(
                 "rag_batch",
                 total_items=len(request.queries or []),
@@ -2042,6 +2076,10 @@ async def resume_batch_endpoint(
             checkpoint,
             principal,
         )
+        if any(source in {"notes", "sql"} for source in (checkpoint.config.get("sources") or ())):
+            deletion_epoch = await asyncio.to_thread(_notes_deletion_epoch, str(credential_scope[0]))
+            if deletion_epoch != (checkpoint.metadata or {}).get("notes_deletion_epoch"):
+                raise HTTPException(status_code=409, detail="Restart Notes retrieval after permanent deletion.")
 
         if checkpoint.is_complete:
             return UnifiedBatchResponse(

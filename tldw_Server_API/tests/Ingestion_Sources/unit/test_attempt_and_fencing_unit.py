@@ -359,13 +359,15 @@ async def test_postgres_source_locks_use_for_update_without_pk_churn_and_consist
 
     assert not any("UPDATE ingestion_source_state" in sql for sql, _ in pg_queries)
     lock_queries = [sql for sql, _ in pg_queries if "FOR UPDATE" in sql]
-    assert len(lock_queries) == 2
-    # Both lock helpers lock ingestion_source_state FOR UPDATE first (consistent single-table lock order).
+    assert len(lock_queries) == 3
+    # Both lock helpers lock ingestion_source_state FOR UPDATE first (consistent state -> source lock order).
     assert lock_queries[0] == "SELECT active_job_id FROM ingestion_source_state WHERE source_id = $1 FOR UPDATE"
     assert lock_queries[1] == (
         "SELECT source_id FROM ingestion_source_state WHERE source_id = $1 "
         "AND EXISTS (SELECT 1 FROM ingestion_sources WHERE id = $2 AND user_id = $3) FOR UPDATE"
     )
+    # Archive publication then locks only the source row, serializing with owner disable.
+    assert lock_queries[2].rstrip().endswith("FOR UPDATE OF s")
 
 
 @pytest.mark.parametrize("highlight_fails", [False, True])

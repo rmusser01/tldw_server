@@ -12,55 +12,16 @@ message and the owner (§5.2, Q8; #3198).
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError
 
-from .models import normalize_sync_timestamp
+from .chat_first_link import conversation_payload as conversation_sync_payload
+from .chat_first_link import message_payload as message_sync_payload
 from .server_origin import AppliedServerOriginObject
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
-
-
-def conversation_sync_payload(row: Mapping[str, Any]) -> dict[str, object]:
-    """Return the ``chat.conversation`` upsert payload of a stored chat row."""
-    return {
-        "title": row.get("title"),
-        "root_id": row.get("root_id") or row.get("id"),
-        "assistant_kind": row.get("assistant_kind"),
-        "assistant_id": row.get("assistant_id"),
-        "character_id": row.get("character_id"),
-        "persona_memory_mode": row.get("persona_memory_mode"),
-        "state": row.get("state"),
-        "topic_label": row.get("topic_label"),
-        "cluster_id": row.get("cluster_id"),
-        "source": row.get("source"),
-        "external_ref": row.get("external_ref"),
-        "rating": row.get("rating"),
-        "client_id": row.get("client_id"),
-        "scope_type": row.get("scope_type") or "global",
-        "workspace_id": row.get("workspace_id"),
-    }
-
-
-def message_sync_payload(row: Mapping[str, Any], owner_id: str) -> dict[str, object]:
-    """Return the ``chat.message`` append payload of a stored message row.
-
-    It has the fields of a Sync-routed append. Owner-only history provenance
-    is not part of it, and neither are image bytes: a message is published as
-    its stored text (owner decision 34).
-    """
-    timestamp = row.get("timestamp")
-    return {
-        "conversation_id": str(row["conversation_id"]),
-        "parent_message_id": row.get("parent_message_id"),
-        "sender": row["sender"],
-        "content": row.get("content") or "",
-        "timestamp": timestamp if isinstance(timestamp, str) else normalize_sync_timestamp(timestamp),
-        "client_id": owner_id,
-    }
 
 
 def applied_message_object(db: CharactersRAGDB, message_id: str, owner_id: str) -> AppliedServerOriginObject:

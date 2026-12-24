@@ -5,8 +5,9 @@ import hashlib
 import json
 import os
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
 from functools import partial
 from time import monotonic as _vision_cache_time
 from typing import Any, Optional
@@ -15,10 +16,22 @@ from urllib.parse import urljoin, urlparse
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from loguru import logger
 
+import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
+import tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps as _usage_quota_deps
+import tldw_Server_API.app.core.config as _config
+import tldw_Server_API.app.core.config_llm_providers as _config_llm_providers
+import tldw_Server_API.app.core.Image_Generation.listing as _listing
 import tldw_Server_API.app.core.LLM_Calls.adapter_registry as llm_adapter_registry
+import tldw_Server_API.app.core.LLM_Calls.provider_model_inventory as _provider_model_inventory
+import tldw_Server_API.app.core.LLM_Calls.provider_readiness as __provider_readiness
+import tldw_Server_API.app.core.LLM_Calls.tokenizer_resolver as _tokenizer_resolver
+import tldw_Server_API.app.core.Provider_Credentials.byok_runtime as _byok_runtime
+import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as _llm_provider_overrides
+import tldw_Server_API.app.core.Usage.pricing_catalog as _pricing_catalog
+import tldw_Server_API.app.core.Utils.egress as _egress
 from tldw_Server_API.app.core.Chat.provider_manager import get_provider_manager
 from tldw_Server_API.app.core.config_llm_providers import (
-    ALL_SUPPORTED_PROVIDER_NAMES_LIST,
+    ALL_SUPPORTED_PROVIDER_NAMES_LIST as ALL_SUPPORTED_PROVIDER_NAMES_LIST,
 )
 from tldw_Server_API.app.core.custom_openai_providers import (
     custom_openai_config_option_names,
@@ -85,24 +98,14 @@ from tldw_Server_API.app.core.Security.egress import (
     ConfiguredEndpointScope,
     URLPolicyResult,
 )
-import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
-import tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps as _usage_quota_deps
-import tldw_Server_API.app.core.Image_Generation.listing as _listing
-import tldw_Server_API.app.core.LLM_Calls.provider_model_inventory as _provider_model_inventory
-import tldw_Server_API.app.core.LLM_Calls.provider_readiness as __provider_readiness
-import tldw_Server_API.app.core.LLM_Calls.tokenizer_resolver as _tokenizer_resolver
-import tldw_Server_API.app.core.Provider_Credentials.byok_runtime as _byok_runtime
-import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as _llm_provider_overrides
-import tldw_Server_API.app.core.Usage.pricing_catalog as _pricing_catalog
-import tldw_Server_API.app.core.Utils.egress as _egress
-import tldw_Server_API.app.core.config as _config
-import tldw_Server_API.app.core.config_llm_providers as _config_llm_providers
 
 #######################################################################################################################
 #
 # Functions:
 
 router = APIRouter()
+
+_CATALOG_CREDENTIAL_STORE_UNAVAILABLE = "credential_store_unavailable"
 
 _LLM_PROVIDERS_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -319,7 +322,7 @@ def _discover_llamacpp_vision(
     return confirmed
 
 
-def _dedupe_preserve_order(values: list[str]) -> list[str]:
+def _dedupe_preserve_order(values: Sequence[str]) -> list[str]:
     seen = set()
     ordered: list[str] = []
     for v in values:
@@ -906,6 +909,14 @@ def _unavailable_provider_listing() -> dict[str, Any]:
     }
 
 
+def _configured_provider_count(providers: list[dict[str, Any]]) -> int:
+    """Exclude disabled and catalog-only entries, including during local fallback."""
+    return sum(
+        1 for provider in providers
+        if provider.get("is_configured") and provider.get("readiness_reason_code") != "provider_disabled"
+    )
+
+
 def _finalize_provider_listing(
     config_parser: configparser.ConfigParser,
     providers: list[dict[str, Any]],
@@ -924,10 +935,7 @@ def _finalize_provider_listing(
         'default_provider': (
             None if _normalize_catalog_provider_for_chat(default_api) in invalid_configured_providers else default_api
         ),
-        'total_configured': sum(
-            1 for provider in providers
-            if provider['is_configured'] and provider['readiness_reason_code'] != 'provider_disabled'
-        ),
+        'total_configured': _configured_provider_count(providers),
     }
     if warnings:
         listing['warnings'] = warnings
@@ -939,51 +947,85 @@ def _finalize_provider_listing(
             listing['providers'] = []
             listing['error'] = 'No configured provider has valid generation settings.'
     if not commercial_listings_available:
-        listing['error'] = 'Provider credential store is unavailable.'
+        return _local_only_provider_listing(listing)
     return listing
+
+
+def _local_only_provider_listing(listing: dict[str, Any]) -> dict[str, Any]:
+    """Keep local discovery available when cloud credential policy cannot be verified."""
+    providers = [
+        entry
+        for entry in listing.get("providers", [])
+        if isinstance(entry, dict) and entry.get("type") == "local"
+    ]
+    return {
+        **listing,
+        "providers": providers,
+        "total_configured": _configured_provider_count(providers),
+        "default_provider": next(
+            (entry["name"] for entry in providers if entry.get("name") == listing.get("default_provider")),
+            None,
+        ),
+        "error": "Provider credential store is unavailable.",
+        "error_code": _CATALOG_CREDENTIAL_STORE_UNAVAILABLE,
+    }
+
+
+@dataclass(frozen=True, repr=False)
+class _ProviderListingCredentials:
+    """Credential state for one provider discovery call."""
+
+    own_keys: Mapping[str, Any] | None = None
+    local_only: bool = False
 
 
 def get_configured_providers(
     include_deprecated: bool = False,
     refresh_openrouter: bool = False,
-    own_keys: Mapping[str, Any] | None = None,
+    credentials: _ProviderListingCredentials = _ProviderListingCredentials(),
 ) -> dict[str, Any]:
     """
     Get list of configured LLM providers with their models from the config file.
 
-    ``own_keys`` (provider -> the requesting user's own-key handle) lists each of those commercial providers on
-    that key instead of the server's (TASK-15583). Returns a dictionary containing provider information.
+    List commercial providers on the requesting user's own key where available.
+    Use local-only discovery when the caller already knows the credential store is unavailable.
     """
     try:
         config_parser = _config.load_comprehensive_config()
-        try:
-            provider_overrides = _llm_provider_overrides.get_llm_provider_overrides_snapshot()
-            credential_store_available = True
-        except ByokResolutionError:
-            provider_overrides, credential_store_available = {}, False
+        provider_overrides = {}
+        local_only = credentials.local_only
+        if not local_only:
+            try:
+                provider_overrides = _llm_provider_overrides.get_llm_provider_overrides_snapshot()
+            except ByokResolutionError:
+                local_only = True
         runtime_context = _build_runtime_context(config_parser)
         providers = []
         warnings: list[str] = []
         invalid_configured_providers: set[str] = set()
 
-        # Check if we have the required sections or env-only custom OpenAI config
+        # MLX and custom OpenAI providers can be configured without API sections.
+        mlx_env_model = os.getenv("MLX_MODEL_PATH", "").strip()
         has_env_custom_openai = any(
             has_custom_openai_env_configuration(provider_name)
             for provider_name in iter_custom_openai_provider_names()
         )
         if (
-            not config_parser.has_section('API')
-            and not config_parser.has_section('Local-API')
+            not config_parser.has_section("API")
+            and not config_parser.has_section("Local-API")
             and not has_env_custom_openai
+            and not mlx_env_model
+            and not resolve_provider_model_value("mlx", config_parser, "MLX", "mlx_model_path")
             and not provider_overrides
         ):
             logger.warning("No API or Local-API sections found in config")
-            return {
+            empty_listing: dict[str, Any] = {
                 'providers': [],
                 'default_provider': None,
                 'total_configured': 0,
                 'message': 'No API configuration sections found in config.txt'
             }
+            return _local_only_provider_listing(empty_listing) if local_only else empty_listing
 
         try:
             api_keys_by_provider = _config_llm_providers.get_api_keys()
@@ -1255,9 +1297,9 @@ def get_configured_providers(
         commercial_listings = (
             _resolve_commercial_listings(
                 provider_mappings, config_parser, api_keys_by_provider, provider_overrides, refresh_openrouter,
-                own_keys,
+                credentials.own_keys,
             )
-            if credential_store_available else None
+            if not local_only else None
         )
         if commercial_listings is None:
             logger.error("Provider credential store is unavailable; listing local providers only")
@@ -1328,11 +1370,8 @@ def get_configured_providers(
             if model_value:
                 models = parse_model_string(model_value)
             # Env-based model path for MLX when no config section is present
-            if provider_name == "mlx" and not models:
-                env_model = os.getenv("MLX_MODEL_PATH", "")
-                if env_model:
-                    models = parse_model_string(env_model)
-                    is_configured = True
+            if provider_name == "mlx" and not models and mlx_env_model:
+                models = parse_model_string(mlx_env_model)
             if provider_name == "mlx" and models and not is_configured:
                 is_configured = True
             configured_model_names = {str(m).strip() for m in models if str(m).strip()}
@@ -1351,6 +1390,8 @@ def get_configured_providers(
                 )
             elif provider_info['type'] == 'commercial':
                 models = _with_pricing_models(provider_name, models)
+            # Ollama can only run installed models. A configured name does not prove installation.
+            probe_endpoint = endpoint_probe_enabled or provider_name == "ollama"
             should_discover = (
                 provider_info['type'] == 'local'
                 and is_configured
@@ -1359,7 +1400,7 @@ def get_configured_providers(
                 and endpoint_policy is not None
                 and endpoint_policy.allowed
                 and bool(provider_info.get('model_discovery'))
-                and (not models or endpoint_probe_enabled)
+                and (not models or probe_endpoint)
             )
             if should_discover:
                 discovery_result = _coerce_model_discovery_result(
@@ -1373,7 +1414,8 @@ def get_configured_providers(
                 )
                 if discovery_result.status == "ready":
                     models = _dedupe_preserve_order(
-                        [*models, *discovery_result.models]
+                        discovery_result.models if provider_name == "ollama"
+                        else [*models, *discovery_result.models]
                     )
 
             provider_readiness = __provider_readiness.provider_readiness(
@@ -1396,7 +1438,7 @@ def get_configured_providers(
                 endpoint_policy=endpoint_policy,
                 discovery_result=discovery_result,
                 has_explicit_models=bool(configured_model_names),
-                endpoint_probe_enabled=endpoint_probe_enabled,
+                endpoint_probe_enabled=probe_endpoint,
             )
 
             # Build models and metadata
@@ -1596,7 +1638,7 @@ def get_configured_providers(
 async def get_configured_providers_async(
     include_deprecated: bool = False,
     refresh_openrouter: bool = False,
-    own_keys: Mapping[str, Any] | None = None,
+    credentials: _ProviderListingCredentials = _ProviderListingCredentials(),
 ) -> dict[str, Any]:
     """Run provider discovery in a worker thread to avoid blocking the event loop."""
     loop = asyncio.get_running_loop()
@@ -1606,7 +1648,7 @@ async def get_configured_providers_async(
             get_configured_providers,
             include_deprecated=include_deprecated,
             refresh_openrouter=refresh_openrouter,
-            own_keys=own_keys,
+            credentials=credentials,
         ),
     )
 
@@ -1902,9 +1944,11 @@ async def _users_listing(user_id: Any, **options: Any) -> dict[str, Any]:
     try:
         return await _build_users_listing(user_id, **options)
     except ByokResolutionError as exc:
-        if exc.code != "credential_store_unavailable":
+        if exc.code != _CATALOG_CREDENTIAL_STORE_UNAVAILABLE:
             raise
-        return _unavailable_provider_listing()
+        return await get_configured_providers_async(
+            **options, credentials=_ProviderListingCredentials(local_only=True),
+        )
 
 
 async def _build_users_listing(user_id: Any, **options: Any) -> dict[str, Any]:
@@ -1926,23 +1970,31 @@ async def _build_users_listing(user_id: Any, **options: Any) -> dict[str, Any]:
                 snapshot = _llm_provider_overrides.capture_provider_override_call_snapshot(provider)
                 disabled = snapshot.policy_error(None, allowlist=False) is not None
             except _LLM_PROVIDERS_NONCRITICAL_EXCEPTIONS:
-                disabled = True  # a store outage lists nothing on a user's key; the server's listing handles it
+                disabled = True
             if disabled:
                 continue  # a disabled provider's stored key is never touched (a lookup can refresh an OAuth token)
             handle = await _usage_quota_deps.users_own_key_credentials(user_id, provider, policy=False)
             if handle is not None:
                 own_keys[provider] = handle
-    listing = await get_configured_providers_async(**options, own_keys=own_keys)
-    if not own_keys:
-        return _llm_provider_overrides.apply_llm_provider_overrides_to_listing(listing)
-    providers: list[Any] = []
-    for entry in listing.get("providers", []):
-        if isinstance(entry, dict) and entry.get("name") in own_keys:
-            providers.append(_own_key_entry(entry))
-        else:
-            applied = _llm_provider_overrides.apply_llm_provider_overrides_to_listing({"providers": [entry]})
-            providers += applied["providers"]
-    return {**listing, "providers": providers}
+    listing = await get_configured_providers_async(
+        **options, credentials=_ProviderListingCredentials(own_keys=own_keys),
+    )
+    try:
+        if not own_keys:
+            return _llm_provider_overrides.apply_llm_provider_overrides_to_listing(listing)
+        providers: list[Any] = []
+        for entry in listing.get("providers", []):
+            if isinstance(entry, dict) and entry.get("name") in own_keys:
+                providers.append(_own_key_entry(entry))
+            else:
+                applied = _llm_provider_overrides.apply_llm_provider_overrides_to_listing({"providers": [entry]})
+                providers += applied["providers"]
+        return {**listing, "providers": providers}
+    except ByokResolutionError as error:
+        if error.code != _CATALOG_CREDENTIAL_STORE_UNAVAILABLE:
+            raise
+        logger.warning("Provider credential store became unavailable while publishing model discovery")
+        return _local_only_provider_listing(listing)
 
 
 #######################################################################################################################
@@ -2144,7 +2196,7 @@ async def get_models_metadata(
         return {
             'models': flattened,
             'total': len(flattened),
-            **{key: result[key] for key in ('error', 'warnings') if key in result},
+            **{key: result[key] for key in ('error', 'error_code', 'warnings') if key in result},
         }
     except _LLM_PROVIDERS_NONCRITICAL_EXCEPTIONS as e:
         logger.error("Error getting models metadata")

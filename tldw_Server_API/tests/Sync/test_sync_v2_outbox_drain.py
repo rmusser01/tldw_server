@@ -265,7 +265,7 @@ def test_the_payloads_are_the_ones_the_routed_builders_produce(
     for envelope in messages:
         stored = chacha_db.get_message_by_id(envelope.object_id)
         assert envelope.payload == message_sync_payload(stored, USER)
-        assert envelope.payload == _applied_message_object(chacha_db, envelope.object_id, USER).payload
+        assert envelope.payload == _applied_message_object(chacha_db, envelope.object_id, USER, _dataset_id(sync_service)).payload
     assert [item.payload["parent_message_id"] for item in messages] == [None, SYSTEM, QUESTION]
     assert [item.payload["sender"] for item in messages] == ["system", "user", "assistant"]
 
@@ -1553,3 +1553,21 @@ def test_another_owners_rows_are_not_drained(chacha_db: CharactersRAGDB, sync_se
     [theirs] = chacha_db.sync_outbox.list_pending("user-2", 10)
     assert (theirs["object_id"], theirs["attempts"]) == ("their-note", 0)
     assert _log(sync_service) == _published_turn()
+
+
+def test_chat_drain_is_independent_of_notes_home(chacha_db, sync_service, monkeypatch):
+    """A Notes ledger problem must neither block Chat nor bypass the Notes guard."""
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.Sync.v2.server_origin import default_dataset_object_head, default_dataset_object_state
+
+    def unavailable(*args):
+        raise RuntimeError("Notes home offline")
+
+    _save_turn(chacha_db)
+    monkeypatch.setattr(sync_service, "notes_deletion_home", SimpleNamespace(require_default_selection=unavailable))
+    assert _drain(chacha_db, sync_service) == _result(published=4)
+    for read in (default_dataset_object_head, default_dataset_object_state):
+        assert read(sync_service, user_id=USER, domain="chat.conversation", object_id=CHAT) is not None
+        with pytest.raises(RuntimeError, match="Notes home offline"):
+            read(sync_service, user_id=USER, domain="notes.note", object_id="note")

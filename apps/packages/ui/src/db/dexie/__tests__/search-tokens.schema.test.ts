@@ -77,7 +77,9 @@ describe("schema version 18 (fresh install declaration, WP-26/WP-27)", () => {
   it("declares version 18 and additive newer versions", () => {
     const { versionCalls, records } = constructCapturing()
     expect(versionCalls).toContain(18)
-    expect(Math.max(...versionCalls)).toBe(20)
+    expect(Math.max(...versionCalls)).toBe(21)
+    // v21 adds only each chat's tool state table.
+    expect(records[21]?.stores).toEqual({ chatToolStates: "history_id" })
     // Verify v20 Sync v2 tables include scopeKey for cross-account isolation
     const version20 = records[20]
     expect(version20?.stores?.syncConsentState).toContain("scopeKey")

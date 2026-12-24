@@ -4,6 +4,7 @@ from typing import Any
 
 import pytest
 
+from tldw_Server_API.app.core.Character_Chat.modules import persona_exemplar_embeddings
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
@@ -189,7 +190,8 @@ async def test_batch_create_rolls_back_duplicate_and_retries(exemplar_db, monkey
     payload = [CharacterExemplarIn(text=text) for text in ("One", "Two", "Three")]
     observed = []
     monkeypatch.setattr(
-        endpoint, "_sync_exemplar_embeddings_best_effort", lambda **kwargs: observed.append(kwargs["exemplars"])
+        persona_exemplar_embeddings, "upsert_character_exemplar_embeddings",
+        lambda **kwargs: observed.append(kwargs["exemplars"]),
     )
     with monkeypatch.context() as patch:
         duplicate_id = exemplar_db._generate_uuid()
@@ -219,3 +221,144 @@ def test_lexical_pages_break_equal_rank_and_time_ties_by_id(exemplar_db, monkeyp
         assert total == 3
         page_ids.append(page[0]["id"])
     assert page_ids == sorted(ids)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("filters", "eligible_supplements"),
+    [
+        ({}, ["emotion", "scenario", "rhetorical", "eligible"]),
+        ({"emotion": "happy"}, ["scenario", "rhetorical", "eligible"]),
+        ({"scenario": "debate"}, ["emotion", "rhetorical", "eligible"]),
+        ({"rhetorical": ["opener", "metaphor"]}, ["emotion", "scenario", "eligible"]),
+        ({"emotion": "happy", "scenario": "debate"}, ["rhetorical", "eligible"]),
+        ({"emotion": "happy", "rhetorical": ["opener", "metaphor"]}, ["scenario", "eligible"]),
+        ({"scenario": "debate", "rhetorical": ["opener", "metaphor"]}, ["emotion", "eligible"]),
+        ({"emotion": "happy", "scenario": "debate", "rhetorical": ["opener", "metaphor"]}, ["eligible"]),
+    ],
+    ids=["none", "emotion", "scenario", "rhetoric", "emotion-scenario", "emotion-rhetoric", "scenario-rhetoric", "all"],
+)
+async def test_hybrid_pages_rank_only_filter_eligible_exemplars(
+    exemplar_db: CharactersRAGDB, monkeypatch: pytest.MonkeyPatch, filters: dict, eligible_supplements: list[str]
+) -> None:
+    """An otherwise highest-scoring mismatch cannot displace eligible semantic or lexical hits."""
+    from tldw_Server_API.app.api.v1.endpoints import characters_endpoint as endpoint
+    from tldw_Server_API.app.api.v1.schemas.character_schemas import CharacterExemplarSearchRequest
+
+    character = exemplar_db.add_character_card({"name": "Hybrid owner"})
+    matching = {"emotion": "happy", "scenario": "debate", "rhetorical": ["opener", "metaphor"]}
+    overrides = {
+        "lexical": {"text": "Citrine archive"},
+        "eligible": {},
+        "emotion": {"emotion": "angry"},
+        "scenario": {"scenario": "small_talk"},
+        "rhetorical": {"rhetorical": ["opener"]},
+    }
+    ids = {
+        name: exemplar_db.add_character_exemplar(character, {"text": name, **matching, **fields})["id"]
+        for name, fields in overrides.items()
+    }
+    expected_ids = [ids[name] for name in [*eligible_supplements, "lexical"]]
+    if len(filters) == 3:
+        # Recent ineligible rows would fill an unfiltered two-row supplemental pool.
+        monkeypatch.setattr(persona_exemplar_embeddings, "HYBRID_CANDIDATE_CAP", 2)
+    scores = {
+        ids[name]: score
+        for name, score in (("emotion", 1.0), ("scenario", 0.99), ("rhetorical", 0.98), ("eligible", 0.97))
+    }
+    observed = set()
+
+    def score(_query: str, candidates: list[dict], **kwargs: Any) -> dict[str, float]:
+        observed.update(row["id"] for row in candidates)
+        return {row["id"]: scores.get(row["id"], 0.0) for row in candidates}
+
+    monkeypatch.setattr(persona_exemplar_embeddings, "score_exemplars_with_embeddings", score)
+    request = CharacterExemplarSearchRequest(query="Citrine", filter=filters, limit=1, use_embedding_scores=True)
+    for offset in range(len(expected_ids) + 1):
+        page = await endpoint.search_character_exemplars_endpoint(
+            request.model_copy(update={"offset": offset}), character, exemplar_db
+        )
+        assert page.total == len(expected_ids)
+        assert [row.id for row in page.items] == expected_ids[offset : offset + 1]
+        assert page.pagination.has_more == (offset + 1 < len(expected_ids))
+    assert observed == set(expected_ids)
+
+    monkeypatch.setattr(
+        persona_exemplar_embeddings, "score_exemplars_with_embeddings", lambda *args, **kwargs: {}
+    )
+    for offset in (0, 1):
+        page_request = request.model_copy(update={"offset": offset})
+        hybrid = await endpoint.search_character_exemplars_endpoint(page_request, character, exemplar_db)
+        lexical = await endpoint.search_character_exemplars_endpoint(
+            page_request.model_copy(update={"use_embedding_scores": False}), character, exemplar_db
+        )
+        assert hybrid == lexical
+        assert hybrid.total == 1
+
+
+@pytest.mark.parametrize("query", [None, "Citrine"])
+def test_rhetorical_pages_match_all_terms_before_count_and_offset(exemplar_db, monkeypatch, query):
+    """All requested terms must match, including when a tie spans multiple pages."""
+    character = exemplar_db.add_character_card({"name": "Rhetorical paging"})
+    monkeypatch.setattr(exemplar_db, "_get_current_utc_timestamp_iso", lambda: "2026-01-01T00:00:00Z")
+    tags = {
+        "d": ["Écho", "Opener", "extra"],
+        "c": ["opener", "opener"],
+        "b": ["OPENER", "écho"],
+        "a": [],
+    }
+    for item_id, values in tags.items():
+        exemplar_db.add_character_exemplar(character, {"id": item_id, "text": "Citrine", "rhetorical": values})
+
+    for requested in ([], [" ", ""], ["Opener"], [" opener ", "ÉCHO", "opener"], ["missing"]):
+        required = {term.strip().lower() for term in requested if term.strip()}
+        expected = sorted(key for key, values in tags.items() if required <= {v.lower() for v in values})
+        for offset in range(len(expected) + 2):
+            rows, total = exemplar_db.search_character_exemplars(
+                character, query=query, rhetorical=requested, limit=1, offset=offset
+            )
+            assert total == len(expected)
+            assert [row["id"] for row in rows] == expected[offset : offset + 1]
+            if rows:
+                assert rows[0]["rhetorical"] == tags[rows[0]["id"]]
+
+
+def test_exemplar_page_fetches_only_requested_full_rows(exemplar_db, monkeypatch):
+    """A strong early lexical hit outranks later matches without transferring the pool."""
+    character = exemplar_db.add_character_card({"name": "Bounded exemplar read"})
+    with exemplar_db.transaction():
+        best = exemplar_db.add_character_exemplar(character, {"text": "Citrine " * 10, "rhetorical": ["opener"]})
+        for _ in range(100):
+            exemplar_db.add_character_exemplar(character, {"text": "Citrine archive", "rhetorical": ["opener"]})
+
+    execute = exemplar_db.execute_query
+    fetched = []
+
+    class ObservedCursor:
+        def __init__(self, cursor):
+            self.cursor = cursor
+
+        def fetchall(self):
+            rows = self.cursor.fetchall()
+            fetched.extend(row["id"] for row in map(dict, rows) if "text" in row and row["id"] is not None)
+            return rows
+
+    monkeypatch.setattr(exemplar_db, "execute_query", lambda *a, **kw: ObservedCursor(execute(*a, **kw)))
+    for query in ("Citrine", None):
+        for rhetorical in ([], ["OPENER"]):
+            fetched.clear()
+            rows, total = exemplar_db.search_character_exemplars(character, query=query, rhetorical=rhetorical, limit=1)
+            assert total == 101
+            assert len(rows) == 1
+            if query:
+                assert rows[0]["id"] == best["id"]
+                score = "rank" if exemplar_db.backend_type.value == "postgresql" else "bm25_score"
+                assert isinstance(rows[0][score], float)
+            assert fetched == [rows[0]["id"]]
+
+
+def test_exemplar_page_past_backend_integer_limit_still_reports_total(exemplar_db):
+    """The public offset is nonnegative but has no 64-bit maximum."""
+    character = exemplar_db.add_character_card({"name": "Large offset"})
+    exemplar_db.add_character_exemplar(character, {"text": "Citrine"})
+    assert exemplar_db.search_character_exemplars(character, offset=2**63) == ([], 1)

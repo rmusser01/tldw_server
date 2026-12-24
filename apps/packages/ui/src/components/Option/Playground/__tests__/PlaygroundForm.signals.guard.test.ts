@@ -153,4 +153,27 @@ describe("PlaygroundForm signal surface guard", () => {
     expect(characterStarterBlock).toContain('source: "playground-starter"')
     expect(characterStarterBlock).not.toContain("setOpenActorSettings(true)")
   })
+
+  it("doesn't store whether Search & Context is open", () => {
+    const srcRoot = path.resolve(__dirname, "../../../..")
+    const offenders: string[] = []
+    const scan = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name)
+        if (entry.isDirectory()) {
+          if (entry.name !== "__tests__" && entry.name !== "node_modules") scan(full)
+        } else if (/\.(ts|tsx)$/.test(entry.name) && fs.readFileSync(full, "utf8").includes('"playgroundKnowledgeSearchOpen"')) {
+          offenders.push(path.relative(srcRoot, full))
+        }
+      }
+    }
+    scan(srcRoot)
+    expect(offenders).toEqual([])
+  })
+
+  it("loads MCP tools while the menu is open or a choice other than Off is saved", () => {
+    const form = fs.readFileSync(path.resolve(__dirname, "../PlaygroundForm.tsx"), "utf8")
+    expect(form).toMatch(/const mcpToolsWanted = mcpSettingsOpen \|\| mcpPopoverOpen \|\| toolChoice !== "none";/)
+    expect(form).toContain('setOptionalPanelVisible("mcp-tools", mcpToolsWanted);')
+  })
 })

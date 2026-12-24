@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   deriveRolePlayState,
-  getDefaultRolePlayGenerationStyle,
   type RolePlayTemplateMetadata,
 } from "../role-play-state";
 
@@ -142,13 +141,6 @@ describe("deriveRolePlayState", () => {
     expect(state.generationStyle).toEqual({
       key: "creative",
       label: "Creative",
-    });
-  });
-
-  it("centralizes generation style reset on Balanced", () => {
-    expect(getDefaultRolePlayGenerationStyle()).toEqual({
-      key: "balanced",
-      label: "Balanced",
     });
   });
 

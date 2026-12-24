@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from datetime import datetime, timezone
+from time import monotonic
 from typing import Any
 
 from loguru import logger
@@ -44,15 +45,18 @@ from tldw_Server_API.app.core.Jobs.operations.contracts import (
     is_admin_webhook_delivery_queue,
     prepared_disposition_fingerprint,
 )
+from tldw_Server_API.app.core.Utils.jobs_errors import JobClaimRolledBack
 
 from .admission import _read_committed_quota_transaction
 
 try:
-    import psycopg as _psycopg  # type: ignore
+    import psycopg as _psycopg
 except ImportError:  # pragma: no cover - optional dependency path
     _PG_ERRORS = ()
+    _PG_CLAIM_TIMEOUTS: tuple[type[Exception], ...] = ()
 else:
     _PG_ERRORS: tuple[type[BaseException], ...] = (_psycopg.Error,)
+    _PG_CLAIM_TIMEOUTS = (_psycopg.errors.LockNotAvailable, _psycopg.errors.QueryCanceled)
 
 
 _COUNTER_NONCRITICAL_ERRORS: tuple[type[BaseException], ...] = (
@@ -137,30 +141,27 @@ _RENEW_SQL_VARIANTS = {
     ),
 }
 
-_RELEASE_SQL = (
-    "UPDATE jobs SET status = 'queued', available_at = NULL, leased_until = NULL, "
-    "worker_id = NULL, lease_id = NULL, acquired_at = NULL, started_at = NULL, "
-    "completion_token = NULL, updated_at = NOW() "
-    "WHERE id = %s AND status = 'processing' "
-    "RETURNING id, domain, queue, job_type, status, available_at, leased_until, "
+_RELEASE_UPDATE = (
+    "UPDATE jobs SET status = 'queued', available_at = clock_timestamp() + %s * INTERVAL '1 second', "
+    "leased_until = NULL, worker_id = NULL, lease_id = NULL, acquired_at = NULL, started_at = NULL, "
+    "completion_token = NULL, updated_at = NOW() WHERE id = %s AND status = 'processing'"
+)
+_RELEASE_RETURNING = (
+    " RETURNING id, domain, queue, job_type, status, available_at, leased_until, "
     "worker_id, lease_id, acquired_at, started_at, completion_token, updated_at"
 )
-
+_RELEASE_SQL = _RELEASE_UPDATE + _RELEASE_RETURNING
 _RELEASE_ENFORCED_SQL = (
-    "UPDATE jobs SET status = 'queued', available_at = NULL, leased_until = NULL, "
-    "worker_id = NULL, lease_id = NULL, acquired_at = NULL, started_at = NULL, "
-    "completion_token = NULL, updated_at = NOW() "
-    "WHERE id = %s AND status = 'processing' AND worker_id = %s AND lease_id = %s "
-    "RETURNING id, domain, queue, job_type, status, available_at, leased_until, "
-    "worker_id, lease_id, acquired_at, started_at, completion_token, updated_at"
+    _RELEASE_UPDATE + " AND worker_id = %s AND lease_id = %s"
+    " AND (%s = 0 OR leased_until > clock_timestamp())" + _RELEASE_RETURNING
 )
 
 _RELEASE_COUNTER_SQL = (
     "INSERT INTO job_counters(domain, queue, job_type, ready_count, scheduled_count, "
-    "processing_count, quarantined_count) VALUES(%s, %s, %s, 1, 0, 0, 0) "
+    "processing_count, quarantined_count) VALUES(%s, %s, %s, %s, %s, 0, 0) "
     "ON CONFLICT (domain, queue, job_type) DO UPDATE SET "
-    "ready_count = job_counters.ready_count + %s, "
-    "scheduled_count = job_counters.scheduled_count + %s, "
+    "ready_count = job_counters.ready_count + EXCLUDED.ready_count, "
+    "scheduled_count = job_counters.scheduled_count + EXCLUDED.scheduled_count, "
     "processing_count = GREATEST(job_counters.processing_count - 1, 0), "
     "updated_at = NOW()"
 )
@@ -223,6 +224,7 @@ def _renew_lease_statement(
     *,
     now: datetime,
     enrollment_column: bool = False,
+    require_unexpired: bool = False,
 ) -> tuple[str, tuple[Any, ...]]:
     """Build the PostgreSQL statement for one lease renewal attempt."""
 
@@ -230,13 +232,17 @@ def _renew_lease_statement(
     has_message = command.progress_message is not None
     sql = _RENEW_SQL_VARIANTS[(command.enforce, has_percent, has_message)]
     params: list[Any] = [now, now, command.seconds]
-    if enrollment_column:
+    if require_unexpired:
+        sql = "UPDATE jobs SET leased_until = GREATEST(leased_until, clock_timestamp() + %s * interval '1 second')"
+        params = [command.seconds]
+    elif enrollment_column:
         sql = (
             "UPDATE jobs SET leased_until = CASE WHEN workflow_capability_version IS NULL THEN "
             "GREATEST(COALESCE(leased_until, %s), %s + (%s || ' seconds')::interval) "
             "ELSE GREATEST(leased_until,clock_timestamp()+%s*interval '1 second') END"
         )
         params.append(command.seconds)
+    if enrollment_column or require_unexpired:
         if has_percent:
             sql += ", progress_percent = %s"
         if has_message:
@@ -258,10 +264,20 @@ def _renew_lease_statement(
             " AND (workflow_capability_version IS NULL OR (workflow_capability_version=1 "
             "AND worker_id=%s AND lease_id=%s AND worker_id<>'' AND lease_id<>'' "
             "AND leased_until>clock_timestamp())) "
-            "RETURNING id, leased_until, progress_percent, progress_message"
         )
         params.extend((command.worker_id, command.lease_id))
+    if require_unexpired:
+        sql += " AND leased_until > clock_timestamp()"
+    if enrollment_column or require_unexpired:
+        sql += " RETURNING id, leased_until, progress_percent, progress_message"
     return sql, tuple(params)
+
+
+def _observed_lease_deadline(cur: Any, leased_until: datetime) -> float:
+    """Translate database remaining time into a conservative local deadline."""
+    started = monotonic()
+    cur.execute("SELECT EXTRACT(EPOCH FROM (%s::timestamptz - clock_timestamp())) AS remaining", (leased_until,))
+    return started + float(cur.fetchone()["remaining"])
 
 
 def renew_lease(
@@ -270,6 +286,7 @@ def renew_lease(
     *,
     command: RenewLeaseCommand,
     now: datetime,
+    require_unexpired: bool = False,
 ) -> LifecycleResult:
     """Renew one processing Postgres job lease without shortening it."""
 
@@ -282,8 +299,23 @@ def renew_lease(
                 command,
                 now=now,
                 enrollment_column=enrollment_column,
+                require_unexpired=require_unexpired,
             )
-            if enrollment_column:
+            if require_unexpired:
+                # Evaluate the expiry predicate after acquiring the same lease's row lock.
+                cur.execute(
+                    "SELECT id FROM jobs WHERE id=%s AND worker_id=%s AND lease_id=%s FOR UPDATE",
+                    (command.job_id, command.worker_id, command.lease_id),
+                )
+                if cur.fetchone() is None:
+                    return _classify_lifecycle_no_transition(
+                        cur,
+                        job_id=command.job_id,
+                        enforce=command.enforce,
+                        worker_id=command.worker_id,
+                        lease_id=command.lease_id,
+                    )
+            elif enrollment_column:
                 # An UPDATE qual can run before waiting for an unchanged locked
                 # tuple. Obtain enrolled authority's lock before checking time.
                 cur.execute(
@@ -300,7 +332,10 @@ def renew_lease(
                     worker_id=command.worker_id,
                     lease_id=command.lease_id,
                 )
-            return LifecycleResult.applied(row=dict(row))
+            renewed = dict(row)
+            if require_unexpired:
+                renewed["lease_deadline_monotonic"] = _observed_lease_deadline(cur, renewed["leased_until"])
+            return LifecycleResult.applied(row=renewed)
 
 
 def renew_leases_batch(
@@ -350,7 +385,7 @@ def release_job(
     counters_enabled: bool,
     clock: Callable[[], datetime] | None = None,
 ) -> LifecycleResult:
-    """Release one processing Postgres job back to the ready queue."""
+    """Release one processing Postgres job back to the queue at its next eligible time."""
 
     from ..resource import resource_mutation
 
@@ -397,13 +432,14 @@ def release_job(
                     row=current,
                 )
 
+            delay = command.delay_seconds or None
             if command.enforce:
                 cur.execute(
                     _RELEASE_ENFORCED_SQL,
-                    (command.job_id, command.worker_id, command.lease_id),
+                    (delay, command.job_id, command.worker_id, command.lease_id, command.delay_seconds),
                 )
             else:
-                cur.execute(_RELEASE_SQL, (command.job_id,))
+                cur.execute(_RELEASE_SQL, (delay, command.job_id))
             row = cur.fetchone()
             if row is None:
                 return _classify_lifecycle_no_transition(
@@ -421,8 +457,8 @@ def release_job(
                         released["domain"],
                         released["queue"],
                         released["job_type"],
-                        1,
-                        0,
+                        int(delay is None),
+                        int(delay is not None),
                     ),
                 )
             return LifecycleResult.applied(row=released)
@@ -553,6 +589,18 @@ def _bump_acquired_counters_best_effort(cur: Any, *, acquired: dict[str, Any]) -
         cur.execute("RELEASE SAVEPOINT jobs_acquire_counter_update")
 
 
+@contextmanager
+def _report_rolled_back_claim_timeout(conn: Any, *, enabled: bool) -> Iterator[None]:
+    """Report a statement timeout only after an explicit successful rollback."""
+    try:
+        yield
+    except _PG_CLAIM_TIMEOUTS as exc:
+        if not enabled:
+            raise
+        conn.rollback()
+        raise JobClaimRolledBack("PostgreSQL Jobs claim timed out and rolled back") from exc
+
+
 def acquire_job(
     conn: Any,
     cursor_factory: Callable[[Any], AbstractContextManager[Any]],
@@ -561,13 +609,18 @@ def acquire_job(
     counters_enabled: bool,
     now: datetime,
     decode_payload: Callable[..., Any] | None = None,
+    cooperative: bool = False,
 ) -> LifecycleResult:
     """Atomically acquire the next eligible Postgres job."""
 
     del now  # Postgres remains authoritative for lease and eligibility timestamps.
     quota_owner = command.owner_user_id if command.max_inflight_quota else None
     # After waiting for the owner lock, count leases committed by the previous worker.
-    with _read_committed_quota_transaction(conn, enabled=bool(quota_owner)), conn:
+    with (
+        _read_committed_quota_transaction(conn, enabled=bool(quota_owner)),
+        conn,
+        _report_rolled_back_claim_timeout(conn, enabled=cooperative),
+    ):
         with cursor_factory(conn) as cur:
             if quota_owner:
                 cur.execute(
@@ -604,6 +657,8 @@ def acquire_job(
             )
             if counters_enabled:
                 _bump_acquired_counters_best_effort(cur, acquired=acquired)
+            if cooperative:
+                acquired["lease_deadline_monotonic"] = _observed_lease_deadline(cur, acquired["leased_until"])
             return LifecycleResult.applied(row=acquired)
 
 

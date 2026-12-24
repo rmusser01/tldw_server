@@ -1,6 +1,7 @@
 import React from "react"
 import { Link } from "react-router-dom"
 import { useTranslation } from "react-i18next"
+import { useAntdMessage } from "@/hooks/useAntdMessage"
 import {
   Bell,
   ChevronRight,
@@ -29,6 +30,7 @@ export function AccountMenu({
   onRetryNotifications
 }: AccountMenuProps) {
   const { t } = useTranslation("option")
+  const message = useAntdMessage()
   const [user, setUser] = React.useState<UserInfo | null>(null)
   const [loading, setLoading] = React.useState(true)
   const [signingOut, setSigningOut] = React.useState(false)
@@ -69,7 +71,11 @@ export function AccountMenu({
     setSigningOut(true)
     setLogoutFailed(false)
     try {
-      await tldwAuth.logout()
+      const outcome = await tldwAuth.logout()
+      if (typeof outcome === "object") message.warning(t(
+        "settings:tldw.logout.speechPreferencesRetained",
+        "Signed out locally, but this browser could not clear your saved speech preferences. Sign in to the same account and try again."
+      ))
       if (currentRef.current) onClose()
     } catch {
       if (currentRef.current) setLogoutFailed(true)

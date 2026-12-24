@@ -810,6 +810,7 @@ vi.mock("@/components/Common/Settings/ActorPopout", () => ({
 }))
 
 vi.mock("@/services/tldw-server", () => ({
+  systemPromptForNonRagOption: vi.fn(async () => ""),
   defaultEmbeddingModelForRag: vi.fn(async () => "embedding"),
   fetchChatModels: vi.fn(async () => []),
   fetchImageModels: vi.fn(async () => [])

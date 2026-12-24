@@ -14,6 +14,7 @@ export const savedAnswerNoteToast = (t: Translate, created: unknown) => {
   const noteId = rawId == null ? "" : String(rawId).trim()
   const saved = t("savedToNotes", "Saved to Notes")
   if (!noteId) return { content: saved }
+  const openNote = t("openNote", "Open note")
   const href = resolveOptionsHref(buildNotePath(noteId))
   return {
     content: (
@@ -25,10 +26,11 @@ export const savedAnswerNoteToast = (t: Translate, created: unknown) => {
           rel="noreferrer"
           className="font-medium text-primary underline"
         >
-          {t("openNote", "Open note")}
+          {openNote}
         </a>
       </span>
     ),
+    announcement: `${saved}. ${openNote}`,
     // Long enough to reach the link.
     duration: 6
   }

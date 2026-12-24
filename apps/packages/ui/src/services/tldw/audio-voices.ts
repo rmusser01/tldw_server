@@ -5,6 +5,9 @@ export type TldwVoice = {
   voice_id?: string
   name?: string
   description?: string | null
+  language?: string
+  gender?: string
+  preview_url?: string | null
   provider?: string | null
   duration_seconds?: number | null
   tags?: string[] | null

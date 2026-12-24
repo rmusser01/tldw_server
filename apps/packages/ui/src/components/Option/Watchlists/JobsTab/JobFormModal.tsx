@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
-import { Button, Collapse, Form, Input, InputNumber, Modal, Radio, Select, Switch, Tag, message } from "antd"
+import { Button, Collapse, Drawer, Form, Input, Radio, Switch } from "antd"
+import { useAntdMessage } from "@/hooks/useAntdMessage"
+import { useAntdModal } from "@/hooks/useAntdModal"
 import { useTranslation } from "react-i18next"
 import {
   applyWatchlistOutputPreset,
@@ -19,6 +21,7 @@ import {
   updateWatchlistJob,
   updateWatchlistOutputPreset
 } from "@/services/watchlists"
+import * as watchlistsService from "@/services/watchlists"
 import type {
   ClaimCluster,
   JobOutputPrefs,
@@ -27,15 +30,10 @@ import type {
   WatchlistOutputPreset,
   WatchlistFilter,
   WatchlistJob,
-  WatchlistJobCreate
+  WatchlistJobCreate,
+  WatchlistSettings
 } from "@/types/watchlists"
-import {
-  buildWatchlistsModalChrome,
-  CronDisplay,
-  useWatchlistsViewport,
-  WatchlistsHelpTooltip
-} from "../shared"
-import { AudioProviderNotice } from "../shared/AudioProviderNotice"
+import { useWatchlistsViewport } from "../shared"
 import { mapWatchlistsError } from "../shared/watchlists-error"
 import {
   getFocusableActiveElement,
@@ -51,6 +49,13 @@ import { useScopeSources } from "./useScopeSources"
 import { useInvalidateWatchlists, useIsCurrentWatchlistsAccount, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import { FilterBuilder } from "./FilterBuilder"
 import { SchedulePicker } from "./SchedulePicker"
+import { MonitorTrackedTopicsSection } from "./MonitorAdvancedSection"
+import { MonitorDeliveryStep } from "./MonitorDeliveryStep"
+import {
+  MonitorBasicStepper,
+  MonitorConfidencePanel,
+  MonitorLiveSummaryCard
+} from "./MonitorScheduleStep"
 
 const getDefaultBrowserTimezone = (): string => {
   try {
@@ -280,6 +285,8 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
   watchlistId
 }) => {
   const { t } = useTranslation(["watchlists", "common"])
+  const message = useAntdMessage()
+  const modal = useAntdModal()
   const [form] = Form.useForm<FormValues>()
   const [submitting, setSubmitting] = useState(false)
 
@@ -287,13 +294,31 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
   const restoreFocusTargetRef = useRef<HTMLElement | null>(null)
   const wasOpenRef = useRef(false)
   const { isConstrained } = useWatchlistsViewport()
-  const modalChrome = buildWatchlistsModalChrome(isConstrained, 700, {
-    maxHeight: "70vh",
-    overflowY: "auto"
-  })
+  const [showBasicFilters, setShowBasicFilters] = useState(false)
+
+  const fetchSettingsFn = useMemo(() => {
+    try {
+      const candidate = (watchlistsService as { getWatchlistSettings?: typeof watchlistsService.getWatchlistSettings })
+        .getWatchlistSettings
+      return typeof candidate === "function" ? candidate : null
+    } catch {
+      return null
+    }
+  }, [])
+  const settingsQuery = useWatchlistsQuery<Partial<WatchlistSettings>>(
+    "settings",
+    {},
+    ({ signal }) => (fetchSettingsFn ? fetchSettingsFn(signal) : Promise.resolve({})),
+    { enabled: open && Boolean(fetchSettingsFn) }
+  )
+  const inheritedRequireInclude =
+    typeof settingsQuery.data?.require_include_default === "boolean"
+      ? settingsQuery.data.require_include_default
+      : null
 
   useLayoutEffect(() => {
     if (open) {
+      setHasUnsavedChanges(false)
       if (!wasOpenRef.current) {
         restoreFocusTargetRef.current = getFocusableActiveElement()
       }
@@ -308,6 +333,9 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
   }, [open])
 
   // Managed state for complex fields
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false)
+  const [baselineSyncToken, setBaselineSyncToken] = useState(0)
+  const configBaselineRef = useRef<string | null>(null)
   const [scope, setScope] = useState<JobScope>({})
   const [authoringMode, setAuthoringMode] = useState<AuthoringMode>("basic")
   const [basicStep, setBasicStep] = useState<BasicStepId>("scope")
@@ -443,7 +471,9 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
       )
     } catch (err) {
       console.error("Failed to update cluster subscription:", err)
-      message.error("Failed to update tracked topic subscription")
+      message.error(
+        t("watchlists:jobs.form.topicSubscriptionError", "Failed to update tracked topic subscription")
+      )
     } finally {
       setClusterMutatingIds((prev) => prev.filter((id) => id !== clusterId))
     }
@@ -477,7 +507,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
       if (!name) continue
       const formatSuffix = item.format ? ` (${String(item.format).toUpperCase()})` : ""
       optionsByName.set(name, {
-        label: `${name}${formatSuffix} · ${t("watchlists:jobs.form.templateSource.outputs", "Outputs template")}`,
+        label: `${name}${formatSuffix} · ${t("watchlists:jobs.form.templateSource.outputs", "Reports template")}`,
         value: name
       })
     }
@@ -975,7 +1005,8 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
   const handleDeleteOutputPreset = async () => {
     if (!selectedSavedOutputPreset) return
     const confirmed = await new Promise<boolean>((resolve) => {
-      Modal.confirm({
+      modal.confirm({
+        rootClassName: "watchlists-portal",
         title: t("watchlists:jobs.form.deleteOutputPresetTitle", "Delete output preset?"),
         content: t(
           "watchlists:jobs.form.deleteOutputPresetDescription",
@@ -1090,12 +1121,76 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
     }
   }
 
+  const monitorConfigSnapshot = useMemo(
+    () =>
+      JSON.stringify({
+        scope,
+        filters,
+        requireInclude,
+        pendingClusterIds,
+        schedule,
+        timezone,
+        outputTemplateName: outputTemplateName ?? null,
+        outputTemplateVersion,
+        outputTemplateFormat: outputTemplateFormat ?? null,
+        retentionDefaultDuration,
+        retentionTemporaryDuration,
+        deliveryEmailEnabled,
+        deliveryEmailRecipients,
+        deliveryEmailSubject,
+        deliveryEmailAttachFile,
+        deliveryEmailBodyFormat,
+        deliveryChatbookEnabled,
+        deliveryChatbookTitle,
+        deliveryChatbookDescription,
+        deliveryChatbookConversationId,
+        audioBriefingEnabled,
+        audioVoice,
+        audioSpeed,
+        audioTargetMinutes,
+        audioBackgroundUri,
+        audioVoiceMapText
+      }),
+    [
+      scope,
+      filters,
+      requireInclude,
+      pendingClusterIds,
+      schedule,
+      timezone,
+      outputTemplateName,
+      outputTemplateVersion,
+      outputTemplateFormat,
+      retentionDefaultDuration,
+      retentionTemporaryDuration,
+      deliveryEmailEnabled,
+      deliveryEmailRecipients,
+      deliveryEmailSubject,
+      deliveryEmailAttachFile,
+      deliveryEmailBodyFormat,
+      deliveryChatbookEnabled,
+      deliveryChatbookTitle,
+      deliveryChatbookDescription,
+      deliveryChatbookConversationId,
+      audioBriefingEnabled,
+      audioVoice,
+      audioSpeed,
+      audioTargetMinutes,
+      audioBackgroundUri,
+      audioVoiceMapText
+    ]
+  )
+
   // Reset form when modal opens/closes or initialValues change
   useEffect(() => {
     if (open) {
+      configBaselineRef.current = null
+      setHasUnsavedChanges(false)
+      setBaselineSyncToken((token) => token + 1)
       setPresetMutationError(null)
       setAudioTestError(null)
       setAudioTestLoading(false)
+      setShowBasicFilters(false)
       setAudioTestUrl((previous) => {
         if (previous && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
           URL.revokeObjectURL(previous)
@@ -1161,6 +1256,18 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
       }
     }
   }, [open, initialValues, form, applyOutputPrefsState])
+
+  useEffect(() => {
+    if (!open) {
+      configBaselineRef.current = null
+      return
+    }
+    if (baselineSyncToken > 0) {
+      configBaselineRef.current = monitorConfigSnapshot
+    }
+    // Capture the hydrated snapshot whenever the hydration effect increments baselineSyncToken.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, baselineSyncToken])
 
   useEffect(() => {
     return () => {
@@ -1268,7 +1375,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
         chatbookTitle: deliveryChatbookTitle,
         preservedOutputPrefs: outputPrefs,
         jobFilters:
-          filters.length > 0 || requireInclude !== null
+          filters.length > 0 || initialValues?.job_filters || requireInclude !== null
             ? {
                 filters,
                 ...(requireInclude !== null ? { require_include: requireInclude } : {})
@@ -1312,7 +1419,8 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
 
       if (confirmationItems.length > 0) {
         const confirmed = await new Promise<boolean>((resolve) => {
-          Modal.confirm({
+          modal.confirm({
+            rootClassName: "watchlists-portal",
             title: t(
               "watchlists:jobs.form.confirmationTitle",
               "Confirm recurring delivery settings"
@@ -1345,7 +1453,10 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
       setSubmitting(true)
 
       if (isEditing && initialValues) {
-        await updateWatchlistJob(initialValues.id, jobData)
+        await updateWatchlistJob(initialValues.id, {
+          ...jobData,
+          schedule_expr: jobData.schedule_expr ?? (initialValues.schedule_expr ? null : undefined)
+        })
         message.success(t("watchlists:jobs.updated", "Monitor updated"))
       } else {
         const createdJob = await createWatchlistJob(jobData)
@@ -1376,7 +1487,11 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
         context: authoringContext
       })
 
-      if (isCurrentAccount()) onSuccess()
+      if (isCurrentAccount()) {
+        configBaselineRef.current = null
+        setHasUnsavedChanges(false)
+        onSuccess()
+      }
     } catch (err) {
       if (err && typeof err === "object" && "errorFields" in err) {
         // Validation error - handled by form
@@ -1430,8 +1545,32 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
   }
 
   const handleCancel = () => {
-    form.resetFields()
-    onClose()
+    const finishClose = () => {
+      configBaselineRef.current = null
+      setHasUnsavedChanges(false)
+      form.resetFields()
+      onClose()
+    }
+    const isMonitorDirty =
+      hasUnsavedChanges ||
+      (configBaselineRef.current !== null &&
+        monitorConfigSnapshot !== configBaselineRef.current)
+    if (isMonitorDirty && typeof modal?.confirm === "function") {
+      modal.confirm({
+        rootClassName: "watchlists-portal",
+        title: t("watchlists:forms.discardTitle", "Discard unsaved changes?"),
+        content: t(
+          "watchlists:forms.discardBody",
+          "You have unsaved edits in this form. Closing now will discard them."
+        ),
+        okText: t("watchlists:forms.discardAction", "Discard changes"),
+        okButtonProps: { danger: true },
+        cancelText: t("watchlists:forms.keepEditing", "Keep editing"),
+        onOk: finishClose
+      })
+      return
+    }
+    finishClose()
   }
 
   const retentionUnitOptions = RETENTION_UNITS.map((unit) => ({
@@ -1621,15 +1760,6 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
       )
       return
     }
-    if (basicStep === "schedule" && !hasScheduleSelection) {
-      message.error(
-        t(
-          "watchlists:jobs.form.scheduleRequiredForBasic",
-          "Set a schedule before continuing to review."
-        )
-      )
-      return
-    }
     const nextStep = BASIC_STEPS[basicStepIndex + 1]
     if (nextStep) {
       void trackWatchlistsPreventionTelemetry({
@@ -1666,9 +1796,15 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
     return previewCandidates.filter((item) => allowedSourceIds.has(item.source_id))
   }, [previewCandidates, scope.sources])
 
+  const effectiveRequireInclude =
+    requireInclude !== null ? requireInclude : inheritedRequireInclude
+
   const filterPreviewOutcome = useMemo(
-    () => evaluatePreviewItems(scopedPreviewCandidates, filters, { requireInclude }),
-    [filters, requireInclude, scopedPreviewCandidates]
+    () =>
+      evaluatePreviewItems(scopedPreviewCandidates, filters, {
+        requireInclude: effectiveRequireInclude
+      }),
+    [effectiveRequireInclude, filters, scopedPreviewCandidates]
   )
 
   const filterPreviewUnavailableReason = useMemo(() => {
@@ -1690,6 +1826,9 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
     if (filterPreviewUnavailableReason) {
       return filterPreviewUnavailableReason
     }
+    if (filterPreviewOutcome.dependent) {
+      return t("watchlists:filters.dependent", "{{count}} samples depend on the inherited include policy. Choose a policy in Filters to resolve them.", { count: filterPreviewOutcome.dependent })
+    }
     return t(
       "watchlists:jobs.form.previewSummary",
       "{{ingestable}} ingestable, {{filtered}} filtered from {{total}} sample items.",
@@ -1700,6 +1839,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
       }
     )
   }, [
+    filterPreviewOutcome.dependent,
     filterPreviewOutcome.filtered,
     filterPreviewOutcome.ingestable,
     filterPreviewOutcome.total,
@@ -1752,6 +1892,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
             value={filters}
             onChange={setFilters}
             requireInclude={requireInclude}
+            inheritedRequireInclude={inheritedRequireInclude}
             onRequireIncludeChange={setRequireInclude}
             preview={{
               loading: previewLoading,
@@ -1765,59 +1906,22 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
         key: "tracked_topics",
         label: (
           <span className="font-medium">
-            Tracked Topics (Claim Clusters)
+            {t("watchlists:settings.clusters.trackedTopicsTitle", "Tracked topics")}
             {subscribedClusterIds.length > 0 && (
               <span className="ml-2 text-text-muted">({subscribedClusterIds.length})</span>
             )}
           </span>
         ),
         children: (
-          <div className="space-y-3" data-testid="job-form-tracked-topics">
-            <div className="text-xs text-text-muted">
-              {t(
-                "watchlists:help.topics.clusters.description",
-                "Subscribe to claim clusters to follow how the same claim evolves across feeds without manual tagging."
-              )}
-            </div>
-            {availableClaimClusters.length === 0 ? (
-              <div className="rounded-md border border-dashed border-border p-3 text-xs text-text-muted">
-                No claim clusters available yet. Clusters appear automatically as overlapping claims are extracted.
-              </div>
-            ) : (
-              <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
-                {availableClaimClusters.map((cluster) => {
-                  const isSubscribed = subscribedClusterIds.includes(cluster.id)
-                  const busy = clusterMutatingIds.includes(cluster.id)
-                  const label =
-                    cluster.canonical_claim_text?.trim() ||
-                    cluster.summary?.trim() ||
-                    `Cluster #${cluster.id}`
-                  return (
-                    <div
-                      key={cluster.id}
-                      className="flex items-start justify-between gap-3 rounded-md border border-border bg-surface p-2.5"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="text-sm font-medium text-text break-words">{label}</div>
-                        <div className="text-xs text-text-muted">
-                          {typeof cluster.member_count === "number"
-                            ? `${cluster.member_count} related claims`
-                            : `Cluster #${cluster.id}`}
-                        </div>
-                      </div>
-                      <Switch
-                        size="small"
-                        checked={isSubscribed}
-                        loading={busy}
-                        aria-label={`Track topic cluster: ${label}`}
-                        onChange={(checked) => void handleToggleClusterSubscription(cluster.id, checked)}
-                      />
-                    </div>
-                  )
-                })}
-              </div>
-            )}
-          </div>
+          <MonitorTrackedTopicsSection
+            t={t}
+            availableClaimClusters={availableClaimClusters}
+            subscribedClusterIds={subscribedClusterIds}
+            clusterMutatingIds={clusterMutatingIds}
+            onToggleClusterSubscription={(clusterId, checked) =>
+              void handleToggleClusterSubscription(clusterId, checked)
+            }
+          />
         )
       }]
       : []),
@@ -1829,615 +1933,84 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
         </span>
       ),
       children: (
-        <div className="space-y-4">
-          <div className="rounded-lg border border-border p-3">
-            <div className="mb-3 text-sm font-medium">
-              {t("watchlists:jobs.form.savedOutputPresets", "Saved output presets")}
-            </div>
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-[1fr_1fr]">
-              <Select
-                allowClear
-                value={selectedSavedOutputPreset?.id}
-                loading={savedOutputPresetsLoading}
-                onChange={(value) =>
-                  handleSavedOutputPresetSelect(
-                    typeof value === "number" ? value : undefined
-                  )
-                }
-                options={savedOutputPresets.map((preset) => ({
-                  label: preset.name,
-                  value: preset.id
-                }))}
-                placeholder={t("watchlists:jobs.form.savedOutputPresetPlaceholder", "Choose saved preset")}
-                data-testid="job-form-output-preset-select"
-              />
-              <Input
-                value={outputPresetName}
-                onChange={(event) => setOutputPresetName(event.target.value)}
-                placeholder={t("watchlists:jobs.form.outputPresetName", "Preset name")}
-                data-testid="job-form-output-preset-name-input"
-              />
-            </div>
-            <div className="mt-3 flex flex-wrap gap-2">
-              <Button
-                onClick={handleApplySavedOutputPreset}
-                disabled={!selectedSavedOutputPreset || outputPresetBusy !== null}
-                loading={outputPresetBusy === "apply"}
-                data-testid="job-form-output-preset-apply-button"
-              >
-                {t("watchlists:jobs.form.applySavedOutputPreset", "Apply saved")}
-              </Button>
-              <Button
-                onClick={handleSaveOutputPreset}
-                disabled={!outputPresetName.trim() || outputPresetBusy !== null}
-                loading={outputPresetBusy === "save"}
-                data-testid="job-form-output-preset-save-button"
-              >
-                {t("watchlists:jobs.form.saveOutputPreset", "Save current setup")}
-              </Button>
-              <Button
-                onClick={handleUpdateOutputPreset}
-                disabled={!selectedSavedOutputPreset || outputPresetBusy !== null}
-                loading={outputPresetBusy === "update"}
-                data-testid="job-form-output-preset-update-button"
-              >
-                {t("watchlists:jobs.form.updateOutputPreset", "Update selected")}
-              </Button>
-              <Button
-                danger
-                onClick={handleDeleteOutputPreset}
-                disabled={!selectedSavedOutputPreset || outputPresetBusy !== null}
-                loading={outputPresetBusy === "delete"}
-                data-testid="job-form-output-preset-delete-button"
-              >
-                {t("watchlists:jobs.form.deleteOutputPreset", "Delete selected")}
-              </Button>
-            </div>
-            <div className="mt-2 text-xs text-text-muted">
-              {t(
-                "watchlists:jobs.form.savedOutputPresetHint",
-                "Presets reuse output, delivery, and audio settings only. Scope, filters, source rules, dedupe, and cadence stay unchanged."
-              )}
-            </div>
-            {savedOutputPresetsError && (
-              <div className="mt-2 text-xs text-danger" data-testid="job-form-output-preset-error">
-                {savedOutputPresetsError}
-              </div>
-            )}
-          </div>
-
-          <div className="rounded-lg border border-border p-3">
-            <div className="mb-3 text-sm font-medium">
-              {t("watchlists:jobs.form.guidedPresets", "Guided presets")}
-            </div>
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-[1fr_auto]">
-              <Select
-                value={outputPreset}
-                onChange={(value) => setOutputPreset(value as OutputPresetId)}
-                options={[
-                  {
-                    value: "briefing_md",
-                    label: t("watchlists:jobs.form.presetBriefingMd", "Daily briefing (Markdown)"),
-                  },
-                  {
-                    value: "newsletter_html",
-                    label: t("watchlists:jobs.form.presetNewsletterHtml", "Newsletter (HTML + email)"),
-                  },
-                  {
-                    value: "mece_md",
-                    label: t("watchlists:jobs.form.presetMeceMd", "Structured review (Markdown)"),
-                  },
-                ]}
-                placeholder={t("watchlists:jobs.form.presetPlaceholder", "Choose a preset")}
-              />
-              <Button
-                onClick={() => applyPreset(outputPreset)}
-                disabled={!outputPreset}
-              >
-                {t("watchlists:jobs.form.applyPreset", "Apply preset")}
-              </Button>
-            </div>
-            <div className="mt-2 text-xs text-text-muted">
-              {t(
-                "watchlists:jobs.form.presetHint",
-                "Presets prefill template and delivery defaults. Structured review groups content into non-overlapping sections for easier scanning."
-              )}
-            </div>
-          </div>
-
-          <div className="rounded-lg border border-border p-3">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <div className="text-sm font-medium">
-                  {t("watchlists:jobs.form.createScheduledOutput", "Reports storage")}
-                </div>
-                <div id="job-form-report-output-description" className="text-xs text-text-muted">
-                  {t(
-                    "watchlists:jobs.form.createScheduledOutputHint",
-                    "Every briefing includes a required text report saved in Reports."
-                  )}
-                </div>
-              </div>
-              <Switch
-                checked
-                disabled
-                aria-label={t(
-                  "watchlists:jobs.form.createScheduledOutput",
-                  "Reports storage"
-                )}
-                aria-describedby="job-form-report-output-description"
-                data-testid="job-form-create-scheduled-output-switch"
-              />
-            </div>
-          </div>
-
-          <div className="rounded-lg border border-border p-3">
-            <div className="mb-3 flex items-center gap-1 text-sm font-medium">
-              {t("watchlists:jobs.form.defaultTemplate", "Default template")}
-              <WatchlistsHelpTooltip topic="jinja2" />
-            </div>
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-              <div>
-                <div className="mb-1 text-xs text-text-muted">
-                  {t("watchlists:jobs.form.defaultTemplateName", "Template name")}
-                </div>
-                <Select
-                  allowClear
-                  showSearch
-                  value={outputTemplateName}
-                  options={templateOptions}
-                  optionFilterProp="label"
-                  placeholder={t("watchlists:jobs.form.defaultTemplatePlaceholder", "Select a template")}
-                  onChange={(value) => {
-                    setOutputTemplateName(value)
-                    if (!value) {
-                      setOutputTemplateVersion(null)
-                    }
-                  }}
-                />
-              </div>
-              <div>
-                <div className="mb-1 text-xs text-text-muted">
-                  {t("watchlists:jobs.form.defaultTemplateVersion", "Template version")}
-                </div>
-                <InputNumber
-                  min={1}
-                  precision={0}
-                  value={outputTemplateVersion}
-                  disabled={!outputTemplateName}
-                  onChange={(value) =>
-                    setOutputTemplateVersion(
-                      typeof value === "number" && value > 0 ? Math.floor(value) : null
-                    )
-                  }
-                  className="w-full"
-                  placeholder={t("watchlists:jobs.form.defaultTemplateVersionAuto", "Latest")}
-                />
-              </div>
-              <div>
-                <div className="mb-1 text-xs text-text-muted">
-                  {t("watchlists:jobs.form.defaultTemplateFormat", "Default output format")}
-                </div>
-                <Select
-                  allowClear
-                  value={outputTemplateFormat}
-                  onChange={(value) => setOutputTemplateFormat(value as OutputFormat | undefined)}
-                  placeholder={t("watchlists:jobs.form.defaultTemplateFormatAuto", "Template/default")}
-                  options={[
-                    { value: "md", label: "Markdown (md)" },
-                    { value: "html", label: "HTML" },
-                  ]}
-                />
-              </div>
-            </div>
-          </div>
-
-          {authoringMode === "advanced" && (
-            <>
-              <div className="rounded-lg border border-border p-3">
-            <div className="mb-3 flex items-center gap-1 text-sm font-medium">
-              {t("watchlists:jobs.form.retentionDefaults", "Retention defaults")}
-              <WatchlistsHelpTooltip topic="ttl" />
-            </div>
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              <div>
-                <div className="mb-1 text-xs text-text-muted">
-                  {t("watchlists:jobs.form.retentionDefault", "Default retention")}
-                </div>
-                <div className="grid grid-cols-[1fr_140px] gap-2">
-                  <InputNumber
-                    min={0}
-                    precision={0}
-                    value={retentionDefaultDuration.value}
-                    onChange={(value) =>
-                      setRetentionDefaultDuration((prev) => ({
-                        ...prev,
-                        value: typeof value === "number" && value >= 0 ? Math.floor(value) : null
-                      }))
-                    }
-                    className="w-full"
-                    placeholder={t("watchlists:jobs.form.retentionDefaultPlaceholder", "Server default")}
-                  />
-                  <Select
-                    value={retentionDefaultDuration.unit}
-                    onChange={(unit: DurationUnit) =>
-                      setRetentionDefaultDuration((prev) => ({ ...prev, unit }))
-                    }
-                    options={retentionUnitOptions}
-                  />
-                </div>
-                {typeof retentionDefaultSeconds === "number" && (
-                  <div className="mt-1 text-xs text-text-muted">
-                    {t(
-                      "watchlists:jobs.form.retentionDefaultPreview",
-                      "Saved internally as {{seconds}} seconds",
-                      { seconds: retentionDefaultSeconds }
-                    )}
-                  </div>
-                )}
-              </div>
-              <div>
-                <div className="mb-1 text-xs text-text-muted">
-                  {t("watchlists:jobs.form.retentionTemporary", "Temporary retention")}
-                </div>
-                <div className="grid grid-cols-[1fr_140px] gap-2">
-                  <InputNumber
-                    min={0}
-                    precision={0}
-                    value={retentionTemporaryDuration.value}
-                    onChange={(value) =>
-                      setRetentionTemporaryDuration((prev) => ({
-                        ...prev,
-                        value: typeof value === "number" && value >= 0 ? Math.floor(value) : null
-                      }))
-                    }
-                    className="w-full"
-                    placeholder={t(
-                      "watchlists:jobs.form.retentionTemporaryPlaceholder",
-                      "Server temporary default"
-                    )}
-                  />
-                  <Select
-                    value={retentionTemporaryDuration.unit}
-                    onChange={(unit: DurationUnit) =>
-                      setRetentionTemporaryDuration((prev) => ({ ...prev, unit }))
-                    }
-                    options={retentionUnitOptions}
-                  />
-                </div>
-                {typeof retentionTemporarySeconds === "number" && (
-                  <div className="mt-1 text-xs text-text-muted">
-                    {t(
-                      "watchlists:jobs.form.retentionTemporaryPreview",
-                      "Saved internally as {{seconds}} seconds",
-                      { seconds: retentionTemporarySeconds }
-                    )}
-                  </div>
-                )}
-              </div>
-            </div>
-            <div className="mt-2 text-xs text-text-muted">
-              {t(
-                "watchlists:jobs.form.retentionHint",
-                "Set 0 for no expiry. Leave blank to use server defaults. Values are converted safely to seconds when saved."
-              )}
-            </div>
-          </div>
-
-          <div className="rounded-lg border border-border p-3">
-            <div className="mb-3 flex items-center justify-between gap-3">
-              <div>
-                <div id="job-form-email-delivery-label" className="text-sm font-medium">
-                {t("watchlists:jobs.form.emailDelivery", "Email delivery")}
-                </div>
-                <div id="job-form-email-delivery-description" className="text-xs text-text-muted">
-                  {t("watchlists:accessibilityHardening.delivery.email", "Send each report to the configured recipients when enabled.")}
-                </div>
-              </div>
-              <Switch
-                checked={deliveryEmailEnabled}
-                onChange={setDeliveryEmailEnabled}
-                aria-labelledby="job-form-email-delivery-label"
-                aria-describedby="job-form-email-delivery-description"
-              />
-            </div>
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-              <div>
-                <div className="mb-1 text-xs text-text-muted">
-                  {t("watchlists:jobs.form.emailRecipients", "Recipients")}
-                </div>
-                <Select
-                  mode="tags"
-                  value={deliveryEmailRecipients}
-                  onChange={setDeliveryEmailRecipients}
-                  placeholder={t("watchlists:jobs.form.emailRecipientsPlaceholder", "Enter email addresses")}
-                  className="w-full"
-                  tokenSeparators={[","]}
-                  status={invalidEmailRecipients.length > 0 ? "error" : undefined}
-                />
-                {invalidEmailRecipients.length > 0 && (
-                  <div className="mt-1 text-xs text-danger">
-                    {t(
-                      "watchlists:jobs.form.emailRecipientsInvalidInline",
-                      "Invalid addresses: {{emails}}",
-                      { emails: invalidEmailRecipients.join(", ") }
-                    )}
-                  </div>
-                )}
-              </div>
-              <div>
-                <div className="mb-1 text-xs text-text-muted">
-                  {t("watchlists:jobs.form.emailSubject", "Default subject")}
-                </div>
-                <Input
-                  value={deliveryEmailSubject}
-                  onChange={(event) => setDeliveryEmailSubject(event.target.value)}
-                  placeholder={t(
-                    "watchlists:jobs.form.emailSubjectPlaceholder",
-                    "Defaults to output title"
-                  )}
-                />
-              </div>
-              <div>
-                <div className="mb-1 text-xs text-text-muted">
-                  {t("watchlists:jobs.form.emailBodyFormat", "Body format")}
-                </div>
-                <Select
-                  value={deliveryEmailBodyFormat}
-                  onChange={(value: EmailBodyFormat) => setDeliveryEmailBodyFormat(value)}
-                  options={[
-                    { value: "auto", label: t("watchlists:jobs.form.emailBodyAuto", "Auto") },
-                    { value: "text", label: t("watchlists:jobs.form.emailBodyText", "Text") },
-                    { value: "html", label: t("watchlists:jobs.form.emailBodyHtml", "HTML") }
-                  ]}
-                />
-              </div>
-            </div>
-            <div className="mt-3 flex items-center justify-between rounded-md bg-surface px-3 py-2 text-sm">
-              <span id="job-form-email-attach-label">{t("watchlists:jobs.form.emailAttachFile", "Attach output file")}</span>
-              <Switch
-                checked={deliveryEmailAttachFile}
-                onChange={setDeliveryEmailAttachFile}
-                aria-labelledby="job-form-email-attach-label"
-              />
-            </div>
-              </div>
-
-              <div className="rounded-lg border border-border p-3">
-            <div className="mb-3 flex items-center justify-between gap-3">
-              <div>
-                <div id="job-form-chatbook-delivery-label" className="text-sm font-medium">
-                {t("watchlists:jobs.form.chatbookDelivery", "Chatbook delivery")}
-                </div>
-                <div id="job-form-chatbook-delivery-description" className="text-xs text-text-muted">
-                  {t("watchlists:accessibilityHardening.delivery.chatbook", "Publish each report to Chatbook when enabled.")}
-                </div>
-              </div>
-              <Switch
-                checked={deliveryChatbookEnabled}
-                onChange={setDeliveryChatbookEnabled}
-                aria-labelledby="job-form-chatbook-delivery-label"
-                aria-describedby="job-form-chatbook-delivery-description"
-              />
-            </div>
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              <Input
-                value={deliveryChatbookTitle}
-                onChange={(event) => setDeliveryChatbookTitle(event.target.value)}
-                placeholder={t("watchlists:jobs.form.chatbookTitle", "Document title (optional)")}
-              />
-              <InputNumber
-                min={1}
-                precision={0}
-                value={deliveryChatbookConversationId}
-                onChange={(value) =>
-                  setDeliveryChatbookConversationId(
-                    typeof value === "number" && value > 0 ? Math.floor(value) : null
-                  )
-                }
-                className="w-full"
-                placeholder={t("watchlists:jobs.form.chatbookConversationId", "Conversation ID (optional)")}
-              />
-            </div>
-            <Input.TextArea
-              value={deliveryChatbookDescription}
-              onChange={(event) => setDeliveryChatbookDescription(event.target.value)}
-              rows={2}
-              className="mt-3"
-              placeholder={t("watchlists:jobs.form.chatbookDescription", "Description (optional)")}
-            />
-              </div>
-            </>
-          )}
-
-          <div className="rounded-lg border border-border p-3">
-            <div className="mb-3 flex items-center justify-between gap-3">
-              <div id="job-form-audio-label" className="text-sm font-medium">
-                {t("watchlists:jobs.form.audioBriefing", "Audio briefing")}
-              </div>
-              <Switch
-                checked={audioBriefingEnabled}
-                onChange={handleAudioBriefingToggle}
-                aria-labelledby="job-form-audio-label"
-                aria-describedby="job-form-audio-description"
-                data-testid="job-form-audio-enabled-switch"
-              />
-            </div>
-            <div className="mb-3 empty:hidden"><AudioProviderNotice /></div>
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-              <div>
-                <div className="mb-1 text-xs text-text-muted">
-                  {t("watchlists:jobs.form.audioVoice", "Voice")}
-                </div>
-                <Select
-                  value={audioVoice}
-                  onChange={(value) => setAudioVoice(String(value || DEFAULT_AUDIO_VOICE))}
-                  disabled={!audioBriefingEnabled}
-                  data-testid="job-form-audio-voice-select"
-                  options={[
-                    { value: "alloy", label: "Alloy" },
-                    { value: "nova", label: "Nova" },
-                    { value: "echo", label: "Echo" },
-                    { value: "fable", label: "Fable" },
-                    { value: "onyx", label: "Onyx" },
-                    { value: "shimmer", label: "Shimmer" }
-                  ]}
-                />
-              </div>
-              <div>
-                <div className="mb-1 text-xs text-text-muted">
-                  {t("watchlists:jobs.form.audioSpeed", "Speed")}
-                </div>
-                <InputNumber
-                  min={AUDIO_SPEED_MIN}
-                  max={AUDIO_SPEED_MAX}
-                  step={0.05}
-                  value={audioSpeed}
-                  onChange={(value) => setAudioSpeed(normalizeAudioSpeed(value))}
-                  disabled={!audioBriefingEnabled}
-                  className="w-full"
-                  data-testid="job-form-audio-speed-input"
-                />
-              </div>
-              <div>
-                <div className="mb-1 text-xs text-text-muted">
-                  {t("watchlists:jobs.form.audioTargetMinutes", "Target duration (minutes)")}
-                </div>
-                <InputNumber
-                  min={AUDIO_TARGET_MINUTES_MIN}
-                  max={AUDIO_TARGET_MINUTES_MAX}
-                  precision={0}
-                  value={audioTargetMinutes}
-                  onChange={(value) => setAudioTargetMinutes(normalizeAudioTargetMinutes(value))}
-                  disabled={!audioBriefingEnabled}
-                  className="w-full"
-                  data-testid="job-form-audio-target-minutes-input"
-                />
-              </div>
-            </div>
-            <div id="job-form-audio-description" className="mt-2 text-xs text-text-muted">
-              {t(
-                "watchlists:jobs.form.audioHint",
-                "Enable spoken briefings alongside text outputs. Keep defaults for fastest setup."
-              )}
-            </div>
-            <div className="mt-1 text-xs text-text-muted" data-testid="job-form-audio-practical-hint">
-              {t(
-                "watchlists:jobs.form.audioPracticalHint",
-                "Practical default: Alloy voice at 1.0 speed and 8-minute target, then tune after your first run."
-              )}
-            </div>
-            <div className="mt-1 text-xs text-text-muted" data-testid="job-form-audio-item-cap-hint">
-              {t(
-                "watchlists:jobs.form.audioItemCapHint",
-                "Audio briefings currently include up to 100 items per run. Tighten filters for more focused narration."
-              )}
-            </div>
-            <div className="mt-2 space-y-2 rounded-md border border-border bg-surface p-3">
-              <Button
-                type="default"
-                onClick={handleTestAudioSettings}
-                disabled={!audioBriefingEnabled || audioTestLoading}
-                loading={audioTestLoading}
-                data-testid="job-form-audio-test-button"
-              >
-                {t("watchlists:jobs.form.audioTestButton", "Test audio settings")}
-              </Button>
-              <div className="text-xs text-text-muted" data-testid="job-form-audio-test-hint">
-                {t(
-                  "watchlists:jobs.form.audioTestHint",
-                  "Generate a short sample so you can confirm voice and speed before saving."
-                )}
-              </div>
-              {audioTestLoading && (
-                <div className="text-xs text-text-muted" data-testid="job-form-audio-test-loading">
-                  {t("watchlists:jobs.form.audioTestLoading", "Generating sample audio...")}
-                </div>
-              )}
-              {audioTestError && (
-                <div className="text-xs text-danger" data-testid="job-form-audio-test-error">
-                  {audioTestError}
-                </div>
-              )}
-              {audioTestUrl && !audioTestError && (
-                <div className="space-y-2" data-testid="job-form-audio-test-success">
-                  <div className="text-xs text-text-muted">
-                    {t("watchlists:jobs.form.audioTestReady", "Sample ready. Listen before saving.")}
-                  </div>
-                  <audio controls preload="none" src={audioTestUrl} data-testid="job-form-audio-test-player">
-                    {t(
-                      "watchlists:outputs.audioPlayerUnsupported",
-                      "Your browser does not support audio playback."
-                    )}
-                  </audio>
-                </div>
-              )}
-            </div>
-            {authoringMode === "advanced" && (
-              <>
-                <div className="mt-2">
-                  <Button
-                    type="link"
-                    className="px-0"
-                    onClick={() => setShowAdvancedAudioOptions((previous) => !previous)}
-                  >
-                    {showAdvancedAudioOptions
-                      ? t("watchlists:jobs.form.hideAudioAdvanced", "Hide advanced audio options")
-                      : t("watchlists:jobs.form.showAudioAdvanced", "Show advanced audio options")}
-                  </Button>
-                </div>
-                {showAdvancedAudioOptions && (
-                  <div className="mt-2 space-y-3 rounded-md border border-border bg-surface p-3">
-                    <div>
-                      <div className="mb-1 text-xs text-text-muted">
-                        {t("watchlists:jobs.form.audioBackgroundTrack", "Background track URI")}
-                      </div>
-                      <Input
-                        value={audioBackgroundUri}
-                        onChange={(event) => setAudioBackgroundUri(event.target.value)}
-                        disabled={!audioBriefingEnabled}
-                        placeholder={t(
-                          "watchlists:jobs.form.audioBackgroundTrackPlaceholder",
-                          "file:///path/to/bed.mp3"
-                        )}
-                      />
-                    </div>
-                    <div>
-                      <div className="mb-1 text-xs text-text-muted">
-                        {t("watchlists:jobs.form.audioVoiceMap", "Voice map (JSON)")}
-                      </div>
-                      <Input.TextArea
-                        rows={3}
-                        value={audioVoiceMapText}
-                        onChange={(event) => setAudioVoiceMapText(event.target.value)}
-                        disabled={!audioBriefingEnabled}
-                        placeholder={t(
-                          "watchlists:jobs.form.audioVoiceMapPlaceholder",
-                          "{ \"HOST\": \"af_heart\", \"REPORTER\": \"am_adam\" }"
-                        )}
-                      />
-                    </div>
-                    <div className="text-xs text-text-muted">
-                      {t(
-                        "watchlists:jobs.form.audioAdvancedHint",
-                        "Use advanced options only if you need soundtrack mixing or custom speaker-to-voice assignments."
-                      )}
-                    </div>
-                  </div>
-                )}
-              </>
-            )}
-            {authoringMode === "basic" &&
-              (audioBackgroundUri.trim().length > 0 || audioVoiceMapText.trim().length > 0) && (
-                <div className="mt-2 text-xs text-text-muted">
-                  {t(
-                    "watchlists:jobs.form.modeHiddenSettingsNotice",
-                    "Advanced settings are preserved and will still apply, but they are hidden in Basic mode."
-                  )}
-                </div>
-              )}
-          </div>
-        </div>
+        <MonitorDeliveryStep
+          t={t}
+          authoringMode={authoringMode}
+          savedOutputPresets={savedOutputPresets}
+          selectedSavedOutputPreset={selectedSavedOutputPreset}
+          savedOutputPresetsLoading={savedOutputPresetsLoading}
+          savedOutputPresetsError={savedOutputPresetsError}
+          outputPresetName={outputPresetName}
+          onOutputPresetNameChange={setOutputPresetName}
+          outputPresetBusy={outputPresetBusy}
+          onSavedOutputPresetSelect={handleSavedOutputPresetSelect}
+          onApplySavedOutputPreset={handleApplySavedOutputPreset}
+          onSaveOutputPreset={handleSaveOutputPreset}
+          onUpdateOutputPreset={handleUpdateOutputPreset}
+          onDeleteOutputPreset={handleDeleteOutputPreset}
+          outputPreset={outputPreset}
+          onOutputPresetChange={setOutputPreset}
+          onApplyPreset={applyPreset}
+          outputTemplateName={outputTemplateName}
+          onOutputTemplateNameChange={(value) => {
+            setOutputTemplateName(value)
+            if (value !== outputTemplateName) setOutputTemplateVersion(null)
+          }}
+          templateOptions={templateOptions}
+          outputTemplateFormat={outputTemplateFormat}
+          onOutputTemplateFormatChange={setOutputTemplateFormat}
+          retentionDefaultDuration={retentionDefaultDuration}
+          onRetentionDefaultDurationChange={setRetentionDefaultDuration}
+          retentionDefaultSeconds={retentionDefaultSeconds}
+          retentionTemporaryDuration={retentionTemporaryDuration}
+          onRetentionTemporaryDurationChange={setRetentionTemporaryDuration}
+          retentionTemporarySeconds={retentionTemporarySeconds}
+          retentionUnitOptions={retentionUnitOptions}
+          deliveryEmailEnabled={deliveryEmailEnabled}
+          onDeliveryEmailEnabledChange={setDeliveryEmailEnabled}
+          deliveryEmailRecipients={deliveryEmailRecipients}
+          onDeliveryEmailRecipientsChange={setDeliveryEmailRecipients}
+          invalidEmailRecipients={invalidEmailRecipients}
+          deliveryEmailSubject={deliveryEmailSubject}
+          onDeliveryEmailSubjectChange={setDeliveryEmailSubject}
+          deliveryEmailBodyFormat={deliveryEmailBodyFormat}
+          onDeliveryEmailBodyFormatChange={setDeliveryEmailBodyFormat}
+          deliveryEmailAttachFile={deliveryEmailAttachFile}
+          onDeliveryEmailAttachFileChange={setDeliveryEmailAttachFile}
+          deliveryChatbookEnabled={deliveryChatbookEnabled}
+          onDeliveryChatbookEnabledChange={setDeliveryChatbookEnabled}
+          deliveryChatbookTitle={deliveryChatbookTitle}
+          onDeliveryChatbookTitleChange={setDeliveryChatbookTitle}
+          deliveryChatbookConversationId={deliveryChatbookConversationId}
+          onDeliveryChatbookConversationIdChange={setDeliveryChatbookConversationId}
+          deliveryChatbookDescription={deliveryChatbookDescription}
+          onDeliveryChatbookDescriptionChange={setDeliveryChatbookDescription}
+          audioBriefingEnabled={audioBriefingEnabled}
+          onAudioBriefingToggle={handleAudioBriefingToggle}
+          audioVoice={audioVoice}
+          onAudioVoiceChange={setAudioVoice}
+          audioSpeed={audioSpeed}
+          onAudioSpeedChange={(value) => setAudioSpeed(normalizeAudioSpeed(value))}
+          audioSpeedMin={AUDIO_SPEED_MIN}
+          audioSpeedMax={AUDIO_SPEED_MAX}
+          audioTargetMinutes={audioTargetMinutes}
+          onAudioTargetMinutesChange={(value) =>
+            setAudioTargetMinutes(normalizeAudioTargetMinutes(value))
+          }
+          audioTargetMinutesMin={AUDIO_TARGET_MINUTES_MIN}
+          audioTargetMinutesMax={AUDIO_TARGET_MINUTES_MAX}
+          audioTestLoading={audioTestLoading}
+          audioTestError={audioTestError}
+          audioTestUrl={audioTestUrl}
+          onTestAudioSettings={handleTestAudioSettings}
+          showAdvancedAudioOptions={showAdvancedAudioOptions}
+          onToggleAdvancedAudioOptions={() => setShowAdvancedAudioOptions((previous) => !previous)}
+          audioBackgroundUri={audioBackgroundUri}
+          onAudioBackgroundUriChange={setAudioBackgroundUri}
+          audioVoiceMapText={audioVoiceMapText}
+          onAudioVoiceMapTextChange={setAudioVoiceMapText}
+          defaultAudioVoice={DEFAULT_AUDIO_VOICE}
+        />
       )
     }
   ]
@@ -2460,72 +2033,90 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
       : collapseItems.find((item) => item.key === basicStepToCollapseKey[basicStep])
 
   return (
-    <Modal
+    <Drawer
+      rootClassName="watchlists-portal"
       title={
         isEditing
           ? t("watchlists:jobs.editJob", "Edit Monitor")
           : t("watchlists:jobs.addJob", "Add Monitor")
       }
       open={open}
-      onOk={handleSubmit}
-      onCancel={handleCancel}
-      okText={isEditing ? t("common:save", "Save") : t("common:create", "Create")}
-      cancelText={t("common:cancel", "Cancel")}
-      confirmLoading={submitting}
+      onClose={handleCancel}
+      size={isConstrained ? "100%" : 880}
       destroyOnHidden
       data-testid="job-form-modal"
-      width={modalChrome.width}
-      style={modalChrome.style}
-      styles={modalChrome.styles}
-    >
-      <Form form={form} layout="vertical" className="mt-4">
-        <div className="mb-4 rounded-lg border border-border bg-surface p-3">
-          <div className="mb-2 text-sm font-medium text-text">
-            {t("watchlists:jobs.form.modeLabel", "Setup mode")}
-          </div>
-          <Radio.Group
-            value={authoringMode}
-            onChange={(event) => handleAuthoringModeChange(event.target.value as AuthoringMode)}
-            optionType="button"
-            buttonStyle="solid"
-            size="small"
+      footer={
+        <div className="flex items-center justify-end gap-2">
+          <Button onClick={handleCancel}>
+            {t("common:cancel", "Cancel")}
+          </Button>
+          <Button
+            type="primary"
+            loading={submitting}
+            onClick={() => void handleSubmit()}
           >
-            <Radio.Button
-              value="basic"
-              data-testid="job-form-mode-basic"
-              className={
-                authoringMode !== "basic"
-                  ? "dark:!bg-surface2 dark:!text-text dark:!border-border"
-                  : undefined
-              }
+            {isEditing ? t("common:save", "Save") : t("common:create", "Create")}
+          </Button>
+        </div>
+      }
+    >
+      <Form
+        form={form}
+        layout="vertical"
+        className="mt-2"
+        onValuesChange={() => setHasUnsavedChanges(true)}
+      >
+        <div className="mb-3 rounded-lg border border-border bg-surface2/40 px-3 py-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-text">
+                {t("watchlists:jobs.form.modeLabel", "Setup mode")}
+              </div>
+              <div className="text-xs text-text-muted">
+                {authoringMode === "basic"
+                  ? t(
+                    "watchlists:jobs.form.modeHelpBasic",
+                    "Basic mode hides optional filters and delivery fine-tuning so you can set up a monitor faster."
+                  )
+                  : t(
+                    "watchlists:jobs.form.modeHelpAdvanced",
+                    "Advanced mode exposes all scheduling, filtering, retention, and delivery controls."
+                  )}
+              </div>
+            </div>
+            <Radio.Group
+              value={authoringMode}
+              onChange={(event) => handleAuthoringModeChange(event.target.value as AuthoringMode)}
+              optionType="button"
+              buttonStyle="solid"
+              size="small"
             >
-              {t("watchlists:jobs.form.modeBasic", "Basic")}
-            </Radio.Button>
-            <Radio.Button
-              value="advanced"
-              data-testid="job-form-mode-advanced"
-              className={
-                authoringMode !== "advanced"
-                  ? "dark:!bg-surface2 dark:!text-text dark:!border-border"
-                  : undefined
-              }
-            >
-              {t("watchlists:jobs.form.modeAdvanced", "Advanced")}
-            </Radio.Button>
-          </Radio.Group>
-          <div className="mt-2 text-xs text-text-muted">
-            {authoringMode === "basic"
-              ? t(
-                "watchlists:jobs.form.modeHelpBasic",
-                "Basic mode hides optional filters and delivery fine-tuning so you can set up a monitor faster."
-              )
-              : t(
-                "watchlists:jobs.form.modeHelpAdvanced",
-                "Advanced mode exposes all scheduling, filtering, retention, and delivery controls."
-              )}
+              <Radio.Button
+                value="basic"
+                data-testid="job-form-mode-basic"
+                className={
+                  authoringMode !== "basic"
+                    ? "dark:!bg-surface2 dark:!text-text dark:!border-border"
+                    : undefined
+                }
+              >
+                {t("watchlists:jobs.form.modeBasic", "Basic")}
+              </Radio.Button>
+              <Radio.Button
+                value="advanced"
+                data-testid="job-form-mode-advanced"
+                className={
+                  authoringMode !== "advanced"
+                    ? "dark:!bg-surface2 dark:!text-text dark:!border-border"
+                    : undefined
+                }
+              >
+                {t("watchlists:jobs.form.modeAdvanced", "Advanced")}
+              </Radio.Button>
+            </Radio.Group>
           </div>
           {authoringMode === "basic" && hasAdvancedConfiguration && (
-            <div className="mt-2 text-xs text-text-muted">
+            <div className="mt-1.5 text-xs text-text-muted">
               {t(
                 "watchlists:jobs.form.modeHiddenSettingsNotice",
                 "Advanced settings are preserved and will still apply, but they are hidden in Basic mode."
@@ -2534,24 +2125,34 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
           )}
         </div>
 
-        <Form.Item
-          name="name"
-          label={t("watchlists:jobs.form.name", "Name")}
-          rules={[
-            {
-              required: true,
-              message: t("watchlists:jobs.form.nameRequired", "Please enter a name")
-            },
-            {
-              max: 200,
-              message: t("watchlists:jobs.form.nameTooLong", "Name must be less than 200 characters")
-            }
-          ]}
-        >
-          <Input
-            placeholder={t("watchlists:jobs.form.namePlaceholder", "e.g., Daily Tech News")}
-          />
-        </Form.Item>
+        <div className="grid grid-cols-1 gap-x-4 sm:grid-cols-[1fr_auto]">
+          <Form.Item
+            name="name"
+            label={t("watchlists:jobs.form.name", "Name")}
+            rules={[
+              {
+                required: true,
+                message: t("watchlists:jobs.form.nameRequired", "Please enter a name")
+              },
+              {
+                max: 200,
+                message: t("watchlists:jobs.form.nameTooLong", "Name must be less than 200 characters")
+              }
+            ]}
+          >
+            <Input
+              placeholder={t("watchlists:jobs.form.namePlaceholder", "e.g., Daily Tech News")}
+            />
+          </Form.Item>
+
+          <Form.Item
+            name="active"
+            label={t("watchlists:jobs.form.active", "Active")}
+            valuePropName="checked"
+          >
+            <Switch />
+          </Form.Item>
+        </div>
 
         <Form.Item
           name="description"
@@ -2565,122 +2166,31 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
             rows={2}
           />
         </Form.Item>
-
-        <Form.Item
-          name="active"
-          label={t("watchlists:jobs.form.active", "Active")}
-          valuePropName="checked"
-        >
-          <Switch />
-        </Form.Item>
       </Form>
 
-      <div
-        className="mt-4 rounded-lg border border-border bg-surface p-3 space-y-2"
-        data-testid="job-form-live-summary"
-      >
-        <div className="text-sm font-medium">
-          {t("watchlists:jobs.form.liveSummaryTitle", "Live setup summary")}
-        </div>
-        <div className="text-xs text-text-muted" data-testid="job-form-summary-name">
-          {t("watchlists:jobs.form.liveSummary.name", "Monitor")}:{" "}
-          {String(watchedName || "").trim() || t("watchlists:jobs.form.liveSummary.unnamed", "Untitled monitor")}
-        </div>
-        <div className="grid grid-cols-1 gap-2 text-xs text-text-muted md:grid-cols-3">
-          <div>
-            <div className="font-medium text-text">{t("watchlists:jobs.form.liveSummary.scope", "Scope")}</div>
-            <div data-testid="job-form-summary-scope">{scopeSummary}</div>
-          </div>
-          <div>
-            <div className="font-medium text-text">{t("watchlists:jobs.form.liveSummary.schedule", "Schedule")}</div>
-            <div data-testid="job-form-summary-schedule">
-              {schedule ? (
-                <CronDisplay expression={schedule} showIcon={false} />
-              ) : (
-                t("watchlists:jobs.form.liveSummary.notScheduled", "Not scheduled")
-              )}
-            </div>
-          </div>
-          <div>
-            <div className="font-medium text-text">{t("watchlists:jobs.form.liveSummary.filters", "Filters")}</div>
-            <div data-testid="job-form-summary-filters">
-              {filters.length > 0
-                ? t("watchlists:jobs.form.liveSummary.filtersConfigured", "{{count}} filters configured", {
-                  count: filters.length
-                })
-                : t("watchlists:jobs.form.liveSummary.noFilters", "No filters configured")}
-            </div>
-          </div>
-        </div>
-        <div className="text-xs text-text-muted" data-testid="job-form-summary-scope-lines">
-          {scopeSummaryLines.join(" · ")}
-        </div>
-        <div className="text-xs text-text-muted" data-testid="job-form-summary-preview">
-          {filterPreviewSummaryText}
-        </div>
-        <div className="text-xs text-text-muted" data-testid="job-form-summary-output">
-          {t("watchlists:jobs.form.liveSummary.output", "Output")}:{" "}
-          {outputScheduleSummaryText}
-          {" • "}
-          {t("watchlists:jobs.form.liveSummary.outputTemplate", "Template")}:{" "}
-          {outputTemplateName || t("watchlists:jobs.form.defaultTemplateVersionAuto", "Latest")}
-        </div>
-        <div className="text-xs text-text-muted" data-testid="job-form-summary-delivery">
-          {t("watchlists:jobs.form.liveSummary.delivery", "Delivery")}: {deliverySummaryText}
-        </div>
-        <div className="text-xs text-text-muted" data-testid="job-form-summary-audio">
-          {t("watchlists:jobs.form.liveSummary.audio", "Audio briefing")}: {audioSummaryText}
-        </div>
-        {hasHiddenAdvancedInBasic && (
-          <div className="text-xs text-text-muted" data-testid="job-form-summary-hidden-advanced">
-            {t(
-              "watchlists:jobs.form.liveSummary.hiddenAdvanced",
-              "Advanced settings are active and hidden in Basic mode."
-            )}
-          </div>
-        )}
-      </div>
+      <MonitorLiveSummaryCard
+        t={t}
+        watchedName={watchedName}
+        scopeSummary={scopeSummary}
+        schedule={schedule}
+        filtersCount={filters.length}
+        scopeSummaryLines={scopeSummaryLines}
+        filterPreviewSummaryText={filterPreviewSummaryText}
+        outputScheduleSummaryText={outputScheduleSummaryText}
+        outputTemplateName={outputTemplateName}
+        deliverySummaryText={deliverySummaryText}
+        audioSummaryText={audioSummaryText}
+        hasHiddenAdvancedInBasic={hasHiddenAdvancedInBasic}
+      />
 
-      <div
-        className="mt-3 rounded-lg border border-border bg-surface p-3 space-y-2"
-        data-testid="job-form-confidence-panel"
-      >
-        <div className="flex items-center justify-between gap-2">
-          <div className="text-sm font-medium">
-            {t("watchlists:jobs.form.confidenceTitle", "Configuration confidence")}
-          </div>
-          <Tag color={confidenceStatusColor} data-testid="job-form-confidence-status">
-            {confidenceStatusLabel}
-          </Tag>
-        </div>
-        <div className="text-xs text-text-muted" data-testid="job-form-confidence-checks">
-          {t(
-            "watchlists:jobs.form.confidenceChecks",
-            "{{complete}}/{{total}} checks complete",
-            {
-              complete: confidenceCompletedChecks,
-              total: confidenceChecks.length
-            }
-          )}
-        </div>
-        {confidenceRisks.length > 0 ? (
-          <div className="space-y-1">
-            {confidenceRisks.map((risk) => (
-              <div
-                key={risk.id}
-                className="text-xs text-text-muted"
-                data-testid={`job-form-confidence-risk-${risk.id}`}
-              >
-                {risk.message}
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div className="text-xs text-text-muted" data-testid="job-form-confidence-no-risks">
-            {t("watchlists:jobs.form.confidenceNoRisks", "No unresolved risks.")}
-          </div>
-        )}
-      </div>
+      <MonitorConfidencePanel
+        t={t}
+        confidenceStatusColor={confidenceStatusColor}
+        confidenceStatusLabel={confidenceStatusLabel}
+        confidenceCompletedChecks={confidenceCompletedChecks}
+        totalConfidenceChecks={confidenceChecks.length}
+        confidenceRisks={confidenceRisks}
+      />
 
       {authoringMode === "advanced" ? (
         <Collapse
@@ -2690,100 +2200,34 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
           expandIconPlacement="end"
         />
       ) : (
-        <div className="mt-4 space-y-3" data-testid="job-form-basic-stepper">
-          <div className="flex flex-wrap gap-2">
-            {basicStepOptions.map((step, index) => (
-              <Button
-                key={step.id}
-                size="small"
-                type={basicStep === step.id ? "primary" : "default"}
-                onClick={() => goToBasicStep(step.id)}
-                data-testid={`job-form-basic-step-${step.id}`}
-              >
-                {index + 1}. {step.label}
-              </Button>
-            ))}
-          </div>
-
-          {activeBasicCollapseItem ? (
-            <Collapse
-              items={[activeBasicCollapseItem]}
-              activeKey={[activeBasicCollapseItem.key]}
-              className="mt-1"
-              expandIconPlacement="end"
-            />
-          ) : (
-            <div
-              className="rounded-lg border border-border bg-surface p-3 text-sm text-text-muted"
-              data-testid="job-form-basic-review"
-            >
-              <div className="font-medium text-text mb-2">
-                {t("watchlists:jobs.form.steps.reviewTitle", "Review monitor setup")}
-              </div>
-              <div>
-                {t("watchlists:jobs.form.steps.reviewScope", "Scope")}: {scopeSummary}
-              </div>
-              <div>
-                {t("watchlists:jobs.form.steps.reviewSchedule", "Schedule")}:{" "}
-                {schedule ? (
-                  <CronDisplay expression={schedule} showIcon={false} />
-                ) : (
-                  t("watchlists:jobs.form.liveSummary.notScheduled", "Not scheduled")
-                )}
-              </div>
-              <div>
-                {t("watchlists:jobs.form.steps.reviewOutput", "Output")}:{" "}
-                {outputScheduleSummaryText}
-                {" • "}
-                {outputTemplateName || t("watchlists:jobs.form.defaultTemplatePlaceholder", "Select a template")}
-              </div>
-              <div>
-                {t("watchlists:jobs.form.steps.reviewAudio", "Audio briefing")}:{" "}
-                {audioBriefingEnabled
-                  ? t("common:enabled", "Enabled")
-                  : t("common:disabled", "Disabled")}
-              </div>
-              <div>
-                {t("watchlists:jobs.form.steps.reviewDelivery", "Delivery")}: {deliverySummaryText}
-              </div>
-              {hasHiddenAdvancedInBasic && (
-                <div className="text-xs text-text-muted mt-1">
-                  {t(
-                    "watchlists:jobs.form.liveSummary.hiddenAdvanced",
-                    "Advanced settings are active and hidden in Basic mode."
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-
-          <div className="flex items-center justify-between gap-2">
-            <Button
-              onClick={handleBasicBack}
-              disabled={basicStepIndex === 0}
-              data-testid="job-form-basic-back"
-            >
-              {t("watchlists:jobs.form.steps.back", "Back")}
-            </Button>
-            {basicStep !== "review" ? (
-              <Button
-                type="primary"
-                onClick={handleBasicNext}
-                data-testid="job-form-basic-next"
-              >
-                {t("watchlists:jobs.form.steps.next", "Next")}
-              </Button>
-            ) : (
-              <div className="text-xs text-text-muted">
-                {t(
-                  "watchlists:jobs.form.steps.reviewHint",
-                  "Use Create/Save to finalize this monitor."
-                )}
-              </div>
-            )}
-          </div>
-        </div>
+        <MonitorBasicStepper
+          t={t}
+          basicStep={basicStep}
+          basicStepIndex={basicStepIndex}
+          basicStepOptions={basicStepOptions}
+          activeBasicCollapseItem={activeBasicCollapseItem ?? null}
+          onGoToBasicStep={goToBasicStep}
+          onBasicBack={handleBasicBack}
+          onBasicNext={handleBasicNext}
+          showBasicFilters={showBasicFilters}
+          onToggleBasicFilters={() => setShowBasicFilters((prev) => !prev)}
+          filters={filters}
+          onFiltersChange={setFilters}
+          requireInclude={requireInclude}
+          inheritedRequireInclude={inheritedRequireInclude}
+          onRequireIncludeChange={setRequireInclude}
+          previewLoading={previewLoading}
+          filterPreviewUnavailableReason={filterPreviewUnavailableReason}
+          filterPreviewOutcome={filterPreviewOutcome}
+          scopeSummary={scopeSummary}
+          schedule={schedule}
+          outputScheduleSummaryText={outputScheduleSummaryText}
+          outputTemplateName={outputTemplateName}
+          audioBriefingEnabled={audioBriefingEnabled}
+          deliverySummaryText={deliverySummaryText}
+          hasHiddenAdvancedInBasic={hasHiddenAdvancedInBasic}
+        />
       )}
-    </Modal>
+    </Drawer>
   )
 }

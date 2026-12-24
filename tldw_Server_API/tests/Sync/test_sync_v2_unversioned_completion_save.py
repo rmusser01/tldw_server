@@ -37,6 +37,8 @@ from tldw_Server_API.app.core.Sync.v2.adapters import StaticSyncAdapter, SyncAda
 from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreConfigurationError, SyncStoreError
 from tldw_Server_API.app.core.Sync.v2.models import M1_SYNC_DOMAINS, SyncDataset
 from tldw_Server_API.app.core.Sync.v2.outbox_drainer import release_owner_drain, try_claim_owner_drain
+from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
+from tldw_Server_API.app.core.Sync_Contracts.manual_products import PRODUCT_SELECTIONS
 
 pytestmark = pytest.mark.integration
 
@@ -82,6 +84,14 @@ class _DefaultDatasetStore:
 
     def __init__(self, *, policy: str = "server_trusted_v1") -> None:
         self.policy = policy
+        self.selection = {}
+
+    def list_devices_for_user(self, _user_id: str) -> list[SimpleNamespace]:
+        """One active device has requested the default domains."""
+        return [SimpleNamespace(
+            device_id="enrolled", client_type="chatbook", status="active",
+            capabilities={"requested_domains": list(M1_SYNC_DOMAINS)},
+        )]
 
     def list_datasets_for_user(self, _user_id: str) -> list[SyncDataset]:
         return [
@@ -92,19 +102,19 @@ class _DefaultDatasetStore:
                 encryption_policy=self.policy,
                 domains=list(M1_SYNC_DOMAINS),
                 workspace_id=None,
-                metadata={"default_personal": True, "client_family": "chatbook"},
+                metadata={"default_personal": True, "client_family": "chatbook", **self.selection},
                 created_at="2026-12-11T00:00:00Z",
                 updated_at="2026-12-11T00:00:00Z",
             )
         ]
 
 
-def _profile_service(*, policy: str = "server_trusted_v1") -> SimpleNamespace:
+def _profile_service(*, policy: str = "server_trusted_v1") -> SyncV2Service:
     """The owner's Sync service, as far as the save and its arming read it."""
     adapters = SyncAdapterRegistry(
         [StaticSyncAdapter(domain=domain, supported_adapter_versions={1}) for domain in M1_SYNC_DOMAINS]
     )
-    return SimpleNamespace(store=_DefaultDatasetStore(policy=policy), adapters=adapters)
+    return SyncV2Service(store=_DefaultDatasetStore(policy=policy), adapters=adapters)
 
 
 @pytest.fixture
@@ -117,14 +127,13 @@ def sync_profile(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """
     profile = SimpleNamespace(service=_profile_service(), error=None, lookups=[])
 
-    def storage_exists(user_id: str) -> bool:
+    def existing_service(user_id: str) -> Any:
         profile.lookups.append(user_id)
         if profile.error is not None:
             raise profile.error
-        return profile.service is not None
+        return profile.service
 
-    monkeypatch.setattr("tldw_Server_API.app.core.Sync.v2.factory.sync_v2_storage_exists_for_user", storage_exists)
-    monkeypatch.setattr("tldw_Server_API.app.core.Sync.v2.factory.sync_v2_service_for_user", lambda _user: profile.service)
+    monkeypatch.setattr("tldw_Server_API.app.core.Sync.v2.factory.existing_sync_v2_service_for_user", existing_service)
     return profile
 
 
@@ -515,6 +524,15 @@ def test_a_lookup_that_can_never_succeed_saves_and_enqueues_nothing(
     assert _outbox(chat_db) == []
 
 
+def test_notes_only_selection_keeps_chat_local(client, chat_db, sync_profile) -> None:
+    """A device requesting all domains can still decline the Chat product."""
+    sync_profile.service.store.selection = {PRODUCT_SELECTIONS: {"enrolled": ["notes.note"]}}
+    response = _complete(client)
+    assert response.status_code == 200, response.text
+    assert any(row["sender"] == "assistant" for row in _rows(chat_db, _conversation_id(response)))
+    assert _outbox(chat_db) == []
+
+
 def test_a_client_private_dataset_enqueues_nothing(client, chat_db, sync_profile) -> None:
     """The server never publishes into a client-private dataset; the drain could only mark the rows failed."""
     sync_profile.service = _profile_service(policy="client_private_v1")
@@ -575,7 +593,7 @@ def test_a_drain_the_test_left_running_ends_before_its_database_closes(
         closing_order.append("the database closed")
         close()
 
-    chat_db.close_all_connections = closing  # type: ignore[method-assign]
+    chat_db.close_all_connections = closing  # type: ignore[method-assign]  # Record when the test database closes relative to the background drain.
     assert try_claim_owner_drain(OWNER)
 
     def late_drain() -> None:

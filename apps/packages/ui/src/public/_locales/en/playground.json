@@ -1,4 +1,43 @@
 {
+  "chatToolsReadFailed": {
+    "message": "Chat could not load this chat’s instructions and tool settings. Check them before sending. Changes won’t be saved until you reopen the chat."
+  },
+  "buddyReactions_title": {
+    "message": "Avatar reactions"
+  },
+  "buddyReactions_lifetime": {
+    "message": "Only for this chat until you leave or reload."
+  },
+  "buddyReactions_attached": {
+    "message": "Your attached avatar takes priority over linked artwork."
+  },
+  "buddyReactions_unlink": {
+    "message": "Unlink artwork"
+  },
+  "buddyReactions_artwork": {
+    "message": "Character artwork"
+  },
+  "buddyReactions_empty": {
+    "message": "No characters have avatar artwork"
+  },
+  "buddyReactions_choose": {
+    "message": "Choose character artwork"
+  },
+  "buddyReactions_link": {
+    "message": "Link artwork"
+  },
+  "buddyReactions_notice": {
+    "message": "Native Chat uses its own prompt and your selected model. The provider and cost may differ from saved Roleplay. Your server receives these names with each eligible message and may share them with its configured OpenAI provider."
+  },
+  "buddyReactions_active": {
+    "message": "Native streaming active. Stop sharing to return to saved Roleplay."
+  },
+  "buddyReactions_share": {
+    "message": "Use native streaming and share expressions"
+  },
+  "buddyReactions_error": {
+    "message": "Could not verify this chat or artwork. Reopen Avatar reactions to try again."
+  },
   "requestedWorkspace_localWork": {
     "message": "Your local draft or saved Chat has been kept. Return to the account where it was created to save or export it, then retry."
   },
@@ -290,6 +329,9 @@
   "characterChatFailure_providerUnconfigured_summary": {
     "message": "Character chat model setup needs attention."
   },
+  "characterChatFailure_reviewModelSettings": {
+    "message": "Open model settings to review the selected model and provider."
+  },
   "characterChatFailure_providerUnconfigured_message": {
     "message": "Open model settings and configure the selected model provider. Your character chat state and draft are kept so you can return and try again."
   },
@@ -446,6 +488,27 @@
   "documentProcessing_blocked": {
     "message": "Document processing blocked"
   },
+  "documentProcessing_queuedRequestHelp": {
+    "message": "Review the attached document in the composer before running this request again."
+  },
+  "documentProcessing_waitBeforeSend": {
+    "message": "Wait for the document to finish processing before sending."
+  },
+  "documentProcessing_switchModeBeforeSend": {
+    "message": "Choose {{mode}} for the attachment, then try sending again."
+  },
+  "documentProcessing_retryBeforeSend": {
+    "message": "Retry preparing the document or remove it before sending."
+  },
+  "documentProcessing_reviewBeforeSend": {
+    "message": "Review the attachment options or remove the document before sending."
+  },
+  "documentProcessing_fileCouldNotBePrepared": {
+    "message": "Could not prepare this document."
+  },
+  "documentProcessing_fileNeedsReview": {
+    "message": "Review this document before sending."
+  },
   "documentProcessing_failed": {
     "message": "Document processing failed"
   },
@@ -472,6 +535,15 @@
   },
   "aria_chatTranscript": {
     "message": "Chat messages"
+  },
+  "aria_chatTurnPosition": {
+    "message": "Chat item {{current}} of {{total}}"
+  },
+  "aria_replyFrom": {
+    "message": "Reply from {{speaker}}"
+  },
+  "aria_turnWithTime": {
+    "message": "{{speaker}}, {{time}}"
   },
   "more_history": {
     "message": "Chat saving"
@@ -822,13 +894,13 @@
     "message": "Web search failed"
   },
   "composer_webSearchFailedBody": {
-    "message": "This answer doesn't use web results. Check Manage web search in Settings › Preferences, then regenerate the answer."
+    "message": "This answer doesn't use web results. Check Manage web search in Settings › Preferences."
   },
   "composer_openuiMode": {
-    "message": "Interactive response"
+    "message": "Interactive answer"
   },
   "composer_openuiModeTooltip": {
-    "message": "Answer the next message with an interactive interface (OpenUI)."
+    "message": "Reply with buttons and forms where useful"
   },
   "composer_scrollToLatest": {
     "message": "Scroll to latest messages"
@@ -939,22 +1011,76 @@
     "message": "External"
   },
   "composer_modeCharacter": {
-    "message": "Character / Scene"
+    "message": "Character & scene"
   },
   "composer_modeCharacterNotice": {
-    "message": "Character / scene settings opened."
+    "message": "Character & scene opened."
   },
   "composer_modeCharacterActive": {
     "message": "Active: {{name}}"
   },
-  "composer_rolePlaySetup": {
-    "message": "Role-play setup"
+  "composer_noCharacter": {
+    "message": "No character"
+  },
+  "composer_startsNewChat": {
+    "message": "Starts a new chat"
+  },
+  "composer_switchStartsNewChatTemporary": {
+    "message": "Switching character starts a new chat, and this temporary chat isn't kept."
+  },
+  "composer_switchStartsNewChat": {
+    "message": "Switching character starts a new chat. This one stays in History, and your draft comes with you."
+  },
+  "composer_openSceneDirector": {
+    "message": "Open Scene Director"
+  },
+  "composer_avatar": {
+    "message": "Avatar"
+  },
+  "composer_avatarNone": {
+    "message": "No avatar"
+  },
+  "composer_avatarDecoration": {
+    "message": "Decoration only; doesn't change the conversation"
+  },
+  "composer_avatarChange": {
+    "message": "Change"
+  },
+  "composer_characterSceneAppliedNotice": {
+    "message": "Character & scene applied."
+  },
+  "composer_setupAppliedNotice": {
+    "message": "Setup applied."
+  },
+  "composer_setupSavedNotice": {
+    "message": "Setup saved."
+  },
+  "composer_noSavedSetups": {
+    "message": "No saved setups yet."
+  },
+  "composer_savedSetupList": {
+    "message": "Saved setup list"
+  },
+  "composer_savedSetupListItem": {
+    "message": "{{name}} setup"
+  },
+  "composer_characterScene": {
+    "message": "Character & scene"
+  },
+  "composer_savedSetups": {
+    "message": "Saved setups"
+  },
+  "composer_discardSetupTitle": {
+    "message": "Discard unsaved changes?"
+  },
+  "composer_discardSetupHelp": {
+    "message": "Your character and scene changes will be discarded."
   },
   "composer_rolePlayPreview": {
     "message": "Role-play preview"
   },
-  "composer_rolePlayLayers": {
-    "message": "Role-play layers"
+  "composer_characterSceneSections": {
+    "message": "Character & scene sections"
   },
   "composer_rolePlaySaveError": {
     "message": "Scene settings could not be saved. Your draft is still here; retry Apply."
@@ -962,20 +1088,20 @@
   "composer_rolePlayApplyError": {
     "message": "Settings could not be applied. Your draft is still here; retry Apply."
   },
-  "composer_rolePlayRestoreError": {
-    "message": "Settings could not be applied, and the previous scene could not be restored. Keep this drawer open and retry Apply."
+  "composer_rolePlayScenePartialSaveError": {
+    "message": "The character was applied, but the scene couldn't be saved. Your changes are still here; retry Apply."
   },
-  "composer_chooseBehaviorTemplate": {
-    "message": "Choose behavior template"
+  "composer_behaviorDefault": {
+    "message": "Default"
+  },
+  "composer_editInInstructions": {
+    "message": "Edit in Instructions"
   },
   "composer_clearIdentity": {
     "message": "Clear identity"
   },
   "composer_clearBehavior": {
     "message": "Clear behavior"
-  },
-  "composer_resetGeneration": {
-    "message": "Reset generation"
   },
   "composer_sceneEnabled": {
     "message": "Scene enabled"
@@ -997,6 +1123,12 @@
   },
   "composer_resetScene": {
     "message": "Reset scene"
+  },
+  "composer_sceneAlsoClears_one": {
+    "message": "Also clears {{count}} Scene Director detail."
+  },
+  "composer_sceneAlsoClears_other": {
+    "message": "Also clears {{count}} Scene Director details."
   },
   "composer_knowledgeSearch": {
     "message": "Search & Context"
@@ -1833,16 +1965,16 @@
     "message": "Unhelpful source"
   },
   "composer_toolChoiceLabel": {
-    "message": "Tool choice"
+    "message": "When to use tools"
   },
   "composer_toolChoiceAuto": {
     "message": "Auto"
   },
   "composer_toolChoiceRequired": {
-    "message": "Required"
+    "message": "Always"
   },
   "composer_toolChoiceNone": {
-    "message": "None"
+    "message": "Off"
   },
   "composer_slashVisionDesc": {
     "message": "Attach an image for vision"
@@ -1958,6 +2090,24 @@
   "documentGenerator_errors_missingModel": {
     "message": "Select a model and provider first."
   },
+  "documentGenerator_errors_load": {
+    "message": "Could not load documents."
+  },
+  "documentGenerator_errors_loadPrompt": {
+    "message": "Could not load the prompt preset."
+  },
+  "documentGenerator_errors_generate": {
+    "message": "Could not generate the document."
+  },
+  "documentGenerator_errors_delete": {
+    "message": "Could not delete the document."
+  },
+  "documentGenerator_errors_cancel": {
+    "message": "Could not cancel document generation."
+  },
+  "documentGenerator_errors_savePrompt": {
+    "message": "Could not save the prompt preset."
+  },
   "documentGenerator_types_summary": {
     "message": "Summary"
   },
@@ -1989,7 +2139,10 @@
     "message": "No TTS voices are available on the server."
   },
   "composer_mcpToolsLabel": {
-    "message": "MCP tools"
+    "message": "Tools"
+  },
+  "composer_mcpToolsHelp": {
+    "message": "Uses MCP tools configured on your server"
   },
   "composer_mcpToolsLoading": {
     "message": "Loading tools..."
@@ -2004,10 +2157,10 @@
     "message": "No MCP tools available"
   },
   "composer_mcpAriaUnavailable": {
-    "message": "MCP tools unavailable"
+    "message": "Tools unavailable"
   },
   "composer_mcpAriaLabel": {
-    "message": "MCP tools: {{choice}}, {{summary}}"
+    "message": "Tools: {{choice}}, {{summary}}"
   },
   "composer_mcpConfigure": {
     "message": "Configure tools"
@@ -2121,10 +2274,10 @@
     "message": "Start a new saved chat"
   },
   "composer_slashPrompt": {
-    "message": "Use a prompt"
+    "message": "Insert saved prompt"
   },
   "composer_slashPromptDesc": {
-    "message": "Pick a saved prompt for this chat"
+    "message": "Add a saved prompt to your message"
   },
   "imageBackend_menuLabel": {
     "message": "Default image provider"
@@ -2529,7 +2682,7 @@
     "message": "Presence Penalty"
   },
   "ttsClips_title": {
-    "message": "TTS clips"
+    "message": "Audio clips"
   },
   "ttsClips_empty": {
     "message": "Generate chat audio to save it here."
@@ -2538,7 +2691,7 @@
     "message": "Clear all"
   },
   "ttsClips_clearConfirm": {
-    "message": "Clear all saved TTS clips?"
+    "message": "Clear all saved chat audio clips?"
   },
   "ttsClips_deleteConfirm": {
     "message": "Delete this clip?"
@@ -2955,13 +3108,13 @@
     "message": "Quick prompt"
   },
   "cockpit_selectPrompt": {
-    "message": "Select prompt"
+    "message": "Edit instructions"
   },
   "cockpit_systemPrompt": {
     "message": "System prompt"
   },
   "cockpit_clearPrompt": {
-    "message": "Clear prompt"
+    "message": "Clear instructions"
   },
   "cockpit_conversationSession": {
     "message": "Conversation session"
@@ -3170,6 +3323,12 @@
   "tts_noProviderTitle": {
     "message": "No TTS provider detected on your server"
   },
+  "tts_providersLoadFailed": {
+    "message": "Could not load speech providers"
+  },
+  "tts_retryProviders": {
+    "message": "Retry speech catalog"
+  },
   "tts_noProviderDescription": {
     "message": "Your tldw server doesn't have a TTS engine configured yet. <settingsLink>Open Speech Settings</settingsLink> to configure one, or switch to <strong>Browser</strong> TTS which works without any setup."
   },
@@ -3324,7 +3483,7 @@
     "message": "Prompt management"
   },
   "cockpit_prompt": {
-    "message": "Prompt"
+    "message": "Instructions"
   },
   "cockpit_reviewModelSettings": {
     "message": "Review model settings"
@@ -3945,7 +4104,7 @@
     "message": "Resume role-play"
   },
   "characterChatSessions_resumeDetail": {
-    "message": "Recent character conversations stay separate from saved role-play setups."
+    "message": "Recent character conversations stay separate from saved setups."
   },
   "characterChatSessions_characterFallback": {
     "message": "Character {{id}}"
@@ -4085,15 +4244,6 @@
   "composer_customizeChat": {
     "message": "Customize chat"
   },
-  "composer_mcpSelectedSummary": {
-    "message": "MCP tools selected: {{choice}}"
-  },
-  "composer_formattingGuideActive": {
-    "message": "Formatting guide on"
-  },
-  "composer_interactiveResponseActive": {
-    "message": "Interactive response on"
-  },
   "composer_customizePreferenceUnavailable": {
     "message": "Display preference unavailable. Customize chat still works for this visit."
   },
@@ -4189,6 +4339,9 @@
   },
   "composer_queueConnectionUnavailable": {
     "message": "Connection was interrupted. Review this request and run it after reconnecting."
+  },
+  "composer_queue_dispatchFailed": {
+    "message": "Could not run this queued request. Review it and try again."
   },
   "characterRail_nativePersonaUnavailable": {
     "message": "Saved persona chats cannot start in this view. Use an overlay personality instead; your current chat and draft are still here."
@@ -4309,6 +4462,9 @@
   },
   "sidepanelHandoff_dismissReceipt": {
     "message": "Dismiss notice"
+  },
+  "imageGeneration_refineSettingsUnavailable": {
+    "message": "Could not load prompt refinement settings. Try again."
   },
   "imageGeneration_settingsLoadFailedTitle": {
     "message": "Image settings unavailable"
@@ -4652,17 +4808,11 @@
   "composer_advancedCustomization": {
     "message": "Advanced customization"
   },
-  "composer_previewChanges": {
-    "message": "Preview changes"
-  },
   "composer_previewCurrent": {
     "message": "Current"
   },
   "composer_previewAfterApplying": {
     "message": "After applying"
-  },
-  "composer_sceneDetails": {
-    "message": "Scene details"
   },
   "cockpit_collapseContextSidechannel": {
     "message": "Hide context"
@@ -4776,10 +4926,7 @@
     "message": "This conversation couldn't be loaded. Your messages are safe on the server."
   },
   "serverChatLoadFailure_title": {
-    "message": "Couldn't load this conversation."
-  },
-  "serverChatLoadFailure_body": {
-    "message": "Your messages are safe on the server."
+    "message": "Could not load this chat."
   },
   "serverChatLoadFailure_retry": {
     "message": "Retry"
@@ -4789,9 +4936,6 @@
   },
   "serverChatLoadFailure_details": {
     "message": "Technical details"
-  },
-  "serverChatLoadFailure_toastBody": {
-    "message": "Your messages are safe on the server. Reopen the chat to try again."
   },
   "search_open": {
     "message": "Search this conversation"
@@ -4816,6 +4960,9 @@
   },
   "savedReplyActions_regenerateUnavailable": {
     "message": "This saved reply can't be regenerated here. Use New Branch to try again from this point."
+  },
+  "replyModelAriaLabel": {
+    "message": "{{message}}, model {{model}}"
   },
   "composer_scrollToLatestReplyInProgress": {
     "message": "Reply in progress, scroll to latest messages"
@@ -4929,11 +5076,11 @@
   "messageViews_sourcesCount_other": {
     "message": "{{count}} sources"
   },
+  "composer_shortPlaceholder": {
+    "message": "Message"
+  },
   "composer_calmPlaceholder": {
     "message": "Write a message…"
-  },
-  "composer_instructionsAndPeople": {
-    "message": "Prompts & people"
   },
   "composer_responseAndTools": {
     "message": "Response & tools"
@@ -5241,6 +5388,285 @@
   "acp_ownerUnavailable": {
     "message": "Connect to your server account to open its agent sessions."
   },
+  "instructions_title": {
+    "message": "Instructions"
+  },
+  "instructions_inUse": {
+    "message": "In use"
+  },
+  "instructions_sourceTemplate": {
+    "message": "Template · {{title}}"
+  },
+  "instructions_sourceLibrary": {
+    "message": "Library · {{title}}"
+  },
+  "instructions_characterOwnPrompt": {
+    "message": "{{name}}'s own prompt"
+  },
+  "instructions_characterReplaces": {
+    "message": "In a character chat like this, these instructions replace {{name}}'s own prompt. Leave the box empty to keep it."
+  },
+  "instructions_characterAfter": {
+    "message": "{{name}}'s prompt is sent after these instructions."
+  },
+  "instructions_savedPromptAsTyped": {
+    "message": "A character chat like this can't send a saved prompt, so Save keeps its text as typed instructions."
+  },
+  "instructions_sourceTyped": {
+    "message": "Typed"
+  },
+  "instructions_sourceDefault": {
+    "message": "Default"
+  },
+  "instructions_sourceNone": {
+    "message": "None"
+  },
+  "instructions_edited": {
+    "message": "(edited)"
+  },
+  "instructions_revertTemplate": {
+    "message": "Revert to template"
+  },
+  "instructions_revertLibrary": {
+    "message": "Revert to library prompt"
+  },
+  "instructions_textLabel": {
+    "message": "Instructions text"
+  },
+  "instructions_placeholder": {
+    "message": "Tell the model how to answer."
+  },
+  "instructions_alsoSentDefault": {
+    "message": "Also sent first: your default instructions"
+  },
+  "instructions_alsoSentFormatting": {
+    "message": "Also sent: Markdown formatting guide"
+  },
+  "instructions_changeInSettings": {
+    "message": "change in Settings"
+  },
+  "instructions_search": {
+    "message": "Search instructions"
+  },
+  "instructions_tabTemplates": {
+    "message": "Templates · {{n}}"
+  },
+  "instructions_tabLibrary": {
+    "message": "My library · {{n}}"
+  },
+  "instructions_use": {
+    "message": "Use"
+  },
+  "instructions_libraryEmpty": {
+    "message": "No saved instructions yet. Save a system prompt on the Prompts page."
+  },
+  "instructions_onServer": {
+    "message": "On the server"
+  },
+  "instructions_serverNoInstructions": {
+    "message": "This prompt has no instructions text"
+  },
+  "instructions_serverLoadFailed": {
+    "message": "Couldn't load this prompt from the server."
+  },
+  "instructions_readFailed": {
+    "message": "Couldn't load the selected prompt. Reopen Instructions to try again."
+  },
+  "instructions_serverChanged": {
+    "message": "The server prompt changed. Select it again to review the latest text before saving."
+  },
+  "instructions_saveFailed": {
+    "message": "Couldn't save the instructions. Try again."
+  },
+  "instructions_noMatches": {
+    "message": "No instructions match your search."
+  },
+  "instructions_improve": {
+    "message": "Improve instructions"
+  },
+  "composer_instructions": {
+    "message": "Instructions"
+  },
+  "actions_insertSavedPrompt": {
+    "message": "Insert saved prompt…"
+  },
+  "actions_buildFromRecipe": {
+    "message": "Build from recipe…"
+  },
+  "actions_insertSavedPromptHint": {
+    "message": "/prompt"
+  },
+  "composer_tools_styleValues": {
+    "message": "Temperature {{temperature}} · top-p {{topP}}"
+  },
+  "composer_tools_style": {
+    "message": "Style"
+  },
+  "composer_tools_styleModelDefault": {
+    "message": "Model default · temperature {{temperature}} · top-p {{topP}}"
+  },
+  "composer_tools_styleCustom": {
+    "message": "Custom: temperature {{temperature}} · top-p {{topP}}"
+  },
+  "composer_tools_styleCharacterDefault": {
+    "message": "Character default"
+  },
+  "compare_withAnotherModel": {
+    "message": "Compare with another model…"
+  },
+  "compare_modelCount": {
+    "message": "{{count}} models"
+  },
+  "composer_tools_savedRoleplayBlocked": {
+    "message": "A saved role-play chat can't send this. Start a new chat to use it."
+  },
+  "cost_costLabel": {
+    "message": "Cost"
+  },
+  "composer_tools_advancedSettings": {
+    "message": "Advanced model settings"
+  },
+  "composer_tools_modelTools": {
+    "message": "Model tools"
+  },
+  "composer_tools_modelToolsCount": {
+    "message": "{{count}} tools available"
+  },
+  "composer_tools_modelToolsChecking": {
+    "message": "Checking for tools…"
+  },
+  "composer_tools_modelToolsUnchecked": {
+    "message": "Open the menu to check for tools"
+  },
+  "composer_tools_modelToolsCharacter": {
+    "message": "Character chats can't use model tools"
+  },
+  "composer_tools_configureTools": {
+    "message": "Configure tools"
+  },
+  "composer_tools_thisChat": {
+    "message": "This chat"
+  },
+  "composer_tools_thisChatHint": {
+    "message": "Saved with this conversation"
+  },
+  "composer_tools_thisChatTemporaryHint": {
+    "message": "Kept while this temporary chat is open"
+  },
+  "composer_tools_nextMessage": {
+    "message": "Next message only"
+  },
+  "composer_tools_nextMessageHint": {
+    "message": "Turns off after you send"
+  },
+  "composer_tools_sources": {
+    "message": "Sources"
+  },
+  "composer_tools_sourcesPinned": {
+    "message": "{{count}} pinned"
+  },
+  "composer_tools_sourcesNone": {
+    "message": "Nothing pinned"
+  },
+  "composer_tools_sourcesOnly": {
+    "message": "answers only from sources"
+  },
+  "composer_tools_webSearchOn": {
+    "message": "Searches the web before each answer"
+  },
+  "composer_tools_off": {
+    "message": "Off"
+  },
+  "composer_tools_loading": {
+    "message": "Loading…"
+  },
+  "composer_tools_webSearchSourcesOnly": {
+    "message": "Can't search the web while answers come only from your sources"
+  },
+  "composer_tools_webSearchUnavailable": {
+    "message": "This server doesn't offer web search"
+  },
+  "composer_tools_character": {
+    "message": "Character"
+  },
+  "composer_tools_characterNone": {
+    "message": "None"
+  },
+  "composer_tools_characterSceneOn": {
+    "message": "{{name}} · scene on"
+  },
+  "composer_tools_interactive": {
+    "message": "Interactive answer"
+  },
+  "composer_tools_interactiveHint": {
+    "message": "Reply with buttons and forms where useful"
+  },
+  "composer_tools_newChatDefaults": {
+    "message": "Defaults for new chats"
+  },
+  "composer_tools_newChatDefaultsHint": {
+    "message": "Markdown formatting, default instructions and more · Settings"
+  },
+  "composer_tools_advancedSettingsHint": {
+    "message": "Context window, sampling, request overrides"
+  },
+  "composer_context_webSearch": {
+    "message": "Web search"
+  },
+  "composer_context_sources": {
+    "message": "Sources"
+  },
+  "composer_context_instructions": {
+    "message": "Instructions"
+  },
+  "composer_context_style": {
+    "message": "Style"
+  },
+  "composer_context_styleReset": {
+    "message": "Use the model default"
+  },
+  "composer_context_modelTools": {
+    "message": "Model tools"
+  },
+  "composer_context_modelToolsOff": {
+    "message": "Turn model tools off"
+  },
+  "composer_context_interactive": {
+    "message": "Interactive answer"
+  },
+  "composer_context_interactiveOff": {
+    "message": "Turn interactive answer off"
+  },
+  "composer_context_nextMessage": {
+    "message": "Next message"
+  },
+  "composer_context_compareOff": {
+    "message": "Turn compare off"
+  },
+  "answerNotes_searched_one": {
+    "message": "Searched the web · {{count}} result"
+  },
+  "answerNotes_searched_other": {
+    "message": "Searched the web · {{count}} results"
+  },
+  "answerNotes_searchedNone": {
+    "message": "Searched the web · no results"
+  },
+  "answerNotes_showSources": {
+    "message": "Show sources"
+  },
+  "answerNotes_searchFailed": {
+    "message": "Web search failed, answered without it"
+  },
+  "answerNotes_retry": {
+    "message": "Retry with search"
+  },
+  "answerNotes_interactiveFallback": {
+    "message": "Asked for an interactive view; this answer is plain text."
+  },
+  "answerNotes_regenerateBlocked": {
+    "message": "Turn web search off to regenerate. Regenerating can't search the web."
+  },
   "tts_mixer_previewText": {
     "message": "Hello, this is a preview of my custom voice mix."
   },
@@ -5324,5 +5750,95 @@
   },
   "tts_mixer_deleteFailed": {
     "message": "Could not delete the mix"
+  },
+  "tts_pricing_heading": {
+    "message": "Speech pricing comparison"
+  },
+  "tts_pricing_explainer": {
+    "message": "Current character rates are sorted lowest first. Estimates cover one attempt; routing, fallback, and provider billing can change the actual cost."
+  },
+  "tts_pricing_model": {
+    "message": "Backend / model"
+  },
+  "tts_pricing_rate": {
+    "message": "Published rate"
+  },
+  "tts_pricing_estimate": {
+    "message": "Single-attempt estimate"
+  },
+  "tts_pricing_noEstimate": {
+    "message": "Not estimated"
+  },
+  "tts_pricing_source": {
+    "message": "Source and freshness"
+  },
+  "tts_pricing_unknown": {
+    "message": "Price unknown"
+  },
+  "tts_pricing_unavailable": {
+    "message": "Unavailable"
+  },
+  "tts_pricing_unconfirmed": {
+    "message": "Price unknown: billing unit unconfirmed"
+  },
+  "tts_pricing_additionalCharge": {
+    "message": "Not comparable: additional or conditional charges"
+  },
+  "tts_pricing_zero": {
+    "message": "Published zero rate: {{rate}}"
+  },
+  "tts_pricing_characters": {
+    "message": "{{amount}} per {{quantity}} characters"
+  },
+  "tts_pricing_audioSecond": {
+    "message": "{{amount}} per audio second"
+  },
+  "tts_pricing_audioSeconds": {
+    "message": "{{amount}} per {{quantity}} audio seconds"
+  },
+  "tts_pricing_inputToken": {
+    "message": "{{amount}} per input token"
+  },
+  "tts_pricing_inputTokens": {
+    "message": "{{amount}} per {{quantity}} input tokens"
+  },
+  "tts_pricing_admin": {
+    "message": "Administrator configuration"
+  },
+  "tts_pricing_openrouter": {
+    "message": "OpenRouter published top-provider rate"
+  },
+  "tts_pricing_configured": {
+    "message": "Configured"
+  },
+  "tts_pricing_fresh": {
+    "message": "Fresh"
+  },
+  "tts_pricing_staleAge": {
+    "message": "Stale · {{age}} min old"
+  },
+  "tts_pricing_showMore": {
+    "message": "Show more rates"
+  },
+  "tts_pricing_refresh": {
+    "message": "Refresh speech catalog"
+  },
+  "tts_voice_backend": {
+    "message": "Speech TTS backend"
+  },
+  "tts_voice_legacyBackend": {
+    "message": "Automatic (legacy model inference)"
+  },
+  "tts_voice_modelUnavailable": {
+    "message": "This model is not available on the selected speech backend."
+  },
+  "tts_preferences_saveFailed": {
+    "message": "Could not save speech choices"
+  },
+  "tts_preferences_sessionOnly": {
+    "message": "Speech selections are saved only for this session."
+  },
+  "tts_preferences_temporary": {
+    "message": "These choices are temporary. Switch backends to restore remembered choices."
   }
 }

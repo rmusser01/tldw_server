@@ -16,7 +16,7 @@ Central data stores and database abstractions for content, prompts, notes, evalu
   - Backend abstraction for SQLite and PostgreSQL (pooling, transactions, FTS, schema management).
   - Per-user database layout and helpers (paths, structure validation, backups).
   - Media DB v2 with soft-deletes, versioning, sync logs, FTS5, chunking support, claims, templates, and scope columns (org/team).
-  - ChaChaNotes DB for chat, characters, messages, and note-taking.
+  - ChaChaNotes DB for chat, characters, messages, and note-taking. Its `manuscript_versions` entry in `db_schema_version` installs manual writing snapshots at initialization. Existing SQLite snapshots keep their original rows and keys. PostgreSQL stores snapshot times as `TIMESTAMPTZ` and interprets legacy zone-less values as UTC.
   - Prompt Studio DB (projects, prompts, iterations, tests) + FTS and indices.
   - Evaluations DB for unified evaluation flows and metrics.
   - Workflows DB for job orchestration and scheduler state.
@@ -50,6 +50,7 @@ Central data stores and database abstractions for content, prompts, notes, evalu
   - `Workflows_DB.WorkflowsDatabase` — workflow/job orchestration state and scheduler.
   - Backends: `backends.sqlite_backend`, `backends.postgresql_backend`, helpers `tldw_Server_API/app/core/DB_Management/backends/fts_translator.py`, `tldw_Server_API/app/core/DB_Management/backends/query_utils.py`, and `tldw_Server_API/app/core/DB_Management/backends/pg_rls_policies.py`.
 - Data Models & DB:
+  - Kanban opens its per-user SQLite store with a versioned FTS5 index. The first upgrade rebuilds searchable cards and installs the triggers in one writer transaction. Archived and deleted cards stay out of subsequent index rebuilds. Embedding jobs read card eligibility from an existing store.
   - Media v2 tables include `Media`, `Keywords`, `MediaKeywords`, `Transcripts`, `MediaChunks`, `UnvectorizedMediaChunks`, `DocumentVersions`, `DocumentStructureIndex`, `ChunkingTemplates`, `sync_log`, `Claims`, plus indices and FTS tables.
   - With `RAG_ENABLE_STRUCTURE_INDEX` enabled, ingesting or replacing a document’s complete chunk list publishes its sections and paragraphs in the same transaction. Omitting chunks preserves the existing navigation. An explicit empty list clears it. The Media reprocess endpoint also replaces the complete list. Paragraphs belong to the deepest section covering their start offset, with later section starts and then earlier row IDs breaking ties. Section ends are exclusive.
   - Structured heading lists preserve literal punctuation in titles. Stored parent IDs identify the hierarchy even when two display paths look alike. Positioned plain text, quotations, lists and code can each supply paragraph navigation.
@@ -68,9 +69,12 @@ Central data stores and database abstractions for content, prompts, notes, evalu
   - Each Collections opener reconciles that user's catalog templates and pending legacy audiobook settings. Reconciliation preserves user-edited or locked templates and records the examined audiobook revision. Changing a project's settings makes an unresolved identifier eligible for repair again.
   - FTS: SQLite FTS5 with translator; Postgres FTS/ranking via backend support.
   - PostgreSQL provisioning checks the vector column, GIN index and maintenance trigger. Healthy mappings retain the same trigger and existing row versions. When indexed columns change, the owner installs the new trigger before backfilling historical vectors. An explicit ChaCha or Claims rebuild refreshes each indexed source row once.
+  - Manuscript scene edits update counts on their chapter, part and project in the same transaction. Moving a chapter transfers its count between parts. Deleting a part or chapter tombstones its descendants, and trash restoration restores one entity at a time.
+  - ChaCha initialization reconciles historical manuscript totals once under a backend-specific schema marker. It publishes corrected totals and fresh tombstones for historical cascades that reused a visible revision. A ChaCha SQLite-to-PostgreSQL import preserves copied sync history and reconciles manuscript counts before committing.
 - Error Handling & Security:
   - Custom `DatabaseError`/`ConflictError`/`InputError` in content DBs; exceptions surface as HTTP errors in endpoints.
   - Parameterized queries throughout; strict path handling in `db_path_utils`; row-level scope (`scope_context`) feeds RLS.
+  - Media search logs include the backend, use of full-text search, fallback errors by type, and match and page counts. Keep search terms, filter values, SQL, database paths, document titles and exception text out of search logs at every level.
   - Soft deletes and versioning minimize data loss and aid synchronization.
 
 ## 3. Developer-Related/Relevant Information for Contributors
@@ -83,6 +87,7 @@ Central data stores and database abstractions for content, prompts, notes, evalu
   - Utilities: `DB_Manager.py`, `db_path_utils.py`, `db_migration.py`, `migration_tools.py`, `transaction_utils.py`, `async_db_wrapper.py`, `content_backend.py`, `scope_context.py`, `DB_Backups.py`.
 - Extension Points:
   - Add a new content DB: create a module with a clear public API, define schema/migrations (SQLite JSON or SQL), implement FTS/indexes, and optionally Postgres DDL + RLS. Expose factory wiring in `DB_Manager.py` if app-wide.
+  - SQLite ChaCha compatibility repairs record SQLite’s schema cookie in the `chacha_sqlite_repairs_v1` entry of `db_schema_version` after all installers succeed. A missing marker or changed catalog triggers maintenance under a sibling `.schema.lock` file. A normal reopen checks the installed history and versions without taking a writer lock. Keep the file in place after release so concurrent initializers share the same lock. If a new compatibility repair ships without a schema migration, change the marker name so existing files receive the repair once. For index contents damaged without a schema change, use `CharactersRAGDB.rebuild_full_text_indexes()`.
   - Extend Media v2: bump `_CURRENT_SCHEMA_VERSION` and add migration; keep soft-delete/versioning and sync_log semantics consistent; add indices where read paths need them.
   - Postgres content mode: ensure `tldw_Server_API/app/core/DB_Management/backends/pg_rls_policies.py` and `validate_postgres_content_backend()` cover new tables and policies.
 - Coding Patterns:

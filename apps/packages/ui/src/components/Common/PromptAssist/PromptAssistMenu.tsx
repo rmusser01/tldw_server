@@ -32,6 +32,10 @@ export type PromptAssistMenuProps = {
   compact?: boolean
   /** Compact only: name the action beside its icon, as a labelled Tools control. */
   showLabel?: boolean
+  /** Names the trigger in place of "Improve prompt". */
+  label?: string
+  /** Compact icon sized with the composer's icon-button token (/chat, beside Send). */
+  iconButton?: boolean
   placement?: "top" | "bottom"
 }
 
@@ -68,9 +72,12 @@ export function PromptAssistMenu({
   disabled = false,
   compact = false,
   showLabel = false,
+  label,
+  iconButton = false,
   placement = "bottom"
 }: PromptAssistMenuProps) {
   const { t } = useTranslation(["common"])
+  const triggerLabel = label ?? t("common:promptAssist.trigger", "Improve prompt")
   const [open, setOpen] = useState(false)
   const internalTriggerRef = useRef<HTMLButtonElement>(null)
   const triggerRef = providedTriggerRef ?? internalTriggerRef
@@ -296,11 +303,13 @@ export function PromptAssistMenu({
         type="button"
         aria-expanded={open}
         aria-controls={open ? popupId : undefined}
-        aria-label={t("common:promptAssist.trigger", "Improve prompt")}
-        title={t("common:promptAssist.trigger", "Improve prompt")}
+        aria-label={triggerLabel}
+        title={triggerLabel}
         className={
           compact && showLabel
             ? `${COMPOSER_TOOLBAR_TOKENS.textControl} bg-transparent text-text-muted transition-colors hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50`
+            : compact && iconButton
+            ? `${COMPOSER_TOOLBAR_TOKENS.iconButton} border border-transparent bg-transparent text-text-muted transition-colors hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50`
             : compact
             ? // A ghost icon beside Send (CC-07): 44px for touch, 32px on wider screens.
               `inline-flex h-11 w-11 min-h-[44px] min-w-[44px] ${COMPOSER_TOOLBAR_TOKENS.iconControl} items-center justify-center ${COMPOSER_TOOLBAR_TOKENS.radius} border border-transparent bg-transparent p-0 text-sm font-medium text-text-muted hover:bg-muted hover:text-text disabled:cursor-not-allowed disabled:opacity-50`
@@ -311,9 +320,9 @@ export function PromptAssistMenu({
         <Sparkles aria-hidden="true" className="h-4 w-4" />
         {compact
           ? showLabel
-            ? t("common:promptAssist.trigger", "Improve prompt")
+            ? triggerLabel
             : null
-          : t("common:promptAssist.label", "Improve my prompt")}
+          : label ?? t("common:promptAssist.label", "Improve my prompt")}
       </button>
       {open ? (
         <PromptAssistBodyPortal
@@ -340,7 +349,7 @@ export function PromptAssistMenu({
                     transform: `translateX(${menuHorizontalOffset}px)`
                   }
             }
-            className={`${placement === "top" ? "fixed" : "absolute right-0 top-full mt-2"} z-50 max-h-[calc(100vh-1rem)] w-72 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-lg border border-border bg-elevated p-2 text-text shadow-lg`}>
+            className={`${placement === "top" ? "fixed z-[1100]" : "absolute right-0 top-full mt-2 z-50"} max-h-[calc(100vh-1rem)] w-72 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-lg border border-border bg-elevated p-2 text-text shadow-lg`}>
             <p className="px-2 pb-2 text-xs text-text-muted">
               {recovery ??
                 t(

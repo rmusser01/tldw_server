@@ -382,6 +382,12 @@ class NotesGraphFixture {
       return
     }
 
+    // Graph view with no note open asks which note to centre on (R2-LNK-04).
+    if (requestPath === "/api/v1/notes/graph/hub" && method === "GET") {
+      await this.fulfill(route, { note_id: SOURCE_NOTE_ID })
+      return
+    }
+
     if (requestPath.includes("/graph/suggestions")) {
       const commandUuid = request.headers()["idempotency-key"] ?? null
       this.calls.push({ method, path: requestPath, commandUuid })
@@ -572,8 +578,8 @@ const advanceRun = async (
 ) => {
   const terminalLabels: Record<TerminalState, string> = {
     succeeded: "Succeeded",
-    stale: "Stale",
-    failed: "Failed"
+    stale: "Stale (notes_graph_source_changed)",
+    failed: "Failed (notes_graph_provider_unavailable)"
   }
   const states: Array<[RunState, string]> = [
     ["running", "Running"],
@@ -1414,6 +1420,26 @@ const attachEvidence = async (
 }
 
 test.describe("Notes graph suggestions", () => {
+  test("keeps the graph toolbar on one row at 1024 px with secondary controls available", async ({
+    authedPage: page
+  }) => {
+    await installFixture(page, new NotesGraphFixture())
+    await page.setViewportSize({ width: 1024, height: 840 })
+    await openGraph(page)
+    const toolbar = page.getByTestId("notes-graph-toolbar")
+    const controls = toolbar.getByRole("button", { name: "Graph controls", exact: true })
+    await expect.poll(() => toolbar.evaluate((el) => el.clientHeight)).toBeLessThanOrEqual(64)
+    await expect(toolbar.getByRole("searchbox")).toBeVisible()
+    await expect(toolbar.getByRole("button", { name: "Relationships" })).toBeVisible()
+    await controls.click()
+    await expect(toolbar.getByRole("button", { name: "All notes" })).toBeDisabled()
+    await expect(toolbar.getByRole("button", { name: "Refresh graph" })).toBeVisible()
+    await controls.press("Escape")
+    await expect(controls).toHaveAttribute("aria-expanded", "false")
+    await expect(controls).toBeFocused()
+    expect(await toolbar.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+  })
+
   test("recovers one run, reviews grounded suggestions, and keeps responsive canvas geometry", async ({
     authedPage: page
   }, testInfo) => {
@@ -1493,11 +1519,12 @@ test.describe("Notes graph suggestions", () => {
     await expect(page.getByTestId("notes-graph-relationships-view")).toBeVisible()
     const detailsTab = page.getByRole("tab", { name: "Details" })
     const suggestionsTab = page.getByRole("tab", { name: "Suggestions" })
+    const similarTab = page.getByRole("tab", { name: "Similar content" })
     await detailsTab.focus()
     await detailsTab.press("End")
-    await expect(suggestionsTab).toBeFocused()
-    await expect(suggestionsTab).toHaveAttribute("aria-selected", "true")
-    await suggestionsTab.press("Home")
+    await expect(similarTab).toBeFocused()
+    await expect(similarTab).toHaveAttribute("aria-selected", "true")
+    await similarTab.press("Home")
     await expect(detailsTab).toBeFocused()
     await expect(detailsTab).toHaveAttribute("aria-selected", "true")
     await detailsTab.press("ArrowRight")

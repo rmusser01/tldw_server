@@ -44,6 +44,10 @@ default_chunk_options_from_lib = {
     'tokenizer_name_or_path': 'gpt2'
 }
 # Dependencies for user-specific database access
+import tldw_Server_API.app.core.Chunking as _Chunking
+import tldw_Server_API.app.core.LLM_Calls.bounded_daemon as _bounded_daemon
+import tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib as _Summarization_General_Lib
+import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import try_get_media_db_for_user
 from tldw_Server_API.app.api.v1.schemas.chunking_schema import (
@@ -57,6 +61,7 @@ from tldw_Server_API.app.api.v1.schemas.chunking_schema import (
     build_chunking_options_schema,
 )
 from tldw_Server_API.app.api.v1.schemas.media_request_models import PdfEngine
+from tldw_Server_API.app.api.v1.utils import chunking_execution
 from tldw_Server_API.app.core.Chat.bounded_daemon import (
     DaemonCapacityError,
     await_bounded_sync_call,
@@ -70,25 +75,11 @@ from tldw_Server_API.app.core.Chunking.strategies.rolling_summarize import (
 )
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import provider_auth_is_resolved
 from tldw_Server_API.app.core.LLM_Calls.provider_metadata import provider_requires_api_key
-import tldw_Server_API.app.core.Chunking as _Chunking
-import tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib as _Summarization_General_Lib
-import tldw_Server_API.app.core.LLM_Calls.bounded_daemon as _bounded_daemon
-import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
 
-from tldw_Server_API.app.api.v1.utils import chunking_provider
-from tldw_Server_API.app.api.v1.utils.chunking_provider import (
-    _CHUNKING_SYNC_CAPACITY_MESSAGE,
-    _chunk_output_budget,
-    _chunking_credential_http_exception as _chunking_credential_http_exception,
-    _execute_saved_template,
-    _prepare_saved_template,
-    _raise_detached_http_exception,
-    _raise_missing_chunking_key,
-    _raise_provider_capacity_exhausted,
-    _raise_sanitized_chunking_error,
-    _uses_chunking_provider,
-)
-
+#
+#######################################################################################################################
+#
+# Functions:
 
 def _get_owned_chunking_template(media_db: Any, current_user: User, name: str) -> Any:
     """Read a named template only with the authenticated owner and an available DB."""
@@ -165,9 +156,9 @@ async def process_text_for_chunking_json(
                 template_config = json.loads(template_data['template_json'])
 
                 overrides = request_data.options.model_dump(exclude_unset=True, exclude={"template_name"})
-                template_obj, effective_options = _prepare_saved_template(template_data, template_config, overrides)
+                template_obj, effective_options = chunking_execution.prepare_saved_template(template_data, template_config, overrides)
                 template_loaded = True
-                chunks = await _execute_saved_template(
+                chunks = await chunking_execution.execute_saved_template(
                     request_data.text_content, template_obj, effective_options, http_request, current_user
                 )
 
@@ -212,7 +203,7 @@ async def process_text_for_chunking_json(
         except Exception as exc:
             logger.error("Error loading chunking template ({})", type(exc).__name__)
             if template_loaded:
-                _raise_sanitized_chunking_error(
+                chunking_execution.raise_sanitized_chunking_error(
                     exc,
                     internal_detail="An internal error occurred during text chunking",
                 )
@@ -242,7 +233,7 @@ async def process_text_for_chunking_json(
             try:
                 effective_options[key_to_check] = int(effective_options[key_to_check])
             except (ValueError, TypeError):
-                _raise_detached_http_exception(
+                chunking_execution.raise_detached_http_exception(
                     HTTPException(
                         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                         detail=f"Option '{key_to_check}' must be an integer.",
@@ -280,7 +271,7 @@ async def process_text_for_chunking_json(
     tokenizer_for_chunker = effective_options.get("tokenizer_name_or_path", "gpt2") # Default if not set
 
     current_chunking_method = effective_options.get('method')
-    if _uses_chunking_provider(effective_options):
+    if chunking_execution.uses_chunking_provider(effective_options):
         llm_call_func_to_use = _Summarization_General_Lib.analyze # Your Summarization_General_Lib.analyze
 
         try:
@@ -315,7 +306,7 @@ async def process_text_for_chunking_json(
                 logger.error(f"Model for '{summarization_provider}' for internal summarization step not determined.")
                 raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                                     detail=f"Configuration error: Missing model for {summarization_provider} for internal LLM step.")
-            credential_runtime, provider_credentials = await chunking_provider.resolve_chunking_credentials(
+            credential_runtime, provider_credentials = await chunking_execution.resolve_chunking_credentials(
                 summarization_provider,
                 model=final_model_for_step,
                 app_config_snapshot=server_configs,
@@ -329,7 +320,7 @@ async def process_text_for_chunking_json(
             if not isinstance(exc, Exception):
                 raise
             logger.error("Rolling chunking setup failed ({})", type(exc).__name__)
-            _raise_sanitized_chunking_error(
+            chunking_execution.raise_sanitized_chunking_error(
                 exc,
                 internal_detail="An internal error occurred during text chunking",
             )
@@ -345,7 +336,7 @@ async def process_text_for_chunking_json(
             final_system_prompt_for_step = client_suggested_system_prompt or method_default_system_prompt
             # If still None, your general_llm_analyzer might have its own ultimate default.
 
-            final_max_tokens_for_step = _chunk_output_budget(requested_llm_options, api_details_from_server_config)
+            final_max_tokens_for_step = chunking_execution.chunk_output_budget(requested_llm_options, api_details_from_server_config)
 
             # Build llm_api_config for the call to `general_llm_analyzer`
             provider_usage_tracker = {}
@@ -375,7 +366,7 @@ async def process_text_for_chunking_json(
                 )
                 await await_owned_worker(credential_runtime.close())
                 credential_runtime = None
-                _raise_missing_chunking_key(provider_key)
+                chunking_execution.raise_missing_chunking_key(provider_key)
 
             logger.info(f"'{current_chunking_method}' will use LLM provider: {summarization_provider}, Model: {llm_api_config_to_use['model']}")
         except BaseException as exc:
@@ -385,7 +376,7 @@ async def process_text_for_chunking_json(
             if not isinstance(exc, Exception):
                 raise
             logger.error("Rolling chunking setup failed ({})", type(exc).__name__)
-            _raise_sanitized_chunking_error(
+            chunking_execution.raise_sanitized_chunking_error(
                 exc,
                 internal_detail="An internal error occurred during text chunking",
             )
@@ -410,7 +401,7 @@ async def process_text_for_chunking_json(
                 results = await await_bounded_sync_call(
                     _process_sync,
                     pool=_bounded_daemon.SYNC_ADAPTER_CALL_POOL,
-                    exhaustion_message=_CHUNKING_SYNC_CAPACITY_MESSAGE,
+                    exhaustion_message=chunking_execution.CHUNKING_SYNC_CAPACITY_MESSAGE,
                 )
             else:
                 results = await asyncio.to_thread(_process_sync)
@@ -432,14 +423,14 @@ async def process_text_for_chunking_json(
         else:
             chunk_results = await _process_and_mark()
     except DaemonCapacityError:
-        _raise_provider_capacity_exhausted()
+        chunking_execution.raise_provider_capacity_exhausted()
     except (ChunkingError, InvalidInputError, InvalidChunkingMethodError) as lib_error: # Catch specific errors from chunker
         logger.warning(
             "Chunking library error for '{}' ({})",
             request_data.file_name,
             type(lib_error).__name__,
         )
-        _raise_detached_http_exception(
+        chunking_execution.raise_detached_http_exception(
             HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Chunking input or options are invalid.",
@@ -451,7 +442,7 @@ async def process_text_for_chunking_json(
             request_data.file_name,
             type(value_error).__name__,
         )
-        _raise_detached_http_exception(
+        chunking_execution.raise_detached_http_exception(
             HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Chunking input or options are invalid.",
@@ -459,7 +450,7 @@ async def process_text_for_chunking_json(
         )
     except Exception as exc:
         logger.error("Unexpected error during chunking process ({})", type(exc).__name__)
-        _raise_detached_http_exception(
+        chunking_execution.raise_detached_http_exception(
             HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="An internal error occurred during text chunking",
@@ -538,7 +529,7 @@ async def process_file_for_chunking(
             file.filename,
             type(exc).__name__,
         )
-        _raise_detached_http_exception(
+        chunking_execution.raise_detached_http_exception(
             HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Could not read or decode the uploaded file.",
@@ -604,7 +595,7 @@ async def process_file_for_chunking(
     tokenizer_for_chunker_file = effective_processing_options.get("tokenizer_name_or_path", "gpt2")
 
     current_chunking_method_file = effective_processing_options.get('method')
-    if _uses_chunking_provider(effective_processing_options):
+    if chunking_execution.uses_chunking_provider(effective_processing_options):
         llm_call_func_to_use_file = _Summarization_General_Lib.analyze
         try:
             server_configs_file = await asyncio.to_thread(_byok_helpers.load_server_config_snapshot)
@@ -622,7 +613,7 @@ async def process_file_for_chunking(
 
             if not internal_llm_model_file:
                 raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Server config missing model for {internal_llm_provider_file} (file).")
-            credential_runtime_file, provider_credentials_file = await chunking_provider.resolve_chunking_credentials(
+            credential_runtime_file, provider_credentials_file = await chunking_execution.resolve_chunking_credentials(
                 internal_llm_provider_file,
                 model=internal_llm_model_file,
                 app_config_snapshot=server_configs_file,
@@ -636,7 +627,7 @@ async def process_file_for_chunking(
             if not isinstance(exc, Exception):
                 raise
             logger.error("Rolling file chunking setup failed ({})", type(exc).__name__)
-            _raise_sanitized_chunking_error(
+            chunking_execution.raise_sanitized_chunking_error(
                 exc,
                 internal_detail="Internal error during file chunking",
             )
@@ -651,7 +642,7 @@ async def process_file_for_chunking(
             ):
                 await await_owned_worker(credential_runtime_file.close())
                 credential_runtime_file = None
-                _raise_missing_chunking_key(provider_key_file)
+                chunking_execution.raise_missing_chunking_key(provider_key_file)
 
             requested_llm_params_file = effective_processing_options.get('llm_options_for_internal_steps', {})
             if requested_llm_params_file is None:
@@ -661,7 +652,7 @@ async def process_file_for_chunking(
             method_default_system_prompt_file = effective_processing_options.get('summarize_system_prompt')
             final_system_prompt_step_file = client_suggested_system_prompt_file or method_default_system_prompt_file
 
-            final_max_tokens_step_file = _chunk_output_budget(requested_llm_params_file, api_details_server_file)
+            final_max_tokens_step_file = chunking_execution.chunk_output_budget(requested_llm_params_file, api_details_server_file)
 
             provider_usage_tracker_file = {}
             llm_api_config_to_use_file = {
@@ -683,7 +674,7 @@ async def process_file_for_chunking(
             if not isinstance(exc, Exception):
                 raise
             logger.error("Rolling file chunking setup failed ({})", type(exc).__name__)
-            _raise_sanitized_chunking_error(
+            chunking_execution.raise_sanitized_chunking_error(
                 exc,
                 internal_detail="Internal error during file chunking",
             )
@@ -711,7 +702,7 @@ async def process_file_for_chunking(
                 results = await await_bounded_sync_call(
                     _process_file_sync,
                     pool=_bounded_daemon.SYNC_ADAPTER_CALL_POOL,
-                    exhaustion_message=_CHUNKING_SYNC_CAPACITY_MESSAGE,
+                    exhaustion_message=chunking_execution.CHUNKING_SYNC_CAPACITY_MESSAGE,
                 )
             else:
                 results = await asyncio.to_thread(_process_file_sync)
@@ -736,14 +727,14 @@ async def process_file_for_chunking(
         else:
             chunk_results = await _process_file_and_mark()
     except DaemonCapacityError:
-        _raise_provider_capacity_exhausted()
+        chunking_execution.raise_provider_capacity_exhausted()
     except (ChunkingError, InvalidInputError, InvalidChunkingMethodError) as lib_error: # Catch specific errors
         logger.warning(
             "Chunking library error for file '{}' ({})",
             file.filename,
             type(lib_error).__name__,
         )
-        _raise_detached_http_exception(
+        chunking_execution.raise_detached_http_exception(
             HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Chunking input or options are invalid.",
@@ -755,7 +746,7 @@ async def process_file_for_chunking(
             file.filename,
             type(value_error).__name__,
         )
-        _raise_detached_http_exception(
+        chunking_execution.raise_detached_http_exception(
             HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Chunking input or options are invalid.",
@@ -763,7 +754,7 @@ async def process_file_for_chunking(
         )
     except Exception as exc:
         logger.error("Unexpected error during chunking file ({})", type(exc).__name__)
-        _raise_detached_http_exception(
+        chunking_execution.raise_detached_http_exception(
             HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Internal error during file chunking",
@@ -785,7 +776,7 @@ async def process_file_for_chunking(
     return ChunkingResponse(
         chunks=chunked_responses,
         original_file_name=file.filename,
-        applied_options=ChunkingOptionsRequest(**effective_processing_options)
+        applied_options=ChunkingOptionsRequest.model_validate(effective_processing_options)
     )
 
 

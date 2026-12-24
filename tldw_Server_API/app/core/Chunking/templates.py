@@ -30,7 +30,7 @@ def _get_linebreak_pattern(max_breaks: int) -> re.Pattern:
 from .chunker import Chunker
 from .exceptions import TemplateError
 from .regex_safety import check_pattern as _rx_check
-from .regex_safety import compile_flags as _rx_flags
+from .regex_safety import safe_finditer, safe_search, safe_sub
 
 _TEMPLATE_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     AttributeError,
@@ -153,7 +153,7 @@ class TemplateProcessor:
         final_options = {**template.default_options, **options}
 
         # Initialize data that flows through pipeline
-        data = {"text": text, "chunks": [], "metadata": {}}
+        data: dict[str, Any] = {"text": text, "chunks": [], "metadata": {}}
 
         # Process each stage
         for stage in template.stages:
@@ -413,14 +413,11 @@ class TemplateProcessor:
                 # Validate and compile safely
                 err = _rx_check(pattern, max_len=256)
                 if err:
-                    logger.warning(f"Skipping unsafe header pattern: {err}")
+                    logger.warning("Skipping unsafe header pattern")
                     continue
-                flags, ferr = _rx_flags("m")  # multiline by default
-                if ferr is not None:
-                    flags = re.MULTILINE
-                text = re.sub(pattern, '', text, flags=flags)
-            except _TEMPLATE_NONCRITICAL_EXCEPTIONS as e:
-                logger.warning(f"Failed to apply header removal pattern; skipping. Error: {e}")
+                text = safe_sub(re.compile(pattern, re.MULTILINE), "", text)
+            except _TEMPLATE_NONCRITICAL_EXCEPTIONS:
+                logger.warning("Failed to apply header removal pattern, skipping")
         return text
 
     def _extract_sections(self, text: str, options: dict[str, Any]) -> dict[str, Any]:
@@ -432,14 +429,14 @@ class TemplateProcessor:
             if not err:
                 section_pattern = str(raw_pat)
             else:
-                logger.warning(f"Unsafe section pattern provided; using default. Reason: {err}")
+                logger.warning("Unsafe section pattern provided, using default")
         except _TEMPLATE_NONCRITICAL_EXCEPTIONS:
             # Fall back to default
             pass
         sections = []
 
         try:
-            for match in re.finditer(section_pattern, text, re.MULTILINE):
+            for match in safe_finditer(re.compile(section_pattern, re.MULTILINE), text):
                 try:
                     title = match.group(1)
                 except (AttributeError, IndexError):
@@ -449,8 +446,9 @@ class TemplateProcessor:
                     "title": title,
                     "position": match.start()
                 })
-        except _TEMPLATE_NONCRITICAL_EXCEPTIONS as e:
-            logger.warning(f"Section extraction regex failed; returning empty sections. Error: {e}")
+        except _TEMPLATE_NONCRITICAL_EXCEPTIONS:
+            sections.clear()
+            logger.warning("Section extraction failed or timed out, returning empty sections")
 
         return {
             "text": text,
@@ -530,7 +528,7 @@ class TemplateProcessor:
         """Keep the input index for each unchanged chunk and omit it for a merged group."""
         min_size = options.get("min_size", 100)
         separator = options.get("separator", "\n\n")
-        merged = []
+        merged: list[tuple[str, int | None]] = []
         current = ""
         origin = None
         for index, text in enumerate(chunks):
@@ -844,7 +842,7 @@ class TemplateClassifier:
                     # Light guardrails: ignore overlong/unsafe patterns
                     if len(pat) > 128 or _rx_check(pat, max_len=128):
                         continue
-                    if re.search(pat, text, re.IGNORECASE):
+                    if safe_search(re.compile(pat, re.IGNORECASE), text):
                         regex_hits += 1
                 except _TEMPLATE_NONCRITICAL_EXCEPTIONS:
                     pass
@@ -871,5 +869,23 @@ class TemplateLearner:
         patterns.append({"kind": "abstract", "pattern": r"^\s*Abstract\b", "flags": "im"})
         patterns.append({"kind": "references", "pattern": r"^\s*References\b", "flags": "im"})
         patterns.append({"kind": "header_atx", "pattern": r"^\s*#{1,6}\s+.+$", "flags": "m"})
-        # If the text already contains these constructs, keep them; otherwise return minimal ATX detection
-        return {"boundaries": patterns}
+        # Reuse the parser's fence handling. Match our fixed candidates one line at a
+        # time so whitespace in a heading cannot consume text from the next line.
+        from .hierarchical.spans import compute_paragraph_spans
+
+        seen: set[str] = set()
+        matchers = {
+            rule["kind"]: re.compile(rule["pattern"], re.IGNORECASE if "i" in rule["flags"] else 0)
+            for rule in patterns
+        }
+        for start, end, kind in compute_paragraph_spans(example_text):
+            if kind not in {"paragraph", "header_atx"}:
+                continue
+            for line in example_text[start:end].splitlines():
+                for candidate, matcher in matchers.items():
+                    if candidate not in seen and matcher.match(line.rstrip()):
+                        seen.add(candidate)
+                        break
+                if len(seen) == len(patterns):
+                    return {"boundaries": patterns}
+        return {"boundaries": [rule for rule in patterns if rule["kind"] in seen]}

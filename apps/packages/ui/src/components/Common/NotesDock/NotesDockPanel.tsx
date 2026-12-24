@@ -37,6 +37,11 @@ import TaskChecklistPreview, {
   type TaskChecklistTogglePayload
 } from "@/components/Notes/TaskChecklistPreview"
 import TaskActivityNotice from "@/components/Notes/TaskActivityNotice"
+import { NotesConflictDiffModal } from "@/components/Notes/NotesConflictDiffModal"
+import { WikilinkSuggestionList } from "@/components/Notes/WikilinkSuggestionList"
+import { getActiveWikilinkQuery, insertWikilinkAtCursor, type WikilinkCandidate } from "@/components/Notes/wikilinks"
+import { useComposerCombobox } from "@/hooks/useComposerCombobox"
+import { fetchNoteDetailSummary, searchNotesByTitle } from "@/services/notes-workspace"
 import { toggleChecklistItemMarker } from "@/components/Notes/task-markdown"
 import {
   listNoteTasks,
@@ -220,6 +225,9 @@ export const NotesDockPanel: React.FC = () => {
   const [unsavedModalOpen, setUnsavedModalOpen] = useState(false)
   const [pendingCloseNoteId, setPendingCloseNoteId] = useState<string | null>(null)
   const [savingNoteId, setSavingNoteId] = useState<string | null>(null)
+  // A 409 shows the /notes conflict alert and comparison, not a toast (R2-XS-02).
+  const [conflictLocalId, setConflictLocalId] = useState<string | null>(null)
+  const [compareOpen, setCompareOpen] = useState(false)
   const [syncingNotesList, setSyncingNotesList] = useState(false)
   const [keywordsInput, setKeywordsInput] = useState<Record<string, string>>({})
   const [archiveCollapsed, setArchiveCollapsed] = useState(false)
@@ -244,6 +252,8 @@ export const NotesDockPanel: React.FC = () => {
   const operationsRef = useRef(new Map<AbortController, () => void>())
   const archiveOperationRef = useRef<DockOperation | null>(null)
   const closeIntentRef = useRef(0)
+  // Where to go once the unsaved-notes choice closes the dock ("Open in Notes", R2-XS-01).
+  const navigateAfterCloseRef = useRef<string | null>(null)
 
   useEffect(() => {
     mountedRef.current = true
@@ -387,6 +397,7 @@ export const NotesDockPanel: React.FC = () => {
 
   const handleRequestClose = useCallback(() => {
     closeIntentRef.current += 1
+    navigateAfterCloseRef.current = null
     if (hasDirtyNotes) {
       unsavedModalReturnFocusRef.current =
         document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -412,24 +423,29 @@ export const NotesDockPanel: React.FC = () => {
     })
   }, [])
 
+  const closeAndNavigate = () => {
+    const path = navigateAfterCloseRef.current
+    navigateAfterCloseRef.current = null
+    setUnsavedModalOpen(false)
+    setOpen(false)
+    if (path) navigate(path)
+  }
+
   const handleSaveChoice = async () => {
     const intent = closeIntentRef.current
     const ok = await saveAllDirtyNotes()
-    if (ok && intent === closeIntentRef.current && mountedRef.current) {
-      setUnsavedModalOpen(false)
-      setOpen(false)
-    }
+    if (ok && intent === closeIntentRef.current && mountedRef.current) closeAndNavigate()
   }
 
   const handleDiscardChoice = () => {
     closeIntentRef.current += 1
     discardAll()
-    setUnsavedModalOpen(false)
-    setOpen(false)
+    closeAndNavigate()
   }
 
   const handleCancelChoice = () => {
     closeIntentRef.current += 1
+    navigateAfterCloseRef.current = null
     setUnsavedModalOpen(false)
     restoreFocusAfterUnsavedModalClose()
   }
@@ -515,7 +531,7 @@ export const NotesDockPanel: React.FC = () => {
     }
   }, [fetchNotesList, searchQuery])
 
-  const handleOpenNote = async (noteId: number, archive: DockOperation) => {
+  const handleOpenNote = async (noteId: number, archive: Pick<DockOperation, "isCurrent" | "requestScope">) => {
     if (editorDisabled || !archive.isCurrent() || !archive.requestScope) return
     const existing = useNotesDockStore.getState().notes.find((note) => note.id === noteId)
     // Capture the row and selection synchronously at the native Open intent.
@@ -625,7 +641,7 @@ export const NotesDockPanel: React.FC = () => {
     }
   }, [message, t])
 
-  const saveNote = async (note: NotesDockNote) => {
+  const saveNote = async (note: NotesDockNote, expectedVersion = note.version) => {
     if (editorDisabled) return false
     const operation = captureDockOperation(note)
     if (!operation) return false
@@ -646,7 +662,7 @@ export const NotesDockPanel: React.FC = () => {
       if (!operation.isCurrent()) return false
       const ownedRequest = dockRequestOptions(snapshot)
       const payload: Record<string, unknown> = {
-        title: note.title.trim() || "Untitled Note",
+        title: note.title.trim() || t("option:notesSearch.untitledNote", "Untitled note"),
         content: note.originalNote
           ? retainKnowledgeNoteProvenance(note.content, note.originalNote)
           : note.content,
@@ -656,17 +672,16 @@ export const NotesDockPanel: React.FC = () => {
 
       let saved: NoteListItem
       if (note.id) {
-        const path = note.version
-          ? (`/api/v1/notes/${note.id}?expected_version=${encodeURIComponent(
-              note.version
-            )}` as AllowedPath)
-          : (`/api/v1/notes/${note.id}` as AllowedPath)
-
+        // PUT /notes/{id} reads the version from the expected-version header (R2-XS-03).
         saved = await bgRequest<NoteListItem>({
           ...ownedRequest,
-          path,
+          path: `/api/v1/notes/${note.id}` as AllowedPath,
           method: "PUT",
-          headers: { ...ownedRequest.headers, "Content-Type": "application/json" },
+          headers: {
+            ...ownedRequest.headers,
+            "Content-Type": "application/json",
+            ...(expectedVersion ? { "expected-version": String(expectedVersion) } : {})
+          },
           body: payload
         })
       } else {
@@ -691,6 +706,7 @@ export const NotesDockPanel: React.FC = () => {
         originalNote: saved
       }))
       if (!accepted) return false
+      setConflictLocalId((current) => current === note.localId ? null : current)
 
       const savedId = saved.id ?? note.id
       if (savedId != null) {
@@ -704,12 +720,7 @@ export const NotesDockPanel: React.FC = () => {
     } catch (error: any) {
       if (!operation.isCurrent()) return false
       if (error?.status === 409 || error?.message?.includes("version")) {
-        message.error(
-          t(
-            "option:notesDock.versionConflict",
-            "Note was modified elsewhere. Reload and try again."
-          )
-        )
+        setConflictLocalId(note.localId)
       } else {
         message.error(t("option:notesDock.saveError", "Failed to save note"))
       }
@@ -747,7 +758,7 @@ export const NotesDockPanel: React.FC = () => {
       if (expectedNoteVersion == null) {
         message.error(
           t(
-            "option:notesSearch_taskConflictNotice",
+            "option:notesSearch.taskConflictNotice",
             "Task changed on the server. Reload the note and try again."
           )
         )
@@ -792,12 +803,12 @@ export const NotesDockPanel: React.FC = () => {
         if (error?.status === 409 || error?.message?.includes("version")) {
           message.error(
             t(
-              "option:notesSearch_taskConflictNotice",
+              "option:notesSearch.taskConflictNotice",
               "Task changed on the server. Reload the note and try again."
             )
           )
         } else {
-          message.error(t("option:notesSearch_taskUpdateError", "Task update failed"))
+          message.error(t("option:notesSearch.taskUpdateError", "Task update failed"))
         }
       } finally { operation.release() }
     },
@@ -832,7 +843,7 @@ export const NotesDockPanel: React.FC = () => {
         if (!isCurrent()) return
         setTaskActivityEvents((current) => current.filter((item) => item !== event))
       } catch {
-        if (isCurrent()) message.error(t("option:notesSearch_taskActivityDismissError", "Failed to dismiss task activity"))
+        if (isCurrent()) message.error(t("option:notesSearch.taskActivityDismissError", "Failed to dismiss task activity"))
       } finally {
         operation.release()
         if (dismissingTaskActivityOperationRef.current === operation) {
@@ -866,9 +877,103 @@ export const NotesDockPanel: React.FC = () => {
     finally { operation.release() }
   }
 
+  const fetchDockServerNote = async (note: NotesDockNote) => {
+    const operation = captureDockOperation(note)
+    if (!operation || note.id == null) throw new Error("The dock note changed")
+    try {
+      const snapshot = await operation.ready
+      return await fetchNoteDetailSummary(note.id, dockRequestOptions(snapshot))
+    } finally { operation.release() }
+  }
+
+  const takeTheirDockVersion = async (note: NotesDockNote) => {
+    if (note.id == null) return
+    await handleOpenNote(note.id, { isCurrent: () => true, requestScope: note.requestScope })
+    if (!useNotesDockStore.getState().notes.find((row) => row.localId === note.localId)?.isDirty) {
+      setConflictLocalId((current) => current === note.localId ? null : current)
+    }
+  }
+
   const handleNewNote = () => {
     createDraft()
   }
+  const activeNoteIdOrNewDraft = () => activeNote?.localId ?? createDraft().localId
+
+  // [[ suggestions, as on /notes, searched under the note's own account (R2-XS-02).
+  const contentTextareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const [editorCursor, setEditorCursor] = useState<number | null>(null)
+  const [linkIndex, setLinkIndex] = useState(0)
+  const [dismissedLinkKey, setDismissedLinkKey] = useState<string | null>(null)
+  const [linkMatches, setLinkMatches] = useState<WikilinkCandidate[]>([])
+  const typedLink = activeNote && editorCursor != null && !editorDisabled
+    ? getActiveWikilinkQuery(activeNote.content, editorCursor)
+    : null
+  const linkKey = typedLink ? `${typedLink.start}:${typedLink.query}` : null
+  const activeLink = linkKey !== dismissedLinkKey ? typedLink : null
+  const linkQuery = activeLink?.query.trim() ?? ""
+  const linkScope = activeNote?.requestScope
+  useEffect(() => setLinkIndex(0), [linkKey])
+  useEffect(() => {
+    if (!linkQuery) { setLinkMatches([]); return }
+    let cancelled = false
+    const timer = window.setTimeout(async () => {
+      const operation = captureDockOperation(undefined, false, linkScope)
+      if (!operation) return
+      try {
+        const snapshot = await operation.ready
+        const matches = await searchNotesByTitle(linkQuery, 20, dockRequestOptions(snapshot))
+        if (!cancelled && operation.isCurrent()) setLinkMatches(matches)
+      } catch {
+        // Suggestions are optional; typing goes on without them.
+      } finally { operation.release() }
+    }, 200)
+    return () => { cancelled = true; window.clearTimeout(timer) }
+  }, [captureDockOperation, linkQuery, linkScope])
+  const linkSuggestions = (activeLink
+    ? (linkQuery ? linkMatches : notesList.map(({ note }) => ({ id: String(note.id), title: String(note.title || "") })))
+    : []
+  ).filter((candidate) => candidate.title && candidate.id !== String(activeNote?.id) &&
+    candidate.title.toLowerCase().includes(linkQuery.toLowerCase())).slice(0, 8)
+  const linkTitleCounts = new Map<string, number>()
+  for (const candidate of linkSuggestions) {
+    const key = candidate.title.toLowerCase()
+    linkTitleCounts.set(key, (linkTitleCounts.get(key) || 0) + 1)
+  }
+  const linkCombobox = useComposerCombobox({
+    open: linkSuggestions.length > 0,
+    count: linkSuggestions.length,
+    activeIndex: linkIndex
+  })
+  const applyDockLink = (candidate: WikilinkCandidate) => {
+    if (!activeNote || !activeLink) return
+    // A title shared by several notes is ambiguous, so link the picked note by id.
+    const ambiguous = (linkTitleCounts.get(candidate.title.toLowerCase()) || 0) > 1
+    const next = insertWikilinkAtCursor(activeNote.content, activeLink, candidate.title, ambiguous ? candidate.id : null)
+    updateNote(activeNote.localId, { content: next.content })
+    setEditorCursor(next.cursor)
+    window.requestAnimationFrame(() => {
+      contentTextareaRef.current?.focus()
+      contentTextareaRef.current?.setSelectionRange(next.cursor, next.cursor)
+    })
+  }
+  const handleContentKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    const count = linkSuggestions.length
+    if (count === 0 || event.nativeEvent.isComposing) return
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault()
+      setLinkIndex((index) => (index + (event.key === "ArrowDown" ? 1 : count - 1)) % count)
+    } else if (event.key === "Enter" || event.key === "Tab") {
+      event.preventDefault()
+      applyDockLink(linkSuggestions[Math.min(linkIndex, count - 1)])
+    } else if (event.key === "Escape") {
+      // Close the suggestions, not the dock.
+      event.preventDefault()
+      event.stopPropagation()
+      setDismissedLinkKey(linkKey)
+    }
+  }
+  const trackContentCursor = (event: React.SyntheticEvent<HTMLTextAreaElement>) =>
+    setEditorCursor(event.currentTarget.selectionStart)
 
   const handleKeywordsChange = (localId: string, value: string) => {
     setKeywordsInput((prev) => ({ ...prev, [localId]: value }))
@@ -1038,8 +1143,10 @@ export const NotesDockPanel: React.FC = () => {
               size="small"
               icon={<ExternalLink className="h-3.5 w-3.5" />}
               onClick={() => {
-                setOpen(false)
-                navigate(activeNotePagePath)
+                // Unsaved dock edits go through the same Save / Discard / Cancel choice as Close.
+                handleRequestClose()
+                navigateAfterCloseRef.current = activeNotePagePath
+                if (!hasDirtyNotes) closeAndNavigate()
               }}
               aria-label={t("option:notesDock.openNotes", "Open in Notes")}
               data-testid="notes-dock-open-notes-button"
@@ -1173,7 +1280,7 @@ export const NotesDockPanel: React.FC = () => {
                           <StickyNote className="mt-0.5 h-3.5 w-3.5 text-text-muted" />
                           <div className="min-w-0 flex-1">
                             <p className="truncate text-xs font-medium text-text">
-                              {note.title || t("option:notesDock.untitled", "Untitled")}
+                              {note.title || t("option:notesSearch.untitledNote", "Untitled note")}
                             </p>
                             <p className="line-clamp-2 text-[11px] text-text-subtle">
                               {archivePreviews.get(note) || t("option:notesDock.empty", "No content")}
@@ -1181,12 +1288,12 @@ export const NotesDockPanel: React.FC = () => {
                             {note.keywords && note.keywords.length > 0 && (
                               <div className="mt-1 flex flex-wrap gap-1">
                                 {note.keywords.slice(0, 3).map((keyword, idx) => (
-                                  <Tag key={`${note.id}-${idx}`} className="text-[10px]">
+                                  <Tag key={`${note.id}-${idx}`} className="text-caption">
                                     {keyword}
                                   </Tag>
                                 ))}
                                 {note.keywords.length > 3 && (
-                                  <span className="text-[10px] text-text-muted">
+                                  <span className="text-caption text-text-muted">
                                     +{note.keywords.length - 3}
                                   </span>
                                 )}
@@ -1222,13 +1329,13 @@ export const NotesDockPanel: React.FC = () => {
               <div className="flex-1 min-w-[200px]">
                 <Input
                   size="small"
-                  placeholder={t("option:notesDock.titlePlaceholder", "Note title...")}
+                  placeholder={t("option:notesDock.titlePlaceholder", "Title")}
+                  aria-label={t("option:notesSearch.titleInputAriaLabel", "Note title")}
                   value={activeNote?.title ?? ""}
                   onChange={(event) =>
-                    activeNote &&
-                    updateNote(activeNote.localId, { title: event.target.value })
+                    updateNote(activeNoteIdOrNewDraft(), { title: event.target.value })
                   }
-                  disabled={!activeNote || editorDisabled}
+                  disabled={editorDisabled}
                 />
               </div>
               <Button
@@ -1249,8 +1356,9 @@ export const NotesDockPanel: React.FC = () => {
                 size="small"
                 placeholder={t(
                   "option:notesDock.tagsPlaceholder",
-                  "Keywords (comma-separated)"
+                  "Tags, separated by commas"
                 )}
+                aria-label={t("option:notesDock.tagsLabel", "Tags")}
                 value={
                   activeNote
                     ? keywordsInput[activeNote.localId] ??
@@ -1281,7 +1389,7 @@ export const NotesDockPanel: React.FC = () => {
                         [activeNote.localId]: nextKeywords.join(", ")
                       }))
                     }}
-                    className="text-[11px]"
+                    className="text-caption"
                   >
                     {keyword}
                   </Tag>
@@ -1289,9 +1397,39 @@ export const NotesDockPanel: React.FC = () => {
               </div>
             )}
             {activeNote?.isDirty && (
-              <div className="mt-2 text-[11px] text-warning">
+              <div className="mt-2 text-caption text-warn">
                 {t("option:notesDock.unsaved", "Unsaved changes")}
               </div>
+            )}
+            {activeNote?.id != null && conflictLocalId === activeNote.localId && (
+              <div
+                role="alert"
+                aria-label={t("option:notesSearch.saveStatusAriaLabel", "Note save status")}
+                className="mt-2 flex flex-wrap items-center gap-2 rounded border border-danger/50 bg-danger/10 px-2 py-1 text-[11px] text-danger"
+              >
+                <span className="min-w-0 flex-1">
+                  {t(
+                    "option:notesSearch.saveConflictExplained",
+                    "This note was changed in another tab or device. Your edits are still here: keep your version, use theirs, or copy your text."
+                  )}
+                </span>
+                <Button size="small" onClick={() => setCompareOpen(true)}>
+                  {t("option:notesSearch.compareVersions", "Compare versions")}
+                </Button>
+              </div>
+            )}
+            {activeNote?.id != null && (
+              <NotesConflictDiffModal
+                open={compareOpen && conflictLocalId === activeNote.localId}
+                noteId={activeNote.id}
+                localTitle={activeNote.title}
+                localContent={activeNote.content}
+                busy={savingNoteId === activeNote.localId}
+                onClose={() => setCompareOpen(false)}
+                onKeepMine={(comparedVersion) => void saveNote(activeNote, comparedVersion)}
+                onTakeTheirs={() => void takeTheirDockVersion(activeNote)}
+                loadServerNote={() => fetchDockServerNote(activeNote)}
+              />
             )}
             <TaskActivityNotice
               events={taskActivityEvents}
@@ -1303,23 +1441,25 @@ export const NotesDockPanel: React.FC = () => {
               onDismiss={(eventId) => void dismissTaskActivity(eventId)}
             />
             {hasIncompleteTaskReconciliation && (
-              <div className="mt-2 text-[11px] text-warning" data-testid="notes-dock-task-reconciliation-warning">
+              <div className="mt-2 text-caption text-warn" data-testid="notes-dock-task-reconciliation-warning">
                 {t(
-                  "option:notesSearch_taskIncompleteReconciliationWarning",
+                  "option:notesSearch.taskIncompleteReconciliationWarning",
                   "Some task updates are still reconciling."
                 )}
               </div>
             )}
             {syncingNotesList && (
-              <div className="mt-2 text-[11px] text-text-subtle" data-testid="notes-dock-sync-indicator">
+              <div className="mt-2 text-caption text-text-subtle" data-testid="notes-dock-sync-indicator">
                 {t("option:notesDock.syncingNotesList", "Syncing notes list...")}
               </div>
             )}
           </div>
 
           <div className="min-h-0 flex-1 p-3">
-            {activeNote ? (
-              <div className="flex h-full min-h-0 flex-col gap-2">
+            {/* With no note open, typing starts one, as on /notes (R2-XS-02).
+                The field keeps its place in the tree, so focus survives. */}
+            <div className="relative flex h-full min-h-0 flex-col gap-2">
+              {activeNote ? (
                 <TaskChecklistPreview
                   content={activeNote.content}
                   tasks={activeNoteTasks}
@@ -1329,28 +1469,40 @@ export const NotesDockPanel: React.FC = () => {
                   onToggleLocal={toggleTaskCheckboxLocal}
                   onToggleTaskStatus={toggleTaskCheckboxStatus}
                 />
-                <TextArea
-                  value={activeNote.content}
-                  onChange={(event) =>
-                    updateNote(activeNote.localId, { content: event.target.value })
-                  }
-                  placeholder={t(
-                    "option:notesDock.contentPlaceholder",
-                    "Jot down notes, ideas, or observations..."
-                  )}
-                  className="min-h-0 flex-1 resize-none text-sm"
-                  style={{ height: "100%" }}
-                  disabled={editorDisabled}
-                />
-              </div>
-            ) : (
-              <div className="flex h-full items-center justify-center text-sm text-text-subtle">
-                {t(
-                  "option:notesDock.emptyState",
-                  "Select a note from the archive or create a new one."
+              ) : null}
+              <TextArea
+                value={activeNote?.content ?? ""}
+                ref={(node) => { contentTextareaRef.current = node?.resizableTextArea?.textArea ?? null }}
+                onChange={(event) => {
+                  updateNote(activeNoteIdOrNewDraft(), { content: event.target.value })
+                  setEditorCursor(event.target.selectionStart)
+                }}
+                onKeyDown={handleContentKeyDown}
+                onSelect={trackContentCursor}
+                onClick={trackContentCursor}
+                onKeyUp={trackContentCursor}
+                onFocus={trackContentCursor}
+                onBlur={() => setEditorCursor(null)}
+                {...linkCombobox.inputProps}
+                placeholder={t(
+                  "option:notesDock.contentPlaceholder",
+                  "Jot down notes, ideas, or observations..."
                 )}
-              </div>
-            )}
+                aria-label={t("option:notesSearch.editorAriaLabel", "Note content")}
+                className="min-h-0 flex-1 resize-none text-sm"
+                style={{ height: "100%" }}
+                disabled={editorDisabled}
+              />
+              <WikilinkSuggestionList
+                open={linkSuggestions.length > 0}
+                listboxId={linkCombobox.listboxId}
+                suggestions={linkSuggestions}
+                displayCounts={linkTitleCounts}
+                selectionIndex={linkIndex}
+                onApply={applyDockLink}
+                activeQuery={activeLink?.query}
+              />
+            </div>
           </div>
 
           {notes.length > 0 && (
@@ -1378,10 +1530,10 @@ export const NotesDockPanel: React.FC = () => {
                       )}
                     >
                       <span className="max-w-[120px] truncate">
-                        {note.title || t("option:notesDock.untitled", "Untitled")}
+                        {note.title || t("option:notesSearch.untitledNote", "Untitled note")}
                       </span>
                       {note.isDirty && (
-                        <span className="h-1.5 w-1.5 rounded-full bg-warning" />
+                        <span className="h-1.5 w-1.5 rounded-full bg-warn" />
                       )}
                     </button>
                     <button

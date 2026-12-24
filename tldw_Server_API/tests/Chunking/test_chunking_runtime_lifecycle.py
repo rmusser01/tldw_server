@@ -16,7 +16,7 @@ from tldw_Server_API.app.api.v1.schemas.chunking_schema import (
     ChunkingOptionsRequest,
     ChunkingTextRequest,
 )
-from tldw_Server_API.app.api.v1.utils import chunking_provider
+from tldw_Server_API.app.api.v1.utils import chunking_execution
 from tldw_Server_API.app.core.AuthNZ.byok_runtime import ServerFallbackCredentials
 from tldw_Server_API.app.core.AuthNZ.user_provider_secrets import (
     build_secret_payload,
@@ -146,7 +146,7 @@ async def test_chunking_resolver_freezes_credentials_with_provider_model_snapsho
     )
     monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime.ProviderCredentialRuntime", Runtime)
     task = asyncio.create_task(
-        chunking_provider.resolve_chunking_credentials(
+        chunking_execution.resolve_chunking_credentials(
             "openai",
             model="model-a",
             app_config_snapshot=initial_snapshot,
@@ -277,7 +277,7 @@ async def test_chunking_real_byok_resolution_cannot_mix_config_generations(
     )
 
     task = asyncio.create_task(
-        chunking_provider.resolve_chunking_credentials(
+        chunking_execution.resolve_chunking_credentials(
             "openai",
             model="model-a",
             app_config_snapshot=initial_snapshot,
@@ -364,7 +364,7 @@ async def test_rolling_config_snapshot_capture_runs_off_event_loop(
         return ["template chunk"]
 
     monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.byok_helpers.load_server_config_snapshot", load_snapshot)
-    monkeypatch.setattr(chunking_provider, "resolve_chunking_credentials", resolve_credentials)
+    monkeypatch.setattr(chunking_execution, "resolve_chunking_credentials", resolve_credentials)
     monkeypatch.setattr("tldw_Server_API.app.core.Chunking.improved_chunking_process", process)
     monkeypatch.setattr(TemplateProcessor, "process_template", process_template)
 
@@ -507,7 +507,7 @@ async def test_rolling_endpoint_preserves_provider_generated_summary(
         return "provider-generated summary"
 
     monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.byok_helpers.load_server_config_snapshot", _rolling_config)
-    monkeypatch.setattr(chunking_provider, "resolve_chunking_credentials", resolve_credentials)
+    monkeypatch.setattr(chunking_execution, "resolve_chunking_credentials", resolve_credentials)
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib.analyze", analyze)
 
     result = await _invoke_rolling_endpoint(
@@ -544,7 +544,7 @@ async def test_rolling_template_accepts_real_processor_result_contract(monkeypat
         return "provider-generated template summary"
 
     monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.byok_helpers.load_server_config_snapshot", _rolling_config)
-    monkeypatch.setattr(chunking_provider, "resolve_chunking_credentials", resolve_credentials)
+    monkeypatch.setattr(chunking_execution, "resolve_chunking_credentials", resolve_credentials)
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib.analyze", analyze)
 
     result = await _invoke_rolling_template(
@@ -576,7 +576,7 @@ async def test_rolling_setup_failure_is_bounded_and_detached(
     else:
         monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.byok_helpers.load_server_config_snapshot", _rolling_config)
         monkeypatch.setattr(
-            chunking_provider,
+            chunking_execution,
             "resolve_chunking_credentials",
             fail_credentials,
         )
@@ -658,7 +658,7 @@ async def test_rolling_endpoint_cancellation_drains_worker_and_mark_before_close
         ]
 
     monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.byok_helpers.load_server_config_snapshot", _rolling_config)
-    monkeypatch.setattr(chunking_provider, "resolve_chunking_credentials", resolve_credentials)
+    monkeypatch.setattr(chunking_execution, "resolve_chunking_credentials", resolve_credentials)
     monkeypatch.setattr("tldw_Server_API.app.core.Chunking.improved_chunking_process", process)
     monkeypatch.setattr(
         "tldw_Server_API.app.core.LLM_Calls.bounded_daemon.SYNC_ADAPTER_CALL_POOL",
@@ -712,7 +712,7 @@ async def test_rolling_template_processor_runs_off_event_loop(monkeypatch):
         return ["template chunk"]
 
     monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.byok_helpers.load_server_config_snapshot", _rolling_config)
-    monkeypatch.setattr(chunking_provider, "resolve_chunking_credentials", resolve_credentials)
+    monkeypatch.setattr(chunking_execution, "resolve_chunking_credentials", resolve_credentials)
     monkeypatch.setattr(TemplateProcessor, "process_template", process_template)
 
     result = await _invoke_rolling_template("off-loop-template")
@@ -762,7 +762,7 @@ async def test_rolling_template_cancellation_drains_worker_and_mark_before_close
         return ["template chunk"]
 
     monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.byok_helpers.load_server_config_snapshot", _rolling_config)
-    monkeypatch.setattr(chunking_provider, "resolve_chunking_credentials", resolve_credentials)
+    monkeypatch.setattr(chunking_execution, "resolve_chunking_credentials", resolve_credentials)
     monkeypatch.setattr(TemplateProcessor, "process_template", process_template)
     monkeypatch.setattr(
         "tldw_Server_API.app.core.LLM_Calls.bounded_daemon.SYNC_ADAPTER_CALL_POOL",
@@ -829,7 +829,7 @@ async def test_rolling_endpoint_fails_closed_when_pipeline_skips_provider(
         return ["unverified raw chunk"]
 
     monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.byok_helpers.load_server_config_snapshot", _rolling_config)
-    monkeypatch.setattr(chunking_provider, "resolve_chunking_credentials", resolve_credentials)
+    monkeypatch.setattr(chunking_execution, "resolve_chunking_credentials", resolve_credentials)
     monkeypatch.setattr("tldw_Server_API.app.core.Chunking.improved_chunking_process", process)
     monkeypatch.setattr(TemplateProcessor, "process_template", process_template)
 
@@ -904,7 +904,7 @@ async def test_rolling_endpoints_accept_runtime_certified_bedrock_default_chain(
         "tldw_Server_API.app.core.Provider_Credentials.byok_helpers.load_server_config_snapshot",
         lambda: _rolling_config("bedrock"),
     )
-    monkeypatch.setattr(chunking_provider, "resolve_chunking_credentials", resolve_credentials)
+    monkeypatch.setattr(chunking_execution, "resolve_chunking_credentials", resolve_credentials)
     monkeypatch.setattr("tldw_Server_API.app.core.Chunking.improved_chunking_process", process)
     monkeypatch.setattr(TemplateProcessor, "process_template", process_template)
 
@@ -958,7 +958,7 @@ async def test_rolling_endpoints_reject_uncertified_bedrock_default_chain(
         "tldw_Server_API.app.core.Provider_Credentials.byok_helpers.load_server_config_snapshot",
         lambda: _rolling_config("bedrock"),
     )
-    monkeypatch.setattr(chunking_provider, "resolve_chunking_credentials", resolve_credentials)
+    monkeypatch.setattr(chunking_execution, "resolve_chunking_credentials", resolve_credentials)
     monkeypatch.setattr("tldw_Server_API.app.core.Chunking.improved_chunking_process", forbidden_process)
     monkeypatch.setattr(TemplateProcessor, "process_template", forbidden_process)
 
@@ -1021,7 +1021,7 @@ async def test_rolling_setup_failure_closes_every_resolved_runtime(
         ]
 
     monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.byok_helpers.load_server_config_snapshot", lambda: config)
-    monkeypatch.setattr(chunking_provider, "resolve_chunking_credentials", resolve_credentials)
+    monkeypatch.setattr(chunking_execution, "resolve_chunking_credentials", resolve_credentials)
     monkeypatch.setattr("tldw_Server_API.app.core.Chunking.improved_chunking_process", process)
 
     if kind == "file":
@@ -1074,7 +1074,7 @@ async def test_rolling_template_processor_setup_failure_closes_runtime_once(
         raise RuntimeError("sensitive processor setup failure")
 
     monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.byok_helpers.load_server_config_snapshot", _rolling_config)
-    monkeypatch.setattr(chunking_provider, "resolve_chunking_credentials", resolve_credentials)
+    monkeypatch.setattr(chunking_execution, "resolve_chunking_credentials", resolve_credentials)
     monkeypatch.setattr(TemplateProcessor, "__init__", fail_processor_setup)
 
     with pytest.raises(chunking_module.HTTPException) as exc_info:
@@ -1163,7 +1163,7 @@ async def test_concurrent_rolling_endpoints_keep_runtime_snapshots_isolated(
         return [f"chunk-{label}"]
 
     monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.byok_helpers.load_server_config_snapshot", _rolling_config)
-    monkeypatch.setattr(chunking_provider, "resolve_chunking_credentials", resolve_credentials)
+    monkeypatch.setattr(chunking_execution, "resolve_chunking_credentials", resolve_credentials)
     monkeypatch.setattr("tldw_Server_API.app.core.Chunking.improved_chunking_process", process)
     monkeypatch.setattr(TemplateProcessor, "process_template", process_template)
 
@@ -1275,7 +1275,7 @@ async def test_rolling_credential_dispatch_bypasses_saturated_default_executor(
 
     monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.byok_helpers.load_server_config_snapshot", _rolling_config)
     monkeypatch.setattr(
-        chunking_provider,
+        chunking_execution,
         "resolve_chunking_credentials",
         resolve_credentials,
     )
@@ -1393,7 +1393,7 @@ async def test_rolling_pool_saturation_fails_closed_before_dispatch(
 
     monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.byok_helpers.load_server_config_snapshot", _rolling_config)
     monkeypatch.setattr(
-        chunking_provider,
+        chunking_execution,
         "resolve_chunking_credentials",
         resolve_credentials,
     )
@@ -1548,7 +1548,7 @@ async def test_non_llm_chunking_ignores_saturated_provider_pool(
         pool,
     )
     monkeypatch.setattr(
-        chunking_provider,
+        chunking_execution,
         "resolve_chunking_credentials",
         reject_credential_resolution,
     )

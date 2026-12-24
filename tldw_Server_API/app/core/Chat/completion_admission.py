@@ -11,7 +11,7 @@ import time
 from collections import defaultdict, deque
 from collections.abc import Awaitable, Callable
 from functools import partial
-from typing import Any
+from typing import Any, Literal
 from unittest.mock import Mock
 from weakref import WeakKeyDictionary
 
@@ -32,7 +32,7 @@ from tldw_Server_API.app.core.Audit.unified_audit_service import (
     AuditEventType,
     MandatoryAuditWriteError,
 )
-from tldw_Server_API.app.core.Chat import command_router, completion_settings
+from tldw_Server_API.app.core.Chat import command_router, completion_settings, visual_state_tool
 from tldw_Server_API.app.core.Chat.call_state import ChatCompletionCall
 from tldw_Server_API.app.core.Chat.chat_helpers import validate_request_payload
 from tldw_Server_API.app.core.Chat.chat_request_schemas import (
@@ -55,10 +55,10 @@ from tldw_Server_API.app.core.Chat.chat_validators import (
 )
 from tldw_Server_API.app.core.Chat.completion_errors import _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS
 from tldw_Server_API.app.core.Chat.completion_macros import (
-    _ChatMacroJobsUnavailableError,
     _build_chat_macro_service,
     _chat_macro_completion_response,
     _chat_macro_error_payload,
+    _ChatMacroJobsUnavailableError,
     _create_chat_macro_run_payload,
     _find_enabled_chat_macro,
 )
@@ -73,11 +73,14 @@ from tldw_Server_API.app.core.Chat.conversation_scope import (
     _verify_conversation_ownership,
 )
 from tldw_Server_API.app.core.Chat.history_selection import HistorySelectionError
+from tldw_Server_API.app.core.Chat.history_wire import selected_durable_request_digest
 from tldw_Server_API.app.core.Chat.moderation_pipeline import write_mandatory_moderation_audit
 from tldw_Server_API.app.core.Chat_Macros.exceptions import MacroStorageError, MacroValidationError
 from tldw_Server_API.app.core.config_sections.auth import load_auth_config
+from tldw_Server_API.app.core.config_sections.chat import visual_state_tool_enabled
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.exception_types import ModerationExecutionError
+from tldw_Server_API.app.core.LLM_Calls.routing.auto_select import extract_latest_user_turn_text
 from tldw_Server_API.app.core.Moderation.async_execution import run_moderation_async
 from tldw_Server_API.app.core.Moderation.execution_models import FailureMetadata
 from tldw_Server_API.app.core.Moderation.review_service import (
@@ -90,6 +93,14 @@ from tldw_Server_API.app.core.Resource_Governance.governor import RGRequest
 from tldw_Server_API.app.core.testing import is_truthy as _shared_is_truthy
 from tldw_Server_API.app.core.Usage.usage_tracker import backfill_legacy_tokens_to_ledger
 from tldw_Server_API.app.core.Workspaces.assistant_defaults import require_workspace_for_chat_creation
+
+_PERSISTENCE_ONLY_FIELDS = frozenset({
+    "tldw_turn",
+    "tldw_history_selection_v1",
+    "tldw_history_server_existing_input_v1",
+    "tldw_history_branch",
+    "tldw_history_edit_v1",
+})
 
 
 
@@ -193,7 +204,7 @@ async def _maybe_rg_shadow_chat_decision(
         return
 
     try:
-        if not bool(_rg_enabled_flag(True)):  # type: ignore[arg-type]
+        if not bool(_rg_enabled_flag(True)):
             return
     except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001 - defensive
         logger.debug("RG shadow: rg_enabled check failed, skipping shadow comparison: {}", exc)
@@ -276,34 +287,64 @@ async def _maybe_rg_shadow_chat_decision(
             logger.debug("RG shadow: mismatch metric recording failed: {}", exc)
 
 
+async def verify_selected_durable_wire(request: Request, request_data: ChatCompletionRequest) -> str:
+    """Verify the dispatched body, not a model dump containing server defaults."""
+    try:
+        body = json.loads(await request.body())
+        if (
+            type(body.get("stream")) is not bool
+            or any(type(body.get(key)) is not str or not body[key].strip() for key in ("model", "api_provider"))
+            or body["model"].strip().lower() == "auto"
+        ):
+            raise ValueError("explicit frozen inference fields required")
+        digest = selected_durable_request_digest(body)
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise HTTPException(422, detail={"code": "invalid_selected_durable_wire"}) from exc
+    turn = request_data.tldw_turn
+    if turn is None or turn.history_v1 is None:
+        raise HTTPException(422, detail={"code": "invalid_selected_durable_wire"})
+    history = turn.history_v1
+    expected = history.selection.request_context_digest if history.kind == "selection" else history.request_context_digest
+    if digest != expected:
+        raise HTTPException(409, detail={"code": "request_context_digest_mismatch"})
+    return digest
+
+
 async def _existing_input_validation_request(
     request_data: ChatCompletionRequest, request: Request, current_user: _ConversationOwner,
-    db: CharactersRAGDB, scope_type: str | None, workspace_id: str | None,
+    db: CharactersRAGDB, scope_type: Literal["global", "workspace"] | None, workspace_id: str | None,
 ) -> ChatCompletionRequest:
     """Apply normal size, policy and accounting checks to the canonical saved text."""
     from tldw_Server_API.app.core.Chat.history_context import selected_unanswered_text_question
     from tldw_Server_API.app.core.Chat.persistence_service import native_history_owner_key
 
-    selection = request_data.tldw_history_server_existing_input_v1.model_dump(mode="json")
+    existing_input = request_data.tldw_history_server_existing_input_v1
+    conversation_id = request_data.conversation_id
+    if existing_input is None or conversation_id is None:
+        raise HTTPException(409, detail={"code": "invalid_existing_input"})
+    selection = existing_input.model_dump(mode="json")
     owner = native_history_owner_key(request, current_user.id)
     if selection["owner_key"] != owner:
         raise HTTPException(409, detail={"code": "owner_conversation_mismatch"})
     supplied_scope = _resolve_conversation_scope(scope_type, workspace_id) if scope_type is not None or workspace_id is not None else None
 
     def read_question() -> str:
-        _verify_conversation_ownership(db, request_data.conversation_id, current_user, supplied_scope,
+        _verify_conversation_ownership(db, conversation_id, current_user, supplied_scope,
             use_stored_scope=supplied_scope is None, conceal_foreign=True)
         with db.transaction() as conn:
-            snapshot, content = db.validate_history_selection(request_data.conversation_id, selection,
+            snapshot, content = db.validate_history_selection(conversation_id, selection,
                 owner_client_id=str(current_user.id), owner_key=owner, conn=conn)
-            return selected_unanswered_text_question(snapshot, content, selection)["message"]
+            message = selected_unanswered_text_question(snapshot, content, selection)["message"]
+            if not isinstance(message, str):
+                raise HistorySelectionError("invalid_existing_input")
+            return message
 
     try:
         text = await asyncio.to_thread(read_question)
     except HistorySelectionError as exc:
         raise HTTPException(409, detail={"code": exc.code}) from exc
     try:
-        message = ChatCompletionUserMessageParam(role="user", content=text)
+        message = ChatCompletionUserMessageParam.model_validate({"role": "user", "content": text})
     except ValidationError as exc:
         raise HTTPException(413, detail="Saved question exceeds the supported message size.") from exc
     # Current system-only instructions come first, then the saved question (ADR-068).
@@ -314,6 +355,11 @@ async def _existing_input_validation_request(
 async def validate_chat_completion_request(state: ChatCompletionCall, deps: Any) -> None:
     """Admission A1: derive the caller identity and validate the request payload, conversation, tools and limits."""
     state.native_history_selection = state.request_data.tldw_history_selection_v1 or state.request_data.tldw_history_server_existing_input_v1
+    state.selected_durable = getattr(getattr(state.request_data, "tldw_turn", None), "history_v1", None) is not None
+    state.selected_request_digest = None
+    if state.selected_durable:
+        state.selected_request_digest = await verify_selected_durable_wire(state.request, state.request_data)
+        state.allow_provider_fallback_for_request = False
     state.validation_request_data = state.request_data
     if state.request_data.tldw_history_server_existing_input_v1 is not None:
         state.validation_request_data = await _existing_input_validation_request(
@@ -334,6 +380,7 @@ async def validate_chat_completion_request(state: ChatCompletionCall, deps: Any)
     state.metrics.metrics.validation_duration.record(time.time() - validation_start)
 
     if not is_valid:
+        error_message = error_message or "Invalid request payload"
         state.metrics.track_validation_failure("payload", error_message)
         logger.warning(f"Request validation failed: {error_message}")
         if any(term in error_message.lower() for term in ("too many", "too long", "too large")):
@@ -355,13 +402,19 @@ async def validate_chat_completion_request(state: ChatCompletionCall, deps: Any)
             )
             state.conversation_scope = _resolve_conversation_scope(**_scoped_conversation_fields(conversation))
             if state.conversation_scope.scope_type == "workspace":
+                if state.conversation_scope.workspace_id is None:
+                    raise HTTPException(status_code=404, detail="Workspace not found")
                 workspace = await asyncio.to_thread(
                     require_workspace_for_chat_creation, state.chat_db, state.conversation_scope.workspace_id,
                 )
                 if str(workspace.get("client_id") or "") != state.user_id:
                     raise HTTPException(status_code=404, detail="Workspace not found")
             await asyncio.to_thread(
-                _conversation_admission.require_current_persona, state.chat_db, owner_id=state.user_id, conversation=conversation,
+                _conversation_admission.require_current_persona,
+                state.chat_db,
+                owner_id=state.user_id,
+                conversation=conversation,
+                native_history=state.native_history_selection is not None,
             )
         if state.request_data.character_id:
             state.request_data.character_id = validate_character_id(state.request_data.character_id)
@@ -370,10 +423,13 @@ async def validate_chat_completion_request(state: ChatCompletionCall, deps: Any)
                 tool.model_dump(exclude_none=True) if hasattr(tool, 'model_dump') else tool
                 for tool in state.request_data.tools
             ]
+            if any(visual_state_tool.is_reserved(tool) for tool in tools_as_dicts):
+                raise HTTPException(status_code=400, detail="Reserved presentation function name.")
             provider_hint = state.request_data.api_provider or deps._get_default_provider()
             state.request_data.tools = validate_tool_definitions(tools_as_dicts, provider=provider_hint)
         if (
             state.native_history_selection is None
+            and not state.selected_durable
             and state.user_base_dir is not None
             and state.current_user
             and getattr(state.current_user, "id", None) is not None
@@ -395,6 +451,50 @@ async def validate_chat_completion_request(state: ChatCompletionCall, deps: Any)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid request.") from e
 
 
+def admit_visual_turn(state: ChatCompletionCall, attempt: int) -> visual_state_tool.VisualTurn | None:
+    """Read only server-verified history and actor bindings, after the native input was saved."""
+    headers = state.request.headers
+    if visual_state_tool.HEADER not in headers or state.selected_durable:
+        return None
+    values = headers.getlist(visual_state_tool.HEADER)
+    offer = visual_state_tool.parse_offer(values[0]) if len(values) == 1 else None
+    if not offer:
+        return None
+    scope = None
+    selection = state.request_data.tldw_history_selection_v1
+    admission = state.history_admission
+    actor = state.assistant_context or {}
+    metadata = getattr(state.request_data, "metadata", None)
+    metadata = metadata if isinstance(metadata, dict) else {}
+    if (
+        selection and selection.purpose == "send" and admission and state.should_persist
+        and state.current_user and state.current_user.id is not None
+        and str(state.current_user.id) == state.user_id == state.continuation_runtime.get("history_owner_client_id")
+        and admission.get("owner_key") == selection.owner_key == state.continuation_runtime.get("history_owner_key")
+        and state.final_conversation_id is not None
+        and admission.get("conversation_id") == state.final_conversation_id == selection.conversation_id
+        and admission.get("input_message_id") and admission["input_message_id"] == state.assistant_parent_message_id
+        and state.conversation_scope.scope_type == "global" and not state.conversation_scope.workspace_id
+        and state.character_card_for_context and actor.get("assistant_kind") == "character" and actor.get("assistant_id")
+        and [msg.role for msg in state.request_data.messages if msg.role != "system"] == ["user"]
+        and not state.request_data.tldw_history_branch and not state.request_data.tldw_history_edit_v1
+        and not any(metadata.get(k) for k in (
+            "tldw_retry_failed_turn", "tldw_regenerate_from_message_id", "tldw_continue_from_message_id",
+        ))
+        and state.raw_api_provider_input == state.selected_provider == state.provider
+        and state.raw_model_input == state.model
+        and state.request_data.tool_choice in (None, "auto")
+    ):
+        scope = visual_state_tool.VisualScope(
+            state.user_id, selection.owner_key, state.final_conversation_id,
+            admission["input_message_id"], actor["assistant_id"],
+        )
+    return visual_state_tool.negotiate(
+        offer=offer, scope=scope, provider=state.selected_provider, model=state.model or "", args=state.cleaned_args,
+        enabled=visual_state_tool_enabled(), first_attempt=attempt == 1,
+    )
+
+
 async def resolve_chat_completion_target(state: ChatCompletionCall, deps: Any) -> None:
     """Admission A2: resolve provider and model, log the audit and usage events and open the request metrics span."""
     state.request_model_was_explicit = bool(str(getattr(state.request_data, "model", None) or "").strip())
@@ -411,6 +511,10 @@ async def resolve_chat_completion_target(state: ChatCompletionCall, deps: Any) -
         normalize_default_provider=deps._get_default_provider(),
         routing_decision=state.routing_decision,
     )
+    if state.selected_durable and (
+        state.selected_provider != state.raw_api_provider_input or state.selected_model != state.raw_model_input
+    ):
+        raise HTTPException(409, detail={"code": "resolved_inference_mismatch"})
 
     state.provider = metrics_provider
     state.model = metrics_model
@@ -489,6 +593,18 @@ async def admit_chat_completion_request(
 
 async def _apply_chat_slash_command(state: ChatCompletionCall) -> None:
     """Admission A3a: run a slash command, moderate its output and inject it, or note a chat macro intent."""
+    if (
+        state.request_data.tldw_turn is not None
+        and command_router.commands_enabled()
+        and command_router.extract_slash_candidate(extract_latest_user_turn_text(state.request_data.messages))
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "error_code": "unsupported_durable_slash_command",
+                "message": "tldw_turn does not support enabled slash commands or chat macros. Disable commands to send literal text.",
+            },
+        )
     try:
         if command_router.commands_enabled() and state.request_data and state.request_data.messages:
             # Locate the most recent user message text
@@ -589,8 +705,11 @@ async def _apply_chat_slash_command(state: ChatCompletionCall) -> None:
                                 elif action == 'block':
                                     inj_mod['blocked'] = True
                         # Track moderation for metrics
-                        with contextlib.suppress(_CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS):
-                            state.metrics.track_moderation_input(str(req_user_id or state.client_id), inj_mod['action'], category=(inj_mod.get('category') or "default"))
+                        with contextlib.suppress(*_CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS):
+                            state.metrics.track_moderation_input(
+                                str(req_user_id or state.client_id), str(inj_mod['action']),
+                                category=str(inj_mod.get('category') or "default"),
+                            )
                         # Audit moderation decision
                         await write_mandatory_moderation_audit(
                             audit_service=state.audit_service,
@@ -703,9 +822,6 @@ async def _apply_chat_slash_command(state: ChatCompletionCall) -> None:
                                     content=moderated_content_text,
                                     name="system-command",
                                 )
-                                # Attach metadata if possible
-                                with contextlib.suppress(_CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS):
-                                    sys_msg.metadata = {"tldw_injection": inj_meta, "moderation": inj_mod}
                                 state.request_data.messages.append(sys_msg)
                             except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as inj_err:
                                 logger.debug(f"Failed to append system injection message: {inj_err}")
@@ -771,28 +887,20 @@ async def _revalidate_injected_request(state: ChatCompletionCall) -> None:
     state.metrics.metrics.validation_duration.record(time.time() - validation_start)
 
     if not is_valid:
+        error_message = error_message or "Invalid request payload"
         state.metrics.track_validation_failure("payload_post_injection", error_message)
         logger.warning(f"Request validation failed after slash command injection: {error_message}")
         if any(term in error_message.lower() for term in ("too many", "too long", "too large")):
             raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=error_message)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error_message)
 
-    state.request_json = json.dumps(state.validation_request_data.model_dump())
-    request_json_bytes = state.request_json.encode()
+    payload = state.validation_request_data.model_dump()
+    full_request_json = json.dumps(payload)
+    request_json_bytes = full_request_json.encode()
     state.metrics.metrics.request_size_bytes.record(len(request_json_bytes))
-    # Admission (resource governor and legacy limiter), billing, the usage quota
-    # and queue admission all size this same body, which is serialised here and
-    # not again: estimate it once and let each of them read it.
-    try:
-        state._estimated_request_tokens = (
-            estimate_tokens_from_json(state.request_json) if state.request_json else 1000
-        )
-    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-        state._estimated_request_tokens = 1000
-
     try:
         # Validate overall request size (post-injection JSON)
-        validate_request_size(state.request_json)
+        validate_request_size(full_request_json)
     except ValueError as e:
         logger.warning(f"Input validation error: {e}")
         error_text = str(e)
@@ -802,6 +910,17 @@ async def _revalidate_injected_request(state: ChatCompletionCall) -> None:
                 detail="Request payload too large.",
             ) from None
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid request.") from None
+
+    # Rate, queue and billing estimates use only what can reach inference.
+    state.request_json = json.dumps({
+        key: value for key, value in payload.items() if value is None or key not in _PERSISTENCE_ONLY_FIELDS
+    })
+    try:
+        state._estimated_request_tokens = (
+            estimate_tokens_from_json(state.request_json) if state.request_json else 1000
+        )
+    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
+        state._estimated_request_tokens = 1000
 
 
 async def _admit_chat_rate_limits(
@@ -852,7 +971,6 @@ async def _admit_chat_rate_limits(
             rg_gov = None
             rg_loader = None
 
-    rg_ready = bool(rg_active and rg_gov is not None and rg_loader is not None)
 
     rate_limiter = None
     if not rg_active:
@@ -867,11 +985,11 @@ async def _admit_chat_rate_limits(
             try:
                 from tldw_Server_API.app.core.Chat.rate_limiter import initialize_rate_limiter
                 # Passing None lets initialize_rate_limiter read TEST_MODE env overrides
-                rate_limiter = initialize_rate_limiter()  # type: ignore[arg-type]
+                rate_limiter = initialize_rate_limiter()
             except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
                 rate_limiter = None
 
-    if rg_ready:
+    if rg_active and rg_gov is not None and rg_loader is not None:
         # Estimate tokens for rate limiting (heuristic).
         estimated_tokens = state._estimated_request_tokens
         try:
@@ -889,8 +1007,8 @@ async def _admit_chat_rate_limits(
                     "Chat RG: entity split failed, using user fallback: {}",
                     exc,
                 )
-                state.user_id = resolve_rate_limit_user_id()
-                entity_scope, entity_value = "user", str(state.user_id)
+                state.user_id = str(resolve_rate_limit_user_id())
+                entity_scope, entity_value = "user", state.user_id
 
             # Best-effort backfill: if a tokens.daily_cap is configured,
             # mirror today's legacy llm_usage_log totals into the ledger
@@ -1167,6 +1285,7 @@ async def _run_chat_macro_if_requested(state: ChatCompletionCall) -> Response | 
     except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
         logger.debug("resolve_input_moderation_chat_type failed; defaulting to None: {}", exc)
         state.input_moderation_chat_type = None
+    return None
 
 
 async def _moderate_chat_input(state: ChatCompletionCall) -> None:
@@ -1187,7 +1306,7 @@ async def _moderate_chat_input(state: ChatCompletionCall) -> None:
             _guardian_runtime = _supervised_policy.bootstrap_guardian_moderation_runtime(
                 user_id=state.current_user.id,
                 dependent_user_id=str(state.current_user.id),
-                chat_type=state.input_moderation_chat_type,
+                chat_type=state.input_moderation_chat_type or "regular",
             )
             state._dep_user_id = _guardian_runtime.dependent_user_id
 

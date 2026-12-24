@@ -21,7 +21,7 @@ from .conftest import _reset_prompt_studio_tables
 
 # Values that legitimately differ per run or per database.
 _VOLATILE_KEYS = frozenset(
-    {"uuid", "created_at", "updated_at", "last_modified", "started_at", "completed_at", "deleted_at", "leased_until"}
+    {"uuid", "family_uuid", "created_at", "updated_at", "last_modified", "started_at", "completed_at", "deleted_at", "leased_until"}
 )
 
 

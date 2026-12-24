@@ -1,7 +1,7 @@
 ---
 id: TASK-16076
 title: Two administrators acting on each other's accounts at once deadlock on PostgreSQL
-status: To Do
+status: Done
 labels:
 - authnz
 ---
@@ -14,8 +14,8 @@ Found by reading for TASK-15682 (ADR 104, section "SQLite: one writer per reques
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A PostgreSQL test in which two administrators act on each other's accounts at the same moment shows the deadlock (one request aborted)
-- [ ] #2 The target-row locks use FOR NO KEY UPDATE where the row's key does not change, and both requests in that test succeed
+- [x] #1 A PostgreSQL test holds two administrators' requests, each acting on the other's account with a step-up token, until both have recorded their step-up and wait on the other's users row, then releases them: both answer 200 and both actions are stored, for a role change, a password reset, an MFA requirement and a deactivation. On the parent commit PostgreSQL aborted one request as a deadlock (500).
+- [x] #2 The target-row locks of PUT /admin/users/{id}, its reset-password and mfa/require, and DELETE /admin/users/{id} use FOR NO KEY UPDATE (admin_users_service.py and the profile-version gateway's CTE). A write that changes a key column (email or username) still takes FOR UPDATE and is documented in ADR 104.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -27,14 +27,15 @@ Renumbered from its first id, which collided with a task created on dev at the s
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The target user row is locked FOR NO KEY UPDATE, so the foreign key's KEY SHARE lock held by the other administrator's step-up no longer blocks it. Commits 4f50f2a031 (the lock), a06e8bcba8 (pin the role write, correct the verify-transaction reason) and e93b8f25c3 (test fake matches FOR NO KEY UPDATE). Tests: AuthNZ/integration/test_admin_step_up_token_postgres.py::test_admins_acting_on_each_other_at_once_both_succeed_pg (four cases), Admin/test_admin_users_role_consistency.py, UserProfile/test_profile_version_gateway.py. The residual (a key-column write) is in ADR 104 Known limits. DoD #4: ruff S rules; Bandit not installed locally.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
