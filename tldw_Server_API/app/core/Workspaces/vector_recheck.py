@@ -31,7 +31,8 @@ def _read_state(
     """Return heads (generation, tombstone) and evidence from one journal snapshot.
 
     Status validates the collection identity once per owner, without reading
-    vectors. Unchecked evidence is only a candidate for explicit recovery.
+    vectors, and finishes a write that a dead process left behind. Unchecked
+    evidence is only a candidate for explicit recovery.
     """
     try:
         if not media_ids:
@@ -46,7 +47,17 @@ def _read_state(
         except ChromaStorageError:
             storage = None
         root = storage["USER_DB_BASE_DIR"] if storage else str(base)
-        heads, evidence, uncertain = journal.read_publication_state(owner, media_ids, base=root)
+        try:
+            heads, evidence, uncertain = journal.read_publication_state(owner, media_ids, base=root)
+        except ChromaStorageError as exc:
+            if exc.code != "media_vector_recovery_required" or not verify_collection or storage is None:
+                raise
+            # A process that died while writing any item blocks status for all of them, and an owner who is
+            # offered no action never starts the work that would repair it. Holding the guard proves that no
+            # writer is alive; a busy one makes this fail and is left alone.
+            with journal.existing_publication_session(owner, storage) as session:
+                journal.current_publication(session, media_ids[0])
+            heads, evidence, uncertain = journal.read_publication_state(owner, media_ids, base=root)
         if not verify_collection or not evidence:
             return heads, evidence, uncertain
         if storage is None:

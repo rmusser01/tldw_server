@@ -332,8 +332,9 @@ async def test_restored_deployment_settles_its_interrupted_publication(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("native_write", [False, True], ids=["before-the-write", "during-the-write"])
 async def test_owner_can_index_again_after_an_operator_release(
-    request, tmp_path, monkeypatch, vector_manager, storage, deployment, post,
+    request, tmp_path, monkeypatch, vector_manager, storage, deployment, post, native_write,
 ):
     """Without its storage name the attempt fits no worker. Ending it must leave the journal usable."""
     manager = vector_manager
@@ -351,7 +352,12 @@ async def test_owner_can_index_again_after_an_operator_release(
 
         job = await confirm("initial")
         with monkeypatch.context() as crash:
-            crash.setattr(vector_execution, "publish_vectors", Mock(side_effect=OSError("lost")))
+            if native_write:
+                # The undo record is armed and stays pending, as after a killed process.
+                crash.setattr(journal, "_commit", Mock(side_effect=OSError("lost")))
+                crash.setattr(journal, "_restore", Mock(side_effect=OSError("lost")))
+            else:
+                crash.setattr(vector_execution, "publish_vectors", Mock(side_effect=OSError("lost")))
             crash.setattr(vector_execution, "recover_publication", Mock(side_effect=OSError("lost")))
             with contextlib.suppress(OSError):
                 await dispatch(job, manager, VectorRoute(**claim, lease_seconds=60), reconciliation=False)

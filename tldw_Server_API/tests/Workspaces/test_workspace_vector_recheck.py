@@ -2,6 +2,7 @@
 
 import asyncio
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
 from functools import partial
@@ -405,6 +406,40 @@ async def test_command_recheck_fences_observed_override_and_recovers(
     _, evidence, uncertain = checks.read_vector_status_state(OWNER, [mid])
     assert not uncertain and evidence[mid].verified_at > proof.verified_at
     assert evidence[mid] == replace(proof, verified_at=evidence[mid].verified_at)
+
+
+def test_status_finishes_an_abandoned_write_but_never_a_live_one(published, storage, space, monkeypatch):
+    """One item's interrupted deletion must not hide its siblings until somebody happens to search."""
+    from tldw_Server_API.app.core.Workspaces import vector_recheck as checks
+
+    current, proof = published
+    mid = current.media_id
+    other = mid + 1
+
+    def pending():
+        with closing(sqlite3.connect(journal.journal_path(DatabasePaths.resolve_user_chroma_directory(OWNER)))) as db:
+            return db.execute("SELECT media FROM pending").fetchall()
+
+    with ChromaDBManager(OWNER, storage) as manager:
+        manager.publish_media_vectors(
+            other, journal.reserve_media_generation(OWNER, storage), texts=["other"], embeddings=VALUES[:1],
+            metadatas=[{"media_id": str(other)}], model=space.model,
+        )
+        monkeypatch.setattr(manager.storage_access(), "timeout", 0.2)
+        with manager.storage_access():
+            with monkeypatch.context() as crash:
+                crash.setattr(journal, "_remove_rows", Mock(side_effect=OSError("died")))
+                crash.setattr(journal, "_restore", Mock(side_effect=OSError("died")))
+                with pytest.raises(OSError, match="died"):
+                    journal.delete_media_generation(manager, other)
+            with ThreadPoolExecutor(1) as reader, pytest.raises(RuntimeError, match="vector_evidence_unavailable"):
+                reader.submit(checks.read_vector_status_state, OWNER, [mid]).result()
+            assert pending() == [(other,)]
+        # This process still caches the writer's client; the status read must recover through it too.
+        assert checks.read_vector_status_state(OWNER, [mid, other]) == (
+            {mid: (proof.generation, False), other: (proof.generation + 2, True)}, {mid: proof}, set(),
+        )
+        assert pending() == []
 
 
 def test_unconfigured_first_admission_does_not_create_root(tmp_path, monkeypatch):
