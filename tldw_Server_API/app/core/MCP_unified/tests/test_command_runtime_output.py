@@ -208,7 +208,8 @@ async def test_unicode_only_line_breaks_do_not_force_head_to_read_entire_spill(t
             finally:
                 positions.append(handle.buffer.tell())
 
-    monkeypatch.setattr(Path, "open", observe)
+    # Other threads, such as the log writer, open their own files meanwhile.
+    monkeypatch.setattr(Path, "open", lambda file, *a, **k: (observe if file == path else original_open)(file, *a, **k))
     result = await adapters.execute(["head", "1"], ref)
     assert result.stdout == "雪\u2028"  # nosec B101
     assert len(positions) == 1 and 0 < positions[0] < len(payload)  # nosec B101
