@@ -126,7 +126,7 @@ def test_live_group_cannot_finish_or_remove_workspace(
         monkeypatch.setattr(WorktreeRunner, "create_worktree", staticmethod(lambda *args, **kwargs: str(worktree)))
         monkeypatch.setattr(WorktreeRunner, "destroy_worktree", staticmethod(lambda *args: shutil.rmtree(worktree)))
     backend_ids: list[str] = []
-    spec = RunSpec(None, runtime, None, ["/bin/true"], on_backend_started=backend_ids.append)
+    spec = RunSpec(None, runtime, None, [sys.executable], on_backend_started=backend_ids.append)
     run_id = f"group-return-uncertain-{runtime.value}"
     runner._mark_cancelled(run_id)
     try:
