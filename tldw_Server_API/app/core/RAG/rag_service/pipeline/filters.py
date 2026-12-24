@@ -206,7 +206,9 @@ async def _filter_payloads(policy: Any, docs: list[Any], user_id: str, level: An
 
 def _request_principal(state: "PipelineState") -> DocumentPrincipal:
     """Use a transport-bound principal or a verified ambient content scope."""
-    principal = state.resolved_request.document_principal
+    if state.authorization_cache_error in {"malformed", "user_mismatch"}:
+        raise ValueError("Invalid content scope")
+    principal = state.prepared_request().document_principal
     scope = state.authorization_cache_scope
     if scope and scope["user_id"] is not None:
         actor = str(scope["user_id"])
@@ -297,9 +299,15 @@ async def filter_candidate_documents(
         retained = [doc for doc in incoming if _document_key(doc) in known]
         return retained
     except Exception as exc:  # noqa: BLE001 - an optional adapter must never fail open
+        discarded = Counter(up._document_canonical_source(doc) for doc in state.result.documents)
+        state.security_excluded_counts.update(discarded)
         state.result.documents = []
         state.result.errors.append(error)
         state.result.generated_answer = None
+        if safety.detect_pii:
+            state.result.security_report = {"pii_detected": []}
+        else:
+            state.result.security_report = None
         up.logger.warning("RAG security filter failed ({})", type(exc).__name__)
         raise EarlyReturn from None
     finally:
@@ -307,6 +315,10 @@ async def filter_candidate_documents(
         state.security_excluded_counts.update(
             counts - Counter(up._document_canonical_source(doc) for doc in retained)
         )
+        state.result.metadata["security_filter"] = {
+            "excluded_count": sum(state.security_excluded_counts.values()),
+            "retained_count": len(state.result.documents),
+        }
 
 
 async def apply_security_filter(rcfg: RagRunConfig, state: "PipelineState") -> None:

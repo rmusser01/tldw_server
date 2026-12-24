@@ -414,6 +414,12 @@ async def run_prf(rcfg: RagRunConfig, state: "PipelineState") -> None:
         and len(state.result.documents) < state.retrieval_top_k
     ):
         try:
+            if rcfg.safety.enable_security_filter:
+                from . import filters as _pipeline_filters
+
+                await _pipeline_filters.apply_security_filter(rcfg, state)
+                if not state.result.documents:
+                    return
             prf_cfg = up.PRFConfig(
                 max_terms=int(rcfg.query_prep.prf_terms or 0),
                 sources=rcfg.query_prep.prf_sources or ["keywords", "entities", "numbers"],
@@ -620,6 +626,10 @@ async def run_decomposition(rcfg: RagRunConfig, state: "PipelineState") -> None:
                     if doc_budget is not None and total_added >= doc_budget:
                         break
                     sq_docs = subquery_results.get(sq) or []
+                    if rcfg.safety.enable_security_filter and sq_docs:
+                        from . import filters as _pipeline_filters
+
+                        sq_docs = await _pipeline_filters.filter_candidate_documents(rcfg, state, sq_docs)
                     added_ids: list[str] = []
                     for d in sq_docs:
                         if d.id not in base_ids:

@@ -421,8 +421,8 @@ async def adaptive_rerun(rcfg: RagRunConfig, state: "PipelineState") -> None:
             include_media_ids=rcfg.scope.include_media_ids,
             include_note_ids=rcfg.scope.include_note_ids,
             enable_security_filter=rcfg.safety.enable_security_filter,
-            **({"resolved_request": state.resolved_request, "workspace_id": state.workspace_id}
-               if rcfg.safety.enable_security_filter else {}),
+            resolved_request=state.resolved_request if rcfg.safety.enable_security_filter else None,
+            workspace_id=state.workspace_id if rcfg.safety.enable_security_filter else None,
             detect_pii=rcfg.safety.detect_pii,
             redact_pii=rcfg.safety.redact_pii,
             sensitivity_level=rcfg.safety.sensitivity_level,

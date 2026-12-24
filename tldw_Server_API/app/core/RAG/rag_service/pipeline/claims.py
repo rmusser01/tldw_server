@@ -166,7 +166,12 @@ async def execute_claims(rcfg: RagRunConfig, state: "PipelineState") -> None:
     claims_out = None  # noqa: F841 - dead store moved from unified_pipeline.py
     try:
         pre_claims: list[str] = []
-        if not rcfg.verification.answer_override and state.media_db_path and state.result.documents:
+        if (
+            not rcfg.verification.answer_override
+            and not rcfg.safety.enable_security_filter
+            and state.media_db_path
+            and state.result.documents
+        ):
             from tldw_Server_API.app.core.config import settings as _settings
             from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_visibility import claim_visibility
 
