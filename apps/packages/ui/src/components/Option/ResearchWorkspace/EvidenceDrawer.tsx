@@ -6,6 +6,7 @@ import { BookmarkPlus, ExternalLink, FileText, MapPin } from "lucide-react"
 import { resolveServicePromptScope } from "@/services/service-prompts"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import type { WorkspaceSource } from "@/types/workspace"
+import { unanswered } from "./StudioPane/hooks/useClaimReview"
 
 export interface EvidenceCitationTarget {
   mediaId?: number | null
@@ -35,7 +36,6 @@ interface EvidenceDrawerProps {
 // The most that the source preview endpoint returns at once.
 const MAX_PREVIEW_CHARS = 12_000
 const MAX_PREVIEW_CHUNKS = 10
-const LOST_ACCESS = [401, 403, 404, 412]
 
 const ANCHORED_ANNOTATIONS_KEY_PREFIX = "tldw:research-workspace:source-annotations:v1:"
 
@@ -64,6 +64,9 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
   const [highlightNote, setHighlightNote] = React.useState("")
   const [savingHighlight, setSavingHighlight] = React.useState(false)
 
+  // Around a known place only the text grows, so it is complete as soon as the text is at its limit.
+  const longest = chunkWindow >= 12 ||
+    (workspaceOnly && typeof target?.start === "number" && chunkWindow * 1800 >= MAX_PREVIEW_CHARS)
   const resolvedMediaId = target?.mediaId ?? matchedSource?.mediaId ?? null
 
   React.useEffect(() => {
@@ -94,7 +97,13 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
           const scope = workspaceOnly
             ? await resolveServicePromptScope({ signal: controller.signal })
             : undefined
-          if (cancelled || (expectedScopeKey && scope?.scopeKey !== expectedScopeKey)) return
+          if (cancelled) return
+          if (expectedScopeKey && scope?.scopeKey !== expectedScopeKey) {
+            // Another account is signed in now. The text on screen is not theirs.
+            shownFor.current = undefined
+            setContextChunks([])
+            return
+          }
           const pin = workspaceOnly ? matchedSource.webCapture?.versionNumber : undefined
           const maxChars = Math.min(MAX_PREVIEW_CHARS, chunkWindow * 1800)
           const place = typeof target.start === "number" ? target.start : undefined
@@ -193,10 +202,11 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
         }
       } catch (error) {
         if (!cancelled && workspaceOnly) {
-          if (LOST_ACCESS.includes((error as { status?: number })?.status ?? 0)) {
+          if (unanswered(error)) setFailed(shownFor.current !== undefined)
+          else {
             shownFor.current = undefined
             setContextChunks([])
-          } else setFailed(shownFor.current !== undefined)
+          }
         }
         if (!cancelled && !workspaceOnly) {
           setContextChunks(
@@ -396,7 +406,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
                     if (failed) setAttempt((n) => n + 1)
                     else setChunkWindow((w) => Math.min(12, w + 3))
                   }}
-                  disabled={!failed && chunkWindow >= 12}
+                  disabled={!failed && longest}
                 >
                   {t("playground:evidence.expandContext", "Expand context")}
                 </Button>

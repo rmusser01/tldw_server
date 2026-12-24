@@ -13,6 +13,8 @@ const notices = {
     "This table cannot be checked with more than 120 selected sources. Deselect some, then recheck.",
   duplicate_document:
     "This table cannot be checked because two selected sources are the same document. Deselect one, then recheck.",
+  source_unavailable:
+    "This table cannot be checked because a selected source is no longer available. Deselect it, then recheck.",
   empty_source:
     "This table cannot be checked because a selected source has no readable text. Deselect it, then recheck.",
   sources_too_large:

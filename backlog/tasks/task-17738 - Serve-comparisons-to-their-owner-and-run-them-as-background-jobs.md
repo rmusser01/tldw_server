@@ -47,6 +47,7 @@ Found on the way: on PostgreSQL the worker could not save a result, because clos
 
 Not covered: no real model was used, and Jobs ran on SQLite in every test.
 Branch review 2026-12-23 (Fable): the ten server findings are fixed. The comparison rules are now comparison-v6.
+Second review: the Research Workspace output worker now starts by default. Startup and the capability answer ask one rule (research_workspace_output_worker_enabled). In sidecar mode it runs only where RESEARCH_WORKSPACE_OUTPUT_JOBS_WORKER_ENABLED is true, because no sidecar entry runs it.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

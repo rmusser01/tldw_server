@@ -28,7 +28,7 @@ from tldw_Server_API.app.core.Research_Workspace.artifact_generation import (
     generate_research_workspace_artifact,
 )
 from tldw_Server_API.app.core.testing import env_flag_enabled
-from tldw_Server_API.app.services.worker_startup_policy import should_start_inprocess_worker
+from tldw_Server_API.app.services.worker_startup_policy import research_workspace_output_worker_enabled
 
 router = APIRouter(prefix="/research-workspace", tags=["research-workspace"])
 
@@ -47,10 +47,8 @@ async def research_workspace_capabilities(
     """Return user-safe Research Workspace capability readiness."""
     return await _capabilities.collect_research_workspace_capabilities(
         user_id=current_user.id,
-        jobs_worker_enabled=should_start_inprocess_worker(
-            "RESEARCH_WORKSPACE_OUTPUT_JOBS_WORKER_ENABLED",
-            "research-workspace-output-jobs",
-            sidecar_mode=env_flag_enabled("TLDW_WORKERS_SIDECAR_MODE"),
+        jobs_worker_enabled=research_workspace_output_worker_enabled(
+            sidecar_mode=env_flag_enabled("TLDW_WORKERS_SIDECAR_MODE")
         ),
     )
 

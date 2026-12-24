@@ -10,6 +10,7 @@ export const CANNOT_CHECK = [
   "no_sources",
   "too_many_sources",
   "duplicate_document",
+  "source_unavailable",
   "empty_source",
   "sources_too_large",
   "too_many_rows",

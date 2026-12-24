@@ -482,6 +482,50 @@ it("keeps a press made during a background read", async () => {
   expect(sent()).toHaveLength(1)
 })
 
+it("closes the recheck question at once, so nothing can be sent after a later Cancel", async () => {
+  open()
+  await screen.findByText("Live statement")
+  fireEvent.click(row(2).getByRole("button", { name: "Recheck row" }))
+  let finish!: (value: unknown) => void
+  io.request.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
+  fireEvent.focus(window)
+  await waitFor(() => expect(io.request).toHaveBeenCalledTimes(2))
+  io.request.mockResolvedValue({ state: "failed", run_id: null })
+  fireEvent.click(screen.getByRole("button", { name: "Start recheck" }))
+  expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull()
+  expect(sent()).toHaveLength(0)
+  await act(async () => finish(current))
+  await waitFor(() => expect(sent()).toHaveLength(1))
+})
+
+it("keeps the outcome of a recheck when the owner comes back to the window", async () => {
+  open()
+  await screen.findByText("Live statement")
+  io.request
+    .mockImplementationOnce(async (request) => ({
+      state: "failed",
+      operation_id: request.body.operation_id,
+      job_uuid: id(5),
+      run_id: null
+    }))
+    .mockResolvedValue(current)
+  fireEvent.click(row(2).getByRole("button", { name: "Recheck row" }))
+  fireEvent.click(screen.getByRole("button", { name: "Start recheck" }))
+  expect(await screen.findByText(/^Recheck failed/)).toBeVisible()
+  await waitFor(() => expect(screen.getByRole("button", { name: "Refresh ledger" })).toBeEnabled())
+  const before = io.request.mock.calls.length
+  fireEvent.focus(window)
+  await waitFor(() => expect(io.request.mock.calls.length).toBeGreaterThan(before))
+  await act(async () => {})
+  expect(screen.getByText(/^Recheck failed/)).toBeVisible()
+  // A message about a missing answer ends with the next answer.
+  io.request.mockRejectedValueOnce({ status: 502 })
+  fireEvent.focus(window)
+  expect(await screen.findByText(/did not answer/)).toBeVisible()
+  fireEvent.focus(window)
+  await waitFor(() => expect(screen.queryByText(/did not answer/)).toBeNull())
+})
+
 it("moves the focus to the row's next control after a decision and keeps other reasons", async () => {
   io.request
     .mockResolvedValueOnce(current)
@@ -600,6 +644,9 @@ it("says why this table cannot be checked", async () => {
   click("Start recheck")
   expect(await screen.findByText(/no readable text/i)).toBeVisible()
   expect(screen.queryByText(/too many rows/i)).toBeNull()
+  io.request.mockResolvedValue({ ...stale, reason: "source_unavailable" })
+  fireEvent.focus(window)
+  expect(await screen.findByText(/no longer available/i)).toBeVisible()
 })
 
 it("writes dates in the language of the app", async () => {

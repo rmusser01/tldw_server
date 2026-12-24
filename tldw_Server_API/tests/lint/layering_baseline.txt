@@ -109,7 +109,7 @@ core.VN_Assets -> services: 2
 core.Watchlists -> services: 4
 core.Workflows -> services: 2
 core.Workspaces -> services: 1
-services -> api.v1.API_Deps: 18
+services -> api.v1.API_Deps: 19  # bump: the recheck worker opens the owner's media library through managed_media_db_for_owner, the shared session factory that the clone jobs worker uses too (TASK-17738)
 services -> api.v1.endpoints.admin: 1
 services -> api.v1.endpoints.llamacpp: 1
 services -> api.v1.endpoints.llm_providers: 1

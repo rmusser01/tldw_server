@@ -23,6 +23,7 @@ Data subject erasure removes media, chats, notes, embeddings and audit events, b
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 The erasure service has a workspaces category. It runs in the owner's own scope, hard-deletes every workspace the account owns with its private children, releases clone reservations and ends shares. Both admin screens offer the category.
+Second review: account erasure now covers a SQLite library's older workspaces that carry a device label, ends every workspace share and link of the owner before it deletes anything, and fails the category if a share cannot be ended.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

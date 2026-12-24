@@ -1673,8 +1673,11 @@ class WorkspaceStore:
 
     def owned_workspace_ids(self) -> list[str]:
         """Every workspace an account erasure would remove, including deleted ones and unfinished clones."""
+        # A SQLite library belongs to one owner, with legacy device labels in client_id.
+        postgres = self._ctx.backend_type == BackendType.POSTGRESQL
+        mine, owner = (" WHERE client_id = ?", (self._ctx.client_id,)) if postgres else ("", ())
         rows = self._ctx.execute_query(
-            "SELECT id FROM workspaces WHERE client_id = ? ORDER BY id", (self._ctx.client_id,), read_only=True
+            f"SELECT id FROM workspaces{mine} ORDER BY id", owner, read_only=True  # nosec B608 - fixed clause
         ).fetchall()
         return [row["id"] for row in rows]
 
@@ -1682,6 +1685,11 @@ class WorkspaceStore:
         """Permanently delete this owner's workspaces with every private child. A failed run can be repeated."""
         # A reserved clone is hidden from ordinary deletion. Without its reservation the copy job cannot finish it.
         with self._ctx.transaction() as conn:
+            if self._ctx.backend_type == BackendType.SQLITE:
+                # The deletion below finds rows by owner, so a row with an old device label needs the owner first.
+                conn.execute(
+                    "UPDATE workspaces SET client_id = ? WHERE client_id IS NOT ?", (self._ctx.client_id,) * 2
+                )
             conn.execute(
                 "UPDATE workspaces SET system_operation_id = NULL, system_operation_kind = NULL, "
                 "system_operation_state = NULL, system_request_fingerprint = NULL "

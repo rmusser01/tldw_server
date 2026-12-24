@@ -1,13 +1,18 @@
 import React from "react"
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { MemoryRouter } from "react-router-dom"
 import { describe, expect, it, vi } from "vitest"
 import { workspaceArtifactDraftPayload, readWorkspaceArtifactClientPayload } from "@/store/workspace-artifact-codec"
 import type { GeneratedArtifact, WorkspaceSource } from "@/types/workspace"
+import { EvidenceDrawer } from "../../EvidenceDrawer"
 import { ClaimLedger } from "../ClaimLedger"
 
+const account = vi.hoisted(() => ({ key: "owner" as string | undefined }))
 vi.mock("@/services/service-prompts", () => ({
-  resolveServicePromptScope: async () => ({ scopeKey: "owner" })
+  resolveServicePromptScope: async () => {
+    if (!account.key) throw new Error("The account scope is unresolved")
+    return { scopeKey: account.key }
+  }
 }))
 const preview = vi.hoisted(() => vi.fn())
 vi.mock("@/services/tldw/TldwApiClient", () => ({
@@ -176,5 +181,38 @@ describe("more context in the source drawer", () => {
     fireEvent.click(expand)
     expect(await drawer.findByText("Source preview unavailable")).toBeVisible()
     expect(drawer.queryByText("Opening pages")).toBeNull()
+  })
+
+  const target = { mediaId: 42, sourceId: source.id, title: "Study", excerpt: "Opening", start: 9000 }
+  const direct = async () => {
+    preview.mockReset().mockResolvedValue(answer)
+    render(<MemoryRouter><EvidenceDrawer open target={target} matchedSource={source} workspaceId="w"
+      workspaceTag={null} workspaceOnly expectedScopeKey="owner" onClose={vi.fn()} /></MemoryRouter>)
+    await screen.findByText("Opening pages")
+    return screen.getByRole("button", { name: "Expand context" })
+  }
+
+  it.each(["other", undefined])("takes the text away when the account is now %s", async (key) => {
+    const expand = await direct()
+    account.key = key
+    try {
+      fireEvent.click(expand)
+      expect(await screen.findByText("Source preview unavailable")).toBeVisible()
+      expect(screen.queryByText("Opening pages")).toBeNull()
+      expect(screen.queryByText(/could not be loaded/)).toBeNull()
+    } finally {
+      account.key = "owner"
+    }
+  })
+
+  it("stops at the longest text for a known place, without a press that changes nothing", async () => {
+    const expand = await direct()
+    for (let i = 2; !expand.hasAttribute("disabled") && i < 9; i++) {
+      fireEvent.click(expand)
+      await waitFor(() => expect(preview).toHaveBeenCalledTimes(i))
+      await act(async () => {})
+    }
+    const sizes = preview.mock.calls.map(([, , query]) => query.max_chars)
+    expect(sizes).toEqual([5400, 10800, 12000])
   })
 })

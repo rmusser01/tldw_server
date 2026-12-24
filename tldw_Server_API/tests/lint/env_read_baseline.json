@@ -240,9 +240,9 @@
     "reason": null
   },
   "api/v1/endpoints/research_workspace.py": {
-    "reads": 2,
+    "reads": 1,
     "import_time": 0,
-    "reason": "TASK-17738: the capability answer asks the startup policy whether this server runs the output worker, with the same two settings as startup"
+    "reason": "TASK-17738: the capability answer passes the sidecar setting to the startup rule for the output worker, as startup does"
   },
   "api/v1/endpoints/resource_governor.py": {
     "reads": 11,
@@ -3040,9 +3040,9 @@
     "reason": null
   },
   "services/worker_startup_policy.py": {
-    "reads": 1,
+    "reads": 2,
     "import_time": 0,
-    "reason": null
+    "reason": "TASK-17738: the one start rule for the Research Workspace worker, asked by startup and by the capability answer"
   },
   "services/workflows_artifact_gc_service.py": {
     "reads": 2,

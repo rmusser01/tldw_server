@@ -456,11 +456,14 @@ def test_account_erasure_removes_every_owned_workspace_and_nobody_elses(library)
     native.reserve_clone_target(workspace_id="staged", name="Staged", **clone)
     native.reserve_clone_target(workspace_id="dropped", name="Dropped", **clone)
     native.discard_clone_target(workspace_id="dropped", operation_id="op")
-    with _scope(202):
-        shared = library.backend if library.backend_type == BackendType.POSTGRESQL else None
-        other = CharactersRAGDB(library.db_path, "202", backend=shared)
-        other.workspace_store.upsert_workspace("foreign", "Theirs")
     owned = ["deleted", "dropped", "real", "staged"]
+    postgres = library.backend_type == BackendType.POSTGRESQL
+    # PostgreSQL holds many owners. A SQLite file has one, whose older workspaces can carry a device label.
+    with _scope(202 if postgres else 101):
+        other = CharactersRAGDB(library.db_path, "202" if postgres else "old", backend=library.backend if postgres else None)
+        other.workspace_store.upsert_workspace("other", "Other")
+    if not postgres:
+        owned.insert(2, "other")
     assert native.owned_workspace_ids() == owned
 
     assert native.erase_owned_workspaces() == owned
@@ -468,7 +471,7 @@ def test_account_erasure_removes_every_owned_workspace_and_nobody_elses(library)
     with library.transaction() as conn:
         for table in TABLES:
             assert conn.execute(f"SELECT COUNT(*) AS n FROM workspace_claim_{table}").fetchone()["n"] == 0  # nosec B608
-    with _scope(202):
-        assert [row["id"] for row in other.workspace_store.list_workspaces()] == ["foreign"]
+    with _scope(202 if postgres else 101):
+        assert [row["id"] for row in other.workspace_store.list_workspaces()] == (["other"] if postgres else [])
         other.close_connection()
     assert native.erase_owned_workspaces() == native.owned_workspace_ids() == []

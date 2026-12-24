@@ -69,7 +69,7 @@ def _seed_subject_store_data(*, tmp_path, user_id: int, media_count: int, note_c
     with sqlite3.connect(chacha_db_path) as conn:
         conn.execute("CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, deleted INTEGER DEFAULT 0)")
         conn.execute("CREATE TABLE IF NOT EXISTS workspaces (id TEXT PRIMARY KEY, client_id TEXT)")
-        conn.execute("INSERT INTO workspaces VALUES ('mine', ?), ('theirs', 'someone-else')", (str(user_id),))
+        conn.execute("INSERT INTO workspaces VALUES ('mine', ?), ('labelled', 'old-laptop')", (str(user_id),))
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS conversations (
@@ -360,7 +360,7 @@ async def test_create_records_request_and_reuses_client_request_id(monkeypatch, 
         "notes": 2,
         "audit_events": 5,
         "embeddings": 0,
-        "workspaces": 1,
+        "workspaces": 2,
     }
     assert len(emitted) == 2
     assert emitted[0]["action"] == "data_subject_request.record"

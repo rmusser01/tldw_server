@@ -48,6 +48,7 @@ Not done here:
 - PostgreSQL was not part of the browser runs. The Stage 3 tests cover the store there.
 Branch review 2026-12-23 (Fable): the comparison screen and source drawer findings are fixed, each with a test that failed on the old code. The drawer opens at the cited passage through the preview route's new start_char, and notices stay in view.
 Pre-PR checks 2026-12-23: dev's credential allow-list for sources/status is restored and the research preview reads readiness with an ordinary request. Owner check, private no-store and refusals moved to API_Deps/workspace_owner_deps.py. The pair rules no longer load RAG or database code at import. Live check at 1440 and 320 px: focus returns after Approve, Cancel and Hide history; the saved table no longer covers the ledger header on a short screen.
+Second review: a selected source that is missing, in the trash or not the owner's gives the reason source_unavailable. A background read keeps the outcome of the last action but drops a reason that no longer applies. The evidence drawer clears private text when the account changes, and Expand stops at the longest text.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

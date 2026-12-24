@@ -40,11 +40,13 @@ type History = { id: string; revision: number; earlier: boolean; events: ReviewE
 type Workspace = Pick<ReturnType<typeof useWorkspaceStore.getState>, "sources" | "selectedSourceIds">
 type Held = { view: LedgerSnapshot; read: Workspace }
 
+/** A read repeats these while they hold. It never reports a table that is too long, so that notice stays. */
+const SOURCE_REASONS = CANNOT_CHECK.filter((code) => code !== "too_many_rows" && code !== "row_too_long")
 const LOST = [401, 403, 404, 412]
 const revisionOf = (view?: LedgerSnapshot) => (view && "revision" in view ? view.revision : -1)
 
 /** Only a missing answer may leave private passages on screen. Every other failure takes them away. */
-function unanswered(error: unknown) {
+export function unanswered(error: unknown) {
   const { status, name } = (error ?? {}) as { status?: number; name?: string }
   if (status === undefined) return error instanceof TypeError || name === "TimeoutError"
   return status === 0 || status === 408 || status === 429 || status >= 500
@@ -119,10 +121,18 @@ export function useClaimReview(
   )
 
   const refresh = useCallback(
-    async (signal: AbortSignal, message?: Notice) => {
+    async (signal: AbortSignal, message?: Notice, background = false) => {
       try {
-        await read(signal)
-        if (!signal.aborted) setNotice(message)
+        const latest = await read(signal)
+        if (signal.aborted) return
+        // The outcome of the owner's last action outlives a read they did not ask for, while it still fits.
+        const over = (kept?: Notice) =>
+          kept === "offline" ||
+          kept === "unavailable" ||
+          (kept === "installed" && latest?.state !== "current") ||
+          (SOURCE_REASONS.some((code) => code === kept) &&
+            !(latest?.state === "stale" && latest.reason === kept))
+        setNotice((kept) => (background && !over(kept) ? kept : message))
       } catch (error) {
         if (signal.aborted) return
         const waiting = unanswered(error)
@@ -139,10 +149,11 @@ export function useClaimReview(
       if (!signal || signal.aborted || running.current) return
       running.current = true
       setBusy(true)
+      // The question is answered. If it stayed open during the wait below, Cancel would look like it stops this.
+      setAsked(undefined)
       // Wait for a background read, so a press is never lost.
       if (reading.current) await reading.current
       if (signal.aborted) return
-      setAsked(undefined)
       setNotice(undefined)
       retry.current = recover
       try {
@@ -191,7 +202,7 @@ export function useClaimReview(
     // In the background: nothing is disabled or taken down, so the owner keeps their place.
     const focus = () => {
       if (retry.current || running.current || reading.current || controller.signal.aborted) return
-      const mine = refresh(controller.signal).then(() => {
+      const mine = refresh(controller.signal, undefined, true).then(() => {
         if (reading.current === mine) reading.current = undefined
       })
       reading.current = mine

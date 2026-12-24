@@ -54,7 +54,7 @@ For administrators. Set this, then restart:
 RESEARCH_WORKSPACE_COMPARISONS_ENABLED=true
 ```
 
-- The Research Workspace output worker runs the comparisons. The server starts it unless you set `RESEARCH_WORKSPACE_OUTPUT_JOBS_WORKER_ENABLED=false` or run workers separately (`TLDW_WORKERS_SIDECAR_MODE=true`). Without it, a comparison stays queued and the screen says so before the start.
+- The Research Workspace output worker runs the comparisons. The server starts it unless you set `RESEARCH_WORKSPACE_OUTPUT_JOBS_WORKER_ENABLED=false`. If you run workers separately (`TLDW_WORKERS_SIDECAR_MODE=true`), set that variable to `true` on one server. Without it, a comparison stays queued and the screen says so before the start.
 - Comparisons use the provider and model set for Claims (`CLAIMS_VERIFICATION_PROVIDER` and `CLAIMS_VERIFICATION_MODEL`, or else `CLAIMS_LLM_PROVIDER`).
 - **To turn it off**, unset it and restart. Saved comparisons stay in each owner's database and come back when it is on again.
 

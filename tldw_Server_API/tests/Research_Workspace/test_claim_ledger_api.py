@@ -217,7 +217,7 @@ def test_completed_exact_attempt_recovery_owner_decisions_and_evidence_drift(env
     assert stale["state"] == "stale" and "13%" not in str(stale)
     _post(env, path + "/decisions", command, 409)
     env.media.row = None
-    assert env.client.get(ROOT + path + "/history", params=params).status_code == 404
+    assert env.client.get(ROOT + path + "/history", params=params).status_code == 422
     assert len(env.calls) == 1
 
 
@@ -274,6 +274,9 @@ def _table(env, *rows):
         (lambda env: env.db.workspace_store.delete_workspace_source("real", "s"), "no_sources"),
         (lambda env: [_add_source(env, f"s{i}", 100 + i) for i in range(120)], "too_many_sources"),
         (lambda env: _add_source(env, "copy"), "duplicate_document"),
+        (lambda env: _add_source(env, "none", 0), "source_unavailable"),
+        (lambda env: env.media.row.update(is_trash=True), "source_unavailable"),
+        (lambda env: env.media.row.update(owner_user_id=999), "source_unavailable"),
         (lambda env: env.media.row.update(content="  "), "empty_source"),
         (lambda env: env.media.row.update(content="x" * (8 * 1024 * 1024 + 1)), "sources_too_large"),
     ],
@@ -796,12 +799,12 @@ def test_worksheet_refuses_wrong_owner_lost_access_and_stale_evidence(env, check
     env.media.row["content"] += " corrected"
     denied(409)
     env.media.row["owner_user_id"] = 202
-    denied(404)
+    denied(422)
     env.media.row = None
-    denied(404)
+    denied(422)
 
 
-@pytest.mark.parametrize(("change", "code"), [("drift", 409), ("lost", 404), ("decision", 409), ("permission", 403)])
+@pytest.mark.parametrize(("change", "code"), [("drift", 409), ("lost", 422), ("decision", 409), ("permission", 403)])
 def test_worksheet_revalidates_after_rendering_before_sending(env, checked_table, monkeypatch, change, code):
     from tldw_Server_API.app.core.Workspaces import claim_worksheet
 

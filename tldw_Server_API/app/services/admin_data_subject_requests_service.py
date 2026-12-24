@@ -309,7 +309,7 @@ async def _count_workspaces(user_id: int) -> int:
     # A library that was not opened since workspaces exist has no such table and nothing to erase.
     if not await _sqlite_count(path, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'workspaces'"):
         return 0
-    return await _sqlite_count(path, "SELECT COUNT(*) FROM workspaces WHERE client_id = ?", (str(user_id),))
+    return await _sqlite_count(path, "SELECT COUNT(*) FROM workspaces")
 
 
 async def _build_summary_for_user(
@@ -632,8 +632,23 @@ def _with_owner_workspaces(user_id: int, action: Callable[[WorkspaceStore], list
             db.close_all_connections() if db.backend_type == BackendType.SQLITE else db.close_connection()
 
 
+async def _end_workspace_shares(user_id: int) -> None:
+    """End every workspace share and link of this owner. Any failure fails the erasure, which can be repeated."""
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.repos.shared_workspace_repo import SharedWorkspaceRepo
+
+    repo = SharedWorkspaceRepo(db_pool=await get_db_pool())
+    for share in await repo.list_active_shares_for_owner(user_id):
+        await repo.revoke_share(share["id"])
+    for token in await repo.list_tokens_for_user(user_id):
+        if token["resource_type"] == "workspace" and not token["revoked_at"]:
+            await repo.revoke_token(token["id"])
+
+
 async def _erase_workspaces(user_id: int) -> int:
-    """Remove the subject's workspaces with their private reviews and comparisons, then end their shares."""
+    """End the subject's workspace shares, then remove the workspaces with their private reviews and comparisons."""
+    # By owner and first: a repeated run can no longer name what an earlier one already deleted.
+    await _end_workspace_shares(user_id)
     if not _notes_content_backend_is_postgres() and not DatabasePaths.get_chacha_db_path(user_id).exists():
         return 0
     erased = await asyncio.to_thread(_with_owner_workspaces, user_id, lambda store: store.erase_owned_workspaces())

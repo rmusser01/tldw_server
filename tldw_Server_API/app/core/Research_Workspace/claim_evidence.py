@@ -182,12 +182,16 @@ def resolve(db: Any, media_db: Any, head: Head) -> Evidence:
     total = 0
     for link in selected:
         mid = link["media_id"]
-        if not mid:
-            raise ReviewUnavailable
         if mid in seen:
             raise CannotCheck("duplicate_document")
         seen.add(mid)
-        row = read_owned_media(media_db, mid, head.owner_id)
+        try:
+            if not mid:
+                raise ReviewUnavailable
+            row = read_owned_media(media_db, mid, head.owner_id)
+        except ReviewUnavailable:
+            # One word for missing, deleted and somebody else's, so it does not say which.
+            raise CannotCheck("source_unavailable") from None
         text = row.get("content")
         if not isinstance(text, str) or not text.strip():
             raise CannotCheck("empty_source")
