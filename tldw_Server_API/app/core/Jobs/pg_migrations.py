@@ -1649,6 +1649,18 @@ def ensure_jobs_tables_pg(db_url: str) -> str:
     return db_url
 
 
+def _ensure_pg_derived_lookup_indexes(cur: Any) -> None:
+    """Install partial indexes for derived lookup keys in the Jobs table."""
+    from tldw_Server_API.app.core.DB_Management import jobs_chatbook_lookup
+
+    from .study_anchors import CANDIDATE_INDEX_SQL, INDEX_SQL
+
+    cur.execute(INDEX_SQL)
+    cur.execute(CANDIDATE_INDEX_SQL)
+    cur.execute(jobs_chatbook_lookup.INDEX_SQL)
+    cur.execute(jobs_chatbook_lookup.LEGACY_INDEX_SQL)
+
+
 def _install_jobs_schema_pg(dsn: str) -> None:
     """Install all Jobs components on the single session holding the bootstrap lock."""
     import psycopg
@@ -1656,15 +1668,8 @@ def _install_jobs_schema_pg(dsn: str) -> None:
     with _jobs_schema_session(dsn) as conn:
         with conn.transaction(), conn.cursor() as cur:
             _configure_pg_archive_migration_session(cur)
-            from tldw_Server_API.app.core.DB_Management import jobs_chatbook_lookup
-
-            from .study_anchors import CANDIDATE_INDEX_SQL, INDEX_SQL
-
             cur.execute(JOBS_POSTGRES_DDL)
-            cur.execute(INDEX_SQL)
-            cur.execute(CANDIDATE_INDEX_SQL)
-            cur.execute(jobs_chatbook_lookup.INDEX_SQL)
-            cur.execute(jobs_chatbook_lookup.LEGACY_INDEX_SQL)
+            _ensure_pg_derived_lookup_indexes(cur)
             # Additional objects: queue controls, attachments, SLA policies
             cur.execute(
                 """

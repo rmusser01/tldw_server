@@ -9265,6 +9265,7 @@ class ChatbookService:
             current = self._get_import_job(job_id)
             if current is None or current.status != ImportStatus.CANCELLED:
                 return False
+            job = current
         task = self._tasks.pop(job_id, None)
         if task:
             with contextlib.suppress(*_CHATBOOK_NONCRITICAL_EXCEPTIONS):

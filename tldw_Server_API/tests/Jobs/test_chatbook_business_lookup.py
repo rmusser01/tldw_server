@@ -215,3 +215,43 @@ def test_concurrent_removal_during_cancellation_returns_false(manager, action):
     setattr(service, f"_get_{action}_job", lambda _: next(reads))
     setattr(service, f"_save_{action}_job", lambda *args, **kwargs: False)
     assert getattr(service, f"cancel_{action}_job")("removed") is False
+
+
+def test_unreadable_legacy_encrypted_row_marks_key_hash_and_recovers(manager, monkeypatch):
+    """Unreadable legacy encrypted rows must not re-trigger repair until keys change."""
+    key_a = base64.b64encode(os.urandom(32)).decode()
+    key_b = base64.b64encode(os.urandom(32)).decode()
+    monkeypatch.setenv("WORKFLOWS_ARTIFACT_ENC_KEY", key_a)
+    monkeypatch.setenv("JOBS_ENCRYPT_CHATBOOKS", "true")
+    target = _create(manager, "import", "secret-import")
+
+    # Simulate a legacy row whose chatbook_job_key was NULL before the key changed.
+    pg = manager.backend == "postgres"
+    mark = "%s" if pg else "?"
+    with closing(manager._connect()) as conn, conn.cursor() if pg else closing(conn.cursor()) as cur:
+        cur.execute(f"UPDATE jobs SET chatbook_job_key = NULL WHERE id = {mark}", (target["id"],))
+        conn.commit()
+
+    monkeypatch.setenv("WORKFLOWS_ARTIFACT_ENC_KEY", key_b)
+    assert jobs_chatbook_lookup.chatbook_import_in_use(manager, owner="7", business_id="other-import") is True
+    assert jobs_chatbook_lookup.chatbook_import_in_use(manager, owner="", business_id="other-import") is False
+
+    # Subsequent lookup under the same unreadable key must not re-run decrypt/repair.
+    calls = 0
+    orig_key = jobs_chatbook_lookup.stored_chatbook_key
+
+    def spy_key(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return orig_key(*args, **kwargs)
+
+    monkeypatch.setattr(jobs_chatbook_lookup, "stored_chatbook_key", spy_key)
+    assert jobs_chatbook_lookup.chatbook_import_in_use(manager, owner="7", business_id="other-import") is True
+    assert calls == 0
+
+    # Restoring the original key changes unreadable_marker() and repairs the row.
+    monkeypatch.setenv("WORKFLOWS_ARTIFACT_ENC_KEY", key_a)
+    adapter = jobs_adapter.ChatbooksJobsAdapter(owner_user_id="7")
+    assert adapter._get_job("secret-import", "import")["id"] == target["id"]
+    assert calls == 1
+    assert jobs_chatbook_lookup.chatbook_import_in_use(manager, owner="7", business_id="other-import") is False

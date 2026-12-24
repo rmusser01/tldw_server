@@ -7,6 +7,7 @@ import json
 from contextlib import closing
 from typing import TYPE_CHECKING, Any
 
+from tldw_Server_API.app.core.config_sections.jobs import jobs_payload_read_keys
 from tldw_Server_API.app.core.Security.crypto import decrypt_json_blob
 
 if TYPE_CHECKING:
@@ -18,13 +19,20 @@ INDEX_SQL = (
 )
 LEGACY_INDEX_SQL = (
     "CREATE INDEX IF NOT EXISTS idx_jobs_chatbook_legacy "
-    "ON jobs(owner_user_id, job_type, id) WHERE domain = 'chatbooks' AND chatbook_job_key IS NULL"
+    "ON jobs(owner_user_id, job_type, id) WHERE domain = 'chatbooks' "
+    "AND (chatbook_job_key IS NULL OR substr(chatbook_job_key, 1, 1) = '!')"
 )
 
 
 def chatbook_job_digest(identity: str) -> str:
     """Keep the derived index fixed-width even when the payload is encrypted."""
     return hashlib.sha256(identity.encode()).hexdigest()
+
+
+def unreadable_marker() -> str:
+    """Retry opaque legacy payloads only when configured Jobs AES read keys change."""
+    keys = jobs_payload_read_keys()
+    return "!" + hashlib.sha256(json.dumps(keys).encode()).hexdigest()
 
 
 def stored_chatbook_key(domain: str, job_type: str, payload: Any, fallback: str) -> str | None:
@@ -41,8 +49,7 @@ def stored_chatbook_key(domain: str, job_type: str, payload: Any, fallback: str)
         if isinstance(envelope, dict):
             payload = decrypt_json_blob(envelope)
             if payload is None:
-                # Leave opaque history eligible for repair when the read key is restored.
-                return None
+                return unreadable_marker()
     business_id = payload.get("chatbooks_job_id") if isinstance(payload, dict) else None
     return chatbook_job_digest(str(business_id or fallback))
 
@@ -51,9 +58,14 @@ def _repair_legacy(manager: JobManager, conn: Any, owner: str, job_type: str) ->
     """Classify only unindexed rows in this scope, in short transactions up to a fixed ID."""
     pg = manager.backend == "postgres"
     mark = "%s" if pg else "?"
-    where = f"domain = 'chatbooks' AND owner_user_id = {mark} AND job_type = {mark} AND chatbook_job_key IS NULL"
+    marker = unreadable_marker()
+    where = (
+        f"domain = 'chatbooks' AND owner_user_id = {mark} AND job_type = {mark} "
+        "AND (chatbook_job_key IS NULL OR substr(chatbook_job_key, 1, 1) = '!') "
+        f"AND (chatbook_job_key IS NULL OR chatbook_job_key <> {mark})"
+    )
     with manager._pg_cursor(conn) if pg else closing(conn.cursor()) as cur:
-        cur.execute(f"SELECT id FROM jobs WHERE {where} ORDER BY id DESC LIMIT 1", (owner, job_type))  # nosec B608
+        cur.execute(f"SELECT id FROM jobs WHERE {where} ORDER BY id DESC LIMIT 1", (owner, job_type, marker))  # nosec B608
         last = cur.fetchone()
     if last is None:
         return
@@ -66,7 +78,7 @@ def _repair_legacy(manager: JobManager, conn: Any, owner: str, job_type: str) ->
             cur.execute(
                 f"SELECT id, uuid, payload FROM jobs WHERE {where} AND id > {mark} AND id <= {mark} "  # nosec B608
                 "ORDER BY id LIMIT 128" + (" FOR UPDATE" if pg else ""),
-                (owner, job_type, after, through),
+                (owner, job_type, marker, after, through),
             )
             rows = cur.fetchall()
             updates = []
@@ -109,13 +121,24 @@ def chatbook_jobs(
                 else:
                     # One descending index seek per requested key, even after many retries.
                     values = ",".join([f"({mark})"] * len(chunk))
-                    query = (
-                        f"WITH requested(key_digest) AS (VALUES {values}) "  # nosec B608 - fixed placeholders
-                        "SELECT j.id, j.uuid, j.status, j.chatbook_job_key FROM requested "
-                        "JOIN jobs j ON j.id = (SELECT id FROM jobs WHERE domain = 'chatbooks' "
-                        f"AND owner_user_id = {mark} AND job_type = {mark} "
-                        "AND chatbook_job_key = requested.key_digest ORDER BY id DESC LIMIT 1)"
-                    )
+                    if pg:
+                        query = (
+                            f"WITH requested(key_digest) AS (VALUES {values}) "  # nosec B608 - fixed placeholders
+                            "SELECT j.id, j.uuid, j.status, j.chatbook_job_key FROM requested "
+                            "CROSS JOIN LATERAL ("
+                            "SELECT id, uuid, status, chatbook_job_key FROM jobs WHERE domain = 'chatbooks' "
+                            f"AND owner_user_id = {mark} AND job_type = {mark} "
+                            "AND chatbook_job_key = requested.key_digest ORDER BY id DESC LIMIT 1"
+                            ") j"
+                        )
+                    else:
+                        query = (
+                            f"WITH requested(key_digest) AS (VALUES {values}) "  # nosec B608 - fixed placeholders
+                            "SELECT j.id, j.uuid, j.status, j.chatbook_job_key FROM requested "
+                            "JOIN jobs j ON j.id = (SELECT id FROM jobs WHERE domain = 'chatbooks' "
+                            f"AND owner_user_id = {mark} AND job_type = {mark} "
+                            "AND chatbook_job_key = requested.key_digest ORDER BY id DESC LIMIT 1)"
+                        )
                     cur.execute(query, (*chunk, owner, job_type))
                 for row in cur.fetchall():
                     matches.append(
@@ -131,6 +154,8 @@ def chatbook_jobs(
 
 def chatbook_import_in_use(manager: JobManager, *, owner: str, business_id: str) -> bool:
     """Protect staging while an import is live or an active legacy ID is unreadable."""
+    if not owner or not business_id:
+        return False
     pg = manager.backend == "postgres"
     mark = "%s" if pg else "?"
     scope = (
@@ -143,7 +168,8 @@ def chatbook_import_in_use(manager: JobManager, *, owner: str, business_id: str)
             # Keep the exact ID and the partial legacy index independently usable.
             cur.execute(
                 f"SELECT 1 FROM jobs WHERE {scope} AND chatbook_job_key = {mark} "  # nosec B608 - fixed predicates
-                f"UNION ALL SELECT 1 FROM jobs WHERE {scope} AND chatbook_job_key IS NULL LIMIT 1",
+                f"UNION ALL SELECT 1 FROM jobs WHERE {scope} "
+                "AND (chatbook_job_key IS NULL OR substr(chatbook_job_key, 1, 1) = '!') LIMIT 1",
                 (owner, chatbook_job_digest(business_id), owner),
             )
             return cur.fetchone() is not None
