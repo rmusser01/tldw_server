@@ -204,12 +204,15 @@ def snapshot_conditions_match(
     now: datetime | None = None,
 ) -> bool:
     """Reject malformed stored restrictions before using the permissive legacy parser."""
+    if raw is None:
+        return True
     if not isinstance(raw, dict):
         return False
-    if not raw:
-        return True
     if raw.keys() - {"valid_from", "valid_until", "required_labels", "source_ips", "delegation"}:
         return False
+    raw = {k: v for k, v in raw.items() if v is not None}
+    if not raw:
+        return True
     for key in ("valid_from", "valid_until"):
         if key in raw and parse_iso_utc(raw[key]) is None:
             return False

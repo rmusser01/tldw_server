@@ -623,8 +623,6 @@ class TestACPWebSocketMessages:
         self, client_user_only, mock_get_runner_client, fake_verifier, monkeypatch
     ):
         """The admitted prompt receives the server-resolved IP, never a wire override."""
-        from tldw_Server_API.app.api.v1.endpoints import agent_client_protocol as routes
-
         received = []
         original = mock_get_runner_client.prompt
 
@@ -632,9 +630,13 @@ class TestACPWebSocketMessages:
             received.append(client_ip)
             return await original(session_id, prompt)
 
-        monkeypatch.setattr(routes, "resolve_client_ip", lambda socket: "192.0.2.8" if socket else None)
         monkeypatch.setattr(mock_get_runner_client, "prompt", capture)
-        with client_user_only.websocket_connect(
+        peer_client = TestClient(
+            client_user_only.app,
+            client=("192.0.2.8", 50000),
+            headers=dict(client_user_only.headers),
+        )
+        with peer_client.websocket_connect(
             STREAM, headers=AUTH
         ) as websocket:
             # Receive connected message

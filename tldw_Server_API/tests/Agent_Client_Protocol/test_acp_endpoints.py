@@ -721,7 +721,7 @@ def test_agent_audit_scope_is_admin_readable_without_runner_session(
 
 
 def test_acp_session_prompt_success(client_user_only, stub_runner_client, monkeypatch):
-    from tldw_Server_API.app.api.v1.endpoints import agent_client_protocol as routes
+    from fastapi.testclient import TestClient
 
     received = []
     original = stub_runner_client.prompt
@@ -730,9 +730,13 @@ def test_acp_session_prompt_success(client_user_only, stub_runner_client, monkey
         received.append(client_ip)
         return await original(session_id, prompt)
 
-    monkeypatch.setattr(routes, "resolve_client_ip", lambda request: "192.0.2.10" if request else None)
     monkeypatch.setattr(stub_runner_client, "prompt", capture)
-    resp = client_user_only.post(
+    peer_client = TestClient(
+        client_user_only.app,
+        client=("192.0.2.10", 50000),
+        headers=dict(client_user_only.headers),
+    )
+    resp = peer_client.post(
         "/api/v1/acp/sessions/prompt",
         json={"session_id": "session-123", "prompt": [{"role": "user", "content": "hi"}]},
     )

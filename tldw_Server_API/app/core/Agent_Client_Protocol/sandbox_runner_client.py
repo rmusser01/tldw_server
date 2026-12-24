@@ -34,7 +34,6 @@ from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import (
     _call_session_close_with_fallback,
     _exact_tool_input_hash,
     _is_method_not_found_error,
-    _merge_runtime_and_governance_permission_outcome,
     _publish_acp_bus_event,
 )
 from tldw_Server_API.app.core.Agent_Client_Protocol.stdio_client import ACPMessage, ACPResponseError

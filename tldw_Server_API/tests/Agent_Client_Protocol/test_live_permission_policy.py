@@ -216,18 +216,23 @@ async def test_scoped_policy_matches_in_both_handlers_and_adapter(policy, live, 
         "source_ips": ["192.0.2.0/24"],
         "delegation": {"principal_type": "user", "principal_id": "7"},
     }
-    record = await policy.store.get_session("local")
-    record.ancestry_chain = ["user:7"]
-    monkeypatch.setattr(policy.store, "get_session", AsyncMock(return_value=record))
+    import json
+    from tldw_Server_API.app.core.Agent_Client_Protocol.event_bus import SessionEventBus
+
+    conn = policy.db._get_conn()
+    conn.execute("UPDATE sessions SET ancestry_chain_json = ? WHERE session_id = 'local'", (json.dumps(["user:7"]),))
+    conn.commit()
     live.op.client_ip = "192.0.2.8"
     snapshot = await live.client._get_runtime_policy_snapshot("local")
     adapter_context = {**snapshot.context_summary, "client_ip": live.op.client_ip}
-    adapter = GovernanceFilter(bus=AsyncMock(), policy_snapshot=snapshot, session_metadata=adapter_context)
+    adapter = GovernanceFilter(bus=SessionEventBus("local"), policy_snapshot=snapshot, session_metadata=adapter_context)
     assert adapter._check_snapshot_policy("sample.read") == "auto"
     assert (await live.ask("sample.read"))["outcome"] == "approved"
 
     for bad_chain in [["agent:7"], ["7"], [{"principal_type": "agent", "principal_id": "7"}]]:
-        record.ancestry_chain = bad_chain
+        conn.execute("UPDATE sessions SET ancestry_chain_json = ? WHERE session_id = 'local'", (json.dumps(bad_chain),))
+        conn.commit()
+        live.client._clear_runtime_policy_session_state("local")
         adapter_context["ancestry_chain"] = bad_chain
         assert adapter._check_snapshot_policy("sample.read") != "auto"
         assert (await live.ask("sample.read"))["outcome"] == "denied"
@@ -255,13 +260,12 @@ async def test_reader_does_not_list_every_decision(policy, live, monkeypatch):
     assert (await live.ask("sample.read"))["deny_reason"] == "remembered_deny"
 
 
-async def test_ownerless_prompt_cannot_reuse_exact_or_persisted_grants(policy, monkeypatch):
+def _make_ownerless_runner(policy, monkeypatch):
     client = ACPRunnerClient(ACPRunnerConfig(command="echo"))
     client._active_prompts["local"] = ActivePrompt()
     client._runtime_policy_service = ACPRuntimePolicyService(policy_resolver=policy.resolver)
     monkeypatch.setattr(client, "_get_acp_session_store", AsyncMock(return_value=policy.store))
     monkeypatch.setattr(client, "check_permission_governance", AsyncMock(return_value=None))
-    policy.db.insert_permission_decision("choice", 42, "sample.*", "allow", scope="global")
     registry = runner_client.SessionWebSocketRegistry("local")
     registry.exact_approved_hashes.add(runner_client._exact_tool_input_hash("sample.write", {}))
     client._ws_registry["local"] = registry
@@ -271,6 +275,12 @@ async def test_ownerless_prompt_cannot_reuse_exact_or_persisted_grants(policy, m
             await client.respond_to_permission(sid, event["request_id"], False)
 
     monkeypatch.setattr(client, "_broadcast_to_session", review)
+    return client
+
+
+async def test_ownerless_prompt_cannot_reuse_exact_or_persisted_grants(policy, monkeypatch):
+    policy.db.insert_permission_decision("choice", 42, "sample.*", "allow", scope="global")
+    client = _make_ownerless_runner(policy, monkeypatch)
     response = await asyncio.wait_for(
         client._handle_request(
             ACPMessage(
