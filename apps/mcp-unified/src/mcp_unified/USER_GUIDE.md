@@ -467,6 +467,18 @@ content plus file size, newline style, SHA-256 when available, truncation state,
 and a short-lived read receipt for complete hashed reads when the filesystem
 module has a stable `read_receipt_secret` configured.
 
+`start_line` is one-based. The `max_bytes` budget starts at that line and
+counts UTF-8 source bytes, including line endings. Optional line numbers
+are display labels and do not count toward `bytes_read`. The module setting
+`read_scan_max_bytes` limits how many bytes the reader can skip (10,000,000
+by default). If the scan reaches that limit before finding the requested
+line, the result is empty with `truncated: true` and
+`truncation_reason: "read_scan_max_bytes"`.
+
+A window starting after line 1 can reach EOF with `truncated: false`. Its
+SHA-256, when available, still identifies the whole file. Only reads from
+line 1 through EOF qualify for a read receipt.
+
 For Jupyter notebooks, use `notebook.read` instead of `fs.read` when the caller
 needs notebook structure rather than raw JSON. It returns notebook metadata,
 cell ids, cell types, execution counts, output counts, byte size, SHA-256, and
