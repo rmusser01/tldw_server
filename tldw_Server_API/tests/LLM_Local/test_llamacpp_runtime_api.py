@@ -140,7 +140,7 @@ class _SupervisorStub:
         self.runtimes[profile_id] = runtime
         return runtime
 
-    def list_runtimes(self) -> list[LlamaCppRuntime]:
+    def list_runtimes(self, profiles: list[LlamaCppProfile] | None = None) -> list[LlamaCppRuntime]:
         return list(self.runtimes.values())
 
     def get_runtime(self, profile_id: str) -> LlamaCppRuntime:

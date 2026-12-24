@@ -41,6 +41,9 @@ async def run_lifespan_startup_sequence(
     import_exceptions: tuple[type[BaseException], ...],
 ) -> LifespanStartupSequenceHandles:
     """Run the pre-core, core-init, and worker-bootstrap startup sequence."""
+    from tldw_Server_API.app.core.Monitoring.notification_service import start_notification_service
+
+    start_notification_service()
     startup_warning_registry = StartupWarningRegistry(startup_id=uuid4().hex)
     app.state.startup_warning_registry = startup_warning_registry
 
@@ -99,6 +102,7 @@ async def run_lifespan_startup_sequence(
         shared_is_truthy=shared_is_truthy,
         startup_guard_exceptions=startup_guard_exceptions,
         import_exceptions=import_exceptions,
+        consolidation_lifespan=worker_runtime.consolidation_lifespan,
     )
     worker_runtime.apply_startup_worker_bootstrap_handles(
         startup_worker_bootstrap_handles,

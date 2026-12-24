@@ -208,7 +208,7 @@ Maintain continuity with the previous context."""
             )
 
         provider_failed = False
-        result: Any = None
+        result: str | None = None
         try:
             config = self.llm_config
             result = call_chunk_analyzer(self.llm_call_func, config, (

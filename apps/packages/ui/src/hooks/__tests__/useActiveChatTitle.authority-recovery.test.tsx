@@ -83,6 +83,7 @@ describe('useActiveChatTitle authority recovery', () => {
       temporaryChat: false
     }
     mocks.getTitleById.mockResolvedValue('')
+    mocks.updateHistory.mockReset().mockResolvedValue(1)
     mocks.getConfig.mockImplementation(async () => state.config)
     mocks.updateChat.mockResolvedValue({ title: 'Renamed by Bob', version: 2 })
     mocks.loadServicePromptSnapshot.mockResolvedValue({
@@ -91,6 +92,29 @@ describe('useActiveChatTitle authority recovery', () => {
       release: vi.fn()
     })
     mocks.transaction.mockImplementation(async (_signal: AbortSignal, operation: () => Promise<unknown>) => operation())
+  })
+
+  it('reports a device-copy failure after publishing the acknowledged server title', async () => {
+    mocks.updateHistory.mockRejectedValueOnce(new Error('Device storage unavailable'))
+    const view = renderHook(() => useActiveChatTitle())
+
+    await act(async () => {
+      await expect(view.result.current.renameTitle('Requested title')).resolves.toEqual({ deviceCopyFailed: true })
+    })
+    expect(mocks.setServerChatTitle).toHaveBeenCalledWith('Renamed by Bob')
+    expect(mocks.setServerChatVersion).toHaveBeenCalledWith(2)
+    expect(mocks.updateHistory).toHaveBeenCalledWith('history-1', 'Renamed by Bob')
+  })
+
+  it('rejects a local-only rename when its history no longer exists', async () => {
+    state.option = { ...state.option, serverChatId: null, serverChatTitle: null }
+    mocks.updateHistory.mockResolvedValueOnce(0)
+    const view = renderHook(() => useActiveChatTitle())
+
+    await act(async () => {
+      await expect(view.result.current.renameTitle('Requested title')).rejects.toThrow()
+    })
+    expect(mocks.updateChat).not.toHaveBeenCalled()
   })
 
   it('recovers only after the same selected chat is rehydrated for the new authority', async () => {

@@ -40,7 +40,7 @@ class _Blacklist:
         self.calls: list[dict] = []
         self.first_use = first_use
 
-    async def use_once(self, **kwargs) -> bool:  # noqa: ANN003
+    async def use_once(self, **kwargs) -> bool:
         self.calls.append(dict(kwargs))
         return self.first_use
 

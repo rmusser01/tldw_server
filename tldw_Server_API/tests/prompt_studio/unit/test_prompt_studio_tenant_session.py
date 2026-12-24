@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-import threading
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from tldw_Server_API.app.core.DB_Management import PromptStudioDatabase as PromptStudioDatabaseModule
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import (
     BackendPromptStudioDatabaseBase,
     DatabaseError,
@@ -42,10 +42,12 @@ class _Connection:
 
 
 def _database(*, tenant_user_id: str) -> BackendPromptStudioDatabaseBase:
-    database = object.__new__(BackendPromptStudioDatabaseBase)
-    database.client_id = "request-audit-client"
-    database.tenant_user_id = tenant_user_id
-    return database
+    return BackendPromptStudioDatabaseBase(
+        "unused",
+        "request-audit-client",
+        tenant_user_id=tenant_user_id,
+        backend=SimpleNamespace(backend_type=BackendType.POSTGRESQL),
+    )
 
 
 def test_tenant_session_uses_owner_identity_not_audit_client(
@@ -90,16 +92,15 @@ def test_thread_connection_releases_borrow_when_tenant_setup_fails(
     returned: list[Any] = []
     pool = SimpleNamespace(return_connection=returned.append)
     database = _database(tenant_user_id="tenant-42")
-    database._local = threading.local()
     database.backend = SimpleNamespace(get_pool=lambda: pool)
-    database.backend_type = SimpleNamespace(value="postgresql")
     database._open_new_connection = lambda: connection
 
     with pytest.raises(DatabaseError):
         database._get_thread_connection()
 
     assert returned == [connection]
-    assert getattr(database._local, "conn", None) is None
+    database.close_connection()
+    assert returned == [connection]
 
 
 def test_managed_transaction_exits_context_when_tenant_setup_fails() -> None:

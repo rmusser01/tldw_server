@@ -876,15 +876,15 @@ async def test_policy_transport_is_registered_before_even_eager_task_dispatch(mo
 
 
 async def test_production_seed_query_overflow_never_reaches_allocating_normalizer(monkeypatch):
-    from tldw_Server_API.app.core.Web_Scraping import url_utils
+    from tldw_Server_API.app.core.Web_Scraping.crawl import discovery
 
     encoded = []
 
     def forbidden(*args, **kwargs):
         encoded.append(True)
-        raise AssertionError("oversized seed query reached urlencode")
+        raise AssertionError("oversized seed query reached quote")
 
-    monkeypatch.setattr(url_utils, "urlencode", forbidden)
+    monkeypatch.setattr(discovery, "quote", forbidden)
     seed = "https://e.test/x?q=" + "\u00e9" * 5
     report, _, submitted, executed = await run_report(
         monkeypatch, "enhanced_batch", [{"url": seed}], base_url=seed, limits=CrawlLimits(max_url_bytes=48)

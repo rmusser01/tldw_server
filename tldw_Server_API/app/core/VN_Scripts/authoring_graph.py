@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 import hashlib
 import json
+from collections.abc import Mapping
 from typing import Any
-from urllib.parse import quote, unquote
+from urllib.parse import quote
+
+from tldw_Server_API.app.core.VN_Scripts.validator import reachable_script_labels
 
 SCHEMA_VERSION = "vn_script_authoring_graph.v1"
 GRAPH_SEMANTICS_VERSION = "vn_script_authoring_graph_edges.v1"
@@ -182,7 +184,8 @@ def build_script_authoring_graph(
                     if target_label in incoming_counts:
                         incoming_counts[target_label] += 1
 
-    reachable = _reachable_labels(entry_label, edges) if entry_label else set()
+    # Output limits can hide an entire route to a retained label.
+    reachable = reachable_script_labels(entry_label, labels) if entry_label and isinstance(labels, Mapping) else set()
     for label in sorted(label_names - reachable):
         if label != entry_label:
             _append_diag(
@@ -510,39 +513,6 @@ def _validation_diagnostics(validation_diagnostics: Mapping[str, Any] | None) ->
         "errors": list(validation_diagnostics.get("errors") or []),
         "warnings": list(validation_diagnostics.get("warnings") or []),
     }
-
-
-def _reachable_labels(entry_label: str, edges: list[dict[str, Any]]) -> set[str]:
-    """Return labels reachable through emitted static graph edges."""
-    adjacency: dict[str, list[str]] = {}
-    for edge in edges:
-        if edge.get("target_id") is None:
-            continue
-        source_label = _edge_source_label(edge)
-        target_label = edge.get("target_label")
-        if isinstance(source_label, str) and isinstance(target_label, str):
-            adjacency.setdefault(source_label, []).append(target_label)
-
-    reachable: set[str] = set()
-    stack = [entry_label]
-    while stack:
-        label = stack.pop()
-        if label in reachable:
-            continue
-        reachable.add(label)
-        stack.extend(reversed(adjacency.get(label, [])))
-    return reachable
-
-
-def _edge_source_label(edge: Mapping[str, Any]) -> str | None:
-    """Extract the encoded source label from an emitted operation edge ID."""
-    source_id = edge.get("source_id")
-    if not isinstance(source_id, str):
-        return None
-    parts = source_id.split(":")
-    if len(parts) < 3 or parts[0] != "op":
-        return None
-    return unquote(parts[1])
 
 
 def _append_fallthrough_limitations(

@@ -11,7 +11,11 @@ from typing import Any, Optional, Union
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.backends.fts_translator import FTSQueryTranslator
-from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories._common import DB_ERRORS, is_unique_violation
+from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories._common import (
+    DB_ERRORS,
+    is_unique_violation,
+    json_or_none,
+)
 from tldw_Server_API.app.core.DB_Management.Prompts_DB import ConflictError, DatabaseError, InputError
 from tldw_Server_API.app.core.DB_Management.retry_policy import run_with_contention_retry
 
@@ -108,11 +112,6 @@ def _format_record(record: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]
     return normalised
 
 
-def _json_unless_empty(value: Any) -> Optional[str]:
-    """Callers treat empty outputs as absent (see test_case_generator/test_case_io)."""
-    return json.dumps(value) if value else None
-
-
 class TestCasesRepository:
     __test__ = False  # not a pytest class
 
@@ -156,8 +155,8 @@ class TestCasesRepository:
             name,
             case.get("description"),
             json.dumps(case.get("inputs") or {}),
-            _json_unless_empty(case.get("expected_outputs")),
-            _json_unless_empty(case.get("actual_outputs")),
+            json_or_none(case.get("expected_outputs")),
+            json_or_none(case.get("actual_outputs")),
             *_tag_columns(case.get("tags")),
             bool(case.get("is_golden", False)),
             bool(case.get("is_generated", False)),
@@ -170,11 +169,11 @@ class TestCasesRepository:
             cursor = db._cursor_exec(conn, _INSERT_SQL, params)
         except (*DB_ERRORS, ConflictError) as exc:
             if is_unique_violation(exc):
-                raise ConflictError("Test case conflicts with an existing record") from exc  # noqa: TRY003
+                raise ConflictError("Test case conflicts with an existing record") from exc
             raise
         row = cursor.fetchone()
         if row is None:
-            raise ConflictError(f"Test case with name '{name}' already exists")  # noqa: TRY003
+            raise ConflictError(f"Test case with name '{name}' already exists")
         return self._format(cursor, row) or {}
 
     # --- writes --------------------------------------------------------------
@@ -425,7 +424,7 @@ class TestCasesRepository:
                     while True:
                         cursor = conn.execute(f"FETCH FORWARD {_EXPORT_PAGE_SIZE} FROM ps_case_export")
                         rows = cursor.fetchall()
-                        records.extend(self._format(cursor, row) for row in rows)
+                        records.extend(record for row in rows if (record := self._format(cursor, row)) is not None)
                         if len(rows) < _EXPORT_PAGE_SIZE:
                             break
                     conn.execute("CLOSE ps_case_export")
@@ -433,13 +432,13 @@ class TestCasesRepository:
                 # An active SQLite SELECT pins its view without requesting a writer lock.
                 with closing(db._execute(query, params)) as cursor:
                     while rows := cursor.fetchmany(_EXPORT_PAGE_SIZE):
-                        records.extend(self._format(cursor, row) for row in rows)
+                        records.extend(record for row in rows if (record := self._format(cursor, row)) is not None)
             return records
 
         try:
             return run_with_contention_retry(_read)
         except DB_ERRORS as exc:
-            raise DatabaseError(f"Failed to export test cases for project {project_id}: {exc}") from exc  # noqa: TRY003
+            raise DatabaseError(f"Failed to export test cases for project {project_id}: {exc}") from exc
 
     def list(
         self,
