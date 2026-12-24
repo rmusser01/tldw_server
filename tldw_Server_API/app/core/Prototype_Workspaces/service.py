@@ -6,6 +6,8 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
+from loguru import logger
+
 from tldw_Server_API.app.core.AuthNZ.repos.prototype_workspaces_repo import (
     PrototypeWorkspacesRepo,
 )
@@ -326,8 +328,17 @@ class PrototypeWorkspaceService:
             review_baseline_snapshot_id=resolved_review_baseline_snapshot_id or None,
             promotion_request=promotion_request,
         )
-        validation_ok = bool(validation.get("ok"))
-        if not validation_ok:
+        if validation is None:
+            # No verdict was issued. Leave the pending request available for a later review.
+            return PrototypePromotionResult(
+                status="failed",
+                failure_code="publish_validation_unavailable",
+                prototype_workspace_id=prototype_workspace_id,
+                candidate_snapshot_id=candidate_snapshot_id,
+                canonical_snapshot_id=canonical_snapshot_id or None,
+                details={"reason": "Publish validation is unavailable"},
+            ).to_dict()
+        if validation.get("ok") is not True:
             failure_reason = str(
                 validation.get("reason")
                 or validation.get("failure_code")
@@ -489,29 +500,33 @@ class PrototypeWorkspaceService:
             return parent_snapshot_id != review_baseline_snapshot_id
         return False
 
-    async def _run_publish_validator(self, **kwargs: Any) -> dict[str, Any]:
+    async def _run_publish_validator(self, **kwargs: Any) -> dict[str, Any] | None:
         validator = self._publish_validator
         if validator is None:
-            return {"ok": True}
+            return None
 
-        candidate = None
-        if hasattr(validator, "validate_publish_candidate"):
-            candidate = validator.validate_publish_candidate(**kwargs)
-        elif hasattr(validator, "validate"):
-            candidate = validator.validate(**kwargs)
-        elif callable(validator):
-            candidate = validator(**kwargs)
-        else:
-            return {"ok": False, "reason": "publish validator is not callable"}
+        try:
+            if hasattr(validator, "validate_publish_candidate"):
+                candidate = validator.validate_publish_candidate(**kwargs)
+            elif hasattr(validator, "validate"):
+                candidate = validator.validate(**kwargs)
+            elif callable(validator):
+                candidate = validator(**kwargs)
+            else:
+                return None
 
-        if inspect.isawaitable(candidate):
-            candidate = await candidate
+            if inspect.isawaitable(candidate):
+                candidate = await candidate
+        except Exception as exc:  # noqa: BLE001 - validators may raise their own exception types
+            # A callback failure supplies no verdict and must not be mapped to a route error.
+            logger.bind(error_type=type(exc).__name__).warning("Prototype publish validator unavailable")
+            return None
 
         if isinstance(candidate, bool):
-            return {"ok": bool(candidate)}
+            return {"ok": candidate}
         if isinstance(candidate, dict):
             return dict(candidate)
-        return {"ok": bool(candidate)}
+        return {"ok": False, "reason": "Invalid publish validator result"}
 
     @staticmethod
     def _is_promoter(workspace: dict[str, Any], reviewer_user_id: int) -> bool:

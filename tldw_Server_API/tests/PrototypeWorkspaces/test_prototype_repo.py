@@ -917,5 +917,23 @@ def test_apply_authnz_migrations_from_v85_includes_prototype_tables(tmp_path) ->
             "prototype_shared_actors",
             "prototype_promotion_requests",
         }.issubset(table_names)
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(prototype_promotion_requests)")}
+        assert "request_reason" in columns
     finally:
         conn.close()
+
+
+def test_legacy_promotion_reason_upgrade_preserves_reviewer_notes():
+    from contextlib import closing
+
+    from tldw_Server_API.app.core.AuthNZ.migrations import get_authnz_migrations
+
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("CREATE TABLE prototype_promotion_requests(id TEXT PRIMARY KEY, review_notes TEXT)")
+        db.execute("INSERT INTO prototype_promotion_requests VALUES ('old', 'reviewer')")
+        upgrade = next(m for m in get_authnz_migrations() if m.name == "Keep prototype promotion request reasons")
+        upgrade.up(db)
+        upgrade.up(db)
+        assert db.execute("SELECT review_notes, request_reason FROM prototype_promotion_requests").fetchall() == [
+            ("reviewer", None)
+        ]
