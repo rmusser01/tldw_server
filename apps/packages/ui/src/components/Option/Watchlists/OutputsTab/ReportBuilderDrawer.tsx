@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
-import { Button, Checkbox, Drawer, Empty, Input, Select, Spin, Tag, message } from "antd"
+import { Button, Checkbox, Drawer, Empty, Input, Select, Spin } from "antd"
+import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { useTranslation } from "react-i18next"
 import { useAssertCurrentWatchlistsAccount, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import {
@@ -50,6 +51,7 @@ interface PreflightWarning {
   severity: "warning" | "blocking"
 }
 
+const EMPTY_EXCLUSIONS = new Set<number>()
 const EMPTY_ITEMS: ScrapedItem[] = []
 
 const presetForWatchlist = (
@@ -140,6 +142,7 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
   onOpenUpdates
 }) => {
   const { t } = useTranslation(["watchlists", "common"])
+  const message = useAntdMessage()
   const { isConstrained } = useWatchlistsViewport()
   const [preset, setPreset] = useState<WatchlistReportPreset>(() => presetForWatchlist(selectedWatchlist))
   const [runSelection, setRunSelection] = useState<{
@@ -155,7 +158,7 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
   const [includeExcludedItems, setIncludeExcludedItems] = useState(true)
   const [requireReviewedItems, setRequireReviewedItems] = useState(false)
   const [allowWeakEvidence, setAllowWeakEvidence] = useState(true)
-  const [deselectedItemIds, setDeselectedItemIds] = useState<Set<number>>(new Set())
+  const [exclusions, setExclusions] = useState<Record<string, Set<number>>>({})
   const assertCurrent = useAssertCurrentWatchlistsAccount()
   const [failure, setFailure] = useState<ReturnType<typeof reportFailure> | null>(null)
   const [source, setSource] = useState<"checked" | "queue" | null>(null)
@@ -199,7 +202,7 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
     setIncludeExcludedItems(true)
     setRequireReviewedItems(false)
     setAllowWeakEvidence(true)
-    setDeselectedItemIds(new Set())
+    setExclusions({})
     setTemplateName(null)
   }, [open, watchlistId])
 
@@ -253,6 +256,13 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
   const loadingQueue = inputs.isFetching
   const queueLoaded = enabled && (!!combinedItems || inputs.isSuccess) && !loadingQueue
   const queuedItems = queueLoaded ? combinedItems ?? inputs.data.included : EMPTY_ITEMS
+  // Keep each reviewed membership isolated, including when both sources use the same run.
+  const checkedSource = !!(fixedItemIds || combinedItems)
+  const scope = useMemo(() => JSON.stringify([
+    watchlistId, selectedRunId, checkedSource ? "checked" : "queue",
+    queuedItems.map(item => item.id).sort((a, b) => a - b)
+  ]), [watchlistId, selectedRunId, checkedSource, queuedItems])
+  const deselectedItemIds = exclusions[scope] ?? EMPTY_EXCLUSIONS
   const includedQueuedItems = useMemo(
     () => queuedItems.filter((item) => !deselectedItemIds.has(item.id)),
     [deselectedItemIds, queuedItems]
@@ -271,7 +281,6 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
   useEffect(() => {
     setFailure(null)
     setExpanded(false)
-    setDeselectedItemIds(new Set())
   }, [open, selectedRunId, watchlistId, source])
 
   const preflightWarnings = useMemo(
@@ -292,16 +301,16 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
   )
 
   const toggleItemSelection = useCallback((itemId: number, checked: boolean) => {
-    setDeselectedItemIds((prev) => {
-      const next = new Set(prev)
+    setExclusions(prev => {
+      const next = new Set(prev[scope])
       if (checked) {
         next.delete(itemId)
       } else {
         next.add(itemId)
       }
-      return next
+      return { ...prev, [scope]: next }
     })
-  }, [])
+  }, [scope])
 
   const selection = combinedItems?.map(item => item.id) ?? fixedItemIds
   const { controls: reportDraft, discard: discardReportDraft } = useWatchlistDraft({
@@ -309,7 +318,7 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
     watchlistId,
     editor: "reports",
     recordId: selection ? "checked:" + [...selection].sort((a, b) => a - b).join(",") : "queue:" + selectedRunId,
-    busy: generating,
+    busy: generating || !queueLoaded,
     getDraft: () => ({
       title, templateName, format, preset, includeEvidenceTable, includeExcludedItems,
       requireReviewedItems, allowWeakEvidence, deselected: [...deselectedItemIds]
@@ -325,7 +334,7 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
           (saved.deselected != null && (!Array.isArray(saved.deselected) || !saved.deselected.every(Number.isSafeInteger)))) return false
       setRequireReviewedItems(saved.requireReviewedItems ?? false)
       setAllowWeakEvidence(saved.allowWeakEvidence ?? true)
-      setDeselectedItemIds(new Set(saved.deselected ?? []))
+      setExclusions(prev => ({ ...prev, [scope]: new Set<number>(saved.deselected ?? []) }))
       setTitle(saved.title)
       setTemplateName(saved.templateName)
       setFormat(saved.format)
@@ -413,6 +422,7 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
 
   return (
     <Drawer
+      rootClassName="watchlists-portal"
       title={t("watchlists:reports.builder.title", "Create report")}
       placement="right"
       open={open}
@@ -509,6 +519,8 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
                 <Select
                   disabled={!!fixedItemIds || generating}
                   data-testid="report-builder-run"
+                  showSearch
+                  optionFilterProp="label"
                   value={selectedRunId ?? undefined}
                   onChange={(value) => {
                     setRunSelection({ watchlistId, defaultRunId, runId: value })
@@ -520,6 +532,19 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
                     label: describeRun(run)
                   }))}
                 />
+                {typeof runsQuery.data?.total === "number" &&
+                  runsQuery.data.total > runs.length && (
+                    <span
+                      className="block text-xs text-text-muted"
+                      data-testid="report-builder-runs-truncation"
+                    >
+                      {t(
+                        "watchlists:reports.builder.showingRunsOfTotal",
+                        "Showing {{shown}} of {{total}} recent runs.",
+                        { shown: runs.length, total: runsQuery.data.total }
+                      )}
+                    </span>
+                  )}
               </label>
             )}
           </div>
@@ -559,6 +584,8 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
               <Select
                 data-testid="report-builder-template"
                 className="w-full"
+                showSearch
+                optionFilterProp="label"
                 placeholder={t("watchlists:reports.builder.templateDefault", "Standard layout")}
                 value={templateName ?? undefined}
                 onChange={(value) => setTemplateName(typeof value === "string" && value ? value : null)}
@@ -650,9 +677,9 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
                       />
                       {url ? <a className="!text-text underline underline-offset-2 hover:decoration-2 focus-visible:outline" href={url} target="_blank" rel="noreferrer">{label}</a> : label}
                       <div className="flex flex-wrap gap-1">
-                        {combinedItems && <Tag>{t("watchlists:reports.itemRun", "Run #{{id}}", { id: item.run_id })}</Tag>}
-                        {item.reviewed ? <Tag color="green">Read</Tag> : <Tag color="gold">Unread</Tag>}
-                        {item.alert_summary?.total ? <Tag color="red">Alert evidence</Tag> : null}
+                        {combinedItems && <Badge variant="secondary" size="sm">{t("watchlists:reports.itemRun", "Run #{{id}}", { id: item.run_id })}</Badge>}
+                        {item.reviewed ? <Badge variant="success" size="sm">Read</Badge> : <Badge variant="warning" size="sm">Unread</Badge>}
+                        {item.alert_summary?.total ? <Badge variant="danger" size="sm">Alert evidence</Badge> : null}
                       </div>
                     </li>
                   )

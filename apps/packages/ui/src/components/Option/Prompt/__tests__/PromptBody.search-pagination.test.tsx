@@ -111,7 +111,7 @@ const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   setSelectedQuickPrompt: vi.fn(),
   setSelectedSystemPrompt: vi.fn(),
-  setSystemPrompt: vi.fn(),
+  setChatDraftPrompt: vi.fn(),
   resolveRecipePersistenceOwnerView: vi.fn()
 }))
 
@@ -291,9 +291,9 @@ vi.mock("@/hooks/useMessageOption", () => ({
 vi.mock("@/store/model", () => ({
   useStoreChatModelSettings: (
     selector: (state: {
-      setSystemPrompt: typeof mocks.setSystemPrompt
+      setChatDraftPrompt: typeof mocks.setChatDraftPrompt
     }) => unknown
-  ) => selector({ setSystemPrompt: mocks.setSystemPrompt })
+  ) => selector({ setChatDraftPrompt: mocks.setChatDraftPrompt })
 }))
 
 vi.mock("@/components/Common/confirm-danger", () => ({
@@ -617,7 +617,7 @@ describe("PromptBody inventory search and pagination", () => {
     mocks.navigate.mockReset()
     mocks.setSelectedQuickPrompt.mockReset()
     mocks.setSelectedSystemPrompt.mockReset()
-    mocks.setSystemPrompt.mockReset()
+    mocks.setChatDraftPrompt.mockReset()
     state.realStudio = false
     state.privateMode = false
     state.isOnline = true
@@ -1195,7 +1195,7 @@ describe("PromptBody inventory search and pagination", () => {
       screen.getByRole("button", { name: "Apply to system prompt" })
     )
 
-    expect(mocks.setSystemPrompt).toHaveBeenCalledWith(systemPreview)
+    expect(mocks.setChatDraftPrompt).toHaveBeenCalledWith(systemPreview)
     expect(mocks.setSelectedSystemPrompt).not.toHaveBeenCalled()
     expect(mocks.setSelectedQuickPrompt).not.toHaveBeenCalled()
     expect(mocks.navigate).toHaveBeenCalledWith("/chat")
@@ -1218,7 +1218,7 @@ describe("PromptBody inventory search and pagination", () => {
 
     expect(mocks.setSelectedQuickPrompt).toHaveBeenCalledWith(userPreview)
     expect(mocks.setSelectedSystemPrompt).not.toHaveBeenCalled()
-    expect(mocks.setSystemPrompt).toHaveBeenCalledTimes(1)
+    expect(mocks.setChatDraftPrompt).toHaveBeenCalledTimes(1)
     expect(mocks.navigate).toHaveBeenLastCalledWith("/chat")
   })
 

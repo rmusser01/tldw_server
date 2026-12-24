@@ -61,6 +61,10 @@ The managed plane now stores durable llama.cpp runtime profiles. A profile is a 
 
 Profile state is persisted in `llamacpp_profiles.json` next to the active tldw config file resolved by setup configuration. Treat this as a server-owned file: use the Admin UI or `/api/v1/llamacpp/profiles*` endpoints instead of editing it while the API server is running.
 
+Use `POST /api/v1/llamacpp/profiles` to create a profile. Omit `profile_id` for a generated ID. Reusing an existing ID returns HTTP 409 and leaves the original definition intact. To change selected fields, send them to `PUT /api/v1/llamacpp/profiles/{profile_id}`.
+
+Server processes sharing a profile file coordinate writes through a sibling lock file. Leave that file in place. If concurrent edits keep changing the same profile and an update returns HTTP 409, reload it before retrying.
+
 The legacy one-server API remains a compatibility wrapper around the reserved `default` profile:
 
 - `POST /api/v1/llamacpp/start_server`
@@ -70,6 +74,16 @@ The legacy one-server API remains a compatibility wrapper around the reserved `d
 - `POST /api/v1/llamacpp/use-in-chat`
 
 Those endpoints target only the default profile. Multi-profile operators should use `/api/v1/llamacpp/profiles` for desired service definitions and `/api/v1/llamacpp/instances` for observed runtime state across all profiles.
+
+When `log_output_file` is configured, the default profile keeps that file. Each
+named profile appends to a sibling named `<log_output_file>.profile-<digest>`,
+where the digest is the SHA-256 hex digest of its UTF-8 profile ID. Use the
+instance log tail for that profile, including after restarts. Existing shared
+logs stay in place and may contain older output from multiple profiles.
+
+Both launchers validate file arguments against the configured allowed paths,
+including draft models and scaled LoRA adapters. Set host and port through the
+named profile fields. The legacy launcher still accepts them in `server_args`.
 
 Each asset inventory, legacy model inventory, or folder preview examines at most
 `max(1000, 20 × limit)` directory entries across its configured roots, plus one
