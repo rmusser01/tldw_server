@@ -1341,7 +1341,10 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
         assert shard_path_sets["media-core-documents"] == {
             "tldw_Server_API/tests/Media/test_document*.py",
             "tldw_Server_API/tests/Media/test_pdf_page_provenance.py",
+            "tldw_Server_API/tests/Media/test_pdf_parser_selection.py",
+            "tldw_Server_API/tests/Media/test_pdf_resource_cleanup.py",
             "tldw_Server_API/tests/Media/test_pdf_text_normalization.py",
+            "tldw_Server_API/tests/Media/test_pdf_wrapped_lines.py",
         }
         assert shard_path_sets["media-core-api"] == {
             "tldw_Server_API/tests/Media/test_archive_member_cap.py",
@@ -1728,6 +1731,7 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "tldw_Server_API/tests/Workspaces/test_workspace_assistant_startup.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_chat_startup_api.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_chat_startup_transport.py",
+            "tldw_Server_API/tests/Workspaces/test_workspace_artifact_catalog_postgres.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_artifact_validation.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_clone_target_lifecycle.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_clone_target_lifecycle_postgres.py",
