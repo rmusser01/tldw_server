@@ -66,6 +66,13 @@ On dev f68165824d8 (2026-12-23), where this change lands without the Claim Ledge
 - dev has one more use of the helper than the branch that was searched, in VNAssetPacks_DB.py. That repository refuses PostgreSQL.
 
 ADR required: no. ADR-080 already covers the behaviour. It gets one consequence line with the limits. Follow-up: TASK-17742.
+Review by Fable on 2026-12-23. All five findings are fixed:
+- Important: when another thread of the same operation was still running a read, the helper joined and the write was lost. It now waits for that read and then applies the rule. Both cases of the new two-thread test failed before the fix.
+- The BEGIN mark could outlive its transaction. Fixed as TASK-17742.
+- ADR-080 now also names a chosen isolation level, a caller's own SAVEPOINT, DECLARE, a BEGIN after another statement in one string, and wal_level.
+- The tests where the caller decides now also run inside chacha_operation. The file grew from 30 to 62 cases, all passed.
+- The file now runs in the chacha-owner-isolation job, which tests ChaCha on PostgreSQL. That job is skipped for pull requests into dev, so for this change the local runs are the evidence.
+Fable then checked these fixes: no fault in the code. Its four minor points (two wrong sentences, a longer sleep in the two-thread test, two more limits in ADR-080) are fixed as well.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

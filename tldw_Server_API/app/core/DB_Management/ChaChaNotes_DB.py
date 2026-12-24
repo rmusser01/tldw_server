@@ -852,14 +852,23 @@ class BackendManagedTransaction:
 
         A plain read leaves the driver's transaction open, and nobody commits it. PostgreSQL gives a
         transaction an ID only when it writes or locks a row, so one without an ID holds no such work.
-        A transaction that the caller opened with BEGIN or the driver's block is theirs even while empty.
+        A transaction that the caller opened with BEGIN (see PostgreSQLBackend._note_begin) or the driver's
+        block is theirs even while empty.
+
+        ACTIVE means that another thread of the operation is running a statement. The question below waits
+        for it, because the driver runs one statement at a time.
         """
         status = getattr(getattr(getattr(self._raw_conn, "info", None), "transaction_status", None), "name", None)
-        if status != "INTRANS":
+        if status not in {"INTRANS", "ACTIVE"}:
             return status == "IDLE"
-        if id(self._raw_conn) in getattr(backend, "_begun", ()) or getattr(self._raw_conn, "_num_transactions", False):
+        if getattr(self._raw_conn, "_num_transactions", False):
             return False
-        return backend.execute("SELECT txid_current_if_assigned()", connection=self._raw_conn).scalar is None
+        answer = backend.execute(
+            "SELECT txid_current_if_assigned() IS NULL"
+            " AND COALESCE(current_setting('app.caller_began', true), '') <> 'on'",
+            connection=self._raw_conn,
+        )
+        return bool(answer.scalar)
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         try:
