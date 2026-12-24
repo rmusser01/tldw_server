@@ -328,14 +328,6 @@ SCOPE_ALLOWLIST: dict[str, str] = {
         "same configured_local_embedding_scope decision for the explicit local_api call; any other "
         "base_url_override gets no scope (ADR-030)."
     ),
-    "tldw_Server_API/app/core/Evaluations/webhook_transport.py": (
-        "no scope at all: a required argument set to None, so a user's webhook URL never gets private-network "
-        "access; the certificate check reuses the addresses the egress policy already accepted."
-    ),
-    "tldw_Server_API/app/core/http_client.py": (
-        "forwards the caller's own scope, read back from its **kwargs, to recheck a redirect hop; it builds none, "
-        "and the policy applies a scope only to the exact origin it names."
-    ),
 }
 
 
