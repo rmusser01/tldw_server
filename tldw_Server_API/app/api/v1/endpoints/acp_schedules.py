@@ -139,7 +139,8 @@ def _schedule_to_response(s) -> dict[str, Any]:
     acp_config: dict[str, Any] = {}
     if s.acp_config_json:
         try:
-            acp_config = json.loads(s.acp_config_json) if isinstance(s.acp_config_json, str) else s.acp_config_json
+            parsed = json.loads(s.acp_config_json) if isinstance(s.acp_config_json, str) else s.acp_config_json
+            acp_config = parsed if isinstance(parsed, dict) else {}
         except Exception:
             acp_config = {}
     return {
@@ -272,7 +273,7 @@ async def update_acp_schedule(
             if field in body.model_fields_set and getattr(body, field) is None:
                 merged.pop(field, None)
         validate_run_controls(merged)
-        if merged != current_config:
+        if json.dumps(merged, sort_keys=True) != json.dumps(current_config, sort_keys=True):
             update_dict["acp_config_json"] = json.dumps(merged)
 
     if update_dict:

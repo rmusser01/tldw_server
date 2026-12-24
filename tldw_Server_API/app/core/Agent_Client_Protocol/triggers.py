@@ -568,7 +568,8 @@ class ACPTriggerManager:
             # Parse agent_config_json
             if "agent_config_json" in d:
                 try:
-                    d["agent_config"] = json.loads(d.pop("agent_config_json"))
+                    parsed = json.loads(d.pop("agent_config_json"))
+                    d["agent_config"] = parsed if isinstance(parsed, dict) else {}
                 except (json.JSONDecodeError, TypeError):
                     d["agent_config"] = {}
             d["enabled"] = bool(d.get("enabled", True))
@@ -585,7 +586,12 @@ class ACPTriggerManager:
         d = dict(row) if not isinstance(row, dict) else row
         if "agent_config_json" in d:
             try:
-                d["agent_config"] = json.loads(d.pop("agent_config_json"))
+                parsed = json.loads(d.pop("agent_config_json"))
+                if isinstance(parsed, dict):
+                    d["agent_config"] = parsed
+                else:
+                    d["agent_config"] = {}
+                    d["_invalid_agent_config"] = True
             except (json.JSONDecodeError, TypeError):
                 d["agent_config"] = {}
                 d["_invalid_agent_config"] = True

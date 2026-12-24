@@ -269,9 +269,10 @@ async def update_trigger(
             detail=f"Invalid source_type '{body.source_type}'",
         )
 
+    effective_enabled = bool(existing.get("enabled", True)) if body.enabled is None else bool(body.enabled)
     if body.agent_config is not None:
         validate_run_controls(body.agent_config)
-    elif body.enabled is True:
+    elif effective_enabled:
         if existing.get("_invalid_agent_config"):
             raise HTTPException(status_code=422, detail="invalid_acp_config")
         validate_run_controls(existing.get("agent_config", {}))

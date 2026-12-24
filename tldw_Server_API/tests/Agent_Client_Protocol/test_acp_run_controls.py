@@ -26,7 +26,10 @@ _STORED_BUDGET = 123
 
 @pytest.fixture(autouse=True)
 def deployment(monkeypatch):
+    from cryptography.fernet import Fernet
+
     monkeypatch.setenv("ACP_SANDBOX_ENABLED", "false")
+    monkeypatch.setenv("ACP_TRIGGER_ENCRYPTION_KEY", Fernet.generate_key().decode())
     monkeypatch.setattr(blocked_owners, "owner_blocked_async", AsyncMock(return_value=False))
 
 
@@ -44,8 +47,8 @@ def test_mounted_submissions_reject_before_enqueue_or_save(client_user_only, mon
     monkeypatch.setattr("tldw_Server_API.app.core.Scheduler.get_global_scheduler", AsyncMock(return_value=scheduler))
     schedules = Mock()
     triggers = Mock()
-    monkeypatch.setattr(acp_schedules, "_get_scheduler", lambda: schedules)
-    monkeypatch.setattr(acp_triggers, "_get_trigger_manager", lambda: triggers)
+    monkeypatch.setattr("tldw_Server_API.app.services.workflows_scheduler.get_workflows_scheduler", lambda: schedules)
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Client_Protocol.triggers.ACPTriggerManager", lambda *_a, **_kw: triggers)
     for path, body in (
         ("sessions/prompt-async", {"prompt": "hello", **options}),
         ("schedules", {"name": "daily", "cron": "0 0 * * *", "prompt": "hello", **options}),
@@ -131,11 +134,23 @@ async def test_legacy_schedule_can_be_disabled_and_repaired(monkeypatch):
     svc = Mock()
     user = SimpleNamespace(id=1)
     schedule = SimpleNamespace(
-        id="daily", user_id="1", acp_config_json='{"model":"old","token_budget":123,"prompt":"hello"}'
+        id="daily",
+        name="daily",
+        cron="0 0 * * *",
+        enabled=True,
+        timezone="UTC",
+        last_run_at=None,
+        next_run_at=None,
+        last_status=None,
+        misfire_grace_sec=300,
+        coalesce=True,
+        concurrency_mode="allow",
+        created_at="2026-01-01T00:00:00Z",
+        user_id="1",
+        acp_config_json='{"model":"old","token_budget":123,"prompt":"hello"}',
     )
     svc.get.return_value = schedule
-    monkeypatch.setattr(acp_schedules, "_get_scheduler", lambda: svc)
-    monkeypatch.setattr(acp_schedules, "_schedule_to_response", lambda _: {})
+    monkeypatch.setattr("tldw_Server_API.app.services.workflows_scheduler.get_workflows_scheduler", lambda: svc)
     update = acp_schedules.ACPScheduleUpdate
     with pytest.raises(HTTPException, match="unsupported_model"):
         await acp_schedules.update_acp_schedule("daily", update(enabled=True), user)
@@ -150,9 +165,16 @@ async def test_legacy_schedule_can_be_disabled_and_repaired(monkeypatch):
 
 async def test_trigger_update_rejects_invalid_or_reenabled_legacy_controls(monkeypatch):
     manager = Mock()
-    manager.get_trigger.return_value = {"owner_user_id": 1, "agent_config": {"token_budget": _STORED_BUDGET}}
-    monkeypatch.setattr(acp_triggers, "_get_trigger_manager", lambda: manager)
-    for changes in ({"enabled": True}, {"agent_config": {"token_budget": _REQUESTED_BUDGET}}):
+    manager.get_trigger.return_value = {
+        "owner_user_id": 1,
+        "enabled": True,
+        "agent_config": {"token_budget": _STORED_BUDGET},
+    }
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Agent_Client_Protocol.triggers.ACPTriggerManager",
+        lambda *_a, **_kw: manager,
+    )
+    for changes in ({"enabled": True}, {"name": "renamed"}, {"agent_config": {"token_budget": _REQUESTED_BUDGET}}):
         with pytest.raises(HTTPException, match="unsupported_token_budget"):
             await acp_triggers.update_trigger(
                 "daily", acp_triggers.TriggerUpdateRequest(**changes), SimpleNamespace(id=1)

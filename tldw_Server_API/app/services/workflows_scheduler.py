@@ -808,12 +808,7 @@ class _WFRecurringScheduler:
                 logger.debug(f"Workflows scheduler: failed to set skipped status for ACP schedule {schedule_id}: {e}")
             return None
 
-        # Record last_run_at and pending status
-        try:
-            from datetime import timezone as _tz
-            db.set_history(schedule_id, last_run_at=datetime.now(_tz.utc).isoformat(), last_status="pending")
-        except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
-            logger.debug(f"Workflows scheduler: failed to set pending status for ACP schedule {schedule_id}: {e}")
+        from datetime import timezone as _tz
 
         try:
             raw = s.acp_config_json
@@ -823,8 +818,23 @@ class _WFRecurringScheduler:
             sandbox = sandbox_required(acp_config)
         except (ValueError, TypeError) as exc:
             reason = str(exc) if isinstance(exc, RunControlError) else "invalid_acp_config"
-            db.set_history(schedule_id, last_status=f"rejected_{reason}", next_run_at=_next_run_iso(s))
+            logger.warning(f"Workflows scheduler: rejecting ACP schedule {schedule_id} ({reason})")
+            try:
+                db.set_history(
+                    schedule_id,
+                    last_run_at=datetime.now(_tz.utc).isoformat(),
+                    last_status=f"rejected_{reason}",
+                    next_run_at=_next_run_iso(s, self._aps),
+                )
+            except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
+                logger.debug(f"Workflows scheduler: failed to set rejected status for ACP schedule {schedule_id}: {e}")
             return None
+
+        # Record last_run_at and pending status
+        try:
+            db.set_history(schedule_id, last_run_at=datetime.now(_tz.utc).isoformat(), last_status="pending")
+        except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
+            logger.debug(f"Workflows scheduler: failed to set pending status for ACP schedule {schedule_id}: {e}")
 
         payload = {
             "user_id": user_id,
