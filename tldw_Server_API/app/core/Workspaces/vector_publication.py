@@ -111,8 +111,10 @@ def _read_recovery_id(path: Path) -> str:
     """Accept only the exact name this module writes."""
     # Never replace an unreadable name. A new one would strand every attempt that carries the old one.
     descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
-    with os.fdopen(descriptor, "rb") as stored:
-        name = stored.read(33) if S_ISREG(os.fstat(descriptor).st_mode) else b""
+    try:
+        name = os.read(descriptor, 33) if S_ISREG(os.fstat(descriptor).st_mode) else b""
+    finally:
+        os.close(descriptor)  # os.fdopen would leave a directory's descriptor open
     if not re.fullmatch(rb"[0-9a-f]{32}", name):
         raise ValueError("content is not valid")
     return name.decode()

@@ -7,7 +7,7 @@ import os
 import shutil
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from dataclasses import replace
 from pathlib import Path
 from stat import S_ISDIR
@@ -468,6 +468,36 @@ def test_recovery_id_problems_name_the_file_and_nothing_private(storage: dict, m
         problem()
     finally:
         publication.logger.remove(sink)
+
+
+@pytest.mark.parametrize("make", [
+    pytest.param(os.mkdir, id="directory"),
+    pytest.param(
+        getattr(os, "mkfifo", None), id="fifo",
+        marks=pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="this platform has no FIFO"),
+    ),
+])
+def test_refused_recovery_id_leaves_no_open_descriptor(storage: dict, monkeypatch: pytest.MonkeyPatch, make) -> None:
+    """A container mount can put a directory in place of a missing file. Each status read would leak a descriptor."""
+    from tldw_Server_API.app.core.Workspaces import vector_publication as publication
+
+    path = Path(storage["USER_DB_BASE_DIR"]) / ".workspace-vector-storage-id"
+    make(path)
+    opened, open_file = [], os.open
+
+    def record(target, *args, **options) -> int:
+        descriptor = open_file(target, *args, **options)
+        if target == path:
+            opened.append(descriptor)
+        return descriptor
+
+    monkeypatch.setattr(publication.os, "open", record)
+    with pytest.raises(RuntimeError, match="^vector_storage_unavailable$"):
+        publication.vector_recovery_id()
+    (descriptor,) = opened
+    # Another thread may already have reused the number, so compare what it refers to.
+    with suppress(OSError):
+        assert not os.path.samestat(os.fstat(descriptor), path.stat()), "the descriptor is still open"
 
 
 def test_new_recovery_id_is_flushed_with_its_directory(storage: dict, monkeypatch: pytest.MonkeyPatch) -> None:
