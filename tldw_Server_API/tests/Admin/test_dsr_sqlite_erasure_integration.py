@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 from pathlib import Path
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import pytest
 
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.Notes_Graph.semantic_erasure import SemanticErasureError
 from tldw_Server_API.app.services import admin_data_subject_requests_service as service
-from tldw_Server_API.tests.Sharing.conftest import fake_pool, repo, sharing_db  # noqa: F401 - fixtures
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -162,47 +161,6 @@ async def test_workspace_erasure_counts_and_removes_only_the_subjects_workspaces
     assert sorted(call.args for call in revoked.await_args_list) == [("labelled", 7), ("same-id", 7), ("second", 7)]
     assert service._ERASURE_HANDLERS["workspaces"] is service._erase_workspaces
     assert "workspaces" in service._SUPPORTED_CATEGORY_KEYS
-
-
-async def test_workspace_erasure_ends_every_share_before_it_deletes_anything(
-    user_databases, sharing_db, repo, monkeypatch
-) -> None:
-    """A retry cannot name a workspace that an earlier, failed run already deleted, so shares end by owner."""
-    names = ("gone-in-an-earlier-run", "same-id")
-    for owner in (7, 8):
-        sharing_db.execute(
-            "INSERT INTO users (id, username, email, password_hash) VALUES (?, ?, ?, 'hash')",
-            (owner, f"user-{owner}", f"user-{owner}@test.com"),
-        )
-        for name in names:
-            await repo.create_share(
-                workspace_id=name, owner_user_id=owner, share_scope_type="team", share_scope_id=10, created_by=owner
-            )
-        for kind, name in (*(("workspace", name) for name in names), ("chatbook", "book")):
-            await repo.create_token(
-                token_hash=f"{owner}-{name}", token_prefix="p", resource_type=kind, resource_id=name, owner_user_id=owner
-            )
-    user_databases[7].workspace_store.upsert_workspace("same-id", "Research")
-    connect = "tldw_Server_API.app.core.AuthNZ.database.get_db_pool"
-    erase = Mock(side_effect=RuntimeError("disk"))
-    monkeypatch.setattr(service, "_with_owner_workspaces", erase)
-
-    # A share that cannot be ended fails the category, and nothing was deleted yet.
-    monkeypatch.setattr(connect, AsyncMock(side_effect=RuntimeError("down")))
-    with pytest.raises(RuntimeError, match="down"):
-        await service._erase_workspaces(7)
-    erase.assert_not_called()
-
-    monkeypatch.setattr(connect, AsyncMock(return_value=repo.db_pool))
-    with pytest.raises(RuntimeError, match="disk"):
-        await service._erase_workspaces(7)
-
-    async def live(owner):
-        shares = [share["workspace_id"] for share in await repo.list_active_shares_for_owner(owner)]
-        return sorted(shares), sorted(t["resource_id"] for t in await repo.list_tokens_for_user(owner) if not t["revoked_at"])
-
-    assert await live(7) == ([], ["book"])
-    assert await live(8) == (sorted(names), ["book", *names])
 
 
 async def test_workspace_preview_reads_a_library_from_before_workspaces(tmp_path, monkeypatch) -> None:
