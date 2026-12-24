@@ -298,19 +298,6 @@ def _normalize_oauth_state_row(row: Any) -> dict[str, Any] | None:
     return data
 
 
-async def _active_source_job(jm: Any, job_id: str, user_id: int, source_id: int) -> dict[str, Any] | None:
-    """Resolve a source reservation only to an active connector job owned by this caller."""
-    try:
-        numeric_id = int(job_id)
-    except ValueError:
-        return None
-    job = await asyncio.to_thread(jm.get_job, numeric_id, owner_user_id=str(user_id))
-    if not job or job.get("domain") != "connectors" or job.get("status") not in {"queued", "processing"}:
-        return None
-    payload = job.get("payload")
-    return job if isinstance(payload, dict) and payload.get("source_id") == source_id else None
-
-
 def _coerce_int(value: Any, default: int = 0) -> int:
     try:
         return int(value)
@@ -2304,7 +2291,7 @@ async def update_source(db, user_id: int, source_id: int, *, enabled: bool | Non
 
 
 def _job_is_active(job: dict[str, Any] | None) -> bool:
-    return bool(job) and str(job.get("status") or "").strip().lower() in {"queued", "processing"}
+    return job is not None and str(job.get("status") or "").strip().lower() in {"queued", "processing"}
 
 
 def _read_source_job(jm: JobManager, job_id: int, *, user_id: int, source_id: int) -> dict[str, Any] | None:
@@ -2366,7 +2353,7 @@ def _admit_source_job(
                 priority=5,
                 submits_per_day_quota=max_jobs_per_day,
             )
-        except DailyJobQuotaCheckError:
+        except (DailyJobQuotaCheckError, DailyJobQuotaExceeded):
             raise
         except Exception:
             if not key:
@@ -2384,6 +2371,7 @@ def _admit_source_job(
 
 async def _reserve_admitted_job(pool: DatabasePool, source_id: int, job_id: str) -> str:
     """Reconcile an ambiguous source commit without issuing a second Jobs insert."""
+    state: dict[str, Any] | None
     try:
         async with pool.transaction() as db:
             state = await reserve_source_sync_job(db, source_id=source_id, job_id=job_id)
@@ -2421,8 +2409,12 @@ async def create_import_job(
             state = await get_source_sync_state(db, source_id=source_id)
             active_id = str((state or {}).get("active_job_id") or "").strip()
             if active_id:
-                active = await asyncio.to_thread(
-                    _read_source_job, jm, int(active_id), user_id=user_id, source_id=source_id
+                active = (
+                    await asyncio.to_thread(
+                        _read_source_job, jm, int(active_id), user_id=user_id, source_id=source_id
+                    )
+                    if active_id.isdecimal()
+                    else None
                 )
                 if not _job_is_active(active):
                     await finish_source_sync_job(db, source_id=source_id, job_id=active_id, outcome="cleared")
