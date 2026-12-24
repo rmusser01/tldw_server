@@ -14,8 +14,6 @@ from typing import Any, Callable
 
 from loguru import logger
 
-from tldw_Server_API.app.core.Sandbox import default_service as _sandbox_default
-from tldw_Server_API.app.core.Agent_Client_Protocol.ssh_host_key import HostKeyPreamble, valid_host_key
 from tldw_Server_API.app.core.Agent_Client_Protocol.config import ACPSandboxConfig, load_acp_sandbox_config
 from tldw_Server_API.app.core.Agent_Client_Protocol.hardening import (
     bounded_session_update_payload,
@@ -40,6 +38,7 @@ from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import (
     _publish_acp_bus_event,
     _resolve_runtime_permission_outcome,
 )
+from tldw_Server_API.app.core.Agent_Client_Protocol.ssh_host_key import HostKeyPreamble, valid_host_key
 from tldw_Server_API.app.core.Agent_Client_Protocol.stdio_client import ACPMessage, ACPResponseError
 from tldw_Server_API.app.core.Agent_Client_Protocol.stream_client import ACPStreamClient
 from tldw_Server_API.app.core.config import settings as app_settings
@@ -972,7 +971,9 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
         if not control:
             return None
         owner = control.get("user_id")
-        if user_id is not None and owner is not None:
+        if user_id is not None:
+            if owner is None:
+                return None
             try:
                 if int(owner) != int(user_id):
                     return None

@@ -6,6 +6,7 @@ including connection, message handling, and permission flows.
 """
 
 import asyncio
+import contextlib
 import importlib.machinery
 import json
 import sys
@@ -622,17 +623,17 @@ class TestACPWebSocketConnection:
             stream.feed_eof()
             return stream
 
-        def connect(host, **options):
+        @contextlib.asynccontextmanager
+        async def connect(host, **options):
             pins.append(options["known_hosts"])
-            conn = MagicMock()
             if options["known_hosts"] != ([peer], [], []):
-                conn.__aenter__.side_effect = RejectedPeer("fixture-private")
-            else:
-                async def open_terminal(**kwargs):
-                    terminals.append(host)
-                    return types.SimpleNamespace(stdout=output(b"ready"), stderr=output(b""))
-                conn.__aenter__.return_value.create_process = open_terminal
-            return conn
+                raise RejectedPeer("fixture-private")
+
+            async def open_terminal(**kwargs):
+                terminals.append(host)
+                return types.SimpleNamespace(stdout=output(b"ready"), stderr=output(b""))
+
+            yield types.SimpleNamespace(create_process=open_terminal)
 
         async def spawn(*args, **kwargs):
             assert kwargs["stderr"] == asyncio.subprocess.DEVNULL
