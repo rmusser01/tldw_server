@@ -294,9 +294,9 @@ def _measure_text(text: str) -> str:
 
 
 # One character for one character, so offsets in the claim stay valid.
-_PUNCTUATION = str.maketrans("\u2018\u2019\u201c\u201d\u2010\u2011\u2012\u2013\u2014\u2212", "''\"\"------")
+_PUNCTUATION = str.maketrans("\u2018\u2019\u201c\u201d\u2010\u2011\u2012\u2013\u2014\u2212\u00ad", "''\"\"-------")
 _LIGATURES = str.maketrans({"\ufb00": "ff", "\ufb01": "fi", "\ufb02": "fl", "\ufb03": "ffi", "\ufb04": "ffl",
-                            "\u2026": "...", "\u00ad": None})
+                            "\u2026": "..."})
 
 
 def _comparable(text: str) -> str:

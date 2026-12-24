@@ -192,7 +192,7 @@ def _terminal(finding: dict[str, Any], evidence: dict[str, Any]) -> bool:
 def _compatible_unit(protocol: str | None, row: dict[str, Any], evidence: dict[str, Any]) -> bool:
     return compatible_finding(protocol, row["text"], {
         key: evidence[key] for key in row["evidence_ids"] if key in evidence
-    })
+    }, refusal=(row.get("reason") or "") if row.get("status") == "unsupported" else "")
 
 
 def _compatible_report(report: dict[str, Any], evidence: dict[str, Any]) -> bool:

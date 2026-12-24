@@ -18,6 +18,9 @@ const statuses = new Set(["supported", "unsupported", "contradicted", "uncited",
 // Match the server's bounded numeric location annotation; unknown suffixes remain citation IDs.
 const PDF_LOCATION_CITATION = /^(?:Source )?([1-9][0-9]*)[ \t]*,[ \t]*PDF pp?\.[ \t]*([1-9][0-9]*)(?:[ \t]*[-–][ \t]*([1-9][0-9]*))?(?:[ \t]*[,;][ \t]*printed pp?\.[ \t]*([1-9][0-9]*)(?:[ \t]*[-–][ \t]*([1-9][0-9]*))?)?$/
 const LEGACY_PDF_LOCATION_CITATION = /^(?:Source )?([1-9][0-9]*)[ \t]*,[ \t]*PDF pp?\.[ \t]*[1-9][0-9]*(?:[ \t]*[-–][ \t]*[1-9][0-9]*)?(?:[ \t]*;[ \t]*printed pp?\.[ \t]*[1-9][0-9]*(?:[ \t]*[-–][ \t]*[1-9][0-9]*)?)?$/
+/** An unclosed "[" takes the rest of its line, so the next "[" there is not scanned again. */
+export const bracketGroups = (text: string): string[] =>
+  Array.from(text.matchAll(/\[([^\]\n]+)(\]?)/g)).filter(match => match[2]).map(match => match[1].trim())
 /** Match the server: only a page outside every known page of the cited text is wrong. */
 const wrongPage = ([, , first, last, printed, printedLast]: RegExpExecArray, receipt: unknown): boolean => {
   const spans = record(receipt) ? receipt.page_spans : undefined
@@ -66,21 +69,19 @@ export function readClaimVerification(value: unknown, text?: string): ClaimVerif
       ids.add(item.id)
       cursor = item.end
       let misplaced = false
-      const cited = [...new Set(Array.from(item.text.matchAll(/\[([^\]\n]+)\]/g), (match: RegExpMatchArray) => {
-        const group = match[1].trim()
+      const cited = [...new Set(bracketGroups(item.text).flatMap(group => {
         const located = PDF_LOCATION_CITATION.exec(group)
         misplaced ||= located !== null && wrongPage(located, evidence[located[1]])
         return located ? [located[1]] : group.split(",").map(id => id.trim().replace(/^Source /, ""))
-      }).flat())]
+      }))]
       if (misplaced && item.status === "supported") return null
       const unavailable = ["not_checked", "error"].includes(item.status) && item.evidence_ids.length === 0
       if (!unavailable && JSON.stringify(cited) !== JSON.stringify(item.evidence_ids)) {
         // Retain historical parser failures without granting them evaluated status.
-        const legacyIds = [...new Set(Array.from(item.text.matchAll(/\[([^\]\n]+)\]/g), (match: RegExpMatchArray) => {
-          const group = match[1].trim()
+        const legacyIds = [...new Set(bracketGroups(item.text).flatMap(group => {
           const located = LEGACY_PDF_LOCATION_CITATION.exec(group)
           return located ? [located[1]] : group.split(",").map(id => id.trim().replace(/^Source /, ""))
-        }).flat())]
+        }))]
         if (item.status !== "not_checked" || item.reason !== "citation_not_resolved" ||
             JSON.stringify(legacyIds) !== JSON.stringify(item.evidence_ids)) return null
       }

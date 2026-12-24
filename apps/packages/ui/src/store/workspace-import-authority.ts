@@ -1,5 +1,5 @@
 import type { WorkspaceExportBundle } from './workspace-bundle'
-import { remapImportedWorkspaceChat } from '@/utils/workspace-chat-import'
+import { linkShownMessages, remapImportedWorkspaceChat } from '@/utils/workspace-chat-import'
 import { readWorkspaceArtifactClientPayload } from './workspace-artifact-codec'
 import type { GeneratedArtifact } from '@/types/workspace'
 
@@ -70,6 +70,8 @@ export const prepareLegacyWorkspaceImport = (
   output.workspace.name = snapshot.workspaceName = identity.name
   output.workspace.tag = snapshot.workspaceTag = identity.tag
   delete output.workspace.collectionId
-  if (output.workspace.chatSession) output.workspace.chatSession = remapImportedWorkspaceChat(output.workspace.chatSession, makeId)
+  const chat = output.workspace.chatSession
+  // Backups made before exports repaired it still hold replies to deleted messages.
+  if (chat) output.workspace.chatSession = remapImportedWorkspaceChat({ ...chat, messages: linkShownMessages(chat.messages) }, makeId)
   return output
 }

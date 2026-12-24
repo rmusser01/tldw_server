@@ -225,11 +225,12 @@ function collectCompatibilityBlocks(root: HTMLDivElement, previous: Compatibilit
       const code = source.firstElementChild
       if (source.childNodes.length !== 1 || code?.localName !== "code" || code.childElementCount) continue
     }
-    // An unchanged block keeps its host and source, so its copy and layout state survive streaming.
+    // A block keeps its host while it is written, so focus survives, and an unchanged one
+    // also keeps its source, so its copy and layout state survive streaming.
     const earlier = previous[blocks.length]
     const block = earlier?.source.isEqualNode(source)
       ? earlier
-      : { host: root.ownerDocument.createElement("div"), source }
+      : { host: earlier?.host ?? root.ownerDocument.createElement("div"), source }
     source.replaceWith(block.host)
     blocks.push(block)
   }
@@ -248,13 +249,20 @@ function CompatibilityMarkdown({
   const [blocks, setBlocks] = React.useState<CompatibilityBlock[]>([])
   // Restore the sanitized nodes when React detaches and replays the ref.
   const mounted = React.useRef<CompatibilityBlock[]>([])
+  const focused = React.useRef<HTMLElement | null>(null)
   const attach = React.useCallback((root: HTMLDivElement | null) => {
     if (!root) {
+      // A control loses focus while its block is out of the page.
+      const active = document.activeElement
+      focused.current = active instanceof HTMLElement && mounted.current.some(({ host }) => host.contains(active))
+        ? active : null
       mounted.current.forEach(({ host, source }) => host.replaceWith(source))
       return
     }
     const next = /<(?:code|table)\b/.test(markup.__html) ? collectCompatibilityBlocks(root, mounted.current) : []
     mounted.current = next
+    if (focused.current?.isConnected) focused.current.focus({ preventScroll: true })
+    focused.current = null
     setBlocks(previous => previous.length || next.length ? next : previous)
   }, [markup])
 

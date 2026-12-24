@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import importlib
+import time
 
 import pytest
 from hypothesis import given
@@ -159,3 +160,24 @@ def test_coverage_ignores_saved_counts_and_judge_verdicts_and_does_not_mutate_in
 def test_registered_id_order_does_not_change_completed_coverage(ids):
     result = _coverage("Both propose reform " + " ".join(f"[{value}]" for value in ids))
     assert result["cited_sections"] == result["completed_sections"] == 2
+
+
+@pytest.mark.parametrize("brackets", [
+    "[" * 20_000, "[" * 20_000 + "]", "[a](" * 5_000, "![" * 10_000, "[a] [" * 4_000,
+], ids=["open", "closed_once", "open_links", "open_images", "open_runs"])
+def test_many_open_brackets_take_no_time_and_keep_the_other_lines(brackets):
+    started = time.perf_counter()
+    coverage = _coverage(f"Both propose reforms [E9.8.7] [E2.1.1].\n\n{brackets}")
+    assert coverage["complete"] is True
+    # Reading to the end of the line again for each bracket takes over 10 seconds.
+    assert time.perf_counter() - started < 3
+
+
+@pytest.mark.parametrize("text", [
+    "Both propose [reforms [E9.8.7] [E2.1.1].",
+    "Both [read more](https://example.test/a) propose reforms [E9.8.7] [E2.1.1].",
+    "Both [open propose reforms\n[E9.8.7] [E2.1.1].",
+])
+def test_links_and_unclosed_brackets_beside_citations(text):
+    # A "[" before a citation takes it in, as in the citation check itself.
+    assert _coverage(text)["cited_sections"] == (0 if "[reforms" in text else 2)

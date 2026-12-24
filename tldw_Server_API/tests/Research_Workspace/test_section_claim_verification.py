@@ -16,6 +16,31 @@ from tldw_Server_API.tests.Research_Workspace.test_section_summary_jobs import a
 pytestmark = pytest.mark.unit
 
 
+@pytest.mark.parametrize(("source", "retried"), [("Exact source.", True), ("Exact source [1].", False)])
+@pytest.mark.asyncio
+async def test_a_small_bracketed_number_is_retried_unless_the_source_has_it(monkeypatch, source, retried):
+    async def snapshot(*args, **kwargs):
+        return {"content": source, "navigation_version": "v1", "nodes": [], "page_map": []}
+
+    async def chat(**kwargs):
+        prompt = kwargs["messages_payload"][0]["content"]
+        content = "Source claim [E1.1.1]."
+        if "SOURCE:" in prompt:
+            content = json.dumps({"summary": "S", "evidence": [{"claim": "Source claim", "source_span_ids": ["P1"]}]})
+        elif "Summarize all portions" in prompt and "Citation retry" not in prompt:
+            content = "Source claim [E1.1.1]. It covers everyone [1]."
+        return {"choices": [{"finish_reason": "stop", "message": {"content": content}}]}
+
+    monkeypatch.setattr(mod, "load_navigation_sections", snapshot)
+    monkeypatch.setattr(mod, "perform_chat_api_call_async", chat)
+    options = args(request().settings.model_copy(update={"sections": []}))
+    await mod.process_section_summary(**options)
+    analysis = options["workspace_db"].row["version_metadata"]["workspaceClient"]["data"]["sectionAnalysis"]
+    assert analysis["sections"][0]["status"] == "completed"
+    assert ("[1]" in analysis["sections"][0]["content"]) is not retried
+    assert [f["unknown_ids"] for f in analysis.get("generation_failures", [])] == ([["1"]] if retried else [])
+
+
 def test_note_link_context_preserves_policy_evidence_and_invalidates_older_checks():
     from tldw_Server_API.app.core.Research_Workspace.section_attribution import build_section_attribution_contexts
     from tldw_Server_API.app.core.Research_Workspace.section_verification import evidence_digest, section_evidence_map
@@ -353,6 +378,7 @@ def test_v20_receipts_recheck_both_v21_rule_families(claim: str, current: bool) 
     ("propositions-v42", {4}),
     ("propositions-v43", {4}),
     ("propositions-v44", {4}),
+    ("propositions-v45", {4}),
     ("propositions-v19", {0, 1, 2, 3, 4, 5}),
 ])
 async def test_protocol_upgrade_rechecks_only_affected_or_pending_units(version, expected, monkeypatch):
@@ -381,7 +407,7 @@ async def test_protocol_upgrade_rechecks_only_affected_or_pending_units(version,
     assert len(rows) == 6
     identity = {"provider": "openai", "model": "test"}
     assert checks.verification_is_current(saved, text, evidence, **identity) is (
-        version in {f"propositions-v{number}" for number in range(26, 45)}
+        version in {f"propositions-v{number}" for number in range(26, 46)}
     )
     rows[4].update(status="error", reason="judge_timeout")
     saved["coverage"].update(evaluated=5, supported=4, uncovered=1, complete=False)
@@ -400,13 +426,63 @@ async def test_protocol_upgrade_rechecks_only_affected_or_pending_units(version,
         return sorted(rows[i]["text"] for i in indices for _ in range(2 if i == 2 else 1))
 
     assert sorted(calls) == expected_calls(expected)
-    assert result["context"]["support_protocol"] == "propositions-v44"
+    assert result["context"]["support_protocol"] == "propositions-v45"
     for i in set(range(6)) - expected:
         assert result["findings"][i] == rows[i]
     calls.clear()
     saved["evidence"]["P1"]["text_sha256"] = "0" * 64
     await resume()
     assert sorted(calls) == expected_calls(range(6))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("version", "rechecked"), [
+    ("propositions-v43", {1, 2}), ("propositions-v44", {2}), ("propositions-v45", set()),
+])
+async def test_a_saved_refusal_is_checked_again_only_if_a_new_rule_can_lift_it(version, rechecked, monkeypatch):
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.Claims_Extraction import citation_support as support
+    from tldw_Server_API.app.core.Research_Workspace import section_verification as checks
+
+    decisions = [
+        ("The CBO says the port’s gate is open.", "supported", "Supported."),
+        ("The CBO says that fees rise.", "unsupported", "Failed checks: No cited quote attributes this statement to CBO."),
+        ("The plan covers 3,000 people.", "unsupported",
+         "Failed checks: The cited text says “30,000 people”, not “3,000 people”."),
+        ("The port’s gate is closed.", "unsupported", "The passage says that it is open."),
+    ]
+    text = "\n\n".join(f"{claim} [P1]" for claim, *_ in decisions)
+    evidence = {"P1": {"text": "The CBO’s view is that fees rise. The port’s gate is open. Plans cover 30,000 people in 10 towns."}}
+    calls = []
+
+    async def verify(unit, *args, **kwargs):
+        calls.append(unit["id"])
+        status, reason = next((s, r) for claim, s, r in decisions if unit["text"].startswith(claim))
+        return {**unit, "status": status, "reason": reason}
+
+    monkeypatch.setattr(support, "_verify_unit", verify)
+    saved = await support.verify_cited_text(
+        text, evidence, provider="openai", model="test", analyze_fn=verify, context={"support_protocol": version},
+    )
+    saved["evidence_sha256"] = checks.evidence_digest(evidence)
+    assert [row["status"] for row in saved["findings"]] == [status for _, status, _ in decisions]
+    identity = {"provider": "openai", "model": "test"}
+    assert checks.verification_is_current(saved, text, evidence, **identity) is (not rechecked)
+    assert checks.can_resume_verification(saved, text, evidence, **identity) is (not rechecked)
+    calls.clear()
+    await checks.verify_section_text(text, evidence, settings=SimpleNamespace(**identity), provider_credentials=None,
+                                     chat_fn=None, previous_report=saved)
+    assert set(calls) == {saved["findings"][i]["id"] for i in rechecked}
+
+
+def test_an_old_finding_without_a_status_or_reason_is_read_as_no_refusal():
+    from tldw_Server_API.app.core.Research_Workspace.section_verification import _compatible_unit
+
+    row = {"text": "Close the port’s gate. [P1]", "evidence_ids": ["P1"]}
+    evidence = {"P1": {"text": "Close the port’s gate."}}
+    for extra in ({}, {"status": "unsupported"}, {"status": "unsupported", "reason": None}):
+        assert _compatible_unit("propositions-v43", {**row, **extra}, evidence)
 
 
 @pytest.mark.asyncio

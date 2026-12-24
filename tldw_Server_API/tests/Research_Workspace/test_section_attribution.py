@@ -55,6 +55,31 @@ def author_at(name, text, source, contexts):
     return module().contextual_author(name, start, start + len(text), text, contexts)
 
 
+def test_a_section_with_many_children_indexes_the_outline_once(monkeypatch):
+    pages = [f"# Topic {number}\n\nPolicy text." for number in range(1, 9)]
+    content, page_map = "\n\n".join(pages), []
+    for number, page in enumerate(pages, 1):
+        start = page_map[-1]["end_char"] + 2 if page_map else 0
+        page_map.append({"page_number": number, "start_char": start, "end_char": start + len(page)})
+    outline = {"source": "pdf_outline", "target_type": "page"}
+    nodes = [{**outline, "id": "book", "title": "Book", "level": 1, "target_start": 1}] + [
+        {**outline, "id": f"topic{number}", "title": f"Topic {number}", "parent_id": "book", "level": 2, "target_start": number}
+        for number in range(1, 9)
+    ]
+    section = {"node_id": "book", "source_id": "s", "media_id": 7, "navigation_version": "v", "start_char": 0, "end_char": len(content)}
+    snapshot = {"content": content, "nodes": nodes, "page_map": page_map, "navigation_version": "v"}
+    build, builds = module().navigation_span_resolver, []
+
+    def count(*args, **kwargs):
+        builds.append(1)
+        return build(*args, **kwargs)
+
+    monkeypatch.setattr(module(), "navigation_span_resolver", count)
+    contexts = module().build_section_attribution_contexts(section, snapshot)
+    assert [context["title"] for context in contexts] == [f"Topic {number}" for number in range(1, 9)]
+    assert len(builds) == 1
+
+
 def test_single_author_continues_after_a_processing_boundary_without_changing_source():
     section, snapshot = fixture(children=False)
     before = copy.deepcopy(snapshot)

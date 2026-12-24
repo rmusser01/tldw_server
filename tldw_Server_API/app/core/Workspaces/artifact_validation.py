@@ -1,6 +1,7 @@
 """Shared validation checks for generated workspace artifacts."""
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -241,7 +242,7 @@ def _check_section_citations(artifact: Mapping[str, Any]) -> None:
         findings = records(_as_mapping(receipt), "findings")
         numeric = {key for key, value in _walk_mapping(_as_mapping(receipt), ("evidence",)).items()
                    if isinstance(key, str) and key.isdecimal() and isinstance(value, Mapping)}
-        if section_references(str(text or "")) - allowed - numeric or any(
+        if section_references(str(text or ""), supplied) - allowed - numeric or any(
             _as_mapping(item).get("reason") in {"citation_not_resolved", "citation_source_changed_or_unresolved"}
             for item in findings
         ):
@@ -249,6 +250,12 @@ def _check_section_citations(artifact: Mapping[str, Any]) -> None:
 
     body = str(artifact.get("content") or "") + "\n"  # The last quote may end the text.
     all_ids: set[str] = set()
+    # Only text of the source. An indented list of numbers has no "[1]" on one line.
+    supplied = json.dumps([analysis.get("title"), [
+        [section.get("title"), section.get("attribution_contexts"),
+         [entry.get("quote") for batch in records(section, "batches") for entry in records(batch, "evidence")]]
+        for section in records(analysis, "sections")
+    ]], ensure_ascii=False, indent=0, default=str)
     for section in records(analysis, "sections"):
         local: set[str] = set()
         for batch in records(section, "batches"):

@@ -166,6 +166,15 @@ describe("saved citation support findings", () => {
     expect(verificationPresentation({ ...report(), ...patch }, text).status).not.toBe("supported")
   })
 
+  it.each(["[".repeat(50_000) + "\n", "[a".repeat(25_000) + "\n"])("reads a claim with many open brackets in linear time", open => {
+    const longText = `Funding increased. ${open}[E1.1.1]`
+    const finding = { ...report().findings[0], text: longText, end: Array.from(longText).length }
+    const started = performance.now()
+    const value = readClaimVerification({ ...report(), text_sha256: claimTextHash(longText), findings: [finding] }, longText)
+    expect(value?.verdict).toBe("supported")
+    expect(performance.now() - started).toBeLessThan(2_000)
+  })
+
   it("exports reasons, original verdict, coverage and evidence IDs without truth certification", () => {
     const value = { ...report(), verdict: "needs_revision", coverage: { ...report().coverage, supported: 0 }, findings: [{ ...report().findings[0], status: "unsupported", reason: "The citation does not support the named author." }] }
     const exported = renderClaimVerification(value, text)

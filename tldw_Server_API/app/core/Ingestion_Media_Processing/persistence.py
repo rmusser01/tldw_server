@@ -1468,6 +1468,7 @@ _SAFE_METADATA_ALLOWED_KEYS = frozenset(
         "page_count",
         "page_map",
         "page_map_content_hash",
+        "page_map_source_hash",
     }
 )
 
@@ -2826,7 +2827,8 @@ def _is_source_of_kept_item(
     digest, _ = _compute_source_hash_safe(source_file, temp_dir)
     original = db.get_media_file(result["db_id"], "original")
     media = get_media_by_id(db, result["db_id"]) or {}
-    known = original.get("checksum") if original else media.get("source_hash")
+    # An overlapping overwrite could leave another upload's file here, so the text's own source decides.
+    known = media.get("source_hash") or (original.get("checksum") if original else None)
     if original or known:
         return digest is not None and known == digest
     # Items saved before uploads recorded their hash: the same text is the best proof left.
@@ -2985,6 +2987,11 @@ async def store_original_files(
                 raise
             except QuotaExceededError:
                 _ensure_warnings_list(result).append("Original file not stored: storage quota exceeded")
+            except ConflictError:
+                _ensure_warnings_list(result).append(
+                    "A newer upload replaced this item's text, so this original file was not kept. "
+                    "To use this file instead, upload it again with overwrite turned on."
+                )
             except (StorageError, UserRegistrationException, *_PERSISTENCE_NONCRITICAL_EXCEPTIONS) as store_err:
                 reason = (
                     "Storage backend unavailable"

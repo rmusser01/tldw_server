@@ -147,6 +147,34 @@ async def test_rag_search_reads_sibling_passages_as_the_running_account(monkeypa
     assert all("77" in str(doc["metadata"]["title"]) for doc in out["documents"])
 
 
+async def test_rag_search_reports_a_source_that_could_not_be_searched(monkeypatch, tmp_path):
+    """An empty answer from a failed search must not look like a library without the subject."""
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+    from tldw_Server_API.app.core.RAG.exceptions import RAGDatabaseError
+    from tldw_Server_API.app.core.RAG.rag_service.database_retrievers import MultiDatabaseRetriever
+
+    path = tmp_path / "media.db"
+    database = MediaDatabase(db_path=str(path), client_id="t")
+    database.initialize_db()
+    database.close_connection()
+
+    async def failing(self, *args, **kwargs):
+        raise RAGDatabaseError("The index is damaged")
+
+    monkeypatch.setattr(DatabasePaths, "get_media_db_path", lambda user_id: path)
+    monkeypatch.setattr(MultiDatabaseRetriever, "retrieve", failing)
+
+    out = await search_adapter.run_rag_search_adapter(
+        {"query": "supervision bureau", "search_mode": "fts", "enable_reranking": False, "enable_cache": False,
+         "enable_generation": False},
+        {"user_id": "77"},
+    )
+
+    assert out["documents"] == []
+    assert out["errors"] == ["document_retrieval_failed"]
+
+
 async def test_semantic_cache_check_skips_a_query_too_long_for_the_embedding_model(monkeypatch, chroma_for):
     from tldw_Server_API.app.core.exceptions import EmbeddingInputError
 

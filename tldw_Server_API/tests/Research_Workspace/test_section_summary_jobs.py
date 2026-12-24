@@ -259,6 +259,14 @@ class Workspace:
         return copy.deepcopy(self.row)
 
 
+def delete_in_studio(workspace):
+    """Save what the web app saves when the reader deletes an output."""
+    row = workspace.row
+    row["review_state"] = "archived"
+    row["version_metadata"].setdefault("workspaceClient", {"schemaVersion": 1})["removedFromStudio"] = True
+    row["version"] += 1
+
+
 class Jobs:
     cancelled = False
     lease_id = None
@@ -972,16 +980,16 @@ def test_fixed_batch_checkpoint_keeps_existing_offsets_and_rejects_changed_sourc
 
     monkeypatch.setattr(mod, "build_section_attribution_contexts", lambda *_: [])
     source = "A report is due. " * 1500
-    snapshots = {1: {"content": source}}
+    snapshots = {1: {"content": source, "nodes": [], "page_map": []}}
     old = {"media_id": 1, "start_char": 0, "end_char": len(source), "batches": [
         {"start_char": 0, "end_char": 24000, "status": "completed", "evidence": [{"id": "E1.1.1"}]},
         {"start_char": 24000, "end_char": len(source), "status": "unread"},
     ]}
     saved = {"sections": [copy.deepcopy(old)], "fingerprint": "original"}
-    result = mod._initialize_section_analysis(saved, [old], "original", "summary", snapshots)
+    result = mod._initialize_section_analysis(saved, [old], ["original"], "summary", snapshots)
     assert result["sections"][0]["batches"] == old["batches"]
     with pytest.raises(ResearchWorkspaceOutputJobError, match="section_checkpoint_changed"):
-        mod._initialize_section_analysis(saved, [old], "changed", "summary", snapshots)
+        mod._initialize_section_analysis(saved, [old], ["changed"], "summary", snapshots)
 
 
 def test_passage_keeps_short_intro_separate_from_a_long_complete_sentence():
@@ -1666,7 +1674,7 @@ async def test_changed_section_checkpoint_returns_typed_terminal_failure_and_pre
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cancelled", [False, True], ids=["changed-checkpoint", "cancelled"])
+@pytest.mark.parametrize("cancelled", ["", "by-user", "deleted-output"], ids=["changed-checkpoint", "cancelled", "deleted"])
 async def test_research_section_job_terminalizes_through_real_worker_sdk(monkeypatch, tmp_path, cancelled):
     """Research jobs must use generic lease-fenced finalization without provider calls."""
     import asyncio
@@ -1700,8 +1708,10 @@ async def test_research_section_job_terminalizes_through_real_worker_sdk(monkeyp
 
     async def handler(job):
         sdk.stop()
-        if cancelled:
+        if cancelled == "by-user":
             manager.cancel_job(job["id"], expected_uuid=job["uuid"], reason="User cancellation")
+        elif cancelled:
+            delete_in_studio(workspace)
         return await output_jobs.process_research_workspace_output_payload(job=job, payload=payload,
             workspace_db=workspace, media_db=object(), user_id=1, job_manager=manager)
 
@@ -2961,6 +2971,122 @@ async def test_new_text_returns_an_accepted_output_to_draft_and_keeps_correction
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("deleted_after", ["queued", "portion", "claim check"])
+async def test_deleting_an_output_stops_its_job_and_the_output_stays_deleted(two_chapter_overview, monkeypatch, deleted_after):
+    mod, options, state = two_chapter_overview
+    workspace, chat = options["workspace_db"], mod.perform_chat_api_call_async
+    if deleted_after == "queued":
+        delete_in_studio(workspace)
+
+    async def delete_after_the_first_call(**kwargs):
+        response = await chat(**kwargs)
+        if len(state["calls"]) == 1 and deleted_after == "portion":
+            delete_in_studio(workspace)
+        return response
+
+    async def verify(text, evidence_by_id, *, chat_fn, **kwargs):
+        ask = {"messages_payload": [{"role": "user", "content": "Check"}]}
+        await chat_fn(**ask)
+        delete_in_studio(workspace)
+        await chat_fn(**ask)
+        raise AssertionError("A check was paid for after the output was deleted")
+
+    monkeypatch.setattr(mod, "perform_chat_api_call_async", delete_after_the_first_call)
+    if deleted_after == "claim check":
+        monkeypatch.setattr(mod, "verify_section_text", verify)
+    with pytest.raises(mod.SectionSummaryCancelled):
+        await mod.process_section_summary(**options)
+    assert len(state["calls"]) == {"queued": 0, "portion": 1, "claim check": 2}[deleted_after]
+    row = workspace.row
+    assert (row["review_state"], row["status"]) == ("archived", "failed")
+    assert row["version_metadata"]["workspaceClient"]["removedFromStudio"] is True
+    assert row["producer_metadata"]["job_status"] == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_unsaved_text_does_not_bring_a_deleted_output_back(two_chapter_overview, monkeypatch):
+    mod, options, state = two_chapter_overview
+    verify, chapter = mod.verify_section_text, "Agency A proposes reform [E1.1.1]."
+
+    async def delete_during_the_chapter_check(text, *args, **kwargs):
+        if text == chapter:  # The chapter is written, and its check comes before its first save.
+            delete_in_studio(options["workspace_db"])
+        return await verify(text, *args, **kwargs)
+
+    monkeypatch.setattr(mod, "verify_section_text", delete_during_the_chapter_check)
+    with pytest.raises(mod.SectionSummaryCancelled):
+        await mod.process_section_summary(**options)
+    assert options["workspace_db"].row["review_state"] == "archived"
+    assert saved_analysis(options)["sections"][0]["content"] == chapter
+
+
+@pytest.mark.asyncio
+async def test_failed_overview_rebuild_keeps_a_complete_output_complete(two_chapter_overview, monkeypatch):
+    mod, options, state = two_chapter_overview
+    state["overview"] = GOOD_OVERVIEW
+    await mod.process_section_summary(**options)
+    row, review = options["workspace_db"].row, {"status": "supported", "text": "Shorter.", "verification": {}}
+    saved_analysis(options)["brief_review"] = review
+    row["review_state"] = "accepted"
+    # An upgrade can change what the overview is built from.
+    monkeypatch.setattr(mod, "_OVERVIEW_GROUNDING", mod._OVERVIEW_GROUNDING + " Changed.")
+    monkeypatch.setattr(mod, "perform_chat_api_call_async", AsyncMock(side_effect=RuntimeError("provider down")))
+    result = await mod.process_section_summary(**options)
+    analysis = saved_analysis(options)
+    assert (row["status"], row["review_state"], result["partial"]) == ("complete", "accepted", True)
+    assert (analysis["synthesis"], analysis["brief_review"]) == (GOOD_OVERVIEW, review)
+    assert analysis["synthesis_error_code"] == "provider_failed" and analysis["synthesis_error"] in row["content"]
+
+
+@pytest.mark.asyncio
+async def test_lease_lost_after_the_last_call_does_not_save_the_old_workers_result(two_chapter_overview, monkeypatch):
+    from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerLeaseLost
+
+    mod, options, state = two_chapter_overview
+    state["overview"] = GOOD_OVERVIEW
+    jobs, workspace, write = options["job_manager"], options["workspace_db"], options["workspace_db"].update_workspace_artifact
+    jobs.lease_id = "mine"
+
+    def lose_the_lease_after_the_last_check(*args, **kwargs):
+        row = write(*args, **kwargs)
+        if "synthesis_verification" in saved_analysis(options):
+            jobs.lease_id = "theirs"
+        return row
+
+    workspace.update_workspace_artifact = lose_the_lease_after_the_last_check
+    monkeypatch.setattr(mod, "verify_section_text", AsyncMock(side_effect=lambda *args, **kwargs: {"findings": []}))
+    with pytest.raises(WorkerLeaseLost):
+        await mod.process_section_summary(**options, lease_id="mine")
+    assert "synthesis_verification" in saved_analysis(options)  # Only the final write was left.
+    assert workspace.row["status"] == "generating" and workspace.snapshots == []
+
+
+@pytest.mark.asyncio
+async def test_sections_of_one_source_share_one_outline_index_built_off_the_event_loop(two_chapter_overview, monkeypatch):
+    import threading
+
+    from tldw_Server_API.app.core.Research_Workspace import section_attribution
+
+    mod, options, _ = two_chapter_overview
+    build, build_contexts, builds, threads = mod.navigation_span_resolver, mod.build_section_attribution_contexts, [], set()
+
+    def count(*args, **kwargs):
+        builds.append(1)
+        return build(*args, **kwargs)
+
+    def record(*args, **kwargs):
+        threads.add(threading.get_ident())
+        return build_contexts(*args, **kwargs)
+
+    for owner in (mod, section_attribution):
+        monkeypatch.setattr(owner, "navigation_span_resolver", count)
+    monkeypatch.setattr(mod, "build_section_attribution_contexts", record)
+    await mod.process_section_summary(**options)
+    assert len(builds) == 2  # Once to load the two sections, once for their attribution.
+    assert threads and threading.get_ident() not in threads
+
+
+@pytest.mark.asyncio
 async def test_checkpoint_keeps_client_metadata_saved_during_the_run(two_chapter_overview):
     mod, options, state = two_chapter_overview
     state["overview"] = GOOD_OVERVIEW
@@ -3197,6 +3323,26 @@ def test_retry_that_never_starts_leaves_a_complete_output_complete():
             assert workspace.row["producer_metadata"]["error"] == error
 
 
+def test_submit_does_not_undo_a_failure_the_worker_already_saved():
+    """Another process can claim and fail the job before submit writes the job to the output."""
+    from tldw_Server_API.app.core.Research_Workspace import output_jobs as jobs
+
+    workspace = Workspace()
+    workspace.add_workspace_artifact = lambda workspace_id, row: workspace.row.update(row)
+
+    class Queue:
+        def create_job(self, *, payload, **kwargs):
+            jobs._mark_workspace_output_artifact_failed(
+                workspace_db=workspace, workspace_id="ws", artifact_id=payload["artifact_id"],
+                artifact_type="summary", job_id=8, error_code="navigation_changed")
+            return {"id": 8, "status": "queued"}
+
+    jobs.submit_research_workspace_output_job(
+        workspace_id="ws", request=request(), workspace_db=workspace, job_manager=Queue(), user_id=1)
+    assert workspace.row["status"] == "failed"
+    assert workspace.row["producer_metadata"]["error"] == "navigation_changed"
+
+
 def test_cancelling_a_queued_video_does_not_leave_it_pending():
     from tldw_Server_API.app.core.Research_Workspace.output_jobs import cancel_research_workspace_output_job
 
@@ -3249,6 +3395,50 @@ async def test_failed_account_lookup_marks_the_output_failed_with_a_public_code(
         await run()
     assert workspace.row["status"] == "failed"
     assert workspace.row["producer_metadata"]["error"] == "section_output_failed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code, retryable", [
+    ("invalid_provider_credentials", False), ("credential_scope_revoked", False),
+    ("credential_store_unavailable", True), ("model_not_allowed", False),
+])
+async def test_credential_failure_keeps_its_own_code_and_retries_only_an_outage(section_job, monkeypatch, code, retryable):
+    from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import ProviderOverridePolicyError
+
+    jobs, workspace, _, run = section_job
+    failure = (ProviderOverridePolicyError if code == "model_not_allowed" else ByokResolutionError)(code, "deepseek")
+    monkeypatch.setattr(jobs, "ProviderCredentialRuntime", lambda **kwargs: type(
+        "Runtime", (), {"resolve": AsyncMock(side_effect=failure), "close": AsyncMock()})())
+    with pytest.raises(ResearchWorkspaceOutputJobError, match=f"^{code}$") as error:
+        await run()
+    assert error.value.retryable is retryable
+    assert (workspace.row["status"], workspace.row["producer_metadata"]["error"]) == ("failed", code)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("requested, resumes", [(None, True), ("deepseek-reasoner", False)])
+async def test_output_saved_before_the_default_model_was_named_can_be_resumed(
+    section_job, two_chapter_overview, monkeypatch, requested, resumes,
+):
+    jobs, workspace, _, run = section_job
+    mod, options, state = two_chapter_overview
+    monkeypatch.setattr(jobs, "get_default_model_for_provider", lambda provider: "deepseek-chat")
+    monkeypatch.setattr(jobs, "mark_provider_credential_used", AsyncMock())
+    unnamed = options["settings"].model_copy(update={"provider": "deepseek", "model": None})
+    await mod.process_section_summary(**{**options, "settings": unnamed, "workspace_db": workspace})
+    options["workspace_db"], state["overview"] = workspace, GOOD_OVERVIEW
+    sections, calls = [item.model_dump() for item in unnamed.sections], len(state["calls"])
+    if not resumes:  # Naming another model is still a new output.
+        with pytest.raises(ResearchWorkspaceOutputJobError, match="^section_checkpoint_changed$"):
+            await run(sections=sections, model=requested)
+        return
+    assert (await run(sections=sections, model=requested))["partial"] is False
+    assert len(state["calls"]) == calls + 1  # Only the overview was missing.
+    # From here on the output belongs to the model that finished it.
+    monkeypatch.setattr(jobs, "get_default_model_for_provider", lambda provider: "deepseek-next")
+    with pytest.raises(ResearchWorkspaceOutputJobError, match="^section_checkpoint_changed$"):
+        await run(sections=sections, model=requested)
 
 
 @pytest.mark.asyncio

@@ -24,6 +24,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import stat
@@ -1241,11 +1242,21 @@ class ChatbookService:
         page_map = page_map_for_content(metadata, content)
         if not page_map:
             return {}
+        source_hash = metadata.get("page_map_source_hash")
         return {
             "page_count": len(page_map),
             "page_map": page_map,
             "page_map_content_hash": metadata["page_map_content_hash"],
+            # Names the PDF these pages belong to. Without it another edition's bookmarks could be used.
+            **({"page_map_source_hash": source_hash}
+               if isinstance(source_hash, str) and re.fullmatch(r"[0-9a-f]{64}", source_hash) else {}),
         }
+
+    @classmethod
+    def _same_page_locations(cls, left: Any, right: Any, content: str) -> bool:
+        """Compare the pages of one text. Items saved by older versions do not name their PDF."""
+        return cls._portable_media_metadata(left, content).get("page_map") == (
+            cls._portable_media_metadata(right, content).get("page_map"))
 
     def _normalize_transcript_row(self, row: dict[str, Any]) -> dict[str, Any]:
         """Normalize transcript row from Media DB helpers."""
@@ -1635,7 +1646,30 @@ class ChatbookService:
                         logger.warning("Could not clean up an unregistered restored media artifact.")
                 pointer_only += 1
                 status.warnings.append(f"Stored media artifact restore failed: {str(exc)}")
+            else:
+                if callable(list_files):
+                    self._drop_simultaneous_copy(
+                        media_db, storage, list_files(int(media_id)) or [], {row.get("id") for row in rows}, storage_path,
+                    )
         return restored, pointer_only
+
+    @staticmethod
+    def _drop_simultaneous_copy(
+        media_db: Any, storage: Any, rows: list[dict[str, Any]], known_ids: set[Any], storage_path: str,
+    ) -> None:
+        """Keep one copy when two imports of a pack stored the same file at the same time: the first one."""
+        own = next((row for row in rows if row.get("storage_path") == storage_path), None)
+        if own is None or not any(
+            row.get("id") not in known_ids and row["id"] < own["id"]
+            and (row.get("file_type"), row.get("checksum")) == (own.get("file_type"), own.get("checksum"))
+            for row in rows
+        ):
+            return
+        try:
+            media_db.soft_delete_media_file(own["id"], hard_delete=True)
+            asyncio.run(storage.delete(storage_path))
+        except Exception:  # noqa: BLE001 -- a second copy wastes space, but the import is complete.
+            logger.warning("Could not remove the second copy of a file that two imports stored at once.")
 
     def _holds_media_artifact(self, rows: list[dict[str, Any]], file_type: str, checksum: str) -> bool | None:
         """True when these bytes are stored, False when another file of this type is, None when neither is."""
@@ -1650,28 +1684,56 @@ class ChatbookService:
                     digest = hashlib.file_digest(stream, "sha256").hexdigest()
             if digest == checksum:
                 return True
-            other = other or (row.get("checksum") or digest) not in (None, checksum)
+            # The stored bytes come first: a file that was changed on disk is another file, not a missing one.
+            other = other or (digest or row.get("checksum")) not in (None, checksum)
         return False if other else None
+
+    def _bundled_media_files(self, extract_dir: Path, payload: dict[str, Any]) -> list[tuple[dict[str, Any], str | None]]:
+        """Pair each file that a pack item lists with its checksum, or with None when the archive lacks it."""
+        files: list[tuple[dict[str, Any], str | None]] = []
+        for item in payload.get("stored_artifacts") or []:
+            if not isinstance(item, dict) or not item.get("bundled"):
+                continue
+            source = self._safe_extracted_content_path(extract_dir, str(item.get("archive_path") or ""))
+            checksum = None
+            if source is not None and source.is_file():
+                with source.open("rb") as stream:
+                    checksum = hashlib.file_digest(stream, "sha256").hexdigest()
+            files.append((item, checksum))
+        return files
 
     def _media_import_artifacts_match(self, media_db: Any, media_id: int, extract_dir: Path, payload: dict[str, Any]) -> bool:
         """Reuse an import identity only while its bundled account-owned bytes still match."""
-        expected = [item for item in payload.get("stored_artifacts") or [] if isinstance(item, dict) and item.get("bundled")]
+        expected = self._bundled_media_files(extract_dir, payload)
         if not expected:
             return True
         list_files = getattr(media_db, "get_media_files", None)
-        if not callable(list_files):
-            return False
-        rows = list_files(media_id) or []
-        for item in expected:
-            source = self._safe_extracted_content_path(extract_dir, str(item.get("archive_path") or ""))
-            if source is None or not source.is_file():
-                return False
-            with source.open("rb") as stream:
-                checksum = hashlib.file_digest(stream, "sha256").hexdigest()
-            named = [row for row in rows if row.get("original_filename") == item.get("original_filename")]
-            if not self._holds_media_artifact(named, str(item.get("file_type") or "artifact"), checksum):
-                return False
-        return True
+        rows = (list_files(media_id) or []) if callable(list_files) else []
+        return all(
+            checksum and self._holds_media_artifact(
+                [row for row in rows if row.get("original_filename") == item.get("original_filename")],
+                str(item.get("file_type") or "artifact"), checksum,
+            )
+            for item, checksum in expected
+        )
+
+    def _media_import_lacks_a_file(self, media_db: Any, media_id: int, extract_dir: Path, payload: dict[str, Any]) -> bool:
+        """True when an earlier import could not store a file that this pack has. A replaced file is not lacking."""
+        list_files = getattr(media_db, "get_media_files", None)
+        rows = (list_files(media_id) or []) if callable(list_files) else []
+        return any(
+            checksum and self._holds_media_artifact(rows, str(item.get("file_type") or "artifact"), checksum) is None
+            for item, checksum in self._bundled_media_files(extract_dir, payload)
+        )
+
+    def _has_media_with_text(self, media_db: Any, content: str) -> bool:
+        """True when this user already has a document with exactly this text."""
+        execute = getattr(media_db, "execute_query", None)
+        return callable(execute) and execute(
+            "SELECT 1 AS found FROM Media WHERE content_hash = ? AND deleted = 0 AND type != 'email'"
+            " AND COALESCE(CAST(owner_user_id AS TEXT), client_id) = ? LIMIT 1",
+            (hashlib.sha256(content.encode()).hexdigest(), str(self.user_id_int)),
+        ).fetchone() is not None
 
     @staticmethod
     def _media_import_source(version: dict[str, Any] | None) -> dict[str, Any]:
@@ -1721,6 +1783,11 @@ class ChatbookService:
             if payload.get("transcripts"):
                 status.warnings.append("Media transcripts skipped: transcript restore API unavailable.")
             return
+        held: set[Any] = set()
+        if payload.get("transcripts") and callable(getattr(media_db, "execute_query", None)):
+            held = {row["idempotency_key"] for row in media_db.execute_query(
+                "SELECT idempotency_key FROM Transcripts WHERE media_id = ?", (int(media_id),)
+            ).fetchall()}
         for transcript in payload.get("transcripts") or []:
             if not isinstance(transcript, dict):
                 continue
@@ -1731,6 +1798,13 @@ class ChatbookService:
             )
             if not text:
                 continue
+            key = (
+                f"chatbook:{payload.get('uuid') or payload.get('id')}:"
+                f"{transcript.get('id') or hashlib.sha256(str(text).encode()).hexdigest()}"
+            )
+            if key in held:
+                # Imported before. The user may have corrected, replaced or deleted it since.
+                continue
             try:
                 upsert_transcript(
                     media_db,
@@ -1738,7 +1812,7 @@ class ChatbookService:
                     str(text),
                     str(transcript.get("whisper_model") or transcript.get("model") or "imported"),
                     created_at=transcript.get("created_at"),
-                    idempotency_key=f"chatbook:{payload.get('uuid') or payload.get('id')}:{transcript.get('id') or uuid4().hex}",
+                    idempotency_key=key,
                     set_as_latest=True,
                 )
             except Exception as exc:
@@ -8034,29 +8108,39 @@ class ChatbookService:
                     version = None
                     if self._owns_media(existing) and get_document_version is not None:
                         version = get_document_version(media_db, int(existing["id"]), include_content=True)
-                    if (
-                        media_id_map is not None
-                        and self._owns_media(existing)
+                    same_item = (
+                        self._owns_media(existing)
                         and payload.get("uuid")
                         and self._media_import_source(version).get("source_uuid") == payload["uuid"]
                         and version is not None and version.get("content") == (payload.get("content") or "")
-                        and self._portable_media_metadata(version.get("safe_metadata"), version["content"])
-                        == self._portable_media_metadata(payload.get("safe_metadata"), payload.get("content") or "")
-                        and self._media_import_artifacts_match(media_db, int(existing["id"]), extract_dir, payload)
-                    ):
-                        self._record_imported_media_ids(
-                            media_id_map, media_id_text, payload.get("uuid"), int(existing["id"])
-                        )
-                    status.skipped_items += 1
-                    continue
+                        and self._same_page_locations(
+                            version.get("safe_metadata"), payload.get("safe_metadata"), version["content"])
+                    )
+                    # An earlier import may have stopped before it stored every file: finish that one.
+                    if not (same_item and self._media_import_lacks_a_file(
+                        media_db, int(existing["id"]), extract_dir, payload
+                    )):
+                        if (
+                            same_item and media_id_map is not None
+                            and self._media_import_artifacts_match(media_db, int(existing["id"]), extract_dir, payload)
+                        ):
+                            self._record_imported_media_ids(
+                                media_id_map, media_id_text, payload.get("uuid"), int(existing["id"])
+                            )
+                        status.skipped_items += 1
+                        continue
                 if existing and conflict_resolution == ConflictResolution.RENAME:
                     media_title = self._renamed_import_title(media_title)
 
                 chunks = self._media_chunks_for_restore(payload)
+                media_type = payload.get("type") or payload.get("media_type") or "unknown"
+                # A document the user already has keeps its own address, date and version.
+                has_text = media_type != "email" and self._has_media_with_text(media_db, payload.get("content") or "")
                 new_media_id, _media_uuid, _message = media_db.add_media_with_keywords(
-                    url=payload.get("url"),
+                    url=None if has_text else payload.get("url"),
+                    touch_existing=False,
                     title=media_title,
-                    media_type=payload.get("type") or payload.get("media_type") or "unknown",
+                    media_type=media_type,
                     content=payload.get("content") or "",
                     keywords=payload.get("keywords") if isinstance(payload.get("keywords"), list) else [],
                     prompt=payload.get("prompt"),
@@ -8092,8 +8176,8 @@ class ChatbookService:
                 )
                 if (
                     not version or version.get("content") != (payload.get("content") or "")
-                    or self._portable_media_metadata(version.get("safe_metadata"), version["content"])
-                    != self._portable_media_metadata(payload.get("safe_metadata"), payload.get("content") or "")
+                    or not self._same_page_locations(
+                        version.get("safe_metadata"), payload.get("safe_metadata"), version["content"])
                 ):
                     status.failed_items += 1
                     if (
@@ -8102,6 +8186,11 @@ class ChatbookService:
                     ):
                         status.warnings.append(
                             f"Media {media_id_text} is in your trash. Restore it from the trash, then import this pack again."
+                        )
+                    elif restored_row is not None and not self._owns_media(restored_row):
+                        status.warnings.append(
+                            f"Media {media_id_text} could not be saved in your library: "
+                            "this database already holds the same document for another account."
                         )
                     else:
                         status.warnings.append(

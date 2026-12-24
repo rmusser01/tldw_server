@@ -1354,9 +1354,12 @@ export const useServerChatLoader = ({
                 })
                 if (!canCommitCurrentLoad() || streamingRef.current || processingRef.current ||
                   useStoreMessageOption.getState().historyId !== localHistoryId) return
+                const shown = useStoreMessageOption.getState().messages
+                const shownIds = new Set(shown.map(message => message.id))
                 const merged = reconcileServerChatMessages(
-                  useStoreMessageOption.getState().messages,
-                  formatToMessage(mirror.rows),
+                  shown,
+                  // Stored rows are sorted by time, so an unsaved turn keeps its place on screen instead.
+                  formatToMessage(mirror.rows.filter(row => row.serverMessageId || !shownIds.has(row.id))),
                   beforeMirror
                 ).map(message => {
                   const id = message.serverMessageId ? mirror.localIds.get(message.serverMessageId) : undefined

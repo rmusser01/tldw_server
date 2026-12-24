@@ -9,7 +9,7 @@ import json
 import re
 from collections import defaultdict
 from collections.abc import Iterable
-from typing import Any, Protocol
+from typing import Any, BinaryIO, Protocol
 
 from loguru import logger
 
@@ -23,6 +23,9 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import (
     list_document_structure_headings,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+from tldw_Server_API.app.core.DB_Management.media_db.repositories.document_versions_repository import (
+    DocumentVersionsRepository,
+)
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbLike
 from tldw_Server_API.app.core.DB_Management.media_db.section_paths import (
     chunk_section_path,
@@ -54,7 +57,7 @@ NAVIGATION_SOURCE_PRIORITY = (
     "transcript_segment",
     "chunk_metadata",
 )
-NAVIGATION_CACHE_VERSION = 5
+NAVIGATION_CACHE_VERSION = 6
 _WS_RE = re.compile(r"\s+")
 _MD_HEADING_LINE_RE = re.compile(
     r"(?m)^(?P<prefix>\s{0,3})(?P<marks>#{1,6})\s+(?P<title>[^\n#].*?)\s*$",
@@ -649,6 +652,28 @@ async def _extract_pdf_outline_nodes(
         logger.debug("Navigation source pdf_outline skipped: PyMuPDF unavailable")
         return []
 
+    # After a rollback, the stored file can be another edition than the one that the text came from.
+    metadata = _navigation_metadata(media)
+    source_hash = metadata.get("page_map_source_hash")
+    if metadata.get("page_map") and not source_hash:
+        # Older versions do not name their file. Trust the stored one only if no other text came after them.
+        try:
+            if DocumentVersionsRepository.from_legacy_db(db).has_other_text_since(
+                media_id, _get_media_text(media_id, media, db),
+            ):
+                return []
+        except DatabaseError:
+            logger.warning("Navigation source pdf_outline failed to check the document versions")
+            return []
+        source_hash = media.get("source_hash")
+
+    def read_outline(pdf_file: BinaryIO) -> list[Any]:
+        data = pdf_file.read()
+        if source_hash and hashlib.sha256(data).hexdigest() != source_hash:
+            logger.debug("Navigation source pdf_outline skipped: the original is not the file of this text")
+            return []
+        return _extract_pdf_outline(data)[0]
+
     try:
         pdf_file = await load_pdf_original(db, media_id, media)
     except OriginalLookupError:
@@ -666,7 +691,7 @@ async def _extract_pdf_outline_nodes(
 
     try:
         with pdf_file:
-            entries, _total_pages = await asyncio.to_thread(_extract_pdf_outline, pdf_file)
+            entries = await asyncio.to_thread(read_outline, pdf_file)
     except Exception:  # noqa: BLE001 - preserve optional source fallback on parser/backend failures
         logger.warning("Navigation source pdf_outline extraction failed")
         return []
@@ -1608,6 +1633,17 @@ def _build_navigation_content_cache_key(
     )
 
 
+def _navigation_metadata(media: dict[str, Any]) -> dict[str, Any]:
+    document = media.get("_navigation_document")
+    metadata = document.get("safe_metadata") if document else media.get("safe_metadata") or media.get("metadata")
+    if isinstance(metadata, str):
+        try:
+            metadata = json.loads(metadata)
+        except (TypeError, ValueError):
+            return {}
+    return metadata if isinstance(metadata, dict) else {}
+
+
 def get_media_page_map(
     media: dict[str, Any],
     content: str,
@@ -1616,14 +1652,7 @@ def get_media_page_map(
     """Read optional safe metadata without accepting malformed page locations."""
     if "_navigation_document" not in media and db is not None and media.get("id") is not None:
         media = load_navigation_document(media["id"], media, db)
-    document = media.get("_navigation_document")
-    metadata = document.get("safe_metadata") if document else media.get("safe_metadata") or media.get("metadata")
-    if isinstance(metadata, str):
-        try:
-            metadata = json.loads(metadata)
-        except (TypeError, ValueError):
-            return []
-    return page_map_for_content(metadata, content)
+    return page_map_for_content(_navigation_metadata(media), content)
 
 
 async def load_navigation_sections(media_id: int, db: MediaNavigationDb) -> dict[str, Any]:

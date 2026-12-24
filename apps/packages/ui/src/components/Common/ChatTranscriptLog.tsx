@@ -51,7 +51,8 @@ export const ChatTranscriptLog = ({ id, label, messages, isStreaming, stored = f
   useEffect(() => {
     const log = transcript.current
     if (stored || preserveScroll || !following.current || !log || !messages.length || log.contains(log.ownerDocument.activeElement)) return
-    log.scrollTo?.({ top: log.scrollHeight, behavior: smoothScrollBehavior() })
+    // Chromium ignores the wheel during a smooth scroll, and a reply restarts one with every chunk.
+    log.scrollTo?.({ top: log.scrollHeight, behavior: isStreaming ? "auto" : smoothScrollBehavior() })
   }, [messages, isStreaming, stored, preserveScroll])
 
   // Following only moves down, so moving up is the reader. A distance check alone

@@ -307,7 +307,7 @@ export const reconcileServerChatMessages = (
     const id = key(message)
     return id ? [[id, message] as const] : []
   }))
-  const hasServerGreeting = incoming.some(message => message.messageType === "character:greeting" || message.messageType === "greeting")
+  const isGreeting = (message: ChatMessage) => message.messageType === "character:greeting" || message.messageType === "greeting"
   const merged = incoming.map(remote => {
     const id = key(remote)
     const local = id ? localById.get(id) : undefined
@@ -323,31 +323,42 @@ export const reconcileServerChatMessages = (
       id: local.id || remote.id, serverMessageId: canonicalId(remote) || canonicalId(local) || undefined,
       serverMessageVersion: Math.max(localVersion, remoteVersion) || undefined }
   })
-  const mergedByKey = new Map(incoming.map((remote, index) => [key(remote), merged[index]]))
-  let floor = 0
-  for (const local of current) {
+  // The server row that shows a local message: the same one, the answer that holds
+  // it as an unchanged alternative, or the greeting that replaced a synthetic one.
+  const mergedByKey = new Map([
+    ...incoming.flatMap((remote, index) =>
+      (remote.isBot && remote.variants || []).map(variant => [key(variant), merged[index]] as const)),
+    ...incoming.map((remote, index) => [key(remote), merged[index]] as const)
+  ])
+  const serverGreeting = merged[incoming.findIndex(isGreeting)]
+  const shownBy = current.map(local => {
     const id = key(local)
-    if (id && incomingKeys.has(id)) {
-      floor = Math.max(floor, merged.indexOf(mergedByKey.get(id)!, floor) + 1)
-      continue
-    }
     // The mirror collapses saved alternatives into one visible answer. Do not
     // append an unchanged copy again; retain edits in any local variant.
-    if (local.isBot && isRepresentedVariant(local) && (local.variants || []).every(isRepresentedVariant)) continue
-    // A synthetic greeting is superseded only by an acknowledged server greeting.
-    if (!canonicalId(local) && (local.messageType === "character:greeting" || local.messageType === "greeting") &&
-      hasServerGreeting) continue
+    if (id && (incomingKeys.has(id) ||
+      (local.isBot && isRepresentedVariant(local) && (local.variants || []).every(isRepresentedVariant)))) return mergedByKey.get(id)
+    return !canonicalId(local) && isGreeting(local) ? serverGreeting : undefined
+  })
+  let floor = 0
+  current.forEach((local, localIndex) => {
+    const shown = shownBy[localIndex]
+    if (shown) {
+      floor = Math.max(floor, merged.indexOf(shown, floor) + 1)
+      return
+    }
     // Retained failed or unsaved turns belong at their original time. Insert
     // without sorting the canonical snapshot or guessing undated chronology.
-    // A slow browser clock must not lift them above server rows they followed.
+    // A wrong browser clock must not move them past server rows they followed or preceded.
+    const next = shownBy.slice(localIndex).find(Boolean)
+    const nextPosition = next ? merged.indexOf(next, floor) : -1
+    const ceiling = nextPosition < 0 ? merged.length : nextPosition
     const localCreatedAt = canonicalCreatedAt(local.createdAt)
     const position = localCreatedAt === undefined ? -1 : merged.findIndex((message, index) => {
       const createdAt = canonicalCreatedAt(message.createdAt)
       return index >= floor && createdAt !== undefined && createdAt > localCreatedAt
     })
-    if (position < 0) merged.push(local)
-    else merged.splice(position, 0, local)
-  }
+    merged.splice(position < 0 ? ceiling : Math.min(position, ceiling), 0, local)
+  })
   return merged
 }
 

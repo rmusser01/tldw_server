@@ -165,6 +165,38 @@ def test_char_section_keeps_explicit_end_when_no_child_is_truncated():
     assert resolve_navigation_span(node, [node], [], 100) == (4, 25)
 
 
+@pytest.mark.parametrize("heading, title, offset, trimmed", [
+    ("## Methods\n", "Methods", 0, True),
+    ("## 2. *Methods:* what we did >\n", "what we did", 0, True),
+    ("**Methods:**\n", "Methods", 0, True),
+    ("Methods\n", "Methods", -2, True),
+    # The outline is ambiguous: this is a place inside the heading, a byline or running text.
+    ("## Methods\n", "Methods", 1, False),
+    ("**Bea Example**\n", "Methods", 0, False),
+    ("Methods are described here.\n", "Methods", 0, False),
+])
+def test_char_section_ends_at_the_next_real_heading(heading, title, offset, trimmed):
+    """Older structure rows merged a title that comes back later, together with all that lies between."""
+    from tldw_Server_API.app.core.Media.page_provenance import resolve_navigation_span
+
+    content = f"# Results\nFirst text.\n\n{heading}Method text.\n\n# Results\nLast text."
+    start, last = content.index(heading) + offset, content.rindex("# Results")
+    nodes = [
+        {"id": "a", "title": "Results", "level": 1, "target_type": "char_range", "target_start": 0},
+        {"id": "b", "title": title, "level": 1, "target_type": "char_range", "target_start": start, "target_end": last},
+    ]
+
+    def first_section(stored_end):
+        nodes[0]["target_end"] = stored_end
+        return resolve_navigation_span(nodes[0], nodes, [], len(content), content=content)
+
+    assert first_section(len(content)) == (0, start if trimmed else len(content))
+    # These ends hold nothing of the next section, so a saved output of this range stays valid.
+    for own_end in (8, content.index(heading)):
+        assert first_section(own_end) == (0, own_end)
+    assert resolve_navigation_span(nodes[1], nodes, [], len(content), content=content) == (start, last)
+
+
 @pytest.mark.asyncio
 async def test_pdf_pages_survive_persistence_and_chunk_retrieval(tmp_path):
     import asyncio
@@ -206,6 +238,7 @@ async def test_pdf_pages_survive_persistence_and_chunk_retrieval(tmp_path):
                 metadata = json.loads(metadata)
             assert metadata["page_count"] == 2
             assert len(metadata["page_map"]) == 2
+            assert metadata["page_map_source_hash"] == hashlib.sha256(path.read_bytes()).hexdigest()
             retriever = MediaDBRetriever(
                 str(db_path),
                 user_id="1",

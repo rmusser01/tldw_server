@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from typing import Any, Dict
 
 import pytest
@@ -56,7 +57,9 @@ def test_google_stream_preserves_provider_response():
     assert "\"provider_response\"" in payload
 
 
-@pytest.mark.parametrize(("native", "shared"), [("COMPLETE", "stop"), ("MAX_TOKENS", "length"), ("ERROR", "ERROR")])
+@pytest.mark.parametrize(("native", "shared"), [
+    ("COMPLETE", "stop"), ("STOP_SEQUENCE", "stop"), ("MAX_TOKENS", "length"), ("ERROR", "ERROR"),
+])
 def test_cohere_preserves_provider_response(monkeypatch, native, shared):
     response_payload = {
         "generation_id": "cohere-1",
@@ -97,3 +100,41 @@ def test_cohere_preserves_provider_response(monkeypatch, native, shared):
     assert result["provider_response"]["extra_field"]["source"] == "cohere"
     # Callers look for "length" to tell a reply that was cut off.
     assert result["choices"][0]["finish_reason"] == shared
+
+
+@pytest.mark.parametrize(("native", "shared"), [
+    ("COMPLETE", "stop"), ("STOP_SEQUENCE", "stop"), ("MAX_TOKENS", "length"), ("ERROR", "ERROR"), (None, None),
+])
+def test_cohere_stream_says_why_it_ended(monkeypatch, native, shared):
+    end = {"is_finished": True, "event_type": "stream-end", "response": {"text": "hello"}}
+    if native:
+        end["finish_reason"] = native
+
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+
+        def iter_lines(self):
+            yield b'data: {"is_finished": false, "event_type": "text-generation", "text": "hello"}'
+            yield f"data: {json.dumps(end)}".encode()
+
+        def close(self):
+            return None
+
+    class FakeSession:
+        def post(self, *args, **kwargs):
+            return FakeResponse()
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr(chat_calls, "create_session_with_retries", lambda *args, **kwargs: FakeSession())
+    frames = list(_cohere_request(
+        input_data=[{"role": "user", "content": "hi"}], model="command-r", api_key="test-key", streaming=True,
+        app_config={"cohere_api": {"api_key": "test-key"}},
+    ))
+
+    assert [frame.strip() for frame in frames].count("data: [DONE]") == 1
+    choices = [json.loads(frame.split("data:", 1)[1])["choices"][0] for frame in frames[:-1]]
+    assert "".join(choice["delta"].get("content", "") for choice in choices) == "hello"
+    assert [choice["finish_reason"] for choice in choices if "finish_reason" in choice] == ([shared] if native else [])

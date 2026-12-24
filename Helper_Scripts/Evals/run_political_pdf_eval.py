@@ -27,6 +27,7 @@ if str(ROOT) not in sys.path:
 
 STAGES = ("source", "retrieval", "qa", "summary", "pack", "verification_regressions", "verification_calibration")
 SECRET_FIELD = re.compile(r"(?:api_?key|authorization|password|secret|credential|access_token|refresh_token|jwt)", re.I)
+SECRET_NAME = re.compile(r"(?:api_?key|password|secret|access_token|refresh_token)$", re.I)
 
 
 class UnsafeResume(ValueError):
@@ -492,9 +493,11 @@ class Runner:
         self.plan, self.config, self.directory = plan, plan["config"], directory
         self.fetch, self.resume, self.retry_operations = fetch, resume, set(retry_operations or ())
         self.events, self.lock = [], None
-        # Ordinary settings carry such names too (ACCESS_TOKEN_EXPIRE_MINUTES=30): a number or a word is no secret.
+        # Ordinary settings carry such names too (ACCESS_TOKEN_EXPIRE_MINUTES=30): a number or a word is no secret,
+        # unless the name itself ends in "password" or the like.
         self.secrets = [value for key, value in os.environ.items() if SECRET_FIELD.search(key)
-                        and (len(value) >= 16 or len(value) >= 8 and not value.isalpha() and not value.isdecimal())]
+                        and (len(value) >= 16 or len(value) >= 8 and not value.isalpha() and not value.isdecimal()
+                             or SECRET_NAME.search(key) and len(value) >= 4 and value.lower() not in {"true", "false"})]
         self.headers = {}
         for setting, header in (("api_key_env", "X-API-KEY"), ("jwt_env", "Authorization")):
             name = self.config["api"].get(setting)
@@ -532,26 +535,7 @@ class Runner:
             if manifest.exists():
                 if not self.resume or json.loads(manifest.read_text()) != self.recorded(self.plan):
                     raise ValueError("Existing run identity differs; use the original config/revision and resume")
-                journal = self.directory / "attempts.jsonl"
-                self.events = [json.loads(line) for line in journal.read_text().splitlines()] if journal.exists() else []
-                pairs = {}
-                for event in self.events:
-                    if event.get("schema_version") != 1 or type(event.get("attempt")) is not int or event["attempt"] < 1:
-                        raise ValueError("Malformed run journal")
-                    pair = (event["operation_id"], event["attempt"])
-                    if event.get("event") == "started" and pair not in pairs:
-                        pairs[pair] = "started"
-                    elif event.get("event") == "finished" and pairs.get(pair) == "started":
-                        pairs[pair] = "finished"
-                    else:
-                        raise ValueError("Malformed run journal event sequence")
-                    for key in ("request_path", "response_path", "artifact_path"):
-                        if key in event:
-                            target = (self.directory / event[key]).resolve()
-                            if not target.is_relative_to(self.directory.resolve()) or not target.is_file():
-                                raise ValueError("Invalid saved evidence path")
-                            if event.get("sha256", {}).get(key, digest(target.read_bytes())) != digest(target.read_bytes()):
-                                raise ValueError(f"Saved evidence changed after it was recorded: {event[key]}")
+                self.load_journal()
             else:
                 if self.resume:
                     raise ValueError("Cannot resume a missing manifest")
@@ -563,6 +547,29 @@ class Runner:
             self.lock.close()
             raise
         return self
+
+    def load_journal(self) -> None:
+        """Read the recorded attempts, and refuse evidence that changed afterwards."""
+        journal = self.directory / "attempts.jsonl"
+        self.events = [json.loads(line) for line in journal.read_text().splitlines()] if journal.exists() else []
+        pairs = {}
+        for event in self.events:
+            if event.get("schema_version") != 1 or type(event.get("attempt")) is not int or event["attempt"] < 1:
+                raise ValueError("Malformed run journal")
+            pair = (event["operation_id"], event["attempt"])
+            if event.get("event") == "started" and pair not in pairs:
+                pairs[pair] = "started"
+            elif event.get("event") == "finished" and pairs.get(pair) == "started":
+                pairs[pair] = "finished"
+            else:
+                raise ValueError("Malformed run journal event sequence")
+            for key in ("request_path", "response_path", "artifact_path"):
+                if key in event:
+                    target = (self.directory / event[key]).resolve()
+                    if not target.is_relative_to(self.directory.resolve()) or not target.is_file():
+                        raise ValueError("Invalid saved evidence path")
+                    if event.get("sha256", {}).get(key, digest(target.read_bytes())) != digest(target.read_bytes()):
+                        raise ValueError(f"Saved evidence changed after it was recorded: {event[key]}")
 
     def __exit__(self, *_):
         self.lock.close()
@@ -604,6 +611,10 @@ class Runner:
         if not path.is_relative_to(self.directory.resolve()):
             raise ValueError("Evidence path escaped the run directory")
         return json.loads(path.read_text())["body"]
+
+    def latest(self, *operations: str) -> dict | None:
+        """Return the newest entry of the operations that supply a later one."""
+        return next((row for row in reversed(self.events) if row["operation_id"] in operations), None)
 
     def position(self, event: dict) -> int:
         """Return where the journal holds an attempt."""
@@ -872,19 +883,20 @@ class Runner:
                     checks=lambda report, submitted=body, frozen=case: calibration_metrics(report, submitted, frozen)))
         return results
 
-    def _answer_headings(self, operation: str, passages: list[dict]) -> str:
+    def _answer_headings(self, operation: str, passages: list[dict], after: dict | None) -> str:
         """Resolve attribution with exactly the passage vocabulary of the next request."""
         event = self.request(
             operation, "qa_source", "POST", "/api/v1/research-workspace/citations/context",
             body=self.answer_locators(passages),
             checks=lambda data: {"passed": isinstance(data, dict) and isinstance(data.get("context"), str)
                                  and len(data["context"]) <= 16_000},
+            after=after,
         )
         if event["outcome"] != "completed":
             raise UnsafeResume("Could not resolve canonical answer headings. No answer request submitted.")
         return self.body(event)["context"]
 
-    def _plan_brief(self, body: dict, metadata: dict, evidence: dict, question: str) -> tuple[dict, list]:
+    def _plan_brief(self, body: dict, metadata: dict, evidence: dict, question: str, after: dict | None) -> tuple[dict, list]:
         """Journal selection before generation. Only exact extracts can enter the outline."""
         from tldw_Server_API.app.core.Research_Workspace.source_briefs import evidence_plan, planning_prompt
 
@@ -902,7 +914,7 @@ class Runner:
         operation = "qa-plan:{model_key}:{case_id}:{context}".format(**metadata)
         event = self.request(operation, "qa_plan", "POST", "/api/v1/chat/completions",
             body={**body, "messages": [{"role": "user", "content": prompt}]}, metadata=metadata,
-            context_evidence=evidence, checks=lambda data: {"passed": bool(checked_plan(data))})
+            context_evidence=evidence, checks=lambda data: {"passed": bool(checked_plan(data))}, after=after)
         if event["outcome"] == "unknown":
             raise UnsafeResume("Unknown planning outcome. Review the journal before continuing.")
         return event, checked_plan(self.body(event)) if event["outcome"] == "completed" else []
@@ -993,15 +1005,17 @@ class Runner:
             focused_coverage_check,
         )
         pages = [page["pdf_page"] for page in case["source_pages"]]
+        mode = self.config["qa"].get("retrieval_mode", self.config["retrieval"]["modes"][0])
+        inputs = [f"retrieval:{case['id']}:{mode}"] if context == "retrieved" else []
         strict = self.config.get("verification", {}).get("required", False)
         if strict:
             passages, pages = self.canonical_qa_passages(case, context)
             source = "\n\n".join(row["text"] for row in passages)
+            inputs += ["qa-source-enrollment", "qa-source-version", "qa-source-navigation"]
         elif context == "reference_pages":
             with pymupdf.open(self.config["source"]["path"]) as pdf:
                 source = "\n\n".join(f"Physical PDF page {page}:\n{pdf[page - 1].get_text()}" for page in pages)
         else:
-            mode = self.config["qa"].get("retrieval_mode", self.config["retrieval"]["modes"][0])
             retrieval = self.retrieve(case, mode)
             if retrieval["outcome"] != "completed" or not retrieval["checks"].get("source_scope_valid"):
                 raise UnsafeResume("Retrieval failed or escaped the owned source; no QA request submitted")
@@ -1012,9 +1026,13 @@ class Runner:
             raise ValueError("No evidence text is available; no QA request submitted")
         if len(source) > BATCH_CHARS:
             raise ValueError("QA context exceeds the production extraction budget; no paid request submitted")
+        # An answer belongs to what it read: each step repeats when the one before it was retried.
+        after = self.latest(*inputs)
         instruction = "Answer this question using only the supplied evidence: " + case["question"]
         if strict:
-            headings = self._answer_headings(f"qa-headings:{case['id']}:{context}", passages)
+            operation = f"qa-headings:{case['id']}:{context}"
+            headings = self._answer_headings(operation, passages, after)
+            after = self.latest(operation)
             prompt, _ = build_section_extraction_prompt(
                 case["id"],
                 instruction,
@@ -1049,9 +1067,9 @@ class Runner:
                 fingerprint = digest(encoded([self.config["source"]["sha256"], self.config.get("workspace_id"),
                                               case["id"], case["question"], context, evidence]))
                 if frozen is None:
-                    event, plan = self._plan_brief(body, metadata, evidence, case["question"])
+                    after, plan = self._plan_brief(body, metadata, evidence, case["question"], after)
                     if results is not None:
-                        results.append(event)
+                        results.append(after)
                 else:
                     from tldw_Server_API.app.core.Research_Workspace.source_briefs import evidence_plan
 
@@ -1072,7 +1090,8 @@ class Runner:
                     passages = [row for row in passages if row["id"] in selected]
                     if len(passages) != len(evidence["passages"]):
                         operation = "qa-brief-headings:{model_key}:{case_id}:{context}".format(**metadata)
-                        headings = self._answer_headings(operation, passages)
+                        headings = self._answer_headings(operation, passages, after)
+                        after = self.latest(operation)
                         evidence["headings"] = headings
                     evidence["passages"] = passages
                     prompt = candidate_prompt(case["question"], plan, sources, spans=spans) + "\n" + headings
@@ -1087,7 +1106,7 @@ class Runner:
         if outline_only:
             raise ValueError("Only strict retrieved short requests can be frozen")
         return self.request(f"qa:{model['key']}:{case['id']}:{context}", "qa", "POST", "/api/v1/chat/completions", body=body,
-            metadata=metadata, context_evidence=evidence,
+            metadata=metadata, context_evidence=evidence, after=after,
             checks=lambda payload: completion_checks(payload, passages, case["question"], strict=strict,
                                                      outline=evidence.get("outline")))
 

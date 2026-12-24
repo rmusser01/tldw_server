@@ -1459,8 +1459,8 @@ export const SidepanelForm = ({
     sttSettings,
     dictationModeOverride,
     dictationAutoFallbackEnabled: Boolean(dictationAutoFallbackEnabled),
-    onTranscript: (text) => {
-      const nextMessage = appendDictationTranscript(form.values.message, text)
+    onTranscript: (text, session) => {
+      const nextMessage = appendDictationTranscript(form.values.message, text, session)
       form.setFieldValue("message", nextMessage)
     }
   })

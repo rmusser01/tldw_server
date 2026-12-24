@@ -1,4 +1,7 @@
 """Native PDF column order must be repaired before normalization and page indexing."""
+from importlib.util import module_from_spec, spec_from_file_location
+from unittest.mock import Mock
+
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
@@ -53,8 +56,9 @@ def test_column_order_requires_prose_continuity(data):
     assert pdf.restore_column_order(data) == data["text"]
 
 
+@pytest.mark.parametrize("error", [KeyError("origin"), pdf.pymupdf.mupdf.FzErrorFormat("damaged page")])
 @pytest.mark.parametrize("step", ["restore_column_order", "restore_table_references", "normalize_pdf_text_for_storage"])
-def test_a_failed_clean_up_step_keeps_the_text_of_the_pdf(tmp_path, monkeypatch, step):
+def test_a_failed_clean_up_step_keeps_the_text_of_the_pdf(tmp_path, monkeypatch, step, error):
     path = tmp_path / "book.pdf"
     with pdf.pymupdf.open() as doc:
         doc.new_page()
@@ -63,7 +67,7 @@ def test_a_failed_clean_up_step_keeps_the_text_of_the_pdf(tmp_path, monkeypatch,
     pages = [{"metadata": {"page_number": n}, "text": f"Text of page {n}."} for n in (1, 2)]
 
     def fail(*_args):
-        raise KeyError("origin")
+        raise error
 
     monkeypatch.setattr(pdf.pymupdf4llm, "to_markdown", lambda *a, **kw: pages)
     monkeypatch.setattr(pdf, step, fail)
@@ -74,6 +78,19 @@ def test_a_failed_clean_up_step_keeps_the_text_of_the_pdf(tmp_path, monkeypatch,
     assert result["content"] == "Text of page 1.\n\nText of page 2."
     assert [page["page_number"] for page in result["metadata"]["page_map"]] == [1, 2]
     assert result["status"] == "Warning" and len(result["warnings"]) == 1
+
+
+@pytest.mark.parametrize("error_base", [None, Mock()])
+def test_the_library_loads_when_mupdf_has_no_error_class_of_its_own(monkeypatch, error_base):
+    monkeypatch.setattr(pdf.pymupdf, "mupdf", Mock(FzErrorBase=error_base))
+    spec = spec_from_file_location(pdf.__package__ + ".without_mupdf_errors", pdf.__file__)
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    with pytest.raises(ZeroDivisionError):
+        try:
+            raise ZeroDivisionError
+        except module._PDF_NONCRITICAL_EXCEPTIONS:
+            pass
 
 
 def test_inverted_prose_is_repaired_before_citation_offsets(tmp_path, monkeypatch):

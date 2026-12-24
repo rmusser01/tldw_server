@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
-from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+from tldw_Server_API.app.core.DB_Management.media_db.errors import ConflictError, DatabaseError
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbLike
 
 
@@ -60,7 +60,9 @@ class MediaFilesRepository:
                 if replace_original:
                     if file_type != "original":
                         raise ValueError("Only original files can replace a retained original")
-                    self._lock_media(conn, media_id)
+                    source_hash = self._lock_media(conn, media_id)
+                    if checksum and source_hash and checksum != source_hash:
+                        raise ConflictError("A newer upload replaced the text of this file")
                 db._execute_with_connection(conn, sql, tuple(data.values()))
                 with suppress(Exception):
                     db._log_sync_event(
@@ -77,17 +79,21 @@ class MediaFilesRepository:
                     )
                 if replace_original:
                     self._retire_older_originals(conn, media_id)
+        except ConflictError:
+            raise
         except Exception as exc:
             raise DatabaseError(f"Failed to insert MediaFile: {exc}") from exc  # noqa: TRY003
         return new_uuid
 
-    def _lock_media(self, conn: Any, media_id: int) -> None:
+    def _lock_media(self, conn: Any, media_id: int) -> str | None:
+        """Lock the item, and return the hash of the file that its text came from."""
         # SQLite's outer transaction already holds its writer lock. On PostgreSQL
         # lock the parent before allocating the next id, even on the first upload.
+        query = "SELECT source_hash FROM Media WHERE id = ?"
         if self.session.backend_type == BackendType.POSTGRESQL:
-            self.session._fetchall_with_connection(
-                conn, "SELECT id FROM Media WHERE id = ? FOR UPDATE", (media_id,),
-            )
+            query += " FOR UPDATE"
+        row = self.session._fetchone_with_connection(conn, query, (media_id,))
+        return row["source_hash"] if row else None
 
     def _retire_older_originals(self, conn: Any, media_id: int) -> int | None:
         """Hide older readable versions, retaining their rows until byte cleanup succeeds."""

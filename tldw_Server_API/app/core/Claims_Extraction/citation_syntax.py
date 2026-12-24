@@ -86,14 +86,26 @@ def qa_copy_key(text: str, ids: list[str]) -> tuple[str, tuple[str, ...]] | None
     return (body, tuple(ids)) if body else None
 
 
-def section_references(text: str) -> set[str]:
-    """Collect literal evidence references, including malformed and passage-only IDs."""
+def bracket_groups(text: str) -> set[str]:
+    """Collect what stands in brackets, without its spaces: "[8, 9]" and "[8,9]" are the same marker."""
+    return {"".join(group.split()) for group in _BRACKET.findall(text)}
+
+
+def section_references(text: str, source: str = "") -> set[str]:
+    """Collect literal evidence references, including malformed and passage-only IDs.
+
+    A small number in brackets can be a shortened ID or the source's own note marker.
+    It is a marker only if the supplied source has the same bracket.
+    """
+    markers = bracket_groups(source)
     # Prose can say "E15 fuel" or "grade E4", so an ID outside brackets needs its dots.
     references = set(re.findall(r"\bE\d+(?:\.\d+)+\b", text))
     for group in _BRACKET.findall(text):
-        # Section evidence IDs are dotted, so "[12]" or "[2015]" is the source's own note or year.
-        # Beside an ID, a number is a shortened ID: "[E1.1.1, 2]".
-        if all(token.strip().isdecimal() for token in group.split(",")):
+        # "[2015]" is a year. Beside an ID, every number is a shortened ID: "[E1.1.1, 2]".
+        numbers = "".join(group.split())
+        if all(token.isdecimal() for token in numbers.split(",")):
+            if numbers not in markers:
+                references.update(token for token in numbers.split(",") if re.fullmatch(r"[1-9]\d{0,2}", token))
             continue
         for token in extract_citation_ids(f"[{group}]"):
             if re.match(r"[EP]\d", token) or token.isdecimal():

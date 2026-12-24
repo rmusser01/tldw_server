@@ -40,6 +40,11 @@ LATEST_SOURCE_METADATA = """
 """
 
 
+def _page_map_part(metadata: dict[str, Any]) -> dict[str, Any]:
+    """The page locations, with the hash of their text and, except in older versions, of the PDF they came from."""
+    return {key: value for key, value in metadata.items() if key.startswith("page_map")}
+
+
 class DocumentVersionsRepository:
     """Repository for document version persistence and lookup."""
 
@@ -89,8 +94,18 @@ class DocumentVersionsRepository:
             return safe_metadata
         if not isinstance(source, dict) or source.get("page_map_content_hash") != content_hash:
             return safe_metadata
-        metadata.update({key: source[key] for key in ("page_map", "page_map_content_hash") if key in source})
-        return json.dumps(metadata, ensure_ascii=False)
+        other = {key: value for key, value in metadata.items() if not key.startswith("page_map")}
+        return json.dumps({**other, **_page_map_part(source)}, ensure_ascii=False)
+
+    def has_other_text_since(self, media_id: int, content: str) -> bool:
+        """Tell whether another text, deleted or not, followed the first version with this one."""
+        row = self.session.execute_query(
+            """SELECT 1 AS found FROM DocumentVersions WHERE media_id = ? AND content <> ? AND version_number > (
+                   SELECT MIN(version_number) FROM DocumentVersions WHERE media_id = ? AND content = ?
+               ) LIMIT 1""",
+            (media_id, content, media_id, content),
+        ).fetchone()
+        return row is not None
 
     def create(
         self,
@@ -341,7 +356,7 @@ class DocumentVersionsRepository:
             merged = dict(existing) if isinstance(existing, dict) else {}
             if metadata is not None and not merge:
                 # The page locations describe the text, not the metadata that a user replaces.
-                merged = {key: merged[key] for key in ("page_map", "page_map_content_hash") if key in merged}
+                merged = _page_map_part(merged)
             if metadata is not None:
                 merged.update(metadata)
             try:

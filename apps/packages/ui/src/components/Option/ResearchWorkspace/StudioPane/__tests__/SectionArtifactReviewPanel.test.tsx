@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { GeneratedArtifact } from "@/types/workspace"
 import { getSectionReviewTarget, renderSectionReviewExport } from "@/utils/section-artifact-review"
 import { claimTextHash } from "@/utils/claim-verification"
-import { SectionArtifactReviewPanel } from "../SectionArtifactReviewPanel"
+import { discardSectionReviewDrafts, SectionArtifactReviewPanel } from "../SectionArtifactReviewPanel"
 
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (_key: string, fallback: string) => fallback }) }))
 vi.mock("@/utils/download-blob", () => ({ downloadBlob: vi.fn() }))
@@ -39,6 +39,31 @@ describe("section review controls", () => {
     fireEvent.click(screen.getByRole("button", { name: "Discard changes" }))
     expect(correction()).toHaveValue("")
     expect(correction()).toHaveFocus()
+    expect(leavePage()).toBe(false)
+  })
+
+  it("warns when kept corrections were typed for text that has since been regenerated", () => {
+    const stale = "The original target changed. Check this retained correction against the latest draft before saving."
+    const view = render(panel())
+    fireEvent.change(correction(), { target: { value: "Typed for the old text" } })
+    expect(screen.queryByText(stale)).toBeNull()
+    view.unmount()
+    const regenerated: GeneratedArtifact = { ...artifact, data: { sectionAnalysis: {
+      ...artifact.data!.sectionAnalysis as object, synthesis: "Regenerated overview" } } }
+    render(<SectionArtifactReviewPanel artifact={regenerated} target={getSectionReviewTarget(regenerated, "overview")!} onSave={vi.fn()} onSaved={vi.fn()} />)
+    expect(correction()).toHaveValue("Typed for the old text")
+    expect(screen.getByText(stale)).toBeInTheDocument()
+    fireEvent.change(correction(), { target: { value: "Still editing" } })
+    expect(screen.getByText(stale)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Discard changes" }))
+    expect(screen.queryByText(stale)).toBeNull()
+  })
+
+  it("stops warning about corrections to a deleted output", () => {
+    const view = render(panel())
+    fireEvent.change(correction(), { target: { value: "For a deleted output" } })
+    view.unmount()
+    discardSectionReviewDrafts(artifact.id)
     expect(leavePage()).toBe(false)
   })
 

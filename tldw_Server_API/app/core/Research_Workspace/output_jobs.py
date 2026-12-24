@@ -36,6 +36,7 @@ from tldw_Server_API.app.core.exceptions import (
 from tldw_Server_API.app.core.File_Artifacts.adapters.image_adapter import ImageAdapter
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerLeaseLost
+from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
 from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import capture_provider_override_call_snapshot
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
     ProviderCredentialRuntime,
@@ -411,6 +412,35 @@ def _cleanup_research_workspace_created_outputs_for_user(
         logger.warning("Failed to clean up research workspace created outputs: user_id={}", user_id)
 
 
+def record_output_job_failure(
+    exc: Exception, *, job: dict[str, Any], payload: dict[str, Any], workspace_db: Any, job_manager: JobManager,
+) -> ResearchWorkspaceOutputJobError:
+    """Mark the job's output failed and return the public error. Raise if another worker now holds the job."""
+    from tldw_Server_API.app.core.Research_Workspace.section_summaries import error_origin
+
+    job_id, lease_id = _validated_research_workspace_output_job_id(job), job.get("lease_id")
+    artifact_type = str(payload.get("artifact_type") or "").strip()
+    if isinstance(exc, ResearchWorkspaceOutputJobError):
+        job_error = exc
+    elif isinstance(exc, ByokResolutionError):
+        # Only an outage can pass on its own. The rest needs a change to the account or its settings.
+        code = str(getattr(exc, "policy_code", None) or exc.code)
+        job_error = ResearchWorkspaceOutputJobError(code, retryable=code == "credential_store_unavailable")
+    else:
+        logger.error("Research workspace output job failed: job_id={} error={}", job_id, error_origin(exc))
+        media_output = artifact_type in {"video_overview", "infographic"}
+        job_error = ResearchWorkspaceOutputJobError(
+            "research_workspace_output_failed" if media_output else "section_output_failed", retryable=True)
+    if lease_id and (job_manager.get_job(job_id) or {}).get("lease_id") != lease_id:
+        raise WorkerLeaseLost("Another worker holds this output job") from exc
+    _try_mark_workspace_output_artifact_failed(
+        workspace_db=workspace_db, workspace_id=str(payload.get("workspace_id") or "").strip(),
+        artifact_id=str(payload.get("artifact_id") or "").strip(),
+        artifact_type=artifact_type, job_id=job_id, error_code=job_error.public_code,
+    )
+    return job_error
+
+
 async def process_research_workspace_output_payload(
     *,
     job: dict[str, Any],
@@ -441,7 +471,6 @@ async def process_research_workspace_output_payload(
     if artifact_type in {"summary", "compare_sources", "report"}:
         from tldw_Server_API.app.core.Research_Workspace.section_summaries import (
             SectionSummaryCancelled,
-            error_origin,
             process_section_summary,
         )
         runtime = None
@@ -477,18 +506,8 @@ async def process_research_workspace_output_payload(
         except WorkerLeaseLost:
             raise
         except Exception as exc:
-            if isinstance(exc, ResearchWorkspaceOutputJobError):
-                job_error = exc
-            else:
-                logger.error("Section output job failed: job_id={} error={}", job_id, error_origin(exc))
-                job_error = ResearchWorkspaceOutputJobError("section_output_failed", retryable=True)
-            lease_id = job.get("lease_id")
-            if lease_id and (job_manager.get_job(job_id) or {}).get("lease_id") != lease_id:
-                raise WorkerLeaseLost("Another worker holds this section job") from exc
-            _try_mark_workspace_output_artifact_failed(
-                workspace_db=workspace_db, workspace_id=workspace_id, artifact_id=artifact_id,
-                artifact_type=artifact_type, job_id=job_id, error_code=job_error.public_code,
-            )
+            job_error = record_output_job_failure(
+                exc, job=job, payload=normalized_payload, workspace_db=workspace_db, job_manager=job_manager)
             if job_error is exc:
                 raise
             raise job_error from exc
@@ -1131,14 +1150,20 @@ def submit_research_workspace_output_job(
             status_code=503,
         ) from exc
     if request.artifact_type in {"summary", "compare_sources", "report"}:
-        _update_workspace_output_artifact(workspace_db=workspace_db, workspace_id=workspace_id, artifact_id=artifact_id,
-            updates=lambda row: {
+
+        def submitted(row: dict[str, Any]) -> dict[str, Any]:
+            if (row.get("producer_metadata") or {}).get("job_id") == int(job["id"]):
+                return {}  # A worker already started this job and may have finished it.
+            return {
                 "status": unfinished_status(row, "generating"),
                 "producer_metadata": {
                     "origin": "research_workspace_output_job", "job_id": int(job["id"]), "artifact_type": request.artifact_type,
                     "source_ids": request.source_ids, "settings": request.settings.model_dump(exclude_none=True),
                 },
-            })
+            }
+
+        _update_workspace_output_artifact(
+            workspace_db=workspace_db, workspace_id=workspace_id, artifact_id=artifact_id, updates=submitted)
     return ResearchWorkspaceOutputSubmitResponse(
         job_id=int(job["id"]),
         status=_public_job_status(job.get("status")),

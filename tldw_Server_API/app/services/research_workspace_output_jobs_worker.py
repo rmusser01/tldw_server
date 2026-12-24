@@ -24,6 +24,7 @@ from tldw_Server_API.app.core.Research_Workspace.output_jobs import (
     RESEARCH_WORKSPACE_OUTPUT_JOB_TYPE,
     normalize_research_workspace_output_payload,
     process_research_workspace_output_payload,
+    record_output_job_failure,
     research_workspace_output_jobs_queue,
 )
 
@@ -63,6 +64,7 @@ async def process_research_workspace_output_job(
 
     user_id = resolve_research_workspace_output_job_user_id(job, payload)
     workspace_db = await open_research_workspace_output_notes_db(user_id)
+    media_db = None
     try:
         with managed_media_database(
             "research_workspace_output_worker",
@@ -78,6 +80,11 @@ async def process_research_workspace_output_job(
                 job_manager=job_manager,
                 progress=progress,
             )
+    except Exception as exc:
+        if media_db is not None:
+            raise  # The generator already recorded its own failure.
+        raise record_output_job_failure(
+            exc, job=job, payload=payload, workspace_db=workspace_db, job_manager=job_manager) from exc
     finally:
         close_research_workspace_output_notes_db(workspace_db)
 

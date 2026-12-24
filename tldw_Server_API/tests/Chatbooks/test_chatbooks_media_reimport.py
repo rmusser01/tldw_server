@@ -1,8 +1,10 @@
 """Importing a pack never changes a document the user already had, and repeating it adds nothing."""
 
+import asyncio
 import hashlib
 import io
 import json
+import threading
 import zipfile
 from pathlib import Path
 
@@ -10,6 +12,7 @@ import pytest
 
 from tldw_Server_API.app.core import Storage
 from tldw_Server_API.app.core.Chatbooks.chatbook_models import ChatbookVersion, ConflictResolution, ContentType
+from tldw_Server_API.app.core.DB_Management.media_db.api import get_latest_transcription
 from tldw_Server_API.app.core.DB_Management.media_db.legacy_transcripts import upsert_transcript
 from tldw_Server_API.tests.Chatbooks.test_chatbooks_retry_identity import stores  # noqa: F401 -- fixture
 
@@ -169,4 +172,123 @@ async def test_one_archived_file_is_stored_once(stores, blobs):  # noqa: F811 --
     okay, message, result = await load(destination, selection, out.getvalue())
 
     assert not okay and "listed more than once" in str(result), message
+    assert len([path for path in (blobs / "202").rglob("*") if path.is_file()]) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_pack_changes_no_field_of_a_document_the_user_had(stores, blobs):  # noqa: F811 -- fixture
+    source, destination = stores
+    own = await add_document(destination, 202, "My document", OWN_FILE)
+    db = destination._get_media_db()
+    before = dict(db.execute_query("SELECT * FROM Media WHERE id = ?", (own,)).fetchone())
+    media_id, _, _ = source._get_media_db().add_media_with_keywords(
+        url="https://pack.example/other", title="Pack", media_type="document", content="Exact PDF text",
+        keywords=["pack"], owner_user_id=101,
+    )
+
+    okay, message, result = await load(destination, *await pack(source, media_id))
+
+    assert okay, message
+    assert result["id_maps"]["media"][str(media_id)] == own
+    assert dict(db.execute_query("SELECT * FROM Media WHERE id = ?", (own,)).fetchone()) == before
+
+
+@pytest.mark.asyncio
+async def test_importing_a_pack_again_keeps_a_corrected_transcript(stores, blobs):  # noqa: F811 -- fixture
+    source, destination = stores
+    media_id = await add_document(source, 101, "Pack", transcript="Pack transcript")
+    selection, archive = await pack(source, media_id)
+    _, _, result = await load(destination, selection, archive)
+    imported, db = result["id_maps"]["media"][str(media_id)], destination._get_media_db()
+    assert get_latest_transcription(db, imported) == "Pack transcript"
+    upsert_transcript(db, imported, "Corrected transcript", "manual", set_as_latest=True)
+
+    okay, message, _ = await load(destination, selection, archive)
+
+    assert okay, message
+    assert get_latest_transcription(db, imported) == "Corrected transcript"
+    rows = db.execute_query("SELECT transcription FROM Transcripts WHERE media_id = ? ORDER BY id", (imported,))
+    assert [row["transcription"] for row in rows.fetchall()] == ["Pack transcript", "Corrected transcript"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("conflict", [ConflictResolution.SKIP, ConflictResolution.RENAME])
+async def test_importing_again_repairs_a_file_that_was_not_stored(stores, blobs, monkeypatch, conflict):  # noqa: F811 -- fixture
+    source, destination = stores
+    media_id = await add_document(source, 101, "Pack", PACK_FILE)
+    selection, archive = await pack(source, media_id)
+
+    async def full_disk(self, *_args, **_kwargs):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(Storage.get_storage_backend()), "store", full_disk)
+        okay, _, _ = await load(destination, selection, archive, conflict)
+        assert not okay
+
+    okay, message, result = await load(destination, selection, archive, conflict)
+
+    assert okay, message
+    assert await served(destination, result["id_maps"]["media"][str(media_id)]) == PACK_FILE
+    # The next one has nothing left to do.
+    _, message, _ = await load(destination, selection, archive, ConflictResolution.SKIP)
+    assert "skipped" in message
+
+
+@pytest.mark.asyncio
+async def test_skipping_keeps_a_file_the_user_replaced(stores, blobs):  # noqa: F811 -- fixture
+    source, destination = stores
+    media_id = await add_document(source, 101, "Pack", PACK_FILE)
+    selection, archive = await pack(source, media_id)
+    _, _, result = await load(destination, selection, archive)
+    imported, db = result["id_maps"]["media"][str(media_id)], destination._get_media_db()
+    key = await Storage.get_storage_backend().store("202", imported, "own.pdf", OWN_FILE, "application/pdf")
+    db.execute_query("UPDATE MediaFiles SET storage_path = ?, checksum = ? WHERE media_id = ?",
+                     (key, hashlib.sha256(OWN_FILE).hexdigest(), imported), commit=True)
+
+    _, message, _ = await load(destination, selection, archive, ConflictResolution.SKIP)
+
+    assert "skipped" in message
+    assert await served(destination, imported) == OWN_FILE
+
+
+@pytest.mark.asyncio
+async def test_a_document_that_cannot_be_saved_for_this_user_says_so(stores, blobs):  # noqa: F811 -- fixture
+    source, destination = stores
+    await add_document(destination, 303, "Somebody else's")
+    selection, archive = await pack(source, await add_document(source, 101, "Pack", PACK_FILE))
+
+    okay, message, result = await load(destination, selection, archive)
+
+    assert not okay
+    assert "could not be saved in your library" in message + str(result)
+
+
+@pytest.mark.asyncio
+async def test_two_imports_at_once_store_a_file_once(stores, blobs, monkeypatch):  # noqa: F811 -- fixture
+    source, destination = stores
+    media_id = await add_document(source, 101, "Pack", PACK_FILE)
+    selection, archive = await pack(source, media_id)
+    target = destination.import_dir / "pack.chatbook"
+    target.write_bytes(archive)
+    destination._get_media_db()
+    backend, both_checked = type(Storage.get_storage_backend()), threading.Barrier(2, timeout=60)
+    store = backend.store
+
+    async def store_together(self, *args, **kwargs):
+        both_checked.wait()
+        return await store(self, *args, **kwargs)
+
+    monkeypatch.setattr(backend, "store", store_together)
+
+    results = await asyncio.gather(*(
+        destination.import_chatbook(str(target), content_selections=selection, prefix_imported=False, async_mode=False,
+                                    conflict_resolution=ConflictResolution.RENAME)
+        for _ in range(2)
+    ))
+
+    assert all(okay for okay, _, _ in results), results
+    imported = {result["id_maps"]["media"][str(media_id)] for _, _, result in results}
+    assert len(imported) == 1
+    assert len(destination._get_media_db().get_media_files(imported.pop(), include_deleted=True)) == 1
     assert len([path for path in (blobs / "202").rglob("*") if path.is_file()]) == 1

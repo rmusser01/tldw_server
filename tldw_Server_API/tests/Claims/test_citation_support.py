@@ -2376,13 +2376,16 @@ async def test_question_cannot_excuse_a_failed_local_check():
     "[" * 50_000 + "\nfoo [P1]", "[a" * 25_000 + "\nfoo [P1]", "[P1] " + "[a" * 25_000,
     "# H" + "\n" * 50_000 + "Body text here [P1]", "# H" + "\n " * 25_000 + "Body text here [P1]",
     "*a " * 5_000 + "[P1]", "**a _b " * 2_000 + "[P1]", "The rule" + " " * 50_000 + "applies [P1]",
+    # Counts that the figure check compares with the source's own count.
+    "The number is 1" + ",234" * 3_000 + " people [P1]", "123 " * 5_000 + "people [P1]", ("10 people " * 55 + "wait. ") * 100 + "[P1]",
+    " ".join(f"{i} people" for i in range(10, 5_000)) + " [P1]", " ".join(f"At {i} people wait." for i in range(10, 5_000)) + " [P1]",
 ])
 def test_untrusted_text_is_parsed_in_linear_time(text):
     """Each of these inputs took between one second and half a minute."""
     import time
 
     from tldw_Server_API.app.core.Claims_Extraction import citation_support as support
-    from tldw_Server_API.app.core.Claims_Extraction.claims_engine import _literal_anchors
+    from tldw_Server_API.app.core.Claims_Extraction.claims_engine import Document, _literal_anchors
 
     started = time.process_time()
     for unit in support._units(text, 256):
@@ -2390,6 +2393,8 @@ def test_untrusted_text_is_parsed_in_linear_time(text):
         support._independent_claims(unit["text"])
         _literal_anchors(unit["text"], support.NEGATION_TERM)
     support._measure_text(text)
+    support._qualification_failures(text, [Document(id="P1", content="At 9999999 people wait.", metadata={}, score=0.0)])
+    support._qualification_failures("At 12 people wait.", [Document(id="P1", content=text, metadata={}, score=0.0)])
     assert time.process_time() - started < 0.5
 
 
@@ -2441,10 +2446,12 @@ async def test_annotated_page_must_match_the_pages_of_the_cited_text(location, s
     ("Pay grades E4 through E6 rise [E1.1.1].", {"E1.1.1"}),
     ("See E9.9.9 for the rule [E1.1.1].", {"E1.1.1", "E9.9.9"}),
     ("The rule applies [E15].", {"E15"}),
-    # A source's own note marker or year.
-    ("The board agreed in May [12] [E1.1.1].", {"E1.1.1"}),
-    ("The board agreed in May [E1.1.1][12, 13] [2015].", {"E1.1.1"}),
+    # A source's own note marker, or a year.
+    ("The board agreed on [7] [E1.1.1].", {"E1.1.1"}),
+    ("The board agreed on [E1.1.1][8, 9] [2015] [0].", {"E1.1.1"}),
     # An invented, shortened or misspelled ID.
+    ("The board agreed [1].", {"1"}),
+    ("The board agreed on [E1.1.1][8] [7, 9].", {"E1.1.1", "7", "8", "9"}),
     ("The rule applies [E1.1.1, P3] [7].", {"E1.1.1", "P3"}),
     ("The rule applies [E1.1.1, 2].", {"E1.1.1", "2"}),
     ("The rule applies [E1.1.1-2] [E12] [P7, 8].", {"E1.1.1-2", "E12", "P7", "8", "E1.1.1"}),
@@ -2453,7 +2460,7 @@ async def test_annotated_page_must_match_the_pages_of_the_cited_text(location, s
 def test_words_and_note_markers_are_not_evidence_ids(text, expected):
     from tldw_Server_API.app.core.Claims_Extraction.citation_syntax import section_references
 
-    assert section_references(text) == expected
+    assert section_references(text, "The board agreed on [7] in 1998, and on [8,9] in May.") == expected
 
 
 @pytest.mark.parametrize("newline", ["\n", "\r\n"])
@@ -2484,6 +2491,12 @@ async def _status(claim, source, propositions=None):
     ("The program started in 2001.", "The program started in 2010 and ended in 2015.", "in 2010"),
     ("The panel met on March 31.", "The panel met on March 13.", "March 13"),
     ("Rest for 150 minutes.", "Rest for 15 minutes and 40 seconds.", "15 minutes"),
+    ("The plan covers 3,000 people, but not every town.", "The plan covers 30,000 people.", "30,000 people"),
+    ("The plan covers 1,350 people.", "The plan covers 13\u202f500 people.", "13 500 people"),
+    # Other numbers and other units of time in the passage do not explain the figure.
+    ("The plan covers 3,000 people.", "The plan covers 30,000 people. It runs in 100 towns.", "30,000 people"),
+    ("In 2010 the rule covered 45 states.", "The review takes a year. In 2010 the rule covered 54 states.", "54 states"),
+    ("The plan covers 3,000 people.", "The budget is $5 million. The plan would cover about 30,000 people.", "30,000 people"),
 ])
 @pytest.mark.asyncio
 async def test_a_miscopied_figure_fails_even_if_the_judge_approves(claim, source, quoted):
@@ -2514,6 +2527,57 @@ async def test_a_miscopied_figure_fails_even_if_the_judge_approves(claim, source
     ("The passage does not say that 3,000 people joined.", "The plan covers 30,000 people."),
     # Different things.
     ("The plan covers 3,000 schools.", "The plan covers 30,000 people."),
+    # Thousands set apart by a space, a no-break, thin or narrow no-break space, a point or an apostrophe.
+    *((f"The plan covers {claimed} people.", f"The plan covers {given} people. The plan covers 1,854 people.")
+      for given in ("1 254", "1\u00a0254", "1\u2009254", "1\u202f254", "1.254", "1’254") for claimed in ("1,254", "1 254")),
+    ("On May 5 200 people came.", "On May 5, 200 people came. On May 6 200 people came."),
+    ("At gate 5 200 people came.", "At gate 5, 200 people came. At gate 6 200 people came."),
+    # The source gives the amount in words, in another unit or in short form.
+    ("The review takes 12 months.", "The review takes a year. The appeal takes 18 months."),
+    ("The review takes 12 months.", "The review takes a year. If appealed, it is longer: The review takes 18 months."),
+    ("The review takes 12 months.", "The review runs from January to December. The appeal takes 18 months."),
+    ("The review, unlike the appeal, takes 12 months.",
+     "The review runs from January to December. The appeal, by contrast, takes 18 months."),
+    ("The break lasts 30 minutes.", "The break lasts half an hour. Lunch lasts 20 minutes."),
+    ("The break lasts 30 minutes.", "The break lasts half an hour. At first the break lasted 20 minutes. The break lasts 20 minutes at night."),
+    ("The flight takes 90 minutes.", "The flight takes an hour and a half. Boarding takes 60 minutes."),
+    ("The grant lasts 18 months.", "The grant lasts 1.5 years. Reports are due every 12 months."),
+    ("The grant lasts 18 months.", "The grant lasts 1.5 years. In the pilot: The grant lasts 12 months."),
+    ("Reply within 24 hours.", "Reply within a day. Appeals take 14 hours."),
+    ("It takes 36 hours.", "It takes a day and a half. The rest takes 16 hours."),
+    ("The review takes 90 days.", "The review takes a quarter. The appeal takes 30 days or 60 days."),
+    ("The plan covers 150 people.", "The plan covers one hundred fifty people. A pilot covered 250 people."),
+    ("The plan covers 150 people.", "The plan covers one hundred fifty people. At first: The plan covers 250 people."),
+    ("The plan covers 150 people.", "One hundred fifty is the limit now. The plan covers 250 people."),
+    ("In all 120 people attended.", "One hundred and twenty people attended. 20 people spoke."),
+    ("The plan adds 24 offices.", "The plan adds two dozen offices. Abroad: The plan adds 34 offices."),
+    ("He had 40 allies.", "He had two score allies and 30 allies abroad."),
+    ("The rule covers 25 states.", "The rule covers a quarter of the 100 states. A draft said: The rule covers 35 states."),
+    ("The city has 1,254,000 residents.", "The city has 1.254 million residents. By day: The city has 1,854,000 residents."),
+    ("The city has 1,254,000 residents.", "The city has 1.254m residents. By day: The city has 1,854,000 residents."),
+    ("In 2019 the office opened.", "The office opened in FY19. In 2009 it was planned."),
+    ("He had 40 allies.", "He had two score allies. Abroad: He had 30 allies."),
+    ("The program ended in 2015.", "The program ran from 2010-15. In 2010 it had two offices."),
+    ("The program began in 2019.", "The program began (’19) with one office. A memo says: The program began in 2009."),
+    ("The deadline is March 15.", "The deadline is two weeks after March 1."),
+    ("The vote is on March 18.", "The vote is on March 11. It was put off by a week."),
+    # Hedged, averaged, totalled or rounded.
+    ("The exam takes about 45 minutes.", "The exam takes 42 minutes."),
+    ("The exam takes 45 minutes.", "The exam takes 43 minutes."),
+    ("About 25 countries joined.", "23 countries joined."),
+    ("Nearly 75 members voted.", "In all, 72 members voted."),
+    ("On average 22 people came.", "20 people came on Monday and 24 people came on Tuesday."),
+    ("In total 45 people attended.", "11 people came on Monday, 15 people on Tuesday and 19 people on Wednesday."),
+    ("The plan opened 45 offices.", "The plan opened 15 offices, then 10 in 2020, then 20."),
+    ("The three regions have 64 schools.", "The north has 21 schools, the south 19 schools and the west 24 schools."),
+    ("The event lasts 12 days.", "The event lasts 11 days and a last evening."),
+    ("The review takes 36 months.", "The review takes 3 years. In the pilot: The review takes 26 months."),
+    # Only the start of the sentence is the same.
+    ("On March 31, the panel met.", "The panel met at the end of March. On March 13, the board resigned."),
+    ("In 2001, the panel met.", "The panel met in the first year of the century. In 2010, the board resigned."),
+    # A number that names something is not a count.
+    ("Chapter 10 argues for a new office.", "This chapter argues for a new office. Chapter 16 argues for a new office."),
+    ("The trial had 13 patients.", "The trial had a baker's dozen of COVID-19 patients."),
 ])
 @pytest.mark.asyncio
 async def test_a_figure_that_can_follow_from_the_source_stays_with_the_judge(claim, source):
@@ -2535,6 +2599,10 @@ async def test_a_quote_matches_its_pdf_text_despite_typography(evidence):
     ("The CBO says that the o\ufb03ce overspends.", "The CBO says that the office overspends", True),
     ("The CBO says that the infor-\nmation is old.", "The CBO says that the information is old", True),
     ("The CBO says that the well-\nknown plan is old.", "The CBO says that the well-known plan is old", True),
+    ("The CBO says that the infor\u00ad\nmation is old.", "The CBO says that the information is old", True),
+    ("The CBO says that the infor\u00admation is old.", "The CBO says that the information is old", True),
+    ("The CBO says that the infor\u00ad mation is old.", "The CBO says that the infor-mation is old", True),
+    ("The CBO says that the plan ran 2010\u00ad2015.", "The CBO says that the plan ran 20102015", False),
     ("The CBO says that the “plan” ran 2010–2015.", 'The CBO says that the "plan" ran 2010-2015', True),
     ("The CBO says that the plan is old.", "The CBO says that the plan is new", False),
     ("The CBO says that the plan ran 2010–2015.", "The CBO says that the plan ran 2010-2016", False),
@@ -2597,3 +2665,41 @@ def test_saved_decisions_are_rechecked_only_where_a_rule_changed(claim, current)
     evidence = {"E1.1.1": {"text": "The plan covers 30,000 people."}}
     assert compatible_finding("propositions-v43", claim, evidence) is current
     assert compatible_finding(SUPPORT_PROTOCOL, claim, evidence)
+
+
+_FIGURE_REASON = "Failed checks: The cited text says “30,000 people”, not “3,000 people”."
+_SPEAKER_REASON = "Failed checks: No cited quote attributes this statement to CBO."
+
+
+@pytest.mark.parametrize(("version", "claim", "source", "refusal", "current"), [
+    # The narrower figure rule lifts one of its refusals and repeats the other.
+    (44, "The plan covers 3,000 people.", "Plans cover 30,000 people in 10 towns.", _FIGURE_REASON, False),
+    (44, "The plan covers 3,000 people.", "The plan covers 30,000 people.", _FIGURE_REASON, True),
+    # An approval of a wrong figure is checked again. A refusal stays a refusal.
+    (43, "The plan covers 3,000 people.", "The plan covers 30,000 people.", "", False),
+    (43, "The plan covers 3,000 people.", "The plan covers 30,000 people.", "The plan is older.", True),
+    # Reading typography alike can lift a refusal that compared a quote word for word.
+    *((version, "Close the port.", f"Close the {word}.", f"Failed checks: {reason}.", False)
+      for version in (42, 43) for word in ("port’s gate", "of\ufb01ce", "infor-\nmation", "infor\u00ad\nmation") for reason in (
+          "No separate cited evidence for listed measure: closing the port",
+          "Separate the inferred effect from the cited action: closing the port",
+          "Limit the absence claim to the cited passages or cite an explicit disclaimer",
+          "No cited quote attributes this statement to CBO", "Cite the passage assigning this action to CBO: close the port")),
+    (43, "Close the port’s gate.", "Close the port.", _SPEAKER_REASON, False),
+    (44, "Close the port.", "Close the infor\u00ad\nmation desk.", _SPEAKER_REASON, False),
+    # Nothing that changed can lift these.
+    (44, "Close the port.", "Close the port’s gate.", _SPEAKER_REASON, True),
+    (43, "Close the port.", "Close the port.", _SPEAKER_REASON, True),
+    (43, "Close the port.", "Close the port’s gate.", "Failed checks: scope_preserved, " + _SPEAKER_REASON[15:], True),
+    (43, "Close the port.", "Close the port’s gate.", "The passage is about a gate.", True),
+    # An approval.
+    (43, "Close the port.", "Close the port’s gate.", "", True),
+    (44, "Close the port.", "Close the infor\u00ad\nmation desk.", "", True),
+])
+def test_only_a_refusal_that_a_new_rule_can_lift_is_checked_again(version, claim, source, refusal, current):
+    from tldw_Server_API.app.core.Claims_Extraction.citation_protocol import SUPPORT_PROTOCOL, compatible_finding
+
+    evidence = {"E1.1.1": {"text": source}}
+    text = f"{claim} [E1.1.1]"
+    assert compatible_finding(f"propositions-v{version}", text, evidence, refusal=refusal) is current
+    assert compatible_finding(SUPPORT_PROTOCOL, text, evidence, refusal=refusal)

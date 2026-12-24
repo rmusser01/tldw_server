@@ -502,12 +502,6 @@ async def agentic_rag_pipeline(
                 media_type=None,
                 allowed_media_ids=allowed_media_ids,
             )
-            if not fallback_docs and fb_cfg.fts_level == "chunk":
-                # The chunk index has no titles. A source can still match by its title.
-                fb_cfg.fts_level = "media"
-                fallback_docs = await fb_retriever.retrieve(
-                    query=effective_query, media_type=None, allowed_media_ids=allowed_media_ids,
-                )
             if fallback_docs:
                 docs = fallback_docs
                 source_failures.discard(DataSource.MEDIA_DB)

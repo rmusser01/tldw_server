@@ -1017,12 +1017,16 @@ it.each(['submit fails', 'saved job is gone'])('leaves a completed output comple
     io.output.mockResolvedValue({ job_id: 41, status: 'completed', artifact: row });
     io.submit.mockRejectedValue(new Error('The server is busy.'));
   } else io.output.mockRejectedValue(Object.assign(new Error('Job not found'), { status: 404 }));
-  const hook = renderHook(() => useArtifactGeneration(deps()));
+  const dependencies = deps();
+  const hook = renderHook(() => useArtifactGeneration(dependencies));
   await act(async () => { await hook.result.current.handleGenerateOutput('summary', {
     mode: 'replace', targetArtifactId: original.id, regenerateCompleted: true
   }); });
-  expect(io.state.generatedArtifacts[0]).toMatchObject({ status: 'completed', content: 'Finished report',
-    errorMessage: expect.stringContaining(reason === 'submit fails' ? 'The server is busy.' : 'status is temporarily unavailable') });
+  expect(io.state.generatedArtifacts[0]).toMatchObject({ status: 'completed', content: 'Finished report' });
+  // An error on a completed output would hide its version history.
+  expect(io.state.generatedArtifacts[0].errorMessage).toBeFalsy();
+  expect(reason === 'submit fails' ? dependencies.messageApi.error : dependencies.messageApi.warning).toHaveBeenCalledWith(
+    expect.stringContaining(reason === 'submit fails' ? 'The server is busy.' : 'status is temporarily unavailable'));
 });
 
 it.each(['failed', 'cancelled'])('reports a %s retry that left the completed output unchanged', async jobStatus => {
@@ -1044,8 +1048,8 @@ it.each(['failed', 'cancelled'])('reports a %s retry that left the completed out
   await act(async () => { await hook.result.current.handleGenerateOutput('summary', {
     mode: 'replace', targetArtifactId: original.id, regenerateCompleted: true
   }); });
-  expect(io.state.generatedArtifacts[0]).toMatchObject({ status: 'completed', content: 'Finished report',
-    errorMessage: expect.stringContaining('this output is unchanged') });
+  expect(io.state.generatedArtifacts[0]).toMatchObject({ status: 'completed', content: 'Finished report' });
+  expect(io.state.generatedArtifacts[0].errorMessage).toBeFalsy();
   expect(dependencies.messageApi.success).not.toHaveBeenCalled();
   expect(dependencies.messageApi.warning).toHaveBeenCalledWith(expect.stringContaining('this output is unchanged'));
 });
@@ -1070,7 +1074,8 @@ it.each([['Finished report', 'completed'], ['New first chapter', 'failed']])('ca
   }); });
   await waitFor(() => expect(io.state.generatedArtifacts[0].workspaceArtifactVersion).toBe(3));
   await act(async () => { hook.result.current.handleCancelGeneration(); await pending; });
-  expect(io.state.generatedArtifacts[0]).toMatchObject({ status, content, errorMessage: expect.stringMatching(/cancel/i) });
+  expect(io.state.generatedArtifacts[0]).toMatchObject({ status, content });
+  expect(io.state.generatedArtifacts[0].errorMessage).toEqual(status === 'completed' ? undefined : expect.stringMatching(/cancel/i));
 });
 
 it('writes each saved checkpoint once, checks a hidden page less often, and shows the result as soon as the page is visible', async () => {

@@ -119,4 +119,25 @@ describe("structural overview chapter coverage", () => {
   it.each([["E9.8.7", "E2.1.1"], ["E2.1.1", "E9.8.7"]])("handles either registered ID order %s %s", (first, second) => {
     expect(coverage(`Both propose reform [${first}] [${second}]`).cited_sections).toBe(2)
   })
+
+  it.each([
+    ["open", "[".repeat(50_000)],
+    ["closed once", "[".repeat(50_000) + "]"],
+    ["open links", "[a](".repeat(12_000)],
+    ["open images", "![".repeat(25_000)],
+    ["open runs", "[a] [".repeat(10_000)]
+  ])("reads many brackets at once and keeps the other lines: %s", (_name, brackets) => {
+    const started = performance.now()
+    expect(coverage(`Both propose reforms [E9.8.7] [E2.1.1].\n\n${brackets}`).complete).toBe(true)
+    // Reading to the end of the line again for each bracket takes over 10 seconds.
+    expect(performance.now() - started).toBeLessThan(3_000)
+  })
+
+  it.each([
+    ["Both propose [reforms [E9.8.7] [E2.1.1].", 0],
+    ["Both [read more](https://example.test/a) propose reforms [E9.8.7] [E2.1.1].", 2],
+    ["Both [open propose reforms\n[E9.8.7] [E2.1.1].", 2]
+  ])("reads links and unclosed brackets beside citations: %s", (text, cited) => {
+    expect(coverage(text).cited_sections).toBe(cited)
+  })
 })

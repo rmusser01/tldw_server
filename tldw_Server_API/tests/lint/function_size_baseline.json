@@ -460,9 +460,9 @@
     "reason": null
   },
   "tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.PDF_Processing_Lib:process_pdf": {
-    "lines": 884,
+    "lines": 878,
     "params": 27,
-    "reason": "TASK-15505: records where each PDF page starts in the saved text, for page citations"
+    "reason": null
   },
   "tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib:process_single_video": {
     "lines": 446,
@@ -630,7 +630,7 @@
     "reason": "moved from tldw_Server_API.app.core.AuthNZ.byok_runtime:resolve_byok_credentials (TASK-13950.17); TASK-2294.3.2 adds explicit authoritative_scope and fail-closed validation without changing the 12 legacy parameters; retain the security checks rather than hiding typed authority in kwargs."
   },
   "tldw_Server_API.app.core.RAG.rag_service.agentic_chunker:agentic_rag_pipeline": {
-    "lines": 854,
+    "lines": 848,
     "params": 39,
     "reason": "TASK-15505.63: the fallback search also matches titles, which the chunk index does not hold; retrieval stays bound to the owning principal"
   },
@@ -665,7 +665,7 @@
     "reason": null
   },
   "tldw_Server_API.app.core.Research_Workspace.section_summaries:process_section_summary": {
-    "lines": 444,
+    "lines": 454,
     "params": 10,
     "reason": "TASK-15505: one resumable section run, with its checkpoints, retries and cancellation in order"
   },

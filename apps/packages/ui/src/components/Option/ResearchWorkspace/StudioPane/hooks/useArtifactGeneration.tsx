@@ -4015,7 +4015,8 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
         })
 
         const completed: GeneratedArtifact = { ...artifact, status: result.partial ? "failed" : "completed",
-          errorMessage: result.recoveryMessage || (result.partial ? INCOMPLETE_SECTIONS_MESSAGE : undefined),
+          // A completed output carries no error: that would hide its version history. The notice below tells the user.
+          errorMessage: result.partial ? result.recoveryMessage || INCOMPLETE_SECTIONS_MESSAGE : undefined,
           workspaceArtifactId: result.workspaceArtifactId ?? artifact.workspaceArtifactId,
           workspaceArtifactVersion: result.workspaceArtifactVersion ?? artifact.workspaceArtifactVersion,
           serverId: result.serverId,
@@ -4097,7 +4098,8 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
           }
         }
 
-        if (completed.errorMessage) { messageApi.warning(completed.errorMessage); return }
+        const notice = completed.errorMessage || result.recoveryMessage
+        if (notice) { messageApi.warning(notice); return }
         messageApi.success(
           t("playground:studio.generateSuccess", "{{type}} generated successfully", {
             type: outputButtons.find((b) => b.type === type)?.label || type
@@ -4113,6 +4115,15 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
         const sourceCoverage = isLiteratureSourceCoverageError(error)
           ? error.sourceCoverage
           : undefined
+        const failureMessage = generationWasAborted
+          ? t(
+              "playground:studio.generateCancelled",
+              "Generation canceled before completion."
+            )
+          : error instanceof Error
+            ? error.message
+            : "Generation failed"
+        let keptCompleted = false
         if (artifact) {
           const checkpoint = useWorkspaceStore.getState().generatedArtifacts.find(entry => entry.id === artifact!.id)
           const sectionCheckpoint = ["summary", "report", "compare_sources"].includes(type) && checkpoint?.producerMetadata?.job_id
@@ -4122,17 +4133,11 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
             : statusUnavailable ? "generating"
             : sectionCheckpoint && !(previousArtifact?.status === "completed" && checkpoint.content === previousArtifact.content)
               ? "failed" : previousArtifact?.status ?? "failed"
+          keptCompleted = failureStatus === "completed"
           updateArtifactStatus(artifact.id, failureStatus, {
             ...(sectionCheckpoint ? checkpoint : previousArtifact ?? { sourceCoverage }),
             status: failureStatus,
-            errorMessage: generationWasAborted
-              ? t(
-                  "playground:studio.generateCancelled",
-                  "Generation canceled before completion."
-                )
-              : error instanceof Error
-                ? error.message
-                : "Generation failed"
+            errorMessage: keptCompleted ? undefined : failureMessage
           })
         }
 
@@ -4143,11 +4148,11 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
             t("playground:studio.generateCancelledToast", "Generation canceled")
           )
         } else {
-          messageApi.error(
-            t("playground:studio.generateError", "Failed to generate {{type}}", {
-              type: outputButtons.find((b) => b.type === type)?.label || type
-            })
-          )
+          const failed = t("playground:studio.generateError", "Failed to generate {{type}}", {
+            type: outputButtons.find((b) => b.type === type)?.label || type
+          })
+          // The kept output shows no error, so the reason has to be in this notice.
+          messageApi.error(keptCompleted ? `${failed}. ${failureMessage}` : failed)
         }
       } finally {
         generationSavingRef.current = false

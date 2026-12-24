@@ -1,7 +1,7 @@
 import type { PersistedQuickIngestTracking } from "@/store/quick-ingest-session"
 import { servicePromptAuthorityKey } from "./domains/service-prompts"
 import { extractCompletedIngestJobMediaId, extractCompletedIngestJobWarning } from "./ingest-job-results"
-import { pollSingleIngestJob, requireSubmittedIngestJobs } from "./ingest-jobs-orchestrator"
+import { extractIngestJobIds, extractIngestJobSubmitError, isTransientIngestStatusRead, pollSingleIngestJob, requireSubmittedIngestJobs } from "./ingest-jobs-orchestrator"
 import { assertQuickIngestRequestCurrent, scopedQuickIngestRequest, scopedQuickIngestUpload, type QuickIngestRequestContext } from "./quick-ingest-request-scope"
 
 type Context = QuickIngestRequestContext & { workspaceId: string }
@@ -136,6 +136,7 @@ const runWorkspacePdfUpload = async (
     }
     if (!options.file || !data) throw new Error("Choose the PDF again to retry its failed upload.")
     update({ status: "submitting", message: "Uploading PDF to the processing queue…" })
+    let refused = false
     try {
       const submitted = await scopedQuickIngestUpload(options, {
         path: "/api/v1/media/ingest/jobs", method: "POST", fileFieldName: "files",
@@ -144,13 +145,16 @@ const runWorkspacePdfUpload = async (
           perform_analysis: false, overwrite: false, generate_embeddings: true, embedding_dispatch_mode: "background",
           ...(receipt.uploadKey ? { idempotency_key: receipt.uploadKey } : {}) },
       })
+      // A reply that gives a reason and no job started nothing, unless the server says it could not tell either.
+      const reason = extractIngestJobSubmitError(submitted)
+      refused = Boolean(reason && !reason.includes("Could not confirm") && !extractIngestJobIds(submitted).length)
       const { batchId, jobIds } = requireSubmittedIngestJobs(submitted)
       update({ status: "queued", message: "Queued for PDF extraction", tracking: {
         mode: "webui-direct", batchId, jobIds, submittedItemIds: [receipt.id], startedAt: Date.now(),
       } })
     } catch (error) {
       const status = errorStatus(error)
-      const refused = Boolean(status && status >= 400 && status < 500 && status !== 408)
+      refused ||= Boolean(status && status >= 400 && status < 500 && status !== 408)
       update({ status: refused ? "failed" : "unknown", message: refused
         ? error instanceof Error && error.message || "The server refused this upload."
         : "Upload acceptance could not be confirmed. Check My Media or ingestion Jobs before uploading again." })
@@ -162,9 +166,19 @@ const runWorkspacePdfUpload = async (
       jobId: receipt.tracking!.jobIds![0], timeoutMs: 2 * 60 * 60 * 1000, pollIntervalMs: 1500,
       signal: options.signal, isCancelled: () => Boolean(options.signal?.aborted), onCancel: () => {},
       fetchJob: async id => {
-        const job = await scopedQuickIngestRequest<Record<string, unknown>>(options, {
-          path: `/api/v1/media/ingest/jobs/${id}`, method: "GET",
-        })
+        let job: Record<string, unknown>
+        try {
+          job = await scopedQuickIngestRequest<Record<string, unknown>>(options, {
+            path: `/api/v1/media/ingest/jobs/${id}`, method: "GET",
+          })
+        } catch (error) {
+          assertQuickIngestRequestCurrent(options, error)
+          const status = errorStatus(error)
+          if (status !== undefined && !isTransientIngestStatusRead(status)) throw error
+          // The job runs on without this page, so a server that is briefly out of reach must not end the wait.
+          update({ message: "The server is not answering. Still checking…" })
+          return { ok: false }
+        }
         if (job.status !== "completed" && job.status !== "failed" && job.status !== "cancelled" && job.status !== "quarantined") {
           const rawMessage = typeof job.progress_message === "string" ? job.progress_message.trim() : ""
           update({ status: job.status === "queued" ? "queued" : "processing",

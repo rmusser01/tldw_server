@@ -127,6 +127,7 @@ async def test_real_media_note_roundtrip_returns_destination_ids_and_exact_page_
         "page_map": page_map,
         "page_count": 2,
         "page_map_content_hash": hashlib.sha256((text if valid_map else "stale").encode()).hexdigest(),
+        "page_map_source_hash": hashlib.sha256(b"original portable PDF bytes").hexdigest(),
         "api_key": "must-not-export",
         "source_path": "/private/server/original.pdf",
         "nested": {"credential": "must-not-export"},
@@ -176,6 +177,7 @@ async def test_real_media_note_roundtrip_returns_destination_ids_and_exact_page_
             "page_map": page_map,
             "page_count": 2,
             "page_map_content_hash": metadata["page_map_content_hash"],
+            "page_map_source_hash": metadata["page_map_source_hash"],
         }
         if valid_map
         else {}
@@ -199,8 +201,15 @@ async def test_real_media_note_roundtrip_returns_destination_ids_and_exact_page_
     assert version["content"] == text
     restored_metadata = json.loads(version["safe_metadata"])
     assert restored_metadata.get("page_map") == (page_map if valid_map else None)
+    assert restored_metadata.get("page_map_source_hash") == (metadata["page_map_source_hash"] if valid_map else None)
     assert "must-not-export" not in json.dumps(restored_metadata)
     assert "/private/server" not in json.dumps(restored_metadata)
+    # Items imported before packs named their PDF still count as the same item.
+    restored_metadata.pop("page_map_source_hash", None)
+    destination._get_media_db().execute_query(
+        "UPDATE DocumentVersions SET safe_metadata = ?, version = version + 1 WHERE media_id = ?",
+        (json.dumps(restored_metadata), restored_id), commit=True,
+    )
     # Verified Skip may reuse an identical import, but not a modified original.
     okay, message, retry = await destination.import_chatbook(
         str(target),
@@ -224,6 +233,8 @@ async def test_real_media_note_roundtrip_returns_destination_ids_and_exact_page_
     )
     assert okay, message
     assert retry["id_maps"]["media"] == {}
+    assert restored_original.read_bytes() == b"changed destination original"
+    assert len(destination._get_media_db().get_media_files(restored_id)) == 1
 
 
 @pytest.mark.parametrize("terminal", [ImportStatus.FAILED, ImportStatus.CANCELLED])
@@ -395,6 +406,7 @@ def test_failed_original_restore_never_yields_usable_mapping_even_after_skip_ret
             tmp_path, manifest, ["1"], ConflictResolution.SKIP, False, status, media_id_map=mapping
         )
         assert mapping == {}
-        assert (status.failed_items, status.skipped_items) == ((1, 0) if attempt == 0 else (0, 1))
-    assert len(stored_keys) == 1
-    assert not (storage.base_path / stored_keys[0]).exists()
+        # The second import tries to finish the first one, and says that it failed again.
+        assert (status.failed_items, status.skipped_items) == (1, 0)
+        assert len(stored_keys) == attempt + 1
+    assert not any((storage.base_path / key).exists() for key in stored_keys)

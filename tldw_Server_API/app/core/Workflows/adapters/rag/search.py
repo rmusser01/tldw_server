@@ -75,7 +75,7 @@ async def run_rag_search_adapter(config: dict[str, Any], context: dict[str, Any]
       - enable_citations: bool - Enable citation generation
       - enable_generation: bool - Enable answer generation
     Output:
-      - {"documents": [...], "metadata": {...}}
+      - {"documents": [...], "metadata": {...}, "errors": [...] (only when part of the search failed)}
     """
     # Cooperative cancel (no-op if cancelled)
     try:
@@ -175,6 +175,8 @@ async def run_rag_search_adapter(config: dict[str, Any], context: dict[str, Any]
         "metadata": result.metadata,
         "timings": result.timings,
     }
+    if getattr(result, "errors", None):
+        out["errors"] = result.errors
     if getattr(result, "citations", None):
         out["citations"] = result.citations
     if getattr(result, "generated_answer", None) is not None:

@@ -8,7 +8,8 @@ import { getArtifactRunIdentity } from "./output-identity"
 
 export type SaveSectionArtifactReview = (artifact: GeneratedArtifact, patch: Pick<GeneratedArtifact, "reviewStatus" | "reviewMetadata">) => Promise<GeneratedArtifact>
 
-type SectionReviewDrafts = Record<string, SectionReviewDraft>
+/** The fingerprint is that of the text the correction was typed for. */
+type SectionReviewDrafts = Record<string, SectionReviewDraft & { fingerprint: string }>
 // Closing the viewer must not lose typed corrections. They stay in memory for this account until they are saved or discarded.
 const keptDrafts = new Map<string, SectionReviewDrafts>()
 let stopWatchingAccount: (() => void) | undefined
@@ -25,6 +26,7 @@ const keepDrafts = (artifactId: string, drafts: SectionReviewDrafts) => {
     })
   } else window.removeEventListener("beforeunload", warnBeforeLeaving)
 }
+export const discardSectionReviewDrafts = (artifactId: string) => keepDrafts(artifactId, {})
 
 /** Editorial corrections remain separate from the original generated artifact. */
 export const SectionArtifactReviewPanel: React.FC<{
@@ -44,10 +46,12 @@ export const SectionArtifactReviewPanel: React.FC<{
   const [savedTarget, setSavedTarget] = React.useState<string | null>(null)
   const entry = getSectionReviewEntry(artifact, target)
   const savedDraft: SectionReviewDraft = { status: artifact.reviewStatus ?? "draft", correction: entry?.correction ?? "", reason: entry?.reason ?? "" }
-  const draft = drafts[target.id] ?? savedDraft
+  const kept = drafts[target.id]
+  const draft: SectionReviewDraft = kept ?? savedDraft
+  const stale = entry?.stale || Boolean(kept && kept.fingerprint !== target.fingerprint)
   const updateDraft = (next: SectionReviewDraft | null) => {
     const { [target.id]: _previous, ...others } = keptDrafts.get(artifact.id) ?? {}
-    const updated = next ? { ...others, [target.id]: next } : others
+    const updated = next ? { ...others, [target.id]: { ...next, fingerprint: kept?.fingerprint ?? target.fingerprint } } : others
     keepDrafts(artifact.id, updated)
     setDrafts(updated)
   }
@@ -75,7 +79,7 @@ export const SectionArtifactReviewPanel: React.FC<{
   return <section className="space-y-3 rounded border border-border p-3" aria-label={t("studio.sectionReview.heading", "Review and corrections")}>
     <h3 className="font-semibold">{t("studio.sectionReview.heading", "Review and corrections")}</h3>
     <p className="text-xs text-text-muted">{t("studio.sectionReview.scope", "The model draft and exact source evidence stay unchanged. Corrections below are separate reviewer notes for the selected overview or section.")}</p>
-    {entry?.stale && <p role="status" className="text-warning">{t("studio.sectionReview.stale", "The original target changed. Check this retained correction against the latest draft before saving.")}</p>}
+    {stale && <p role="status" className="text-warning">{t("studio.sectionReview.stale", "The original target changed. Check this retained correction against the latest draft before saving.")}</p>}
     {entry?.correction && <div className="rounded bg-surface2 p-3 whitespace-pre-wrap text-sm"><strong>{t("studio.sectionReview.savedCorrection", "Saved reviewer correction")}</strong><p>{entry.correction}</p></div>}
     <label htmlFor={`${fieldId}-status`} className="block text-sm font-medium">{t("studio.sectionReview.status", "Review status for this output")}</label>
     <select id={`${fieldId}-status`} value={draft.status} disabled={saving || !onSave} onChange={event => change({ status: event.target.value as SectionReviewDraft["status"] })} className={fieldClass}>
@@ -113,7 +117,7 @@ export const SectionArtifactReviewPanel: React.FC<{
     {savedTarget === target.id && <p role="status" className="text-sm">{t("studio.sectionReview.saved", "Review saved. The original draft is retained.")}</p>}
     <div className="flex flex-wrap items-center gap-3">
       <button type="button" disabled={saving || !onSave} onClick={() => void save()} className="min-h-10 rounded border border-primary px-3 py-2 text-sm text-primary disabled:opacity-50">{saving ? t("studio.sectionReview.saving", "Saving review…") : t("studio.sectionReview.save", "Save review")}</button>
-      {drafts[target.id] && <>
+      {kept && <>
         <span className="text-sm text-text-muted">{t("studio.sectionReview.unsaved", "Unsaved changes")}</span>
         <button type="button" disabled={saving} onClick={() => { updateDraft(null); correctionField.current?.focus() }} className="min-h-10 text-sm text-primary underline disabled:text-text-muted">{t("studio.sectionReview.discard", "Discard changes")}</button>
       </>}

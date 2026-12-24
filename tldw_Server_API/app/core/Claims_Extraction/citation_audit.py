@@ -9,10 +9,15 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
-from .citation_syntax import CITATION_RUN, extract_citation_ids, wrong_page
+from .citation_syntax import _BRACKET, CITATION_RUN, bracket_groups, extract_citation_ids, wrong_page
 
 # The label that the RAG prompt puts above each source. Models copy it as a citation.
 _SOURCE_LABEL = re.compile(r"\[Source ([1-9]\d*):[^\[\]\n]*\]")
+# "[1]", "[1, 2]", "[1-3]", "[Source 1]" or "[1, PDF p. 12]". A year, a link, "[sic]" or "[1,200]" is text.
+_NUMBERED = re.compile(r"\s*(?:Source )?[1-9]\d{0,2}\s*(?:[,;](?!\d{3}\b).*|[-–]\s*\d{1,3}\s*)?")
+# Characters that no text uses stand in for a text's own brackets, so that every offset stays the same.
+_AS_TEXT = str.maketrans("[]", "\ufdd0\ufdd1")
+_AS_WRITTEN = str.maketrans("\ufdd0\ufdd1", "[]")
 
 
 def assessment(text: str, allowed: set[str], statuses: Iterable[str]) -> dict[str, Any]:
@@ -44,13 +49,24 @@ class NumberedEvidence:
 
         self.documents = {str(n): doc for n, doc in enumerate(documents, 1)
                           if isinstance(getattr(doc, "content", None), str) and doc.content.strip()}
-        # Read a copied label as its number. Equal length keeps every offset.
-        answer = _SOURCE_LABEL.sub(
-            lambda m: f"[{m[1]}".ljust(len(m[0]) - 1) + "]" if m[1] in self.documents else m[0], answer)
-        self.answer = answer
+        markers = set().union(*(bracket_groups(doc.content) for doc in self.documents.values()))
+
+        def known(numbers: str) -> bool:
+            return self.documents.keys() >= set(re.findall(r"\d+", numbers))
+
+        def bracket(match: Any) -> str:
+            group = match[1]
+            # A number that names no source can be the source's own note marker.
+            if _NUMBERED.fullmatch(group) and (known(group) or "".join(group.split()) not in markers):
+                return match[0]
+            return match[0].translate(_AS_TEXT)
+
+        # Read a copied label as its number.
+        answer = _SOURCE_LABEL.sub(lambda m: f"[{m[1]}".ljust(len(m[0]) - 1) + "]", answer)
+        self.answer = answer = _BRACKET.sub(bracket, answer)
         ids = extract_citation_ids(answer)
-        # A link or "[sic]" is no citation. Without numbered sources every number is unresolved.
-        self.cited = any(key in self.documents or (not documents and key.isdecimal()) for key in ids)
+        # "[1-3]" cannot be matched. If all its sources exist and nothing else is cited, extract the claims instead.
+        self.cited = any(key in self.documents or not known(key) for key in ids)
         self.units = _units(answer, LIMITS["max_units"]) if len(answer) <= LIMITS["max_text_chars"] else []
         self.bindings = {unit["id"]: unit["evidence_ids"] for unit in self.units}
 
@@ -59,7 +75,7 @@ class NumberedEvidence:
         from .claims_engine import Claim
 
         return [
-            Claim(id=row["id"], text=CITATION_RUN.sub("", row["text"]).strip(),
+            Claim(id=row["id"], text=CITATION_RUN.sub("", row["text"]).strip().translate(_AS_WRITTEN),
                   span=(row["start"], row["end"]), requires_semantic_verification=True)
             for row in self.units[:max(0, maximum)]
         ]

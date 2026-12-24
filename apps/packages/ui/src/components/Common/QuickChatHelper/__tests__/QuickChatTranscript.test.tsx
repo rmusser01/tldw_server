@@ -117,6 +117,7 @@ it("keeps reading focus and scroll position as a documentation reply streams", (
 })
 
 it("follows a streaming reply until the reader scrolls up, and again at the bottom or on a send", () => {
+  vi.spyOn(window, "matchMedia").mockReturnValue({ matches: false } as MediaQueryList)
   const { rerender } = render(view(turns, true))
   const log = screen.getByRole("log")
   const box = { scrollTop: 600, scrollHeight: 1000, clientHeight: 400 }
@@ -133,7 +134,8 @@ it("follows a streaming reply until the reader scrolls up, and again at the bott
   }
   scrollTo(600)
   stream(turns)
-  expect(follow).toHaveBeenCalledTimes(1)
+  // Chromium ignores the wheel during a smooth scroll, so the reader could not leave.
+  expect(follow).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ behavior: "auto" }))
   // A smooth scroll still far from the new bottom keeps following.
   scrollTo(650)
   stream(turns)

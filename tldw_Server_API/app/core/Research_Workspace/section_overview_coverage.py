@@ -6,16 +6,20 @@ import re
 from collections.abc import Iterator, Mapping
 from typing import Any
 
+import regex
+
+# After a "[" with no "]" on its line, skip the line. Later "[" there cannot close either.
+_SKIP = r"(*SKIP)(*FAIL)"
 # Keep the Claims literal bracket-run grammar without loading its engine or DBs.
-_CITATIONS = re.compile(r"\[[^\]\n]+\](?:[ \t]*(?:\r?\n[ \t]*)?(?:[,;][ \t]*(?:\r?\n[ \t]*)?)?\[[^\]\n]+\])*")
-_BRACKETS = re.compile(r"\[([^\]\n]+)\]")
+_CITATIONS = regex.compile(rf"\[[^\]\n]+(?:\]|{_SKIP})(?:[ \t]*(?:\r?\n[ \t]*)?(?:[,;][ \t]*(?:\r?\n[ \t]*)?)?\[[^\]\n]+\])*")
+_BRACKETS = regex.compile(rf"\[([^\]\n]+)(?:\]|{_SKIP})")
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _HEADING = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+|$)(.*)$")
 _SETEXT = re.compile(r"^ {0,3}(=+|-+)[ \t]*$")
 _LIST = re.compile(r"^\s*(?:[-*+]\s+|\d+[.)]\s+)")
 _REFERENCE = re.compile(r"^ {0,3}\[([^\]\n]+)\]:")
 _INLINE_CODE = re.compile(r"(`+).*?\1")
-_INLINE_LINK = re.compile(r"!?\[[^\]\n]*\]\([^\)\n]*\)")
+_INLINE_LINK = regex.compile(rf"!?\[[^\]\n]*(?:\]\([^\)\n]*(?:\)|{_SKIP})|{_SKIP})")
 _INVENTORIES = frozenset({
     "references", "sources", "citations", "evidence", "bibliography", "works cited",
     "source inventory", "citation inventory", "chapter coverage", "evidence ids", "citation ids",

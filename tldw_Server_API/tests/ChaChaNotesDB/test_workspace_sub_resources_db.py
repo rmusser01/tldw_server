@@ -620,6 +620,20 @@ class TestWorkspaceArtifacts:
         assert [row["version"] for row in versions] == [1, 4]
         assert versions[-1]["content"] == "b"
 
+    def test_unrecorded_artifact_update_adds_no_studio_history(self, db):
+        store = db.workspace_store
+        store.add_workspace_artifact(
+            "ws-1", {"id": "art-1", "artifact_type": "summary", "title": "Draft", "content": "a", "status": "completed"}
+        )
+
+        def saved_histories():
+            return db.execute_query("SELECT COUNT(*) AS n FROM research_studio_history").fetchone()["n"]
+
+        store.update_workspace_artifact("ws-1", "art-1", {"content": "b"}, expected_version=1, record_version=False)
+        assert saved_histories() == 0
+        store.update_workspace_artifact("ws-1", "art-1", {"content": "c"}, expected_version=2)
+        assert saved_histories() == 1  # An ordinary edit of the same output does add to it.
+
     def test_update_artifact_stale_version_raises(self, db):
         db.workspace_store.add_workspace_artifact("ws-1", {
             "id": "art-1", "artifact_type": "summary", "title": "X",

@@ -196,6 +196,28 @@ describe("saved Chat canonical chronology", () => {
     expect(reconcileServerChatMessages(merged, canonical).map(message => message.id)).toEqual(merged.map(message => message.id))
   })
 
+  it("keeps a failed turn above the server rows that followed it when the browser clock is ahead", () => {
+    const unsaved = (id: string, createdAt: number, isBot = false): ChatMessage => ({
+      id, role: isBot ? "assistant" : "user", isBot, name: id, message: id, sources: [], images: [], createdAt
+    })
+    const later = [remote("later-user", "user", "Later", 3000), remote("later-answer", "assistant", "Reply", 4000)]
+    const canonical = [...canonicalTurn(), ...later]
+    const current = [...canonicalTurn(), unsaved("failed", 9000), unsaved("failure", 9001, true), ...later]
+    const merged = reconcileServerChatMessages(current, canonical)
+    expect(merged.map(message => message.id)).toEqual(current.map(message => message.id))
+    expect(reconcileServerChatMessages(merged, canonical).map(message => message.id)).toEqual(merged.map(message => message.id))
+  })
+
+  it("keeps a failed turn below an answer that the server now shows in another version, and below a greeting", () => {
+    const failed: ChatMessage = { id: "failed", role: "user", isBot: false, name: "You", message: "Failed", sources: [], images: [], createdAt: 1 }
+    const [user, first] = canonicalTurn()
+    const second = { ...remote("second", "assistant", "Another answer", 2500), variants: [first, remote("second", "assistant", "Another answer", 2500)] } as ChatMessage
+    expect(reconcileServerChatMessages([user, first, failed], [user, second]).map(message => message.id)).toEqual(["server-user", "second", "failed"])
+    const greeting = { ...remote("server-greeting", "assistant", "Hello", 1000), messageType: "character:greeting" } as ChatMessage
+    const shown = { ...failed, id: "shown-greeting", role: "assistant" as const, isBot: true, message: "Hello", messageType: "character:greeting" } as ChatMessage
+    expect(reconcileServerChatMessages([shown, failed], [greeting]).map(message => message.id)).toEqual(["server-greeting", "failed"])
+  })
+
   it("does not reorder canonical rows whose timestamps arrive out of order", () => {
     const canonical = [remote("first", "user", "First", 2000), remote("answer", "assistant", "Answer", 1000)]
     const local = { id: "unsaved", role: "user" as const, isBot: false, name: "You", message: "Local",

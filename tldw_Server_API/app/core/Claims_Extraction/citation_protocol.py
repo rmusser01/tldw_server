@@ -22,7 +22,16 @@ from .citation_scope_checks import (
 )
 from .citation_syntax import CITATION_RUN
 
-SUPPORT_PROTOCOL = "propositions-v44"
+SUPPORT_PROTOCOL = "propositions-v45"
+# The first failed check of a saved refusal, if a later rule can lift it. The judge's own objections come first.
+_FIGURE_REFUSAL = "Failed checks: The cited text says “"
+_QUOTE_REFUSAL = re.compile(
+    r"Failed checks: (?:No separate cited evidence for|Separate the inferred effect|Limit the absence claim|"
+    r"No cited quote attributes|Cite the passage assigning)"
+)
+# What v44 began to read like plain text when it looks for a quote. Since v45 a soft hyphen at a line break is one.
+_TYPOGRAPHY = re.compile(r"[\u2018\u2019\u201c\u201d\u2010-\u2014\u2212\ufb00-\ufb04\u2026\u00ad]|(?<=[^\W\d_])-\s")
+_SOFT_HYPHEN = re.compile("\u00ad")
 _OPEN_LIST = re.compile(r"\b(?:and|or|including)(?: other)?\s*$", re.I)
 JOINED_RATE = re.compile(r"(\$\s*\d[\d,.]*\s+(?:thousand|million|billion|trillion))per(?=-year\b)", re.I)
 _BACKWARD_REJECTION = r"\b(?:this|that) (?:claim|argument|assertion) is (?:false|wrong|incorrect)\s*:"
@@ -188,13 +197,26 @@ def rebuttal_clauses(quote: str) -> dict[str, str] | None:
     return match.groupdict() if match and REBUTTAL.search(quote) else None
 
 
-def compatible_finding(protocol: str | None, text: str, cited: Mapping[str, Any] | None = None) -> bool:
-    """Admit only known protocols and only outside all subsequent change sets."""
+def compatible_finding(
+    protocol: str | None, text: str, cited: Mapping[str, Any] | None = None, *, refusal: str = "",
+) -> bool:
+    """Admit only known protocols and only outside all subsequent change sets.
+
+    ``refusal`` is the saved reason of an unsupported finding.
+    """
     if protocol == SUPPORT_PROTOCOL:
         return True
     passages = [row.get("text") or "" for row in (cited or {}).values()]
+    miscopied = miscopied_figure(CITATION_RUN.sub(" ", text), passages)
+    if miscopied and not refusal or not miscopied and refusal.startswith(_FIGURE_REFUSAL):
+        return False
+    typography = _SOFT_HYPHEN if protocol == "propositions-v44" else _TYPOGRAPHY
+    if _QUOTE_REFUSAL.match(refusal) and any(typography.search(value) for value in (text, *passages)):
+        return False
+    if protocol == "propositions-v44":
+        return True
     # A unit with a CRLF blank line joined two paragraphs under one citation.
-    if re.search(r"\n[ \t]*\r[ \t\r]*\n", text) or miscopied_figure(CITATION_RUN.sub(" ", text), passages):
+    if re.search(r"\n[ \t]*\r[ \t\r]*\n", text):
         return False
     if protocol == "propositions-v43":
         return True

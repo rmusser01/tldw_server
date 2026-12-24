@@ -50,6 +50,25 @@ describe("complete research pack archive", () => {
     expect(await zip.file("offline/reports/artifact-1.md")!.async("string")).toContain(quote)
   })
 
+  it.each([
+    ["a year", "Fact [E1.1.1] from the plan [2015].", false],
+    ["a small number", "Fact [E1.1.1] from the plan [15].", true],
+    ["a year beside an ID", "Fact [E1.1.1, 2015].", true],
+    ["many open brackets", "Fact [E1.1.1].\n" + "[".repeat(50_000), false]
+  ])("withholds a report only for a bracket that can be a citation: %s", async (_name, text, withheld) => {
+    const bundle = portableFixture()
+    const artifact = bundle.workspace.snapshot.generatedArtifacts[0]
+    artifact.content = text
+    artifact.data = { sectionAnalysis: { schemaVersion: 1, sections: [
+      { title: "Agency", status: "completed", content: text, batches: [{ evidence: [{ id: "E1.1.1", quote: "A fact." }] }] }
+    ] } }
+    const started = performance.now()
+    const blob = await buildCompleteResearchPack({ bundle, chatbook: await chatbook(), notes: [bundle.workspace.snapshot.currentNote], sourceWorkspaceId: "old" })
+    expect(performance.now() - started).toBeLessThan(5_000)
+    const zip = await JSZip.loadAsync(await readBlobBytes(blob))
+    expect((await zip.file("offline/reports/artifact-1.md")!.async("string")).includes("Report withheld")).toBe(withheld)
+  })
+
   it.each(["exact", "stale", "extra citation", "different reason"])(
     "distinguishes a truncated citation in a saved verification explanation from authored prose (%s)",
     async mode => {

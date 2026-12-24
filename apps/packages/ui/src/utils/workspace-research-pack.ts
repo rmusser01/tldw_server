@@ -10,7 +10,7 @@ import { readWorkspaceArtifactClientPayload } from "@/store/workspace-artifact-c
 import { renderSectionReviewExport } from "./section-artifact-review"
 import { getSectionOverviewCoverage } from "./section-overview-coverage"
 import { projectPdfPageSpans, stripKnowledgeNoteProvenance } from "./knowledge-note-provenance"
-import { CLAIM_VERIFICATION_IMPORTED_KEY, CLAIM_VERIFICATION_KEY, readClaimVerification, renderClaimVerification } from "./claim-verification"
+import { bracketGroups, CLAIM_VERIFICATION_IMPORTED_KEY, CLAIM_VERIFICATION_KEY, readClaimVerification, renderClaimVerification } from "./claim-verification"
 
 const PACK_FILE = "research-pack.json"
 const EXPORT_TOO_LARGE = "The original files in this workspace are larger than the 100 MiB that a server can import. Move some sources to another workspace, then export each one."
@@ -142,8 +142,10 @@ function unresolvedSectionReport(analysis: Record<string, unknown>, content: unk
     const prose = String(text || "")
     const ids = prose.match(/\bE\d+(?:\.\d+)*\b/g) || []
     if (ids.some(id => !allowed.has(id))) return true
-    for (const group of prose.matchAll(/\[([^\]\n]+)\]/g)) {
-      for (const value of group[1].split(",")) {
+    for (const group of bracketGroups(prose)) {
+      // Like the server: "[2015]" is a year. Beside an ID, every number is a shortened ID.
+      if (/^[\d\s,]+$/.test(group) && group.split(",").every(value => !/^[1-9]\d{0,2}$/.test(value.trim()))) continue
+      for (const value of group.split(",")) {
         const id = value.trim().replace(/^Source /, "")
         if (/^[EP]\d/.test(id) && !allowed.has(id)) return true
         if (/^\d+$/.test(id) && !record(evidence[id])) return true

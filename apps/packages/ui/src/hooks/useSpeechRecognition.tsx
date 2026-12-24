@@ -104,6 +104,8 @@ export const useSpeechRecognition = (
   const [liveTranscript, setLiveTranscript] = useState<string>("")
   const silenceTimer = useRef<NodeJS.Timeout | null>(null)
   const lastTranscriptRef = useRef<string>("")
+  // Each browser session reports only its own words, so keep those from before a restart.
+  const earlierTranscriptRef = useRef<string>("")
 
   const clearSilenceTimer = useCallback(() => {
     if (silenceTimer.current) {
@@ -142,6 +144,7 @@ export const useSpeechRecognition = (
   const resetTranscript = () => {
     setLiveTranscriptSafe("")
     lastTranscriptRef.current = ""
+    earlierTranscriptRef.current = ""
   }
 
   const processResult = (
@@ -150,10 +153,12 @@ export const useSpeechRecognition = (
     shouldAutoSubmit: boolean,
     stopTimeout: number
   ) => {
-    const transcript = Array.from(event.results)
+    const heard = Array.from(event.results)
       .map((result) => result[0])
       .map((result) => result.transcript)
       .join("")
+    const earlier = earlierTranscriptRef.current
+    const transcript = earlier && heard ? `${earlier} ${heard.trimStart()}` : earlier || heard
 
     onResult(transcript)
     setLiveTranscriptSafe(transcript)
@@ -204,8 +209,7 @@ export const useSpeechRecognition = (
       } = args
 
       setListeningSafe(true)
-      setLiveTranscriptSafe("")
-      lastTranscriptRef.current = ""
+      resetTranscript()
       clearSilenceTimer()
 
       let startedAt = 0
@@ -238,6 +242,7 @@ export const useSpeechRecognition = (
         }
         recognition.current.onend = () => {
           if (recognition.current && !argAutoStop) {
+            earlierTranscriptRef.current = lastTranscriptRef.current
             startSession()
           } else {
             detachSession()

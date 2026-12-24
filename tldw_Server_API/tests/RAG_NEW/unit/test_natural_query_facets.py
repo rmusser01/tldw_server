@@ -279,17 +279,34 @@ def media_retriever(database, fts_level="chunk", **config):
     "unknownfield:supervision",
     "NOT sure what supervision means",
     'What does the " mean for supervision?',
+    "* What is supervision?",
 ])
-async def test_text_that_resembles_search_syntax_does_not_fail_the_search(media_database, question):
+@pytest.mark.parametrize("level", ["chunk", "media"])
+async def test_text_that_resembles_search_syntax_does_not_fail_the_search(media_database, question, level):
     add_policy(media_database)
-    assert [doc.content for doc in await media_retriever(media_database).retrieve(question)] == [POLICY]
+    docs = await media_retriever(media_database, level).retrieve(question)
+    assert len(docs) == 1 and POLICY in docs[0].content
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("text", ["???", '"', '""', "()", "* ^", "foo.bar", "https://example.org/x"])
+@pytest.mark.parametrize("text", ["???", '"', '""', "()", "* ^", "* penguins", "foo.bar", "https://example.org/x"])
 async def test_text_without_a_match_finds_nothing_instead_of_failing(media_database, text):
     add_policy(media_database)
     assert await media_retriever(media_database).retrieve(text) == []
+    result = await chunk_search(media_database, text)
+    assert (result.documents, result.errors) == ([], [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source,found", [("user", False), ("auto", True)])
+async def test_only_a_date_range_the_user_set_limits_the_text_fallback(media_database, source, found):
+    add_policy(media_database)
+    options = {"enable_date_filter": True, "date_range": {"start": "2001-01-01", "end": "2001-12-31"}}
+    question = "supervision"
+    if source == "auto":
+        options, question = {"auto_temporal_filters": True}, "supervision in 2001"
+    result = await chunk_search(media_database, question, **options)
+    assert bool(result.documents) is found
 
 
 @pytest.mark.asyncio
@@ -315,6 +332,10 @@ async def test_title_and_content_scopes_search_their_own_column(media_database):
         ("content:supervision", [str(media_id)]), ("content:memorandum", []),
     ):
         assert [doc.id for doc in await retriever.retrieve(query)] == expected, query
+    # A source that only contains the word "title" is no title match.
+    add_policy(media_database, title="Style guide", content="Every title page needs a memorandum number.")
+    assert [doc.id for doc in await retriever.retrieve("title:memorandum")] == [str(media_id)]
+    assert str(media_id) in [doc.id for doc in await retriever.retrieve("What is the job title: head of supervision?")]
     chunk_search = media_retriever(media_database)
     assert [doc.content for doc in await chunk_search.retrieve("content:supervision")] == [POLICY]
     assert await chunk_search.retrieve("title:supervision") == []
@@ -336,10 +357,22 @@ async def test_an_answer_instruction_before_the_topic_does_not_replace_it(media_
 
 
 @pytest.mark.asyncio
-async def test_a_request_that_already_finds_passages_keeps_them(media_database):
+@pytest.mark.parametrize("level", ["chunk", "media"])
+@pytest.mark.parametrize("question", [
+    "Could you write a brief summary of the carbon levy?", "Please give a short answer about the carbon levy",
+    "I need you to cite the pages on the carbon levy", "I would like you to provide a detailed explanation of the carbon levy",
+])
+async def test_the_words_of_a_request_never_replace_its_topic(media_database, question, level):
+    add_policy(media_database, title="Style guide", content="Importers could write if they need help. Please say what you would like.")
+    media_id = add_policy(media_database, title="Tax", content="A carbon levy sets the rate that each importer pays.")
+    docs = await media_retriever(media_database, level).retrieve(question)
+    assert [doc.metadata["source_id"] for doc in docs] == [str(media_id)]
+
+
+@pytest.mark.asyncio
+async def test_a_request_without_a_match_for_its_topic_still_searches_all_its_words(media_database):
     add_policy(media_database, content="Importers could write to the bureau.")
-    add_policy(media_database, title="Tax", content="A carbon levy sets the rate that each importer pays.")
-    docs = await media_retriever(media_database).retrieve("Could you write a brief summary of the carbon tax rate?")
+    docs = await media_retriever(media_database).retrieve("Could you write a brief summary of penguins?")
     assert [doc.content for doc in docs] == ["Importers could write to the bureau."]
 
 
@@ -350,6 +383,27 @@ async def test_unprepared_sources_are_limited_one_by_one(media_database):
                    content=f"Report {index}. {POLICY} " + "Background material follows. " * 2_800)
     docs = await media_retriever(media_database).retrieve("supervision")
     assert docs and {doc.metadata["retrieval_mode"] for doc in docs} == {"late_chunk"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("question", "found"), [("supervision'", True), ("'", False)])
+async def test_a_rejected_search_uses_its_words_and_one_without_words_finds_nothing(
+    media_database, monkeypatch, question, found,
+):
+    """PostgreSQL refuses some punctuation as a syntax error."""
+    from tldw_Server_API.app.core.RAG.rag_service import database_retrievers
+
+    media_id, search = add_policy(media_database), database_retrievers.search_media
+
+    def strict(*args, search_query, **kwargs):
+        if not search_query.replace(" ", "").isalnum():
+            raise database_retrievers.MediaDatabaseError("syntax error in tsquery")
+        return search(*args, search_query=search_query, **kwargs)
+
+    monkeypatch.setattr(database_retrievers, "search_media", strict)
+    monkeypatch.setattr(database_retrievers, "_sanitize_media_fts_query", lambda query: query)
+    documents = await media_retriever(media_database, "media").retrieve(question)
+    assert [doc.id for doc in documents] == ([str(media_id)] if found else [])
 
 
 async def chunk_search(database, query, **options):
@@ -366,8 +420,25 @@ async def chunk_search(database, query, **options):
 @pytest.mark.parametrize("query", ["memorandum", "title:memorandum", "What is the memorandum?"])
 async def test_chunk_search_finds_a_prepared_source_by_its_title(media_database, query):
     media_id = add_policy(media_database, title="Quarterly memorandum")
+    add_policy(media_database, title="Style guide", content="Every title page needs a number.")
     result = await chunk_search(media_database, query)
-    assert [doc["id"] for doc in result.documents] == [str(media_id)]
+    assert [(doc["metadata"]["source_id"], doc["content"]) for doc in result.documents] == [(str(media_id), POLICY)]
+
+
+@pytest.mark.asyncio
+async def test_a_title_match_gives_opening_passages_instead_of_the_whole_source(media_database):
+    text = "Water flows downhill. " * 50
+    for year in range(2015, 2019):
+        media_database.add_media_with_keywords(
+            title=f"Annual report {year}", media_type="document", content=f"{year}. {text * 40}", keywords=[], owner_user_id=1,
+            chunks=[{"text": f"{year} part {index}. {text}", "start_char": index * len(text), "end_char": (index + 1) * len(text),
+                     "chunk_type": "text"} for index in range(40)],
+        )
+    result = await chunk_search(media_database, "What does the annual report say about penguins?")
+    assert sorted(doc["content"][:12] for doc in result.documents) == [f"{year} part 0." for year in range(2015, 2019)]
+    result = await chunk_search(media_database, "title:2017")
+    assert [doc["content"][:12] for doc in result.documents] == [f"2017 part {index}." for index in range(5)]
+    assert all(doc["metadata"]["start_char"] == index * len(text) for index, doc in enumerate(result.documents))
 
 
 @pytest.mark.asyncio
@@ -380,14 +451,14 @@ async def test_a_title_match_never_displaces_a_passage(media_database):
 
 
 @pytest.mark.asyncio
-async def test_a_title_match_never_joins_vector_passages(media_database, monkeypatch):
+async def test_a_title_match_follows_vector_passages(media_database, monkeypatch):
     from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
 
     add_policy(media_database, title="Quarterly memorandum")
     vector = Document(id="vector", content="Nearest passage.", metadata={}, score=.8, source=DataSource.MEDIA_DB)
     monkeypatch.setattr(MediaDBRetriever, "_retrieve_vector", AsyncMock(return_value=[vector]))
     result = await chunk_search(media_database, "memorandum", search_mode="hybrid")
-    assert [doc["id"] for doc in result.documents] == ["vector"]
+    assert [doc["content"] for doc in result.documents] == ["Nearest passage.", POLICY]
 
 
 @pytest.mark.asyncio
@@ -424,9 +495,10 @@ async def test_a_search_without_an_account_says_why_sources_are_missing(media_da
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("question", [
-    "How will supervision (of the bureau) change?", "Can you provide a detailed explanation of supervision?",
+    "How will supervision of the bureau change?", "How will supervision (of the bureau) change?",
+    'How will "supervision" of the bureau change?', "Can you provide a detailed explanation of supervision?",
 ])
-async def test_text_recovery_does_not_reorder_vector_passages(media_database, monkeypatch, question):
+async def test_hybrid_search_adds_text_matches_whatever_the_punctuation(media_database, monkeypatch, question):
     from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
 
     add_policy(media_database)
@@ -437,7 +509,7 @@ async def test_text_recovery_does_not_reorder_vector_passages(media_database, mo
 
     monkeypatch.setattr(MediaDBRetriever, "_retrieve_vector", vector)
     result = await chunk_search(media_database, question, search_mode="hybrid")
-    assert [doc["id"] for doc in result.documents] == ["v1"]
+    assert [doc["content"] for doc in result.documents] == ["A vector passage.", POLICY]
     passages.clear()
     result = await chunk_search(media_database, question, search_mode="hybrid")
     assert [doc["content"] for doc in result.documents] == [POLICY]

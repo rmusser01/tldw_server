@@ -16,6 +16,7 @@ import {
   undoWorkspaceAction
 } from "../../undo-manager"
 import { renderWorkspaceMessageActionContent } from "../../workspace-message-content"
+import { discardSectionReviewDrafts } from "../SectionArtifactReviewPanel"
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Constants
@@ -221,6 +222,7 @@ export function useArtifactExport(deps: UseArtifactExportDeps) {
             apply: () => {
               removeArtifact(artifact.id)
             },
+            finalize: () => discardSectionReviewDrafts(artifact.id),
             undo: () => {
               if (!archived) { restoreArtifact(artifact, { index: artifactIndex }); return }
               void (async () => {

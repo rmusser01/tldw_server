@@ -32,6 +32,7 @@ _PAGE_FIELDS = {
     "printed_page_label",
     "page_map",
     "page_map_content_hash",
+    "page_map_source_hash",
     "page_count",
 }
 

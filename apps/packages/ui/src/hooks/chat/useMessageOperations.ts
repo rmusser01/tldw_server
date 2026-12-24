@@ -130,6 +130,9 @@ export const useMessageOperations = (opts: UseMessageOperationsOptions) => {
       const serverMessageVersion = target.serverMessageVersion;
       const historyRole = target.role ?? (target.isBot ? "assistant" : "user");
       const historyContent = target.message ?? "";
+      const equalBefore = messages.slice(0, index).filter((m) =>
+        (m.role ?? (m.isBot ? "assistant" : "user")) === historyRole &&
+        (m.message ?? "") === historyContent).length;
 
       if (replyTarget?.id && targetId && replyTarget.id === targetId) {
         clearReplyTarget();
@@ -164,18 +167,12 @@ export const useMessageOperations = (opts: UseMessageOperationsOptions) => {
 
       setMessages((prev) => prev.filter((m) => m.id !== targetId));
       setHistory((prev) => {
-        let removed = false;
-        return prev.filter((h) => {
-          if (
-            !removed &&
-            h.role === historyRole &&
-            h.content === historyContent
-          ) {
-            removed = true;
-            return false;
-          }
-          return true;
-        });
+        const equal = prev.flatMap((h, i) =>
+          h.role === historyRole && h.content === historyContent ? [i] : [],
+        );
+        // The history can lack failed turns, so it may hold fewer equal entries than the chat shows.
+        const removed = equal[Math.min(equalBefore, equal.length - 1)];
+        return prev.filter((_, i) => i !== removed);
       });
     },
     [

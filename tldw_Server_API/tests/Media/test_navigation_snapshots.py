@@ -375,7 +375,10 @@ def test_page_map_stays_with_its_exact_text(database, change, keeps_pages):
     db, ident = database("pages", content="page one page two")
     text = "Page one.\n\nPage two."
     pages = [{"page_number": 1, "start_char": 0, "end_char": 9}, {"page_number": 2, "start_char": 11, "end_char": 20}]
-    metadata = {"page_map": pages, "page_map_content_hash": hashlib.sha256(text.encode()).hexdigest()}
+    metadata = {
+        "page_map": pages, "page_map_content_hash": hashlib.sha256(text.encode()).hexdigest(),
+        "page_map_source_hash": "a" * 64,
+    }
     db.apply_synced_document_content_update(media_id=ident, content=text, safe_metadata=json.dumps(metadata))
     if change == "new version":
         api.create_document_version(db, ident, text)
@@ -398,8 +401,111 @@ def test_page_map_stays_with_its_exact_text(database, change, keeps_pages):
     media = navigation_core.load_navigation_document(ident, db.get_media_by_id(ident), db)
     content = navigation_core._get_media_text(ident, media, db)
     assert navigation_core.get_media_page_map(media, content, db) == (pages if keeps_pages else [])
+    saved = json.loads(media["_navigation_document"]["safe_metadata"] or "{}")
+    assert saved.get("page_map_source_hash") == ("a" * 64 if keeps_pages else None)
     if change in {"new version with metadata", "metadata replaced"}:
-        assert json.loads(media["_navigation_document"]["safe_metadata"])["doi"] == "10.1/x"
+        assert saved["doi"] == "10.1/x"
+
+
+def edition(*titles):
+    """A PDF with one page and one bookmark for each title, and the item that an upload of it saves."""
+    import pymupdf
+
+    with pymupdf.open() as doc:
+        for title in titles:
+            doc.new_page().insert_text((72, 72), title)
+        doc.set_toc([[1, title, page] for page, title in enumerate(titles, 1)])
+        data = doc.tobytes()
+    text, pages = "", []
+    for number, title in enumerate(titles, 1):
+        start = len(text)
+        text += f"{title} text.\n\n"
+        pages.append({"page_number": number, "start_char": start, "end_char": len(text)})
+    return SimpleNamespace(data=data, text=text, digest=hashlib.sha256(data).hexdigest(), metadata={
+        "page_map": pages, "page_map_content_hash": hashlib.sha256(text.encode()).hexdigest(),
+        "page_map_source_hash": hashlib.sha256(data).hexdigest(),
+    })
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("names_file", [True, False], ids=["file named", "older version"])
+@pytest.mark.parametrize("change, outline_fits", [
+    ("none", True), ("new analysis", True), ("new edition", True), ("rollback", False),
+    ("rollback, first edition deleted", False), ("another original", False),
+])
+async def test_sections_come_only_from_the_file_of_the_shown_text(
+    database, monkeypatch, names_file, change, outline_fits,
+):
+    """A stored PDF's bookmarks say nothing about the text of another edition."""
+    from tldw_Server_API.app.core.Media.page_provenance import resolve_navigation_span
+
+    first, second = edition("Introduction", "Taxes"), edition("Foreword", "Introduction", "Taxes")
+    files = {"first.pdf": first.data, "second.pdf": second.data}
+
+    async def available(_path):
+        return True
+
+    async def size(path):
+        return len(files[path])
+
+    async def content_of(path):
+        return io.BytesIO(files[path])
+
+    storage = SimpleNamespace(exists=available, get_size=size, retrieve=content_of)
+    monkeypatch.setattr("tldw_Server_API.app.core.Storage.get_storage_backend", lambda: storage)
+    db, ident = database("editions", media_type="pdf", content="Saved before the first upload.")
+
+    def upload(item, path):
+        metadata = item.metadata if names_file else without(item.metadata, "page_map_source_hash")
+        db.add_media_with_keywords(
+            url="https://example.test/navigation", title="Reader", media_type="pdf", content=item.text, keywords=[],
+            safe_metadata=json.dumps(metadata), source_hash=item.digest, overwrite=True,
+        )
+        add_original(item, path)
+
+    def add_original(item, path):
+        db.insert_media_file(ident, "original", path, mime_type="application/pdf", checksum=item.digest)
+
+    upload(first, "first.pdf")
+    if change == "new analysis":
+        api.create_document_version(db, ident, first.text, analysis_content="Brief")
+    elif change == "another original":
+        add_original(second, "second.pdf")
+    elif change != "none":
+        upload(second, "second.pdf")
+    if change.startswith("rollback"):
+        assert "success" in db.rollback_to_version(ident, 2)
+    if change == "rollback, first edition deleted":
+        api.soft_delete_document_version(db, api.get_active_document_version_uuid(db, ident, 2))
+
+    snapshot = await navigation_core.load_navigation_sections(ident, db)
+    shown, nodes = second if change == "new edition" else first, snapshot["nodes"]
+    assert snapshot["content"] == shown.text
+    assert len(snapshot["page_map"]) == len(shown.metadata["page_map"])
+    assert [node["source"] for node in nodes] == ["pdf_outline"] * (len(snapshot["page_map"]) if outline_fits else 0)
+    for node in nodes:
+        start, _ = resolve_navigation_span(
+            node, nodes, snapshot["page_map"], len(shown.text), content=shown.text,
+        )
+        assert shown.text[start:].startswith(f"{node['title']} text.")
+
+
+def without(metadata, *keys):
+    return {key: value for key, value in metadata.items() if key not in keys}
+
+
+def test_an_inherited_page_map_never_names_the_file_of_another_text(database):
+    db, ident = database("mixed", content="Saved before the first upload.")
+    first, second = edition("Introduction"), edition("Foreword", "Introduction")
+    api.create_document_version(
+        db, ident, first.text, safe_metadata=json.dumps(without(first.metadata, "page_map_source_hash")),
+    )
+    api.create_document_version(db, ident, second.text, safe_metadata=json.dumps(second.metadata))
+    DocumentVersionsRepository.from_legacy_db(db).update_metadata(
+        ident, {"doi": "10.1/x"}, new_version=True, content=first.text,
+    )
+    saved = json.loads(api.get_document_version(db, media_id=ident)["safe_metadata"])
+    assert saved == {**without(first.metadata, "page_map_source_hash"), "doi": "10.1/x"}
 
 
 def test_empty_latest_version_falls_back_to_the_saved_text(database):

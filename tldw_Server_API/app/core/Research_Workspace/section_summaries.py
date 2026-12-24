@@ -9,7 +9,7 @@ import json
 import re
 import traceback
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -28,7 +28,7 @@ from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import owns_c
 from tldw_Server_API.app.core.exceptions import ChatAPIError, ChatRateLimitError, ResearchWorkspaceOutputJobError
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerLeaseLost
 from tldw_Server_API.app.core.Media.navigation import load_navigation_sections
-from tldw_Server_API.app.core.Media.page_provenance import page_spans_for_range, resolve_navigation_span
+from tldw_Server_API.app.core.Media.page_provenance import navigation_span_resolver, page_spans_for_range
 from tldw_Server_API.app.core.Prompt_Management.service_prompts import ANSWER_QUALIFICATIONS, FOCUSED_QA_COVERAGE
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
     PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
@@ -707,14 +707,15 @@ def render_section_analysis(analysis: dict[str, Any]) -> str:
 
 async def _load_selected_sections(
     payload: dict[str, Any], workspace_db: Any, media_db: Any, settings: ResearchWorkspaceOutputSettings,
-) -> tuple[dict[int, Any], list[dict[str, Any]], str]:
-    """Validate source selections and fingerprint their exact navigation ranges."""
+) -> tuple[dict[int, Any], list[dict[str, Any]], list[str]]:
+    """Validate source selections and list the fingerprints under which their output may be saved, current one first."""
     workspace_id = payload["workspace_id"]
     sources = {row["id"]: row for row in workspace_db.workspace_store.list_workspace_sources(workspace_id)}
     selected = payload["source_ids"]
     if any(source_id not in sources for source_id in selected):
         raise ResearchWorkspaceOutputJobError("workspace_sources_not_found", status_code=404, retryable=False)
     snapshots = {}
+    resolvers = {}
     sections = []
     selections: Iterable[ResearchWorkspaceSectionSelection | None] = settings.sections or [None] * len(selected)
     for index, selection in enumerate(selections):
@@ -731,19 +732,14 @@ async def _load_selected_sections(
                 if str(exc) != "media_not_found":
                     raise
                 raise ResearchWorkspaceOutputJobError("source_media_unavailable", retryable=False) from exc
+            resolvers[media_id] = _span_resolver(snapshots[media_id])
         snapshot = snapshots[media_id]
         if selection and selection.navigation_version != snapshot["navigation_version"]:
             raise ResearchWorkspaceOutputJobError("navigation_changed", status_code=409, retryable=False)
         node = next((node for node in snapshot["nodes"] if selection and node["id"] == selection.node_id), None)
         if selection and node is None:
             raise ResearchWorkspaceOutputJobError("navigation_node_not_found", status_code=409, retryable=False)
-        span = (
-            resolve_navigation_span(
-                node, snapshot["nodes"], snapshot["page_map"], len(snapshot["content"]), content=snapshot["content"]
-            )
-            if node
-            else (0, len(snapshot["content"]))
-        )
+        span = resolvers[media_id](node) if node else (0, len(snapshot["content"]))
         available = span is not None and span[1] > span[0]
         start, end = span if span is not None and available else (None, None)
         sections.append(
@@ -770,20 +766,26 @@ async def _load_selected_sections(
                 else [],
             }
         )
-    fingerprint = hashlib.sha256(
-        json.dumps(
-            {
-                "sections": sections,
-                "settings": settings.model_dump(exclude={"max_tokens"}),
-                "type": payload["artifact_type"],
-                "content_hashes": {
-                    str(k): hashlib.sha256(v["content"].encode()).hexdigest() for k, v in snapshots.items()
-                },
-            },
-            sort_keys=True,
-        ).encode()
-    ).hexdigest()
-    return snapshots, sections, fingerprint
+    identity = {
+        "sections": sections,
+        "settings": settings.model_dump(exclude={"max_tokens"}),
+        "type": payload["artifact_type"],
+        "content_hashes": {str(k): hashlib.sha256(v["content"].encode()).hexdigest() for k, v in snapshots.items()},
+    }
+    identities = [identity]
+    requested = payload.get("settings")
+    if isinstance(requested, dict) and not requested.get("model"):
+        # Outputs saved before the server named its default model were identified without one.
+        identities.append({**identity, "settings": {**identity["settings"], "model": None}})
+    return snapshots, sections, [
+        hashlib.sha256(json.dumps(item, sort_keys=True).encode()).hexdigest() for item in identities
+    ]
+
+
+def _span_resolver(snapshot: dict[str, Any]) -> Callable[[Mapping[str, Any]], tuple[int, int] | None]:
+    """Index one source's outline. Building the index is the slow part, so share it between sections."""
+    return navigation_span_resolver(
+        snapshot["nodes"], snapshot["page_map"], len(snapshot["content"]), content=snapshot["content"])
 
 
 def _section_completion_request(
@@ -1354,6 +1356,12 @@ def _generated_text(analysis: Any) -> list[Any]:
     ]
 
 
+def _removed_from_studio(row: dict[str, Any] | None) -> bool:
+    """Check whether the reader deleted this output. The web app keeps the row and marks it."""
+    client = ((row or {}).get("version_metadata") or {}).get("workspaceClient") or {}
+    return client.get("removedFromStudio") is True
+
+
 def _section_checkpoint_updates(
     analysis: dict[str, Any], row: dict[str, Any], payload: dict[str, Any],
     settings: ResearchWorkspaceOutputSettings, job_id: int, status: str, cancelled: bool,
@@ -1365,12 +1373,13 @@ def _section_checkpoint_updates(
     data = metadata.setdefault("workspaceClient", {"schemaVersion": 1}).setdefault("data", {})
     changed = _generated_text(data.get("sectionAnalysis")) != _generated_text(analysis)
     data["sectionAnalysis"] = analysis
-    if not changed and (cancelled or status == "generating"):
+    if not changed and status != "complete":
         status = unfinished_status(row, status)
     return {
         "status": status,
         # A review covers the text it was given. The reviewer's corrections stay in review_metadata.
-        **({"review_state": "draft"} if changed else {}),
+        # A deleted output stays archived, or it would appear in Studio again.
+        **({"review_state": "draft"} if changed and not _removed_from_studio(row) else {}),
         "content_type": "text/markdown",
         "content": render_section_analysis(analysis),
         "version_metadata": metadata,
@@ -1398,18 +1407,17 @@ def _section_checkpoint_updates(
 
 
 def _initialize_section_analysis(
-    saved: dict[str, Any] | None, sections: list[dict[str, Any]], fingerprint: str,
+    saved: dict[str, Any] | None, sections: list[dict[str, Any]], fingerprints: list[str],
     artifact_type: str, snapshots: dict[int, Any],
 ) -> dict[str, Any]:
     """Validate checkpoint identity and rebuild exact attribution from the owned source."""
-    if saved and saved.get("fingerprint") != fingerprint:
+    if saved and saved.get("fingerprint") not in fingerprints:
         raise ResearchWorkspaceOutputJobError("section_checkpoint_changed", status_code=409, retryable=False)
     analysis: dict[str, Any] = (
         copy.deepcopy(saved)
         if saved
         else {
             "schemaVersion": 1,
-            "fingerprint": fingerprint,
             "title": "Section comparison"
             if artifact_type == "compare_sources"
             else "Source report"
@@ -1418,6 +1426,8 @@ def _initialize_section_analysis(
             "sections": sections,
         }
     )
+    analysis["fingerprint"] = fingerprints[0]
+    resolvers = {media_id: _span_resolver(snapshot) for media_id, snapshot in snapshots.items()}
     # Rebuild source context only after the checkpoint fingerprint matches.
     for section in analysis["sections"]:
         # The checkpoint identity uses the original fixed windows. Only reflow new jobs:
@@ -1426,7 +1436,8 @@ def _initialize_section_analysis(
             section["batches"] = _section_batches(
                 snapshots[section["media_id"]]["content"], section["start_char"], section["end_char"]
             )
-        section["attribution_contexts"] = build_section_attribution_contexts(section, snapshots[section["media_id"]])
+        section["attribution_contexts"] = build_section_attribution_contexts(
+            section, snapshots[section["media_id"]], resolvers[section["media_id"]])
     analysis.pop("stopped_error", None)
     analysis.pop("stopped_error_code", None)
     return analysis
@@ -1553,11 +1564,13 @@ async def process_section_summary(
         last_progress = max(last_progress, percent)
         _update_output_job_progress(job_manager, job_id, progress, last_progress, message)
 
-    snapshots, sections, fingerprint = await _load_selected_sections(payload, workspace_db, media_db, settings)
+    snapshots, sections, fingerprints = await _load_selected_sections(payload, workspace_db, media_db, settings)
     artifact = workspace_db.workspace_store.get_workspace_artifact(workspace_id, artifact_id)
     metadata = (artifact or {}).get("version_metadata") or {}
     saved = ((metadata.get("workspaceClient") or {}).get("data") or {}).get("sectionAnalysis")
-    analysis = _initialize_section_analysis(saved, sections, fingerprint, payload["artifact_type"], snapshots)
+    # A long outline takes a while. Keep the event loop free for other requests.
+    analysis = await asyncio.to_thread(
+        _initialize_section_analysis, saved, sections, fingerprints, payload["artifact_type"], snapshots)
     failure_codes: list[str] = []  # Since the last portion or chapter that succeeded.
     last_completion = None
 
@@ -1595,8 +1608,13 @@ async def process_section_summary(
         return False
 
     @owns_chacha_checkouts
+    def output_removed():
+        """Read the output to see whether the reader deleted it since the last look."""
+        return _removed_from_studio(workspace_db.workspace_store.get_workspace_artifact(workspace_id, artifact_id))
+
+    @owns_chacha_checkouts
     def write_checkpoint(status):
-        cancelled = status != "complete" and job_cancelled()
+        cancelled = status != "complete" and (job_cancelled() or output_removed())
         if cancelled:
             status = "failed"
 
@@ -1620,7 +1638,7 @@ async def process_section_summary(
             raise SectionSummaryCancelled("Section generation cancelled; completed portions are retained")
 
     async def check_cancelled():
-        if job_cancelled():
+        if job_cancelled() or await asyncio.to_thread(output_removed):
             await checkpoint()
 
     retried_chapters: set[int] = set()
@@ -1632,6 +1650,9 @@ async def process_section_summary(
         # only, so an explicit resume can check the remaining claims after refill.
         nonlocal quota_exhausted, rate_limits
         job_cancelled()  # Raises if another worker now holds the job, before this call is paid for.
+        if await asyncio.to_thread(output_removed):
+            # The claims code reports any error here as a failed check. verify() then stops the job.
+            raise RuntimeError("The output was deleted")
         if quota_exhausted:
             raise ChatRateLimitError(provider=settings.provider, quota_exhausted=True)
         try:
@@ -1672,7 +1693,7 @@ async def process_section_summary(
         first_choice = choices[0] if isinstance(choices, list) and choices else None
         text = extract_response_content(response)
         raw_text = text if isinstance(text, str) else ""
-        unknown = sorted(section_references(raw_text) - known) if not structured else []
+        unknown = sorted(section_references(raw_text, prompt) - known) if not structured else []
         # Owner-scoped artifact metadata retains bounded forensic evidence; logs and
         # generic errors continue to contain only the classified error code.
         last_completion = {
@@ -1921,13 +1942,13 @@ async def process_section_summary(
             overview_evidence, overview_context, synthesis_input = _overview_inputs(analysis["sections"], snapshots, completed, instruction)
             current_coverage = overview_coverage(analysis.get("synthesis", ""), analysis["sections"], evidence_by_id=overview_evidence)
             if not current_coverage["complete"] or analysis.get("synthesis_input_sha256") != synthesis_input:
-                analysis.pop("brief_review", None)
                 analysis.pop("brief_shortened", None)
                 analysis["synthesis"] = await synthesize(
                     completed, instruction, progress_message=synthesis_progress,
                     stage="overview_synthesis", attribution_context=overview_context,
                     overview_sections=analysis["sections"], overview_evidence=overview_evidence,
                 )
+                analysis.pop("brief_review", None)  # It revised the draft that was just replaced.
                 if not verification_is_current(analysis.get("synthesis_verification"), analysis["synthesis"], overview_evidence,
                                                provider=settings.provider, model=settings.model):
                     analysis.pop("synthesis_verification", None)

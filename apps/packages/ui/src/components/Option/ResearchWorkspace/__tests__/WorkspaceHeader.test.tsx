@@ -2105,7 +2105,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
     expect(mockMessageApi.success).not.toHaveBeenCalled()
   })
 
-  it.each([false, true])("imports an undated snapshot and clears requested workspace routing only for a valid graph (%s)", async (malformed) => {
+  it.each([false, true])("imports an undated snapshot and clears requested workspace routing only for a valid chat (%s)", async (malformed) => {
     const { useWorkspaceStore: realStore, workspacePersistWriterInternals } =
       await vi.importActual<typeof import("@/store/workspace")>("@/store/workspace")
     const previous = realStore.getState()
@@ -2113,9 +2113,8 @@ describe("WorkspaceHeader workspace browser modal", () => {
     const startingId = realStore.getState().workspaceId
     const bundle = mockExportWorkspaceBundle()
     bundle.workspace.chatSession = {
-      messages: [{ isBot: false, name: "You", message: "Retain this older conversation", sources: [],
-        ...(malformed ? { parentMessageId: "missing-parent" } : {}) }],
-      history: [{ role: "user", content: "Retain this older conversation" }],
+      messages: [{ isBot: false, name: "You", message: "Retain this older conversation", sources: [] }],
+      history: [{ role: "user", content: malformed ? "Not a visible message" : "Retain this older conversation" }],
       historyId: "old-browser-history", serverChatId: "old-server-chat"
     }
     mockParseWorkspaceImportFile.mockResolvedValue(bundle)
@@ -2130,7 +2129,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       expect(acpPersistence.request).not.toHaveBeenCalled()
       if (malformed) {
         expect(realStore.getState().workspaceId).toBe(startingId)
-        expect(screen.getByText(/older workspace snapshot could not be opened.*unresolved message parent/i)).toBeInTheDocument()
+        expect(screen.getByText(/older workspace snapshot could not be opened.*request history differs/i)).toBeInTheDocument()
         expect(mockMessageApi.warning).not.toHaveBeenCalled()
         expect(mockNavigate).not.toHaveBeenCalled()
       } else {

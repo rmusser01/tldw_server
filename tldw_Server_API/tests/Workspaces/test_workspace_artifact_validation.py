@@ -319,3 +319,26 @@ def test_export_accepts_a_footnote_in_a_source_quote_anywhere_in_the_text(positi
     artifact["content"] += "\n\nUnmatched [E2.5]"
     with pytest.raises(WorkspaceArtifactExportStateError, match="workspace_artifact_unresolved_citation"):
         export_workspace_artifact_version(artifact, export_format="md")
+
+
+@pytest.mark.parametrize(("text", "accepted"), [
+    ("The board agreed [1].", False), ("The board agreed [E1.1.1] [1].", False), ("The board agreed [12, 13] [E1.1.1].", False),
+    ("The board agreed [12] [E1.1.1].", True), ("The board agreed in [2015] [E1.1.1].", True),
+    ("The plan [7] was agreed [E1.1.1].", True),
+])
+@pytest.mark.parametrize("part", ["chapter", "overview", "body"])
+def test_export_accepts_a_small_bracketed_number_only_from_the_source(text, accepted, part):
+    valid = "Fact [E1.1.1]"
+    section = {"title": "The plan [7]", "content": text if part == "chapter" else valid, "batches": [
+        # A number that only the extraction model wrote is not the source's.
+        {"content": "The board agreed [1].", "evidence": [
+            {"id": "E1.1.1", "claim": "The board agreed [1].", "quote": "The board agreed. [12]\n[13]"}]}],
+        "attribution_contexts": [{"title": "Notes", "ranges": [1]}]}
+    analysis = {"sections": [section], "synthesis": text if part == "overview" else valid}
+    artifact = {"review_state": "accepted", "content": f"## The plan [7]\n\n{text if part == 'body' else valid}",
+                "version_metadata": {"workspaceClient": {"data": {"sectionAnalysis": analysis}}}}
+    if accepted:
+        assert export_workspace_artifact_version(artifact, export_format="md")["content"]
+    else:
+        with pytest.raises(WorkspaceArtifactExportStateError, match="workspace_artifact_unresolved_citation"):
+            export_workspace_artifact_version(artifact, export_format="md")

@@ -113,7 +113,10 @@ describe("scoped complete research pack orchestration", () => {
   it("rejects a compressed Chatbook above the backend100MiB quota before saving a submission receipt", async () => {
     const archive = pack()
     archive.chatbook = new Uint8Array(100 * 1024 * 1024 + 1)
-    await expect(restoreWorkspaceResearchPack(archive, options())).rejects.toThrow(/100 MiB/)
+    const refused = await restoreWorkspaceResearchPack(archive, options()).catch(error => error)
+    expect(refused.message).toMatch(/100 MiB/)
+    // The same file fails the same way, so "Try again" is not offered.
+    expect(refused.recovery).toBeUndefined()
     expect(mocks.upload).not.toHaveBeenCalled()
     expect(sessionStorage.length + localStorage.length).toBe(0)
   })

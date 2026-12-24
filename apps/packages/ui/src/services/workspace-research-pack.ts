@@ -174,6 +174,10 @@ type RestoredResearchPack =
 
 export const restoreWorkspaceResearchPack = async (pack: CompleteResearchPack, options: PackOperation & { startOver?: boolean }): Promise<RestoredResearchPack> => {
   assertCurrent(options)
+  // A file that fails here fails every time, so these errors offer no "Try again".
+  if (pack.chatbook.byteLength > MAX_CHATBOOK_BYTES) throw new Error("The embedded source backup exceeds the server's 100 MiB Chatbook upload limit. Split the workspace into smaller research packs.")
+  await buildWorkspaceChatImport(validateLinkedInventory(pack.bundle, pack.notes, { id: pack.manifest.sourceWorkspaceId, name: pack.bundle.workspace.name, tag: pack.bundle.workspace.tag }), pack.manifest.sourceWorkspaceId)
+  assertCurrent(options)
   const key = receiptKey(pack, options)
   const restore = async () => {
     if (options.startOver) clearReceipt(key)
@@ -189,9 +193,6 @@ export const restoreWorkspaceResearchPack = async (pack: CompleteResearchPack, o
 }
 
 const restorePack = async (pack: CompleteResearchPack, key: string, options: PackOperation): Promise<RestoredResearchPack> => {
-  if (pack.chatbook.byteLength > MAX_CHATBOOK_BYTES) throw new Error("The embedded source backup exceeds the server's 100 MiB Chatbook upload limit. Split the workspace into smaller research packs.")
-  await buildWorkspaceChatImport(validateLinkedInventory(pack.bundle, pack.notes, { id: pack.manifest.sourceWorkspaceId, name: pack.bundle.workspace.name, tag: pack.bundle.workspace.tag }), pack.manifest.sourceWorkspaceId)
-  assertCurrent(options)
   let receipt = readReceipt(key, pack)
   if (receipt?.phase === "ready") {
     // A receipt is a locator, not authority to reopen or overwrite saved work.

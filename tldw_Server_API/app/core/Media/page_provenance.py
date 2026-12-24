@@ -25,7 +25,7 @@ def without_page_map(metadata: Any) -> Any:
     """Leave the page locations out of lists: without the text they have no use, and a book has thousands."""
     if not isinstance(metadata, dict):
         return metadata
-    return {key: value for key, value in metadata.items() if key not in ("page_map", "page_map_content_hash")}
+    return {key: value for key, value in metadata.items() if not key.startswith("page_map")}
 
 
 def validate_page_map(page_map: Any, content_length: int) -> list[dict[str, Any]]:
@@ -137,8 +137,9 @@ def navigation_span_resolver(
             return None
 
         def heading_text(value: str) -> str:
-            value = re.sub(r"^#{1,6}\s+", "", value.strip())
-            return " ".join(value.strip("*_`").split())
+            # Emphasis can cover a part of a heading, and older texts hold it around the "#" too.
+            value = re.sub(r"[*_`]+", "", value).strip()
+            return " ".join(re.sub(r"^#{1,6}\s+", "", value).split())
 
         title = heading_text(str(item.get("title", "")))
         # Some PDF renderers put a byline on the same line as a punctuated
@@ -156,6 +157,17 @@ def navigation_span_resolver(
         # A page location is not an author boundary. Never guess when the exact
         # child heading is missing or ambiguous, including for a sibling's end.
         return offsets[0] if len(offsets) == 1 else None
+
+    def holds_heading(item: Mapping[str, Any], start: int, end: int) -> bool:
+        """Tell whether the range opens with the heading line of a section, not inside a line or in running text."""
+        if content is None or len(content) != content_length:
+            return False
+        line = re.compile(r"\s*([^\n]*)").match(content, start, end)
+        if line is None or content[content.rfind("\n", 0, line.start(1)) + 1 : line.start(1)].strip():
+            return False
+        return bool(re.match(r"#{1,6}\s", line[1])) or (
+            re.findall(r"\w+", line[1]) == re.findall(r"\w+", str(item.get("title", "")))
+        )
 
     @cache
     def start_at(position: int) -> int | None:
@@ -187,9 +199,12 @@ def navigation_span_resolver(
             if type(target_end) is not int or not start < target_end <= content_length:
                 return None
             end = target_end
-            # A heading's original leaf span may end at its first child heading.
             starts, levels = ordered_starts()
-            if max(levels[bisect_right(starts, start) : bisect_left(starts, next_start)], default=level) > level:
+            has_child = max(levels[bisect_right(starts, start) : bisect_left(starts, next_start)], default=level) > level
+            # A heading's original leaf span may end at its first child heading. Older structure rows can run past
+            # the next heading, to a later section with the same title. Any other overlap stays, so that readers of
+            # the outline see that it is ambiguous.
+            if has_child or (following is not None and holds_heading(nodes[following], next_start, end)):
                 end = next_start
         return (start, end) if start < end <= content_length else None
 

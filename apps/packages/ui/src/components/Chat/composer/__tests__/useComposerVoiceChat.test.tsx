@@ -147,6 +147,7 @@ vi.mock("@/utils/dictation-diagnostics", () => ({
 }))
 
 // Imported after mocks so the mocks bind to the right module paths.
+import { appendDictationTranscript, type DictationSession } from "../utils"
 import { useComposerVoiceChat } from "../hooks/useComposerVoiceChat"
 
 const SAMPLE_STT_SETTINGS = {
@@ -290,7 +291,30 @@ describe("useComposerVoiceChat", () => {
 
     renderHook(() => useComposerVoiceChat(baseOptions({ onTranscript })))
 
-    expect(onTranscript).toHaveBeenCalledWith("partial text")
+    expect(onTranscript).toHaveBeenCalledWith("partial text", expect.any(Object))
+  })
+
+  it("writes interim browser dictation once, and starts a new dictation after the text", () => {
+    speechRecognitionState.isListening = true
+    const { result, rerender } = renderHook(() => {
+      const [text, setText] = React.useState("Please")
+      const voice = useComposerVoiceChat(baseOptions({
+        onTranscript: (heard: string, session?: DictationSession) => setText(appendDictationTranscript(text, heard, session))
+      }))
+      return { text, voice }
+    })
+    const say = (heard: string) => {
+      speechRecognitionState.transcript = heard
+      rerender()
+    }
+    act(() => result.current.voice.startBrowserDictation())
+    say("turn")
+    say("turn left")
+    expect(result.current.text).toBe("Please turn left")
+    act(() => result.current.voice.startBrowserDictation())
+    say("")
+    say("now")
+    expect(result.current.text).toBe("Please turn left now")
   })
 
   it("wires server dictation success/error bridges through the dictation strategy", () => {

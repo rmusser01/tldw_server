@@ -202,6 +202,22 @@ describe("useSpeechRecognition", () => {
     expect(onEnd).toHaveBeenCalledExactlyOnceWith(false)
   })
 
+  it("keeps the words from before a pause in the transcript until dictation starts again", () => {
+    installSpeechRecognition()
+    const { result } = renderHook(() => useSpeechRecognition())
+    act(() => result.current.start())
+    act(() => recognitionInstance?.onresult?.(makeResultEvent("first phrase")))
+    act(() => { vi.advanceTimersByTime(5000); pause() })
+    act(() => recognitionInstance?.onresult?.(makeResultEvent("second")))
+    expect(result.current.transcript).toBe("first phrase second")
+    act(() => recognitionInstance?.onresult?.(makeResultEvent("second phrase")))
+    expect(result.current.transcript).toBe("first phrase second phrase")
+    act(() => result.current.stop())
+    act(() => result.current.start())
+    act(() => recognitionInstance?.onresult?.(makeResultEvent("new")))
+    expect(result.current.transcript).toBe("new")
+  })
+
   it("ends a session that hears nothing when auto-stop is on, without submitting", () => {
     installSpeechRecognition()
     const onEnd = vi.fn()

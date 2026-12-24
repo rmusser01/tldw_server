@@ -131,14 +131,43 @@ async def _rag_statuses(answer: str, docs: list[Document]) -> tuple[list[tuple[s
     "Paris is the capital of France. See [the docs](https://example.org) for details.",
     "Paris is the capital of France [sic].\n\nIt has many museums.",
     "Paris is the capital of France, says the [2019] report.",
-    "Paris is the capital of France [99].",
-    "Paris is the capital of France [Source 9: Atlas (media_db)].",
+    "Paris is the capital of France, with [1,200] museums.",
+    "Paris is the capital of France [^1].",
+    # The source's own note marker, copied with its sentence.
+    "Paris is the capital of France [12].",
+    # Not a form that can be matched, but its numbers are sources.
+    "Paris is the capital of France [1-2].",
+    "Paris is the capital of France [1; 2].",
 ])
 async def test_a_bracket_that_names_no_source_keeps_normal_extraction(answer):
-    claims, summary = await _rag_statuses(answer, [_document("Atlas", "Paris is the capital of France.")])
+    docs = [_document("Atlas", "Paris is the capital of France [12]."), _document("Rivers", "The Seine is a river.")]
+    claims, summary = await _rag_statuses(answer, docs)
     assert [(text, status) for text, status, _ in claims] == [("Paris is the capital of France.", "verified")]
-    # The placement review still lists the reference that could not be matched.
-    assert "unknown_citation" in {gap["reason"] for gap in summary["citation_review"]}
+    assert summary["citation_review"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("citation", ["[99]", "[3]", "[2-9]", "[3; 4]", "[Source 9]", "[Source 9: Atlas (media_db)]", "[3, PDF p. 12]"])
+@pytest.mark.parametrize("documents", [2, 0])
+async def test_an_invented_citation_is_not_found_even_when_it_is_the_only_one(citation, documents):
+    docs = [_document("Atlas", "Paris is the capital of France [12]."), _document("Rivers", "The Seine is a river.")][:documents]
+    claims, summary = await _rag_statuses(f"Paris is the capital of France {citation}.", docs)
+    assert [status for _, status, _ in claims] == ["citation_not_found"]
+    assert [gap["reason"] for gap in summary["citation_review"]] == ["unknown_citation"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bracket", [
+    "[the docs](https://example.org)", "[sic]", "[2019]", "[12]", "[Smith, 2019]", "[^1]", "[Paris]", "[1,200]", "[3-year]",
+])
+@pytest.mark.parametrize("answer", ["Paris {} is the capital [1].", "Paris is the capital {} [1]."])
+async def test_a_bracket_beside_a_citation_is_part_of_the_claim(answer, bracket):
+    docs = [_document("Atlas", f"Paris is the capital. [12] {bracket}")]
+    answer = answer.format(bracket)
+    claims, summary = await _rag_statuses(answer, docs)
+    assert [(text, status) for text, status, _ in claims] == [(answer.removesuffix(" [1]."), "verified")]
+    assert answer[slice(*claims[0][2])] in answer
+    assert summary["citation_review"] == []
 
 
 @pytest.mark.asyncio

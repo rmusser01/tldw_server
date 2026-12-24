@@ -522,13 +522,9 @@ def _has_explicit_fts_syntax(query: str) -> bool:
     return _MEDIA_FTS_SCOPE_RE.search(query) is not None
 
 
-def _is_strict_fts_query(query: str, *, recover: bool = True) -> bool:
+def _is_strict_fts_query(query: str) -> bool:
     """A miss stays a miss for a deliberate expression, not for prose that contains quotes, brackets or capitals."""
-    return _has_explicit_fts_syntax(query) and (
-        not recover
-        or _MEDIA_FTS_SCOPE_RE.search(query) is not None
-        or _MEDIA_PROSE_RE.search(re.sub(r'"[^"]*"', " ", query)) is None
-    )
+    return _has_explicit_fts_syntax(query) and _MEDIA_PROSE_RE.search(re.sub(r'"[^"]*"', " ", query)) is None
 
 
 def _topic_after_request(query: str) -> Optional[str]:
@@ -1698,13 +1694,14 @@ class MediaDBRetriever(BaseRetriever):
         """Keep synchronous database and chunk work off the request event loop."""
         cancelled = threading.Event()
         try:
+            # "Could you write a summary of X" asks about X: its other words would find unrelated sources.
+            topic = _topic_after_request(query)
             documents = await asyncio.to_thread(
-                self._retrieve_sync, query, media_type, _cancelled=cancelled, **kwargs,
+                self._retrieve_sync, topic or query, media_type, _cancelled=cancelled, **kwargs,
             )
-            topic = _topic_after_request(query) if not documents and kwargs.get("_recover", True) else None
-            if topic:
+            if topic and not documents:
                 documents = await asyncio.to_thread(
-                    self._retrieve_sync, topic, media_type, _cancelled=cancelled, **kwargs,
+                    self._retrieve_sync, query, media_type, _cancelled=cancelled, **kwargs,
                 )
             return documents
         finally:
@@ -1745,9 +1742,10 @@ class MediaDBRetriever(BaseRetriever):
                         return []
                     if chunk_raw_count > 0:
                         return chunk_documents
-                    if _is_strict_fts_query(query, recover=kwargs.get("_recover", True)):
+                    strict = _is_strict_fts_query(query)
+                    if strict and not _MEDIA_FTS_SCOPE_RE.search(query):
                         return []
-                    term_query = _derive_bounded_media_term_query(
+                    term_query = None if strict else _derive_bounded_media_term_query(
                         query, max_terms=32 if kwargs.get("allowed_media_ids") else 8,
                     )
                     if term_query:
@@ -1789,11 +1787,17 @@ class MediaDBRetriever(BaseRetriever):
                     )
                     if cancelled is not None and cancelled.is_set():
                         return []
-                    # A search miss is not evidence that persisted chunks need rebuilding.
-                    media_documents = [
-                        doc for doc in media_documents
-                        if not self.media_db.has_unvectorized_chunks(int(doc.id))
-                    ]
+                    # A search miss is not evidence that persisted chunks need rebuilding. The chunk index
+                    # has no titles, so a prepared source that only matches by title gives its opening.
+                    prepared = [doc for doc in media_documents if self.media_db.has_unvectorized_chunks(int(doc.id))]
+                    if prepared and len(prepared) == len(media_documents):
+                        if not _MEDIA_FTS_SCOPE_RE.search(query):
+                            # The full text can match where the stored chunks do not. That says nothing about the opening.
+                            prepared = self._retrieve_via_backend(
+                                query, media_type, apply_min_score=False, _search_fields=["title"], **kwargs,
+                            )
+                        return self._opening_passages(prepared, **kwargs)
+                    media_documents = [doc for doc in media_documents if doc not in prepared]
                     late_chunk_documents = self._late_chunk_media_documents(
                         query,
                         media_documents,
@@ -2236,93 +2240,111 @@ class MediaDBRetriever(BaseRetriever):
             if not fallback_terms and float(score_val) < min_score:
                 continue
 
-            md: dict[str, Any] = {}
-            if self.config.include_metadata:
-                md = {
-                    "title": row.get("title"),
-                    "media_type": row.get("media_type"),
-                    "url": row.get("url"),
-                    "media_id": str(row.get("media_id")) if row.get("media_id") is not None else None,
-                    "chunk_type": row.get("chunk_type"),
-                    "chunk_index": int(row.get("chunk_index") or 0),
-                    "start_char": row.get("start_char"),
-                    "end_char": row.get("end_char"),
-                    "source": "media_db",
-                }
-
-                # Optionally enrich with nearest section info from DocumentStructureIndex
-                try:
-                    from tldw_Server_API.app.core.config import rag_enable_structure_index  # lazy import
-
-                    _enable_si = rag_enable_structure_index()
-                except (ImportError, AttributeError, RuntimeError, TypeError, ValueError):
-                    _enable_si = True
-                if _enable_si:
-                    try:
-                        mid_raw = md.get("media_id")
-                        st = md.get("start_char")
-                        if self.media_db and mid_raw is not None and st is not None:
-                            mid = int(str(mid_raw))
-                            st_i = int(st)
-                            lookup_section = getattr(self.media_db, "lookup_section_for_offset", None)
-                            sec = lookup_section(mid, st_i) if callable(lookup_section) else None
-                            if isinstance(sec, dict):
-                                md["section_title"] = sec.get("title")
-                                md["section_start"] = sec.get("start_char")
-                                md["section_end"] = sec.get("end_char")
-                                # Paragraph bounds default to chunk bounds
-                                md.setdefault("paragraph_start", md.get("start_char"))
-                                md.setdefault("paragraph_end", md.get("end_char"))
-                    except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
-                        pass
-
-                raw_meta = row.get("chunk_metadata")
-                if raw_meta is not None:
-                    extra_meta: Optional[dict[str, Any]] = None
-                    try:
-                        if isinstance(raw_meta, dict):
-                            extra_meta = raw_meta
-                        elif isinstance(raw_meta, (bytes, bytearray)):
-                            extra_meta = json.loads(raw_meta.decode("utf-8", "ignore"))
-                        elif isinstance(raw_meta, str):
-                            extra_meta = json.loads(raw_meta)
-                    except (json.JSONDecodeError, UnicodeDecodeError, TypeError, ValueError):
-                        extra_meta = None
-                    if isinstance(extra_meta, dict):
-                        for key, value in extra_meta.items():
-                            if key not in md and value is not None:
-                                md[key] = value
-
-            # Source identity comes from the owning row, even without descriptive metadata.
-            md.update({
-                "media_id": str(row["media_id"]),
-                "source_id": str(row["media_id"]),
-                "source_type": "media_db",
-                "evidence_origin": "local_library",
-            })
-            chunk_uuid = str(row.get("chunk_uuid"))
-            content_text = row.get("chunk_text") or ""
+            doc = self._chunk_document(row, float(score_val))
             if fallback_terms:
-                score_val = _score_natural_media_chunk(content_text, md, fallback_terms, float(score_val))
-                if score_val < min_score:
+                doc.score = _score_natural_media_chunk(doc.content, doc.metadata, fallback_terms, float(score_val))
+                if doc.score < min_score:
                     continue
-
-            doc = Document(
-                id=chunk_uuid,
-                content=content_text,
-                source=DataSource.MEDIA_DB,
-                metadata=md,
-                score=float(score_val),
-                start_char=md.get("start_char"),
-                end_char=md.get("end_char"),
-                chunk_index=md.get("chunk_index"),
-            )
-            _apply_location_metadata(doc)
             docs.append(doc)
 
         if fallback_terms:
             docs = _rank_media_fragments(docs, fallback_terms)[:candidate_limit if comparison_pool else max_results]
         return docs, len(rows)
+
+    def _chunk_document(self, row: dict[str, Any], score: float) -> Document:
+        """Build a passage from one stored chunk joined with its source."""
+        md: dict[str, Any] = {}
+        if self.config.include_metadata:
+            md = {
+                "title": row.get("title"),
+                "media_type": row.get("media_type"),
+                "url": row.get("url"),
+                "media_id": str(row.get("media_id")) if row.get("media_id") is not None else None,
+                "chunk_type": row.get("chunk_type"),
+                "chunk_index": int(row.get("chunk_index") or 0),
+                "start_char": row.get("start_char"),
+                "end_char": row.get("end_char"),
+                "source": "media_db",
+            }
+
+            # Optionally enrich with nearest section info from DocumentStructureIndex
+            try:
+                from tldw_Server_API.app.core.config import rag_enable_structure_index  # lazy import
+
+                _enable_si = rag_enable_structure_index()
+            except (ImportError, AttributeError, RuntimeError, TypeError, ValueError):
+                _enable_si = True
+            if _enable_si:
+                try:
+                    mid_raw = md.get("media_id")
+                    st = md.get("start_char")
+                    if self.media_db and mid_raw is not None and st is not None:
+                        mid = int(str(mid_raw))
+                        st_i = int(st)
+                        lookup_section = getattr(self.media_db, "lookup_section_for_offset", None)
+                        sec = lookup_section(mid, st_i) if callable(lookup_section) else None
+                        if isinstance(sec, dict):
+                            md["section_title"] = sec.get("title")
+                            md["section_start"] = sec.get("start_char")
+                            md["section_end"] = sec.get("end_char")
+                            # Paragraph bounds default to chunk bounds
+                            md.setdefault("paragraph_start", md.get("start_char"))
+                            md.setdefault("paragraph_end", md.get("end_char"))
+                except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+                    pass
+
+            raw_meta = row.get("chunk_metadata")
+            if raw_meta is not None:
+                extra_meta: Optional[dict[str, Any]] = None
+                try:
+                    if isinstance(raw_meta, dict):
+                        extra_meta = raw_meta
+                    elif isinstance(raw_meta, (bytes, bytearray)):
+                        extra_meta = json.loads(raw_meta.decode("utf-8", "ignore"))
+                    elif isinstance(raw_meta, str):
+                        extra_meta = json.loads(raw_meta)
+                except (json.JSONDecodeError, UnicodeDecodeError, TypeError, ValueError):
+                    extra_meta = None
+                if isinstance(extra_meta, dict):
+                    for key, value in extra_meta.items():
+                        if key not in md and value is not None:
+                            md[key] = value
+
+        # Source identity comes from the owning row, even without descriptive metadata.
+        md.update({
+            "media_id": str(row["media_id"]),
+            "source_id": str(row["media_id"]),
+            "source_type": "media_db",
+            "evidence_origin": "local_library",
+        })
+        doc = Document(
+            id=str(row.get("chunk_uuid")),
+            content=row.get("chunk_text") or "",
+            source=DataSource.MEDIA_DB,
+            metadata=md,
+            score=score,
+            start_char=md.get("start_char"),
+            end_char=md.get("end_char"),
+            chunk_index=md.get("chunk_index"),
+        )
+        _apply_location_metadata(doc)
+        return doc
+
+    def _opening_passages(self, media_documents: list[Document], **kwargs) -> list[Document]:
+        """Return the first stored chunks of each source, sharing the result limit between them."""
+        limit = kwargs.get("query_max_results", self.config.max_results)
+        share = max(1, limit // max(1, len(media_documents)))
+        passages: list[Document] = []
+        for media_doc in media_documents[:limit]:
+            rows = self.media_db.execute_query(
+                "SELECT u.uuid AS chunk_uuid, u.media_id, u.chunk_text, u.start_char, u.end_char, u.chunk_type,"
+                " u.chunk_index, u.metadata AS chunk_metadata, m.title, m.type AS media_type, m.url"
+                " FROM UnvectorizedMediaChunks u JOIN Media m ON u.media_id = m.id"
+                " WHERE u.media_id = ? AND u.deleted = 0 ORDER BY u.chunk_index LIMIT ?",
+                (int(media_doc.id), share),
+            ).fetchall()
+            passages.extend(self._chunk_document(dict(row), media_doc.score) for row in rows)
+        return passages
 
     def _retrieve_via_backend(
         self,
@@ -2343,6 +2365,18 @@ class MediaDBRetriever(BaseRetriever):
         backend_type = getattr(self.media_db, "backend_type", None)
         search_query = query
         if backend_type == BackendType.SQLITE:
+            if self.config.use_fts and _MEDIA_FTS_SCOPE_RE.search(query):
+                # The sanitizer drops the colon, and would then look for the word "title" itself.
+                results, _ = self._search_media_db(
+                    search_query=FTSQueryTranslator.normalize_query(
+                        query, "sqlite", {"title": "title", "content": "content", "chunk_text": "content"},
+                    ),
+                    media_types=media_types, date_range=date_range, sort_by=sort_by, **kwargs,
+                )
+                if results or _is_strict_fts_query(query):
+                    return self._build_media_documents(
+                        results, backend_type=backend_type, apply_min_score=apply_min_score,
+                    )
             search_query = _sanitize_media_fts_query(query) or query
         results, raw_row_count = self._search_media_db(
             search_query=search_query,
@@ -2361,18 +2395,8 @@ class MediaDBRetriever(BaseRetriever):
             )
         if documents or not self.config.use_fts or raw_row_count > 0:
             return documents
-        recover = kwargs.get("_recover", True)
-        if _is_strict_fts_query(query, recover=recover):
-            if not recover or backend_type != BackendType.SQLITE or not _MEDIA_FTS_SCOPE_RE.search(query):
-                return documents
-            # The sanitizer drops the colon of a scope, so the first search only looked for its words.
-            results, _ = self._search_media_db(
-                search_query=FTSQueryTranslator.normalize_query(
-                    query, "sqlite", {"title": "title", "content": "content", "chunk_text": "content"},
-                ),
-                media_types=media_types, date_range=date_range, sort_by=sort_by, **kwargs,
-            )
-            return self._build_media_documents(results, backend_type=backend_type, apply_min_score=apply_min_score)
+        if _is_strict_fts_query(query):
+            return documents
 
         # An explicit source allowlist bounds broader terms without discarding later question facets.
         fallback_query = _derive_bounded_media_term_query(
@@ -2407,7 +2431,7 @@ class MediaDBRetriever(BaseRetriever):
             results, _total = search_media(
                 self.media_db,
                 search_query=search_query,
-                search_fields=["title", "content"],
+                search_fields=kwargs.get("_search_fields") or ["title", "content"],
                 media_types=media_types,
                 date_range=date_range,
                 media_ids_filter=list(allowed_media_ids) if allowed_media_ids else None,
@@ -2417,7 +2441,15 @@ class MediaDBRetriever(BaseRetriever):
                 include_trash=False,
                 include_deleted=False,
             )
-        except (MediaDatabaseError, AttributeError, ConnectionError, OSError, RuntimeError, TypeError, ValueError):
+        except (MediaDatabaseError, AttributeError, ConnectionError, OSError, RuntimeError, TypeError, ValueError) as exc:
+            # As in the chunk search: ordinary punctuation can be invalid syntax. Search the words instead, once.
+            words = " ".join(re.findall(r"\w+", str(search_query).lower()))
+            if isinstance(exc, MediaDatabaseError) and not words:
+                return [], 0
+            if isinstance(exc, MediaDatabaseError) and words != search_query:
+                return self._search_media_db(
+                    search_query=words, media_types=media_types, date_range=date_range, sort_by=sort_by, **kwargs,
+                )
             raise RAGDatabaseError(
                 "Media search failed.", database_name="media", operation_type="search",
             ) from None
@@ -3231,9 +3263,7 @@ class MediaDBRetriever(BaseRetriever):
 
         # Retain usable documents across database failures. Provider/credential
         # errors and cancellation still propagate immediately through gather.
-        # Passages found by meaning keep their measured order: text recovery runs only when both searches
-        # find nothing, in the pipeline's own text search.
-        fts_task = self._retrieve_fts(query, media_type, _recover=False, **kwargs)
+        fts_task = self._retrieve_fts(query, media_type, **kwargs)
         vector_task = self._retrieve_vector(query, media_type, **kwargs)
 
         results = await asyncio.gather(

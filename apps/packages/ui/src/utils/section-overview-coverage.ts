@@ -1,7 +1,12 @@
+import { bracketGroups } from "./claim-verification"
+
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value)
-const citations = /\[[^\]\n]+\](?:[ \t]*(?:\r?\n[ \t]*)?(?:[,;][ \t]*(?:\r?\n[ \t]*)?)?\[[^\]\n]+\])*/g
-const brackets = /\[([^\]\n]+)\]/g
+// The last group holds the closing bracket. An unclosed "[" takes the rest of its line, so it is read only once.
+const citations = /\[[^\]\n]+(?:(\])(?:[ \t]*(?:\r?\n[ \t]*)?(?:[,;][ \t]*(?:\r?\n[ \t]*)?)?\[[^\]\n]+\])*)?/g
+const brackets = /\[[^\]\n]+(\]?)/g
+const links = /!?\[[^\]\n]*(?:\]\([^\n)]*(\)?))?/g
+const without = (text: string, pattern: RegExp) => text.replace(pattern, (match, closed?: string) => closed ? "" : match)
 const fencePattern = /^ {0,3}(`{3,}|~{3,})(.*)$/
 const headingPattern = /^ {0,3}(#{1,6})(?:[ \t]+|$)(.*)$/
 const setext = /^ {0,3}(=+|-+)[ \t]*$/
@@ -20,7 +25,7 @@ export type SectionOverviewCoverage = {
   complete: boolean
 }
 
-const label = (text: string) => text.replace(brackets, "").replace(list, "")
+const label = (text: string) => without(text, brackets).replace(list, "")
   .replace(/^\s*[*_]*(?:Source section|Chapter|Section)(?:\s+\d+)?[*_]*\s*:\s*[*_]*\s*/i, "")
   .replace(list, "").toLowerCase()
   .replace(/[^\p{L}\p{N}\s]/gu, " ").trim().split(/\s+/).join(" ")
@@ -56,7 +61,7 @@ function* proseBlocks(text: string, titles: Set<string>): Generator<string> {
       line = ""
     }
     if (inventoryLevel !== undefined || line.startsWith("    ") || line.startsWith("\t") || reference.test(line) || setext.test(line)) line = ""
-    line = line.replace(/(`+).*?\1/g, "").replace(/!?\[[^\]\n]*\]\([^\n)]*\)/g, "")
+    line = without(line.replace(/(`+).*?\1/g, ""), links)
     if (titles.has(label(line)) || inventories.has(label(line))) line = ""
     if ((!line.trim() || list.test(line)) && current.length) {
       yield current.join("\n")
@@ -95,8 +100,9 @@ export const getSectionOverviewCoverage = (text: unknown, sections: unknown): Se
   for (const block of proseBlocks(overview, titles)) {
     let cursor = 0
     for (const match of block.matchAll(citations)) {
+      if (!match[1]) continue
       const prose = block.slice(cursor, match.index)
-      const ids = Array.from(match[0].matchAll(brackets)).flatMap(group => group[1].split(",").map(id => id.trim().replace(/^Source /, "")))
+      const ids = bracketGroups(match[0]).flatMap(group => group.split(",").map(id => id.trim().replace(/^Source /, "")))
       if (/\p{L}/u.test(prose) && !titles.has(label(prose)) && !inventories.has(label(prose)) && ids.length &&
           ids.every(id => owners.has(id) && !references.has(id))) {
         ids.forEach(id => covered.add(owners.get(id)!))

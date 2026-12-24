@@ -54,10 +54,9 @@ def jobs(roots, config):
         meta = json.loads(reader.checked_path("manifest.json").read_text())
         if meta["source_sha256"] != config["source"]["sha256"]:
             raise ValueError("Different PDF")
-        journal = reader.checked_path("attempts.jsonl").read_text().splitlines()
+        reader.load_journal()
         seen = set()
-        for line in reversed(journal):
-            e = json.loads(line)
+        for e in reversed(reader.events):
             if e["stage"] not in ("qa_verification", "verification_regression"):
                 continue
             op = e["operation_id"]
@@ -124,6 +123,10 @@ def run(args):
     plan["paid_operations"] = {"finding_retry": len(selected)}
     plan["recovery_input"] = hashlib.sha256(json.dumps(selected, sort_keys=True).encode()).hexdigest()
     with Runner(plan, args.output, resume=args.resume) as client:
+        if args.resume:
+            # Reading the source is free. A failed or interrupted read must not end the recovery for good.
+            latest = {e["operation_id"]: e for e in client.events if e["stage"] in ("source", "qa_source")}
+            client.retry_operations.update(op for op, e in latest.items() if e.get("outcome") != "completed")
         if any(x["outcome"] != "completed" for x in client.source()):
             raise ValueError("Source preflight failed")
         current = client.canonical_source()

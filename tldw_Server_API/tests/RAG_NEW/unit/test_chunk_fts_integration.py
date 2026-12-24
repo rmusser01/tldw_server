@@ -69,7 +69,7 @@ async def test_chunk_fts_integration_retrieves_matches():
 def _add_chunked_item(db: MediaDatabase, word: str) -> int:
     """Store one item in the same library as an earlier search."""
     key, _, _ = db.add_media_with_keywords(
-        url=f"local://{word}", owner_user_id=1, title=word, media_type="web_document", content=word,
+        url=f"local://{word}", owner_user_id=1, title="Orchard", media_type="web_document", content=word,
         keywords=[], chunks=[{"text": word, "start_char": 0, "end_char": len(word), "chunk_type": "text"}],
     )
     return key

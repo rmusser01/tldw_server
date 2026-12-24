@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
+from collections.abc import Callable, Mapping
 from itertools import islice
 from typing import Any
 
-from tldw_Server_API.app.core.Media.page_provenance import page_spans_for_range, resolve_navigation_span
+from tldw_Server_API.app.core.Media.page_provenance import navigation_span_resolver, page_spans_for_range
 
+_SpanResolver = Callable[[Mapping[str, Any]], tuple[int, int] | None]
 _HEADING_CHARS = 800
 _TOTAL_HEADING_CHARS = 8_000
 _RENDER_CHARS = 16_000
@@ -102,18 +104,17 @@ def _context(
 
 
 def _ancestors(
-    section: dict[str, Any], snapshot: dict[str, Any], node: dict[str, Any],
+    section: dict[str, Any], snapshot: dict[str, Any], node: dict[str, Any], resolve: _SpanResolver,
 ) -> list[tuple[dict[str, Any], tuple[int, int]]] | None:
     """Only enclosing, acyclic navigation spans may supply structural context."""
-    nodes, content = snapshot["nodes"], snapshot["content"]
-    by_id = {item["id"]: item for item in nodes}
+    by_id = {item["id"]: item for item in snapshot["nodes"]}
     current, visited, ancestors = node, {node["id"]}, []
     child_span = (section["start_char"], section["end_char"])
     while parent_id := current.get("parent_id"):
         parent = by_id.get(parent_id)
         if parent is None or parent_id in visited or parent.get("level", 1) >= current.get("level", 1):
             return None
-        parent_span = resolve_navigation_span(parent, nodes, snapshot.get("page_map"), len(content), content=content)
+        parent_span = resolve(parent)
         if not parent_span or not parent_span[0] <= child_span[0] < child_span[1] <= parent_span[1]:
             return None
         visited.add(parent_id)
@@ -122,9 +123,11 @@ def _ancestors(
     return ancestors
 
 
-def _footnote_scope(section: dict[str, Any], snapshot: dict[str, Any], node: dict[str, Any]) -> str:
+def _footnote_scope(
+    section: dict[str, Any], snapshot: dict[str, Any], node: dict[str, Any], resolve: _SpanResolver,
+) -> str:
     """Require complete reference scope without interpreting titles as chapter names."""
-    ancestors = _ancestors(section, snapshot, node)
+    ancestors = _ancestors(section, snapshot, node, resolve)
     if ancestors is None:
         return "unresolved"
     content = snapshot["content"]
@@ -137,10 +140,11 @@ def _footnote_scope(section: dict[str, Any], snapshot: dict[str, Any], node: dic
 
 def _add_footnotes(
     contexts: list[dict[str, Any]], section: dict[str, Any], snapshot: dict[str, Any], node: dict[str, Any],
+    resolve: _SpanResolver,
 ) -> bool:
     """Attach bounded literal relationships; ambiguous notes never name a contributor."""
     content = snapshot["content"]
-    scope = _footnote_scope(section, snapshot, node)
+    scope = _footnote_scope(section, snapshot, node, resolve)
     if any(item["type"] == "unresolved" for item in contexts):
         scope = "unresolved"
     body_start, count = section["start_char"], 0
@@ -191,11 +195,14 @@ def _add_footnotes(
     return True
 
 
-def build_section_attribution_contexts(section: dict[str, Any], snapshot: dict[str, Any]) -> list[dict[str, Any]]:
+def build_section_attribution_contexts(
+    section: dict[str, Any], snapshot: dict[str, Any], resolve: _SpanResolver | None = None,
+) -> list[dict[str, Any]]:
     """Resolve disjoint selected-source ranges; ambiguous outlines authorize nothing.
 
     The opening excerpts deliberately remain source text. No heuristic classifies
     a line as a person's name, and a parent opening never extends past a child.
+    Pass ``resolve`` from ``navigation_span_resolver`` to share it between sections of one snapshot.
     """
     content = snapshot.get("content")
     start, end = section.get("start_char"), section.get("end_char")
@@ -213,8 +220,9 @@ def build_section_attribution_contexts(section: dict[str, Any], snapshot: dict[s
     if len(selected) != 1 or section.get("navigation_version") != snapshot.get("navigation_version"):
         return unresolved()
     node = selected[0]
-    span = resolve_navigation_span(node, nodes, snapshot.get("page_map"), len(content), content=content)
-    if span != (start, end):
+    if resolve is None:
+        resolve = navigation_span_resolver(nodes, snapshot.get("page_map"), len(content), content=content)
+    if resolve(node) != (start, end):
         return unresolved()
     by_id = {item.get("id"): item for item in nodes}
     if len(by_id) != len(nodes):
@@ -230,21 +238,21 @@ def build_section_attribution_contexts(section: dict[str, Any], snapshot: dict[s
                 return unresolved()
             visited.add(ancestor)
             ancestor = by_id[ancestor].get("parent_id")
-        child_span = resolve_navigation_span(child, nodes, snapshot.get("page_map"), len(content), content=content)
+        child_span = resolve(child)
         if child_span is None:
             # A later malformed entry can obscure this child's end without
             # invalidating its uniquely matched start. Preserve only the prefix;
             # the synthetic end from this truncated outline authorizes nothing.
-            prefix_span = resolve_navigation_span(
-                child, nodes[:child_position + 1], snapshot.get("page_map"), len(content), content=content
-            )
+            prefix_span = navigation_span_resolver(
+                nodes[:child_position + 1], snapshot.get("page_map"), len(content), content=content
+            )(child)
             if prefix_span is None or not start <= prefix_span[0] < end:
                 return unresolved()
             candidates.append((prefix_span[0], end, child, "unresolved"))
             break
         if not start <= child_span[0] < child_span[1] <= end:
             return unresolved()
-        if _footnote_scope({"start_char": child_span[0], "end_char": child_span[1]}, snapshot, child) == "unresolved":
+        if _footnote_scope({"start_char": child_span[0], "end_char": child_span[1]}, snapshot, child, resolve) == "unresolved":
             return unresolved()
         candidates.append((*child_span, child, "heading"))
     candidates.sort(key=lambda item: (item[0], item[2].get("level", 1)))
@@ -276,7 +284,7 @@ def build_section_attribution_contexts(section: dict[str, Any], snapshot: dict[s
         child = by_id.get(context["node_id"])
         if not child or not child.get("parent_id") or context["type"] == "unresolved":
             continue
-        parents = _ancestors(context, snapshot, child)
+        parents = _ancestors(context, snapshot, child, resolve)
         numbers = [m[1] for parent, _ in parents or []
                    if (m := re.match(r"^(\d+)\.\s+", str(parent.get("title"))))]
         if len(numbers) == 1 and not re.match(r"^\d+\.\s+", str(context["title"])):
@@ -288,7 +296,7 @@ def build_section_attribution_contexts(section: dict[str, Any], snapshot: dict[s
         or len(_CONTEXT_INSTRUCTION) + len(json.dumps(contexts, ensure_ascii=False)) > _RENDER_CHARS
     ):
         return unresolved(omitted=True)
-    if (not _add_footnotes(contexts, section, snapshot, node)
+    if (not _add_footnotes(contexts, section, snapshot, node, resolve)
             or render_attribution_context(contexts) == _CONTEXT_INSTRUCTION + _OMITTED_CONTEXT):
         # Footnote overflow must not discard otherwise valid body bylines or author caveats.
         for context in contexts:

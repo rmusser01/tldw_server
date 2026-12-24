@@ -139,12 +139,24 @@ describe('workspace import authority', () => {
     expect(() => remapImportedWorkspaceChat(session)).not.toThrow()
   })
 
-  it('says why a snapshot from an older version is refused', () => {
+  it('imports a backup made after a message was deleted, whose reply still points at the deleted message', () => {
     const bundle = bundleWith([])
-    bundle.workspace.chatSession = { historyId: null, serverChatId: null, history: [],
-      messages: [{ id: 'a', isBot: false, name: 'You', message: 'Question', sources: [], parentMessageId: 'missing' }] }
+    const row = { isBot: false, name: 'You', sources: [] }
+    bundle.workspace.chatSession = { historyId: null, serverChatId: null, history: [], messages: [
+      { ...row, id: 'a', message: 'Question', parentMessageId: null },
+      { ...row, id: 'c', message: 'Follow-up', parentMessageId: 'deleted' }] }
+    expect(useWorkspaceStore.getState().importWorkspaceBundle(bundle)).toBeTruthy()
+    const { messages } = prepareLegacyWorkspaceImport(bundle, { id: 'w', name: 'W', tag: 'workspace:w' }).workspace.chatSession!
+    expect(messages.map(message => message.message)).toEqual(['Question', 'Follow-up'])
+    expect(messages[1].parentMessageId).toBe(messages[0].id)
+  })
+
+  it('says why a damaged snapshot is refused', () => {
+    const bundle = bundleWith([])
+    bundle.workspace.chatSession = { historyId: null, serverChatId: null, history: [{ role: 'user', content: 'Not shown' }],
+      messages: [{ id: 'a', isBot: false, name: 'You', message: 'Question', sources: [] }] }
     const before = useWorkspaceStore.getState().workspaceId
-    expect(() => useWorkspaceStore.getState().importWorkspaceBundle(bundle)).toThrow('unresolved message parent')
+    expect(() => useWorkspaceStore.getState().importWorkspaceBundle(bundle)).toThrow('request history differs')
     expect(useWorkspaceStore.getState().workspaceId).toBe(before)
   })
 

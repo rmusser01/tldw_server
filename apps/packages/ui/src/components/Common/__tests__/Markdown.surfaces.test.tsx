@@ -180,6 +180,18 @@ describe("Chat compatibility tables", () => {
     expect(screen.getByRole("table")).toHaveTextContent("Ada")
   })
 
+  it("keeps the focused control of a code block that is still being written", () => {
+    const { rerender } = render(renderMessage("```js\nconst a = 1"))
+    const copy = screen.getByRole("button", { name: "Copy to clipboard" })
+    copy.focus()
+    for (const more of ["\nconst b = 2", "\nconst b = 2\nconst c = 3\n```\n\nDone"]) {
+      rerender(renderMessage(`\`\`\`js\nconst a = 1${more}`))
+      expect(screen.getByRole("button", { name: "Copy to clipboard" })).toBe(copy)
+      expect(copy).toHaveFocus()
+    }
+    expect(document.body).toHaveTextContent("const c = 3")
+  })
+
   it("keeps finished tables and code blocks mounted while later text streams", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } })

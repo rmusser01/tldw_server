@@ -64,6 +64,10 @@ _PDF_NONCRITICAL_EXCEPTIONS = (
     ValueError,
     LLMPolicyRefusal,  # a blocked analysis is recorded on the item like any failed analysis, never retried
 )
+# MuPDF reports damaged pages with its own errors, which are plain exceptions. Older versions lack the class.
+_MUPDF_ERROR = getattr(getattr(pymupdf, "mupdf", None), "FzErrorBase", None)
+if isinstance(_MUPDF_ERROR, type) and issubclass(_MUPDF_ERROR, Exception):
+    _PDF_NONCRITICAL_EXCEPTIONS += (_MUPDF_ERROR,)
 
 try:
     # Optional VLM module (vision backends)
@@ -332,46 +336,48 @@ def extract_text_and_format_from_pdf(
                 page_start = len(markdown_parts)
                 markdown_parts.append(f"## Page {page_num}\n\n")
                 blocks = page.get_text("dict")["blocks"]
-                current_paragraph = ""
                 for block in blocks:
                     if block["type"] == 0:  # Text block
+                        # A paragraph is its heading prefix and its [emphasis, text] stretches. Emphasis goes around
+                        # a whole stretch: "#" inside it makes no heading, and hyphenated words would stay split.
+                        paragraphs: list[tuple[str, list[list[str]]]] = []
                         for line in block["lines"]:
-                            line_text = ""
-                            for span in line["spans"]:
-                                text = span["text"]
-                                font_size = span["size"]
-                                font_flags = span["flags"]
-
-                                # Apply formatting based on font size and flags
-                                if font_size > 20:
-                                    text = f"# {text}"
-                                elif font_size > 16:
-                                    text = f"## {text}"
-                                elif font_size > 14:
-                                    text = f"### {text}"
-
-                                if font_flags & pymupdf.TEXT_FONT_BOLD:
-                                    text = f"**{text}**"
-                                if font_flags & pymupdf.TEXT_FONT_ITALIC:
-                                    text = f"*{text}*"
-
-                                line_text += text + " "
+                            spans = [span for span in line["spans"] if span["text"].strip()]
+                            if not spans:
+                                continue
+                            # The longest span decides, not a drop cap, a chapter number or a footnote mark.
+                            font_size = max(spans, key=lambda span: len(span["text"].strip()))["size"]
+                            if font_size > 20:
+                                prefix = "# "
+                            elif font_size > 16:
+                                prefix = "## "
+                            elif font_size > 14:
+                                prefix = "### "
+                            else:
+                                prefix = ""
+                            if not paragraphs or paragraphs[-1][0] != prefix:
+                                paragraphs.append((prefix, []))
+                            stretches = paragraphs[-1][1]
+                            for span in spans:
+                                emphasis = "**" if span["flags"] & pymupdf.TEXT_FONT_BOLD else ""
+                                if span["flags"] & pymupdf.TEXT_FONT_ITALIC:
+                                    emphasis += "*"
+                                if not stretches or stretches[-1][0] != emphasis:
+                                    stretches.append([emphasis, ""])
+                                stretches[-1][1] += span["text"] + " "
 
                             # Remove hyphens at the end of lines
-                            line_text = line_text.rstrip()
-                            if line_text.endswith('-'):
-                                line_text = line_text[:-1]
-                            else:
-                                line_text += " "
+                            text = stretches[-1][1].rstrip()
+                            if text.endswith("-"):
+                                stretches[-1][1] = text[:-1]
 
-                            current_paragraph += line_text
-
-                        # End of block, add paragraph
-                        if current_paragraph:
+                        for prefix, stretches in paragraphs:
+                            paragraph = "".join(
+                                f"{emphasis}{text.strip()}{emphasis}{text[len(text.rstrip()):]}"
+                                for emphasis, text in stretches if text.strip()
+                            )
                             # Remove extra spaces
-                            current_paragraph = re.sub(r'\s+', ' ', current_paragraph).strip()
-                            markdown_parts.append(current_paragraph + "\n\n")
-                            current_paragraph = ""
+                            markdown_parts.append(prefix + re.sub(r"\s+", " ", paragraph).strip() + "\n\n")
                     elif block["type"] == 1:  # Image block
                         markdown_parts.append("[Image]\n\n")
                 markdown_parts.append("\n---\n\n")  # Page separator
@@ -1314,6 +1320,8 @@ def process_pdf(
             if page_map:
                 result["metadata"]["page_map"] = page_map
                 result["metadata"]["page_map_content_hash"] = hashlib.sha256(content.encode("utf-8")).hexdigest()
+                with open(path_for_processing, "rb") as source:
+                    result["metadata"]["page_map_source_hash"] = hashlib.file_digest(source, "sha256").hexdigest()
 
         # --- Step 3: Chunking ---
         processed_chunks = None
