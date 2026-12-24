@@ -36,6 +36,10 @@ from tldw_Server_API.app.core.DB_Management.Guardian_DB import (
 from tldw_Server_API.app.core.DB_Management.guardian_db_resolver import (
     resolve_guardian_db_for_user_id,
 )
+from tldw_Server_API.app.core.DB_Management.guardian_relationship_index import (
+    has_indexed_relationships,
+    participant_relationships,
+)
 from tldw_Server_API.app.core.exception_types import ModerationExecutionError
 from tldw_Server_API.app.core.Moderation.async_execution import run_moderation_async
 from tldw_Server_API.app.core.Moderation.conflict_resolution import resolve_conflicts
@@ -107,7 +111,7 @@ class SupervisedPolicyEngine:
         "If you have questions, please speak with your parent or guardian."
     )
 
-    def __init__(self, guardian_db: GuardianDB) -> None:
+    def __init__(self, guardian_db: GuardianDB | None) -> None:
         self._db = guardian_db
         self._lock = threading.RLock()
         # Cache: "<dependent_user_id>:<chat_type>" -> list of (policy, compiled_regex, governance_policy)
@@ -133,17 +137,32 @@ class SupervisedPolicyEngine:
         chat_type: str | None = None,
     ) -> list[tuple[SupervisedPolicy, re.Pattern, GovernancePolicy | None]]:
         uid = str(dependent_user_id)
+        # A guardian can revoke consent in another store while this engine is alive.
+        indexed = has_indexed_relationships(self._db, uid)
         cache_key = f"{uid}:{chat_type or ''}"
         now = datetime.now(timezone.utc).timestamp()
         with self._lock:
             cached_at = self._cache_timestamps.get(cache_key, 0.0)
-            if cache_key in self._compiled_cache and (now - cached_at) < self._cache_ttl_seconds:
+            if not indexed and cache_key in self._compiled_cache and (now - cached_at) < self._cache_ttl_seconds:
                 return self._compiled_cache[cache_key]
 
         # Fetch and compile outside the lock
-        policies = self._db.list_active_policies_for_dependent(uid)
+        if indexed:
+            policies = [
+                (owner, policy)
+                for owner, rel in participant_relationships(self._db, uid, status="active")
+                for policy in owner.list_active_policies_for_dependent(uid)
+                if policy.relationship_id == rel.id
+            ]
+            policies.sort(key=lambda pair: pair[1].created_at)
+        else:
+            policies = (
+                [(self._db, policy) for policy in self._db.list_active_policies_for_dependent(uid)]
+                if self._db is not None
+                else []
+            )
         compiled: list[tuple[SupervisedPolicy, re.Pattern, GovernancePolicy | None]] = []
-        for pol in policies:
+        for owner, pol in policies:
             if not pol.pattern:
                 continue
 
@@ -151,7 +170,7 @@ class SupervisedPolicyEngine:
             gp: GovernancePolicy | None = None
             if pol.governance_policy_id:
                 try:
-                    gp = self._db.get_governance_policy(pol.governance_policy_id)
+                    gp = owner.get_governance_policy(pol.governance_policy_id)
                 except _SUPERVISED_NONCRITICAL_EXCEPTIONS:
                     gp = None
                 if gp:
@@ -181,6 +200,8 @@ class SupervisedPolicyEngine:
                 logger.warning("Invalid supervised policy pattern skipped")
                 continue
 
+        if indexed:
+            return compiled
         with self._lock:
             self._compiled_cache[cache_key] = compiled
             self._cache_timestamps[cache_key] = now
@@ -461,7 +482,7 @@ class GuardianModerationProxy:
 # ── Factory accessor ──────────────────────────────────────────
 
 
-def get_supervised_policy_engine(guardian_db: GuardianDB) -> SupervisedPolicyEngine:
+def get_supervised_policy_engine(guardian_db: GuardianDB | None) -> SupervisedPolicyEngine:
     """Create a SupervisedPolicyEngine bound to the given DB.
 
     A new instance is returned each call so that multi-user deployments
