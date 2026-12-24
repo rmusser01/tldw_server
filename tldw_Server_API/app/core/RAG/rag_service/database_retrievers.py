@@ -2332,6 +2332,8 @@ class MediaDBRetriever(BaseRetriever):
 
     def _opening_passages(self, media_documents: list[Document], **kwargs) -> list[Document]:
         """Return the first stored chunks of each source, sharing the result limit between them."""
+        if self.media_db is None:
+            return []
         limit = kwargs.get("query_max_results", self.config.max_results)
         share = max(1, limit // max(1, len(media_documents)))
         passages: list[Document] = []

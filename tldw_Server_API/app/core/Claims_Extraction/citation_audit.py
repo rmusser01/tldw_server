@@ -55,11 +55,12 @@ class NumberedEvidence:
             return self.documents.keys() >= set(re.findall(r"\d+", numbers))
 
         def bracket(match: Any) -> str:
-            group = match[1]
+            text: str = match[0]
+            group = text[1:-1]
             # A number that names no source can be the source's own note marker.
             if _NUMBERED.fullmatch(group) and (known(group) or "".join(group.split()) not in markers):
-                return match[0]
-            return match[0].translate(_AS_TEXT)
+                return text
+            return text.translate(_AS_TEXT)
 
         # Read a copied label as its number.
         answer = _SOURCE_LABEL.sub(lambda m: f"[{m[1]}".ljust(len(m[0]) - 1) + "]", answer)

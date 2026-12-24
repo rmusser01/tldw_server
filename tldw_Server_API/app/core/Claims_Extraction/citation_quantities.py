@@ -117,7 +117,7 @@ class _Figure(NamedTuple):
     value: int
     key: str  # A count's noun, or the word before a date part.
     shown: str
-    count: bool
+    counted: bool
     statement: str
     sentence: str
 

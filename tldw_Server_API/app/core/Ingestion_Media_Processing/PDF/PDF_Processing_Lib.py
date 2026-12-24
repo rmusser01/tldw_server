@@ -46,7 +46,7 @@ from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_histogram
 from tldw_Server_API.app.core.Utils.Utils import logging
 
-_PDF_NONCRITICAL_EXCEPTIONS = (
+_PDF_NONCRITICAL_EXCEPTIONS: tuple[type[Exception], ...] = (
     AssertionError,
     AttributeError,
     ConnectionError,
