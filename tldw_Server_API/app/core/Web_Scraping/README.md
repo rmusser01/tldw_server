@@ -71,7 +71,11 @@ offload, and the compatibility dictionary result. Enhanced crawl/job behavior
 remains separate from this single-page path.
 
 Preflight is advisory and fail-open for extraction. Primary policy admission is
-blocking and happens before analyzer or acquisition network work. Explicit route
+blocking and happens before analyzer or acquisition network work. When preflight
+is enabled, a positive `web_scraper_preflight_timeout_s` covers primary policy
+admission and all probes together. Expiry before admission prevents acquisition.
+After admission, expiry stops analysis and leaves extraction on its configured
+route. Cleanup may take additional time to release resources. Explicit route
 and configuration choices override analyzer advice. Cancellation propagates.
 
 ### Web Search Ownership
