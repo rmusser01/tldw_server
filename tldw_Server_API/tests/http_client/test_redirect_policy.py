@@ -166,6 +166,14 @@ async def test_same_origin_preserves_credentials_and_obeys_method(
     assert "cookie" in second.headers
 
 
+@pytest.mark.parametrize("adapter", ["sync", "async"])
+async def test_refuse_cross_origin_raw_content_replay(hops: Redirects, adapter: str) -> None:
+    hops.locations = [(307, OTHER + "/next")]
+    with pytest.raises(hc.EgressPolicyError):
+        await run_redirect(hops, adapter, "GET", content=b"private")
+    assert len(hops.seen) == 1
+
+
 @pytest.mark.parametrize("adapter", ADAPTERS)
 async def test_refuse_cross_origin_body_replay(hops: Redirects, adapter: str) -> None:
     hops.locations = [(307, OTHER + "/next")]
@@ -237,14 +245,15 @@ async def test_invalid_location_stops_before_second_request(hops: Redirects, ada
     assert len(hops.seen) == 1
 
 
+@pytest.mark.parametrize("adapter", ["sync", "async"])
 @pytest.mark.parametrize(
     "payload", [{"content": b"private"}, {"files": {"file": ("sample", b"private")}}, {"data": {"q": "private"}}]
 )
 async def test_rewriting_to_get_discards_all_body_inputs_and_explicit_cookies(
-    hops: Redirects, payload: dict[str, Any]
+    hops: Redirects, adapter: str, payload: dict[str, Any]
 ) -> None:
     hops.locations = [(302, OTHER + "/next")]
-    await run_redirect(hops, "async", cookies={"request": "value"}, **payload)
+    await run_redirect(hops, adapter, cookies={"request": "value"}, **payload)
     first, second = hops.seen
     assert first.content and "request=value" in first.headers["cookie"]
     assert second.method == "GET"
