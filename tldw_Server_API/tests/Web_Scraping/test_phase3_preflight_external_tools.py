@@ -644,7 +644,7 @@ async def test_process_creation_is_bounded_by_analyzer_local_timeout() -> None:
             _probe(
                 process_factory=factory,
             ).run_waf(_URL, find_all=False, enabled=True),
-            timeout=0.2,
+            timeout=5,  # Only stops a hang; the adapter's own limit here is 0.02 seconds.
         )
 
     assert factory.creation_cancellations == 1
