@@ -43,6 +43,15 @@ def test_prune_ttl_batch_require_confirm_header(monkeypatch, tmp_path):
         r3 = client.post("/api/v1/jobs/batch/cancel", json={"domain": "d"})
         assert r3.status_code == 400
 
+        # Forced release without X-Confirm, or without naming the Job -> 400
+        forced = {"domain": "media_ingest", "job_id": int(j["id"]), "force": True}
+        assert client.post("/api/v1/jobs/batch/cancel", json=forced).status_code == 400
+        confirmed = {"X-Confirm": "true"}
+        unnamed = client.post("/api/v1/jobs/batch/cancel", json={"domain": "media_ingest", "force": True}, headers=confirmed)
+        assert unnamed.status_code == 400
+        released = client.post("/api/v1/jobs/batch/cancel", json=forced, headers=confirmed)
+        assert released.status_code == 200 and released.json() == {"affected": 0}
+
         # Batch reschedule without X-Confirm -> 400
         r4 = client.post("/api/v1/jobs/batch/reschedule", json={"domain": "d", "delay_seconds": 10})
         assert r4.status_code == 400

@@ -6,6 +6,7 @@ from threading import Barrier
 
 import pytest
 
+from tldw_Server_API.app.core.Jobs import admin_operations
 from tldw_Server_API.app.core.workspace_vector_contract import vector_queue
 from tldw_Server_API.tests.Jobs.test_jobs_resource_admission_sqlite import sql
 from tldw_Server_API.tests.Jobs.workspace_vector_helpers import (
@@ -218,3 +219,58 @@ def test_reconciliation_requires_exact_worker_route_deployment_and_ledger(vector
     sql(manager, "UPDATE workspace_vector_attempts SET media_generation=999 WHERE job_uuid=?", (attempt.job_uuid,))
     assert _recover(manager) is None
     assert manager.get_job(attempt.job_id)["lease_id"] == attempt.lease_id
+
+
+@pytest.mark.parametrize("phase", ["reserved", "dispatched", "publishing", "reconciling"])
+def test_operator_releases_only_an_expired_unrecoverable_attempt(vector_manager, monkeypatch, phase):
+    """A replaced storage id leaves the attempt to an operator, who frees its owner and keeps the charge warning."""
+    from tldw_Server_API.app.core.Jobs import event_stream
+
+    observed = []
+    monkeypatch.setattr(event_stream, "submit_job_audit_event", lambda event, **details: observed.append((event, details)))
+    manager = vector_manager
+    admit(manager)
+    attempt = acquire(manager)
+    if phase != "reserved":
+        assert manager.mark_vector_dispatched(attempt)
+    if phase in ("publishing", "reconciling"):
+        assert manager.begin_vector_publication(attempt)
+    if phase == "reconciling":
+        _expire(manager, attempt)
+        assert _recover(manager) is not None
+
+    def release(dry_run=False, **filters):
+        target = {"domain": "media_ingest", "queue": None, "job_type": None, "job_id": attempt.job_id, **filters}
+        return admin_operations.batch_cancel(manager, **target, dry_run=dry_run, force=True)
+
+    observed.clear()
+    assert release() == release(dry_run=True) == 0, "a live lease still belongs to its worker"
+    _expire(manager, attempt)
+    if phase == "reserved":
+        assert release() == release(dry_run=True) == 0, "ordinary recovery and cancellation still apply"
+        assert not observed
+        return
+    assert _recover(manager, deployment="0" * 64) is None
+    assert release(domain="audio") == release(queue=vector_queue("other")) == 0
+    before = sql(manager, "SELECT * FROM jobs ORDER BY id", rows=True)
+    assert release(dry_run=True) == 1
+    assert sql(manager, "SELECT * FROM jobs ORDER BY id", rows=True) == before and not observed
+
+    assert release() == 1
+    settled = manager.read_vector_attempts(owner_user_id="1", workspace_id="w1", source_ids=["s1"])["s1"]
+    assert (settled["phase"], settled["status"]) == ("settled", "failed")
+    assert settled["error_code"] == "workspace_vector_dispatch_uncertain"
+    ((event, details),) = observed
+    assert event == "job.failed" and details["job"]["uuid"] == attempt.job_uuid
+    assert details["attrs"]["reason"] == "admin_force_release"
+    assert release() == 0
+    # The worker that still holds the old lease settles nothing, and the owner may start again.
+    assert not manager.settle_vector_attempt(attempt, published=True)
+    assert admit(manager, source_id="s2", media_generation=102).kind == "created"
+
+
+def test_force_names_one_job(vector_manager):
+    with pytest.raises(ValueError, match="job_id"):
+        admin_operations.batch_cancel(
+            vector_manager, domain="media_ingest", queue=None, job_type=None, job_id=None, dry_run=False, force=True,
+        )
