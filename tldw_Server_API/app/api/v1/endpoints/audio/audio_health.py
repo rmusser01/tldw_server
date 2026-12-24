@@ -11,6 +11,7 @@ import sys
 import time
 from ctypes.util import find_library as _ctypes_find_library
 from dataclasses import asdict, is_dataclass
+from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -505,9 +506,10 @@ def _sanitize_health_path_value(value: Any) -> Any:
     if not text:
         return None
     expanded = os.path.expanduser(text)
-    if os.path.isabs(expanded):
-        name = os.path.basename(expanded)
-        return name or "<redacted>"
+    # Check both systems' rules: Windows alone does not count /private/x as absolute.
+    for path in (PurePosixPath(expanded), PureWindowsPath(expanded)):
+        if path.is_absolute():
+            return path.name or "<redacted>"
     return text
 
 

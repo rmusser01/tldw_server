@@ -1545,7 +1545,9 @@ async def test_watchlists_starter_lists_tool_filters_annotates_and_isolates_user
     def _fail_network(*_args: object, **_kwargs: object) -> None:  # pragma: no cover
         raise AssertionError("watchlists.starter_lists.list must not perform network or DNS I/O")
 
-    monkeypatch.setattr(socket, "socket", _fail_network)
+    # Keep the socket class itself: Windows' event loop needs it to notice finished threads.
+    monkeypatch.setattr(socket.socket, "connect", _fail_network)
+    monkeypatch.setattr(socket, "getaddrinfo", _fail_network)
     monkeypatch.setattr(socket, "create_connection", _fail_network)
     monkeypatch.delenv(STARTER_LISTS_ENV_VAR, raising=False)
     clear_starter_lists_cache()

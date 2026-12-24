@@ -516,7 +516,9 @@ def test_get_starter_pack_by_id_and_filter_and_annotate_zero_network(
     def _fail_network(*_args: Any, **_kwargs: Any) -> None:  # pragma: no cover
         raise AssertionError("Starter list catalog query attempted network I/O!")
 
-    monkeypatch.setattr(socket, "socket", _fail_network)
+    # Keep the socket class itself: Windows' event loop needs it to notice finished threads.
+    monkeypatch.setattr(socket.socket, "connect", _fail_network)
+    monkeypatch.setattr(socket, "getaddrinfo", _fail_network)
     monkeypatch.setattr(socket, "create_connection", _fail_network)
 
     catalog = load_starter_lists_catalog()

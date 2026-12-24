@@ -165,7 +165,9 @@ def test_get_starter_lists_filtering_annotations_and_zero_network(
     def _fail_network(*_args: Any, **_kwargs: Any) -> None:  # pragma: no cover
         raise AssertionError("GET /starter-lists must not perform network or DNS I/O")
 
-    monkeypatch.setattr(socket, "socket", _fail_network)
+    # Keep the socket class itself: Windows' event loop needs it to notice finished threads.
+    monkeypatch.setattr(socket.socket, "connect", _fail_network)
+    monkeypatch.setattr(socket, "getaddrinfo", _fail_network)
     monkeypatch.setattr(socket, "create_connection", _fail_network)
 
     # Create two watchlists and pre-subscribe to two feeds using normalized-equivalent URLs

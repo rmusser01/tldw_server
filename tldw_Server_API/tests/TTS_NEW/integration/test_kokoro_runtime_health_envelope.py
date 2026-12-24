@@ -264,3 +264,10 @@ async def test_kokoro_health_redacts_absolute_path_details(monkeypatch):
     assert kokoro_info["espeak_lib_env"] == "libespeak-ng.so.1"
     assert kokoro_info["espeak_lib_path"] == "libespeak-ng.so.1"
     assert "/Users/private" not in str(kokoro_info)
+
+
+@pytest.mark.parametrize(
+    "path", ["/Users/private/model.onnx", r"C:\Users\private\model.onnx", r"\\host\private\model.onnx"]
+)
+def test_health_hides_private_folders_from_either_system(path: str) -> None:
+    assert audio_health._sanitize_health_path_value(path) == "model.onnx"

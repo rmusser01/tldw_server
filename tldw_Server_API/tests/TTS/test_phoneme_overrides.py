@@ -212,9 +212,18 @@ async def test_kokoro_generate_applies_overrides_in_generate_flow(monkeypatch: p
 
 
 def test_invalid_config_path_candidate_log_omits_raw_path_and_exception_text(
-    captured_phoneme_override_logs,
+    captured_phoneme_override_logs, monkeypatch: pytest.MonkeyPatch
 ):
-    secret_path = "SECRET_CONFIG_PATH_\0invalid"
+    secret_path = "SECRET_CONFIG_PATH"
+    exists = Path.exists
+
+    def reject_secret(self: Path, **kwargs: bool) -> bool:
+        # Systems differ on which paths they refuse, so refuse this one everywhere.
+        if self.name == secret_path:
+            raise ValueError(f"File name too long: {self}")
+        return exists(self, **kwargs)
+
+    monkeypatch.setattr(Path, "exists", reject_secret)
 
     entries = load_override_entries(secret_path)
 
