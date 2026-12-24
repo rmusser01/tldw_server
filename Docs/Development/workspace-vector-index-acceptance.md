@@ -145,8 +145,10 @@ and the run's `apps/tldw-frontend/.next-live-tier-vector-*`.
 
   `embedding_max_tokens` sets the `EMBEDDING_MODEL_MAX_TOKENS` entry of the
   configured model, which the embeddings API also honors. It can lower but not
-  raise the limit of the two named models. Take the numbers from the model and
-  its server: too large a window lets the server refuse or shorten a chunk.
+  raise the limit of the two named models. A valid `embedding_dimension` also
+  sets the width that ordinary retrieval storage expects. Take the numbers from
+  the model and its server: too large a window lets the server refuse or
+  shorten a chunk.
 - The first start creates `.workspace-vector-storage-id` in
   `USER_DB_BASE_DIR`. It names this storage, so that a worker can finish an
   interrupted publication after a signing key rotation, a move or a restore.
