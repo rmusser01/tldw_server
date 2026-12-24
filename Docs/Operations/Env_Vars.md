@@ -953,6 +953,17 @@ Notes:
 - `WORKSPACE_PTY_MAX_PER_USER` and `WORKSPACE_PTY_MAX_TOTAL` cap concurrent terminals per user and per manager. The defaults are 8 and 32 respectively.
 - `SHELL` selects the workspace terminal shell. It defaults to `/bin/sh`.
 
+## Workspace vector indexing (proposed ADR-351)
+
+Set these alike on the API and the media ingest worker. Read the [operator controls](../Development/workspace-vector-index-acceptance.md#operator-controls) first.
+
+- `WORKSPACE_VECTOR_INDEX_ENABLED` lets recipients of a copied workspace index its sources for vector search. It defaults to off.
+- The limits below can only be lowered. The default is also the maximum, and a value that is not a positive integer stops indexing.
+  - `WORKSPACE_VECTOR_EXECUTION_SECONDS` limits one attempt (600), `WORKSPACE_VECTOR_CALL_SECONDS` one provider call (60).
+  - `WORKSPACE_VECTOR_MAX_CHUNKS` (1,024) and `WORKSPACE_VECTOR_MAX_BYTES` (4 MiB) limit one source, `WORKSPACE_VECTOR_MAX_CHUNK_BYTES` one chunk (32 KiB).
+  - `WORKSPACE_VECTOR_MAX_BATCH_CHUNKS` (32) and `WORKSPACE_VECTOR_MAX_BATCH_BYTES` (128 KiB) limit one batch.
+  - `WORKSPACE_VECTOR_MAX_DIMENSIONS` limits the vector width (4,096).
+
 ## Performance Tuning
 - `CHACHA_HEALTH_PROBE_TTL_SECS`: TTL (seconds) for skipping repeated ChaCha DB health probes on recently-verified connections (default `60`).
 - `EMBEDDINGS_CONTEXTUAL_CONCURRENCY`: Max concurrent contextual-embedding LLM calls per batch (default `4`).

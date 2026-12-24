@@ -170,7 +170,8 @@ and the run's `apps/tldw-frontend/.next-live-tier-vector-*`.
   `affected` is 1 when it was released. The Job fails with the warning that the
   provider may have charged, and the owner can confirm a new index. A live
   lease, work not yet sent and other Jobs are unaffected. Use `"dry_run": true`
-  to check first.
+  to check first. With `JOBS_AUDIT_ENABLED=true`, off by default, the Jobs audit
+  record names the administrator who released it.
 - To roll back, close API admission first. Keep compatible workers available
   until outstanding jobs drain and interrupted publications are reconciled.
   Verify Jobs, publication journal and owner data together. Disable the
