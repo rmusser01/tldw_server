@@ -117,3 +117,47 @@ async def test_reserved_units_bound_packed_tokens_by_request_and_smallest_scope(
         "requests": {("global", "*"): ["e", "f"], ("user", "1"): ["g"]},
     }
     assert _reserved_units(request, {"tokens": {"per_min": 10000}}, members) == {"tokens": 13, "requests": 1}
+
+
+async def test_redis_stub_renew_token_carry_refund_all_and_unpublished_release() -> None:
+    """Stub-backed RedisResourceGovernor enforces guarded renewal, token carry, refund(None), and unpublished release."""
+    now = 1000.0
+
+    class Loader:
+        def get_policy(self, policy_id: str) -> dict:
+            return {
+                "tokens": {"per_min": 10000},
+                "streams": {"max_concurrent": 1, "ttl_sec": 10},
+                "scopes": ["user"],
+            }
+
+    governor = RedisResourceGovernor(policy_loader=Loader(), time_source=lambda: now)
+    stub = InMemoryAsyncRedis()
+    governor._client = stub
+
+    # 1. Partial refunds carry remainder across quantum=10 (13 + 17 = 30 -> 3 quanta), then refund(None) returns rest.
+    dec, tok_handle = await governor.reserve(RGRequest("user:carry", {"tokens": {"units": 40}}, {"policy_id": "p"}))
+    assert dec.allowed and tok_handle
+    await governor.refund(tok_handle, {"tokens": 13}, op_id="r1")
+    await governor.refund(tok_handle, {"tokens": 17}, op_id="r2")
+    await governor.refund(tok_handle)
+    assert (await governor.peek_with_policy("user:carry", ["tokens"], "p"))["tokens"]["remaining"] == 10000
+
+    # 2. Timely renew succeeds; expired lease renew fails and does not revive the slot.
+    dec, lease_handle = await governor.reserve(RGRequest("user:lease", {"streams": {"units": 1}}, {"policy_id": "p"}))
+    assert dec.allowed and lease_handle
+    now += 5.0
+    assert await governor.renew(lease_handle, 10) is True
+    now += 15.0
+    assert await governor.renew(lease_handle, 10) is False
+    assert lease_handle not in governor._local_handles
+
+    # 3. Unpublished handle (hset missed after lease ZSET add) still clears Redis lease on release.
+    dec, unpub = await governor.reserve(RGRequest("user:unpub", {"streams": {"units": 1}}, {"policy_id": "p"}))
+    assert dec.allowed and unpub
+    await stub.delete(governor._keys.handle(unpub))
+    governor._local_handles[unpub]["unpublished"] = True
+    await governor.release(unpub)
+    dec2, h2 = await governor.reserve(RGRequest("user:unpub", {"streams": {"units": 1}}, {"policy_id": "p"}))
+    assert dec2.allowed and h2
+    await governor.release(h2)

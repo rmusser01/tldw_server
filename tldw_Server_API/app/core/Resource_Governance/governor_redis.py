@@ -435,7 +435,7 @@ class RedisResourceGovernor(ResourceGovernor):
                 if float(now) < 1.0 and policy_id not in self._test_leases_policy_cleared:
                     keys = await self._scan_keys(pattern)
                     for k in keys or []:
-                        with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
+                        with contextlib.suppress(*_RG_NONCRITICAL_EXCEPTIONS):
                             await client.delete(k)
                     # Mirror into stub map
                     try:
@@ -490,7 +490,7 @@ class RedisResourceGovernor(ResourceGovernor):
             # Remove expired
             expired = [mem for mem, exp in m.items() if float(exp) <= float(now)]
             for mem in expired:
-                with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_RG_NONCRITICAL_EXCEPTIONS):
                     m.pop(mem, None)
             if not m:
                 self._stub_leases.pop(key, None)
@@ -566,7 +566,7 @@ class RedisResourceGovernor(ResourceGovernor):
             except _RG_NONCRITICAL_EXCEPTIONS:
                 start = now
             self._requests_accept_window[(self._keys.ns, policy_id, entity)] = (float(start) + window, int(limit), int(cnt), int(window))
-            with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_RG_NONCRITICAL_EXCEPTIONS):
                 logger.debug(
                     "RG accept-window bootstrap: policy_id={pid} entity={ent} start={st} cnt={cnt} limit={lim}",
                     pid=policy_id, ent=entity, st=start, cnt=cnt, lim=limit,
@@ -999,7 +999,7 @@ class RedisResourceGovernor(ResourceGovernor):
                 is_stub = await self._is_stub_client()
                 if self._force_stub_rate():
                     is_stub = True
-                with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_RG_NONCRITICAL_EXCEPTIONS):
                     logger.debug(
                         "RG check init: policy_id={pid} entity={ent} client={cls} is_stub={is_stub}",
                         pid=policy_id,
@@ -1046,7 +1046,7 @@ class RedisResourceGovernor(ResourceGovernor):
                                         # the last step of the window (step < window).
                                         if self._force_stub_rate():
                                             step = max(1, int(float(window) / max(1, int(limit))))
-                                            with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
+                                            with contextlib.suppress(*_RG_NONCRITICAL_EXCEPTIONS):
                                                 logger.debug(
                                                     "RG accept-window pre-smoothing: ns={ns} pid={pid} ent={ent} end={end} cnt={cnt} lim={lim} now={now} step={step}",
                                                     ns=self._keys.ns,
@@ -1096,7 +1096,7 @@ class RedisResourceGovernor(ResourceGovernor):
                             ok, ra, _cnt = await self._allow_requests_sliding_check_only(
                                 key=key, limit=limit, window=window, units=units, now=now, fail_mode=cat_fail
                             )
-                            with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
+                            with contextlib.suppress(*_RG_NONCRITICAL_EXCEPTIONS):
                                 logger.debug(
                                     "RG requests scope check: policy_id={pid} scope={sc} entity={ev} cnt_ok={ok} ra={ra}",
                                     pid=policy_id,
@@ -1116,7 +1116,7 @@ class RedisResourceGovernor(ResourceGovernor):
                                 del self._requests_deny_until[key_e]
                         except _RG_NONCRITICAL_EXCEPTIONS:
                             pass
-                    with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
+                    with contextlib.suppress(*_RG_NONCRITICAL_EXCEPTIONS):
                         logger.debug(
                             "RG requests decision: ns={ns} pid={pid} ent={ent} allowed={al} ra={ra} limit={lim}",
                             ns=self._keys.ns, pid=policy_id, ent=req.entity, al=allowed, ra=retry_after, lim=limit,
@@ -1131,7 +1131,7 @@ class RedisResourceGovernor(ResourceGovernor):
                         except _RG_NONCRITICAL_EXCEPTIONS:
                             pass
                     elif allowed and key_b in self._stub_backoff_until:
-                        with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
+                        with contextlib.suppress(*_RG_NONCRITICAL_EXCEPTIONS):
                             del self._stub_backoff_until[key_b]
                     # Optional durable daily caps (v1.1) backed by ResourceDailyLedger.
                     try:
@@ -1251,7 +1251,7 @@ class RedisResourceGovernor(ResourceGovernor):
                             # Update gauge to reflect any TTL purge effects
                             reg = self._reg()
                             if reg:
-                                with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
+                                with contextlib.suppress(*_RG_NONCRITICAL_EXCEPTIONS):
                                     reg.set_gauge(
                                         "rg_concurrency_active",
                                         float(active),
@@ -1384,14 +1384,14 @@ class RedisResourceGovernor(ResourceGovernor):
     async def _discard_pending(self, client: Any, req: RGRequest, attempt: _PendingAdmission) -> None:
         """Remove only this attempt's live members, provisional handle and owned daily charges."""
         for entry in attempt.entries:
-            with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_RG_NONCRITICAL_EXCEPTIONS):
                 await client.zrem(entry.key, *entry.members)
             bucket = self._stub_leases.get(entry.key, {})
             for member in entry.members:
                 bucket.pop(member, None)
         if attempt.handle:
             self._local_handles.pop(attempt.handle, None)
-            with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_RG_NONCRITICAL_EXCEPTIONS):
                 await client.delete(self._keys.handle(attempt.handle))
         await self._undo_daily_admission(attempt.daily_caps, *self._parse_entity(req.entity))
 
@@ -1487,7 +1487,7 @@ class RedisResourceGovernor(ResourceGovernor):
                         # publication, keep that valid admission and its worker-local handle.
                         log_redis_failure(self._keys.ns, exc)
                 else:
-                    with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
+                    with contextlib.suppress(*_RG_NONCRITICAL_EXCEPTIONS):
                         await client.set(self._keys.op(scope), receipt, ex=86400)
             published = True
             return decision, handle
@@ -1586,7 +1586,7 @@ class RedisResourceGovernor(ResourceGovernor):
                                 except _RG_NONCRITICAL_EXCEPTIONS:
                                     pass
                             return decision_e
-            with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_RG_NONCRITICAL_EXCEPTIONS):
                 logger.debug(
                     "RG early guard state: policy_id={pid} entity={ent} now={now} deny_until={du} backoff_until={bu}",
                     pid=policy_id_early,
@@ -1613,7 +1613,7 @@ class RedisResourceGovernor(ResourceGovernor):
                 smoothing_ok = False
             # Only enforce early deny floor for requests category
             if ("requests" in req.categories) and (now_early < floor_until) and not smoothing_ok:
-                with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_RG_NONCRITICAL_EXCEPTIONS):
                     logger.debug(
                         "RG early deny guard hit: policy_id={pid} entity={ent} now={now} deny_until={du}",
                         pid=policy_id_early,
@@ -1676,7 +1676,7 @@ class RedisResourceGovernor(ResourceGovernor):
             (name == "requests") and (not bool((info or {}).get("allowed"))) for name, info in cats_bm.items()
         )
         if has_requests_denial and ("requests" in req.categories):
-            with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_RG_NONCRITICAL_EXCEPTIONS):
                 logger.debug("RG reserve denied at pre-add check: decision={d}", d=dec.__dict__)
             # Emit denial metrics redundantly to ensure visibility for tests
             reg = self._reg()
@@ -1722,7 +1722,7 @@ class RedisResourceGovernor(ResourceGovernor):
                             # ra_b >= 1 here: a slot that frees within the second is not a full window.
                             floor_s = ra_b
                             self._requests_deny_until[(self._keys.ns, policy_id_b, req.entity, rpm_b, win)] = now_b + float(floor_s)
-                            with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
+                            with contextlib.suppress(*_RG_NONCRITICAL_EXCEPTIONS):
                                 logger.debug(
                                     "RG set deny-until: policy_id={pid} entity={ent} now={now} floor_s={floor} deny_until={du}",
                                     pid=policy_id_b,
@@ -2014,7 +2014,7 @@ class RedisResourceGovernor(ResourceGovernor):
                         end, lim, cnt, win = now + window_req, limit_req, 0, window_req
                     cnt += 1
                     self._requests_accept_window[(self._keys.ns,) + key_aw] = (end, lim, cnt, win)
-                    with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
+                    with contextlib.suppress(*_RG_NONCRITICAL_EXCEPTIONS):
                         logger.debug(
                             "RG accept-window track: policy_id={pid} entity={ent} end={end} cnt={cnt} limit={lim}",
                             pid=policy_id,
@@ -2029,7 +2029,7 @@ class RedisResourceGovernor(ResourceGovernor):
                         # applies without a restart instead of hitting a stale floor.
                         deny_key = (self._keys.ns,) + key_aw + (limit_req, window_req)
                         self._requests_deny_until[deny_key] = max(self._requests_deny_until.get(deny_key, 0.0), floor_until)
-                        with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
+                        with contextlib.suppress(*_RG_NONCRITICAL_EXCEPTIONS):
                             logger.debug(
                                 "RG accept-window floor set: policy_id={pid} entity={ent} end={end} cnt={cnt} floor_until={fu}",
                                 pid=policy_id,
@@ -2239,9 +2239,9 @@ class RedisResourceGovernor(ResourceGovernor):
                         for sc, ev in self._scope_pairs(pol, entity_scope, entity_value):
                             key = self._keys.win(policy_id, category, sc, ev)
                             members = [f"{handle_id}:{sc}:{ev}:{i}:{uuid.uuid4().hex}" for i in range(units_m)]
-                            with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):  # the check above applied the fail mode
+                            with contextlib.suppress(*_RG_NONCRITICAL_EXCEPTIONS):  # the check above applied the fail mode
                                 await self._add_members(key=key, members=members, now=now, window=window)
-                            with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
+                            with contextlib.suppress(*_RG_NONCRITICAL_EXCEPTIONS):
                                 logger.debug(
                                     "RG stub add: policy_id={pid} cat={cat} scope={sc} entity={ev} units={units}",
                                     pid=policy_id,
@@ -2359,7 +2359,8 @@ class RedisResourceGovernor(ResourceGovernor):
                     del ids[-count:]
         if final:
             for key, (_, _, ids) in self._lease_members(data).items():
-                removals[key] = ids
+                if ids:
+                    removals[key] = ids
         return {
             "categories": json.dumps(categories),
             "members": json.dumps(members),
@@ -2377,6 +2378,18 @@ class RedisResourceGovernor(ResourceGovernor):
             # Go through the normal client first so an outage respects the connection cooldown.
             data = await client.hgetall(hkey)
             if not data:
+                if final:
+                    local = self._local_handles.get(handle_id)
+                    if local and local.get("unpublished"):
+                        is_stub = getattr(client, "_tldw_is_stub", False) or client.__class__.__name__ == "InMemoryAsyncRedis"
+                        for key, (_, _, ids) in self._lease_members(local).items():
+                            if not ids:
+                                continue
+                            if is_stub:
+                                for member in ids:
+                                    await client.zrem(key, member)
+                            else:
+                                await client.zrem(key, *ids)
                 return
             if getattr(client, "_tldw_is_stub", False) or client.__class__.__name__ == "InMemoryAsyncRedis":
                 # Stub commands operate synchronously under its own lock.
@@ -2427,7 +2440,7 @@ class RedisResourceGovernor(ResourceGovernor):
 
         reg = self._reg()
         if reg:
-            with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_RG_NONCRITICAL_EXCEPTIONS):
                 scope = self._parse_entity(data["entity"])[0] if final else "entity"
                 reason = "commit_diff" if final else "explicit_refund"
                 for category in refunded:
@@ -2450,7 +2463,7 @@ class RedisResourceGovernor(ResourceGovernor):
         """Publish the worker's current lease count without affecting ownership."""
         reg = self._reg()
         if reg:
-            with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_RG_NONCRITICAL_EXCEPTIONS):
                 active = self._stub_lease_purge_and_count(key=key, now=self._time())
                 reg.set_gauge(
                     "rg_concurrency_active", float(active), _labels(category=category, scope=scope, policy_id=policy_id)
@@ -2571,6 +2584,7 @@ class RedisResourceGovernor(ResourceGovernor):
             leases = self._lease_members(data) if data else {}
             if not leases or not await self._renew_redis_leases(client, hkey, leases, ttl, recovery):
                 if local:
+                    self._local_handles.pop(handle_id, None)
                     self._release_local_leases(local)
                 return False
             if recovery:
@@ -2722,7 +2736,7 @@ class RedisResourceGovernor(ResourceGovernor):
             except _RG_NONCRITICAL_EXCEPTIONS:
                 keys = []
             for k in keys or []:
-                with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_RG_NONCRITICAL_EXCEPTIONS):
                     await client.delete(k)
 
     async def _maybe_test_purge_windows_once(self, *, policy_id: str, categories: dict[str, Any], now: float) -> None:
