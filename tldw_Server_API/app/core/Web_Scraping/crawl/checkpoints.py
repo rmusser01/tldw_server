@@ -14,7 +14,7 @@ import threading
 import weakref
 from collections.abc import Mapping
 from dataclasses import asdict
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 from uuid import uuid4
@@ -166,7 +166,7 @@ def _article(value: Any, limit: int) -> dict:
             }
         if type(item) in (list, tuple):
             return [without_paths(child) for child in item]
-        if type(item) is str and not prose and (Path(item).is_absolute() or PureWindowsPath(item).is_absolute()):
+        if type(item) is str and not prose and (PurePosixPath(item).is_absolute() or PureWindowsPath(item).is_absolute()):
             return "[private-path]"
         return item
 
