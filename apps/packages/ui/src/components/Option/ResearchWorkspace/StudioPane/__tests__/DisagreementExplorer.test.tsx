@@ -144,6 +144,12 @@ it("shows every source, the exact words and what is unknown, and only reads whil
   expect(
     pair("A", "C").getByText("Neither source states: definition. Check that both findings mean the same thing.")
   ).toBeVisible()
+  expect(
+    pair("A", "C").getByText(
+      "Worded differently, but the model took it to mean the same: setting. Compare both findings before you rely on this label."
+    )
+  ).toBeVisible()
+  expect(pair("A", "B").queryByText(/^Worded differently/)).toBeNull()
   expect(pair("A", "B").getByText("Different population", { exact: true })).toBeVisible()
   expect(pair("A", "B").getByText("Unknown: definition")).toBeVisible()
   expect(pair("A", "B").getByText("Suggested by the check. Not reviewed.")).toBeVisible()

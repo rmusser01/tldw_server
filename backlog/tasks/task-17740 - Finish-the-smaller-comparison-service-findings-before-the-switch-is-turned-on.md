@@ -30,6 +30,7 @@ Left over from the independent review of TASK-17738. None of these can install a
 - [ ] #10 Opening and canceling Compare again keeps an unsaved note and an edited research question.
 - [ ] #11 If the request for the server's capabilities fails once, for example on a slow server, Compare evidence appears again without a page reload.
 - [ ] #12 The environment variable CLAIMS_LLM_MODEL is used. Today it is ignored, because its name is missing from the list in config.py.
+- [ ] #13 The configured timeout of a custom OpenAI-compatible provider is used. Today a call always ends after 120 seconds, which cuts off slow local models.
 <!-- AC:END -->
 
 ## Implementation Notes

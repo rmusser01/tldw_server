@@ -1,5 +1,6 @@
 """Disagreement Explorer Stage 1. Only the external model calls are replaced."""
 
+import asyncio
 import json
 import re
 import threading
@@ -25,7 +26,10 @@ from tldw_Server_API.app.core.Research_Workspace.disagreements import (
     NOT_APPLICABLE,
     Position,
     Scope,
+    Wording,
     compare,
+    open_details,
+    pair_key,
     relate,
 )
 from tldw_Server_API.tests.Research_Workspace.test_disagreements import selection as selection
@@ -64,6 +68,11 @@ def _position(source, direction="increase", **changes):
     return replace(position, scope_passages=tuple((name, base.passages) for name in known))
 
 
+def _judged(left, right, same=(), different=()):
+    """What the model said about details that two findings word differently."""
+    return Wording(pair_key(left, right), same, different)
+
+
 # Pair rules
 
 
@@ -71,7 +80,7 @@ def test_worked_example_from_the_design():
     a = _position("a")
     b = _position("b", "decrease", scope=replace(SCOPE, population="trainees"))
     c = _position("c", "decrease")
-    result = relate((a, b, c))
+    result = relate((a, b, c), tuple(_judged(x, b, different=("population",)) for x in (a, c)))
     found = {r.position_ids: (r.label, r.tags) for r in result.relations}
     assert found == {
         (a.id, b.id): ("context_difference", ("population",)),
@@ -84,9 +93,101 @@ def test_worked_example_from_the_design():
 def test_relation_does_not_depend_on_order_and_sorts_every_tag():
     left = _position("a")
     right = _position("b", "decrease", scope=replace(SCOPE, unit="count", method="survey", period=None))
-    relation = compare(left, right)
-    assert relation == compare(right, left)
+    judged = _judged(left, right, different=("unit", "method"))
+    relation = compare(left, right, judged)
+    assert relation == compare(right, left, judged)
     assert (relation.label, relation.tags, relation.unknown) == ("context_difference", ("method", "unit"), ("period",))
+
+
+@pytest.mark.parametrize(
+    ("verdict", "label", "explanation", "tags", "unknown"),
+    [
+        ({"same": ("population",)}, "direct_conflict", "opposite_findings", (), ()),
+        ({"different": ("population",)}, "context_difference", "scope_differs", ("population",), ()),
+        ({}, "unresolved", "scope_unknown", (), ("population",)),
+        (None, "unresolved", "not_compared", (), ("population",)),
+    ],
+)
+def test_different_wording_is_neither_a_match_nor_a_difference_by_itself(verdict, label, explanation, tags, unknown):
+    """'One copy' and 'no copies' name the same thing. Only an answer about the meaning settles it."""
+    left = _position("a")
+    right = _position("b", "decrease", scope=replace(SCOPE, population="staff with experience"))
+    relation = compare(left, right, None if verdict is None else _judged(left, right, **verdict))
+    assert (relation.label, relation.explanation, relation.tags, relation.unknown) == (
+        label,
+        explanation,
+        tags,
+        unknown,
+    )
+
+
+@pytest.mark.parametrize(
+    ("verdict", "label", "unknown"),
+    [
+        ({"same": ("period",)}, "direct_conflict", ()),
+        ({"different": ("period",)}, "context_difference", ()),
+        ({}, "unresolved", ("period",)),
+    ],
+)
+def test_a_detail_can_be_in_the_words_of_the_other_finding(verdict, label, unknown):
+    """'The light at Cape Ren was dark' names the place, even if the model filed it under another detail."""
+    left, right = _position("a"), _silent(_position("b", "decrease"), "period")
+    assert open_details(left, right) == open_details(right, left) == ("period",)
+    relation = compare(left, right, _judged(left, right, **verdict))
+    assert (relation.label, relation.unknown) == (label, unknown)
+
+
+@pytest.mark.parametrize("gap", ["not_confirmed", "not_checked"])
+def test_no_verdict_replaces_a_check_that_was_refused_or_never_ran(gap):
+    """The right source may give another period. The question about the wording would not show it."""
+    left, right = _position("a"), _silent(_position("b", "decrease"), "period", gap=gap)
+    assert open_details(left, right) == ()
+    relation = compare(left, right, _judged(left, right, same=("period",)))
+    assert (relation.label, relation.explanation, relation.unknown) == ("unresolved", "scope_unknown", ("period",))
+
+
+@pytest.mark.parametrize(
+    ("name", "first", "second", "label"),
+    [
+        ("period", "6 May 2024", "6 May 2025", "unresolved"),
+        ("period", "FY2024", "fiscal year 2025", "unresolved"),
+        ("period", "FY2025", "July 2024 to June 2025", "direct_conflict"),
+        ("comparator", "May 2024", "last May", "direct_conflict"),
+        ("unit", "mW h", "MWh", "unresolved"),
+        ("unit", "kWh", "kilowatt hours", "direct_conflict"),
+    ],
+)
+def test_a_verdict_cannot_make_other_years_or_unit_sizes_equal(name, first, second, label):
+    left = _position("a", scope=replace(SCOPE, **{name: first}))
+    right = _position("b", "decrease", scope=replace(SCOPE, **{name: second}))
+    relation = compare(left, right, _judged(left, right, same=(name,)))
+    assert relation.label == label
+    assert (relation.unknown, relation.settled) == (((name,), ()) if label == "unresolved" else ((), (name,)))
+
+
+def test_a_detail_found_only_in_the_words_of_a_finding_is_not_common_ground():
+    rest = [name for name in KNOWN if name != "measure"]
+    left, right = _silent(_position("a"), *rest), _silent(_position("b", "decrease"), *KNOWN)
+    assert compare(left, right, _judged(left, right, same=("measure",))).label == "unresolved"
+
+
+def test_a_relation_names_the_details_that_only_a_verdict_makes_equal():
+    left, right = _position("a"), _position("b", "decrease", scope=replace(SCOPE, population="all senior staff"))
+    assert compare(left, right, _judged(left, right, same=("population",))).settled == ("population",)
+    assert compare(left, left).settled == ()
+
+
+def test_no_verdict_fills_a_detail_that_neither_finding_gives():
+    left, right = (
+        _silent(_position(key, way), "period", gap="not_checked") for key, way in (("a", "yes"), ("b", "no"))
+    )
+    assert open_details(left, right) == ()
+    assert compare(left, right, _judged(left, right, same=("period",))).label == "unresolved"
+
+
+def test_a_yes_or_no_answer_leaves_no_question_about_its_unit():
+    left, right = _position("a", "yes"), _silent(_position("b", "no"), "unit", "denominator")
+    assert open_details(left, right) == () and compare(left, right).label == "direct_conflict"
 
 
 @pytest.mark.parametrize("status", [s.value for s in VerificationStatus] + ["surprise"])
@@ -150,7 +251,8 @@ def test_percent_and_its_sign_are_the_same_unit():
     left = _position("a", "increase", magnitude="13 percent", scope=replace(SCOPE, unit="percent"))
     right = _position("b", "increase", magnitude="13%", scope=replace(SCOPE, unit="%"))
     assert compare(left, right).label == "agreement"
-    assert compare(left, replace(right, scope=replace(SCOPE, unit="percentage points"))).label == "context_difference"
+    points = replace(right, scope=replace(SCOPE, unit="percentage points"))
+    assert compare(left, points, _judged(left, points, different=("unit",))).label == "context_difference"
 
 
 @pytest.mark.parametrize("refs", [(), (("population", ()),), (("population", (Passage("a", 0, 6, digest("x")),)),)])
@@ -188,10 +290,11 @@ def test_a_detail_that_neither_source_states_is_named_but_does_not_block(other, 
 def test_a_detail_that_only_one_source_states_still_blocks():
     """'Use fell by 5%' may be about any building, so it cannot contradict a rise in building R."""
     full, vague = _position("a"), _silent(_position("b", "decrease"), "period", "method")
-    relation = compare(full, vague)
+    unclear = _judged(full, vague)
+    relation = compare(full, vague, unclear)
     assert (relation.label, relation.explanation) == ("unresolved", "scope_unknown")
     assert relation.unknown == ("method", "period")
-    assert relation == compare(vague, full)
+    assert relation == compare(vague, full, unclear)
 
 
 @pytest.mark.parametrize("gap", ["not_confirmed", "not_checked", None])
@@ -207,7 +310,7 @@ def test_only_a_detail_that_is_known_to_be_missing_is_let_through(gap):
 def test_a_known_difference_outranks_a_detail_that_neither_source_states():
     left = _silent(_position("a"), "period")
     right = _silent(_position("b", "decrease", scope=replace(SCOPE, population="trainees")), "period")
-    relation = compare(left, right)
+    relation = compare(left, right, _judged(left, right, different=("population",)))
     assert (relation.label, relation.tags, relation.unknown) == ("context_difference", ("population",), ("period",))
 
 
@@ -806,6 +909,155 @@ def test_the_prompt_itself_names_every_field():
     assert [name for name in ("positions", "value", "quote", *fields) if f'"{name}":' not in evidence._SYSTEM] == []
 
 
+def _reworded(answer):
+    """The right source words the period differently. `answer` replies to the question about the wording."""
+    asked = []
+
+    def wrap(ask):
+        def reply(endpoint, data, prompt, key, system, *args, **kwargs):
+            if system != evidence._SAME:
+                return ask(endpoint, data, prompt, key, system, *args, **kwargs)
+            asked.append(json.loads(prompt))
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        return reply
+
+    return asked, wrap
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("answer", "label"),
+    [
+        ('{"period": "same"}', "direct_conflict"),
+        ('{"period": "different"}', "context_difference"),
+        ('{"period": "unclear"}', "unresolved"),
+        ('{"period": ["same"]}', "unresolved"),
+        ('{"measure": "same"}', "unresolved"),
+        ("[]", "unresolved"),
+        ("not json", "unresolved"),
+        (ConnectionError("down"), "unresolved"),
+        (LLMPolicyRefusal("refused"), "unresolved"),
+        (LLMQuotaExceededError(category="tokens", current=2, limit=1, message="over", retry_after=60), "unresolved"),
+    ],
+)
+async def test_the_model_says_whether_two_wordings_mean_the_same(selection, judge, answer, label):
+    selection.rows[2]["content"] += " It ran in the year 2025."
+    period = _said("the year 2025")
+    answers = {"left": _reply(_item("increase")), "right": _reply(_item("decrease", period=period))}
+    asked, wrap = _reworded(answer)
+    ask = wrap(_model(selection, answers, judge))
+    result = await evidence.extract_positions(_select(selection), QUESTION, SCOPE, analyze_fn=ask)
+    assert [r.label for r in relate(result.positions, result.wordings).relations] == [label]
+    # Only what both findings already say goes into the question, no text of either document.
+    (sent,) = asked
+    assert (sent["question"], sent["compare"]) == (QUESTION, ["period"])
+    assert (sent["first"]["period"], sent["second"]["period"]) == ("2025", "the year 2025")
+    assert set(sent["first"]) == set(sent["second"]) == {"finding", *KNOWN}
+
+
+PERIODS = [f"2025, version {n}" for n in range(1, 7)]
+
+
+def _many(selection, count):
+    """One finding on the left and `count` on the right, each with its own words for the same period."""
+    selection.rows[2]["content"] += "".join(f" It ran in {period}." for period in PERIODS)
+    right = [_item("decrease", assertion=f"Output fell, {p}.", period=_said(p)) for p in PERIODS[:count]]
+    return {"left": _reply(_item("increase")), "right": _reply(*right)}
+
+
+@pytest.mark.asyncio
+async def test_each_pair_gets_its_own_verdict(selection, judge):
+    answers, asked = _many(selection, 3), []
+    base = _model(selection, answers, judge)
+
+    def ask(endpoint, data, prompt, key, system, *args, **kwargs):
+        if system != evidence._SAME:
+            return base(endpoint, data, prompt, key, system, *args, **kwargs)
+        asked.append(json.loads(prompt)["second"]["period"])
+        return json.dumps({"period": dict(zip(PERIODS, ("same", "different", "unclear"), strict=False))[asked[-1]]})
+
+    result = await evidence.extract_positions(_select(selection), QUESTION, SCOPE, analyze_fn=ask)
+    period = {p.id: p.scope.period for p in result.positions if p.source_id == "right"}
+    labels = {
+        next(period[i] for i in r.position_ids if i in period): (r.label, r.explanation)
+        for r in relate(result.positions, result.wordings).relations
+    }
+    assert labels == {
+        PERIODS[0]: ("direct_conflict", "opposite_findings"),
+        PERIODS[1]: ("context_difference", "scope_differs"),
+        PERIODS[2]: ("unresolved", "scope_unknown"),
+    }
+    assert sorted(asked) == PERIODS[:3]
+
+
+@pytest.mark.asyncio
+async def test_a_detail_that_one_reply_leaves_out_is_looked_for_in_its_finding(selection, judge):
+    right = _item("decrease", assertion="Output fell in 2025.", period=_said("unknown", ""))
+    asked, wrap = _reworded('{"period": "same"}')
+    ask = wrap(_model(selection, {"left": _reply(_item("increase")), "right": _reply(right)}, judge))
+    result = await evidence.extract_positions(_select(selection), QUESTION, SCOPE, analyze_fn=ask)
+    (relation,) = relate(result.positions, result.wordings).relations
+    assert (relation.label, relation.settled) == ("direct_conflict", ("period",))
+    assert "period" not in asked[0]["second"] and asked[0]["second"]["finding"] == "Output fell in 2025."
+
+
+@pytest.mark.asyncio
+async def test_a_spent_quota_stops_the_remaining_pairs_and_says_they_were_not_compared(selection, judge):
+    quota = LLMQuotaExceededError(category="tokens", current=2, limit=1, message="over", retry_after=60)
+    asked, wrap = _reworded(quota)
+    ask = wrap(_model(selection, _many(selection, 6), judge))
+    result = await evidence.extract_positions(_select(selection), QUESTION, SCOPE, analyze_fn=ask)
+    assert len(asked) <= evidence.ExecutionBounds().max_workers < 6 and result.wordings == ()
+    assert {r.explanation for r in relate(result.positions, result.wordings).relations} == {"not_compared"}
+
+
+@pytest.mark.asyncio
+async def test_the_pair_limit_asks_about_the_pairs_that_are_compared(selection, judge, monkeypatch):
+    monkeypatch.setattr(evidence, "MAX_PAIRS", 2)
+    asked, wrap = _reworded('{"period": "same"}')
+    ask = wrap(_model(selection, _many(selection, 4), judge))
+    result = await evidence.extract_positions(_select(selection), QUESTION, SCOPE, analyze_fn=ask)
+    checked = relate(result.positions, result.wordings, limit=2)
+    assert len(asked) == 2 and checked.skipped == 2
+    assert [r.label for r in checked.relations] == ["direct_conflict"] * 2
+
+
+@pytest.mark.asyncio
+async def test_canceling_while_wording_is_compared_ends_the_run(selection, judge):
+    started, release, asked = threading.Event(), threading.Event(), []
+    base = _model(selection, _many(selection, 6), judge)
+
+    def ask(endpoint, data, prompt, key, system, *args, **kwargs):
+        if system != evidence._SAME:
+            return base(endpoint, data, prompt, key, system, *args, **kwargs)
+        asked.append(prompt)
+        started.set()
+        release.wait(30)
+        return "{}"
+
+    run = asyncio.create_task(evidence.extract_positions(_select(selection), QUESTION, SCOPE, analyze_fn=ask))
+    try:
+        assert await asyncio.to_thread(started.wait, 60)
+        run.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await run
+    finally:
+        release.set()
+    assert len(asked) < 6
+
+
+@pytest.mark.asyncio
+async def test_equal_wording_costs_no_extra_call(selection, judge):
+    asked, wrap = _reworded('{"period": "different"}')
+    ask = wrap(_model(selection, OPPOSED, judge))
+    result = await evidence.extract_positions(_select(selection), QUESTION, SCOPE, analyze_fn=ask)
+    assert (asked, result.wordings) == ([], ())
+    assert [r.label for r in relate(result.positions, result.wordings).relations] == ["direct_conflict"]
+
+
 @pytest.mark.asyncio
 async def test_two_whole_sources_that_leave_a_detail_out_can_conflict(selection, judge):
     answers = {
@@ -1303,9 +1555,9 @@ def test_repeated_words_are_found_quickly():
     """One reply like this took 16 seconds."""
     quote = "a " * 239 + "a"
     reply = _reply(*[_item("increase", **{name: _said("a", quote) for name in KNOWN})] * 30)
-    started = time.perf_counter()
+    started = time.process_time()
     found, complete = evidence._read_reply(reply, "left", QUESTION, SCOPE, 0, "a " * 12_000, True)
-    assert time.perf_counter() - started < 3
+    assert time.process_time() - started < 3
     assert len(found) == 30 and complete
 
 

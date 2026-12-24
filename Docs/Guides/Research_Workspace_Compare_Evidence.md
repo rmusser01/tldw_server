@@ -24,9 +24,11 @@ You can also compare by hand. **Open** shows a source beside the question, and w
 | Direct conflict | Comparable findings point in opposite directions. |
 | Different context | The findings differ in population, period, measure or another detail, so both can be true. |
 | Agreement | Comparable findings point the same way. Their size may still differ. |
-| Not settled | One source leaves out a detail that the other gives, or something could not be confirmed. |
+| Not settled | One source leaves out a detail that the other gives, both may or may not mean the same, or something could not be confirmed. |
 
 A conflict or an agreement can carry a warning such as **Neither source states: period**. Both sources leave that detail out, so nothing shows that they differ, but nothing shows that they match either. Read both quotes before you rely on the label.
+
+Sources often use different words for the same thing. The model then decides whether two details mean the same, and that decision can be wrong. The pair names these details after **Worded differently, but the model took it to mean the same**. Compare both findings before you rely on such a label.
 
 In a source of more than about 24,000 characters, details are looked for only near the finding. One that is missing there shows as **not checked**, and the pair stays **Not settled**.
 
@@ -54,7 +56,7 @@ RESEARCH_WORKSPACE_OUTPUT_JOBS_WORKER_ENABLED=true
 ```
 
 - The first shows the feature. The second runs the comparisons. Without it, a comparison stays queued and the screen says so before the start.
-- Comparisons use the provider and model set for Claims (`CLAIMS_LLM_PROVIDER` and `CLAIMS_LLM_MODEL`).
+- Comparisons use the provider and model set for Claims (`CLAIMS_VERIFICATION_PROVIDER` and `CLAIMS_VERIFICATION_MODEL`, or else `CLAIMS_LLM_PROVIDER`).
 - **To turn it off**, unset the first setting and restart. Saved comparisons stay in each owner's database and come back when it is on again.
 
-**Release status.** Suggestions have not yet been measured with a real model. The release rule is at least 9 of 10 true conflicts found and no conflict label on the other 20 frozen pairs. Until a model passes, treat every label as a prompt to read the quotes. The [plan](../superpowers/plans/2026-12-17-disagreement-explorer.md#evaluation-and-release-record) has the details.
+**Release status.** The release rule is at least 9 of 10 true conflicts found and no conflict label on 20 other pairs. A local 30B model found 8 of 10 and gave no false conflict label, so it did not pass. Until a model passes, treat every label as a prompt to read the quotes. The [plan](../superpowers/plans/2026-12-17-disagreement-explorer.md#evaluation-and-release-record) has the details.

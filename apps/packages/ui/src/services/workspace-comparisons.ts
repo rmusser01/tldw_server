@@ -86,7 +86,8 @@ const result = outline
           machine_label: label,
           explanation: z.string(),
           tags: z.array(dimension),
-          unknown: z.array(dimension)
+          unknown: z.array(dimension),
+          settled: z.array(dimension)
         })
       )
       .max(500),

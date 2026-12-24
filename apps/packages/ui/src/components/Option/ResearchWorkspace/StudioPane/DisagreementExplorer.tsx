@@ -83,7 +83,9 @@ const text = {
     different_question: "The findings answer different questions.",
     unsupported: "At least one finding could not be confirmed in its source.",
     scope_differs: "The findings cover different things, so they can both be true.",
-    scope_unknown: "A source leaves out an important detail, or it could not be confirmed, so this cannot be decided.",
+    scope_unknown: "An important detail is missing, could not be confirmed, or may not mean the same in both sources, so this cannot be decided.",
+    not_compared:
+      "The sources word an important detail differently, and the check that compares the words did not finish. Compare again to retry.",
     direction_unclear: "The direction of a finding is unclear.",
     opposite_findings: "Comparable findings point in opposite directions.",
     compatible_findings: "Comparable findings point the same way. Their size may still differ."
@@ -1157,7 +1159,9 @@ const Pair = React.memo(function Pair({
   relabel: (relation: Relation, event: Click) => void
 }) {
   const { say, of } = useText()
-  const what = relation.unknown.map((d) => of("dimension", d).toLocaleLowerCase()).join(", ")
+  const list = (names: Relation["unknown"]) => names.map((d) => of("dimension", d).toLocaleLowerCase()).join(", ")
+  const what = list(relation.unknown)
+  const decided = ["opposite_findings", "compatible_findings"].includes(relation.explanation)
   return (
     <>
       <div className="flex flex-wrap items-center gap-2">
@@ -1176,7 +1180,7 @@ const Pair = React.memo(function Pair({
       </p>
       <p className="text-text-muted">{of("explanation", relation.explanation)}</p>
       {what &&
-        (["opposite_findings", "compatible_findings"].includes(relation.explanation) ? (
+        (decided ? (
           <p className="text-warn">
             {say(
               "leftOut",
@@ -1187,6 +1191,15 @@ const Pair = React.memo(function Pair({
         ) : (
           <p>{say("unknown", "Unknown: {{what}}", { what })}</p>
         ))}
+      {decided && relation.settled.length > 0 && (
+        <p className="text-warn">
+          {say(
+            "settled",
+            "Worded differently, but the model took it to mean the same: {{what}}. Compare both findings before you rely on this label.",
+            { what: list(relation.settled) }
+          )}
+        </p>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-text-muted">
           {relation.label === relation.machine_label

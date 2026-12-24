@@ -259,7 +259,8 @@ def test_a_preview_explains_the_selection_without_a_model(env, monkeypatch):
     monkeypatch.setattr(evidence, "MAX_WINDOWS", 2)
     preview = call(env, "POST", "/preflight", json={"source_ids": IDS})
     assert preview["can_run"] and [c["truncated"] for c in preview["coverage"]] == [True, True]
-    assert preview["model_calls"]["reading"] == 4 and preview["model_calls"]["checking_at_most"] > 0
+    # 120 findings with a check of each and of its nine details, then at most 500 pairs.
+    assert preview["model_calls"] == {"reading": 4, "checking_at_most": 120 * 10 + 500}
     assert SECRET not in json.dumps(preview) and not env.model.calls and not queued(env)
 
 

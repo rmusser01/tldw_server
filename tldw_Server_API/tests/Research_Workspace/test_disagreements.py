@@ -560,7 +560,14 @@ def test_a_conflict_between_any_two_findings_decides_the_pair():
 def test_the_pair_rules_can_meet_the_release_gate_on_a_correct_reading(words):
     """No model runs here. If this fails, no model can pass, however well it reads."""
     from tldw_Server_API.app.core.Research_Workspace.claim_ledger import Passage
-    from tldw_Server_API.app.core.Research_Workspace.disagreements import DIMENSIONS, Position, Scope, compare
+    from tldw_Server_API.app.core.Research_Workspace.disagreements import (
+        DIMENSIONS,
+        Position,
+        Scope,
+        Wording,
+        compare,
+        pair_key,
+    )
     from tldw_Server_API.tests.Research_Workspace.disagreement_eval import evaluate
 
     def position(side, direction, stated):
@@ -578,11 +585,15 @@ def test_the_pair_rules_can_meet_the_release_gate_on_a_correct_reading(words):
             scope_gaps=tuple((name, "not_stated") for name in DIMENSIONS if name not in stated),
         )
 
+    def label(a, b, same, left, right):
+        """Every detail that both texts give in other words differs in these readings."""
+        first, second = position("a", a, {**same, **left}), position("b", b, {**same, **right})
+        differs = tuple(name for name in left if name in right)
+        return compare(first, second, Wording(pair_key(first, second), different=differs)).label
+
     report = evaluate(
-        [
-            {"id": key, "label": compare(position("a", a, {**same, **left}), position("b", b, {**same, **right})).label}
-            for key, ((a, b), same, left, right) in _READINGS.items()
-        ]
+        [{"id": key, "label": label(a, b, same, left, right)} for key, ((a, b), same, left, right) in _READINGS.items()]
     )
     assert report["meets_pair_target"], report["errors"]
     assert report["confusion"]["direct_conflict"]["direct_conflict"] == 10
+    assert report["confusion"]["context_difference"]["context_difference"] == 10

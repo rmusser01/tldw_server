@@ -162,14 +162,14 @@ def attributed_passages(evidence, association_id, raw):
 - Model replies go through `parse_first_json_container`, which refuses ambiguous or cut-off answers. The search is then incomplete, not silent.
 - The verifier checks the finding, its direction and its size first. Each stated scope value is then checked against its own excerpt, shown beside the finding's excerpt so that another study in the same document cannot lend its scope (TASK-17058, chosen by the owner on 2026-12-22). Only confirmed values stay in `scope`, and `scope_passages` names the passages behind each. A passage counts only if the judge quoted the scope words themselves, not just the finding, and every number in the value must be in both quotes. Words are compared, not places, because the engine reports the first place it finds a quote.
 - `scope_gaps` says why each other detail is unknown. `not_stated` means the whole source was read and does not give it. `not_confirmed` means the check refused it, or the answer about it could not be read. `not_checked` means there was no verdict: a source too long for one window, which may give the detail elsewhere, a failed, refused, throttled or timed-out model call, an unreadable reply, a spent quota, a statement over the limit, fewer than two sources with supported findings, or the local entailment model, which would judge each excerpt alone.
-- Yes and no pairs do not need a unit or denominator (D3). For every other missing detail the owner chose a warning over a block on 2026-12-23 (TASK-17734). The [design](../../Design/research-workspace-structured-drafts.md) (D3) has the rule and its reason. In short, a detail that neither source states no longer blocks, and one that only a single source states still does. The same holds for agreement.
+- Yes and no pairs do not need a unit or denominator (D3). For every other missing detail the owner chose a warning over a block on 2026-12-23 (TASK-17734). The [design](../../Design/research-workspace-structured-drafts.md) (D3) has the rule and its reason. In short, a detail that neither source states no longer blocks, and one that only a single source states still does, unless the other finding names it in its own words (TASK-17748). The same holds for agreement.
 - `test_the_pair_rules_can_meet_the_release_gate_on_a_correct_reading` puts a hand-made reading of all 30 frozen pairs through the rules: 10 of 10 conflicts and no conflict label on the other 20. Before the change it was 0 of 10. It shows what the rules allow, not how well a model reads.
 - A source is `incomplete` if the provider refuses it or fails on it, and the others continue. A spent quota also stops the remaining calls. The run fails only if nothing was checked.
 - Units and sizes that differ only in upper and lower case, such as mW and MW, leave the pair unresolved.
 - Limitations are kept, and marked with "…" if they exceed 1,000 characters.
 - Scope is checked only when at least two sources have supported findings. The worst case is nine more calls per supported finding.
 - **Known limit:** scope must be stated in the same 24,000-character window as its finding. In a longer source a missing detail therefore still blocks, so its pairs are often not settled (TASK-17743). The frozen pairs are too short to show this.
-- Scope values are equal only if their text matches apart from case and spacing. The prompt asks the model to copy matching values from the owner's scope. Two sources that word the same group differently are reported as a scope difference, not a conflict. Measure this on the frozen pairs in Stage 4 before enabling automation.
+- Values whose text matches apart from case and spacing are equal. For any other pair of values, and for a detail that only one finding lists, one model call per pair of findings answers same, different or unclear (TASK-17748). The answers are stored with the run as `wordings`. An unclear answer leaves the detail unknown. If a call fails, the pair says that it was not compared (`not_compared`). Each relation lists in `settled` the details that only such an answer makes equal, and the screen shows them. A run makes at most 500 of these calls, one for each compared pair.
 - Media claim hints from 1.6 are not used. They need Claims permission and cannot change what counts as support. Add them in Stage 3 if source-local extraction misses positions.
 
 ## Stage 2 · Private versions and editorial history (D4, D5, D6)
@@ -346,7 +346,7 @@ cd ../..
 - **Pairs** are shown in the order of the sources, because the server's order can differ between runs.
 - **Browser evidence.** The 12 browser tests pass against a production build, with the main workflows at 1440 × 900 and 360 × 800. The whole job also passed at both sizes against a real server with its own worker, SQLite and a stub model. That included one confirmed research start, a stopped run started again, two lost status checks and no request to an outside address. The scripts for the real-server run are not in the repository.
 - **Review.** An independent review found nothing critical and five important problems: a stopped run could not be started again, one lost check hid a paid run, two ways to lose typed text, and no focus on an opened comparison. All five are fixed, each with a test that failed first. What is left is in TASK-17740 and TASK-17742.
-- **Not done.** Step 4.6 is open: no real model has been measured on the 30 frozen pairs, and the five-person check has not taken place. The release record below is open too, so the switch stays off. TASK-17734 (missing details) is decided and built. TASK-17740 comes before the switch is turned on.
+- **Not done.** Step 4.6 is open. A real model was measured on the 30 frozen pairs and missed the gate by one conflict (run 2 below). A release needs a model that passes on new pairs (TASK-17749) and the five-person check. The switch stays off. TASK-17734 (missing details) is decided and built. TASK-17740 comes before the switch is turned on.
 
 ## Evaluation and release record
 
@@ -368,5 +368,34 @@ def measure(predict):
 - [ ] Require at least 9 of 10 true conflicts and **zero** conflict labels on the other 20. Record all errors, including agreement versus insufficient. Incomplete evaluation, duplicate predictions, unknown labels or failure keep automated suggestions disabled. The manual view remains usable.
 - [ ] Separately require no leaked restricted fields, no unaccounted mappings, no authority transfer and no stale installation. Run the original Studio, Ledger, Sync and export suites. No threshold can excuse an access failure.
 - [ ] Roll out behind separate owner capability and suggestion switches. To roll back, withdraw new submissions, fence installation and recovery, cancel or drain outstanding work, then hide the UI. Retain protected records and replay fences under the accepted retention rules. No down-migration on a live database.
+
+**Run 1, 2026-12-23: failed, stopped early (TASK-17744).** Local model Muse-Glimmer 1.5 30B Q8_0 through the custom OpenAI provider, temperature 0.1, rules `comparison-v4` (policy `2ac46be032d7…`), fixture hash as above. 16 of 30 pairs were labeled. By then the gate could no longer be met, and the cause was clear, so the run was stopped.
+
+| Expected | Direct conflict | Different context | Not settled |
+| --- | --- | --- | --- |
+| Direct conflict (6) | 1 | 3 | 2 |
+| Different context (4) | 0 | 4 | 0 |
+| Not settled (6) | 0 | 2 | 4 |
+
+- No false conflict. Every error: pairs 02, 05 and 15 (conflict, labeled different context), 04 and 06 (conflict, labeled not settled), 03 and 11 (not settled, labeled different context).
+- 02, 05 and 15: the sources word the same detail differently. 06: one reply said yes and the other increase, and only one listed its method. 04: the model found no position in one text.
+- An earlier attempt gave no usable result. The prompt never named the reply fields, so every direction was unknown. A test now covers that.
+
+**After run 1** the rules changed (TASK-17748). They were tuned on ten separate [development pairs](../../../tldw_Server_API/tests/Research_Workspace/disagreement_dev_pairs.json), but what to change came from errors on the frozen pairs. **The frozen set is therefore no longer an independent test.** A release decision needs new pairs that nobody has tuned on.
+
+**Run 2, 2026-12-23: failed by one conflict (TASK-17744, TASK-17748).** Same model, provider and temperature, rules `comparison-v5` (policy `de33bb16bb45…`), same fixture hash. All 30 pairs were labeled in one run. The rules did not change during it.
+
+| Expected | Direct conflict | Different context | Not settled |
+| --- | --- | --- | --- |
+| Direct conflict (10) | 8 | 0 | 2 |
+| Different context (10) | 0 | 8 | 2 |
+| Not settled (10) | 0 | 3 | 7 |
+
+- **Gate:** no conflict label on the other 20 pairs, as required. 8 of 10 conflicts found, 9 are required.
+- **04, 19 and 30** (labeled not settled): the model found no position in at least one text. 04 and 19 ask whether an entrance *stayed* open and the text says it *was* open at 10:00. 30 asks whether two readings conflict, which no single document can answer.
+- **22** (conflict, labeled not settled): both sources give a comparator that the check did not confirm.
+- **03, 11 and 23** (not settled, labeled different context): the model called a detail different where the vague text only leaves it open.
+- The Mac was busy, so the run allowed 15 minutes per call. The app itself stops a custom provider after 120 seconds (TASK-17740), so the same comparison in the app could have left more pairs open.
+- This set was seen before the rules changed, so 8 of 10 is a regression result, not an estimate for new documents.
 
 **Current evidence** — TASK-16547 covers the dependency review, proposed ADR and test harness only. The initial run had 11 passing dependency checks and six missing-scorer failures. All 17 passed with the test assets in place. The regression run passed 207 tests and two subtests, including verifier, FVA, adjudication, Research synthesis, Ledger, worksheet and Studio history exchange suites. The eleven planned Stage 1 cases separately reproduced the missing interfaces. No classifier, provider benchmark, migrations, API, Jobs registration, user trial or browser feature has shipped in this task.

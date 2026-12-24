@@ -13,7 +13,19 @@ from pydantic.dataclasses import dataclass
 
 from ..RAG.rag_service.types import VerificationStatus
 from .claim_ledger import Digest, Identifier, InvalidReview, Source, canonical, digest, require_uuid
-from .disagreements import DIMENSIONS, DIRECTIONS, NOT_APPLICABLE, Gap, Label, Position, Relation, Scope, relate
+from .disagreements import (
+    DIMENSIONS,
+    DIRECTIONS,
+    MAX_PAIRS,
+    NOT_APPLICABLE,
+    Gap,
+    Label,
+    Position,
+    Relation,
+    Scope,
+    Wording,
+    relate,
+)
 
 SCHEMA_VERSION = 1  # A new version must still read the question and note of older runs, or reruns lose them.
 MAX_QUESTION = 1000
@@ -112,6 +124,7 @@ class Extraction:
 
     positions: Annotated[tuple[Position, ...], Field(max_length=120)]
     searches: tuple[Search, ...]
+    wordings: Annotated[tuple[Wording, ...], Field(max_length=MAX_PAIRS)] = ()
 
 
 @dataclass(frozen=True, config=_STRICT)
@@ -152,6 +165,17 @@ def _sound(position: Position, asked: Scope) -> bool:
     )
 
 
+def _answered(wordings: tuple[Wording, ...], ids: set[str]) -> bool:
+    """Each verdict about wording names one pair of these findings and gives a detail one answer."""
+    return len({w.position_ids for w in wordings}) == len(wordings) and all(
+        set(w.position_ids) <= ids
+        and w.position_ids[0] < w.position_ids[1]
+        and {*w.same, *w.different} <= set(DIMENSIONS)
+        and not set(w.same) & set(w.different)
+        for w in wordings
+    )
+
+
 def first_view(request: Request, extraction: Extraction) -> Machine:
     """Check a finished extraction, compare its pairs and start with one group for the question."""
     sources = [source.source_id for source in request.manifest.sources]
@@ -165,13 +189,14 @@ def first_view(request: Request, extraction: Extraction) -> Machine:
         or len({position.id for position in positions}) != len(positions)
         or any(position.proposition != request.question for position in positions)
         or not all(_sound(position, request.scope) for position in positions)
+        or not _answered(extraction.wordings, {position.id for position in positions})
         or any(
             search.state != "incomplete" and (search.state == "found") != (search.source_id in holders)
             for search in extraction.searches
         )
     ):
         raise InvalidReview("The comparison result does not match its request.")
-    checked = relate(positions)
+    checked = relate(positions, extraction.wordings)
     groups = (Group(str(uuid4()), tuple(p.id for p in positions)),) if positions else ()
     return Machine(request, extraction, checked.relations, checked.skipped, groups)
 

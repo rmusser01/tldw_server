@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, fields
-from itertools import combinations
+from itertools import combinations, islice
 from typing import Literal
 
 from ..RAG.rag_service.types import VerificationStatus
@@ -60,15 +61,29 @@ class Position:
 
 
 @dataclass(frozen=True)
+class Wording:
+    """What the model answered about the open details of two findings. Any detail in neither list stays open.
+
+    A pair without a Wording got no answer.
+    """
+
+    position_ids: tuple[str, str]
+    same: tuple[str, ...] = ()
+    different: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class Relation:
     """A checked pair. Tags are known differences. Unknown lists missing scope, which a conflict or agreement can have
-    too if neither source states it. Show it as a warning there."""
+    too if neither source states it. Show it as a warning there. Settled lists details that count as equal only because
+    the model said so. Show them too, because that answer can be wrong."""
 
     label: Label
     tags: tuple[str, ...]
     unknown: tuple[str, ...]
     explanation: str
     position_ids: tuple[str, str]
+    settled: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -133,8 +148,40 @@ def _opposite(left: Position, right: Position) -> bool | None:
     return False if same_size else None
 
 
-def compare(left: Position, right: Position) -> Relation:
+def _needless(left: Position, right: Position) -> set[str]:
+    """A yes or no answer has no unit or denominator (D3), so their absence leaves nothing open."""
+    return {"unit", "denominator"} if {left.direction, right.direction} <= {"yes", "no"} else set()
+
+
+def open_details(left: Position, right: Position) -> tuple[str, ...]:
+    """Details that the values alone cannot settle: known in different words, or listed for one finding only.
+
+    A refused or missing check is not open. That source may give another value, which the question would not show.
+    """
+    needless = _needless(left, right)
+
+    def is_open(name: str) -> bool:
+        a, b = _proven(left, name), _proven(right, name)
+        if a is None or b is None:
+            return a is not b and name not in needless and _left_out(left if a is None else right, name)
+        return _same_text(a) != _same_text(b)
+
+    return tuple(filter(is_open, DIMENSIONS))
+
+
+def _never_same(name: str, a: str | None, b: str | None) -> bool:
+    """No verdict makes two different years equal, or two units that differ only in case, such as mW h and MWh."""
+    years, others = (set(re.findall(r"(?<!\d)(?:1[5-9]|20)\d\d(?!\d)", value or "")) for value in (a, b))
+    if years and others and not years & others:
+        return True
+    first, second = (re.sub(r"[\W_]", "", _exact_text(value or "")) for value in (a, b))
+    return name == "unit" and first != second and first.casefold() == second.casefold()
+
+
+def compare(left: Position, right: Position, wording: Wording | None = None) -> Relation:
     """Label one pair. The result does not depend on argument order.
+
+    `wording` answers for the open details. Without an answer such a detail blocks.
 
     A detail that neither source states is only a warning (TASK-17734). One that a single source states still blocks:
     "use fell by 5%" may be about any building, so it cannot contradict a rise in building R.
@@ -142,16 +189,20 @@ def compare(left: Position, right: Position) -> Relation:
     differences: list[str] = []
     unknown: list[str] = []
     left_out: list[str] = []
+    settled: list[str] = []
     alike = False
-    # A yes or no answer has no unit or denominator (D3), so their absence leaves nothing open.
-    needless = {"unit", "denominator"} if {left.direction, right.direction} <= {"yes", "no"} else set()
+    asked, needless = open_details(left, right), _needless(left, right)
     for name in DIMENSIONS:
         a, b = _proven(left, name), _proven(right, name)
-        if a is None or b is None:
+        if name in asked:
+            if wording and name in wording.same and not _never_same(name, a, b):
+                settled.append(name)
+                alike = alike or (a is not None and b is not None)
+            else:
+                (differences if wording and name in wording.different else unknown).append(name)
+        elif a is None or b is None:
             if name not in needless:
                 (left_out if _left_out(left, name) and _left_out(right, name) else unknown).append(name)
-        elif _same_text(a) != _same_text(b):
-            differences.append(name)
         elif name == "unit" and _exact_text(a) != _exact_text(b):
             unknown.append(name)  # mW and MW are a billion apart, but "Percent" is only a spelling.
         elif a != NOT_APPLICABLE:
@@ -168,12 +219,11 @@ def compare(left: Position, right: Position) -> Relation:
     elif differences:
         reason = "scope_differs"
     elif blocked:
-        reason = "scope_unknown"
+        reason = "not_compared" if asked and wording is None else "scope_unknown"
     elif opposite is None:
         reason = "direction_unclear"
     else:
         reason = "opposite_findings" if opposite else "compatible_findings"
-    first, second = sorted((left.id, right.id))
     tags, missing = tuple(sorted(differences)), tuple(sorted((*unknown, *left_out)))
     return Relation(
         label=classify(
@@ -185,15 +235,28 @@ def compare(left: Position, right: Position) -> Relation:
         tags=tags,
         unknown=missing,
         explanation=reason,
-        position_ids=(first, second),
+        position_ids=pair_key(left, right),
+        settled=tuple(sorted(settled)),
     )
 
 
-def relate(positions: tuple[Position, ...], *, limit: int = MAX_PAIRS) -> Relations:
-    """Compare every same-question pair from different sources. One conflict never spreads to a group."""
-    # Supported findings first, so the pair limit drops pairs that could only be unresolved.
-    positions = tuple(sorted(positions, key=lambda p: not is_supported(p)))
-    pairs = [
-        (a, b) for a, b in combinations(positions, 2) if a.source_id != b.source_id and a.proposition == b.proposition
-    ]
-    return Relations(tuple(compare(a, b) for a, b in pairs[:limit]), max(0, len(pairs) - limit))
+def comparable_pairs(positions: tuple[Position, ...]) -> Iterator[tuple[Position, Position]]:
+    """Every same-question pair from different sources, supported findings first.
+
+    A pair limit then drops pairs that could only be unresolved.
+    """
+    ranked = sorted(positions, key=lambda p: not is_supported(p))
+    return ((a, b) for a, b in combinations(ranked, 2) if a.source_id != b.source_id and a.proposition == b.proposition)
+
+
+def pair_key(left: Position, right: Position) -> tuple[str, str]:
+    """One name for a pair, whichever finding comes first."""
+    return (left.id, right.id) if left.id < right.id else (right.id, left.id)
+
+
+def relate(positions: tuple[Position, ...], wordings: tuple[Wording, ...] = (), *, limit: int = MAX_PAIRS) -> Relations:
+    """Compare the pairs. One conflict never spreads to a group."""
+    said = {wording.position_ids: wording for wording in wordings}
+    pairs = comparable_pairs(positions)
+    checked = tuple(compare(a, b, said.get(pair_key(a, b))) for a, b in islice(pairs, limit))
+    return Relations(checked, sum(1 for _ in pairs))

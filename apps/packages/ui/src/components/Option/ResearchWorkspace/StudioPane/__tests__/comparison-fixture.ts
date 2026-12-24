@@ -54,12 +54,13 @@ const position = (id: string, source: string, population: string, assertion: str
   )
 })
 
-const relation = (pair: string[], label: string, explanation: string, tags: string[], unknown: string[]) => ({
+const relation = (pair: string[], label: string, explanation: string, tags: string[], unknown: string[], settled: string[] = []) => ({
   position_ids: pair,
   label,
   machine_label: label,
   explanation,
   tags,
+  settled,
   unknown
 })
 
@@ -85,7 +86,7 @@ export const current = {
   ],
   relations: [
     relation([A, B], "context_difference", "scope_differs", ["population"], ["definition"]),
-    relation([A, C], "direct_conflict", "opposite_findings", [], ["definition"]),
+    relation([A, C], "direct_conflict", "opposite_findings", [], ["definition"], ["setting"]),
     relation([B, C], "context_difference", "scope_differs", ["population"], ["definition"])
   ],
   skipped_pairs: 0,

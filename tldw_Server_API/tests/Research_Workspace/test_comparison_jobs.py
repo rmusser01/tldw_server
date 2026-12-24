@@ -18,7 +18,9 @@ from tldw_Server_API.app.core.Research_Workspace import claim_evidence, comparis
 from tldw_Server_API.app.core.Research_Workspace import comparison_evidence as evidence
 from tldw_Server_API.app.core.Research_Workspace.claim_ledger import ReviewConflict, ReviewUnavailable
 from tldw_Server_API.app.services import workspace_claim_recheck_worker as worker
-from tldw_Server_API.tests.DB_Management.test_postgres_nonowner_runtime import migrated_runtime  # noqa: F401 -- pytest fixture
+from tldw_Server_API.tests.DB_Management.test_postgres_nonowner_runtime import (
+    migrated_runtime,  # noqa: F401 -- pytest fixture
+)
 from tldw_Server_API.tests.Research_Workspace import test_comparison_api as api
 from tldw_Server_API.tests.Research_Workspace.test_comparison_api import (
     IDS,
@@ -338,7 +340,7 @@ def test_recovery_scans_comparisons_only_while_the_service_is_on(monkeypatch, sw
 def test_a_partial_search_is_installed_and_says_what_is_missing(env, monkeypatch):
     def refuse(endpoint, data, prompt, key, system, *args, **kwargs):
         if system == evidence._SYSTEM and "decrease" in prompt:
-            raise LLMQuotaExceededError("daily limit")
+            raise LLMQuotaExceededError(category="tokens", current=2, limit=1, message="over", retry_after=60)
         return env.model(endpoint, data, prompt, key, system, *args, **kwargs)
 
     monkeypatch.setattr(evidence.verifier, "_default_analyze_fn", refuse)

@@ -1,5 +1,6 @@
 """Private comparison storage exercised with native workspaces and real database transactions (ADR-349)."""
 
+import json
 import shutil
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor, wait
@@ -25,7 +26,13 @@ from tldw_Server_API.app.core.Research_Workspace.claim_ledger import (
     Source,
     digest,
 )
-from tldw_Server_API.app.core.Research_Workspace.disagreements import DIMENSIONS, NOT_APPLICABLE, Position, Scope
+from tldw_Server_API.app.core.Research_Workspace.disagreements import (
+    DIMENSIONS,
+    NOT_APPLICABLE,
+    Position,
+    Scope,
+    Wording,
+)
 from tldw_Server_API.app.core.Research_Workspace.structured_drafts import (
     Attempt,
     Coverage,
@@ -42,7 +49,9 @@ from tldw_Server_API.app.core.Research_Workspace.structured_drafts import (
     Undo,
     Version,
 )
-from tldw_Server_API.tests.DB_Management.test_postgres_nonowner_runtime import migrated_runtime  # noqa: F401 -- pytest fixture
+from tldw_Server_API.tests.DB_Management.test_postgres_nonowner_runtime import (
+    migrated_runtime,  # noqa: F401 -- pytest fixture
+)
 from tldw_Server_API.tests.Research_Workspace.test_claim_review_store import CARD, _scope
 
 pytest_plugins = ["tldw_Server_API.tests._plugins.postgres"]
@@ -114,7 +123,12 @@ def _position(source, direction, population="experienced staff"):
 def _extraction():
     """A and C oppose each other. B studied someone else."""
     positions = (_position("a", "increase"), _position("b", "decrease", "trainees"), _position("c", "decrease"))
-    return Extraction(positions, tuple(Search(key, "found") for key in IDS))
+    others = tuple(tuple(sorted((positions[1].id, positions[n].id))) for n in (0, 2))
+    return Extraction(
+        positions,
+        tuple(Search(key, "found") for key in IDS),
+        tuple(Wording(ids, different=("population",)) for ids in others),
+    )
 
 
 def _staged(store, request=None, extraction=None, target=None):
@@ -508,6 +522,14 @@ def test_malformed_results_are_never_staged(local):
     good = _extraction()
     broken = {name: replace(good, positions=positions) for name, positions in _broken(good).items()}
     broken["missing search"] = replace(good, searches=good.searches[:2])
+    pair = good.wordings[0]
+    broken["wording of an unknown finding"] = replace(good, wordings=(replace(pair, position_ids=("x", "y")),))
+    broken["wording asked twice"] = replace(good, wordings=(pair, pair))
+    broken["wording in the wrong order"] = replace(
+        good, wordings=(replace(pair, position_ids=pair.position_ids[::-1]),)
+    )
+    broken["wording of an unknown detail"] = replace(good, wordings=(replace(pair, same=("mood",)),))
+    broken["wording with two answers"] = replace(good, wordings=(replace(pair, same=pair.different),))
     broken["silent with findings"] = replace(good, searches=(Search("a", "no_position"), *good.searches[1:]))
     for name, extraction in broken.items():
         with pytest.raises(InvalidReview):
@@ -517,6 +539,19 @@ def test_malformed_results_are_never_staged(local):
     explained = _without_population(good.positions[0], (("population", "not_checked"),))
     draft = _installed(store, extraction=replace(good, positions=(explained, *good.positions[1:])))
     assert draft.machine.extraction.positions[0].scope_gaps == (("population", "not_checked"),)
+
+
+def test_a_result_from_before_the_wording_verdicts_still_opens(local):
+    draft = _installed(local.workspace_store.comparisons)
+    with local.transaction() as conn:
+        row = conn.execute("SELECT run_id, body_json FROM workspace_comparison_runs").fetchone()
+        body = json.loads(row["body_json"])
+        assert len(body["extraction"].pop("wordings")) == 2
+        assert [relation.pop("settled") for relation in body["relations"]] == [[]] * 3
+        raw = json.dumps(body)
+        conn.execute("UPDATE workspace_comparison_runs SET body_json = ?, body_digest = ?", (raw, digest(raw)))
+    old = local.workspace_store.comparisons.read("real", draft.comparison_id, _manifest())
+    assert old.machine.extraction.wordings == () and old.machine.relations == draft.machine.relations
 
 
 def test_a_new_run_retires_old_groups_and_keeps_the_owners_note(local):

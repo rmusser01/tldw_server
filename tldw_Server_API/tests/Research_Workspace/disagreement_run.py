@@ -1,11 +1,14 @@
 """Put the frozen pairs through the real comparison and score them. Run it by hand: it calls the configured model.
 
     python -m tldw_Server_API.tests.Research_Workspace.disagreement_run OUT.jsonl [--pairs pair-02,pair-05]
-        [--parallel 2] [--call-seconds 60]
+        [--parallel 2] [--call-seconds 60] [--dev]
 
 CLAIMS_VERIFICATION_PROVIDER and CLAIMS_VERIFICATION_MODEL choose the model, as for the server. The model sees the
 question and the two texts, never a label, an ID or a file name. Finished pairs in OUT.jsonl are kept, so a stopped run
 can go on.
+
+Tune prompts and rules only on --dev, which runs disagreement_dev_pairs.json and prints each expected label. The frozen
+pairs are for measuring.
 """
 
 from __future__ import annotations
@@ -27,6 +30,8 @@ from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import
 from tldw_Server_API.app.core.Research_Workspace import comparison_evidence as evidence
 from tldw_Server_API.app.core.Research_Workspace.disagreements import Scope, relate
 from tldw_Server_API.tests.Research_Workspace.disagreement_eval import evaluate, inputs
+
+_DEV = Path(__file__).with_name("disagreement_dev_pairs.json")
 
 
 def pair_label(labels: Iterable[str]) -> str:
@@ -55,7 +60,7 @@ async def predict(question: str, left: str, right: str, *, analyze_fn: Any = Non
     """Run one comparison without any scope from the owner. An unread source makes the pair a failure, not a label."""
     selection = select(left, right)
     result = await evidence.extract_positions(selection, question, Scope(), analyze_fn=analyze_fn)
-    relations = relate(result.positions).relations
+    relations = relate(result.positions, result.wordings).relations
     unread = [s.source_id for s in result.searches if s.state == "incomplete"]
     return {
         **(
@@ -84,7 +89,10 @@ async def main() -> None:
     parser.add_argument("--pairs", default="")
     parser.add_argument("--parallel", type=int, default=2)
     parser.add_argument("--call-seconds", type=float, help="allow a slow local model more time per call")
+    parser.add_argument("--dev", action="store_true", help="run the development pairs, not the frozen ones")
     options = parser.parse_args()
+    known = json.loads(_DEV.read_text(encoding="utf-8")) if options.dev else []
+    pairs, expected = known or inputs(), {pair["id"]: pair["label"] for pair in known}
     if options.call_seconds:
         claims_engine.CLAIMS_PROVIDER_CALL_TIMEOUT_SECONDS = options.call_seconds
     wanted = set(filter(None, options.pairs.split(",")))
@@ -108,16 +116,17 @@ async def main() -> None:
         row |= {"provider": provider, "model": model, "temperature": temperature}
         with options.out.open("a", encoding="utf-8") as file:
             file.write(json.dumps(row, ensure_ascii=False) + "\n")
-        print(row["id"], row.get("label") or row["failure"], row["seconds"], flush=True)
+        wanted_label = f"(expected {expected[row['id']]})" if row["id"] in expected else ""
+        print(row["id"], row.get("label") or row["failure"], wanted_label, row["seconds"], flush=True)
 
-    todo = [p for p in inputs() if p["id"] not in done and (not wanted or p["id"] in wanted)]
+    todo = [p for p in pairs if p["id"] not in done and (not wanted or p["id"] in wanted)]
     async with standalone_llm_provider_overrides():
         await asyncio.gather(*map(run, todo))
     rows = finished()
     if len({(r["provider"], r["model"], r["temperature"], r["policy"]) for r in rows.values()}) > 1:
         raise SystemExit("The file mixes results from different models or rules. Start a new one.")
-    print(dict(Counter(r["label"] for r in rows.values())), f"{len(rows)} of {len(inputs())} pairs have a label")
-    if len(rows) == len(inputs()):
+    print(dict(Counter(r["label"] for r in rows.values())), f"{len(rows)} of {len(pairs)} pairs have a label")
+    if not options.dev and len(rows) == len(pairs):
         print(json.dumps(evaluate([{"id": k, "label": r["label"]} for k, r in rows.items()]), indent=1))
 
 
