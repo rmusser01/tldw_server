@@ -195,7 +195,7 @@ def advance_vector_attempt(
 
 def release_expired_vector_attempt(
     manager: JobManager, *, job_id: int, domain: str, queue: str | None = None, job_type: str | None = None,
-    dry_run: bool = False,
+    dry_run: bool = False, admin_user_id: int | None = None,
 ) -> int:
     """Let an operator end an attempt that no worker can recover, and free its owner.
 
@@ -238,6 +238,7 @@ def release_expired_vector_attempt(
         )
     # ResourceMutation.finish already wrote the counter and any durable event with the change.
     observe_job_event(
-        "job.failed", job=row, attrs={"reason": "admin_force_release", "terminal": True, "error_code": code},
+        "job.failed", job=row,
+        attrs={"reason": "admin_force_release", "terminal": True, "error_code": code, "admin_user_id": admin_user_id},
     )
     return 1

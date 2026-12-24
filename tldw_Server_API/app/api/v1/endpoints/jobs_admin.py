@@ -1416,7 +1416,7 @@ async def batch_cancel_endpoint(
         if backend == "postgres":
             _set_pg_rls_for_user(admin_user, req.domain)
         jm = JobManager(backend=backend, db_url=db_url)
-        return BatchCancelResponse(affected=admin_operations.batch_cancel(jm, domain=req.domain, queue=req.queue, job_type=req.job_type, job_id=req.job_id, dry_run=req.dry_run, force=req.force))
+        return BatchCancelResponse(affected=admin_operations.batch_cancel(jm, domain=req.domain, queue=req.queue, job_type=req.job_type, job_id=req.job_id, dry_run=req.dry_run, force=req.force, admin_user_id=principal.user_id))
     except HTTPException:
         raise
     except _JOBS_ADMIN_NONCRITICAL_EXCEPTIONS as e:

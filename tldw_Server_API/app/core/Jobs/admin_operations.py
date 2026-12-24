@@ -52,18 +52,19 @@ def _preview_count(jm: JobManager, conn: Any, where: list[str], params: list[Any
 
 def batch_cancel(
     jm: JobManager, *, domain: str, queue: str | None, job_type: str | None, job_id: int | None, dry_run: bool,
-    force: bool = False,
+    force: bool = False, admin_user_id: int | None = None,
 ) -> int:
     """Moved verbatim from the batch_cancel_endpoint admin endpoint; returns the affected row count.
 
     ``force`` instead ends one workspace vector attempt that is past the
-    cancellation cutoff, once its lease has expired.
+    cancellation cutoff, once its lease has expired. Its audit record names ``admin_user_id``.
     """
     if force:
         if job_id is None:
             raise ValueError("force requires job_id")
         return release_expired_vector_attempt(
-            jm, job_id=job_id, domain=domain, queue=queue, job_type=job_type, dry_run=dry_run
+            jm, job_id=job_id, domain=domain, queue=queue, job_type=job_type, dry_run=dry_run,
+            admin_user_id=admin_user_id,
         )
     conn = jm._connect()
     try:

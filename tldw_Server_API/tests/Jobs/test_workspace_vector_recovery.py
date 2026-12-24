@@ -241,7 +241,7 @@ def test_operator_releases_only_an_expired_unrecoverable_attempt(vector_manager,
 
     def release(dry_run=False, **filters):
         target = {"domain": "media_ingest", "queue": None, "job_type": None, "job_id": attempt.job_id, **filters}
-        return admin_operations.batch_cancel(manager, **target, dry_run=dry_run, force=True)
+        return admin_operations.batch_cancel(manager, **target, dry_run=dry_run, force=True, admin_user_id=7)
 
     observed.clear()
     assert release() == release(dry_run=True) == 0, "a live lease still belongs to its worker"
@@ -263,6 +263,7 @@ def test_operator_releases_only_an_expired_unrecoverable_attempt(vector_manager,
     ((event, details),) = observed
     assert event == "job.failed" and details["job"]["uuid"] == attempt.job_uuid
     assert details["attrs"]["reason"] == "admin_force_release"
+    assert details["attrs"]["admin_user_id"] == 7
     assert release() == 0
     # The worker that still holds the old lease settles nothing, and the owner may start again.
     assert not manager.settle_vector_attempt(attempt, published=True)
