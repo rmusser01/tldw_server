@@ -6,7 +6,7 @@ import asyncio
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, ExitStack, asynccontextmanager
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Request, Response, WebSocket, WebSocketDisconnect
@@ -100,6 +100,7 @@ _PROFILE_MANAGEMENT_STATUS_CODES = {
     "profile_is_default": 409,
     "profile_has_assignments": 409,
     "profile_already_exists": 409,
+    "profile_patch_conflict": 409,
     "invalid_profile_request": 422,
     "invalid_profile_patch": 422,
     "permission_change_denied": 403,
@@ -113,6 +114,7 @@ _EXTERNAL_REGISTRY_STATUS_CODES = {
     "credential_grant_store_unavailable": 503,
     "external_server_not_found": 404,
     "external_server_already_exists": 409,
+    "external_server_patch_conflict": 409,
     "external_server_has_credential_grants": 409,
     "credential_slot_change_requires_disabled_server": 409,
     "invalid_external_server_request": 422,
@@ -139,6 +141,7 @@ _CREDENTIAL_GRANT_STATUS_CODES = {
     "profile_not_found": 404,
     "external_server_not_found": 404,
     "credential_grant_already_exists": 409,
+    "credential_grant_patch_conflict": 409,
     "invalid_credential_grant_request": 422,
     "invalid_credential_grant_patch": 422,
     CREDENTIAL_GRANT_SENSITIVE_MATERIAL_REJECTED_REASON: 422,
@@ -1137,26 +1140,26 @@ async def _run_external_runtime_shutdown(
         )
 
 
-def _create_external_runtime_lifespan(
+def _create_gateway_lifespan(
     *,
-    manager: GatewayExternalRuntimeManager,
+    manager: GatewayExternalRuntimeManager | None,
     lifecycle: GatewayExternalRuntimeLifecycleConfig,
+    bootstrap: GatewayProfileBootstrap | None,
 ) -> Any:
-    """Create a FastAPI lifespan context for external runtime lifecycle work."""
+    """Keep owned stores available until external transport shutdown completes."""
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        if lifecycle.reconcile_on_startup:
-            app.state.external_runtime_startup = await _run_external_runtime_startup(
-                manager,
-            )
-        try:
-            yield
-        finally:
-            if lifecycle.stop_on_shutdown:
-                app.state.external_runtime_shutdown = await _run_external_runtime_shutdown(
-                    manager,
-                )
+        async with AsyncExitStack() as cleanup:
+            if bootstrap is not None:
+                cleanup.push_async_callback(bootstrap.aclose)
+            if manager is not None and lifecycle.reconcile_on_startup:
+                app.state.external_runtime_startup = await _run_external_runtime_startup(manager)
+            try:
+                yield
+            finally:
+                if manager is not None and lifecycle.stop_on_shutdown:
+                    app.state.external_runtime_shutdown = await _run_external_runtime_shutdown(manager)
 
     return lifespan
 
@@ -2153,52 +2156,58 @@ def create_gateway_app(
 ) -> FastAPI:
     """Create a minimal FastAPI app exposing the standalone MCP gateway router."""
 
-    resolved_external_runtime_manager = _resolve_external_runtime_manager(
-        external_runtime_manager=external_runtime_manager,
-        profile_bootstrap=profile_bootstrap,
-        enable_external_runtime_management=enable_external_runtime_management,
-    )
-    resolved_lifecycle = _resolve_external_runtime_lifecycle(
-        external_runtime_lifecycle=external_runtime_lifecycle,
-        profile_bootstrap=profile_bootstrap,
-        external_runtime_manager=resolved_external_runtime_manager,
-    )
-    lifespan = (
-        _create_external_runtime_lifespan(
-            manager=resolved_external_runtime_manager,
-            lifecycle=resolved_lifecycle,
-        )
-        if resolved_external_runtime_manager is not None and resolved_lifecycle.enabled
-        else None
-    )
-    app = FastAPI(
-        title="MCP Unified Gateway",
-        version=_runtime_version(runtime),
-        lifespan=lifespan,
-    )
-    app.add_exception_handler(
-        GatewayAdminAuthError,
-        gateway_admin_auth_error_response,
-    )
-    app.include_router(
-        create_gateway_router(
-            runtime,
-            profile_manager=profile_manager,
+    bootstrap = profile_bootstrap if isinstance(profile_bootstrap, GatewayProfileBootstrap) else None
+    with ExitStack() as rollback:
+        if bootstrap is not None:
+            rollback.callback(bootstrap.close)
+        resolved_external_runtime_manager = _resolve_external_runtime_manager(
+            external_runtime_manager=external_runtime_manager,
             profile_bootstrap=profile_bootstrap,
-            enable_profile_management=enable_profile_management,
-            external_registry_manager=external_registry_manager,
-            enable_external_registry_management=enable_external_registry_management,
-            external_runtime_manager=resolved_external_runtime_manager,
             enable_external_runtime_management=enable_external_runtime_management,
-            admin_auth=admin_auth,
-            credential_grant_manager=credential_grant_manager,
-            enable_credential_grant_management=enable_credential_grant_management,
-            enable_policy_explain_management=enable_policy_explain_management,
-            policy_explain_service=policy_explain_service,
-            policy_explain_profile_resolver=policy_explain_profile_resolver,
-            policy_explain_audit_store=policy_explain_audit_store,
-            policy_explain_permission_checker=policy_explain_permission_checker,
-        ),
-        prefix=prefix,
-    )
-    return app
+        )
+        resolved_lifecycle = _resolve_external_runtime_lifecycle(
+            external_runtime_lifecycle=external_runtime_lifecycle,
+            profile_bootstrap=profile_bootstrap,
+            external_runtime_manager=resolved_external_runtime_manager,
+        )
+        lifespan = (
+            _create_gateway_lifespan(
+                manager=resolved_external_runtime_manager,
+                lifecycle=resolved_lifecycle,
+                bootstrap=bootstrap,
+            )
+            if bootstrap is not None or resolved_lifecycle.enabled
+            else None
+        )
+        app = FastAPI(
+            title="MCP Unified Gateway",
+            version=_runtime_version(runtime),
+            lifespan=lifespan,
+        )
+        app.add_exception_handler(
+            GatewayAdminAuthError,
+            gateway_admin_auth_error_response,
+        )
+        app.include_router(
+            create_gateway_router(
+                runtime,
+                profile_manager=profile_manager,
+                profile_bootstrap=profile_bootstrap,
+                enable_profile_management=enable_profile_management,
+                external_registry_manager=external_registry_manager,
+                enable_external_registry_management=enable_external_registry_management,
+                external_runtime_manager=resolved_external_runtime_manager,
+                enable_external_runtime_management=enable_external_runtime_management,
+                admin_auth=admin_auth,
+                credential_grant_manager=credential_grant_manager,
+                enable_credential_grant_management=enable_credential_grant_management,
+                enable_policy_explain_management=enable_policy_explain_management,
+                policy_explain_service=policy_explain_service,
+                policy_explain_profile_resolver=policy_explain_profile_resolver,
+                policy_explain_audit_store=policy_explain_audit_store,
+                policy_explain_permission_checker=policy_explain_permission_checker,
+            ),
+            prefix=prefix,
+        )
+        rollback.pop_all()
+        return app

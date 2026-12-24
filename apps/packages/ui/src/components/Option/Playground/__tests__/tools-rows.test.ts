@@ -5,7 +5,8 @@ import {
   interactiveRowState,
   sourcesValueLine,
   thisChatHint,
-  webSearchRowState
+  webSearchRowState,
+  webSearchSupport
 } from "../tools-rows"
 
 const t = ((_key: string, fallback: string, vars?: Record<string, unknown>) =>
@@ -75,5 +76,19 @@ describe("Tools value lines", () => {
   it("says a temporary chat's values last while it is open", () => {
     expect(thisChatHint(true, t)).toBe("Kept while this temporary chat is open")
     expect(thisChatHint(false, t)).toBe("Saved with this conversation")
+  })
+})
+
+describe("webSearchSupport", () => {
+  it("is unknown only while capabilities load", () => {
+    expect(webSearchSupport(true, null)).toBeNull()
+  })
+
+  it("counts a failed capabilities load as no web search", () => {
+    expect(webSearchSupport(false, null)).toBe(false)
+  })
+
+  it("follows the server once capabilities arrive", () => {
+    expect(webSearchSupport(false, { hasWebSearch: true })).toBe(true)
   })
 })

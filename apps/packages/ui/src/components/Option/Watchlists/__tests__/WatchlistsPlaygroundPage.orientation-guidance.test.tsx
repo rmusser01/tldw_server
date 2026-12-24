@@ -266,9 +266,6 @@ vi.mock("../SettingsTab/SettingsTab", () => ({
 vi.mock("../ItemsTab/ItemsTab", () => ({
   ItemsTab: () => <div>Items tab</div>
 }))
-vi.mock("../shared/WatchlistsHealthBar", () => ({
-  WatchlistsHealthBar: () => <div data-testid="watchlists-health-bar" />
-}))
 
 const renderPage = () =>
   render(

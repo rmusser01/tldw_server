@@ -786,7 +786,7 @@ def test_two_lambdas_on_one_line_fail_closed(tmp_path: Path, capsys: pytest.Capt
 
 
 def _git(*args: str, cwd: Path = REPO_ROOT) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout  # noqa: S603, S607  # nosec B603 B607
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout  # nosec B603 B607
 
 
 MANIFEST_GLOB = "Helper_Scripts/rag_split/manifests/*.py"
@@ -821,7 +821,7 @@ def _chain(root: Path, merge_base: str, integration: str) -> list[tuple[str, str
         return _git("log", "-1", "--format=%H", "HEAD", "--", name, cwd=root).strip()
 
     def on_integration(commit: str) -> bool:
-        return subprocess.run(["git", "merge-base", "--is-ancestor", commit, integration], cwd=root).returncode == 0  # noqa: S603, S607  # nosec B603 B607
+        return subprocess.run(["git", "merge-base", "--is-ancestor", commit, integration], cwd=root).returncode == 0  # nosec B603 B607
 
     intro = {n: introduced(n) for n in added}
     ordered = sorted(added, key=lambda n: (order.get(intro[n] or "", len(order)), n))
@@ -1163,7 +1163,7 @@ RAG_APPLY_DIGESTS: dict[str, dict[str, str]] = {
 
 
 def _have(ref: str) -> bool:
-    return subprocess.run(["git", "cat-file", "-e", f"{ref}^{{commit}}"], cwd=REPO_ROOT, capture_output=True).returncode == 0  # noqa: S603, S607  # nosec B603 B607
+    return subprocess.run(["git", "cat-file", "-e", f"{ref}^{{commit}}"], cwd=REPO_ROOT, capture_output=True).returncode == 0  # nosec B603 B607
 
 
 @pytest.mark.parametrize("mf", RAG_MANIFESTS, ids=lambda p: p.stem)
@@ -1796,7 +1796,7 @@ def test_drop_refuses_a_dropped_name_the_moved_code_still_reads(tmp_path: Path, 
     [{"module": "x"}, {"def": "a"}, {"module": "x", "def": "a", "import": "b"}, {"module": "x", "def": "a", "all_add": ["z"]}, {"module": "x", "all": "a"}, {"module": "x", "replace": {"in": "f"}}, {"module": "x", "replace": {"in": "f", "old": "(", "new": "x"}}, "x"],
 )
 def test_drop_item_shape_is_checked(tmp_path: Path, item: object) -> None:
-    t = drop_tree(tmp_path, drops=[item])  # type: ignore[list-item]
+    t = drop_tree(tmp_path, drops=[item])  # type: ignore[list-item]  # Pass malformed drop entries to the manifest validator.
     with pytest.raises(rag_split.SplitError):
         rag_split.load_manifest(t.manifest_path)
 
@@ -2334,7 +2334,7 @@ def test_rewrite_in_refusals(tmp_path: Path, capsys: pytest.CaptureFixture, rewr
 
 @pytest.mark.parametrize("bad", [{"gen": {"seq": "cst.seq()"}}, {"gen": {"seq": 1}}, {"gen": {}}, {"gen": ["seq"]}, ["gen"], {"gen": {"a b": "cst.x"}}])
 def test_rewrite_in_shape_is_checked(tmp_path: Path, bad: object) -> None:
-    t = ri_tree(tmp_path, rewrite_in=bad)  # type: ignore[arg-type]
+    t = ri_tree(tmp_path, rewrite_in=bad)  # type: ignore[arg-type]  # Exercise rejection of malformed rewrite_in mappings.
     with pytest.raises(rag_split.SplitError, match="rewrite_in must map a def name"):
         rag_split.load_manifest(t.manifest_path)
 
@@ -2573,7 +2573,7 @@ def test_free_imports_refusals(tmp_path: Path, capsys: pytest.CaptureFixture, sr
 
 @pytest.mark.parametrize("bad", [{"Stop": "from a import Other"}, {"Stop": "from a import Stop, Other"}, {"Stop": "Stop = 1"}, {"Stop": 1}, ["Stop"], {"Stop": "from a import ("}])
 def test_free_imports_shape_is_checked(tmp_path: Path, bad: object) -> None:
-    t = free_tree(tmp_path, free=bad)  # type: ignore[arg-type]
+    t = free_tree(tmp_path, free=bad)  # type: ignore[arg-type]  # Exercise rejection of malformed free_imports mappings.
     with pytest.raises(rag_split.SplitError, match="free_imports must map a name to one import line"):
         rag_split.load_manifest(t.manifest_path)
 
