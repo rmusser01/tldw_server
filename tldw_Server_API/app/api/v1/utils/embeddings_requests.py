@@ -36,6 +36,7 @@ from tldw_Server_API.app.api.v1.schemas.embeddings_models import (
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal, is_single_user_principal
 from tldw_Server_API.app.core.AuthNZ.settings import is_single_user_profile_mode
 from tldw_Server_API.app.core.config_sections.redis import redis_url_env
+from tldw_Server_API.app.core.Embeddings import queue_pressure
 from tldw_Server_API.app.core.Embeddings.orchestrator import PreparedEmbeddingRequest
 from tldw_Server_API.app.core.Embeddings.provider_runtime import (
     _EMBEDDINGS_NONCRITICAL_EXCEPTIONS,
@@ -44,7 +45,6 @@ from tldw_Server_API.app.core.Embeddings.provider_runtime import (
     get_or_create_gauge,
     get_or_create_histogram,
 )
-from tldw_Server_API.app.core.Embeddings.redis_pipeline import load_queues
 from tldw_Server_API.app.core.Embeddings.request_types import (
     EmbeddingDomainError,
     EmbeddingInputError,
@@ -171,36 +171,6 @@ def _tenant_rps_runtime() -> int:
     return TENANT_RPS
 
 
-async def _orchestrator_depth_and_age(client: aioredis.Redis) -> tuple[int, float]:
-    """Return (max_queue_depth, max_queue_age_seconds) for core embeddings queues."""
-    queues = load_queues()
-    depths = []
-    ages = []
-    now = time.time()
-    for q in queues.streams.values():
-        try:
-            d = await client.xlen(q)
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            d = 0
-        depths.append(int(d or 0))
-        try:
-            items = await client.xrange(q, "-", "+", count=1)
-            if items:
-                first_id = items[0][0]
-                if isinstance(first_id, bytes):
-                    first_id = first_id.decode("ascii")
-                if first_id is None:
-                    ages.append(0.0)
-                    continue
-                ts_ms = float(first_id.split("-", 1)[0])
-                ages.append(max(0.0, now - (ts_ms / 1000.0)))
-            else:
-                ages.append(0.0)
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            ages.append(0.0)
-    return (max(depths) if depths else 0, max(ages) if ages else 0.0)
-
-
 def _is_embeddings_backpressure_redis_enabled() -> bool:
     """Return whether Redis-backed embeddings backpressure should inspect streams."""
 
@@ -275,7 +245,7 @@ async def _check_backpressure_and_quotas(request: Request, user: User) -> HTTPEx
             client = None
         try:
             if client is not None:
-                depth, age = await _orchestrator_depth_and_age(client)
+                depth, age = await queue_pressure.orchestrator_depth_and_age(client, stop_at=BP_MAX_DEPTH)
                 if depth >= BP_MAX_DEPTH or age >= BP_MAX_AGE_S:
                     retry_after = 5
                     if age >= BP_MAX_AGE_S:
@@ -795,47 +765,11 @@ async def _build_orchestrator_snapshot(client: aioredis.Redis, now_ts: float | N
     if now_ts is None:
         now_ts = _now()
 
-    # Build the same structure as get_dlq_stats and add queue ages and stage flags
-    queues = load_queues()
-    depths: dict[str, int] = {}
-    dlq_depths: dict[str, int] = {}
-    ages: dict[str, float] = {}
-    # Optional per-priority depths when priority routing is enabled
-    priority_enabled = str(os.getenv("EMBEDDINGS_PRIORITY_ENABLED", "false")).lower() in ("1", "true", "yes")
-    priority_depths: dict[str, dict[str, int]] = {"chunking": {}, "embedding": {}, "storage": {}, "content": {}}
-    for stage, q in queues.streams.items():
-        try:
-            depths[q] = await client.xlen(q)
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            depths[q] = 0
-        # Expose per-priority sub-queue depths (high/normal/low)
-        if priority_enabled:
-            for pr in ("high", "normal", "low"):
-                sub = f"{q}:{pr}"
-                try:
-                    dsub = await client.xlen(sub)
-                except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                    dsub = 0
-                depths[sub] = dsub
-                priority_depths[stage][pr] = dsub
-        # queue age (oldest entry)
-        try:
-            rng = await client.xrange(q, min='-', max='+', count=1)
-            if rng:
-                first_id, _ = rng[0]
-                ts_ms = int(str(first_id).split('-')[0])
-                ages[q] = max(0.0, (now_ts * 1000 - ts_ms) / 1000.0)
-            else:
-                ages[q] = 0.0
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            ages[q] = 0.0
-        dq = queues.dlq_stream(stage)
-        try:
-            dlq_depths[dq] = await client.xlen(dq)
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            dlq_depths[dq] = 0
+    depths, ages, priority_depths = await queue_pressure.queue_metrics(client, now_ts)
+    dlq_depths = await queue_pressure.dlq_depths(client)
+    for stream, age in ages.items():
         with suppress(*_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
-            embedding_queue_age_current_seconds.labels(queue_name=q).set(float(ages.get(q, 0.0)))
+            embedding_queue_age_current_seconds.labels(queue_name=stream).set(age)
 
     # stage counters (aggregate from worker snapshots)
     stages: dict[str, dict[str, int]] = {
@@ -885,7 +819,7 @@ async def _build_orchestrator_snapshot(client: aioredis.Redis, now_ts: float | N
         except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
             pass
 
-    return {"queues": depths, "dlq": dlq_depths, "ages": ages, "stages": stages, "flags": flags, "priority": priority_depths if priority_enabled else {}, "ts": now_ts}
+    return {"queues": depths, "dlq": dlq_depths, "ages": ages, "stages": stages, "flags": flags, "priority": priority_depths, "ts": now_ts}
 
 
 async def _create_embeddings_batch(
