@@ -264,6 +264,7 @@ async def test_native_cancel_keeps_lease_until_guard_exits_after_owned_browser_r
             context=RuntimeRequestContext(),
             transport_decision=_legacy_allowed,
             acquisition_pool=pool,
+            cleanup_grace_s=1,  # The cancelled caller must return while the browser is still held.
         )
         task = asyncio.create_task(browser.acquire(plan.url, plan.browser))
         try:
@@ -809,6 +810,7 @@ async def test_native_child_stream_budget_stops_before_held_eof_and_physically_d
             context=RuntimeRequestContext(),
             transport_decision=_legacy_allowed,
             acquisition_pool=pool,
+            cleanup_grace_s=1,  # The budget stop must return without waiting for a slow close.
         )
         parent = CrawlContext(CrawlLimits(transfer_bytes=1024), clock=time.monotonic)
         browser.bind_parent(parent, RuntimeRequestContext())

@@ -7,6 +7,7 @@ import importlib.util
 import os
 import platform
 import re
+import string
 import sys
 import time
 from ctypes.util import find_library as _ctypes_find_library
@@ -506,13 +507,15 @@ def _sanitize_health_path_value(value: Any) -> Any:
     text = str(value).strip()
     if not text:
         return None
-    candidate = text.strip("'\" \t")
-    if candidate.lower().startswith("file:"):
+    candidate = text.strip("'\"" + string.whitespace)
+    is_file = candidate.lower().startswith("file:")
+    if is_file:
         candidate = unquote(candidate[5:])
     # Windows rules read both separators; an anchor covers /x, \x, C:x, C:\x and \\host\x on every host.
     path = PureWindowsPath(candidate)
-    if path.anchor or candidate.startswith("~"):
-        return path.name or "<redacted>"
+    if is_file or path.anchor or candidate.startswith("~"):
+        # A lone "~" names nobody, but "~name" is an account.
+        return "<redacted>" if not path.name or re.match("~.", path.name) else path.name
     return text
 
 

@@ -20,7 +20,7 @@ from tldw_Server_API.tests.Web_Scraping.phase5_fakes import checkpoint_scope_for
 from tldw_Server_API.tests.Web_Scraping.test_phase4_article_orchestration import _allowed_target
 from tldw_Server_API.tests.WebScraping.integration.test_phase5_enhanced_browser_native import _legacy_allowed, _sites
 
-pytestmark = [pytest.mark.integration, pytest.mark.asyncio, pytest.mark.usefixtures("patient_browser_close")]
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
 async def _until(predicate, *, timeout=8):

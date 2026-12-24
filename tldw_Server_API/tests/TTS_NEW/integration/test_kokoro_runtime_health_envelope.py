@@ -282,6 +282,13 @@ async def test_kokoro_health_redacts_absolute_path_details(monkeypatch):
         "' /Users/private/model.onnx'",
         "file:%2FUsers%2Fprivate%2Fmodel.onnx",
         "~\0/private/model.onnx",
+        "'\n/Users/private/model.onnx'",
+        "file: /Users/private/model.onnx",
+        "file:%20/Users/private/model.onnx",
+        "file:'/Users/private/model.onnx'",
+        "file:Users/private/model.onnx",
+        "file:../private/model.onnx",
+        "file:model.onnx",
     ],
 )
 def test_health_hides_private_folders_from_either_system(path: str) -> None:
@@ -293,10 +300,15 @@ def test_health_hides_a_bare_network_host(value: str) -> None:
     assert audio_health._sanitize_health_path_value(value) == "<redacted>"
 
 
+@pytest.mark.parametrize("value", ["~private", "~private/", "file:~private", "file:"])
+def test_health_hides_an_account_name(value: str) -> None:
+    assert audio_health._sanitize_health_path_value(value) == "<redacted>"
+
+
 def test_health_does_not_name_the_account_for_a_home_folder() -> None:
     assert audio_health._sanitize_health_path_value("~") == "~"
 
 
-@pytest.mark.parametrize("value", ["libespeak-ng.so.1", "models/model.onnx", "hf:org/model", "file:model.onnx", "https://example.com/m"])
+@pytest.mark.parametrize("value", ["libespeak-ng.so.1", "models/model.onnx", "hf:org/model", "https://example.com/m"])
 def test_health_keeps_values_that_are_not_private_paths(value: str) -> None:
     assert audio_health._sanitize_health_path_value(value) == value
