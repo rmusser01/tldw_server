@@ -1248,6 +1248,7 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "product-evaluations-abtest",
             "product-evaluations-core",
             "product-evaluations-integration",
+            "product-evaluations-rag-runs",
             "product-evaluations-recipes-persona",
             "product-evaluations-unit",
             "product-flashcards",
@@ -2102,6 +2103,7 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "product-evaluations-abtest",
             "product-evaluations-core",
             "product-evaluations-integration",
+            "product-evaluations-rag-runs",
             "product-evaluations-recipes-persona",
             "product-evaluations-unit",
         }

@@ -1846,6 +1846,8 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_evaluations_stage*.py
               tldw_Server_API/tests/Evaluations/test_evaluations_unified.py
               tldw_Server_API/tests/Evaluations/test_evaluations_webhooks_*.py
+          - name: product-evaluations-rag-runs
+            paths: &product_evaluations_rag_runs_paths >-
               tldw_Server_API/tests/Evaluations/test_mineru_ocr_evaluator.py
               tldw_Server_API/tests/Evaluations/test_ms_g_eval.py
               tldw_Server_API/tests/Evaluations/test_geval_judge_contract.py
@@ -3699,6 +3701,8 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_embeddings_abtest_*.py
           - name: product-evaluations-core
             paths: *product_evaluations_core_paths
+          - name: product-evaluations-rag-runs
+            paths: *product_evaluations_rag_runs_paths
           - name: product-evaluations-integration
             paths: >-
               tldw_Server_API/tests/Evaluations/integration/test*.py
@@ -5306,6 +5310,8 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_embeddings_abtest_*.py
           - name: product-evaluations-core
             paths: *product_evaluations_core_paths
+          - name: product-evaluations-rag-runs
+            paths: *product_evaluations_rag_runs_paths
           - name: product-evaluations-integration
             paths: >-
               tldw_Server_API/tests/Evaluations/integration/test*.py
