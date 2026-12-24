@@ -5,7 +5,7 @@ import json
 import multiprocessing
 import os
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import SimpleNamespace
 
 import pytest
@@ -517,6 +517,16 @@ def test_arbitrary_metadata_local_paths_do_not_escape_projection(store, tmp_path
     raw = (tmp_path / "progress.json").read_text()
     assert "/private/secret" not in raw
     assert "/private/public-prose" in raw
+
+
+@pytest.mark.parametrize("host", [PurePosixPath, PureWindowsPath])
+@pytest.mark.parametrize("path", ["/private/secret", "C:\\private\\secret", "\\\\host\\share\\secret"])
+def test_private_paths_are_removed_whatever_system_the_server_runs_on(monkeypatch, host, path):
+    from tldw_Server_API.app.core.Web_Scraping.crawl import checkpoints
+
+    monkeypatch.setattr(checkpoints, "Path", host)
+    article = checkpoints._article({"metadata": {"note": path, "link": "https://example.com/a"}}, 1_000)
+    assert article["metadata"] == {"note": "[private-path]", "link": "https://example.com/a"}
 
 
 def test_failed_temp_cleanup_cannot_leak_paths_or_replace_primary_error(store, monkeypatch):

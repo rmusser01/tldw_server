@@ -107,30 +107,48 @@ class StorageSession:
         self._depth -= 1
         try:
             if not self._depth:
-                stopped = False
-                try:
-                    if self._stop is not None:
-                        self._stop()
-                    # RustBindingsAPI.stop() drops Bindings; raw Bindings uses
-                    # that same destructor. Drop it before unlocking the store.
-                    self.sdk = None
-                    stopped = True
-                finally:
-                    if not stopped:
-                        self._shutdown_failed = True
-                        _FAILED_SHUTDOWNS[str(self.path)] = self
-                    else:
-                        self.media_recovery_required = False
-                        self._stop = None
-                        self._mode = None
-                        if self._fd is not None:
-                            try:
-                                _release_platform_file_lock(self._fd)
-                            finally:
-                                os.close(self._fd)
-                                self._fd = None
+                self._stop_sdk()
+                self.media_recovery_required = False
+                self._mode = None
+                if self._fd is not None:
+                    try:
+                        _release_platform_file_lock(self._fd)
+                    finally:
+                        os.close(self._fd)
+                        self._fd = None
         finally:
             self._thread_lock.release()
+
+    def _stop_sdk(self) -> None:
+        """Drop the SDK, or keep it and the native lock if its shutdown is unproven."""
+        if self._shutdown_failed:
+            raise ChromaStorageError("vector_shutdown", retryable=True)
+        stopped = False
+        try:
+            if self._stop is not None:
+                self._stop()
+            # RustBindingsAPI.stop() drops Bindings; raw Bindings uses
+            # that same destructor. Drop it before unlocking the store.
+            self.sdk = self._stop = None
+            stopped = True
+        finally:
+            if not stopped:
+                self._shutdown_failed = True
+                _FAILED_SHUTDOWNS[str(self.path)] = self
+
+    def reopen(self) -> None:
+        """Stop the writable SDK without unlocking; the next call opens a fresh one.
+
+        Not for use while a media publication is pending in this session: opening
+        an SDK rolls that publication back.
+        """
+        self.require_mode(False)
+        # As in __exit__, depth zero refuses finalizers that re-enter during shutdown.
+        depth, self._depth = self._depth, 0
+        try:
+            self._stop_sdk()
+        finally:
+            self._depth = depth
 
     def client(self, factory, *, existing_only: bool):
         """Lazily open an SDK only inside the coordinated lifetime."""
@@ -271,6 +289,11 @@ class GuardedCollection:
                 return result
 
         return invoke
+
+    def reopen_storage(self) -> None:
+        """Give a held writable session a fresh SDK, see StorageSession.reopen."""
+        with self._guard.session as session:
+            session.reopen()
 
     def _resolve(self):
         collection = self._guard._sdk().get_collection(

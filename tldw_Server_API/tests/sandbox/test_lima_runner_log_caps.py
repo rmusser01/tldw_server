@@ -48,12 +48,11 @@ def test_lima_entry_script_bounds_stored_output_and_preserves_failure(
     entry.write_bytes(script.encode("utf-8"))
     shell = "/bin/sh"
     if sys.platform == "win32":
-        git = shutil.which("git")
-        if not git:
-            pytest.fail("Git for Windows is required to exercise the guest script")
         # git.exe may come from cmd, bin or mingw64/bin; sh.exe is in the install root's bin.
-        shells = [parent / "bin" / "sh.exe" for parent in Path(git).parents]
-        shell = str(next(path for path in shells if path.is_file()))
+        shells = [parent / "bin" / "sh.exe" for parent in Path(shutil.which("git") or "").parents]
+        shell = next((str(path) for path in shells if path.is_file()), "")
+        if not shell:
+            pytest.fail("Git for Windows is required to exercise the guest script")
 
     result = subprocess.run([shell, entry.name], cwd=tmp_path, capture_output=True, timeout=10)
 

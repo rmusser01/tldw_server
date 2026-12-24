@@ -10,7 +10,7 @@ import re
 import time
 import uuid
 from functools import partial
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 import anyio
 import tiktoken
@@ -66,8 +66,7 @@ import tldw_Server_API.app.core.Embeddings.vector_store_meta_db as _vector_store
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
-    from chromadb.api.models.Collection import Collection
-    from chromadb.api.types import GetResult
+    from tldw_Server_API.app.core.Embeddings.chroma_storage import GuardedCollection
 
 
 RBAC_VECTOR_ADMIN = rbac_rate_limit("vector.admin")
@@ -1544,32 +1543,35 @@ class CreateFromMediaRequest(BaseModel):
 _EXISTING_EMBEDDINGS_PAGE_SIZE = 128
 
 
-async def _read_media_embedding_page(source: Collection, media_id: str | int, offset: int) -> GetResult:
-    """Read one page, retrying Chroma's momentary segment-reader error like its queries do."""
+def _read_media_embedding_page(source: GuardedCollection, media_id: str | int, offset: int) -> dict[str, Any]:
+    """Read one page, reopening Chroma once if it has dropped the source index.
+
+    A small collection's index lives only in the open client's cache. Writing the
+    destination can push it out, and that client then fails every vector read.
+    """
     from chromadb.errors import ChromaError
 
-    from tldw_Server_API.app.core.Embeddings import ChromaDB_Library as chroma
+    from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import _is_transient_chroma_segment_error
 
-    delays = iter(chroma._CHROMA_SEGMENT_RETRY_DELAYS_SECONDS)
-    while True:
-        try:
-            return source.get(
-                where={"media_id": media_id}, limit=_EXISTING_EMBEDDINGS_PAGE_SIZE, offset=offset,
-                include=["embeddings", "documents", "metadatas"],
-            )
-        except ChromaError as exc:
-            delay = next(delays, None)
-            if delay is None or not chroma._is_transient_chroma_segment_error(exc):
-                raise
-            logger.warning("Retrying a media embedding page after a momentary Chroma segment error")
-            await anyio.sleep(delay)
+    read: Callable[[], dict[str, Any]] = partial(
+        source.get, where={"media_id": media_id}, limit=_EXISTING_EMBEDDINGS_PAGE_SIZE, offset=offset,
+        include=["embeddings", "documents", "metadatas"],
+    )
+    try:
+        return read()
+    except ChromaError as exc:
+        if not _is_transient_chroma_segment_error(exc):
+            raise
+    logger.warning("Reopening Chroma to read a media embedding page after it dropped the source index")
+    source.reopen_storage()
+    return read()
 
 
 async def _copy_media_embedding_page(
-    source: Collection, media_id: str | int, offset: int, adapter: VectorStoreAdapter, store_id: str,
+    source: GuardedCollection, media_id: str | int, offset: int, adapter: VectorStoreAdapter, store_id: str,
 ) -> int:
     """Copy one Chroma page, releasing its matrix before the next source read."""
-    page = await _read_media_embedding_page(source, media_id, offset)
+    page = _read_media_embedding_page(source, media_id, offset)
     ids = page["ids"]
     embeddings, documents, metadatas = page["embeddings"], page["documents"], page["metadatas"]
     count = len(ids)
@@ -1587,7 +1589,7 @@ async def _copy_media_embedding_page(
 
 
 @contextlib.contextmanager
-def _media_embedding_source(adapter: VectorStoreAdapter, uid: str) -> Iterator[Collection | None]:
+def _media_embedding_source(adapter: VectorStoreAdapter, uid: str) -> Iterator[GuardedCollection | None]:
     """Keep Chroma's owner storage session across this stable sequence of offset pages."""
     from chromadb.errors import NotFoundError
 
@@ -1602,7 +1604,7 @@ def _media_embedding_source(adapter: VectorStoreAdapter, uid: str) -> Iterator[C
             stack.callback(manager.close)
         stack.enter_context(manager.storage_access())
         try:
-            source = manager.get_existing_collection_strict(f"user_{uid}_media_embeddings")
+            source = cast("GuardedCollection", manager.get_existing_collection_strict(f"user_{uid}_media_embeddings"))
         except NotFoundError:
             source = None
         yield source

@@ -6,6 +6,7 @@ import weakref
 
 import pytest
 from chromadb.api.models.Collection import Collection
+from chromadb.api.rust import RustBindingsAPI
 from chromadb.errors import InternalError
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -15,7 +16,6 @@ from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as routes
 from tldw_Server_API.app.api.v1.endpoints.media import reprocess
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
-from tldw_Server_API.app.core.Embeddings import ChromaDB_Library
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 from tldw_Server_API.app.core.Embeddings.services import jobs_worker
 
@@ -204,30 +204,33 @@ def test_failed_page_reports_confirmed_progress_and_can_retry(library, monkeypat
     assert rows(manager, dest) == rows(manager, SOURCE)  # nosec B101
 
 
-@pytest.mark.parametrize("failures", [2, 100])
-def test_momentary_chroma_segment_error_is_retried_within_the_shared_limit(library, monkeypatch, failures):
+def test_import_survives_chroma_evicting_the_source_index(library, monkeypatch):
+    """A small index lives only in the client's cache, so other collections can push it out."""
     client, manager, mid, dest = library
     store_worker_chunks(mid, 5)
-    monkeypatch.setattr(ChromaDB_Library, "_CHROMA_SEGMENT_RETRY_DELAYS_SECONDS", (0, 0, 0))
-    get, attempts = Collection.get, []
+    monkeypatch.setattr(RustBindingsAPI, "hnsw_cache_size", property(lambda _: 1, lambda *_: None), raising=False)
+    get, evicted = Collection.get, []
 
-    def flaky_read(self, *args, **kwargs):
-        if self.name == SOURCE and kwargs.get("offset") == 2 and kwargs["where"] == {"media_id": str(mid)}:
-            attempts.append(1)
-            if len(attempts) <= failures:
-                raise InternalError("Error creating hnsw segment reader: Nothing found on disk")
+    def evict_before_second_page(self, *args, **kwargs):
+        if self.name == SOURCE and kwargs.get("offset") == 2 and not evicted:
+            # The cache is sharded by collection, so fill it until the source is gone.
+            for number in range(200):
+                other = manager.client.create_collection(f"other-{number}")
+                other.add(ids=["x"], embeddings=[[1.0, 2.0]])
+                other.get(include=["embeddings"])
+                try:
+                    get(self, *args, **kwargs)
+                except InternalError as exc:
+                    evicted.append(str(exc))
+                    raise
         return get(self, *args, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(Collection, "get", flaky_read)
+        patch.setattr(Collection, "get", evict_before_second_page)
         response = import_existing(client, dest, media_ids=[mid])
-    if failures == 2:
-        assert response.status_code == 200 and response.json()["upserted"] == 5, response.text  # nosec B101
-        assert rows(manager, dest) == rows(manager, SOURCE)  # nosec B101
-        assert len(attempts) == 3  # nosec B101
-    else:
-        assert response.status_code == 500 and response.json()["detail"]["upserted"] == 2  # nosec B101
-        assert len(attempts) == 4  # nosec B101
+    assert len(evicted) == 1 and "Nothing found on disk" in evicted[0]  # nosec B101
+    assert response.status_code == 200 and response.json()["upserted"] == 5, response.text  # nosec B101
+    assert rows(manager, dest) == rows(manager, SOURCE)  # nosec B101
 
 
 def test_failed_progress_write_reports_acknowledged_vectors_and_allows_retry(library, monkeypatch):
