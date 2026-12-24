@@ -201,7 +201,7 @@ def test_close_connection_returns_readers_of_ended_threads(pool: CountingPool) -
 
 
 def test_finished_request_returns_readers_of_ended_threads_beside_active_lease(pool: CountingPool) -> None:
-    """Another active lease cannot pin the read of a worker that has ended."""
+    """A lease held by another thread cannot pin the read of a worker that has ended."""
     context = {"user_id": "1", "client_id": "web"}
     with ThreadPoolExecutor(max_workers=1) as other, ExitStack() as held:
         db = other.submit(held.enter_context, deps.managed_prompt_studio_db(context)).result(timeout=5)

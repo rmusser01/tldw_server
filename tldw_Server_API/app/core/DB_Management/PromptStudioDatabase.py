@@ -527,7 +527,8 @@ class BackendPromptStudioDatabaseBase:
 
         With ``thread``, detach that thread's reader and those of threads that have
         ended. An ended thread can no longer return its own reader, whose open
-        transaction would keep blocking writers.
+        transaction would keep blocking writers. Threads not started through
+        ``threading`` always count as alive, so theirs wait for a full detach.
         """
         cleanup = ExitStack()
         with self._reader_lock:
