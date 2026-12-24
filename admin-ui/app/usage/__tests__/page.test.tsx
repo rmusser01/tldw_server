@@ -456,6 +456,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+// The heading and card labels render before the replies do, so wait for one loaded value per panel (TASK-17796).
 describe('UsagePage router analytics status shell', () => {
   it('scopes every usage tab and reuses its metadata across tabs and filter changes', async () => {
     scope.orgId = 7;
@@ -507,6 +508,7 @@ describe('UsagePage router analytics status shell', () => {
     routerClientMock.getRouterAnalyticsMeta.mockRejectedValue(new Error('Token metadata unavailable'));
     render(<UsagePage />);
     expect(await screen.findByText('Token metadata unavailable')).toBeInTheDocument();
+    expect(await screen.findByText('Providers available: 3 • Online: 2')).toBeInTheDocument();
     expect(await screen.findByRole('heading', { name: 'Models' })).toBeInTheDocument();
   });
 
@@ -514,7 +516,7 @@ describe('UsagePage router analytics status shell', () => {
     render(<UsagePage />);
 
     expect(await screen.findByRole('heading', { name: 'Usage Stats' })).toBeInTheDocument();
-    expect(screen.getByText('Providers available: 3 • Online: 2')).toBeInTheDocument();
+    expect(await screen.findByText('Providers available: 3 • Online: 2')).toBeInTheDocument();
 
     expect(screen.getAllByText('Requests').length).toBeGreaterThan(0);
     expect(screen.getByText('4')).toBeInTheDocument();
@@ -570,7 +572,7 @@ describe('UsagePage router analytics status shell', () => {
 
     expect(await screen.findByText('Request log')).toBeInTheDocument();
     expect(screen.getByText('Estimated requests')).toBeInTheDocument();
-    expect(screen.getByText('req-4')).toBeInTheDocument();
+    expect(await screen.findByText('req-4')).toBeInTheDocument();
   });
 
   it('renders quota tab data from router analytics quota endpoint', async () => {
@@ -582,8 +584,8 @@ describe('UsagePage router analytics status shell', () => {
 
     expect(await screen.findByText('Quota utilization')).toBeInTheDocument();
     expect(screen.getByText('Keys over budget')).toBeInTheDocument();
+    expect(await screen.findByText(/150\.0%/)).toBeInTheDocument();
     expect(screen.getAllByText('Ops').length).toBeGreaterThan(0);
-    expect(screen.getByText(/150\.0%/)).toBeInTheDocument();
   });
 
   it('renders providers tab data from router analytics providers endpoint', async () => {
@@ -595,7 +597,7 @@ describe('UsagePage router analytics status shell', () => {
 
     expect(await screen.findByText('Provider health and load')).toBeInTheDocument();
     expect(screen.getByText('Failover events')).toBeInTheDocument();
-    expect(screen.getByText('50.0%')).toBeInTheDocument();
+    expect(await screen.findByText('50.0%')).toBeInTheDocument();
     expect(screen.getByText('Offline')).toBeInTheDocument();
   });
 
@@ -622,6 +624,7 @@ describe('UsagePage router analytics status shell', () => {
     await user.click(screen.getByRole('tab', { name: /Access/i }));
 
     expect(await screen.findByText('Anonymous requests')).toBeInTheDocument();
+    expect(await screen.findByText('python-httpx/1.0')).toBeInTheDocument();
     expect(screen.getByText('Token Names (Access)')).toBeInTheDocument();
     expect(screen.getByText('Remote IPs (Access)')).toBeInTheDocument();
     expect(screen.getByText('User Agents (Access)')).toBeInTheDocument();
@@ -635,6 +638,7 @@ describe('UsagePage router analytics status shell', () => {
     await user.click(screen.getByRole('tab', { name: /Network/i }));
 
     expect(await screen.findByText('Error requests')).toBeInTheDocument();
+    expect(await screen.findByText('/api/v1/chat/completions')).toBeInTheDocument();
     expect(screen.getByText('Remote IPs (Network)')).toBeInTheDocument();
     expect(screen.getByText('Endpoints (Network)')).toBeInTheDocument();
     expect(screen.getByText('Operations (Network)')).toBeInTheDocument();
@@ -649,7 +653,7 @@ describe('UsagePage router analytics status shell', () => {
 
     expect(await screen.findByText('Providers covered')).toBeInTheDocument();
     expect(screen.getByText('Model health and load')).toBeInTheDocument();
-    expect(screen.getByText('claude-3.5')).toBeInTheDocument();
+    expect(await screen.findByText('claude-3.5')).toBeInTheDocument();
   });
 
   it('renders conversations tab data from router analytics conversations endpoint', async () => {
@@ -661,6 +665,6 @@ describe('UsagePage router analytics status shell', () => {
 
     expect(await screen.findByText('Active conversations')).toBeInTheDocument();
     expect(screen.getByText('Conversation activity')).toBeInTheDocument();
-    expect(screen.getByText('conv-2')).toBeInTheDocument();
+    expect(await screen.findByText('conv-2')).toBeInTheDocument();
   });
 });
