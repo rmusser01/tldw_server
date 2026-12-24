@@ -31,6 +31,7 @@ Known limits: not run on Windows locally; the clock-step cause is read from the 
 Persona transcriber: tests/Persona/test_persona_whisper_transcriber.py 28 passed. With each config load slowed to 2.5 s, both Parakeet auto-commit cases time out before the change and all four cases pass after it. Bandit: clean.
 
 Review follow-up: the persona fixture now loads loaded_config_data, the object the decode reads, and tests/Persona/test_persona_parakeet_turn.py does the same before its first timed decode. Both files: 41 passed. With each config load slowed to 2.5 s, the Parakeet cases in both files pass. The Windows CI log shows the config step taking 2.016 s against 7 ms later in the same run; why the runner stalled is not known.
+Also covers test_process_creation_is_bounded_by_analyzer_local_timeout, which failed once on Ubuntu 3.12 in the release run. Its 0.2 second outer guard could expire before the adapter's own 0.02 second limit when the runner stalled; a 0.25 second stall reproduces it. The guard only stops a hang, so it is now 5 seconds.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
