@@ -210,9 +210,10 @@ def test_failed_attempt_still_paces_the_next_start(tmp_path, monkeypatch):
 
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
     monkeypatch.setattr(Arxiv, "_ARXIV_REQUEST_INTERVAL", 0.15)
+    # Taken before the first start is recorded, so a stall can only lengthen the measured wait.
+    started = time.monotonic()
     with pytest.raises(OSError):
         with Arxiv._arxiv_request_slot():
-            started = time.monotonic()
             raise OSError("synthetic interruption")
     with Arxiv._arxiv_request_slot():
         # Windows clocks advance in 15.6 ms steps, so 0.15 s can read as 0.13999; unpaced is near 0.
