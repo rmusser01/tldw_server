@@ -40,7 +40,7 @@ type History = { id: string; revision: number; earlier: boolean; events: ReviewE
 type Workspace = Pick<ReturnType<typeof useWorkspaceStore.getState>, "sources" | "selectedSourceIds">
 type Held = { view: LedgerSnapshot; read: Workspace }
 
-/** A read repeats these while they hold. It never reports a table that is too long, so that notice stays. */
+/** A read of a checked table repeats these while they hold. It never reports a table that is too long. */
 const SOURCE_REASONS = CANNOT_CHECK.filter((code) => code !== "too_many_rows" && code !== "row_too_long")
 const LOST = [401, 403, 404, 412]
 const revisionOf = (view?: LedgerSnapshot) => (view && "revision" in view ? view.revision : -1)
@@ -131,7 +131,7 @@ export function useClaimReview(
           kept === "unavailable" ||
           (kept === "installed" && latest?.state !== "current") ||
           (SOURCE_REASONS.some((code) => code === kept) &&
-            !(latest?.state === "stale" && latest.reason === kept))
+            (latest?.state === "current" || (latest?.state === "stale" && latest.reason !== kept)))
         setNotice((kept) => (background && !over(kept) ? kept : message))
       } catch (error) {
         if (signal.aborted) return
@@ -165,6 +165,8 @@ export function useClaimReview(
         if (status === 409 || status === 422 || status === 429) {
           retry.current = undefined
           const why = CANNOT_CHECK.find((code) => code === details?.code) ?? "invalid"
+          // The next read may get no answer, and the server has just refused these passages.
+          if (why === "source_unavailable") clear()
           await refresh(signal, status === 409 ? "changed" : status === 429 ? "quota" : why)
         } else {
           if (status && LOST.includes(status)) retry.current = undefined

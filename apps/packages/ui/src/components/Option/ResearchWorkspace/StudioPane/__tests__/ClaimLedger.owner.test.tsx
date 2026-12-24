@@ -655,3 +655,35 @@ it("writes dates in the language of the app", async () => {
   await screen.findByText("Live statement")
   expect(row(1).getByText("Checked " + new Date(time).toLocaleString("de-DE"))).toBeVisible()
 })
+
+it("takes the passages away at once when the server says a source is gone", async () => {
+  open()
+  expect(await screen.findByText("Live statement")).toBeVisible()
+  io.request.mockRejectedValueOnce({ status: 422, details: { detail: "No.", code: "source_unavailable" } })
+  let answer: (error: unknown) => void = () => undefined
+  io.request.mockReturnValueOnce(new Promise((_, reject) => (answer = reject)))
+  click("Recheck table")
+  click("Start recheck")
+  // Not while the next read is on its way, and not when it gets no answer.
+  await waitFor(() => expect(screen.queryByText("Live statement")).toBeNull())
+  answer({ status: 502 })
+  expect(await screen.findByText(/did not answer/)).toBeVisible()
+  expect(screen.queryByText("Live statement")).toBeNull()
+})
+
+it("keeps the reason for a table that was never checked when the window regains focus", async () => {
+  const pending = { ...head, run_id: null, state: "pending", occurrences: [] }
+  io.request.mockResolvedValueOnce(pending)
+  open()
+  await screen.findByRole("button", { name: "Recheck table" })
+  io.request.mockRejectedValueOnce({ status: 422, details: { detail: "No.", code: "too_many_sources" } })
+  io.request.mockResolvedValue(pending)
+  click("Recheck table")
+  click("Start recheck")
+  expect(await screen.findByText(/more than 120/)).toBeVisible()
+  const reads = io.request.mock.calls.length
+  fireEvent.focus(window)
+  await waitFor(() => expect(io.request.mock.calls.length).toBeGreaterThan(reads))
+  await act(async () => undefined)
+  expect(screen.getByText(/more than 120/)).toBeVisible()
+})
