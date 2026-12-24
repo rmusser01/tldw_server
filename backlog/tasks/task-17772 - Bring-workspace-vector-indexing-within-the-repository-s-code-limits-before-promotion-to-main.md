@@ -14,7 +14,13 @@ dependencies:
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The tests/lint ratchets run only for PRs that do not target dev. TASK-12020.45 added 27 violations there, inside tests that already failed at its merge base: 16 direct settings reads, 6 layering imports (DB_Management to Embeddings and RAG, Workspaces to API_Deps), 2 oversized functions (_complete_job and _retrieve_vector), 2 endpoint monkeypatches and 1 undocumented setting. TASK-16564 reset those limits on dev afterwards, so do this together with merging current dev.
+The tests/lint ratchets run only for PRs that do not target dev. Current dev (f68165824d8) and PR 3020 are now merged into the branch. Against that base, TASK-12020.45 still adds these violations:
+
+- 15 modules with new direct settings reads, mostly WORKSPACE_VECTOR_INDEX_ENABLED (test_env_read_ratchet). A typed section in core/config_sections would clear most of them.
+- 3 import directions: core.DB_Management to core.Embeddings (4 statements), core.DB_Management to core.RAG (7, baseline 6), core.Workspaces to api.v1.API_Deps (1). They show up in test_layering_contract, test_db_management_logic_imports and test_core_to_api_import_boundary. Only the last test passes without this work.
+- 2 endpoint monkeypatch counts: jobs_admin.py 4 (ceiling 2) and workspaces.py 7 (ceiling 1).
+
+Already cleared: function sizes, the undocumented setting and two stale endpoint-scope exceptions.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
