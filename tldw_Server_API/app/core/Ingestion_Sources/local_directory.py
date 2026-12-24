@@ -160,6 +160,19 @@ def _media_document_to_text(
     return convert_document_to_text(path, base_dir=base_dir)
 
 
+def extract_local_media_text(path: Path, *, base_dir: Path) -> str | None:
+    """Extract one registered local document using the media sink's format and size limits."""
+    suffix = path.suffix.lower()
+    if suffix not in MEDIA_SUPPORTED_SUFFIXES:
+        return None
+    if path.stat().st_size > _local_file_max_bytes():
+        raise ValueError("Document exceeds the local file size limit")
+    if suffix == ".markdown":
+        return _read_markdown_alias(path, base_dir)
+    content, _, _ = _media_document_to_text(path, base_dir=base_dir)
+    return content
+
+
 def build_local_directory_snapshot_with_failures(
     config: dict[str, Any],
     *,

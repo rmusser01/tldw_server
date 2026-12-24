@@ -1366,6 +1366,9 @@ def _load_existing_stream_persist_message_by_id(
     assistant_content: str,
     parent_message_id: str | None,
     speaker_name: str,
+    persist_fingerprint: str | None = None,
+    ranking: int | None = None,
+    speaker_character_id: int | None = None,
 ) -> tuple[str, dict[str, Any]] | None:
     """Return an existing persisted assistant message by stable message id."""
     message = db.get_message_by_id(assistant_message_id)
@@ -1378,7 +1381,15 @@ def _load_existing_stream_persist_message_by_id(
     existing_sender = str(message.get("sender") or "").strip()
     if existing_sender and existing_sender != speaker_name:
         raise ConflictError("assistant_message_id already exists for a different speaker")
-    if str(message.get("content") or "") != assistant_content:
+    existing_content = str(message.get("content") or "")
+    if persist_fingerprint is not None:
+        # Fallback fingerprints normalize surrounding whitespace. Explicit IDs
+        # retain their existing exact-content and ranking-independent contract.
+        existing_content = existing_content.strip()
+        assistant_content = assistant_content.strip()
+        if message.get("ranking") != ranking:
+            raise ConflictError("assistant_message_id already exists for a different ranking")
+    if existing_content != assistant_content:
         raise ConflictError("assistant_message_id already exists for different content")
     existing_parent_message_id = str(message.get("parent_message_id") or "").strip() or None
     expected_parent_message_id = str(parent_message_id or "").strip() or None
@@ -1386,6 +1397,11 @@ def _load_existing_stream_persist_message_by_id(
         raise ConflictError("assistant_message_id already exists for a different parent message")
     metadata = db.get_message_metadata(assistant_message_id) or {}
     extra = metadata.get("extra") or {}
+    if persist_fingerprint is not None:
+        if extra.get("stream_persist_fingerprint", persist_fingerprint) != persist_fingerprint:
+            raise ConflictError("assistant_message_id already exists for a different turn")
+        if extra.get("speaker_character_id", speaker_character_id) != speaker_character_id:
+            raise ConflictError("assistant_message_id already exists for a different speaker")
     return assistant_message_id, extra
 
 
@@ -1393,18 +1409,14 @@ def _find_existing_stream_persist_message(
     db: CharactersRAGDB,
     chat_id: str,
     fingerprint: str,
+    *,
+    parent_message_id: str,
 ) -> tuple[str, dict[str, Any]] | None:
-    """Find a previously persisted assistant turn for the same streamed payload."""
+    """Find a legacy random-ID reply regardless of newer conversation history."""
     candidate_messages = [
         message
-        for message in (
-            db.get_messages_for_conversation(
-                chat_id,
-                limit=100,
-                offset=0,
-                order_by_timestamp="DESC",
-            )
-            or []
+        for message in db.message_store.get_messages_for_conversation_by_parent_ids(
+            chat_id, [parent_message_id], order_by_timestamp="DESC"
         )
         if not message.get("deleted") and message.get("sender") != "user"
     ]
@@ -9479,11 +9491,6 @@ async def persist_streamed_assistant_message(
                 char_card = db.get_character_card_by_id(conversation.get("character_id")) or {}
                 resolved_speaker_name = str(char_card.get("name") or "Assistant").strip() or "Assistant"
             resolved_turn_mode = str(turn_context.get("turn_taking_mode") or "single").strip() or "single"
-        requested_assistant_message_id = (
-            body.assistant_message_id.strip()
-            if isinstance(body.assistant_message_id, str)
-            else ""
-        ) or None
         resolved_emotes = resolve_character_emote_completion(
             body.assistant_content,
             fallback_mood_label=body.mood_label,
@@ -9513,42 +9520,47 @@ async def persist_streamed_assistant_message(
                 actor_id=resolved_speaker_id,
                 mood_label=_optional_text_metadata(resolved_visual_mood),
             )
+        persist_message_id = body.assistant_message_id
         persist_fingerprint = None
-        if not requested_assistant_message_id and getattr(body, "user_message_id", None):
-            persist_fingerprint = _build_stream_persist_fingerprint(
-                chat_id,
-                assistant_content,
-                body.user_message_id,
-                resolved_speaker_id,
-                body.ranking if getattr(body, "ranking", None) is not None else None,
-            )
-
-        # Validate optional parent message belongs to this conversation
-        if getattr(body, "user_message_id", None):
+        if body.user_message_id:
             parent_msg = db.get_message_by_id(body.user_message_id)
             if not parent_msg:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Parent message not found"
-                )
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Parent message not found")
             if parent_msg.get("conversation_id") != chat_id:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Parent message must belong to the same conversation"
+                    detail="Parent message must belong to the same conversation",
+                )
+            if not persist_message_id:
+                persist_fingerprint = _build_stream_persist_fingerprint(
+                    chat_id, assistant_content, body.user_message_id, resolved_speaker_id, body.ranking
+                )
+                # The primary key guards retries even when delivery stops before
+                # the best-effort metadata write. The fingerprint includes chat_id.
+                persist_message_id = str(
+                    uuid.uuid5(uuid.NAMESPACE_URL, f"tldw:stream-persist:v1:{persist_fingerprint}")
                 )
 
+        load_existing = partial(
+            _load_existing_stream_persist_message_by_id,
+            db,
+            chat_id,
+            assistant_content=assistant_content,
+            parent_message_id=body.user_message_id,
+            speaker_name=resolved_speaker_name,
+            persist_fingerprint=persist_fingerprint,
+            ranking=body.ranking,
+            speaker_character_id=resolved_speaker_id,
+        )
         existing_persist = None
-        if requested_assistant_message_id and body.tldw_history_admission_v1 is None:
-            existing_persist = _load_existing_stream_persist_message_by_id(
-                db,
-                chat_id,
-                requested_assistant_message_id,
-                assistant_content=assistant_content,
-                parent_message_id=body.user_message_id,
-                speaker_name=resolved_speaker_name,
+        if persist_message_id and body.tldw_history_admission_v1 is None:
+            existing_persist = load_existing(persist_message_id)
+        if existing_persist is None and persist_fingerprint is not None and body.user_message_id:
+            legacy = _find_existing_stream_persist_message(
+                db, chat_id, persist_fingerprint, parent_message_id=body.user_message_id
             )
-        elif persist_fingerprint is not None:
-            existing_persist = _find_existing_stream_persist_message(db, chat_id, persist_fingerprint)
+            if legacy is not None:
+                existing_persist = load_existing(legacy[0])
         if existing_persist is not None:
             existing_id, existing_extra = existing_persist
             _apply_stream_persist_side_effects(
@@ -9613,7 +9625,7 @@ async def persist_streamed_assistant_message(
             from tldw_Server_API.app.core.Chat.persistence_service import native_history_owner_key
             normalized_tool_calls = _validate_and_truncate_tool_calls(body.tool_calls)
             payload = {
-                "id": requested_assistant_message_id,
+                "id": persist_message_id,
                 "sender": "assistant",
                 "content": assistant_content,
                 "tool_calls": normalized_tool_calls,
@@ -9649,25 +9661,19 @@ async def persist_streamed_assistant_message(
                 character_name=resolved_speaker_name,
                 message_content=assistant_content,
                 is_user_message=False,
-                message_id=requested_assistant_message_id,
+                message_id=persist_message_id,
                 parent_message_id=body.user_message_id,
-                ranking=body.ranking if getattr(body, "ranking", None) is not None else None,
+                ranking=body.ranking,
                 owner_user_id=current_user.id,
             )
         except ConflictError:
-            if not requested_assistant_message_id:
+            if not persist_message_id:
                 raise
-            existing_persist = _load_existing_stream_persist_message_by_id(
-                db,
-                chat_id,
-                requested_assistant_message_id,
-                assistant_content=assistant_content,
-                parent_message_id=body.user_message_id,
-                speaker_name=resolved_speaker_name,
-            )
+            existing_persist = load_existing(persist_message_id)
             if existing_persist is None:
                 raise
             existing_id, existing_extra = existing_persist
+            metadata_extra["persist_validation_degraded"] = existing_extra.get("persist_validation_degraded") is True
             _apply_stream_persist_side_effects(
                 db,
                 chat_id=chat_id,
