@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, closing, contextmanager
 from contextvars import copy_context
 from functools import partial
+from itertools import batched
 from threading import Lock
 from typing import Any, ParamSpec, TypeVar
 from uuid import uuid4
@@ -18,6 +19,7 @@ from anyio.to_thread import current_default_thread_limiter
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.schema_once import ensure_once
 from tldw_Server_API.app.core.DB_Management.vn_asset_constants import (
     DEFAULT_VN_ASSET_PACK_ITEM_LIMIT,
     DEFAULT_VN_ASSET_SLOT_VARIANT_LIMIT,
@@ -36,9 +38,15 @@ _P = ParamSpec("_P")
 _R = TypeVar("_R")
 _ReplayResult = TypeVar("_ReplayResult", bound=dict[str, Any] | None)
 
+# Leave room for non-ID bindings even on SQLite builds limited to 999 parameters.
+_ID_BATCH_SIZE = 400
+
 LegacyActivityReader = Callable[
     [int, int, int, Mapping[int, str], set[tuple[int, int, str]], tuple[int, str] | None], tuple[bool, bool]
 ]
+
+# Limit each JSON parameter and result set even for large custom matrices.
+_SLOT_LOOKUP_BATCH_SIZE = 500
 
 _VARIANT_OUTCOME_QUERY = """
     SELECT outcome_status, item_id, claim_token, claim_lease_id, deleted_item_json
@@ -307,8 +315,6 @@ CREATE INDEX IF NOT EXISTS idx_vn_asset_batches_job_batch_id
     ON vn_asset_batches(job_batch_id);
 CREATE INDEX IF NOT EXISTS idx_vn_pack_portability_jobs_owner_user_id
     ON vn_pack_portability_jobs(owner_user_id);
-CREATE INDEX IF NOT EXISTS idx_vn_pack_portability_jobs_job_id
-    ON vn_pack_portability_jobs(job_id);
 CREATE INDEX IF NOT EXISTS idx_vn_pack_portability_jobs_status
     ON vn_pack_portability_jobs(status);
 CREATE INDEX IF NOT EXISTS idx_vn_pack_portability_jobs_expires_at
@@ -335,8 +341,6 @@ CREATE INDEX IF NOT EXISTS idx_vn_pack_import_journal_target_pack_id
     ON vn_pack_import_journal(target_pack_id);
 CREATE INDEX IF NOT EXISTS idx_vn_pack_import_journal_fingerprint
     ON vn_pack_import_journal(canonical_payload_fingerprint);
-CREATE INDEX IF NOT EXISTS idx_vn_asset_idempotency_records_lookup
-    ON vn_asset_idempotency_records(owner_user_id, scope, resource_id, idempotency_key);
 """
 
 VN_ASSET_SCHEMA_STATEMENTS = tuple(
@@ -397,8 +401,33 @@ class VNAssetPacksRepository:
         return repo
 
     def initialize_schema(self) -> None:
-        ensure_vn_asset_tables(self.db)
+        """Serialize schema setup per physical file and verify upgrades on warm opens."""
+        ensure_once(
+            "vn_asset:1",
+            getattr(self.db, "db_path_str", None),
+            lambda: ensure_vn_asset_tables(self.db),
+            verify=self._schema_current,
+        )
         self._schema_initialized = True
+
+    def _schema_current(self) -> bool:
+        """Resolve tables and migrated columns without reading rows, even after an in-place restore."""
+        self.db.get_connection().execute(
+            """
+            SELECT b.planned_count, b.enqueued_count, b.enqueue_error, b.recipe_version, b.recipe_json,
+                   b.legacy_plan_json, b.legacy_dispatch_queue, b.legacy_reserved_count,
+                   b.execution_recipe_json, b.source_batch_id, i.status, i.batch_id,
+                   i.storage_token, i.storage_progress_json,
+                   s.last_failed_batch_id, s.latest_generation_batch_id,
+                   r.outcome_status, r.item_id, r.deleted_item_json, r.claim_lease_id, r.claim_token
+            FROM vn_asset_batches AS b, vn_asset_idempotency_records AS i, vn_asset_slots AS s,
+                 vn_asset_generation_recipes AS r INDEXED BY idx_vn_asset_generation_recipes_item_outcome,
+                 vn_asset_packs, vn_asset_items, vn_asset_legacy_variant_outcomes,
+                 vn_pack_portability_jobs, vn_pack_import_previews, vn_pack_import_journal
+            LIMIT 0
+            """
+        )
+        return True
 
     def generation_transaction(self) -> AbstractContextManager[Any]:
         """Admit a complete generation/receipt operation on the owning database.
@@ -1114,7 +1143,12 @@ class VNAssetPacksRepository:
     def import_staging_ids(self, *, pack_id: int | None = None) -> dict[str, set[int]]:
         """Read local row IDs that remain private until their import journal commits."""
         self._ensure_schema_initialized()
-        rows = self.db.execute_query(
+        return self._import_staging_ids(self.db.get_connection(), pack_id)
+
+    @staticmethod
+    def _import_staging_ids(conn: Any, pack_id: int | None) -> dict[str, set[int]]:
+        """Read import checkpoints on the caller's connection, including within a review."""
+        rows = conn.execute(
             """
             SELECT target_mode, created_records_json FROM vn_pack_import_journal
             WHERE completed_at IS NULL
@@ -1468,28 +1502,29 @@ class VNAssetPacksRepository:
         if not normalized_pack_ids:
             return {}
 
-        placeholders = ",".join("?" for _ in normalized_pack_ids)
-        cursor = self.db.execute_query(
-            f"""
-            SELECT * FROM vn_pack_import_journal
-            WHERE owner_user_id = ?
-              AND status = 'completed'
-              AND target_pack_id IN ({placeholders})
-            ORDER BY
-              target_pack_id ASC,
-              COALESCE(completed_at, updated_at, created_at) DESC,
-              id DESC
-            """,  # nosec B608
-            (owner_user_id, *normalized_pack_ids),
-        )
         provenance: dict[int, dict[str, Any]] = {}
-        for row in cursor.fetchall():
-            journal = dict(row)
-            target_pack_id = journal.get("target_pack_id")
-            if target_pack_id is None:
-                continue
-            pack_id = int(target_pack_id)
-            provenance.setdefault(pack_id, journal)
+        for batch in batched(normalized_pack_ids, _ID_BATCH_SIZE):
+            placeholders = ",".join("?" for _ in batch)
+            cursor = self.db.execute_query(
+                f"""
+                WITH ranked AS (
+                    SELECT id, ROW_NUMBER() OVER (
+                        PARTITION BY target_pack_id
+                        ORDER BY COALESCE(completed_at, updated_at, created_at) DESC, id DESC
+                    ) AS position
+                    FROM vn_pack_import_journal
+                    WHERE owner_user_id = ? AND status = 'completed'
+                      AND target_pack_id IN ({placeholders})
+                )
+                SELECT journal.* FROM ranked
+                JOIN vn_pack_import_journal AS journal ON journal.id = ranked.id
+                WHERE ranked.position = 1
+                ORDER BY journal.target_pack_id
+                """,  # nosec B608
+                (owner_user_id, *batch),
+            )
+            for row in cursor.fetchall():
+                provenance[int(row["target_pack_id"])] = dict(row)
         return provenance
 
     def update_pack(self, pack_id: int, fields: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -1647,11 +1682,17 @@ class VNAssetPacksRepository:
                     raise ValueError("dependent_slot_not_found")
                 pending_dependent_specs = unresolved_specs
 
-        return [
-            slot
-            for slot_id in created_slot_ids
-            if (slot := self.get_slot(slot_id)) is not None
-        ]
+            # Read inside the transaction so a failed lookup rolls back the matrix.
+            rows_by_id: dict[int, dict[str, Any]] = {}
+            for ids in batched(created_slot_ids, _SLOT_LOOKUP_BATCH_SIZE):
+                rows = conn.execute(
+                    "SELECT * FROM vn_asset_slots WHERE pack_id = ? AND id IN (SELECT value FROM json_each(?))",
+                    (pack_id, json.dumps(ids)),
+                )
+                rows_by_id.update((row["id"], dict(row)) for row in rows)
+            if len(rows_by_id) != len(created_slot_ids):
+                raise RuntimeError("created_slot_not_found")
+            return [rows_by_id[slot_id] for slot_id in created_slot_ids]
 
     def _insert_slot_row(
         self,
@@ -1754,14 +1795,13 @@ class VNAssetPacksRepository:
 
     def _existing_slot_keys(self, conn: Any, pack_id: int, slot_keys: list[str]) -> set[str]:
         existing: set[str] = set()
-        for slot_key in slot_keys:
-            cursor = conn.execute(
-                "SELECT slot_key FROM vn_asset_slots WHERE pack_id = ? AND slot_key = ?",
-                (pack_id, slot_key),
+        for keys in batched(slot_keys, _SLOT_LOOKUP_BATCH_SIZE):
+            rows = conn.execute(
+                "SELECT slot_key FROM vn_asset_slots WHERE pack_id = ? "
+                "AND slot_key IN (SELECT value FROM json_each(?))",
+                (pack_id, json.dumps(keys)),
             )
-            row = cursor.fetchone()
-            if row is not None:
-                existing.add(str(row["slot_key"]))
+            existing.update(str(row["slot_key"]) for row in rows)
         return existing
 
     def update_slot(
@@ -2622,47 +2662,122 @@ class VNAssetPacksRepository:
                 raise VNAssetApprovalConflict(item_id)
         return self.get_item(item_id)
 
+    def review_references(
+        self,
+        item_ids: list[int],
+        *,
+        owner_user_id: int,
+        pack_id: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Resolve every distinct reviewable item in first-seen order or raise before mutation."""
+        self._ensure_schema_initialized()
+        return self._review_references(self.db.get_connection(), item_ids, owner_user_id, pack_id)
+
+    def _review_references(
+        self, conn: Any, item_ids: list[int], owner_user_id: int, pack_id: int | None
+    ) -> list[dict[str, Any]]:
+        """Use one connection for the pack, staging and batched visibility checks."""
+        staged = self._import_staging_ids(conn, pack_id)
+        if pack_id is not None and (
+            pack_id in staged["packs"]
+            or conn.execute(
+                "SELECT 1 FROM vn_asset_packs WHERE id = ? AND owner_user_id = ? AND deleted = 0",
+                (pack_id, owner_user_id),
+            ).fetchone() is None
+        ):
+            raise ValueError("pack_not_found")
+        references: list[dict[str, Any]] = []
+        for batch in batched(dict.fromkeys(item_ids), _ID_BATCH_SIZE):
+            placeholders = ",".join("?" for _ in batch)
+            rows = conn.execute(
+                f"""
+                SELECT item.id, item.pack_id, item.generated_file_id, item.mime_type
+                FROM vn_asset_items AS item
+                JOIN vn_asset_packs AS pack ON pack.id = item.pack_id
+                WHERE item.id IN ({placeholders})
+                  AND pack.owner_user_id = ? AND pack.deleted = 0 AND (? IS NULL OR pack.id = ?)
+                  AND NOT (
+                      item.source = 'uploaded' AND item.review_status = 'hidden' AND item.generated_file_id IS NULL
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM vn_asset_generation_recipes
+                      WHERE item_id = item.id AND outcome_status != 'completed'
+                  ) AND NOT EXISTS (
+                      SELECT 1 FROM vn_asset_legacy_variant_outcomes
+                      WHERE item_id = item.id AND outcome_status != 'completed'
+                  ) AND NOT EXISTS (
+                      SELECT 1 FROM vn_pack_import_journal
+                      WHERE id = CASE WHEN json_valid(item.source_context_snapshot_json)
+                          THEN json_extract(item.source_context_snapshot_json, '$.vnpack_import.import_id') END
+                        AND completed_at IS NULL
+                  )
+                """,  # nosec B608
+                (*batch, owner_user_id, pack_id, pack_id),
+            ).fetchall()
+            visible = {
+                row["id"]: dict(row)
+                for row in rows
+                if row["pack_id"] not in staged["packs"] and row["id"] not in staged["items"]
+            }
+            if len(visible) != len(batch):
+                raise ValueError("item_not_found")
+            references.extend(visible[item_id] for item_id in batch)
+        return references
+
     def bulk_update_item_review(
         self,
         item_ids: list[int],
         *,
+        owner_user_id: int,
+        pack_id: int | None = None,
         review_status: str,
         verified_files: Mapping[int, VNAssetApprovalFile] | None = None,
     ) -> list[dict[str, Any]]:
-        """Apply review state atomically, rolling back if an approval reference changed."""
+        """Validate all targets, update and hydrate within the same SQLite write transaction."""
         self._ensure_schema_initialized()
         if not item_ids:
             return []
 
-        with self.db.transaction() as conn:
-            for item_id in item_ids:
-                if review_status == "approved":
-                    file_id, mime_type = verified_files[item_id] if verified_files is not None else (None, None)
-                    cursor = conn.execute(
-                        """
-                        UPDATE vn_asset_items
-                        SET review_status = ?, updated_at = CURRENT_TIMESTAMP
-                        WHERE id = ? AND (? = 0 OR (generated_file_id = ? AND COALESCE(mime_type, '') = ?))
-                        """,
-                        (review_status, item_id, int(verified_files is not None), file_id, mime_type or ""),
-                    )
-                    if verified_files is not None and cursor.rowcount != 1:
-                        raise VNAssetApprovalConflict(item_id)
-                else:
-                    conn.execute(
-                        """
-                        UPDATE vn_asset_items
-                        SET review_status = ?, preferred = 0, updated_at = CURRENT_TIMESTAMP
-                        WHERE id = ?
-                        """,
-                        (review_status, item_id),
-                    )
+        # External file checks precede this transaction. Verify their identities again
+        # after BEGIN IMMEDIATE, while no other writer can change the references.
+        updated: dict[int, dict[str, Any]] = {}
+        with self.db.savepoint_transaction() as conn:
+            references = self._review_references(conn, item_ids, owner_user_id, pack_id)
+            if review_status == "approved" and verified_files is not None:
+                for row in references:
+                    checked = verified_files.get(row["id"])
+                    if (
+                        checked is None
+                        or row["generated_file_id"] != checked[0]
+                        or (row["mime_type"] or "") != (checked[1] or "")
+                    ):
+                        raise VNAssetApprovalConflict(row["id"])
 
-        return [
-            item
-            for item_id in item_ids
-            if (item := self.get_item(item_id)) is not None
-        ]
+            for batch in batched((row["id"] for row in references), _ID_BATCH_SIZE):
+                placeholders = ",".join("?" for _ in batch)
+                cursor = conn.execute(
+                    f"""
+                    UPDATE vn_asset_items
+                    SET review_status = ?, preferred = CASE WHEN ? = 'approved' THEN preferred ELSE 0 END,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id IN ({placeholders})
+                    """,  # nosec B608
+                    (review_status, review_status, *batch),
+                )
+                if cursor.rowcount != len(batch):
+                    raise ValueError("item_not_found")
+                rows = conn.execute(
+                    f"""
+                    SELECT item.*, slot.asset_type AS slot_asset_type
+                    FROM vn_asset_items AS item JOIN vn_asset_slots AS slot ON slot.id = item.slot_id
+                    WHERE item.id IN ({placeholders})
+                    """,  # nosec B608
+                    batch,
+                ).fetchall()
+                if len(rows) != len(batch):
+                    raise ValueError("item_not_found")
+                updated.update((row["id"], dict(row)) for row in rows)
+        return [updated[item_id] for item_id in item_ids]
 
     def create_batch(
         self,

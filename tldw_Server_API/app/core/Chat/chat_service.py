@@ -170,6 +170,9 @@ from tldw_Server_API.app.core.LLM_Calls.gateway import (  # noqa: F401 - re-expo
 from tldw_Server_API.app.core.Moderation.async_execution import run_moderation_async
 from tldw_Server_API.app.core.Moderation.execution_models import FailureMetadata, execution_scope
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
+from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
+    configured_provider_model_from_snapshot,
+)
 
 # isort: split
 from tldw_Server_API.app.core.Chat import call_state as _call_state
@@ -1663,7 +1666,7 @@ def build_call_params_from_request(
     Mirrors the transformation previously in the endpoint: renames OpenAI-style
     params to the generic names expected by chat_api_call and attaches
     provider/model/messages/system/stream flags. Structured `response_format`
-    requests are negotiated here so every caller gets the downgraded outbound
+    requests are negotiated here so every caller gets the selected outbound
     payload before the provider call is wrapped.
     """
     call_params = request_data.model_dump(
@@ -1738,12 +1741,20 @@ def build_call_params_from_request(
     response_format = call_params.get("response_format")
     if isinstance(response_format, dict):
         requested_type = str(response_format.get("type") or "").strip().lower()
-        if requested_type == "json_schema":
-            decision = negotiate_structured_response_mode(
-                provider=target_api_provider,
-                requested=response_format,
-            )
-            call_params["_structured_requested_response_format"] = dict(response_format)
+        if requested_type in {"json_schema", "json_object"}:
+            try:
+                decision = negotiate_structured_response_mode(
+                    provider=target_api_provider,
+                    model=call_params.get("model")
+                    or configured_provider_model_from_snapshot(
+                        canonical_provider_name(target_api_provider), app_config
+                    ),
+                    requested=response_format,
+                )
+            except _structured_generation.StructuredGenerationCapabilityError as exc:
+                raise_detached_error(build_structured_http_exception(exc))
+            if requested_type == "json_schema":
+                call_params["_structured_requested_response_format"] = dict(response_format)
             call_params["response_format"] = decision.response_format
 
     chat_tools = call_params.get("tools")
@@ -2359,6 +2370,7 @@ def prepare_structured_response_request(
     *,
     provider: str,
     response_format: Any,
+    model: str | None = None,
     requested_response_format: Any | None = None,
 ) -> StructuredResponseRequestContext | None:
     """Resolve structured-output negotiation for the original request payload."""
@@ -2375,6 +2387,7 @@ def prepare_structured_response_request(
 
     decision = negotiate_structured_response_mode(
         provider=provider,
+        model=model,
         requested=candidate_response_format,
     )
     return StructuredResponseRequestContext(
@@ -3925,6 +3938,7 @@ def _prepare_chat_request(
         if cst.structured_request_context is None:
             cst.structured_request_context = prepare_structured_response_request(
                 provider=cst.selected_provider,
+                model=cst.cleaned_args.get("model") or cst.model,
                 response_format=cst.cleaned_args.get("response_format"),
                 requested_response_format=cst.cleaned_args.get("_structured_requested_response_format"),
             )
@@ -3962,6 +3976,7 @@ def _prepare_chat_fallback_request(
     try:
         cst.structured_request_context = prepare_structured_response_request(
             provider=provider,
+            model=args.get("model"),
             response_format=args.get("response_format"),
             requested_response_format=(
                 cst.structured_request_context.requested_response_format

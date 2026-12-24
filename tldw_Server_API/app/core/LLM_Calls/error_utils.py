@@ -334,32 +334,8 @@ def raise_chat_error_from_http(
 ) -> None:
     """Raise a detached, typed error without reflecting upstream response text."""
     status_code = get_http_status_from_exception(exc)
-    response = getattr(exc, "response", None)
-    parsed_body = None
-
-    if response is not None:
-        try:
-            parsed_body = response.json()
-        except _ERROR_UTILS_NONCRITICAL_EXCEPTIONS:
-            parsed_body = None
-        log_http_400_body(provider, exc, parsed_body)
-        metadata = _safe_http_error_metadata(parsed_body)
-        try:
-            metadata_text = json.dumps(metadata, ensure_ascii=True, sort_keys=True)
-        except _ERROR_UTILS_NONCRITICAL_EXCEPTIONS:
-            metadata_text = "{}"
-        logger.error(
-            f"{_bounded_log_label(provider)} HTTP error response "
-            f"status={status_code if isinstance(status_code, int) else 'unknown'} "
-            f"metadata={metadata_text}"
-        )
-    else:
-        log_provider_failure(
-            provider,
-            exc,
-            phase="http_response",
-            status_code=status_code,
-        )
+    # Even short fields like error.type and error.param can echo request data.
+    log_provider_failure(provider, exc, phase="http_response", status_code=status_code)
 
     raise_detached_error(
         build_sanitized_chat_error(

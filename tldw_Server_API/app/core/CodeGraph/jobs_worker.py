@@ -6,29 +6,83 @@ import asyncio
 import contextlib
 import json
 import os
+from functools import partial
 from pathlib import Path
+from threading import Event
 from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ.database import await_cancellation_safe_cleanup
+from tldw_Server_API.app.core.config_sections.jobs import CodeGraphJobLimits
 from tldw_Server_API.app.core.DB_Management.codegraph.repository import CodeGraphRepository
 from tldw_Server_API.app.core.exceptions import CodeGraphJobError
-from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
+from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerLeaseLost, WorkerSDK
 from tldw_Server_API.app.core.Jobs.worker_utils import coerce_int as _coerce_int
 from tldw_Server_API.app.core.Jobs.worker_utils import jobs_manager_from_env as _jobs_manager
 
 from .config import CodeGraphSettings
-from .indexer import CodeGraphIndexer, IndexingResult
+from .indexer import BackgroundBudget, CodeGraphIndexer, IndexingResult
 from .jobs import CODEGRAPH_INDEX_JOB_TYPE, CODEGRAPH_JOBS_DOMAIN, codegraph_jobs_queue
 from .language_registry import CodeGraphLanguageRegistry
 
 
-async def handle_codegraph_index_job(job: dict[str, Any]) -> dict[str, Any]:
+async def handle_codegraph_index_job(
+    job: dict[str, Any], *, manager: JobManager | None = None,
+) -> dict[str, Any]:
     """Run one CodeGraph index or sync job and return serialized result data."""
-    return await asyncio.to_thread(_handle_codegraph_index_job_sync, job)
+    stop = Event()
+    work = asyncio.create_task(asyncio.to_thread(_handle_codegraph_index_job_sync, job, stop, manager))
+    try:
+        await asyncio.wait({work})
+        return work.result()
+    except asyncio.CancelledError:
+        stop.set()
+        with contextlib.suppress(CodeGraphJobError, WorkerLeaseLost):
+            await await_cancellation_safe_cleanup(work)
+        raise
 
 
-def _handle_codegraph_index_job_sync(job: dict[str, Any]) -> dict[str, Any]:
+def _worker_budget(job: dict[str, Any], stop: Event, manager: JobManager | None) -> BackgroundBudget:
+    """Only the worker configuration can raise job admission limits."""
+    job_id = job.get("id")
+    lease_id = job.get("lease_id")
+    if job_id is not None and not lease_id:
+        raise WorkerLeaseLost()
+    if manager is None and job_id is not None:
+        manager = _jobs_manager()
+    try:
+        previous = json.loads(job.get("progress_message") or "{}")
+    except (ValueError, TypeError):
+        previous = {}
+    if not isinstance(previous, dict) or not isinstance(previous.get("files_processed"), int):
+        previous = {}
+
+    def progress(done: int, total: int, inventory: str, percent: float) -> None:
+        if manager is None or job_id is None:
+            return
+        message = json.dumps({"files_processed": done, "files_total": total, "inventory": inventory})
+        if not manager.update_job_progress(
+            int(job_id), lease_id=str(lease_id), progress_percent=percent,
+            progress_message=message,
+        ):
+            raise WorkerLeaseLost()
+
+    try:
+        limits = CodeGraphJobLimits.load()
+    except ValueError as exc:
+        raise CodeGraphJobError("invalid_codegraph_job_limits", retryable=False) from exc
+    return BackgroundBudget(
+        max_files=limits.max_files, max_bytes=limits.max_bytes, max_seconds=limits.max_seconds,
+        checkpoint=progress, cancelled=stop.is_set,
+        inventory=previous.get("inventory", ""), files_processed=previous.get("files_processed", 0),
+    )
+
+
+def _handle_codegraph_index_job_sync(
+    job: dict[str, Any], stop: Event, manager: JobManager | None,
+) -> dict[str, Any]:
     """Synchronous implementation for one CodeGraph index or sync job."""
     job_type = str(job.get("job_type") or "").strip()
     if job_type != CODEGRAPH_INDEX_JOB_TYPE:
@@ -56,7 +110,9 @@ def _handle_codegraph_index_job_sync(job: dict[str, Any]) -> dict[str, Any]:
 
     try:
         repository = CodeGraphRepository(index_db_path)
-        indexer = CodeGraphIndexer(settings=settings, registry=CodeGraphLanguageRegistry())
+        indexer = CodeGraphIndexer(
+            settings=settings, registry=CodeGraphLanguageRegistry(), background=_worker_budget(job, stop, manager),
+        )
         if operation == "index":
             result = indexer.index_workspace(
                 workspace_root,
@@ -74,11 +130,15 @@ def _handle_codegraph_index_job_sync(job: dict[str, Any]) -> dict[str, Any]:
                 languages=languages,
                 max_files=max_files,
             )
-    except CodeGraphJobError:
+    except (CodeGraphJobError, WorkerLeaseLost):
         raise
     except Exception as exc:
         raise CodeGraphJobError("codegraph_job_execution_failed", retryable=False) from exc
 
+    if result.status != "complete":
+        raise CodeGraphJobError(
+            result.status, retryable=result.status in {"index_timed_out_for_background", "interrupted"},
+        )
     return _job_result_to_dict(
         result,
         operation=operation,
@@ -105,7 +165,8 @@ async def run_codegraph_jobs_worker(stop_event: asyncio.Event | None = None) -> 
             10,
         ),
     )
-    sdk = WorkerSDK(_jobs_manager(), cfg)
+    manager = _jobs_manager()
+    sdk = WorkerSDK(manager, cfg)
     stop_watcher_task: asyncio.Task[None] | None = None
 
     if stop_event is not None:
@@ -118,7 +179,7 @@ async def run_codegraph_jobs_worker(stop_event: asyncio.Event | None = None) -> 
 
     logger.info("CodeGraph Jobs worker starting: queue={} worker_id={}", queue, worker_id)
     try:
-        await sdk.run(handler=handle_codegraph_index_job)
+        await sdk.run(handler=partial(handle_codegraph_index_job, manager=manager))
     finally:
         if stop_watcher_task is not None and not stop_watcher_task.done():
             stop_watcher_task.cancel()

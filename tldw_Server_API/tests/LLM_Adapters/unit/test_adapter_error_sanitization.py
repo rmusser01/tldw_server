@@ -11,7 +11,9 @@ import requests
 from loguru import logger
 
 from tldw_Server_API.app.core.Chat.Chat_Deps import (
+    ChatAPIError,
     ChatAuthenticationError,
+    ChatBadRequestError,
     ChatProviderError,
     ChatRateLimitError,
 )
@@ -79,7 +81,15 @@ def _requests_error_response(
     response = requests.Response()
     response.status_code = status_code
     response._content = json.dumps(
-        {"error": {"message": body_sentinel, "type": "private_error"}}
+        {
+            "error": {
+                "message": body_sentinel + "x" * 65536,
+                "type": "private-type-sentinel",
+                "param": "private-param-sentinel",
+            },
+            "code": "private-code-sentinel",
+            "status": "private-status-sentinel",
+        }
     ).encode()
     request = requests.Request("POST", url).prepare()
     response.request = request
@@ -240,10 +250,24 @@ def test_base_generic_error_normalization_never_reflects_exception_text() -> Non
         ("zai", ZaiAdapter),
     ],
 )
+@pytest.mark.parametrize("operation", ["chat", "stream"])
+@pytest.mark.parametrize(
+    ("status_code", "expected_error"),
+    [
+        (400, ChatBadRequestError),
+        (401, ChatAuthenticationError),
+        (403, ChatAuthenticationError),
+        (429, ChatRateLimitError),
+        (503, ChatProviderError),
+    ],
+)
 def test_requests_adapters_sanitize_http_url_body_and_exception_at_boundary(
     monkeypatch: pytest.MonkeyPatch,
     provider: str,
     adapter_type: type[ChatProvider],
+    operation: str,
+    status_code: int,
+    expected_error: type[ChatAPIError],
 ) -> None:
     from tldw_Server_API.app.core.LLM_Calls import chat_calls
 
@@ -251,7 +275,7 @@ def test_requests_adapters_sanitize_http_url_body_and_exception_at_boundary(
     body_sentinel = f"private-body-{provider}"
     exception_sentinel = f"private-exception-{provider}"
     response = _requests_error_response(
-        status_code=403,
+        status_code=status_code,
         url=f"https://{url_sentinel}.example/private",
         body_sentinel=body_sentinel,
         exception_sentinel=exception_sentinel,
@@ -264,17 +288,28 @@ def test_requests_adapters_sanitize_http_url_body_and_exception_at_boundary(
     logs: list[str] = []
     sink_id = logger.add(logs.append, level="DEBUG", format="{message}")
     try:
-        with pytest.raises(ChatAuthenticationError) as exc_info:
-            adapter_type().chat(_request(provider, url_sentinel))
+        with pytest.raises(expected_error) as exc_info:
+            request = _request(provider, url_sentinel, stream=operation == "stream")
+            adapter = adapter_type()
+            if operation == "stream":
+                list(adapter.stream(request))
+            else:
+                adapter.chat(request)
     finally:
         logger.remove(sink_id)
 
-    assert exc_info.value.status_code == 403
+    assert exc_info.value.status_code == status_code
+    assert any(provider in line and str(status_code) in line for line in logs)
+    assert all(len(line) < 2048 for line in logs)
     _assert_private_values_absent(
         exc_info.value,
         logs,
         url_sentinel,
         body_sentinel,
+        "private-type-sentinel",
+        "private-param-sentinel",
+        "private-code-sentinel",
+        "private-status-sentinel",
         exception_sentinel,
     )
 
