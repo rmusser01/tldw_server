@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import asdict
 from hashlib import sha256
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, TypeVar, cast, dataclass_transform
 from uuid import UUID
 
 from pydantic import ConfigDict, Field
@@ -15,10 +16,17 @@ from pydantic.dataclasses import dataclass
 from .study_output_models import ResearchStudySource
 
 _STRICT = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
+_T = TypeVar("_T")
 Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 Identifier = Annotated[str, Field(min_length=1, max_length=256, pattern=r"^[^\x00]+$")]
 Positive = Annotated[int, Field(ge=1, le=2**63 - 1)]
 Issues = Annotated[tuple[Annotated[str, Field(pattern=r"^[a-z0-9_]{1,64}$")], ...], Field(max_length=32)]
+
+
+@dataclass_transform(frozen_default=True)
+def strict_dataclass(*, kw_only: bool = False) -> Callable[[type[_T]], type[_T]]:
+    """Frozen, strictly validated dataclass. CI type checks without Pydantic, so the marker says what it returns."""
+    return cast(Callable[[type[_T]], type[_T]], dataclass(frozen=True, kw_only=kw_only, config=_STRICT))
 
 
 class ReviewConflict(Exception):
@@ -63,7 +71,7 @@ def require_uuid(value: str) -> None:
         raise InvalidReview("Expected a canonical UUID.") from exc
 
 
-@dataclass(frozen=True, config=_STRICT)
+@strict_dataclass()
 class Head:
     """A private snapshot of the native card and the ledger write precondition."""
 
@@ -84,7 +92,7 @@ class Head:
         return self.owner_id, self.workspace_id, self.artifact_id, self.ledger_id
 
 
-@dataclass(frozen=True, config=_STRICT)
+@strict_dataclass()
 class Source:
     """Fingerprint resolved from owner-visible Media before entering the ChaCha transaction."""
 
@@ -107,7 +115,7 @@ class Source:
         )
 
 
-@dataclass(frozen=True, config=_STRICT)
+@strict_dataclass()
 class Inputs:
     """Ordered dependencies including uncited documents and the verification policy."""
 
@@ -124,7 +132,7 @@ class Inputs:
         return canonical([asdict(s) for s in self.sources])
 
 
-@dataclass(frozen=True, config=_STRICT)
+@strict_dataclass()
 class Passage:
     """Supporting passage verified against the pinned text by the server, in Unicode code points."""
 
@@ -134,7 +142,7 @@ class Passage:
     passage_digest: Digest
 
 
-@dataclass(frozen=True, config=_STRICT)
+@strict_dataclass()
 class Finding:
     """One normalized whole-row assertion, or an explicit unchecked row."""
 
@@ -176,7 +184,7 @@ def validate_client_table(content: str, client: dict) -> None:
             raise ReviewUnavailable
 
 
-@dataclass(frozen=True, config=_STRICT)
+@strict_dataclass()
 class CheckedRun:
     """Internal boundary for a completed, verified Jobs attempt. This is never a request body."""
 

@@ -91,7 +91,8 @@ class ComparisonStore(OwnerStore):
         ).fetchone()
         if not row or row["schema_version"] != SCHEMA_VERSION or digest(row["body_json"]) != row["body_digest"]:
             raise ReviewConflict
-        return _MACHINE.validate_json(row["body_json"])
+        machine: Machine = _MACHINE.validate_json(row["body_json"])
+        return machine
 
     @staticmethod
     def _events(conn: Any, key: tuple[str, str, str], run_id: str | None) -> list[dict]:
@@ -109,7 +110,8 @@ class ComparisonStore(OwnerStore):
             f"SELECT view_json FROM workspace_comparison_versions WHERE {_KEY} AND revision=?",  # nosec B608 -- constant key.
             (*key, revision),
         ).fetchone()
-        return _VIEW.validate_json(row["view_json"])
+        view: View = _VIEW.validate_json(row["view_json"])
+        return view
 
     def _draft(self, conn: Any, base: Version, current: Manifest) -> tuple[tuple[str, str, str], Draft, list[dict]]:
         """Load the installed version only while all of its inputs still match."""

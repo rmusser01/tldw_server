@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, replace
-from dataclasses import dataclass as plain
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from typing import Annotated, Literal, get_args
 from uuid import uuid4
 
-from pydantic import AfterValidator, ConfigDict, Field
-from pydantic.dataclasses import dataclass
+from pydantic import AfterValidator, Field
 
-from .claim_ledger import Digest, Identifier, InvalidReview, Source, canonical, digest, require_uuid
+from .claim_ledger import Digest, Identifier, InvalidReview, Source, canonical, digest, require_uuid, strict_dataclass
 from .disagreements import (
     DIMENSIONS,
     DIRECTIONS,
@@ -29,7 +27,6 @@ from .disagreements import (
 
 SCHEMA_VERSION = 1  # A new version must still read the question and note of older runs, or reruns lose them.
 MAX_QUESTION = 1000
-_STRICT = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
 
 
 def _uuid(value: str) -> str:
@@ -52,7 +49,7 @@ SearchState = Literal["found", "no_position", "incomplete"]
 # What was asked
 
 
-@dataclass(frozen=True, config=_STRICT)
+@strict_dataclass()
 class Coverage:
     """Why a requested source is or is not part of the comparison."""
 
@@ -60,7 +57,7 @@ class Coverage:
     state: CoverageState
 
 
-@dataclass(frozen=True, config=_STRICT)
+@strict_dataclass()
 class Manifest:
     """Freshly resolved inputs in the requested order, including excluded sources. No source text."""
 
@@ -89,7 +86,7 @@ class Manifest:
         return digest(canonical(asdict(self.content())))
 
 
-@dataclass(frozen=True, config=_STRICT)
+@strict_dataclass()
 class Request:
     """One owner question about one selection. All of it goes into the replay fingerprint."""
 
@@ -109,7 +106,7 @@ class Request:
 # What the machine found
 
 
-@dataclass(frozen=True, config=_STRICT)
+@strict_dataclass()
 class Search:
     """How completely one source was searched. Only no_position means the source is silent."""
 
@@ -118,7 +115,7 @@ class Search:
     omitted: Annotated[int, Field(ge=0)] = 0
 
 
-@dataclass(frozen=True, config=_STRICT)
+@strict_dataclass()
 class Extraction:
     """Attributed positions with the search coverage needed to read their absence."""
 
@@ -127,7 +124,7 @@ class Extraction:
     wordings: Annotated[tuple[Wording, ...], Field(max_length=MAX_PAIRS)] = ()
 
 
-@dataclass(frozen=True, config=_STRICT)
+@strict_dataclass()
 class Group:
     """Positions shown together. Grouping is editorial and never means that every pair conflicts."""
 
@@ -136,7 +133,7 @@ class Group:
     dismissed: bool = False
 
 
-@dataclass(frozen=True, config=_STRICT)
+@strict_dataclass()
 class Machine:
     """One immutable run. A reviewer's correction never changes it."""
 
@@ -204,7 +201,7 @@ def first_view(request: Request, extraction: Extraction) -> Machine:
 # What the reviewer changed
 
 
-@dataclass(frozen=True, config=_STRICT)
+@strict_dataclass()
 class Note:
     """What the owner says would settle the question. A generated suggestion never goes here."""
 
@@ -212,7 +209,7 @@ class Note:
     actor: str
 
 
-@dataclass(frozen=True, config=_STRICT)
+@strict_dataclass()
 class View:
     """The reviewer's current groups, label corrections and note."""
 
@@ -221,17 +218,17 @@ class View:
     note: Note | None = None
 
 
-@dataclass(frozen=True, kw_only=True, config=_STRICT)
+@strict_dataclass(kw_only=True)
 class _Edit:
     operation_id: Uuid
 
 
-@dataclass(frozen=True, kw_only=True, config=_STRICT)
+@strict_dataclass(kw_only=True)
 class _Explained(_Edit):
     reason: Reason
 
 
-@dataclass(frozen=True, kw_only=True, config=_STRICT)
+@strict_dataclass(kw_only=True)
 class Split(_Explained):
     """Replace one group with two or more that together hold the same positions."""
 
@@ -240,7 +237,7 @@ class Split(_Explained):
     parts: Annotated[tuple[tuple[str, ...], ...], Field(min_length=2)]
 
 
-@dataclass(frozen=True, kw_only=True, config=_STRICT)
+@strict_dataclass(kw_only=True)
 class Merge(_Explained):
     """Replace two or more groups with one."""
 
@@ -248,7 +245,7 @@ class Merge(_Explained):
     group_ids: Annotated[tuple[str, ...], Field(min_length=2)]
 
 
-@dataclass(frozen=True, kw_only=True, config=_STRICT)
+@strict_dataclass(kw_only=True)
 class Relabel(_Explained):
     """Give one pair a reviewer label. The machine's label, tags and unknowns stay beside it."""
 
@@ -257,7 +254,7 @@ class Relabel(_Explained):
     label: Label
 
 
-@dataclass(frozen=True, kw_only=True, config=_STRICT)
+@strict_dataclass(kw_only=True)
 class Dismiss(_Explained):
     """Hide one group."""
 
@@ -265,7 +262,7 @@ class Dismiss(_Explained):
     group_id: str
 
 
-@dataclass(frozen=True, kw_only=True, config=_STRICT)
+@strict_dataclass(kw_only=True)
 class Undo(_Explained):
     """Take back the latest edit still in effect by adding a new version."""
 
@@ -273,7 +270,7 @@ class Undo(_Explained):
     event_id: str
 
 
-@dataclass(frozen=True, kw_only=True, config=_STRICT)
+@strict_dataclass(kw_only=True)
 class SettlementNote(_Edit):
     """Replace the owner's note about what would settle the question. A blank text removes it."""
 
@@ -321,7 +318,7 @@ def correct(machine: Machine, view: View, edit: Edit, actor: str) -> View:
 # Addresses and outcomes
 
 
-@plain(frozen=True)
+@dataclass(frozen=True)
 class Version:
     """The exact revision a caller saw."""
 
@@ -330,7 +327,7 @@ class Version:
     revision: int
 
 
-@plain(frozen=True)
+@dataclass(frozen=True)
 class Draft(Version):
     """One readable version with the machine's result beside the reviewer's view."""
 
@@ -356,7 +353,7 @@ class Draft(Version):
         return Undo(event_id=event_id, operation_id=operation_id, reason=reason)
 
 
-@plain(frozen=True)
+@dataclass(frozen=True)
 class Asked(Version):
     """What the owner asked for, with nothing taken from a source. A closed one was readable once."""
 
@@ -365,7 +362,7 @@ class Asked(Version):
     pending_operation_id: str | None
 
 
-@plain(frozen=True)
+@dataclass(frozen=True)
 class PositionRef(Version):
     """Positions a later brief may cite. Holding one grants no approval."""
 
@@ -373,7 +370,7 @@ class PositionRef(Version):
     position_ids: tuple[str, ...]
 
 
-@plain(frozen=True)
+@dataclass(frozen=True)
 class Receipt:
     """The committed result of one operation. An exact retry returns the same one."""
 
@@ -382,7 +379,7 @@ class Receipt:
     run_id: str
 
 
-@plain(frozen=True)
+@dataclass(frozen=True)
 class Attempt:
     """The Jobs lease that produced a result."""
 
@@ -391,14 +388,14 @@ class Attempt:
     completion_digest: str
 
 
-@plain(frozen=True)
+@dataclass(frozen=True)
 class Completion(Attempt):
     """A finished attempt and the exact staged result it may install."""
 
     candidate_digest: str
 
 
-@plain(frozen=True)
+@dataclass(frozen=True)
 class Reservation(Version):
     """One recorded owner request. The revision is the one its result may replace."""
 

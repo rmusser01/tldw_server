@@ -27,9 +27,10 @@ _EDIT: TypeAdapter[Edit] = TypeAdapter(Annotated[Edit, Field(discriminator="kind
 def _edit(value: Any) -> Edit:
     """Read an edit as JSON, because its strict tuples refuse a parsed list."""
     try:
-        return _EDIT.validate_json(json.dumps(value))
+        edit: Edit = _EDIT.validate_json(json.dumps(value))
     except ValidationError:
         raise ValueError("Unknown or incomplete edit.") from None
+    return edit
 
 
 class Selection(BaseModel):
