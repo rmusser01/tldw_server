@@ -8,6 +8,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+from tldw_Server_API.app.core.config import loaded_config_data
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Streaming_Unified as streaming
 from tldw_Server_API.app.core.Persona import live_stt, turn_transcriber
 
@@ -39,6 +40,9 @@ def recognition(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest)
     transcriber = live_stt.create_persona_live_stt_transcriber(
         voice_runtime={"stt_model": request.param, "enable_vad": False},
     )
+    # The first Parakeet decode loads the whole app config. Load it here, so a
+    # stall there does not count against collect()'s two seconds.
+    loaded_config_data.get("STT-Settings")
     transcriber.initialize()
     yield transcriber, now, calls, phrase
     transcriber.cleanup()
