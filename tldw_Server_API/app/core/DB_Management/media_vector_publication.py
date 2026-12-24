@@ -15,8 +15,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 from uuid import uuid4
 
-from loguru import logger
-
 from .chroma_storage_errors import ChromaStorageError
 from .db_path_utils import DatabasePaths
 from .media_vector_proof import (
@@ -265,10 +263,31 @@ def _snapshot(db: sqlite3.Connection, target: Any, candidate: VectorCandidate) -
         db.execute("INSERT INTO pending VALUES (?,?,?)", (target.name, media_id, str(target.id)))
 
 
-def _arm_deletion(db: sqlite3.Connection, target: Any, media_id: int) -> None:
-    """Record a deletion with nothing to put back, so recovery in either release finishes it."""
+def _advance_head(
+    db: sqlite3.Connection, candidate: VectorCandidate, tombstone: bool, fingerprint: str, deletion_revision: str | None
+) -> None:
+    """Name the item's latest generation, inside the caller's transaction."""
+    media_id, generation = candidate.media_id, candidate.generation
+    db.execute("UPDATE sequence SET value=MAX(value, ?)", (generation,))
+    db.execute("INSERT OR REPLACE INTO published VALUES (?,?,?)", (media_id, generation, len(candidate.texts)))
+    db.execute(
+        "INSERT OR REPLACE INTO published_detail VALUES (?,?,?,?,?)",
+        (media_id, generation, fingerprint, tombstone, deletion_revision),
+    )
+
+
+def _arm_deletion(
+    db: sqlite3.Connection, target: Any, candidate: VectorCandidate, fingerprint: str, deletion_revision: str | None
+) -> None:
+    """Record a deletion with nothing to put back, so recovery in either release finishes it.
+
+    It is never undone, so its tombstone is written here: a caller that dies may never retry,
+    and late work must stay fenced. Readers refuse the head until the undo record is retired.
+    """
+    media_id = candidate.media_id
     with db:
         db.execute("BEGIN IMMEDIATE")
+        _advance_head(db, candidate, True, fingerprint, deletion_revision)
         # Its rows are about to go and will never be restored.
         db.execute("DELETE FROM media_vector_proof WHERE media=?", (media_id,))
         db.execute("INSERT INTO pending_detail VALUES (?,0,0)", (media_id,))
@@ -412,12 +431,7 @@ def _commit(
     """Advance the publication head and retire undo in one journal transaction."""
     media_id, generation = candidate.media_id, candidate.generation
     with db:
-        db.execute("UPDATE sequence SET value=MAX(value, ?)", (generation,))
-        db.execute("INSERT OR REPLACE INTO published VALUES (?,?,?)", (media_id, generation, len(candidate.texts)))
-        db.execute(
-            "INSERT OR REPLACE INTO published_detail VALUES (?,?,?,?,?)",
-            (media_id, generation, fingerprint, tombstone, deletion_revision),
-        )
+        _advance_head(db, candidate, tombstone, fingerprint, deletion_revision)
         db.execute("DELETE FROM media_vector_proof WHERE media=?", (media_id,))
         if proof and proof.valid:
             db.execute("INSERT INTO media_vector_proof VALUES (?,?)", (media_id, json.dumps(asdict(proof))))
@@ -490,7 +504,7 @@ def _publish(
         # The manager may have recreated an empty, wrong-dimension collection.
         collection = target
         if tombstone:
-            _arm_deletion(db, target, media_id)
+            _arm_deletion(db, target, candidate, fingerprint, deletion_revision)
             armed = True
             _remove_rows(target, media_id)
             return
@@ -531,6 +545,8 @@ def _publish(
                 (media_id, generation, fingerprint),
             ).fetchone()
             pending = db.execute("SELECT 1 FROM pending").fetchone()
+            if tombstone and pending:
+                committed = None  # Arming already wrote the head. The rows may still be there.
             if not committed and pending:
                 _restore(db, collection, media_id)
             elif not committed or pending:
@@ -539,15 +555,6 @@ def _publish(
             manager.require_media_recovery()
             raise
         if not committed:
-            if tombstone:
-                # The rows are gone. Without a fence a late writer could bring the item back, and
-                # not every caller retries. The first error stays the one the caller sees.
-                try:
-                    _commit(
-                        db, candidate, None, tombstone=True, fingerprint=fingerprint, deletion_revision=deletion_revision
-                    )
-                except Exception as exc:  # noqa: BLE001 - reported below; the original error is raised.
-                    logger.warning("Deletion finished but its fence was not recorded ({})", type(exc).__name__)
             raise
     return proof
 

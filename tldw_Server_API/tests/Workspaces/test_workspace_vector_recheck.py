@@ -4,6 +4,7 @@ import asyncio
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
+from functools import partial
 from shutil import copyfile
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
@@ -479,7 +480,10 @@ def test_locked_journal_sends_a_later_pass_through_the_guard(published, storage,
 
         def read_until_released(*args, **kwargs):
             try:
-                return read(*args, **kwargs)
+                with monkeypatch.context() as impatient:
+                    # SQLite's default wait only delays the same refusal.
+                    impatient.setattr(sqlite3, "connect", partial(sqlite3.connect, timeout=0))
+                    return read(*args, **kwargs)
             except sqlite3.OperationalError as exc:
                 refused.append(str(exc))
                 writer.execute("ROLLBACK")

@@ -423,7 +423,7 @@ async def test_existing_legacy_only_and_owner_isolation():
 
 @pytest.mark.unit
 @pytest.mark.parametrize("failure", ["exception", "incomplete"])
-async def test_partial_failure_is_reported_and_retried(monkeypatch, failure):
+async def test_partial_failure_is_reported_finished_and_fenced(monkeypatch, failure):
     with _media() as db:
         ids = [_add(db, name) for name in ("one", "two")]
         for mid in ids:
@@ -454,7 +454,7 @@ async def test_partial_failure_is_reported_and_retried(monkeypatch, failure):
         finally:
             logger.remove(sink)
         assert any(_SHARED in line for line in warnings)
-        # Undoing a failed deletion finishes it, and the fence is recorded with it.
+        # Undoing a failed deletion finishes it, and its fence was recorded before it began.
         assert shared.count() == 0 and legacy.count() == 0
         assert _tombstones(manager) == ids
         assert await vc.compact_once(_OWNER) == 0

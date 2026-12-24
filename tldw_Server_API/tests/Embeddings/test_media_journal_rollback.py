@@ -128,3 +128,19 @@ def test_either_release_recovers_the_other_ones_interrupted_write(config, previo
     assert stored(config) == ["fact"]
     write(journal, config, "new", proven=True)
     assert set(journal.read_proofs("43", [1], config=config)) == {1}
+
+
+def test_the_previous_release_finishes_a_deletion_and_keeps_its_fence(config, previous, monkeypatch):
+    write(journal, config, "trashed", proven=True)
+    late = journal.reserve_media_generation("43", config)
+    with ChromaDBManager("43", config) as manager, monkeypatch.context() as fault:
+        lost = OSError("lost")
+        fault.setattr(journal, "_remove_rows", lambda *a: (_ for _ in ()).throw(lost))
+        fault.setattr(journal, "_restore", lambda *a: (_ for _ in ()).throw(lost))
+        with pytest.raises(OSError, match="lost"):
+            journal.delete_media_generation(manager, 1)
+    with previous as old:
+        assert stored(config) == []
+        with pytest.raises(old.MediaGenerationSuperseded):
+            write(old, config, "late", generation=late)
+    assert journal.read_publication_state("43", [1], base=config["USER_DB_BASE_DIR"])[0] == {1: (late + 1, True)}
