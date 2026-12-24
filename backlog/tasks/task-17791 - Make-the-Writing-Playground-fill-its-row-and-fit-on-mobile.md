@@ -45,12 +45,19 @@ Tests: baseline on origin/dev 541 tests, 0 failed. Final code 550 tests, 1 timeo
 Not checked: Firefox and Safari; a real server; full tsc; the annotation column with real annotations in a browser (its classes were measured in the real editor row). The extension route uses a plain page shell, not a flex row, and was read, not run.
 
 ADR required: no. Layout fix with no change to storage, APIs or shared contracts. Bandit: TSX only, no Python scan.
+Added after this task was first closed, from the last review rounds (six in all, three with each of two Fable reviewers; the final verdict was ready to merge with nothing open but this note):
+- Picking another session during a pending request is refused with a message, and the drawer stays open. Picking the active one closes it.
+- Narrowing the window closes the session list when a session is active, and widening it restores the list as it was. The hook now owns the layout mode, and the shell takes it as a prop.
+- In the drawer, picking the active scene goes to it and no longer deselects it. Trade-off: on narrow screens the way back to the session draft is a chapter or "All Projects". The pinned sidebar still deselects on click.
+- Manuscript project rows and "All Projects" are real buttons, and both panel toggles report aria-expanded.
+
+Results on the final code (b3704e6e06d): 557 WritingPlayground tests in 79 files, 0 failed, so the earlier timeout did not repeat. Shared UI lint gate: 0 failures. The Chromium measurements were repeated and match the earlier ones; at 1280, 820 and 1280 px the list was pinned, closed without a drawer, and pinned again.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-The Writing Playground now fills its row on desktop and fits a 390 px phone, with Generate, Settings and every preset reachable. All findings from two Fable reviews are fixed, including the phone session drawer, preset scrolling, top-bar wrapping and the annotation column. Measured in Chromium before and after; no new test failures against origin/dev.
+The Writing Playground now fills its row on desktop and fits a 390 px phone, with Generate, Settings and every preset reachable. All findings from six Fable review rounds are fixed, including the phone session drawer, window resizing, preset scrolling, top-bar wrapping, keyboard access to manuscript projects and the annotation column. Measured in Chromium before and after; all 557 WritingPlayground tests pass.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
