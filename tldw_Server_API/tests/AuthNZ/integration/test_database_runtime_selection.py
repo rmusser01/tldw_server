@@ -21,7 +21,11 @@ def _runtime_env(tmp_path, database_url, *, backend=None, mode="single_user"):
     env = {
         "PATH": os.environ.get("PATH", ""),
         "HOME": str(tmp_path),
-        "PYTHONPATH": str(REPO_ROOT),
+        "PYTHONPATH": os.pathsep.join(
+            str(path) for path in (
+                REPO_ROOT, REPO_ROOT / "packages/tldw_profile_core/src", REPO_ROOT / "apps/mcp-unified/src",
+            )
+        ),
         "TLDW_CONFIG_DIR": str(config_dir),
         "TLDW_ENV_FILE": str(env_file),
         "TLDW_ENV_FILE_EXCLUSIVE": "1",

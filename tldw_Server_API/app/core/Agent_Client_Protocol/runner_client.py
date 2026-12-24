@@ -35,6 +35,7 @@ from tldw_Server_API.app.core.Agent_Client_Protocol.stdio_client import (
     ACPResponseError,
     ACPStdioClient,
 )
+from tldw_Server_API.app.core.AuthNZ.database import await_cancellation_safe_cleanup
 from tldw_Server_API.app.services.acp_runtime_policy_service import (
     ACPRuntimePolicyService,
     ACPRuntimePolicySnapshot,
@@ -434,6 +435,7 @@ class ACPRuntimePolicySupportMixin:
     _runtime_policy_refresh_tasks: dict[str, asyncio.Task[ACPRuntimePolicySnapshot | None]]
     _runtime_policy_refresh_lock: asyncio.Lock
     _ws_registry: dict[str, SessionWebSocketRegistry]
+    _ws_registry_lock: asyncio.Lock
     _runtime_policy_log_label: str
 
     def get_active_attempt_snapshot(self, session_id: str) -> dict[str, Any] | None:
@@ -612,7 +614,7 @@ class ACPRuntimePolicySupportMixin:
 
         async def _build() -> ACPRuntimePolicySnapshot | None:
             store = session_store or await self._get_acp_session_store()
-            record = session_record or await store.get_session(session_id)
+            record = session_record or await store.get_session_metadata(session_id)
             if record is None:
                 return None
             # Age from the start of resolution, not a later DB write by this or another worker.
@@ -674,7 +676,7 @@ class ACPRuntimePolicySupportMixin:
         force_refresh: bool = False,
     ) -> ACPRuntimePolicySnapshot | None:
         store = await self._get_acp_session_store()
-        record = await store.get_session(session_id)
+        record = await store.get_session_metadata(session_id)
         if record is None:
             return None
 
@@ -1302,9 +1304,10 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
             operation.task = asyncio.create_task(self._run_prompt_rpc(session_id, operation, wire_prompt))
             operation.task.add_done_callback(self._observe_prompt_rpc)
             try:
-                if self._client.rpc_timeout_sec > 0:
+                rpc_timeout = self._client.rpc_timeout_sec
+                if rpc_timeout is not None and rpc_timeout > 0:
                     response = await asyncio.wait_for(
-                        asyncio.shield(operation.task), timeout=self._client.rpc_timeout_sec,
+                        asyncio.shield(operation.task), timeout=rpc_timeout,
                     )
                 else:
                     response = await asyncio.shield(operation.task)
@@ -1946,7 +1949,9 @@ async def get_runner_client() -> ACPRunnerClient:
             try:
                 await candidate.start()
             except BaseException:
-                await candidate.shutdown()
+                # Cancellation while joining callbacks must not release the
+                # singleton lock before the failed process has been reaped.
+                await await_cancellation_safe_cleanup(candidate.shutdown())
                 raise
             _runner_client = candidate
         return _runner_client

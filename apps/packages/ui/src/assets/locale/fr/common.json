@@ -1006,5 +1006,12 @@
     "failed": "Nous n’avons pas pu confirmer la suite de la réponse. Votre échange d’origine et votre brouillon sont conservés. Rechargez ce chat et vérifiez si la réponse a été enregistrée avant de réessayer."
   },
   "saveToNotesUnavailable": "Les Notes ne sont pas disponibles sur ce serveur.",
-  "openNote": "Ouvrir la note"
+  "openNote": "Ouvrir la note",
+  "active": "Active",
+  "all": "All",
+  "archived": "Archived",
+  "filter": "Filter",
+  "paused": "Paused",
+  "remove": "Remove",
+  "resume": "Resume"
 }
