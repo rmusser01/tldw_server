@@ -207,8 +207,9 @@ def compare(left: Position, right: Position, wording: Wording | None = None) -> 
             unknown.append(name)  # mW and MW are a billion apart, but "Percent" is only a spelling.
         elif a != NOT_APPLICABLE:
             alike = True
-    # If the texts share no stated detail, nothing shows that both findings are about the same thing.
-    blocked = bool(unknown or (left_out and not alike))
+    # If the texts share no stated detail, nothing shows that both findings are about the same thing. That holds
+    # too when a verdict settled every detail that a single source states.
+    blocked = bool(unknown or not alike)
     opposite = _opposite(left, right)
     if left.source_id == right.source_id:
         reason = "same_source"
@@ -229,7 +230,8 @@ def compare(left: Position, right: Position, wording: Wording | None = None) -> 
         label=classify(
             grounded=reason not in {"same_source", "different_question", "unsupported"},
             differences=tags,
-            unknown=missing if blocked else (),
+            # With no common ground and nothing left to ask, what is unknown is whether the two belong together.
+            unknown=(missing or ("subject",)) if blocked else (),
             opposite=opposite,
         ),
         tags=tags,

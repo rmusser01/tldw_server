@@ -33,6 +33,17 @@ class InvalidReview(ValueError):
     """A server finding or proposed transition violates the review contract."""
 
 
+class CannotCheck(InvalidReview):
+    """The saved table or its selected sources are outside what a recheck can take.
+
+    The owner sees the code, so it is a fixed word and never holds text from a source.
+    """
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
 def canonical(value: Any) -> str:
     """Stable encoding for replay fingerprints and private reference lists."""
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)

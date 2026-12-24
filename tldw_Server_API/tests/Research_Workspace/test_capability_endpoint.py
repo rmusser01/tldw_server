@@ -57,7 +57,7 @@ async def test_research_workspace_capabilities_endpoint_returns_user_scoped_payl
 
     seen: dict[str, Any] = {}
 
-    async def fake_collect_research_workspace_capabilities(*, user_id: int | str | None = None):
+    async def fake_collect_research_workspace_capabilities(*, user_id: int | str | None = None, jobs_worker_enabled: bool):
         seen["user_id"] = user_id
         return build_research_workspace_capabilities(
             aggregate_health={
@@ -81,6 +81,28 @@ async def test_research_workspace_capabilities_endpoint_returns_user_scoped_payl
     assert result.capabilities["chat"].mode == "warn"
     assert result.capabilities["chat"].reason_code == "rag_degraded"
     assert "api_key" not in result.model_dump_json()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("env", "running"),
+    [({}, True), ({"RESEARCH_WORKSPACE_OUTPUT_JOBS_WORKER_ENABLED": "false"}, False), ({"TLDW_WORKERS_SIDECAR_MODE": "1"}, False)],
+    ids=["unset", "off", "sidecar"],
+)
+async def test_capabilities_report_the_worker_as_startup_decides_it(monkeypatch, env, running):
+    """An unset variable starts the worker, so it must not be reported as off."""
+    from tldw_Server_API.app.api.v1.endpoints import research_workspace
+
+    for name in ("RESEARCH_WORKSPACE_OUTPUT_JOBS_WORKER_ENABLED", "TLDW_WORKERS_SIDECAR_MODE"):
+        monkeypatch.setenv(name, env[name]) if name in env else monkeypatch.delenv(name, raising=False)
+    seen: dict[str, Any] = {}
+
+    async def collect(**options: Any):
+        seen.update(options)
+
+    monkeypatch.setattr(research_workspace._capabilities, "collect_research_workspace_capabilities", collect)
+    await research_workspace.research_workspace_capabilities(current_user=SimpleNamespace(id=42))
+    assert seen["jobs_worker_enabled"] is running
 
 
 def test_openapi_contains_research_workspace_capabilities_path():

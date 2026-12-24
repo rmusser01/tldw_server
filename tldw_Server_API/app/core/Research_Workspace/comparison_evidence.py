@@ -110,14 +110,20 @@ _SAME = (
     "weekday and a date, or if one finding does not give the detail anywhere. Return only JSON with one key for each "
     "detail in compare and same, different or unclear as its value."
 )
-# Ways a model says a value is missing. Treating one as a value would make two gaps look like a match.
+# Ways a model says a value is missing. Treating one as a value would make two gaps look like a match. Only a whole
+# phrase counts, because "none of the control group" is a value. A phrase that is not listed here has no quote in the
+# excerpt, so it ends up unconfirmed.
 _BLANK = r"[\s\-–—−_.…?/*()\[\]\"']*"
-_MISSING = re.compile(
-    rf"{_BLANK}(?:(?:unknown|unspecified|unstated|unreported|unclear|undisclosed|none|nil|null|n[./]\s?a)\b.*|na{_BLANK})?"
-    r"|.*\b(?:not|never|isn't|aren't)\b(?:\s\w+)?\s(?:specified|stated|reported|mentioned|given|provided|available"
-    r"|described|disclosed|defined|indicated|noted|known|clear|applicable|relevant)\b.*",
-    re.IGNORECASE,
+_DETAIL = rf"(?:{'|'.join(DIMENSIONS)}|value|detail|information|it|this)"
+_MISSING_PHRASE = (
+    r"(?:unknown|unspecified|unstated|unreported|unclear|undisclosed|none|nil|null|n[./]?\s?a"
+    rf"|(?:(?:the\s)?{_DETAIL}\s)?(?:(?:is|was|are|were)\s)?(?:not|never|isn't|aren't|wasn't|none|no(?:\s{_DETAIL})?)"
+    r"(?:\s\w+ly)?\s(?:specified|stated|reported|mentioned|given|provided|available|described|disclosed|defined"
+    r"|indicated|noted|known|clear|applicable|relevant))"
+    r"(?:\s(?:in|by|for|from|within)\s(?:(?:the|this)\s)?(?:excerpt|text|document|source|passage|finding|article|report"
+    r"|study))?"
 )
+_MISSING = re.compile(rf"{_BLANK}(?:{_MISSING_PHRASE}{_BLANK})*", re.IGNORECASE)
 # "Dropout was not reported" is a limitation, so only a bare placeholder counts as missing there.
 _NO_LIMITATION = re.compile(
     rf"{_BLANK}(?:(?:unknown|none|nil|null|n[./]?\s?a|unspecified|unstated)|(?:none|not)\s(?:specified|stated|reported"
@@ -360,11 +366,12 @@ def _anchored_scope(
         if getattr(asked, name) == NOT_APPLICABLE:
             values[name] = NOT_APPLICABLE
             continue
+        # An answer in another shape says nothing about the source. It must not read as "the source leaves this out".
         answer = entry.get(name)
-        said, quote = (answer.get("value"), answer.get("quote")) if isinstance(answer, dict) else (None, None)
+        said, quote = (answer.get("value", ...), answer.get("quote")) if isinstance(answer, dict) else (..., None)
         value = _known(said)
         if value is None:
-            missing = said is None or (isinstance(said, str) and _MISSING.fullmatch(_clean(said)))
+            missing = said is None or (isinstance(said, str) and len(said) <= 200)
             gaps[name] = ("not_stated" if whole else "not_checked") if missing else "not_confirmed"
             continue
         places = _places(shown, start, quote)

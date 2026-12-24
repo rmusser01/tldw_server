@@ -5,7 +5,7 @@ import math
 import os
 import shutil
 import sqlite3
-import subprocess
+import subprocess  # nosec B404 - runs only pg_dump and pg_restore, without a shell
 import tempfile
 import time
 import urllib.parse

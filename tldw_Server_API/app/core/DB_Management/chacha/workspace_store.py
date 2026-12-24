@@ -1671,6 +1671,28 @@ class WorkspaceStore:
             conn.execute("DELETE FROM workspace_artifact_versions WHERE workspace_id = ?", (workspace_id,))
             conn.execute("DELETE FROM workspaces WHERE id = ? AND client_id = ?", (workspace_id, self._ctx.client_id))
 
+    def owned_workspace_ids(self) -> list[str]:
+        """Every workspace an account erasure would remove, including deleted ones and unfinished clones."""
+        rows = self._ctx.execute_query(
+            "SELECT id FROM workspaces WHERE client_id = ? ORDER BY id", (self._ctx.client_id,), read_only=True
+        ).fetchall()
+        return [row["id"] for row in rows]
+
+    def erase_owned_workspaces(self) -> list[str]:
+        """Permanently delete this owner's workspaces with every private child. A failed run can be repeated."""
+        # A reserved clone is hidden from ordinary deletion. Without its reservation the copy job cannot finish it.
+        with self._ctx.transaction() as conn:
+            conn.execute(
+                "UPDATE workspaces SET system_operation_id = NULL, system_operation_kind = NULL, "
+                "system_operation_state = NULL, system_request_fingerprint = NULL "
+                "WHERE client_id = ? AND system_operation_state IS NOT NULL",
+                (self._ctx.client_id,),
+            )
+        owned = self.owned_workspace_ids()
+        for workspace_id in owned:
+            self.hard_delete_workspace(workspace_id)
+        return owned
+
     @staticmethod
     def _normalize_workspace_source_saved_view_name(name: str) -> tuple[str, str]:
         """Return the trimmed display name and Python NFKC/casefold key."""

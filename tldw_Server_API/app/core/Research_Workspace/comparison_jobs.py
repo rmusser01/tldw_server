@@ -27,9 +27,14 @@ RECOVERED = ("completed", *_ENDED)
 LEASE_CHECK_SECONDS = 5
 
 
-def require_enabled() -> None:
+def enabled() -> bool:
     """The whole service stays off until its release checks pass. Off also means nothing runs or installs."""
-    if not env_flag_enabled(SWITCH):
+    return env_flag_enabled(SWITCH)
+
+
+def require_enabled() -> None:
+    """Answer like a server without comparisons."""
+    if not enabled():
         raise ReviewUnavailable
 
 

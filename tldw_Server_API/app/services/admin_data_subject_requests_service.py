@@ -4,8 +4,9 @@ import asyncio
 import hashlib
 import json
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException, status
 from loguru import logger
@@ -16,14 +17,21 @@ from tldw_Server_API.app.core.AuthNZ.repos.data_subject_requests_repo import (
     DataSubjectRequestConflict,
 )
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.chacha.workspace_chat_startup_privacy import (
     count_workspace_chat_startup_messages,
     erase_workspace_chat_startup_chats,
     has_workspace_chat_startup_receipts,
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import configure_sqlite_connection
+from tldw_Server_API.app.core.Sharing.workspace_deletion_hook import on_workspace_deleted
 from tldw_Server_API.app.services import admin_scope_service
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.DB_Management.chacha.workspace_store import WorkspaceStore
 
 _CATEGORY_DEFS: tuple[dict[str, str], ...] = (
     {"key": "media_records", "label": "Media records"},
@@ -31,6 +39,7 @@ _CATEGORY_DEFS: tuple[dict[str, str], ...] = (
     {"key": "notes", "label": "Notes"},
     {"key": "audit_events", "label": "Audit log events"},
     {"key": "embeddings", "label": "Vector embeddings"},
+    {"key": "workspaces", "label": "Research workspaces"},
 )
 _SUPPORTED_CATEGORY_KEYS = {entry["key"] for entry in _CATEGORY_DEFS}
 _UNSUPPORTED_CATEGORY_KEYS: set[str] = set()
@@ -289,6 +298,20 @@ async def _count_audit_events(user_id: int) -> int:
     return await _sqlite_count(path, "SELECT COUNT(*) FROM audit_events")
 
 
+async def _count_workspaces(user_id: int) -> int:
+    """Count deleted workspaces too, because they are kept with their private reviews until erased."""
+    if _notes_content_backend_is_postgres():
+        try:
+            return len(await asyncio.to_thread(_with_owner_workspaces, user_id, lambda store: store.owned_workspace_ids()))
+        except Exception as exc:  # noqa: BLE001 - every store failure means the same to a preview
+            raise DataSubjectRequestCoverageUnavailableError("DSR workspace store unavailable") from exc
+    path = DatabasePaths.get_chacha_db_path(user_id)
+    # A library that was not opened since workspaces exist has no such table and nothing to erase.
+    if not await _sqlite_count(path, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'workspaces'"):
+        return 0
+    return await _sqlite_count(path, "SELECT COUNT(*) FROM workspaces WHERE client_id = ?", (str(user_id),))
+
+
 async def _build_summary_for_user(
     *,
     user_id: int,
@@ -300,6 +323,7 @@ async def _build_summary_for_user(
         "notes": _count_notes,
         "audit_events": _count_audit_events,
         "embeddings": _count_embeddings,
+        "workspaces": _count_workspaces,
     }
     selected_entries = [entry for entry in _CATEGORY_DEFS if entry["key"] in selected_categories]
     counts = await asyncio.gather(*(counters[entry["key"]](user_id) for entry in selected_entries))
@@ -592,6 +616,32 @@ async def _erase_notes(user_id: int) -> int:
     return int(result.deleted_notes)
 
 
+def _with_owner_workspaces(user_id: int, action: Callable[[WorkspaceStore], list[str]]) -> list[str]:
+    """Run one action as the workspaces' owner. The signed-in administrator owns none of them."""
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+
+    with scoped_context(user_id=user_id, is_admin=False), chacha_operation(independent=True):
+        db = CharactersRAGDB(
+            db_path=str(DatabasePaths.get_chacha_db_path(user_id)),
+            client_id=str(user_id),
+            require_existing_sqlite=True,
+        )
+        try:
+            return action(db.workspace_store)
+        finally:
+            db.close_all_connections() if db.backend_type == BackendType.SQLITE else db.close_connection()
+
+
+async def _erase_workspaces(user_id: int) -> int:
+    """Remove the subject's workspaces with their private reviews and comparisons, then end their shares."""
+    if not _notes_content_backend_is_postgres() and not DatabasePaths.get_chacha_db_path(user_id).exists():
+        return 0
+    erased = await asyncio.to_thread(_with_owner_workspaces, user_id, lambda store: store.erase_owned_workspaces())
+    for workspace_id in erased:
+        await on_workspace_deleted(workspace_id, user_id)
+    return len(erased)
+
+
 async def _erase_embeddings(user_id: int) -> int:
     """Delete all ChromaDB collections for a user, returning total embedding count erased.
 
@@ -681,6 +731,7 @@ _ERASURE_HANDLERS: dict[str, Any] = {
     "notes": _erase_notes,
     "embeddings": _erase_embeddings,
     "audit_events": _erase_audit_events,
+    "workspaces": _erase_workspaces,
 }
 
 

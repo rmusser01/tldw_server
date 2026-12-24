@@ -8,9 +8,12 @@ from uuid import uuid4
 
 import pytest
 
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
-from tldw_Server_API.tests.DB_Management.test_postgres_nonowner_runtime import migrated_runtime  # noqa: F401 -- pytest fixture
+from tldw_Server_API.tests.DB_Management.test_postgres_nonowner_runtime import (
+    migrated_runtime,  # noqa: F401 -- pytest fixture
+)
 
 pytest_plugins = ["tldw_Server_API.tests._plugins.postgres"]
 
@@ -441,3 +444,31 @@ def test_inconsistent_or_incomplete_checks_cannot_authorize_approval(library):
     library.workspace_store.update_workspace_artifact(*SCOPE, {"version_metadata": bad}, expected_version=1)
     with pytest.raises(ReviewUnavailable):
         store.enroll(*SCOPE, "table:v2")
+
+
+def test_account_erasure_removes_every_owned_workspace_and_nobody_elses(library):
+    """Deleted workspaces and unfinished clones are kept data too, with the private reviews inside them."""
+    native = library.workspace_store
+    _run(native.claim_reviews)
+    native.upsert_workspace("deleted", "Deleted")
+    native.delete_workspace("deleted", native.get_workspace("deleted")["version"])
+    clone = {"operation_id": "op", "request_fingerprint": "f", "description": None, "workspace_profile": "research"}
+    native.reserve_clone_target(workspace_id="staged", name="Staged", **clone)
+    native.reserve_clone_target(workspace_id="dropped", name="Dropped", **clone)
+    native.discard_clone_target(workspace_id="dropped", operation_id="op")
+    with _scope(202):
+        shared = library.backend if library.backend_type == BackendType.POSTGRESQL else None
+        other = CharactersRAGDB(library.db_path, "202", backend=shared)
+        other.workspace_store.upsert_workspace("foreign", "Theirs")
+    owned = ["deleted", "dropped", "real", "staged"]
+    assert native.owned_workspace_ids() == owned
+
+    assert native.erase_owned_workspaces() == owned
+
+    with library.transaction() as conn:
+        for table in TABLES:
+            assert conn.execute(f"SELECT COUNT(*) AS n FROM workspace_claim_{table}").fetchone()["n"] == 0  # nosec B608
+    with _scope(202):
+        assert [row["id"] for row in other.workspace_store.list_workspaces()] == ["foreign"]
+        other.close_connection()
+    assert native.erase_owned_workspaces() == native.owned_workspace_ids() == []

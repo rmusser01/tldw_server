@@ -96,11 +96,20 @@ class ComparisonStore(OwnerStore):
     @staticmethod
     def _events(conn: Any, key: tuple[str, str, str], run_id: str | None) -> list[dict]:
         rows = conn.execute(
-            f"""SELECT revision, event_id, kind, target_event_id, edit_json, view_json, actor, created_at
+            f"""SELECT revision, event_id, kind, target_event_id, edit_json, actor, created_at
                 FROM workspace_comparison_versions WHERE {_KEY} AND run_id=? ORDER BY revision""",  # nosec B608 -- constant key.
             (*key, run_id),
         ).fetchall()
         return [dict(row) for row in rows]
+
+    @staticmethod
+    def _view(conn: Any, key: tuple[str, str, str], revision: int) -> View:
+        """Every version stores a whole view, so read only the one that is needed."""
+        row = conn.execute(
+            f"SELECT view_json FROM workspace_comparison_versions WHERE {_KEY} AND revision=?",  # nosec B608 -- constant key.
+            (*key, revision),
+        ).fetchone()
+        return _VIEW.validate_json(row["view_json"])
 
     def _draft(self, conn: Any, base: Version, current: Manifest) -> tuple[tuple[str, str, str], Draft, list[dict]]:
         """Load the installed version only while all of its inputs still match."""
@@ -120,7 +129,7 @@ class ComparisonStore(OwnerStore):
             head["revision"],
             head["run_id"],
             machine,
-            _VIEW.validate_json(events[-1]["view_json"]),
+            self._view(conn, key, head["revision"]),
             applied[-1] if applied else None,
             machine.request.manifest.policy_digest != current.policy_digest,
         )
@@ -272,7 +281,7 @@ class ComparisonStore(OwnerStore):
                 if edit.event_id != draft.undo_event_id:
                     raise InvalidReview("Only the latest edit still in effect can be undone.")
                 at = next(i for i, event in enumerate(events) if event["event_id"] == edit.event_id)
-                view = _VIEW.validate_json(events[at - 1]["view_json"])
+                view = self._view(conn, key, events[at - 1]["revision"])
             else:
                 view = correct(draft.machine, draft.view, edit, key[0])
             event_id = str(uuid4())

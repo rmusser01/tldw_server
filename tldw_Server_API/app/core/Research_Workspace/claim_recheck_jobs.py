@@ -13,13 +13,25 @@ from ..DB_Management.chacha.operation_scope import chacha_operation
 from ..DB_Management.chacha.workspace_claim_rechecks import RecheckStore, Reservation
 from ..Jobs.operations.contracts import CreateJobCommand, IdempotentOperationCommand, IdempotentOperationConflict
 from ..RAG.rag_service.types import VerificationStatus
+from ..testing import env_flag_enabled
 from . import claim_evidence
-from .claim_ledger import CheckedRun, Finding, Head, Passage, ReviewConflict, ReviewUnavailable, canonical, digest
+from .claim_ledger import (
+    CheckedRun,
+    Finding,
+    Head,
+    InvalidReview,
+    Passage,
+    ReviewConflict,
+    ReviewUnavailable,
+    canonical,
+    digest,
+)
 from .output_jobs import RESEARCH_WORKSPACE_OUTPUT_JOB_DOMAIN as DOMAIN
 from .output_jobs import research_workspace_output_jobs_queue
 
 JOB_TYPE = "research_workspace.claim_recheck"
 UNAVAILABLE = "claim_recheck_unavailable"
+SWITCH = "RESEARCH_WORKSPACE_CLAIM_LEDGER_ENABLED"
 RECOVERED = ("completed",)
 
 
@@ -29,6 +41,17 @@ class QuotaExceeded(Exception):
 
 class JobsUnavailable(Exception):
     """A recheck could not be safely admitted."""
+
+
+def enabled() -> bool:
+    """On unless an operator turns it off. Off also means nothing runs or installs, and saved reviews are kept."""
+    return env_flag_enabled(SWITCH, default=True)
+
+
+def require_enabled() -> None:
+    """Answer like a server without a ledger."""
+    if not enabled():
+        raise ReviewUnavailable
 
 
 def opaque_command(
@@ -159,7 +182,7 @@ def submit(base: Head, operation: str, targets: tuple[str, ...], jobs: Any, db: 
     if not op.job_uuid:
         op.require_live(evidence.inputs)
         if not jobs.should_enforce_leases():
-            raise ReviewConflict
+            raise JobsUnavailable
         # A lost binding can be recovered, but a stale reservation cannot start new work.
         job_uuid = admit(jobs, _command(op), current=store.head(base.workspace_id, base.artifact_id) == base)
         store.bind(op, job_uuid)
@@ -188,6 +211,7 @@ def _retained(row: dict) -> Finding:
 
 async def execute(job: dict, jobs: Any, db: Any, media: Any) -> dict:
     """Run the existing verifier without holding database transactions across model work."""
+    require_enabled()
     store = RecheckStore(db)
     op, actual = _bound(job, jobs, store)
     lease = job.get("lease_id")
@@ -240,6 +264,7 @@ async def execute(job: dict, jobs: Any, db: Any, media: Any) -> dict:
 
 def reconcile(job: dict, jobs: Any, db: Any, media: Any) -> str | None:
     """Re-read the successful attempt from Jobs. Never trust callback result data."""
+    require_enabled()
     store = RecheckStore(db)
     try:
         op, actual = _bound(job, jobs, store)
@@ -258,6 +283,6 @@ def reconcile(job: dict, jobs: Any, db: Any, media: Any) -> str | None:
         current = claim_evidence.resolve(db, media, op.base).inputs
         outcome: str = store.publish(op, actual["result"], digest(token), current)
         return outcome
-    except (ReviewConflict, ReviewUnavailable):
+    except (InvalidReview, ReviewConflict, ReviewUnavailable):
         store.supersede(op)
         return None

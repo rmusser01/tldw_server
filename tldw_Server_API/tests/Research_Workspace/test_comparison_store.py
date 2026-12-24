@@ -606,6 +606,21 @@ def test_changed_inputs_withhold_the_result_and_a_new_policy_only_marks_it(local
         store.read("real", draft.comparison_id, _manifest())
 
 
+def test_opening_a_comparison_loads_only_the_view_it_shows(local):
+    """Each version stores a whole view, so loading all of them would grow with every correction."""
+    store = local.workspace_store.comparisons
+    draft = _installed(store)
+    for text in ("one", "two", "three"):
+        note = SettlementNote(text=text, operation_id=str(uuid4()))
+        store.apply(store.read("real", draft.comparison_id, _manifest()), note, _manifest())
+    with local.transaction() as conn:
+        key = (store._owner(), "real", draft.comparison_id)
+        events = store._events(conn, key, draft.run_id)
+        assert store._view(conn, key, events[-1]["revision"]).note.text == "three"
+        assert store._view(conn, key, events[0]["revision"]).note is None
+    assert len(events) == 4 and not any("view_json" in event for event in events)
+
+
 def test_a_reference_needs_the_current_revision_and_a_visible_group(local):
     store = local.workspace_store.comparisons
     draft = _installed(store)

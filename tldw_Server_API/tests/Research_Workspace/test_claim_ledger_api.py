@@ -17,8 +17,10 @@ from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaCha
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Research_Workspace import claim_evidence
-from tldw_Server_API.tests.DB_Management.test_postgres_nonowner_runtime import migrated_runtime  # noqa: F401 -- pytest fixture
-from tldw_Server_API.tests.Research_Workspace.test_claim_review_store import VERSION, _create, _scope
+from tldw_Server_API.tests.DB_Management.test_postgres_nonowner_runtime import (
+    migrated_runtime,  # noqa: F401 -- pytest fixture
+)
+from tldw_Server_API.tests.Research_Workspace.test_claim_review_store import CARD, VERSION, _create, _scope
 
 pytest_plugins = ["tldw_Server_API.tests._plugins.postgres"]
 
@@ -219,6 +221,102 @@ def test_completed_exact_attempt_recovery_owner_decisions_and_evidence_drift(env
     assert len(env.calls) == 1
 
 
+def _installed(env):
+    from tldw_Server_API.app.core.Research_Workspace.claim_recheck_jobs import reconcile
+
+    _admit(env)
+    row = _acquire(env)
+    _complete(env, row, _stage(env, row))
+    assert reconcile(row, env.jobs, env.db, env.media)
+    return _snapshot(env)
+
+
+def test_the_switch_stops_the_whole_ledger_and_keeps_what_was_saved(env, monkeypatch):
+    """An operator can return Studio to the plain table without a new release. Nothing runs or installs meanwhile."""
+    from tldw_Server_API.app.core.Research_Workspace.claim_ledger import ReviewUnavailable
+    from tldw_Server_API.app.core.Research_Workspace.claim_recheck_jobs import SWITCH, execute, reconcile
+
+    view = _installed(env)
+    _post(env, "/rechecks", dict(_command(view), scope="full"), 202)
+    row = _acquire(env)
+    result = _stage(env, row)
+    calls = len(env.calls)
+    with monkeypatch.context() as off:
+        off.setenv(SWITCH, "false")
+        assert env.client.get(ROOT, params=QUERY).status_code == 404
+        _post(env, "", QUERY, 404)
+        _post(env, "/rechecks", dict(_command(view), scope="full"), 404)
+        with pytest.raises(ReviewUnavailable):
+            asyncio.run(execute(row, env.jobs, env.db, env.media))
+        _complete(env, row, result)
+        with pytest.raises(ReviewUnavailable):
+            reconcile(row, env.jobs, env.db, env.media)
+        assert len(env.calls) == calls
+    assert _snapshot(env)["run_id"] == view["run_id"]
+    assert reconcile(row, env.jobs, env.db, env.media)
+
+
+def _add_source(env, key, media_id=7):
+    env.db.workspace_store.add_workspace_source("real", {"id": key, "media_id": media_id, "selected": True})
+
+
+def _table(env, *rows):
+    """The saved table becomes one that the verifier cannot take."""
+    content = "\n".join(["| Output |", "| --- |", *(f"| {row} |" for row in rows)])
+    native = env.db.workspace_store
+    native.delete_workspace_artifact("real", "table")
+    return {"artifact_version_id": native.add_workspace_artifact("real", {**CARD, "content": content, "version_metadata": {}})["artifact_version_id"]}
+
+
+@pytest.mark.parametrize(
+    ("change", "code"),
+    [
+        (lambda env: env.db.workspace_store.delete_workspace_source("real", "s"), "no_sources"),
+        (lambda env: [_add_source(env, f"s{i}", 100 + i) for i in range(120)], "too_many_sources"),
+        (lambda env: _add_source(env, "copy"), "duplicate_document"),
+        (lambda env: env.media.row.update(content="  "), "empty_source"),
+        (lambda env: env.media.row.update(content="x" * (8 * 1024 * 1024 + 1)), "sources_too_large"),
+    ],
+)
+def test_a_selection_that_cannot_be_checked_says_why(env, change, code):
+    """The owner can fix each of these, so a bare 'unavailable' would leave them stuck."""
+    _installed(env)
+    before = _snapshot(env)
+    change(env)
+    snapshot = _snapshot(env)
+    assert (snapshot["state"], snapshot["reason"], snapshot["occurrences"]) == ("stale", code, [])
+    answer = _post(env, "/rechecks", dict(_command(before), scope="full"), 422)
+    assert answer["code"] == code and "13%" not in str(answer)
+
+
+@pytest.mark.parametrize(
+    ("rows", "code"), [(["13%"] * 121, "too_many_rows"), (["13%" + "x" * 20_000], "row_too_long")]
+)
+def test_a_table_that_cannot_be_checked_says_why(env, rows, code):
+    query = _table(env, *rows)
+    base = _post(env, "", query)
+    answer = _post(env, "/rechecks", dict(_command(base), **query, scope="full"), 422)
+    assert answer["code"] == code and not env.calls
+
+
+def test_a_finished_run_ends_when_its_sources_can_no_longer_be_checked(env):
+    """Recovery would otherwise try the same job for two days."""
+    from tldw_Server_API.app.core.Research_Workspace.claim_recheck_jobs import reconcile
+
+    body, _ = _admit(env)
+    row = _acquire(env)
+    _complete(env, row, _stage(env, row))
+    _add_source(env, "copy")
+    assert reconcile(row, env.jobs, env.db, env.media) is None
+    assert _status(env, body)["state"] == "superseded"
+
+
+def test_a_server_without_leases_is_unavailable_rather_than_out_of_date(env, monkeypatch):
+    base = _post(env, "", QUERY)
+    monkeypatch.setattr(env.jobs, "should_enforce_leases", lambda: False)
+    _post(env, "/rechecks", dict(_command(base), scope="full"), 503)
+
+
 def test_trashing_real_selected_media_hides_the_installed_passage(env, tmp_path):
     from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
     from tldw_Server_API.app.core.Research_Workspace.claim_recheck_jobs import reconcile
@@ -365,6 +463,27 @@ def test_worker_blocks_locked_or_revoked_owner_before_loading_private_inputs(mon
     with pytest.raises(ResearchWorkspaceOutputJobError):
         asyncio.run(worker.run_attempt({"owner_user_id": "101", "job_type": JOB_TYPE}, None, completed=True))
     load.assert_not_awaited()
+
+
+def test_a_failed_attempt_logs_its_job_and_error_type_only(monkeypatch):
+    """Jobs keeps one fixed code, so without this line nobody could tell a full disk from a revoked account."""
+    from unittest.mock import AsyncMock
+
+    from loguru import logger
+
+    from tldw_Server_API.app.core.exceptions import ResearchWorkspaceOutputJobError
+    from tldw_Server_API.app.services import workspace_claim_recheck_worker as worker
+
+    monkeypatch.setattr(worker, "_authorize", AsyncMock(side_effect=OSError("private 13% passage")))
+    lines = []
+    sink = logger.add(lambda line: lines.append(str(line)), level="WARNING")
+    try:
+        with pytest.raises(ResearchWorkspaceOutputJobError):
+            asyncio.run(worker.run_attempt({"owner_user_id": "101", "job_type": JOB_TYPE, "uuid": "job-1"}, None))
+    finally:
+        logger.remove(sink)
+    (line,) = lines
+    assert "job-1" in line and "OSError" in line and "private" not in line and "101" not in line
 
 
 def test_worker_revalidates_owner_and_installs_from_persisted_completion(env, monkeypatch):

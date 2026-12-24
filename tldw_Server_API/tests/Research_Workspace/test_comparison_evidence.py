@@ -271,6 +271,17 @@ def test_a_yes_or_no_answer_has_no_unit_or_denominator():
     assert compare(left, _position("b", "no", scope=replace(scope, period=None))).label == "unresolved"
 
 
+@pytest.mark.parametrize("stated", [("population",), DIMENSIONS], ids=["one detail", "every detail"])
+def test_details_that_only_one_source_states_are_no_common_ground(stated):
+    """The model may call one source's detail the same as nothing. That alone cannot make two findings conflict."""
+    left = _position("a", scope=Scope(**{n: getattr(SCOPE, n) if n in stated else NOT_APPLICABLE for n in DIMENSIONS}))
+    right = _silent(_position("b", "decrease", scope=left.scope), *stated)
+    assert compare(left, _position("b", "decrease", scope=left.scope)).label == "direct_conflict"
+    relation = compare(left, right, _judged(left, right, same=open_details(left, right)))
+    assert relation.label == "unresolved"
+    assert relation == compare(right, left, _judged(left, right, same=open_details(left, right)))
+
+
 def _silent(position, *names, gap="not_stated"):
     """The same finding when its source leaves these details out."""
     kept = tuple(item for item in position.scope_passages if item[0] not in names)
@@ -722,6 +733,22 @@ async def test_a_scope_answer_of_the_wrong_shape_is_unknown(selection, judge):
     result = await _extract(selection, {**OPPOSED, "left": _reply(odd)}, judge)
     scope = result.positions[0].scope
     assert (scope.population, scope.period, scope.unit) == (None, None, None)
+    gaps = dict(result.positions[0].scope_gaps)
+    assert {gaps[name] for name in ("population", "period", "unit")} == {"not_confirmed"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["experienced staff", 7, {}, {"quote": "staff"}, ["2025"], "omitted"])
+async def test_a_malformed_answer_does_not_show_that_a_source_leaves_a_detail_out(selection, judge, answer):
+    """Both sources may well state the period. Only an answer in the asked shape can say that one does not."""
+    items = [_item("increase"), _item("decrease")]
+    for item in items:
+        item["period"] = answer
+        if answer == "omitted":
+            del item["period"]
+    result = await _extract(selection, {"left": _reply(items[0]), "right": _reply(items[1])}, judge)
+    assert {p.scope_gaps for p in result.positions} == {(("period", "not_confirmed"),)}
+    assert [r.label for r in relate(result.positions).relations] == ["unresolved"]
 
 
 @pytest.mark.asyncio
@@ -1209,6 +1236,39 @@ async def test_missing_scope_words_are_unknown_not_matching(selection, judge, va
     result = await _extract(selection, answers, judge, Scope())
     assert {p.scope for p in result.positions} == {Scope()}
     assert [r.label for r in relate(result.positions).relations] == ["unresolved"]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "none of the control group",
+        "Null hypothesis significance test",
+        "productivity is not defined by hours worked",
+        "patients not given the drug",
+        "unknown callers",
+        "staff not mentioned in the register",
+    ],
+)
+def test_a_stated_value_that_holds_a_missing_word_is_kept(value):
+    assert evidence._known(value) == value
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "The period is not stated in the excerpt.",
+        "unit not specified",
+        "not stated in this document",
+        "Unknown (not reported)",
+        "No comparator given",
+        "none mentioned",
+        "It isn't stated",
+        "n/a",
+        "",
+    ],
+)
+def test_a_whole_placeholder_phrase_is_a_missing_value(value):
+    assert evidence._known(value) is None
 
 
 @pytest.mark.asyncio

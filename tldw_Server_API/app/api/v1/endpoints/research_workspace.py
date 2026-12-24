@@ -6,19 +6,20 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
+import tldw_Server_API.app.core.Research_Workspace.capabilities as _capabilities
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
     User,
     get_request_user,
     rbac_rate_limit,
 )
-from tldw_Server_API.app.api.v1.schemas.research_workspace_capabilities import (
-    ResearchWorkspaceCapabilitiesResponse,
-)
+from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.schemas.research_workspace_artifacts import (
     ResearchWorkspaceArtifactGenerateRequest,
     ResearchWorkspaceArtifactGenerateResponse,
+)
+from tldw_Server_API.app.api.v1.schemas.research_workspace_capabilities import (
+    ResearchWorkspaceCapabilitiesResponse,
 )
 from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_READ
 from tldw_Server_API.app.core.RAG.rag_service.types import Document
@@ -26,7 +27,8 @@ from tldw_Server_API.app.core.Research_Workspace.artifact_generation import (
     ResearchWorkspaceArtifactVerificationError,
     generate_research_workspace_artifact,
 )
-import tldw_Server_API.app.core.Research_Workspace.capabilities as _capabilities
+from tldw_Server_API.app.core.testing import env_flag_enabled
+from tldw_Server_API.app.services.worker_startup_policy import should_start_inprocess_worker
 
 router = APIRouter(prefix="/research-workspace", tags=["research-workspace"])
 
@@ -43,7 +45,14 @@ async def research_workspace_capabilities(
     current_user: User = Depends(get_request_user),
 ) -> ResearchWorkspaceCapabilitiesResponse:
     """Return user-safe Research Workspace capability readiness."""
-    return await _capabilities.collect_research_workspace_capabilities(user_id=current_user.id)
+    return await _capabilities.collect_research_workspace_capabilities(
+        user_id=current_user.id,
+        jobs_worker_enabled=should_start_inprocess_worker(
+            "RESEARCH_WORKSPACE_OUTPUT_JOBS_WORKER_ENABLED",
+            "research-workspace-output-jobs",
+            sidecar_mode=env_flag_enabled("TLDW_WORKERS_SIDECAR_MODE"),
+        ),
+    )
 
 
 def _media_text(row: dict[str, Any]) -> str:

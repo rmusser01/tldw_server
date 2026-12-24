@@ -15,6 +15,7 @@ ResearchWorkspaceCapabilityId = Literal[
     "video_overview_generation",
     "image_generation",
     "infographic_generation",
+    "claim_ledger",
     "evidence_comparison",
     "export_download",
     "sync_share",

@@ -15,7 +15,6 @@ from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.exceptions import ResearchWorkspaceOutputJobError
 from tldw_Server_API.app.core.Research_Workspace import claim_evidence, claim_recheck_jobs, comparison_jobs
 from tldw_Server_API.app.core.Research_Workspace.claim_ledger import ReviewUnavailable
-from tldw_Server_API.app.core.testing import env_flag_enabled
 
 _MODULES: dict[str, Any] = {module.JOB_TYPE: module for module in (claim_recheck_jobs, comparison_jobs)}
 JOB_TYPES = tuple(_MODULES)
@@ -46,7 +45,8 @@ async def run_attempt(job: dict, jobs: Any, *, completed: bool = False) -> dict 
                     return result
             finally:
                 db.close_connection()
-    except Exception:  # noqa: BLE001 - only a fixed failure code may reach WorkerSDK
+    except Exception as exc:  # noqa: BLE001 - only a fixed failure code may reach WorkerSDK
+        logger.warning("Research Workspace job {} stopped: {}", job.get("uuid"), type(exc).__name__)
         raise ResearchWorkspaceOutputJobError(module.UNAVAILABLE, retryable=False) from None
 
 
@@ -96,7 +96,7 @@ async def recover_completions(jobs: Any, queue: str) -> None:
     while True:
         await asyncio.sleep(60)
         for job_type, module in _MODULES.items():
-            if module is comparison_jobs and not env_flag_enabled(comparison_jobs.SWITCH):
+            if not module.enabled():
                 continue
             try:
                 cursors[job_type] = await recover_page(jobs, queue, module, cursors.get(job_type), settled)

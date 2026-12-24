@@ -18,6 +18,7 @@ from ..DB_Management.media_db import api as media
 from ..RAG.rag_service.types import Document, VerificationStatus
 from .artifact_generation import _table_units
 from .claim_ledger import (
+    CannotCheck,
     Finding,
     Head,
     Inputs,
@@ -173,22 +174,26 @@ def resolve(db: Any, media_db: Any, head: Head) -> Evidence:
     if db.owner_user_id != head.owner_id:
         raise ReviewUnavailable
     selected = [s for s in store.list_workspace_sources(head.workspace_id) if s["selected"]]
-    if not selected or len(selected) > 120:
-        raise ReviewUnavailable
+    if not selected:
+        raise CannotCheck("no_sources")
+    if len(selected) > 120:
+        raise CannotCheck("too_many_sources")
     sources, documents, seen = [], {}, set()
     total = 0
     for link in selected:
         mid = link["media_id"]
-        if not mid or mid in seen:
+        if not mid:
             raise ReviewUnavailable
+        if mid in seen:
+            raise CannotCheck("duplicate_document")
         seen.add(mid)
         row = read_owned_media(media_db, mid, head.owner_id)
         text = row.get("content")
         if not isinstance(text, str) or not text.strip():
-            raise ReviewUnavailable
+            raise CannotCheck("empty_source")
         total += len(text.encode())
         if total > 8 * 1024 * 1024:
-            raise InvalidReview("Selected documents exceed the recheck budget.")
+            raise CannotCheck("sources_too_large")
         source, documents[link["id"]] = bind_source(link, row)
         sources.append(source)
     provider, model, temperature = judge_config()
@@ -220,10 +225,10 @@ def saved_units(db: Any, base: Head) -> list[verifier.ArtifactVerificationUnit]:
         raise ReviewConflict
     rows = table_rows(card["content"])
     if len(rows) - 1 > verifier._MAX_UNITS_BY_ARTIFACT["data_table"]:
-        raise InvalidReview("Too many table rows.")
+        raise CannotCheck("too_many_rows")
     units = _table_units(card["content"])
     if any(len(unit.text) > verifier._MAX_TEXT_CHARS_BY_ARTIFACT["data_table"] for unit in units):
-        raise InvalidReview("Row exceeds verification limit.")
+        raise CannotCheck("row_too_long")
     return units
 
 

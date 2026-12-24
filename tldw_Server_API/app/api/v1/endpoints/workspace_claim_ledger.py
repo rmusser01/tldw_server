@@ -37,6 +37,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 from tldw_Server_API.app.core.Jobs.operations.contracts import IdempotentOperationUnavailableError
 from tldw_Server_API.app.core.Research_Workspace import claim_evidence, claim_recheck_jobs
 from tldw_Server_API.app.core.Research_Workspace.claim_ledger import (
+    CannotCheck,
     Head,
     InvalidReview,
     ReviewConflict,
@@ -65,7 +66,8 @@ class LedgerRoute(NotesPublicationRoute):
                 response = await handler(request)
             except tuple(self.refusals) as exc:
                 status, detail = next(answer for kind, answer in self.refusals.items() if isinstance(exc, kind))
-                response = JSONResponse({"detail": detail}, status)
+                code = exc.code if isinstance(exc, CannotCheck) else None
+                response = JSONResponse({"detail": detail, **({"code": code} if code else {})}, status)
             response.headers["Cache-Control"] = "private, no-store"
             return response
 
@@ -75,7 +77,11 @@ class LedgerRoute(NotesPublicationRoute):
 router = APIRouter(
     prefix="/{workspace_id}/artifacts/{artifact_id}/ledger",
     route_class=LedgerRoute,
-    dependencies=[Depends(require_expected_user), Depends(RequirePermission(MEDIA_READ))],
+    dependencies=[
+        Depends(require_expected_user),
+        Depends(RequirePermission(MEDIA_READ)),
+        Depends(claim_recheck_jobs.require_enabled),
+    ],
 )
 _READ = [Depends(WORKSPACES_READ_RATE_LIMIT)]
 _WRITE = [Depends(WORKSPACES_WRITE_RATE_LIMIT)]
@@ -145,8 +151,11 @@ def get_claim_ledger(
         evidence = claim_evidence.resolve(owner.db, media, head)
         rows = store.occurrences(head, current=evidence.inputs)
         items = [evidence.present(row) for row in rows]
+    except CannotCheck as exc:
+        # A recheck cannot help here. The owner has to change the selection or the table first.
+        return {**_view(head), "state": "stale", "reason": exc.code, "occurrences": []}
     except (ReviewConflict, ReviewUnavailable):
-        return {**_view(head), "state": "stale", "occurrences": []}
+        return {**_view(head), "state": "stale", "reason": None, "occurrences": []}
     return {
         **_view(head),
         "state": "current",

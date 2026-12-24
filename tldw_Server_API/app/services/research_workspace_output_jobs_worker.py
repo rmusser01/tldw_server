@@ -26,7 +26,6 @@ from tldw_Server_API.app.core.Research_Workspace.output_jobs import (
     process_research_workspace_output_payload,
     research_workspace_output_jobs_queue,
 )
-from tldw_Server_API.app.core.testing import env_flag_enabled
 
 
 @dataclass
@@ -125,7 +124,8 @@ async def run_research_workspace_output_jobs_worker(stop_event: asyncio.Event | 
     jm = jobs_manager_from_env()
     queue = research_workspace_output_jobs_queue()
     sdks = [WorkerSDK(jm, _build_worker_config(worker_id=worker_id, queue=queue))]
-    if env_flag_enabled(comparison_jobs.SWITCH):
+    shared = (RESEARCH_WORKSPACE_OUTPUT_JOB_TYPE, *([claim_recheck_jobs.JOB_TYPE] if claim_recheck_jobs.enabled() else []))
+    if comparison_jobs.enabled():
         # A comparison may take 30 minutes, so it gets its own loop beside Studio outputs and rechecks.
         sdks.append(WorkerSDK(jm, _build_worker_config(worker_id=f"{worker_id}-comparisons", queue=queue)))
     progress = _ProgressState()
@@ -173,7 +173,7 @@ async def run_research_workspace_output_jobs_worker(stop_event: asyncio.Event | 
                 sdks[0].run(
                     handler=_handle_job,
                     progress_cb=_progress_cb,
-                    job_types=(RESEARCH_WORKSPACE_OUTPUT_JOB_TYPE, claim_recheck_jobs.JOB_TYPE),
+                    job_types=shared,
                     on_completed=_on_completed,
                 )
             )

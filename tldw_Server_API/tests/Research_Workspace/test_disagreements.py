@@ -17,6 +17,7 @@ from tldw_Server_API.app.core.Research.models import ResearchEvidenceNote
 from tldw_Server_API.app.core.Research.synthesizer import _extract_contradictions
 from tldw_Server_API.app.core.Research_Workspace import claim_evidence
 from tldw_Server_API.app.core.Research_Workspace.claim_ledger import (
+    CannotCheck,
     Head,
     ReviewConflict,
     ReviewUnavailable,
@@ -101,7 +102,7 @@ def test_ledger_distinguishes_media_ids_but_identical_documents_need_deduplicati
     first, copy = _resolve(selection).inputs.sources
     assert first.media_id != copy.media_id and first.content_digest == copy.content_digest
     selection.links[1]["media_id"] = 1
-    with pytest.raises(ReviewUnavailable):
+    with pytest.raises(CannotCheck, match="duplicate_document"):
         _resolve(selection)
 
 
