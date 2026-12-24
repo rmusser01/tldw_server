@@ -88,7 +88,7 @@ def test_free_check_refresh_damage_and_restore(published, storage, monkeypatch):
     assert journal.reserve_media_generation(OWNER, storage) == proof.generation + 1
 
 
-@pytest.mark.parametrize("fault", ["document", "mapping", "vector", "tail"])
+@pytest.mark.parametrize("fault", ["document", "mapping", "vector", "swapped", "tail"])
 def test_confirmed_damage_is_durable(published, storage, fault):
     from tldw_Server_API.app.core.Workspaces import vector_recheck as checks
 
@@ -103,6 +103,9 @@ def test_confirmed_damage_is_durable(published, storage, fault):
             collection.update(ids=[key], metadatas=[{"chunk_index": 8}])
         elif fault == "document":
             collection.update(ids=[key], documents=["changed"], embeddings=VALUES[:1])
+        elif fault == "swapped":
+            # Present, finite and of the right width, yet not what was published.
+            collection.update(ids=[key], embeddings=[[value + 0.125 for value in VALUES[0]]])
         else:
             collection.update(ids=[key], embeddings=[[0.0, 0.0]])
     assert not checks.recheck_vectors(OWNER, current, proof).valid

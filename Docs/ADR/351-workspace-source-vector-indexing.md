@@ -75,7 +75,9 @@ and Jobs, Media and persistent Chroma need not share a transaction.
    and verify the entire candidate before making it visible. Atomically
    record the successful generation and revision-bound proof and retire
    rollback data. Restore by attempted ID even when metadata is corrupt.
-   Unresolved recovery blocks reads. Deletion is a newer empty generation;
+   Unresolved recovery blocks reads. The proof holds a digest of the stored
+   vectors, so a recheck detects changed values. Deletion is a newer empty
+   generation without undo rows or a size limit: recovery finishes it;
    deletion, replacement, content changes and resets invalidate stale proof,
    and lead to a freshly confirmed initial index. Title changes do not:
    vectors hold chunk text only. The previous release can keep writing the

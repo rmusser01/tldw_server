@@ -25,6 +25,7 @@ from .media_vector_proof import (
     VectorSpace,
     page_size,
     validate_candidate,
+    vector_digest,
     verify_generation,
 )
 
@@ -111,7 +112,7 @@ def media_status_current(user_id, config, media_id: int, generation: int):
         row = db.execute("SELECT generation, chunks FROM published WHERE media=?", (media_id,)).fetchone()
         abandoned = (
             _extended(db)
-            and db.execute("SELECT 1 FROM abandoned WHERE media=? AND generation>=?", (media_id, generation)).fetchone()
+            and db.execute("SELECT 1 FROM abandoned WHERE media=? AND generation=?", (media_id, generation)).fetchone()
         )
         if (row and row[0] > generation) or abandoned:
             yield MediaGenerationSuperseded(row[1] if row else 0).result
@@ -149,7 +150,10 @@ def _extend(db: sqlite3.Connection) -> None:
             "fingerprint TEXT NOT NULL, tombstone INTEGER NOT NULL, deletion_revision TEXT)"
         )
         db.execute("CREATE TABLE media_vector_proof(media INTEGER PRIMARY KEY, data TEXT NOT NULL)")
-        db.execute("CREATE TABLE abandoned(media INTEGER PRIMARY KEY, generation INTEGER NOT NULL)")
+        # Fences one attempt only: nothing newer was published, so older reserved work may still settle.
+        db.execute(
+            "CREATE TABLE abandoned(media INTEGER NOT NULL, generation INTEGER NOT NULL, PRIMARY KEY(media, generation))"
+        )
         # A newer publication can replace live proof before Jobs observes the commit.
         db.execute(
             "CREATE TABLE committed(job TEXT PRIMARY KEY, media INTEGER NOT NULL, generation INTEGER NOT NULL UNIQUE, "
@@ -437,8 +441,8 @@ def _publish(
         "LEFT JOIN published_detail d ON d.media=p.media AND d.generation=p.generation WHERE p.media=?",
         (media_id,),
     ).fetchone()
-    fence = db.execute("SELECT generation FROM abandoned WHERE media=?", (media_id,)).fetchone()
-    if (last and generation < last[0]) or (fence and generation <= fence[0]):
+    fence = db.execute("SELECT 1 FROM abandoned WHERE media=? AND generation=?", (media_id, generation)).fetchone()
+    if (last and generation < last[0]) or fence:
         raise MediaGenerationSuperseded(last[1] if last else 0)
     if candidate.provenance and (
         not manager.is_persistent or generation > db.execute("SELECT value FROM sequence WHERE id=1").fetchone()[0]
@@ -646,6 +650,7 @@ def _journal_state(
                         proof.provider,
                         proof.model,
                         proof.verified_at,
+                        proof.vector_digest,
                     )
                 )
             ):
@@ -722,19 +727,23 @@ def _matches_documents(collection: Any, snapshot: VectorSnapshot, proof: VectorP
 
 
 def _matches_vectors(collection: Any, proof: VectorProof) -> bool:
-    """Check exact canonical IDs, width and native vector validity in bounded pages."""
+    """Check exact canonical IDs, width and the published values in bounded pages."""
     space = VectorSpace(proof.provider, proof.model, proof.dimensions, proof.space_fingerprint)
     ids = [f"media_{proof.media_id}_chunk_{i}" for i in range(proof.chunks)]
-    for page in _pages(ids, page_size(collection)):
-        rows = collection.get(ids=page, include=["embeddings"])
-        if sorted(rows["ids"]) != sorted(page):
-            return False
-        for _, values in zip(rows["ids"], rows["embeddings"], strict=True):
-            try:
-                space.query_vector(values)
-            except VectorSearchUnavailable:
-                return False
-    return True
+
+    def stored() -> Iterator[list[float]]:
+        for page in _pages(ids, page_size(collection)):
+            rows = collection.get(ids=page, include=["embeddings"])
+            if sorted(rows["ids"]) != sorted(page):
+                raise VectorSearchUnavailable("media_vector_result_invalid")
+            found = dict(zip(rows["ids"], rows["embeddings"], strict=True))
+            for key in page:
+                yield space.query_vector(found[key])
+
+    try:
+        return vector_digest(stored()) == proof.vector_digest
+    except VectorSearchUnavailable:
+        return False
 
 
 def recheck_publication(manager: Any, snapshot: VectorSnapshot, proof: VectorProof, check_id: str) -> VectorProof:
@@ -990,7 +999,7 @@ def _check_generation(db: sqlite3.Connection, media: int, generation: int) -> No
         raise ChromaStorageError("media_vector_unreserved_generation", retryable=False)
     head = db.execute("SELECT generation, chunks FROM published WHERE media=?", (media,)).fetchone()
     if (head and head[0] >= generation) or db.execute(
-        "SELECT 1 FROM abandoned WHERE media=? AND generation>=?", (media, generation)
+        "SELECT 1 FROM abandoned WHERE media=? AND generation=?", (media, generation)
     ).fetchone():
         raise MediaGenerationSuperseded(head[1] if head else 0)
 
@@ -1160,9 +1169,7 @@ def _settle(db: sqlite3.Connection, attempt: PublicationAttempt) -> PublicationO
         if db.execute("SELECT value FROM sequence WHERE id=1").fetchone()[0] < attempt.generation:
             raise ChromaStorageError("media_vector_journal_rewound", retryable=False)
         db.execute(
-            "INSERT INTO abandoned(media, generation) VALUES (?,?) ON CONFLICT(media) "
-            "DO UPDATE SET generation=MAX(generation, excluded.generation)",
-            (attempt.media_id, attempt.generation),
+            "INSERT OR IGNORE INTO abandoned(media, generation) VALUES (?,?)", (attempt.media_id, attempt.generation)
         )
         return PublicationOutcome(False, attempt.generation, 0)
 

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -65,6 +66,7 @@ class VectorProof:
     provider: str = ""
     model: str = ""
     dimensions: int = 0
+    vector_digest: str = ""
 
 
 class VectorSearchUnavailable(RuntimeError):
@@ -140,16 +142,25 @@ def page_size(collection: Any) -> int:
     return min(128, limit)
 
 
-def _vector(values: Sequence[float]) -> np.ndarray:
+def _vector(values: Sequence[float], *, allow_zero: bool = False) -> np.ndarray:
     """Compare in native precision, including overflow and underflow to zero."""
     raw = np.asarray(values)
-    if raw.ndim != 1 or raw.dtype.kind not in "iuf":
+    if raw.ndim != 1 or not raw.size or raw.dtype.kind not in "iuf":
         raise ValueError("media_vector_invalid")
     with np.errstate(over="ignore", under="ignore", invalid="ignore"):
         vector: np.ndarray = raw.astype(np.float32, copy=False)
-    if not np.isfinite(vector).all() or not vector.any():
+    if not np.isfinite(vector).all() or not (allow_zero or vector.any()):
         raise ValueError("media_vector_invalid")
     return vector
+
+
+def vector_digest(rows: Iterable[Sequence[float]]) -> str:
+    """Bind a proof to every value in chunk order. Presence and width cannot show a changed vector."""
+    digest = hashlib.sha256()
+    for values in rows:
+        # Adding zero gives both signs of zero, which compare equal, the same bytes.
+        digest.update((_vector(values) + 0.0).astype("<f4").tobytes())
+    return digest.hexdigest()
 
 
 def _validate_provenance(candidate: VectorCandidate, facts: VectorProvenance) -> None:
@@ -215,7 +226,8 @@ def validate_candidate(candidate: VectorCandidate) -> None:
         for text, metadata, values in zip(candidate.texts, candidate.metadatas, candidate.embeddings, strict=True):
             if not isinstance(text, str) or metadata.get("media_id") != str(candidate.media_id):
                 raise ValueError("media_vector_input_invalid")
-            dimension = len(_vector(values))
+            # A zero vector ranks nothing, so it cannot prove a workspace. Ordinary indexing keeps it.
+            dimension = len(_vector(values, allow_zero=candidate.provenance is None))
             if width is not None and width != dimension:
                 raise ValueError("media_vector_dimension_invalid")
             width = dimension
@@ -237,6 +249,7 @@ def _check_page(
 
     if len(rows["ids"]) > limit:
         raise ValueError("media_vector_page_invalid")
+    legacy = candidate.provenance is None
     for key, text, metadata, values in zip(
         rows["ids"], rows["documents"], rows["metadatas"], rows["embeddings"], strict=True
     ):
@@ -247,7 +260,7 @@ def _check_page(
             text != candidate.texts[i]
             or json.dumps(metadata, sort_keys=True, allow_nan=False)
             != json.dumps(candidate.metadatas[i], sort_keys=True, allow_nan=False)
-            or not np.array_equal(_vector(values), _vector(candidate.embeddings[i]))
+            or not np.array_equal(_vector(values, allow_zero=legacy), _vector(candidate.embeddings[i], allow_zero=legacy))
         ):
             raise ValueError("media_vector_row_invalid")
     return len(rows["ids"])
@@ -313,4 +326,5 @@ def verify_generation(candidate: VectorCandidate, collection: Any) -> VectorProo
         provider=facts.provider if facts else "",
         model=candidate.model if facts else "",
         dimensions=len(candidate.embeddings[0]) if ids else 0,
+        vector_digest=vector_digest(candidate.embeddings) if facts else "",
     )

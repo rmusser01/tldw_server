@@ -843,6 +843,50 @@ def test_reconcile_fences_abandoned_work_without_hiding_older_proof(durable_owne
     assert journal.reconcile_generation(attempt).committed
 
 
+@pytest.mark.parametrize("newer_head", [False, True])
+def test_abandoned_attempt_does_not_supersede_other_reserved_work(durable_owner, newer_head):
+    """Generation 2 gave up. Generation 1 wrote nothing yet, so only a newer head makes it obsolete."""
+    from tldw_Server_API.app.core.DB_Management import media_vector_publication as journal
+
+    assert [journal.reserve_media_generation("43", durable_owner) for _ in range(4)] == [1, 2, 3, 4]
+    for number in (3, 2):  # Settling an older attempt must not lift the newer fence either.
+        attempt = journal.PublicationAttempt("43", durable_owner, 1, number, f"job-{number}", 5)
+        assert not journal.reconcile_generation(attempt).committed
+    with ChromaDBManager("43", durable_owner) as manager:
+        if newer_head:
+            _publish(manager, 4, ["newest"])
+            with pytest.raises(journal.MediaGenerationSuperseded):
+                _publish(manager, 1, ["ordinary"])
+        else:
+            _publish(manager, 1, ["ordinary"])
+        stored = manager.get_collection("user_43_media_embeddings").get()["documents"]
+        assert stored == (["newest"] if newer_head else ["ordinary"])
+        for number in (2, 3):
+            with pytest.raises(journal.MediaGenerationSuperseded):
+                _proven(manager, number, job=f"job-{number}")
+    with journal.media_status_current("43", durable_owner, 1, 1) as superseded:
+        assert bool(superseded) is newer_head
+    for number in (2, 3):
+        with journal.media_status_current("43", durable_owner, 1, number) as superseded:
+            assert superseded
+
+
+def test_proof_without_a_digest_is_not_verified(durable_owner):
+    import sqlite3
+    from contextlib import closing
+
+    from tldw_Server_API.app.core.DB_Management import media_vector_publication as journal
+
+    journal.reserve_media_generation("43", durable_owner)
+    with ChromaDBManager("43", durable_owner) as manager:
+        _proven(manager)
+        path = journal.journal_path(manager.user_chroma_path)
+    assert journal.read_proofs("43", [1], config=durable_owner)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("UPDATE media_vector_proof SET data=json_remove(data, '$.vector_digest')")
+    assert journal.read_proofs("43", [1], config=durable_owner) == {}
+
+
 def test_replay_and_rollback_reject_wrong_identity(durable_owner):
     from tldw_Server_API.app.core.DB_Management import media_vector_publication as journal
 
