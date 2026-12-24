@@ -144,7 +144,7 @@ def tokens_to_texts(
     token_counts: list[int] = []
     # Single token array
     if tokens_input and isinstance(tokens_input, list) and tokens_input and isinstance(tokens_input[0], int):
-        arr = tokens_input  # type: ignore[assignment]
+        arr = tokens_input
         total_tokens += len(arr)
         token_counts.append(len(arr))
         try:
@@ -161,19 +161,19 @@ def tokens_to_texts(
 
     # Batch of token arrays
     if tokens_input and isinstance(tokens_input, list):
-        for idx, arr in enumerate(tokens_input):  # type: ignore[assignment]
-            if not isinstance(arr, list) or not all(isinstance(x, int) for x in arr):
+        for idx, token_array in enumerate(tokens_input):
+            if not isinstance(token_array, list) or not all(isinstance(x, int) for x in token_array):
                 raise ValueError("Invalid token array format")
-            total_tokens += len(arr)
-            token_counts.append(len(arr))
+            total_tokens += len(token_array)
+            token_counts.append(len(token_array))
             try:
-                texts.append(enc.decode(arr))
+                texts.append(enc.decode(token_array))
             except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:
                 logger.warning(
                     "Failed to decode token array for model '{}' (index {}, tokens={}): {}",
                     model_name,
                     idx,
-                    len(arr),
+                    len(token_array),
                     exc,
                 )
                 raise ValueError("Invalid token array input") from exc

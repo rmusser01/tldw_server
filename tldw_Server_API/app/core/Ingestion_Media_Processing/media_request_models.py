@@ -10,6 +10,7 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.Email.attachment_policy
     normalize_attachment_mime_patterns,
 )
 
+
 def media_analysis_requested(form_data: Any) -> bool:
     """True when a media request asks for LLM analysis.
 

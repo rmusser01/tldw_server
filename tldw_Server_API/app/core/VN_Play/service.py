@@ -10,7 +10,7 @@ from typing import Any, Protocol
 
 from loguru import logger
 
-from tldw_Server_API.app.core.DB_Management.VNPlay_DB import VNPlayRepository
+from tldw_Server_API.app.core.DB_Management.VNPlay_DB import SessionActionLockLost, VNPlayRepository
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.DB_Management.VNPolicy_DB import VNProfileSnapshotRepository
 from tldw_Server_API.app.core.DB_Management.VNScripts_DB import VNScriptsRepository
@@ -48,7 +48,10 @@ from tldw_Server_API.app.core.VN_Play.constants import (
     ERROR_SCRIPTED_STORY_TURN_NOT_ALLOWED,
     ERROR_STALE_SCENE_VERSION,
     ERROR_TURN_IN_PROGRESS,
+    ERROR_ACTION_REQUEST_ABANDONED,
     ERROR_TURN_LOCK_ABANDONED,
+    EVENT_AUDIO_DIRECTIVE_APPLIED,
+    EVENT_AUDIO_DIRECTIVE_REJECTED,
     EVENT_CHOICE_SELECTED,
     EVENT_CHOICE_PRESENTED,
     EVENT_MODEL_TURN,
@@ -56,7 +59,6 @@ from tldw_Server_API.app.core.VN_Play.constants import (
     EVENT_SCRIPT_GENERATION_CANCELED,
     EVENT_SCRIPT_GENERATION_REVISION_ACTIVATED,
     EVENT_SESSION_CHECKPOINT_CREATED,
-    EVENT_SESSION_RESTORED,
     EVENT_SESSION_STARTED,
     EVENT_TURN_COMPLETED,
     EVENT_TURN_FAILED,
@@ -88,9 +90,11 @@ from tldw_Server_API.app.core.VN_Play.errors import (
     VNPlayNotFoundError,
     VNPlayTurnError,
 )
+from tldw_Server_API.app.core.VN_Play.script_cues import CueEvent, resolve_script_cues
 from tldw_Server_API.app.core.VN_Play.script_runtime import (
     MAX_SCRIPT_EXECUTION_STEPS,
     SCRIPT_GENERATION_SOURCE_LITERAL,
+    VISUAL_ASSETS,
     _execute_script_program,
     _initial_script_position,
     _payload_hash,
@@ -126,6 +130,7 @@ _CONFLICT_REPLAY_ERROR_CODES = {
     ERROR_RESTORE_ACTION_IN_PROGRESS,
     ERROR_STALE_SCENE_VERSION,
     ERROR_TURN_IN_PROGRESS,
+    ERROR_TURN_LOCK_ABANDONED,
 }
 
 
@@ -525,7 +530,7 @@ class VNPlayService:
             session_id,
             owner_user_id=self.owner_user_id,
         )
-        session = self._recover_expired_active_turn_lock(session)
+        session = self._recover_expired_session_locks(session)
 
         existing = self.repo.get_turn_request_by_key(
             session_id=session_id,
@@ -536,22 +541,14 @@ class VNPlayService:
             return self._response_for_existing_turn(existing, request_payload_hash)
 
         if session.scene_version != client_scene_version:
-            turn_request = self.repo.create_turn_request(
+            stale, _ = self._claim_turn(
                 session_id=session_id,
-                owner_user_id=self.owner_user_id,
                 idempotency_key=idempotency_key,
                 request_payload_hash=request_payload_hash,
-                base_scene_version=client_scene_version,
-                status=TURN_STATUS_ABANDONED,
+                client_scene_version=client_scene_version,
+                stale=True,
             )
-            self.repo.update_turn_request(
-                int(turn_request["id"]),
-                {
-                    "error": {"code": ERROR_STALE_SCENE_VERSION},
-                },
-                owner_user_id=self.owner_user_id,
-            )
-            raise VNPlayConflictError(ERROR_STALE_SCENE_VERSION)
+            return self._response_for_existing_turn(stale, request_payload_hash)
         if session.active_turn_request_id is not None:
             raise VNPlayConflictError(ERROR_TURN_IN_PROGRESS)
         _validate_turn_input_for_mode(session, input_payload)
@@ -561,17 +558,17 @@ class VNPlayService:
         expected_scene_last_event_id: int | None = None
         branch_path: list[dict[str, Any]] | None = None
         if session.mode == MODE_STORY and choice_id is not None:
-            events_before_input = self.repo.list_events(session_id)
             selected_choice = _selected_visible_choice(persisted_scene_state, choice_id)
             expected_scene_last_event_id = _optional_int(
                 persisted_scene_state.get("last_event_id")
                 if persisted_scene_state is not None
                 else None
             )
-            parent_choice_event_id = _parent_choice_event_id(
-                events_before_input,
-                expected_scene_last_event_id,
-                choice_id,
+            parent_choice_event_id = self.repo.find_parent_choice_event_id(
+                session_id,
+                owner_user_id=self.owner_user_id,
+                scene_last_event_id=expected_scene_last_event_id,
+                choice_id=choice_id,
             )
             branch_path = _branch_path_for_choice(
                 selected_choice,
@@ -590,57 +587,65 @@ class VNPlayService:
                 "choice": selected_choice,
             }
 
-        turn_request = self.repo.create_turn_request(
+        turn_request, claimed = self._claim_turn(
             session_id=session_id,
-            owner_user_id=self.owner_user_id,
             idempotency_key=idempotency_key,
             request_payload_hash=request_payload_hash,
-            base_scene_version=client_scene_version,
-            status=TURN_STATUS_PENDING,
+            client_scene_version=client_scene_version,
         )
-        lock_acquired = self.repo.try_acquire_turn_lock(
-            session_id=session_id,
-            owner_user_id=self.owner_user_id,
-            turn_request_id=int(turn_request["id"]),
-            expected_scene_version=client_scene_version,
-            lease_owner="vn-play-turn",
-            locked_until=_utc_now_plus_iso(TURN_LOCK_LEASE_SECONDS),
-        )
-        if not lock_acquired:
-            return self._abandon_conflicting_turn(turn_request, session_id)
+        if not claimed:
+            return self._response_for_existing_turn(turn_request, request_payload_hash)
 
         if selected_choice is not None:
             try:
-                persisted_choice = self.repo.record_story_choice_selection(
+                with self.repo.db.transaction():
+                    # Choice selection updates only branch fields and the cursor. Replay
+                    # from the prior checkpoint so any unprojected events survive.
+                    checkpoint = self.repo.get_scene_checkpoint(session_id, owner_user_id=self.owner_user_id)
+                    persisted_choice = self.repo.record_story_choice_selection(
+                        session_id=session_id,
+                        owner_user_id=self.owner_user_id,
+                        turn_request_id=int(turn_request["id"]),
+                        client_scene_version=client_scene_version,
+                        selected_choice=selected_choice,
+                        parent_event_id=parent_choice_event_id,
+                        expected_scene_last_event_id=expected_scene_last_event_id,
+                        branch_label=_choice_text(selected_choice),
+                        branch_path=branch_path,
+                    )
+                    scene_state = self._replay_scene_suffix(session_id, checkpoint)
+            except RuntimeError as exc:
+                if str(exc) == "turn_request_not_pending":
+                    raise VNPlayConflictError(ERROR_TURN_LOCK_ABANDONED) from exc
+                if str(exc) not in {"choice_not_visible", "scene_state_moved"}:
+                    raise
+                with self.repo.turn_write(
                     session_id=session_id,
                     owner_user_id=self.owner_user_id,
                     turn_request_id=int(turn_request["id"]),
-                    client_scene_version=client_scene_version,
-                    selected_choice=selected_choice,
-                    parent_event_id=parent_choice_event_id,
-                    expected_scene_last_event_id=expected_scene_last_event_id,
-                    branch_label=_choice_text(selected_choice),
-                    branch_path=branch_path,
-                )
-            except RuntimeError as exc:
-                if str(exc) not in {"choice_not_visible", "scene_state_moved"}:
-                    raise
-                self.repo.update_turn_request(
-                    int(turn_request["id"]),
-                    {
-                        "status": TURN_STATUS_ABANDONED,
-                        "error": {
-                            "code": ERROR_INVALID_CHOICE_ID,
-                            "detail": str(exc),
+                    base_scene_version=client_scene_version,
+                    expected_status=TURN_STATUS_PENDING,
+                ) as active:
+                    if not active:
+                        raise VNPlayConflictError(ERROR_TURN_LOCK_ABANDONED) from exc
+                    self.repo.update_turn_request(
+                        int(turn_request["id"]),
+                        {
+                            "status": TURN_STATUS_ABANDONED,
+                            "lease_owner": None,
+                            "locked_until": None,
+                            "error": {
+                                "code": ERROR_INVALID_CHOICE_ID,
+                                "detail": str(exc),
+                            },
                         },
-                    },
-                    owner_user_id=self.owner_user_id,
-                )
-                self.repo.update_session(
-                    session_id,
-                    {"active_turn_request_id": None},
-                    owner_user_id=self.owner_user_id,
-                )
+                        owner_user_id=self.owner_user_id,
+                    )
+                    self.repo.update_session(
+                        session_id,
+                        {"active_turn_request_id": None},
+                        owner_user_id=self.owner_user_id,
+                    )
                 raise VNPlayTurnError(ERROR_INVALID_CHOICE_ID) from exc
             turn_events = [
                 persisted_choice["turn_started"],
@@ -653,12 +658,12 @@ class VNPlayService:
                 input_payload=input_payload,
                 client_scene_version=client_scene_version,
             )
-        scene_state = derive_scene_state(self.repo.list_events(session_id))
+            scene_state = self._advance_scene_state(session_id)
         context = VNPlayTurnContext(
             session=session,
             input_payload=input_payload,
             scene_state=scene_state,
-            recent_events=self.repo.list_events(session_id, limit=50),
+            recent_events=self.repo.list_recent_events(session_id, owner_user_id=self.owner_user_id, limit=12),
             turn_request_id=int(turn_request["id"]),
         )
 
@@ -714,7 +719,7 @@ class VNPlayService:
             raise VNPlayTurnError("idempotency_key_required")
 
         session = self.get_session(session_id)
-        session = self._recover_expired_active_turn_lock(session)
+        session = self._recover_expired_session_locks(session)
 
         existing = self.repo.get_turn_request_by_key(
             session_id=session_id,
@@ -751,52 +756,28 @@ class VNPlayService:
             }
         )
 
-        turn_request = self.repo.create_turn_request(
+        turn_request, claimed = self._claim_turn(
             session_id=session_id,
-            owner_user_id=self.owner_user_id,
             idempotency_key=idempotency_key,
             request_payload_hash=request_payload_hash,
-            base_scene_version=client_scene_version,
-            status=TURN_STATUS_PENDING,
+            client_scene_version=client_scene_version,
         )
-        lock_acquired = self.repo.try_acquire_turn_lock(
-            session_id=session_id,
-            owner_user_id=self.owner_user_id,
-            turn_request_id=int(turn_request["id"]),
-            expected_scene_version=client_scene_version,
-            lease_owner="vn-play-turn",
-            locked_until=_utc_now_plus_iso(TURN_LOCK_LEASE_SECONDS),
-        )
-        if not lock_acquired:
-            return self._abandon_conflicting_turn(turn_request, session_id)
+        if not claimed:
+            return self._response_for_existing_turn(turn_request, request_payload_hash)
 
-        turn_started = self.repo.append_event(
+        turn_events = self._append_accepted_turn_events(
             session_id=session_id,
-            owner_user_id=self.owner_user_id,
-            event_type=EVENT_TURN_STARTED,
-            event_payload={
-                "turn_request_id": int(turn_request["id"]),
-                "retry_of_turn_request_id": int(retry_source["id"]),
-                "retry_source_event_id": int(source_event["id"]),
-                "scene_version": client_scene_version,
-            },
-            source="runtime",
+            turn_request_id=int(turn_request["id"]),
+            input_payload=input_payload,
+            client_scene_version=client_scene_version,
+            retry_source=retry_source,
         )
-        self.repo.update_turn_request(
-            int(turn_request["id"]),
-            {
-                "status": TURN_STATUS_MODEL_CALLING,
-                "turn_started_event_id": turn_started["id"],
-                "input_event_id": source_event["id"],
-            },
-            owner_user_id=self.owner_user_id,
-        )
-        scene_state = derive_scene_state(self.repo.list_events(session_id))
+        scene_state = self._advance_scene_state(session_id)
         context = VNPlayTurnContext(
             session=session,
             input_payload=input_payload,
             scene_state=scene_state,
-            recent_events=self.repo.list_events(session_id, limit=50),
+            recent_events=self.repo.list_recent_events(session_id, owner_user_id=self.owner_user_id, limit=12),
             turn_request_id=int(turn_request["id"]),
         )
 
@@ -836,7 +817,7 @@ class VNPlayService:
             session=session,
             session_id=session_id,
             turn_request_id=int(turn_request["id"]),
-            prior_events=[turn_started],
+            prior_events=turn_events,
             result=result,
             next_scene_version=client_scene_version + 1,
         )
@@ -941,8 +922,7 @@ class VNPlayService:
                 for sprite in _list_of_dicts(enriched.get("active_sprite_items"))
                 if _is_embedded_scene_asset(sprite)
             ]
-            if active_sprites:
-                enriched["active_sprites"] = active_sprites
+            enriched["active_sprites"] = active_sprites
             return enriched
 
         items_by_id = _manifest_items_by_id(manifest)
@@ -970,6 +950,11 @@ class VNPlayService:
             item_id = sprite.get("item_id")
             if isinstance(item_id, int) and item_id in items_by_id:
                 active_sprites.append(items_by_id[item_id])
+            else:
+                enriched["warnings"] = [
+                    *(enriched.get("warnings") or []),
+                    {"code": "scene_asset_enrichment_failed", "reason": "sprite_unavailable"},
+                ]
         enriched["active_sprites"] = active_sprites
         return enriched
 
@@ -1060,11 +1045,13 @@ class VNPlayService:
             return self._completed_session_action_response(action)
         self._raise_for_terminal_session_action(action)
 
-        self._validate_restore_can_start(
+        replayed = self._validate_restore_can_start(
             session_id=session_id,
             action_id=int(action["id"]),
             expected_scene_version=client_scene_version,
         )
+        if replayed is not None:
+            return replayed
 
         try:
             target_event_id = self._branch_restore_target_event_id(
@@ -1107,6 +1094,11 @@ class VNPlayService:
                     replayed=False,
                 ),
             )
+        except SessionActionLockLost as exc:
+            self._abandon_session_action(
+                session_id=session_id, action_id=int(action["id"]), error_code=ERROR_ACTION_REQUEST_ABANDONED
+            )
+            raise VNPlayConflictError(ERROR_ACTION_REQUEST_ABANDONED) from exc
         except VNPlayConflictError as exc:
             self._abandon_session_action(
                 session_id=session_id,
@@ -1210,11 +1202,13 @@ class VNPlayService:
             return self._completed_session_action_response(action)
         self._raise_for_terminal_session_action(action)
 
-        self._validate_restore_can_start(
+        replayed = self._validate_restore_can_start(
             session_id=session_id,
             action_id=int(action["id"]),
             expected_scene_version=client_scene_version,
         )
+        if replayed is not None:
+            return replayed
 
         snapshot = dict(checkpoint["scene_state_snapshot"])
         script_position = _script_position_from_snapshot(snapshot)
@@ -1249,6 +1243,11 @@ class VNPlayService:
                     replayed=False,
                 ),
             )
+        except SessionActionLockLost as exc:
+            self._abandon_session_action(
+                session_id=session_id, action_id=int(action["id"]), error_code=ERROR_ACTION_REQUEST_ABANDONED
+            )
+            raise VNPlayConflictError(ERROR_ACTION_REQUEST_ABANDONED) from exc
         except Exception as exc:
             self._mark_session_action_failed(
                 session_id=session_id,
@@ -1317,11 +1316,13 @@ class VNPlayService:
         if response_payload is not None:
             raise VNPlayConflictError(ERROR_RESTORE_ACTION_IN_PROGRESS)
 
-        self._validate_restore_can_start(
+        replayed = self._validate_restore_can_start(
             session_id=session_id,
             action_id=int(action["id"]),
             expected_scene_version=session.scene_version,
         )
+        if replayed is not None:
+            return replayed
 
         try:
             events = self.repo.list_events(session_id)
@@ -1351,6 +1352,11 @@ class VNPlayService:
                 ),
             )
             return response
+        except SessionActionLockLost as exc:
+            self._abandon_session_action(
+                session_id=session_id, action_id=int(action["id"]), error_code=ERROR_ACTION_REQUEST_ABANDONED
+            )
+            raise VNPlayConflictError(ERROR_ACTION_REQUEST_ABANDONED) from exc
         except VNPlayConflictError as exc:
             self._abandon_session_action(
                 session_id=session_id,
@@ -1461,14 +1467,15 @@ class VNPlayService:
             return self._completed_session_action_response(action)
         self._raise_for_terminal_session_action(action)
 
+        replayed = self._validate_restore_can_start(
+            session_id=session_id,
+            action_id=int(action["id"]),
+            expected_scene_version=client_scene_version,
+        )
+        if replayed is not None:
+            return replayed
+
         try:
-            if session.scene_version != client_scene_version:
-                raise VNPlayConflictError(ERROR_STALE_SCENE_VERSION)
-            self._validate_restore_can_start(
-                session_id=session_id,
-                action_id=int(action["id"]),
-                expected_scene_version=client_scene_version,
-            )
             checkpoint = self.repo.get_checkpoint(checkpoint_id)
             if checkpoint is None or int(checkpoint["session_id"]) != session_id:
                 raise VNPlayNotFoundError("checkpoint_not_found")
@@ -1506,6 +1513,11 @@ class VNPlayService:
                     replayed=False,
                 ),
             )
+        except SessionActionLockLost as exc:
+            self._abandon_session_action(
+                session_id=session_id, action_id=int(action["id"]), error_code=ERROR_ACTION_REQUEST_ABANDONED
+            )
+            raise VNPlayConflictError(ERROR_ACTION_REQUEST_ABANDONED) from exc
         except VNPlayConflictError as exc:
             self._abandon_session_action(
                 session_id=session_id,
@@ -1570,7 +1582,7 @@ class VNPlayService:
             idempotency_key=idempotency_key,
         )
 
-    def cancel_script_generation_request(
+    async def cancel_script_generation_request(
         self,
         session_id: int,
         *,
@@ -1631,9 +1643,11 @@ class VNPlayService:
             opcode_snapshot = _mapping_or_empty(request.get("opcode_snapshot"))
             on_cancel = str(opcode_snapshot.get("on_cancel") or "")
             cancel_execution: dict[str, Any] | None = None
+            cue_events: list[CueEvent] = []
             if on_cancel:
+                program = self._script_version_for_session(session).get("program")
                 cancel_execution = _execute_script_program(
-                    self._script_version_for_session(session).get("program"),
+                    program,
                     {
                         "label": on_cancel,
                         "index": 0,
@@ -1643,6 +1657,7 @@ class VNPlayService:
                     choice_id=None,
                     seed=session.seed,
                 )
+                cue_events = await self._resolve_script_cues(session, program, cancel_execution)
             generation_action = self.repo.create_generation_action(
                 session_id=session_id,
                 owner_user_id=self.owner_user_id,
@@ -1712,6 +1727,7 @@ class VNPlayService:
             events.extend(
                 self._append_script_events(
                     session_id=session_id,
+                    cue_events=cue_events,
                     action_id=int(action["id"]),
                     execution=execution,
                     scene_version=next_scene_version,
@@ -1719,20 +1735,11 @@ class VNPlayService:
                     branch_node_id=branch_node_id,
                 )
             )
-            state = derive_scene_state(self.repo.list_events(session_id))
-            last_event_id = int(events[-1]["id"]) if events else None
-            self._persist_scene_state(
-                session_id=session_id,
-                state=state,
-                last_event_id=last_event_id,
-            )
+            self._advance_scene_state(session_id)
             next_position = dict(execution["position"])
             self.repo.update_session(
                 session_id,
-                {
-                    "scene_version": next_scene_version,
-                    "script_position": next_position,
-                },
+                {"script_position": next_position},
                 owner_user_id=self.owner_user_id,
             )
             response = self._script_action_response(
@@ -2183,44 +2190,13 @@ class VNPlayService:
         session = self.get_session(session_id)
         if session.mode != MODE_SCRIPTED_STORY:
             raise VNPlayConflictError("scripted_story_required")
-        generations = self.repo.list_generations(session_id, owner_user_id=self.owner_user_id)
-        generation_by_id = {int(generation["id"]): generation for generation in generations}
-        revisions: list[dict[str, Any]] = []
-        for generation in generations:
-            revisions.extend(
-                self.repo.list_generation_revisions(
-                    session_id=session_id,
-                    owner_user_id=self.owner_user_id,
-                    generation_id=int(generation["id"]),
-                )
+        total = self.repo.count_generation_revisions(session_id=session_id, owner_user_id=self.owner_user_id)
+        rows = []
+        if offset < total:
+            rows = self.repo.list_generation_history(
+                session_id=session_id, owner_user_id=self.owner_user_id, limit=limit, offset=offset
             )
-        revisions.sort(key=lambda revision: int(revision["id"]), reverse=True)
-        total = len(revisions)
-        paged = revisions[offset : offset + limit]
-        items = [
-            self._public_generation_revision_item(
-                revision,
-                generation=generation_by_id[int(revision["generation_id"])],
-            )
-            for revision in paged
-        ]
-        next_offset = offset + limit if offset + limit < total else None
-        return {
-            "items": items,
-            "total": total,
-            "limit": limit,
-            "offset": offset,
-            "has_more": next_offset is not None,
-            "next_offset": next_offset,
-            "pagination": {
-                "mode": "offset",
-                "total": total,
-                "limit": limit,
-                "offset": offset,
-                "has_more": next_offset is not None,
-                "next_offset": next_offset,
-            },
-        }
+        return self._generation_revision_page(rows, total=total, limit=limit, offset=offset)
 
     def list_script_generation_revisions(
         self,
@@ -2237,18 +2213,41 @@ class VNPlayService:
         generation = self.repo.get_generation(generation_id, owner_user_id=self.owner_user_id)
         if generation is None or int(generation["session_id"]) != session_id:
             raise VNPlayNotFoundError("generation_not_found")
-        all_revisions = self.repo.list_generation_revisions(
-            session_id=session_id,
-            owner_user_id=self.owner_user_id,
-            generation_id=generation_id,
+        total = self.repo.count_generation_revisions(
+            session_id=session_id, owner_user_id=self.owner_user_id, generation_id=generation_id
         )
-        total = len(all_revisions)
-        paged = all_revisions[offset : offset + limit]
+        revisions = []
+        if offset < total:
+            revisions = self.repo.list_generation_revisions(
+                session_id=session_id,
+                owner_user_id=self.owner_user_id,
+                generation_id=generation_id,
+                limit=limit,
+                offset=offset,
+            )
+        return self._generation_revision_page(
+            [(revision, generation) for revision in revisions], total=total, limit=limit, offset=offset
+        )
+
+    def _generation_revision_page(
+        self,
+        rows: Sequence[tuple[Mapping[str, Any], Mapping[str, Any]]],
+        *,
+        total: int,
+        limit: int,
+        offset: int,
+    ) -> dict[str, Any]:
+        snapshots = {}
+        if rows:
+            snapshots = VNProfileSnapshotRepository.initialized(self.repo.db).get_profile_snapshots(
+                {int(generation["generation_profile_snapshot_id"]) for _, generation in rows},
+                owner_user_id=self.owner_user_id,
+            )
         next_offset = offset + limit if offset + limit < total else None
         return {
             "items": [
-                self._public_generation_revision_item(revision, generation=generation)
-                for revision in paged
+                self._public_generation_revision_item(revision, generation=generation, snapshots=snapshots)
+                for revision, generation in rows
             ],
             "total": total,
             "limit": limit,
@@ -2379,6 +2378,7 @@ class VNPlayService:
         revision: Mapping[str, Any],
         *,
         generation: Mapping[str, Any],
+        snapshots: Mapping[int, Mapping[str, Any]] | None = None,
     ) -> dict[str, Any]:
         return {
             "id": int(revision["id"]),
@@ -2393,16 +2393,21 @@ class VNPlayService:
             "rejected_visuals": _list_of_dicts(revision.get("rejected_visuals")),
             "public_error_code": revision.get("public_error_code"),
             "source": str(revision.get("source") or "model"),
-            "profile": self._generation_profile_summary(generation),
+            "profile": self._generation_profile_summary(generation, snapshots),
             "created_at": revision.get("created_at"),
         }
 
-    def _generation_profile_summary(self, generation: Mapping[str, Any]) -> dict[str, Any]:
+    def _generation_profile_summary(
+        self, generation: Mapping[str, Any], snapshots: Mapping[int, Mapping[str, Any]] | None = None
+    ) -> dict[str, Any]:
         snapshot_id = int(generation["generation_profile_snapshot_id"])
-        snapshot = VNProfileSnapshotRepository.initialized(self.repo.db).get_profile_snapshot(
-            snapshot_id,
-            owner_user_id=self.owner_user_id,
-        )
+        snapshot: Mapping[str, Any] | None
+        if snapshots is None:
+            snapshot = VNProfileSnapshotRepository.initialized(self.repo.db).get_profile_snapshot(
+                snapshot_id, owner_user_id=self.owner_user_id
+            )
+        else:
+            snapshot = snapshots.get(snapshot_id)
         definition = _mapping_or_empty(snapshot.get("definition") if snapshot else {})
         return {
             "profile_key": str(generation["generation_profile_key"]),
@@ -3062,6 +3067,7 @@ class VNPlayService:
             ),
             random_results=_list_of_dicts(execution.get("random_results")),
             generation_results=generation_results,
+            cues=_list_of_dicts(execution.get("cues")),
         )
 
     def _script_generation_profile_snapshot(
@@ -3169,6 +3175,7 @@ class VNPlayService:
                     client_scene_version=client_scene_version,
                     idempotency_key=idempotency_key,
                 )
+            cue_events = await self._resolve_script_cues(session, version.get("program"), execution)
             next_scene_version = client_scene_version + 1
             scene_state_before_action = self.repo.get_scene_state(
                 session_id,
@@ -3181,15 +3188,15 @@ class VNPlayService:
             )
             selected_choice = execution.get("selected_choice")
             if choice_id is not None and isinstance(selected_choice, Mapping):
-                events_before_choice = self.repo.list_events(session_id)
-                choice_presented_event_id = _parent_choice_event_id(
-                    events_before_choice,
-                    _optional_int(
+                choice_presented_event_id = self.repo.find_parent_choice_event_id(
+                    session_id,
+                    owner_user_id=self.owner_user_id,
+                    scene_last_event_id=_optional_int(
                         scene_state_before_action.get("last_event_id")
                         if scene_state_before_action is not None
                         else None
                     ),
-                    choice_id,
+                    choice_id=choice_id,
                 )
                 branch = self.repo.create_branch(
                     session_id=session_id,
@@ -3216,21 +3223,13 @@ class VNPlayService:
                 execution=execution,
                 scene_version=next_scene_version,
                 selected_choice_id=choice_id,
+                cue_events=cue_events,
                 branch_node_id=branch_node_id,
             )
-            state = derive_scene_state(self.repo.list_events(session_id))
-            last_event_id = int(events[-1]["id"]) if events else None
-            self._persist_scene_state(
-                session_id=session_id,
-                state=state,
-                last_event_id=last_event_id,
-            )
+            self._advance_scene_state(session_id)
             self.repo.update_session(
                 session_id,
-                {
-                    "scene_version": next_scene_version,
-                    "script_position": execution["position"],
-                },
+                {"script_position": execution["position"]},
                 owner_user_id=self.owner_user_id,
             )
             response = self._script_action_response(
@@ -3336,19 +3335,10 @@ class VNPlayService:
                 scene_version=next_scene_version,
                 selected_choice_id=None,
             )
-            state = derive_scene_state(self.repo.list_events(session_id))
-            last_event_id = int(events[-1]["id"]) if events else None
-            self._persist_scene_state(
-                session_id=session_id,
-                state=state,
-                last_event_id=last_event_id,
-            )
+            self._advance_scene_state(session_id)
             self.repo.update_session(
                 session_id,
-                {
-                    "scene_version": next_scene_version,
-                    "script_position": next_position,
-                },
+                {"script_position": next_position},
                 owner_user_id=self.owner_user_id,
             )
             response = self._script_action_response(
@@ -3505,19 +3495,10 @@ class VNPlayService:
                 branch_node_id=branch_node_id,
             )
         )
-        state = derive_scene_state(self.repo.list_events(session_id))
-        last_event_id = int(events[-1]["id"]) if events else None
-        self._persist_scene_state(
-            session_id=session_id,
-            state=state,
-            last_event_id=last_event_id,
-        )
+        self._advance_scene_state(session_id)
         self.repo.update_session(
             session_id,
-            {
-                "scene_version": next_scene_version,
-                "script_position": next_position,
-            },
+            {"script_position": next_position},
             owner_user_id=self.owner_user_id,
         )
         return self._script_action_response(
@@ -3637,9 +3618,43 @@ class VNPlayService:
                 EVENT_SCENE_STATE_CHANGED,
                 EVENT_VISUAL_DIRECTIVE_APPLIED,
                 EVENT_VISUAL_DIRECTIVE_REJECTED,
+                EVENT_AUDIO_DIRECTIVE_APPLIED,
+                EVENT_AUDIO_DIRECTIVE_REJECTED,
             }:
                 return True
         return False
+
+    async def _resolve_script_cues(
+        self,
+        session: VNPlaySession,
+        program: Any,
+        execution: Mapping[str, Any],
+    ) -> list[CueEvent]:
+        """Read the published manifest and refresh approvals only for visual selections."""
+        cues = _list_of_dicts(execution.get("cues"))
+        if not cues:
+            return []
+        manifest: Mapping[str, Any] = {}
+        live_items: dict[int, dict[str, Any]] = {}
+        if any(cue["op"] in VISUAL_ASSETS for cue in cues) and session.script_manifest_snapshot_id:
+            snapshot = VNScriptsRepository.initialized(self.repo.db).get_manifest_snapshot(
+                session.script_manifest_snapshot_id, owner_user_id=self.owner_user_id
+            )
+            if snapshot and snapshot["asset_pack_id"] == session.vn_asset_pack_id:
+                manifest = snapshot["manifest"]
+                self._manifest_cache.pop(session.vn_asset_pack_id, None)
+                try:
+                    live_items = _manifest_items_by_id(self._build_pack_manifest(session.vn_asset_pack_id))
+                except ValueError:
+                    logger.exception("Failed to refresh VN Play manifest for session {}", session.id)
+        return await resolve_script_cues(
+            cues,
+            program=program,
+            owner_user_id=self.owner_user_id,
+            seed=session.seed or "",
+            manifest=manifest,
+            live_items=live_items,
+        )
 
     def _append_script_events(
         self,
@@ -3649,6 +3664,7 @@ class VNPlayService:
         execution: Mapping[str, Any],
         scene_version: int,
         selected_choice_id: str | None,
+        cue_events: Sequence[CueEvent] = (),
         branch_node_id: int | None = None,
     ) -> list[dict[str, Any]]:
         events: list[dict[str, Any]] = []
@@ -3681,6 +3697,22 @@ class VNPlayService:
                     event_type=EVENT_CHOICE_SELECTED,
                     event_payload=event_payload,
                     source="user",
+                    branch_node_id=branch_node_id,
+                )
+            )
+        for event_type, cue_payload in cue_events:
+            events.append(
+                self.repo.append_event(
+                    session_id=session_id,
+                    owner_user_id=self.owner_user_id,
+                    event_type=event_type,
+                    event_payload={
+                        "session_action_id": action_id,
+                        "scripted": True,
+                        "scene_version": scene_version,
+                        **cue_payload,
+                    },
+                    source="runtime",
                     branch_node_id=branch_node_id,
                 )
             )
@@ -3773,7 +3805,11 @@ class VNPlayService:
                 program=version.get("program"),
             ),
             "events": [dict(event) for event in events],
-            "warnings": [],
+            "warnings": [
+                dict(event["event_payload"])
+                for event in events
+                if event["event_type"] in {EVENT_AUDIO_DIRECTIVE_REJECTED, EVENT_VISUAL_DIRECTIVE_REJECTED}
+            ],
         }
 
     def list_branches(self, session_id: int) -> list[dict[str, Any]]:
@@ -3837,13 +3873,23 @@ class VNPlayService:
         session_id: int,
         action_id: int,
         expected_scene_version: int,
-    ) -> None:
+    ) -> dict[str, Any] | None:
         session = self.get_session(session_id)
-        session = self._recover_expired_active_turn_lock(session)
+        session = self._recover_expired_session_locks(session)
+        # Another caller may have retired or completed this key since the initial lookup.
+        action = self.repo.get_session_action(action_id, owner_user_id=self.owner_user_id)
+        if action is None:
+            raise VNPlayNotFoundError("session_action_not_found")
+        if action["status"] == SESSION_ACTION_STATUS_COMPLETED:
+            return self._completed_session_action_response(action)
+        self._raise_for_terminal_session_action(action)
+        if session.active_session_action_id == action_id:
+            raise VNPlayConflictError(ERROR_RESTORE_ACTION_IN_PROGRESS)
         if session.scene_version != expected_scene_version:
             self._abandon_session_action(
                 session_id=session_id,
                 action_id=action_id,
+                only_if_unclaimed=True,
                 error_code=ERROR_STALE_SCENE_VERSION,
             )
             raise VNPlayConflictError(ERROR_STALE_SCENE_VERSION)
@@ -3851,18 +3897,15 @@ class VNPlayService:
             self._abandon_session_action(
                 session_id=session_id,
                 action_id=action_id,
+                only_if_unclaimed=True,
                 error_code=ERROR_TURN_IN_PROGRESS,
             )
             raise VNPlayConflictError(ERROR_TURN_IN_PROGRESS)
-        if session.active_session_action_id == action_id:
-            raise VNPlayConflictError(ERROR_RESTORE_ACTION_IN_PROGRESS)
-        if (
-            session.active_session_action_id is not None
-            and session.active_session_action_id != action_id
-        ):
+        if session.active_session_action_id is not None:
             self._abandon_session_action(
                 session_id=session_id,
                 action_id=action_id,
+                only_if_unclaimed=True,
                 error_code=ERROR_RESTORE_ACTION_IN_PROGRESS,
             )
             raise VNPlayConflictError(ERROR_RESTORE_ACTION_IN_PROGRESS)
@@ -3873,7 +3916,12 @@ class VNPlayService:
             action_id=action_id,
             expected_scene_version=expected_scene_version,
         ):
+            reloaded = self.repo.get_session_action(action_id, owner_user_id=self.owner_user_id)
+            if reloaded is not None and reloaded["status"] == SESSION_ACTION_STATUS_COMPLETED:
+                return self._completed_session_action_response(reloaded)
             current = self.get_session(session_id)
+            if current.active_session_action_id == action_id:
+                raise VNPlayConflictError(ERROR_RESTORE_ACTION_IN_PROGRESS)
             if current.active_turn_request_id is not None:
                 error_code = ERROR_TURN_IN_PROGRESS
             elif current.active_session_action_id is not None:
@@ -3883,11 +3931,21 @@ class VNPlayService:
             self._abandon_session_action(
                 session_id=session_id,
                 action_id=action_id,
+                only_if_unclaimed=True,
                 error_code=error_code,
             )
             raise VNPlayConflictError(error_code)
+        return None
 
-    def _recover_expired_active_turn_lock(self, session: VNPlaySession) -> VNPlaySession:
+    def _recover_expired_session_locks(self, session: VNPlaySession) -> VNPlaySession:
+        """Recover interrupted saves and restores as well as stalled provider turns."""
+        if session.active_session_action_id is not None and self.repo.recover_expired_session_action_lock(
+            session_id=session.id,
+            owner_user_id=self.owner_user_id,
+            action_id=session.active_session_action_id,
+            error_code=ERROR_ACTION_REQUEST_ABANDONED,
+        ):
+            session = self.get_session(session.id)
         if session.active_turn_request_id is None:
             return session
         recovered = self.repo.recover_expired_active_turn_lock(
@@ -3995,12 +4053,14 @@ class VNPlayService:
         session_id: int,
         action_id: int,
         error_code: str,
+        only_if_unclaimed: bool = False,
     ) -> None:
         self.repo.mark_session_action_terminal(
             session_id=session_id,
             owner_user_id=self.owner_user_id,
             action_id=action_id,
             status=SESSION_ACTION_STATUS_ABANDONED,
+            only_if_unclaimed=only_if_unclaimed,
             error={"code": error_code},
         )
 
@@ -4058,27 +4118,50 @@ class VNPlayService:
             raise VNPlayTurnError(error_code)
         raise VNPlayConflictError(ERROR_TURN_IN_PROGRESS)
 
-    def _abandon_conflicting_turn(
+    def _claim_turn(
         self,
-        turn_request: Mapping[str, Any],
+        *,
         session_id: int,
-    ) -> VNPlayTurnResponse:
-        current = self.get_session(session_id)
-        if current.active_turn_request_id is not None:
-            status = ERROR_TURN_IN_PROGRESS
-        elif current.active_session_action_id is not None:
-            status = ERROR_RESTORE_ACTION_IN_PROGRESS
-        else:
-            status = ERROR_STALE_SCENE_VERSION
-        self.repo.update_turn_request(
-            int(turn_request["id"]),
-            {
-                "status": TURN_STATUS_ABANDONED,
-                "error": {"code": status},
-            },
-            owner_user_id=self.owner_user_id,
-        )
-        raise VNPlayConflictError(status)
+        idempotency_key: str,
+        request_payload_hash: str,
+        client_scene_version: int,
+        stale: bool = False,
+    ) -> tuple[dict[str, Any], bool]:
+        """Commit the key with either its lease or its terminal rejection."""
+        with self.repo.db.transaction():
+            request, inserted = self.repo.insert_or_get_turn_request(
+                session_id=session_id,
+                owner_user_id=self.owner_user_id,
+                idempotency_key=idempotency_key,
+                request_payload_hash=request_payload_hash,
+                base_scene_version=client_scene_version,
+            )
+            if not inserted:
+                return request, False
+            if not stale and self.repo.try_acquire_turn_lock(
+                session_id=session_id,
+                owner_user_id=self.owner_user_id,
+                turn_request_id=int(request["id"]),
+                expected_scene_version=client_scene_version,
+                lease_owner="vn-play-turn",
+                locked_until=_utc_now_plus_iso(TURN_LOCK_LEASE_SECONDS),
+            ):
+                return request, True
+
+            current = self.get_session(session_id)
+            code = ERROR_STALE_SCENE_VERSION
+            if not stale and current.active_turn_request_id is not None:
+                code = ERROR_TURN_IN_PROGRESS
+            elif not stale and current.active_session_action_id is not None:
+                code = ERROR_RESTORE_ACTION_IN_PROGRESS
+            rejected = self.repo.update_turn_request(
+                int(request["id"]),
+                {"status": TURN_STATUS_ABANDONED, "error": {"code": code}},
+                owner_user_id=self.owner_user_id,
+            )
+            if rejected is None:
+                raise RuntimeError("created_turn_request_not_found")
+            return rejected, False
 
     def _append_accepted_turn_events(
         self,
@@ -4087,38 +4170,52 @@ class VNPlayService:
         turn_request_id: int,
         input_payload: Mapping[str, Any],
         client_scene_version: int,
+        retry_source: Mapping[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
-        turn_started = self.repo.append_event(
+        """Write the accepted input once. A retry points back to its original event."""
+        started_payload = {"turn_request_id": turn_request_id, "scene_version": client_scene_version}
+        if retry_source is not None:
+            started_payload["retry_of_turn_request_id"] = int(retry_source["id"])
+            started_payload["retry_source_event_id"] = int(retry_source["input_event_id"])
+        with self.repo.turn_write(
             session_id=session_id,
             owner_user_id=self.owner_user_id,
-            event_type=EVENT_TURN_STARTED,
-            event_payload={
-                "turn_request_id": turn_request_id,
-                "scene_version": client_scene_version,
-            },
-            source="runtime",
-        )
-        user_turn = self.repo.append_event(
-            session_id=session_id,
-            owner_user_id=self.owner_user_id,
-            event_type=EVENT_USER_TURN,
-            event_payload={
-                "turn_request_id": turn_request_id,
-                "input": dict(input_payload),
-                "scene_version": client_scene_version,
-            },
-            source="user",
-        )
-        self.repo.update_turn_request(
-            turn_request_id,
-            {
-                "status": TURN_STATUS_MODEL_CALLING,
-                "turn_started_event_id": turn_started["id"],
-                "input_event_id": user_turn["id"],
-            },
-            owner_user_id=self.owner_user_id,
-        )
-        return [turn_started, user_turn]
+            turn_request_id=turn_request_id,
+            base_scene_version=client_scene_version,
+            expected_status=TURN_STATUS_PENDING,
+        ) as active:
+            if not active:
+                raise VNPlayConflictError(ERROR_TURN_LOCK_ABANDONED)
+            started = self.repo.append_event(
+                session_id=session_id,
+                owner_user_id=self.owner_user_id,
+                event_type=EVENT_TURN_STARTED,
+                event_payload=started_payload,
+                source="runtime",
+            )
+            events = [started]
+            if retry_source is None:
+                user_turn = self.repo.append_event(
+                    session_id=session_id,
+                    owner_user_id=self.owner_user_id,
+                    event_type=EVENT_USER_TURN,
+                    event_payload={**started_payload, "input": dict(input_payload)},
+                    source="user",
+                )
+                events.append(user_turn)
+                input_event_id = user_turn["id"]
+            else:
+                input_event_id = retry_source["input_event_id"]
+            self.repo.update_turn_request(
+                turn_request_id,
+                {
+                    "status": TURN_STATUS_MODEL_CALLING,
+                    "turn_started_event_id": started["id"],
+                    "input_event_id": input_event_id,
+                },
+                owner_user_id=self.owner_user_id,
+            )
+            return events
 
     def _complete_turn(
         self,
@@ -4137,6 +4234,46 @@ class VNPlayService:
                 owner_user_id=self.owner_user_id,
             ),
         )
+        visuals = self._prepare_visual_directives(
+            session=session,
+            session_id=session_id,
+            turn_request_id=turn_request_id,
+            directives=result.visual_directives,
+            scene_version=next_scene_version,
+            branch_node_id=active_branch_id,
+        )
+        with self.repo.turn_write(
+            session_id=session_id,
+            owner_user_id=self.owner_user_id,
+            turn_request_id=turn_request_id,
+            base_scene_version=next_scene_version - 1,
+            expected_status=TURN_STATUS_MODEL_CALLING,
+        ) as active:
+            if not active:
+                raise VNPlayConflictError(ERROR_TURN_LOCK_ABANDONED)
+            return self._publish_turn(
+                session_id=session_id,
+                turn_request_id=turn_request_id,
+                prior_events=prior_events,
+                result=result,
+                next_scene_version=next_scene_version,
+                active_branch_id=active_branch_id,
+                visuals=visuals,
+            )
+
+    def _publish_turn(
+        self,
+        *,
+        session_id: int,
+        turn_request_id: int,
+        prior_events: Sequence[Mapping[str, Any]],
+        result: TurnResult,
+        next_scene_version: int,
+        active_branch_id: int | None,
+        visuals: tuple[list[dict[str, Any]], dict[str, Any], list[dict[str, Any]]],
+    ) -> VNPlayTurnResponse:
+        """Append prepared output and store its replay payload under the live turn lock."""
+        visual_events, visual_scene_updates, visual_warnings = visuals
         model_turn = self.repo.append_event(
             session_id=session_id,
             owner_user_id=self.owner_user_id,
@@ -4155,15 +4292,7 @@ class VNPlayService:
         new_events: list[dict[str, Any]] = [dict(event) for event in prior_events]
         new_events.append(model_turn)
 
-        visual_events, visual_scene_updates, visual_warnings = self._apply_visual_directives(
-            session=session,
-            session_id=session_id,
-            turn_request_id=turn_request_id,
-            directives=result.visual_directives,
-            scene_version=next_scene_version,
-            branch_node_id=active_branch_id,
-        )
-        new_events.extend(visual_events)
+        new_events.extend(self.repo.append_event(**event) for event in visual_events)
 
         if result.choices:
             choice_presented = self.repo.append_event(
@@ -4207,15 +4336,10 @@ class VNPlayService:
         )
         new_events.extend([scene_state_changed, turn_completed])
 
-        state = derive_scene_state(self.repo.list_events(session_id))
-        self._persist_scene_state(
-            session_id=session_id,
-            state=state,
-            last_event_id=int(turn_completed["id"]),
-        )
+        self._advance_scene_state(session_id)
         self.repo.update_session(
             session_id,
-            {"active_turn_request_id": None, "scene_version": next_scene_version},
+            {"active_turn_request_id": None},
             owner_user_id=self.owner_user_id,
         )
         response = VNPlayTurnResponse(
@@ -4230,13 +4354,15 @@ class VNPlayService:
             {
                 "status": TURN_STATUS_COMPLETED,
                 "turn_completed_event_id": turn_completed["id"],
+                "lease_owner": None,
+                "locked_until": None,
                 "response_payload": response.to_payload(),
             },
             owner_user_id=self.owner_user_id,
         )
         return response
 
-    def _apply_visual_directives(
+    def _prepare_visual_directives(
         self,
         *,
         session: VNPlaySession,
@@ -4246,6 +4372,7 @@ class VNPlayService:
         scene_version: int,
         branch_node_id: int | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any], list[dict[str, Any]]]:
+        """Resolve assets outside the writer transaction and stage ordered event arguments."""
         if not directives:
             return [], {}, []
 
@@ -4283,18 +4410,18 @@ class VNPlayService:
         for index, directive_payload in enumerate(directive_payloads):
             is_visual_identity = is_visual_identity_directive(directive_payload)
             events.append(
-                self.repo.append_event(
-                    session_id=session_id,
-                    owner_user_id=self.owner_user_id,
-                    event_type=EVENT_VISUAL_DIRECTIVE_REQUESTED,
-                    event_payload={
+                {
+                    "session_id": session_id,
+                    "owner_user_id": self.owner_user_id,
+                    "event_type": EVENT_VISUAL_DIRECTIVE_REQUESTED,
+                    "event_payload": {
                         "turn_request_id": turn_request_id,
                         "directive": directive_payload,
                         "scene_version": scene_version,
                     },
-                    source="runtime",
-                    branch_node_id=branch_node_id,
-                )
+                    "source": "runtime",
+                    "branch_node_id": branch_node_id,
+                }
             )
 
             resolution = None
@@ -4335,20 +4462,20 @@ class VNPlayService:
                 item = dict(resolution.item)
                 asset_type = _visual_asset_type(directive_payload, item)
                 events.append(
-                    self.repo.append_event(
-                        session_id=session_id,
-                        owner_user_id=self.owner_user_id,
-                        event_type=EVENT_VISUAL_DIRECTIVE_APPLIED,
-                        event_payload={
+                    {
+                        "session_id": session_id,
+                        "owner_user_id": self.owner_user_id,
+                        "event_type": EVENT_VISUAL_DIRECTIVE_APPLIED,
+                        "event_payload": {
                             "turn_request_id": turn_request_id,
                             "asset_type": asset_type,
                             "directive": directive_payload,
                             "item": item,
                             "scene_version": scene_version,
                         },
-                        source="runtime",
-                        branch_node_id=branch_node_id,
-                    )
+                        "source": "runtime",
+                        "branch_node_id": branch_node_id,
+                    }
                 )
                 _merge_visual_item_scene_update(
                     scene_updates,
@@ -4371,21 +4498,23 @@ class VNPlayService:
             )
             warnings.append(warning)
             events.append(
-                self.repo.append_event(
-                    session_id=session_id,
-                    owner_user_id=self.owner_user_id,
-                    event_type=EVENT_VISUAL_DIRECTIVE_REJECTED,
-                    event_payload={
+                {
+                    "session_id": session_id,
+                    "owner_user_id": self.owner_user_id,
+                    "event_type": EVENT_VISUAL_DIRECTIVE_REJECTED,
+                    "event_payload": {
                         "turn_request_id": turn_request_id,
                         "directive": directive_payload,
                         **warning,
                     },
-                    source="runtime",
-                    branch_node_id=branch_node_id,
-                )
+                    "source": "runtime",
+                    "branch_node_id": branch_node_id,
+                }
             )
 
-        if sprite_items:
+        # Cast events replace one member during replay. A partial snapshot here
+        # would clear every actor that did not change on this turn.
+        if sprite_items and not any(item.get("member_key") for item in sprite_items):
             scene_updates["active_sprite_items"] = sprite_items
         return events, scene_updates, warnings
 
@@ -4413,6 +4542,35 @@ class VNPlayService:
         client_scene_version: int,
         event_type: str = EVENT_TURN_FAILED,
     ) -> None:
+        with self.repo.turn_write(
+            session_id=session_id,
+            owner_user_id=self.owner_user_id,
+            turn_request_id=turn_request_id,
+            base_scene_version=client_scene_version,
+            expected_status=TURN_STATUS_MODEL_CALLING,
+        ) as active:
+            if not active:
+                raise VNPlayConflictError(ERROR_TURN_LOCK_ABANDONED)
+            self._publish_failure(
+                session_id=session_id,
+                turn_request_id=turn_request_id,
+                error_code=error_code,
+                error_message=error_message,
+                client_scene_version=client_scene_version,
+                event_type=event_type,
+            )
+
+    def _publish_failure(
+        self,
+        *,
+        session_id: int,
+        turn_request_id: int,
+        error_code: str,
+        error_message: str,
+        client_scene_version: int,
+        event_type: str,
+    ) -> None:
+        """Publish failure diagnostics, projection and release as a single result."""
         failed_event = self.repo.append_event(
             session_id=session_id,
             owner_user_id=self.owner_user_id,
@@ -4425,17 +4583,14 @@ class VNPlayService:
             },
             source="runtime",
         )
-        state = derive_scene_state(self.repo.list_events(session_id))
-        self._persist_scene_state(
-            session_id=session_id,
-            state=state,
-            last_event_id=int(failed_event["id"]),
-        )
+        self._advance_scene_state(session_id)
         self.repo.update_turn_request(
             turn_request_id,
             {
                 "status": error_code,
                 "turn_completed_event_id": failed_event["id"],
+                "lease_owner": None,
+                "locked_until": None,
                 "error": {
                     "code": error_code,
                     "message": error_message,
@@ -4449,30 +4604,28 @@ class VNPlayService:
             owner_user_id=self.owner_user_id,
         )
 
-    def _persist_scene_state(
-        self,
-        *,
-        session_id: int,
-        state: SceneState,
-        last_event_id: int | None,
-    ) -> None:
-        self.repo.set_scene_state(
-            session_id=session_id,
+    def _advance_scene_state(self, session_id: int) -> SceneState:
+        """Serialize checkpoint reads, suffix replay and cursor writes with other SQLite writers."""
+        with self.repo.db.transaction():
+            checkpoint = self.repo.get_scene_checkpoint(session_id, owner_user_id=self.owner_user_id)
+            return self._replay_scene_suffix(session_id, checkpoint)
+
+    def _replay_scene_suffix(self, session_id: int, checkpoint: Mapping[str, Any] | None) -> SceneState:
+        """Project exactly the events after the checkpoint within the caller's transaction."""
+        events = self.repo.list_events(
+            session_id,
             owner_user_id=self.owner_user_id,
-            last_event_id=last_event_id,
-            current_background_item_id=state.current_background_item_id,
-            current_depth_item_id=state.current_depth_item_id,
-            active_sprite_items=state.active_sprite_items,
-            location_key=state.location_key,
-            mood=state.mood,
-            time_of_day=state.time_of_day,
-            weather=state.weather,
-            active_branch_node_id=state.active_branch_node_id,
-            visible_choices=state.visible_choices,
-            transcript_cursor=state.transcript_cursor,
-            scene_version=state.scene_version,
-            warnings=state.warnings,
+            after_sequence=checkpoint["sequence_number"] if checkpoint else None,
         )
+        state = derive_scene_state(events, checkpoint=checkpoint)
+        if events:
+            self.repo.set_scene_state(
+                session_id=session_id,
+                owner_user_id=self.owner_user_id,
+                last_event_id=events[-1]["id"],
+                **asdict(state),
+            )
+        return state
 
 
 def _validate_turn_input_for_mode(
@@ -4615,54 +4768,6 @@ def _selected_visible_choice(
         if str(choice.get("id")) == choice_id:
             return choice
     raise VNPlayTurnError(ERROR_INVALID_CHOICE_ID)
-
-
-def _latest_restore_sequence(events: Sequence[Mapping[str, Any]]) -> int:
-    latest = 0
-    for event in events:
-        if event.get("event_type") != EVENT_SESSION_RESTORED:
-            continue
-        sequence_number = _event_int(event, "sequence_number")
-        if sequence_number is not None:
-            latest = max(latest, sequence_number)
-    return latest
-
-
-def _parent_choice_event_id(
-    events: Sequence[Mapping[str, Any]],
-    scene_last_event_id: int | None,
-    choice_id: str,
-) -> int | None:
-    bounded_events: list[Mapping[str, Any]] = []
-    for event in events:
-        event_id = _event_int(event, "id")
-        if (
-            scene_last_event_id is not None
-            and event_id is not None
-            and event_id > scene_last_event_id
-        ):
-            continue
-        bounded_events.append(event)
-
-    restore_sequence = _latest_restore_sequence(bounded_events)
-    for event in reversed(bounded_events):
-        sequence_number = _event_int(event, "sequence_number")
-        if (
-            restore_sequence
-            and sequence_number is not None
-            and sequence_number <= restore_sequence
-        ):
-            break
-        if event.get("event_type") != EVENT_CHOICE_PRESENTED:
-            continue
-        payload = event.get("event_payload")
-        if not isinstance(payload, Mapping):
-            continue
-        raw_choices = payload.get("choices", payload.get("visible_choices", []))
-        choices = _list_of_dicts(raw_choices)
-        if any(str(choice.get("id")) == choice_id for choice in choices):
-            return _event_int(event, "id")
-    return None
 
 
 def _choice_text(choice: Mapping[str, Any]) -> str:

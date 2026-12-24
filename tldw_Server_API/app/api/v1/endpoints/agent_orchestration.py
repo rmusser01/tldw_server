@@ -12,7 +12,7 @@ import os
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from loguru import logger
@@ -68,7 +68,7 @@ REVIEWER_CANCELLED = "reviewer_cancelled"
 
 def _user_id_int(user: User) -> int:
     """Safely extract integer user ID, raising 400 for non-numeric IDs."""
-    uid = getattr(user, "id_int", None)
+    uid: int | None = getattr(user, "id_int", None)
     if uid is not None:
         return uid
     try:
@@ -80,13 +80,19 @@ def _user_id_int(user: User) -> int:
         ) from exc
 
 
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.DB_Management.chacha.workspace_store import WorkspaceStore
+
+
 async def _run_sync(fn: Any) -> Any:
     """Run a synchronous callable in a threadpool to avoid blocking the event loop."""
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(None, fn)
 
 
-async def _close_acp_session_safely(client: Any, session_id: str | None) -> None:
+async def _close_acp_session_safely(
+    client: Any, session_id: str | None, *, registered: bool = True,
+) -> None:
     """Best-effort cleanup for sessions created before orchestration failure."""
     if not session_id:
         return
@@ -99,6 +105,8 @@ async def _close_acp_session_safely(client: Any, session_id: str | None) -> None
             await result
     except Exception:
         logger.warning("Failed to close orchestration ACP session after dispatch failure")
+        return
+    if not registered:
         return
     try:
         from tldw_Server_API.app.services.admin_acp_sessions_service import get_acp_session_store
@@ -145,7 +153,7 @@ async def _prompt_with_history(
     from tldw_Server_API.app.api.v1.endpoints.agent_client_protocol import _record_acp_prompt
 
     native_text: list[str] = []
-    result = await client.prompt(session_id, prompt, on_native_text=native_text.append)
+    result: dict[str, Any] = await client.prompt(session_id, prompt, on_native_text=native_text.append)
     assistant_text = "".join(native_text) or None
     await _record_acp_prompt(
         session_id=session_id,
@@ -268,7 +276,7 @@ async def _apply_review_attempt(
 ) -> AgentTask:
     """Commit a decision to the review generation observed by the route."""
     try:
-        return await _run_sync(
+        reviewed: AgentTask = await _run_sync(
             lambda: db.submit_review(
                 task.id,
                 approved,
@@ -280,6 +288,7 @@ async def _apply_review_attempt(
                 token_usage=token_usage,
             )
         )
+        return reviewed
     except OrchestrationConflictError as exc:
         # A stale reviewer owns only its own runtime. Keep the producer and any retry alive.
         await _close_acp_session_safely(client, session_id)
@@ -444,8 +453,9 @@ def _diagnostic_messages_for_session(messages: list[dict[str, Any]]) -> list[dic
 
 def _session_usage_dict(session_record: Any) -> dict[str, Any]:
     usage = getattr(session_record, "usage", None)
-    if hasattr(usage, "to_dict"):
-        return usage.to_dict()
+    if usage is not None and hasattr(usage, "to_dict"):
+        data: dict[str, Any] = usage.to_dict()
+        return data
     if isinstance(usage, dict):
         return dict(usage)
     return {}
@@ -1234,7 +1244,7 @@ def _canonical_workspace_bridge_conflict(message: str) -> HTTPException:
 
 def _ensure_canonical_workspace_bridge_sync(
     *,
-    db: Any,
+    db: OrchestrationDB,
     payload: CanonicalWorkspaceBridgeRequest,
     canonical_workspace: Any,
     validated_path: str,
@@ -1964,8 +1974,10 @@ async def dispatch_run(
     run = None
     client = None
     admission = None
+    previous = task
     try:
         from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import get_runner_client
+        from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import SessionQuotaExceeded
         from tldw_Server_API.app.services.admin_acp_sessions_service import get_acp_session_store
 
         # Quota check
@@ -1978,7 +1990,7 @@ async def dispatch_run(
             )
 
         admission = asyncio.create_task(
-            _run_sync(lambda: db.begin_dispatch(task_id, agent_type=payload.agent_type))
+            _run_sync(lambda: db.begin_dispatch(task_id, agent_type=payload.agent_type, expected_task=previous))
         )
         task, run = await asyncio.shield(admission)
         agent_type = run.agent_type
@@ -1992,13 +2004,7 @@ async def dispatch_run(
                 user_id=user.id,
                 session_env=session_env_param,
             )
-            try:
-                run = await _run_sync(lambda: db.update_run_session_id(run.id, session_id))
-            except (InvalidTransitionError, OrchestrationNotFoundError):
-                await _close_acp_session_safely(client, session_id)
-                raise
-
-            # Register in session store
+            # Keep the run provisional until the active-session slot is granted.
             try:
                 await store.register_session(
                     session_id=session_id,
@@ -2006,9 +2012,20 @@ async def dispatch_run(
                     agent_type=agent_type or "custom",
                     name=f"orchestration-task-{task_id}",
                     cwd=effective_cwd,
+                    enforce_quota=True,
                 )
+            except SessionQuotaExceeded as exc:
+                raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, detail=exc.detail) from exc
+            except HTTPException:
+                raise
             except Exception:
                 logger.warning("Failed to register orchestration ACP session")
+
+            try:
+                run = await _run_sync(lambda: db.update_run_session_id(run.id, session_id))
+            except (InvalidTransitionError, OrchestrationNotFoundError):
+                await _close_acp_session_safely(client, session_id)
+                raise
 
     except asyncio.CancelledError:
         # The SQLite write may have committed while the awaiting request was cancelled.
@@ -2022,8 +2039,13 @@ async def dispatch_run(
         finally:
             await _close_acp_session_safely(client, session_id)
         raise
-    except HTTPException:
-        if run is not None:
+    except HTTPException as exc:
+        if run is not None and exc.status_code in (status.HTTP_403_FORBIDDEN, status.HTTP_429_TOO_MANY_REQUESTS):
+            try:
+                await _close_acp_session_safely(client, session_id, registered=False)
+            finally:
+                await _run_sync(lambda: db.release_dispatch_claim(run.id, previous))
+        elif run is not None:
             await _close_acp_session_safely(client, session_id)
             await _finish_failed_dispatch(db, user, run.id, session_id, SESSION_CREATE_FAILED)
         raise
@@ -2179,6 +2201,8 @@ async def dispatch_run(
             await _close_acp_session_safely(client, review_session_id)
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
         except ReviewDecisionValidationError as exc:
+            if review_run is None:
+                raise
             review_error = REVIEW_DECISION_INVALID
             logger.warning("ACP review decision invalid for task {}: {}", task_id, exc)
             task = await _apply_review_attempt(
@@ -2485,7 +2509,8 @@ async def spawn_fleet_child(
                 status_code=400,
                 detail={"code": "workspace_id_required", "message": "workspace_id is required when use_worktree is true."},
             )
-        ws_store = getattr(canonical_db, "workspace_store", canonical_db)
+        # Some adapters already expose the store interface directly.
+        ws_store = cast("WorkspaceStore", getattr(canonical_db, "workspace_store", canonical_db))
         ws = ws_store.get_workspace(payload.workspace_id)
         if not ws:
             raise HTTPException(status_code=404, detail="Workspace not found")

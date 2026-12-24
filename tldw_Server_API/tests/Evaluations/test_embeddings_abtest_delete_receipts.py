@@ -4,7 +4,7 @@ import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import FastAPI, Header
@@ -26,7 +26,7 @@ DELETE_TYPE = "emb_abtest_delete"
 def api(request, tmp_path, monkeypatch):
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
     monkeypatch.setenv("EVALS_ABTEST_PERSISTENCE", request.param)
-    state = SimpleNamespace(path=tmp_path / "evals.db", audit=Mock(), vectors=Mock())
+    state = SimpleNamespace(path=tmp_path / "evals.db", audit=AsyncMock(), vectors=Mock())
     state.db = EvaluationsDatabase(str(state.path))
     assert (state.db._abtest_store is not None) == (request.param == "repo")  # nosec B101
     app = FastAPI()
@@ -46,7 +46,7 @@ def api(request, tmp_path, monkeypatch):
         lambda owner: state,
     )
     monkeypatch.setattr(service, "get_collection_manager", lambda **kwargs: state.vectors)
-    monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.audit_adapter.log_evaluation_deleted", state.audit)
+    monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.audit_adapter.log_evaluation_deleted_async", state.audit)
     with TestClient(app, raise_server_exceptions=False) as client:
         state.client = client
         yield state
@@ -77,7 +77,7 @@ def test_retry_after_reopen_returns_identical_body_without_repeating_effects(api
     assert replay.headers["X-Idempotent-Replay"] == "true"  # nosec B101
     assert replay.headers["Idempotency-Key"] == "one-key"  # nosec B101
     api.vectors.delete_collection.assert_called_once_with("one")
-    api.audit.assert_called_once_with(user_id="17", eval_id=test_id)
+    api.audit.assert_awaited_once_with(user_id="17", eval_id=test_id)
 
 
 def test_key_is_bound_to_owner_and_target_and_unknowns_stay_missing(api):
@@ -92,7 +92,7 @@ def test_key_is_bound_to_owner_and_target_and_unknowns_stay_missing(api):
     assert delete(api, first).status_code == 404  # nosec B101
     assert delete(api, second, "unused").status_code == 200  # nosec B101
     assert delete(api, foreign, "shared", owner="18").status_code == 200  # nosec B101
-    assert api.audit.call_count == 3  # nosec B101
+    assert api.audit.await_count == 3  # nosec B101
 
 
 def test_preupgrade_mapping_on_absent_target_replays_only_its_own_delete(api):
@@ -129,7 +129,7 @@ def test_failed_receipt_commit_keeps_history_and_allows_retry(api):
         conn.execute("DROP TRIGGER fail_receipt")
     assert delete(api, target, "retry").status_code == 200  # nosec B101
     assert delete(api, target, "retry").headers["X-Idempotent-Replay"] == "true"  # nosec B101
-    api.audit.assert_called_once()
+    api.audit.assert_awaited_once()
 
 
 @pytest.mark.parametrize("same_target", [True, False])
@@ -152,7 +152,7 @@ def test_concurrent_requests_preserve_the_winning_target_and_effects(api, same_t
     if not same_target:
         assert api.db.get_abtest(second if completed == first else first) is not None  # nosec B101
     api.vectors.delete_collection.assert_called_once()
-    api.audit.assert_called_once_with(user_id="17", eval_id=completed)
+    api.audit.assert_awaited_once_with(user_id="17", eval_id=completed)
 
 
 def test_partially_released_test_keeps_its_key_across_worker_restart(api):
@@ -187,7 +187,7 @@ def test_partially_released_test_keeps_its_key_across_worker_restart(api):
         "retry-second",
     ]
     assert physical == {"unrelated"}  # nosec B101
-    api.audit.assert_called_once_with(user_id="17", eval_id=target)
+    api.audit.assert_awaited_once_with(user_id="17", eval_id=target)
 
 
 @pytest.mark.postgres
@@ -205,6 +205,6 @@ def test_postgres_delete_binds_key_before_history_disappears(api, pg_database_co
         assert delete(api, first, "native", owner="18").status_code == 404  # nosec B101
         assert api.db.get_abtest(second, created_by="17") is not None  # nosec B101
         api.vectors.delete_collection.assert_called_once_with("first")
-        api.audit.assert_called_once_with(user_id="17", eval_id=first)
+        api.audit.assert_awaited_once_with(user_id="17", eval_id=first)
     finally:
         backend.get_pool().close_all()
