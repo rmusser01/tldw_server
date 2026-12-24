@@ -6,6 +6,7 @@ import weakref
 
 import pytest
 from chromadb.api.models.Collection import Collection
+from chromadb.errors import InternalError
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -14,6 +15,7 @@ from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as routes
 from tldw_Server_API.app.api.v1.endpoints.media import reprocess
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
+from tldw_Server_API.app.core.Embeddings import ChromaDB_Library
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 from tldw_Server_API.app.core.Embeddings.services import jobs_worker
 
@@ -200,6 +202,32 @@ def test_failed_page_reports_confirmed_progress_and_can_retry(library, monkeypat
     retry = import_existing(client, dest, media_ids=[mid])
     assert retry.status_code == 200 and retry.json()["upserted"] == 5  # nosec B101
     assert rows(manager, dest) == rows(manager, SOURCE)  # nosec B101
+
+
+@pytest.mark.parametrize("failures", [2, 100])
+def test_momentary_chroma_segment_error_is_retried_within_the_shared_limit(library, monkeypatch, failures):
+    client, manager, mid, dest = library
+    store_worker_chunks(mid, 5)
+    monkeypatch.setattr(ChromaDB_Library, "_CHROMA_SEGMENT_RETRY_DELAYS_SECONDS", (0, 0, 0))
+    get, attempts = Collection.get, []
+
+    def flaky_read(self, *args, **kwargs):
+        if self.name == SOURCE and kwargs.get("offset") == 2 and kwargs["where"] == {"media_id": str(mid)}:
+            attempts.append(1)
+            if len(attempts) <= failures:
+                raise InternalError("Error creating hnsw segment reader: Nothing found on disk")
+        return get(self, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Collection, "get", flaky_read)
+        response = import_existing(client, dest, media_ids=[mid])
+    if failures == 2:
+        assert response.status_code == 200 and response.json()["upserted"] == 5, response.text  # nosec B101
+        assert rows(manager, dest) == rows(manager, SOURCE)  # nosec B101
+        assert len(attempts) == 3  # nosec B101
+    else:
+        assert response.status_code == 500 and response.json()["detail"]["upserted"] == 2  # nosec B101
+        assert len(attempts) == 4  # nosec B101
 
 
 def test_failed_progress_write_reports_acknowledged_vectors_and_allows_retry(library, monkeypatch):
