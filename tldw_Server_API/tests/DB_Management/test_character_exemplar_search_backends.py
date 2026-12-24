@@ -294,3 +294,71 @@ async def test_hybrid_pages_rank_only_filter_eligible_exemplars(
         )
         assert hybrid == lexical
         assert hybrid.total == 1
+
+
+@pytest.mark.parametrize("query", [None, "Citrine"])
+def test_rhetorical_pages_match_all_terms_before_count_and_offset(exemplar_db, monkeypatch, query):
+    """All requested terms must match, including when a tie spans multiple pages."""
+    character = exemplar_db.add_character_card({"name": "Rhetorical paging"})
+    monkeypatch.setattr(exemplar_db, "_get_current_utc_timestamp_iso", lambda: "2026-01-01T00:00:00Z")
+    tags = {
+        "d": ["Écho", "Opener", "extra"],
+        "c": ["opener", "opener"],
+        "b": ["OPENER", "écho"],
+        "a": [],
+    }
+    for item_id, values in tags.items():
+        exemplar_db.add_character_exemplar(character, {"id": item_id, "text": "Citrine", "rhetorical": values})
+
+    for requested in ([], [" ", ""], ["Opener"], [" opener ", "ÉCHO", "opener"], ["missing"]):
+        required = {term.strip().lower() for term in requested if term.strip()}
+        expected = sorted(key for key, values in tags.items() if required <= {v.lower() for v in values})
+        for offset in range(len(expected) + 2):
+            rows, total = exemplar_db.search_character_exemplars(
+                character, query=query, rhetorical=requested, limit=1, offset=offset
+            )
+            assert total == len(expected)
+            assert [row["id"] for row in rows] == expected[offset : offset + 1]
+            if rows:
+                assert rows[0]["rhetorical"] == tags[rows[0]["id"]]
+
+
+def test_exemplar_page_fetches_only_requested_full_rows(exemplar_db, monkeypatch):
+    """A strong early lexical hit outranks later matches without transferring the pool."""
+    character = exemplar_db.add_character_card({"name": "Bounded exemplar read"})
+    with exemplar_db.transaction():
+        best = exemplar_db.add_character_exemplar(character, {"text": "Citrine " * 10, "rhetorical": ["opener"]})
+        for _ in range(100):
+            exemplar_db.add_character_exemplar(character, {"text": "Citrine archive", "rhetorical": ["opener"]})
+
+    execute = exemplar_db.execute_query
+    fetched = []
+
+    class ObservedCursor:
+        def __init__(self, cursor):
+            self.cursor = cursor
+
+        def fetchall(self):
+            rows = self.cursor.fetchall()
+            fetched.extend(row["id"] for row in map(dict, rows) if "text" in row and row["id"] is not None)
+            return rows
+
+    monkeypatch.setattr(exemplar_db, "execute_query", lambda *a, **kw: ObservedCursor(execute(*a, **kw)))
+    for query in ("Citrine", None):
+        for rhetorical in ([], ["OPENER"]):
+            fetched.clear()
+            rows, total = exemplar_db.search_character_exemplars(character, query=query, rhetorical=rhetorical, limit=1)
+            assert total == 101
+            assert len(rows) == 1
+            if query:
+                assert rows[0]["id"] == best["id"]
+                score = "rank" if exemplar_db.backend_type.value == "postgresql" else "bm25_score"
+                assert isinstance(rows[0][score], float)
+            assert fetched == [rows[0]["id"]]
+
+
+def test_exemplar_page_past_backend_integer_limit_still_reports_total(exemplar_db):
+    """The public offset is nonnegative but has no 64-bit maximum."""
+    character = exemplar_db.add_character_card({"name": "Large offset"})
+    exemplar_db.add_character_exemplar(character, {"text": "Citrine"})
+    assert exemplar_db.search_character_exemplars(character, offset=2**63) == ([], 1)
