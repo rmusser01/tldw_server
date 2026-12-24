@@ -297,12 +297,7 @@ class PrototypeWorkspaceJobs:
         if not workspace:
             raise ValueError("prototype workspace not found")
 
-        review_baseline = str(
-            review_baseline_snapshot_id
-            or workspace.get("last_known_good_snapshot_id")
-            or workspace.get("canonical_snapshot_id")
-            or ""
-        ).strip()
+        review_baseline = str(review_baseline_snapshot_id or workspace.get("canonical_snapshot_id") or "").strip()
         if not review_baseline:
             raise ValueError("prototype workspace does not have a canonical snapshot")
 

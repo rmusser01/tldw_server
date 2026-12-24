@@ -201,6 +201,16 @@ async def test_transaction_bound_postgres_repo_converts_question_mark_placeholde
     assert "?" not in query
     assert params == ("pws_sql_review",)
 
+    async with repo.promotion_transaction("pws_sql_review", "request") as writer:
+        await writer.get_snapshot("candidate", for_share=True)
+
+    locked = pool.conn.fetchrow_calls[1:]
+    assert [args for _, args in locked] == [("pws_sql_review",), ("request", "pws_sql_review"), ("candidate",)]
+    assert all(query.rstrip().endswith("FOR UPDATE") for query, _ in locked[:2])
+    assert "FROM prototype_snapshots" in locked[2][0]
+    assert locked[2][0].rstrip().endswith("FOR SHARE")
+    assert all("?" not in query for query, _ in locked)
+
 
 @pytest.mark.asyncio
 async def test_transaction_preserves_wrapped_domain_exception() -> None:
@@ -919,3 +929,61 @@ def test_apply_authnz_migrations_from_v85_includes_prototype_tables(tmp_path) ->
         }.issubset(table_names)
     finally:
         conn.close()
+
+
+@pytest.mark.asyncio
+async def test_transaction_preserves_domain_exceptions_and_rolls_back_on_real_sqlite_pool(tmp_path) -> None:
+    """Domain exceptions inside repo.transaction() must roll back SQLite writes and re-raise unchanged."""
+    from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+    from tldw_Server_API.app.core.AuthNZ.migrations import apply_authnz_migrations
+    from tldw_Server_API.app.core.AuthNZ.repos.prototype_workspaces_repo import (
+        PrototypeWorkspacesRepo,
+    )
+    from tldw_Server_API.app.core.AuthNZ.settings import Settings
+
+    db_path = tmp_path / "prototype_tx_rollback.db"
+    apply_authnz_migrations(db_path)
+
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute(
+            "INSERT INTO users (id, username, email, password_hash, role, is_active, is_verified) "
+            "VALUES (1, 'owner', 'owner@example.com', 'hash', 'user', 1, 1)"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    pool = DatabasePool(Settings(DATABASE_URL=f"sqlite:///{db_path}"))
+    await pool.initialize()
+    try:
+        repo = PrototypeWorkspacesRepo(pool)
+
+        created_ids: list[str] = []
+        with pytest.raises(ValueError, match="domain validation failure"):
+            async with repo.transaction() as tx_repo:
+                ws = await tx_repo.create_workspace(
+                    owner_user_id=1,
+                    title="Should Roll Back",
+                    creation_source="prompt",
+                )
+                created_ids.append(ws["id"])
+                raise ValueError("domain validation failure")
+
+        assert len(created_ids) == 1
+        assert await repo.get_workspace(created_ids[0]) is None
+
+        with pytest.raises(RuntimeError, match="terminal conflict"):
+            async with repo.transaction() as tx_repo:
+                ws = await tx_repo.create_workspace(
+                    owner_user_id=1,
+                    title="Should Also Roll Back",
+                    creation_source="prompt",
+                )
+                created_ids.append(ws["id"])
+                raise RuntimeError("terminal conflict")
+
+        assert len(created_ids) == 2
+        assert await repo.get_workspace(created_ids[1]) is None
+    finally:
+        await pool.close()
