@@ -25,7 +25,12 @@ The 0.1.48 release run on Windows failed three tests at random. test_async_routi
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+The release branch keeps the old tests; a failed shard there is rerun. ADR required: no. ADR path: N/A. Reason: test-only isolation and tolerance change.
+Verification (macOS, Python 3.12): python -m pytest over tldw_Server_API/tests/Claims in four parts: 1799 passed, 35 skipped. tests/Research/test_arxiv_request_ingestion.py: 11 passed. Parse-mode tests plus the routing test with the worker saving on every loop: 1 failed before, 3 passed after. Same tests with each save slowed to 1.5 s: no worker alive when the next test starts. arXiv test with sleep removed: fails at about 0.0002 s. Bandit (B101 skipped for test asserts): clean.
+Known limits: not run on Windows locally; the clock-step cause is read from the CI log. No documentation change is needed.
+Persona transcriber: tests/Persona/test_persona_whisper_transcriber.py 28 passed. With each config load slowed to 2.5 s, both Parakeet auto-commit cases time out before the change and all four cases pass after it. Bandit: clean.
 
+Review follow-up: the persona fixture now loads loaded_config_data, the object the decode reads, and tests/Persona/test_persona_parakeet_turn.py does the same before its first timed decode. Both files: 41 passed. With each config load slowed to 2.5 s, the Parakeet cases in both files pass. The Windows CI log shows the config step taking 2.016 s against 7 ms later in the same run; why the runner stalled is not known.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
