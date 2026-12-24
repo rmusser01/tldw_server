@@ -1,6 +1,8 @@
 """Free readback of existing, journal-bound workspace vectors."""
 
 import asyncio
+import sqlite3
+from contextlib import closing
 from dataclasses import replace
 from shutil import copyfile
 from unittest.mock import AsyncMock, Mock
@@ -462,3 +464,27 @@ def test_later_passes_reuse_the_pin_and_hash_the_text_once(source, published, st
         counting.setattr(ChromaDBManager, "existing_media_writer", opened)
         counting.setattr(adapter, "_embedding_config", lambda: storage)
         asyncio.run(scenario())
+
+
+def test_locked_journal_sends_a_later_pass_through_the_guard(published, storage, monkeypatch):
+    """An ordinary write can hold the journal for seconds. Waiting for it must not cost the pinned vectors."""
+    current, _ = published
+    adapter = ChromaDBAdapter(VectorStoreConfig(VectorStoreType.CHROMADB, {}, 2, user_id=OWNER))
+    monkeypatch.setattr(adapter, "_embedding_config", lambda: storage)
+    first = asyncio.run(adapter.vector_search_snapshot((current.media_id,)))
+    path = journal.journal_path(DatabasePaths.resolve_user_chroma_directory(OWNER))
+    read, refused = journal.read_publication_state, []
+    with closing(sqlite3.connect(path, check_same_thread=False, isolation_level=None)) as writer:
+        writer.execute("BEGIN EXCLUSIVE")
+
+        def read_until_released(*args, **kwargs):
+            try:
+                return read(*args, **kwargs)
+            except sqlite3.OperationalError as exc:
+                refused.append(str(exc))
+                writer.execute("ROLLBACK")
+                raise
+
+        monkeypatch.setattr(journal, "read_publication_state", read_until_released)
+        assert asyncio.run(adapter.vector_search_snapshot((current.media_id,), first)) == first
+    assert refused == ["database is locked"]

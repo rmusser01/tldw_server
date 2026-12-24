@@ -170,6 +170,36 @@ async def test_every_deletion_removes_a_large_item_without_copying_it(monkeypatc
 
 
 @pytest.mark.integration
+async def test_trash_fences_late_work_even_if_its_first_delete_fails(monkeypatch):
+    """Trash hides the error and no later pass visits the item, so this is the only chance to fence it."""
+    monkeypatch.setenv("CHROMADB_FORCE_STUB", "0")
+    monkeypatch.setitem(jobs_worker.settings, "RAG", {"vector_store_type": "chromadb"})
+    with _media() as db:
+        mid, sibling = _add(db, "trashed"), _add(db, "kept")
+    with closing(_manager()) as manager:
+        _seed(manager, _SHARED, [mid, sibling])
+    late = journal.reserve_media_generation(_OWNER, media_embeddings._user_embedding_config())
+    delete, calls = journal.delete_media_vector_ids, []
+
+    def fail_once(collection, ids):
+        calls.append(ids)
+        if len(calls) == 1:
+            raise OSError("simulated native error")
+        delete(collection, ids)
+
+    monkeypatch.setattr(journal, "delete_media_vector_ids", fail_once)
+    await rag_cache.delete_media_vectors(SimpleNamespace(id=71), media_id=mid)
+    assert len(calls) == 2
+    with closing(_manager()) as manager:
+        with pytest.raises(journal.MediaGenerationSuperseded):
+            manager.publish_media_vectors(
+                mid, late, texts=["late"], embeddings=[[1.0, 0.0]],
+                metadatas=[{"media_id": str(mid)}], model="fixture",
+            )
+        assert manager.get_collection(_SHARED).get()["ids"] == [f"row-{sibling}"]
+
+
+@pytest.mark.integration
 async def test_settled_tombstones_cost_one_query_per_page_until_rows_return(monkeypatch):
     monkeypatch.setenv("CHROMADB_FORCE_STUB", "0")
     with _media() as db:
@@ -424,10 +454,8 @@ async def test_partial_failure_is_reported_and_retried(monkeypatch, failure):
         finally:
             logger.remove(sink)
         assert any(_SHARED in line for line in warnings)
-        # Undoing a failed deletion finishes it, so only the tombstones are left for the next pass.
+        # Undoing a failed deletion finishes it, and the fence is recorded with it.
         assert shared.count() == 0 and legacy.count() == 0
-        assert _tombstones(manager) == []
-        assert await vc.compact_once(_OWNER) == 0
         assert _tombstones(manager) == ids
         assert await vc.compact_once(_OWNER) == 0
 
@@ -556,9 +584,8 @@ async def test_ambiguous_write_invalidates_cache_even_if_count_is_zero(monkeypat
             assert await vc.compact_once(_OWNER) == 0
         assert shared.count() == 0  # Deleted text is never put back.
         assert invalidated == [_OWNER]
-        assert await vc.compact_once(_OWNER) == 0
-        # Nothing was left to remove, but this pass still recorded the tombstone.
         assert _tombstones(manager) == [mid]
+        assert await vc.compact_once(_OWNER) == 0
 
 
 @pytest.mark.unit

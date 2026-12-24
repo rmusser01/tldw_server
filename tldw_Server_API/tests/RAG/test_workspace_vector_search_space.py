@@ -61,6 +61,20 @@ def test_route_preserves_tagged_model_and_binds_destination_without_key() -> Non
     assert resolve_vector_space(config, "local_api", "demo:v1", 3).space_fingerprint != space.space_fingerprint
 
 
+def test_route_tracks_truncation_and_model_revision() -> None:
+    from tldw_Server_API.app.core.RAG.rag_service.vector_search_space import resolve_vector_space
+
+    config = _config("local_api:demo", **_LOCAL, max_length=512)
+    spec = config["embedding_config"]["models"]["local_api:demo"]
+    original = resolve_vector_space(config, "local_api", "demo", 384)
+    resized = resolve_vector_space(config, "local_api", "demo", 768)
+    spec["max_length"] = 256
+    truncated = resolve_vector_space(config, "local_api", "demo", 384)
+    spec["revision"] = "next"
+    changed = resolve_vector_space(config, "local_api", "demo", 384)
+    assert len({s.space_fingerprint for s in (original, resized, truncated, changed)}) == 4
+
+
 def test_invalid_port_cannot_certify_a_destination() -> None:
     from tldw_Server_API.app.core.RAG.rag_service.vector_search_space import resolve_vector_space
 

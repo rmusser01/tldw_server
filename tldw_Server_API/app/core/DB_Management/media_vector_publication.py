@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 from uuid import uuid4
 
+from loguru import logger
+
 from .chroma_storage_errors import ChromaStorageError
 from .db_path_utils import DatabasePaths
 from .media_vector_proof import (
@@ -120,6 +122,16 @@ def media_status_current(user_id, config, media_id: int, generation: int):
             yield None
 
 
+# Fences one attempt only: nothing newer was published, so older reserved work may still settle.
+_ABANDONED = "CREATE TABLE abandoned(media INTEGER NOT NULL, generation INTEGER NOT NULL, PRIMARY KEY(media, generation))"
+
+
+def _fences_attempts(db: sqlite3.Connection) -> bool:
+    """An earlier build kept one fence per item, so another attempt's fence was silently dropped."""
+    keys = db.execute("SELECT count(*) FROM pragma_table_info('abandoned') WHERE pk>0").fetchone()[0]
+    return bool(keys == 2)
+
+
 def _extended(db: sqlite3.Connection) -> bool:
     """All extension tables arrive in one transaction, so one stands for the rest."""
     return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='prepared'").fetchone() is not None
@@ -133,11 +145,16 @@ def _extend(db: sqlite3.Connection) -> None:
     release cannot maintain a proof: the triggers drop one as soon as it arms or settles
     undo, and ``published_detail`` counts only for the generation that wrote it.
     """
-    if _extended(db):
+    if _extended(db) and _fences_attempts(db):
         return
     with db:
         db.execute("BEGIN IMMEDIATE")
         if _extended(db):
+            if not _fences_attempts(db):
+                fences = db.execute("SELECT media, generation FROM abandoned").fetchall()
+                db.execute("DROP TABLE abandoned")
+                db.execute(_ABANDONED)
+                db.executemany("INSERT INTO abandoned VALUES (?,?)", fences)
             return
         if db.execute("SELECT 1 FROM pending").fetchone() or db.execute("SELECT 1 FROM prior").fetchone():
             raise ChromaStorageError("media_vector_journal_invalid", retryable=False)
@@ -150,10 +167,7 @@ def _extend(db: sqlite3.Connection) -> None:
             "fingerprint TEXT NOT NULL, tombstone INTEGER NOT NULL, deletion_revision TEXT)"
         )
         db.execute("CREATE TABLE media_vector_proof(media INTEGER PRIMARY KEY, data TEXT NOT NULL)")
-        # Fences one attempt only: nothing newer was published, so older reserved work may still settle.
-        db.execute(
-            "CREATE TABLE abandoned(media INTEGER NOT NULL, generation INTEGER NOT NULL, PRIMARY KEY(media, generation))"
-        )
+        db.execute(_ABANDONED)
         # A newer publication can replace live proof before Jobs observes the commit.
         db.execute(
             "CREATE TABLE committed(job TEXT PRIMARY KEY, media INTEGER NOT NULL, generation INTEGER NOT NULL UNIQUE, "
@@ -525,6 +539,15 @@ def _publish(
             manager.require_media_recovery()
             raise
         if not committed:
+            if tombstone:
+                # The rows are gone. Without a fence a late writer could bring the item back, and
+                # not every caller retries. The first error stays the one the caller sees.
+                try:
+                    _commit(
+                        db, candidate, None, tombstone=True, fingerprint=fingerprint, deletion_revision=deletion_revision
+                    )
+                except Exception as exc:  # noqa: BLE001 - reported below; the original error is raised.
+                    logger.warning("Deletion finished but its fence was not recorded ({})", type(exc).__name__)
             raise
     return proof
 

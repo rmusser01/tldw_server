@@ -7,6 +7,7 @@ the existing ChromaDBManager functionality.
 
 import asyncio
 import re
+import sqlite3
 from collections.abc import Iterator, Sequence, Sized
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
@@ -434,8 +435,9 @@ class ChromaDBAdapter(VectorStoreAdapter):
             _, evidence, uncertain = publication.read_publication_state(
                 pinned.owner, list(pinned.allowed_ids), base=base
             )
-        except ChromaStorageError:
-            return False  # Opening the store recovers an interrupted write, or says why it cannot.
+        except (ChromaStorageError, sqlite3.Error):
+            # Opening the store waits for a busy writer and recovers an interrupted one, or says why it cannot.
+            return False
         return not uncertain and evidence == {proof.media_id: proof for proof in pinned.generations}
 
     async def vector_search_snapshot(

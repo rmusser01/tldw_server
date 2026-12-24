@@ -90,7 +90,12 @@ and Jobs, Media and persistent Chroma need not share a transaction.
    selected-media generation snapshot. Revalidate under the actual search
    guard after asynchronous query embedding. No network calls under that
    guard. Reject mixed or changed spaces instead of ranking incomparable
-   vectors. Preserve text and citation access independently.
+   vectors. Preserve text and citation access independently. The first pass
+   of a request hashes the source text and later passes compare a marker; on
+   PostgreSQL, which has no version trigger, an update from outside the
+   application that keeps the chunk version goes unnoticed until the next
+   request. Documents already used for an answer stay listed after a later
+   pass withdraws the pin, with the diagnostic.
 6. **Projection.** Share one source projection between status and context,
    including authorized actions and selected-source coverage. Readiness
    is independent of job activity. Only genuine active work drives polling,

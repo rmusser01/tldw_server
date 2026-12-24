@@ -1702,6 +1702,7 @@ __all__ = [
     "OperationOwnedMediaResult",
     "VectorChunk",
     "VectorSnapshot",
+    "read_vector_markers",
     "read_vector_snapshot",
     "confirm_operation_owned_clone_media",
     "create_media_database",

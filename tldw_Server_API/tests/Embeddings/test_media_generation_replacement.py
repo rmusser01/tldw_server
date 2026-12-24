@@ -871,6 +871,32 @@ def test_abandoned_attempt_does_not_supersede_other_reserved_work(durable_owner,
             assert superseded
 
 
+def test_journal_that_fenced_one_attempt_per_item_is_rebuilt(durable_owner):
+    """An earlier build of this branch kept one fence per item, so a second would be dropped silently."""
+    import sqlite3
+    from contextlib import closing
+
+    from tldw_Server_API.app.core.DB_Management import media_vector_publication as journal
+
+    assert [journal.reserve_media_generation("43", durable_owner) for _ in range(3)] == [1, 2, 3]
+    attempts = {n: journal.PublicationAttempt("43", durable_owner, 1, n, f"job-{n}", 5) for n in (2, 3)}
+    assert not journal.reconcile_generation(attempts[3]).committed
+    with ChromaDBManager("43", durable_owner) as manager:
+        path = journal.journal_path(manager.user_chroma_path)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript("""
+            DROP TABLE abandoned;
+            CREATE TABLE abandoned(media INTEGER PRIMARY KEY, generation INTEGER NOT NULL);
+            INSERT INTO abandoned VALUES(1, 3);
+        """)
+    assert not journal.reconcile_generation(attempts[2]).committed
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT media, generation FROM abandoned ORDER BY generation").fetchall() == [(1, 2), (1, 3)]
+    for number in (2, 3):
+        with journal.media_status_current("43", durable_owner, 1, number) as superseded:
+            assert superseded
+
+
 def test_proof_without_a_digest_is_not_verified(durable_owner):
     import sqlite3
     from contextlib import closing
@@ -1212,6 +1238,49 @@ def test_interrupted_deletion_is_finished_and_never_undone(durable_owner, monkey
         assert journal.read_publication_state("43", [1], base=base)[0][1][1] is True  # nosec B101
         with pytest.raises(journal.MediaGenerationSuperseded):
             _publish(manager, late, ["late provider result"])
+
+
+@pytest.mark.parametrize("removed", [True, False])
+def test_failed_deletion_records_its_fence_only_once_the_rows_are_gone(durable_owner, monkeypatch, removed):
+    from tldw_Server_API.app.core.DB_Management import media_vector_publication as journal
+
+    base = durable_owner["USER_DB_BASE_DIR"]
+    with ChromaDBManager("43", durable_owner) as manager:
+        _publish(manager, 1, ["old"])
+        delete, calls = journal.delete_media_vector_ids, []
+
+        def fail(collection, ids):
+            calls.append(ids)
+            if len(calls) == 1 or not removed:
+                raise OSError(f"delete {len(calls)} failed")
+            delete(collection, ids)
+
+        commit = Mock(side_effect=journal._commit)
+        with monkeypatch.context() as fault:
+            fault.setattr(journal, "delete_media_vector_ids", fail)
+            fault.setattr(journal, "_commit", commit)
+            with pytest.raises(OSError, match="delete 1 failed" if removed else "delete 2 failed"):
+                journal.delete_media_generation(manager, 1, deletion_revision="stable:2")
+        assert commit.call_count == int(removed)  # nosec B101
+    with ChromaDBManager("43", durable_owner) as manager:
+        assert manager.get_collection("user_43_media_embeddings").get()["ids"] == []  # nosec B101
+    # An unfinished deletion is completed by recovery, but only a finished one was ever recorded.
+    assert journal.read_publication_state("43", [1], base=base)[0][1][1] is removed  # nosec B101
+
+
+def test_failure_to_record_the_fence_does_not_hide_why_the_deletion_failed(durable_owner, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management import media_vector_publication as journal
+
+    with ChromaDBManager("43", durable_owner) as manager:
+        _publish(manager, 1, ["old"])
+        commit = Mock(side_effect=[OSError("first failure"), OSError("second failure"), AssertionError("third try")])
+        with monkeypatch.context() as fault:
+            fault.setattr(journal, "_commit", commit)
+            with pytest.raises(OSError, match="first failure"):
+                journal.delete_media_generation(manager, 1)
+        assert commit.call_count == 2  # nosec B101
+        # The rows are gone and the store stays usable, so an explicit retry can still fence.
+        assert not journal.delete_media_generation(manager, 1)  # nosec B101
 
 
 def test_failed_deletion_in_a_live_process_is_finished_at_once(durable_owner, monkeypatch):
