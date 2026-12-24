@@ -837,13 +837,19 @@ const renderQuickNotesSection = (
 // Component
 // ─────────────────────────────────────────────────────────────────────────────
 
-function SavedTableLedger({ artifact, workspaceId, onJump, comparisons }: {
+/** What the server offers now. An open table reads it here, because its content was made when it opened. */
+const LedgerTools = React.createContext<{
+  ledger: boolean
+  /** Set while the server offers private comparisons. */
+  comparisons?: { modelAvailable: boolean; workerOff: boolean }
+}>({ ledger: true })
+
+function SavedTableLedger({ artifact, workspaceId, onJump }: {
   artifact: GeneratedArtifact
   workspaceId: string
   onJump?: (row: number) => void
-  /** Set while the server offers private comparisons. */
-  comparisons?: { modelAvailable: boolean; workerOff: boolean }
 }) {
+  const { ledger, comparisons } = React.useContext(LedgerTools)
   const [seed, setSeed] = useState<Parameters<CompareRow>[0]>()
   const opener = useRef<HTMLElement | null>(null)
   // The open drawer holds the focus, so give it back only once the drawer is gone.
@@ -854,7 +860,7 @@ function SavedTableLedger({ artifact, workspaceId, onJump, comparisons }: {
   const current = useWorkspaceStore(state => state.generatedArtifacts.find(item => item.id === artifact.id))
   const active = useWorkspaceStore(state => state.workspaceId)
   const scopeKey = useWorkspaceStore(state => state.serverWorkspace?.scopeKey)
-  if (active !== workspaceId || !current || current.removedFromStudio || current.status !== "completed" ||
+  if (!ledger || active !== workspaceId || !current || current.removedFromStudio || current.status !== "completed" ||
       current.version !== artifact.version || current.content !== artifact.content ||
       current.workspaceArtifactVersion !== artifact.workspaceArtifactVersion ||
       current.artifactVersionId !== artifact.artifactVersionId || current.redaction?.redacted ||
@@ -1817,7 +1823,7 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
           <DataTableArtifactViewer title={artifact.title} content={artifact.content}
             renderDetails={jump => withProvenanceDisclosure(null,
               claimLedgerEnabled && ledgerOffered(researchWorkspaceCapabilities) && workspaceId && (!artifact.ownerScope || artifact.ownerScope === "user") && !artifact.templateId
-                ? <SavedTableLedger artifact={artifact} workspaceId={workspaceId} onJump={jump} comparisons={comparisons} />
+                ? <SavedTableLedger artifact={artifact} workspaceId={workspaceId} onJump={jump} />
                 : undefined
             )} />,
           t("playground:studio.loadingOutputViewer", "Loading output viewer...")
@@ -2011,7 +2017,9 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
       className="flex h-full min-h-0 flex-col overflow-hidden"
     >
       {contextHolder}
-      {artifactModalContextHolder}
+      <LedgerTools.Provider value={{ ledger: ledgerOffered(researchWorkspaceCapabilities), comparisons }}>
+        {artifactModalContextHolder}
+      </LedgerTools.Provider>
       {outputEditor?.mode === "history" && outputEditor.workspaceId === workspaceId && (
         <Suspense fallback={<p role="status">{t("playground:studio.loadingHistory", "Loading version history…")}</p>}>
           <StudioHistoryDialog

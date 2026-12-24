@@ -2047,6 +2047,23 @@ describe("StudioPane Stage 2 workflows", () => {
     expect(screen.queryByRole("region", { name: "Claim Ledger" })).toBeNull()
   }, 60000)
 
+  it("takes the claim ledger out of an open table when the server's answer comes late", async () => {
+    workspaceStoreState.generatedArtifacts = [{
+      id: "late", type: "data_table", title: "Table", status: "completed", createdAt: new Date(),
+      content: "| Output |\n| --- |\n| 13% |"
+    }]
+    const pane = render(<StudioPane />)
+    fireEvent.click(screen.getByRole("button", { name: "View" }))
+    await screen.findByLabelText("Filter table rows", {}, { timeout: 15000 })
+    fireEvent.click(screen.getByText("Claims verification, review state & provenance"))
+    expect(screen.getByRole("region", { name: "Claim Ledger" })).toBeInTheDocument()
+    const claim_ledger = { status: "unavailable", mode: "block", dependencies: [], reason_code: "claim_ledger_disabled" }
+    pane.rerender(<StudioPane researchWorkspaceCapabilities={
+      normalizeResearchWorkspaceCapabilities({ status: "ready", capabilities: { claim_ledger } })
+    } />)
+    expect(screen.queryByRole("region", { name: "Claim Ledger" })).toBeNull()
+  }, 60000)
+
   it("explains rejected table claims without saving a completed artifact", async () => {
     mockGenerateResearchWorkspaceArtifact.mockRejectedValueOnce(Object.assign(
       new Error("Request failed"), { status: 422, details: { detail: {
