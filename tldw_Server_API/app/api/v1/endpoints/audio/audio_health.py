@@ -505,10 +505,10 @@ def _sanitize_health_path_value(value: Any) -> Any:
     text = str(value).strip()
     if not text:
         return None
-    expanded = os.path.expanduser(text)
-    # Windows rules read both separators; a root covers /x, \x, C:\x and \\host\x on every host.
+    expanded = os.path.expanduser(text.strip("'\""))
+    # Windows rules read both separators; an anchor covers /x, \x, C:x, C:\x and \\host\x on every host.
     path = PureWindowsPath(expanded)
-    if path.root:
+    if path.anchor or expanded.lower().startswith(("~", "file:")):
         return path.name or "<redacted>"
     return text
 
