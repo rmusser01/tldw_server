@@ -456,6 +456,8 @@ def test_http_failure_handoff_and_child_work_release_their_owned_reads(pg_http, 
         else:
             response = await client.get("/probe/read")
             assert response.status_code == (500 if mode == "failure" else 200)
+            if mode != "failure":
+                assert response.json() == {"read": True}
         _assert_finished(f, "/probe/read")
 
     asyncio.run(_run(f, operation))
