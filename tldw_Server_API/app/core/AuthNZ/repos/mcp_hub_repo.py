@@ -1753,6 +1753,55 @@ class McpHubRepo:
         )
         return self._command_touched_rows(cursor)
 
+    async def find_active_capability_mappings(
+        self,
+        *,
+        capability_names: list[str],
+        scopes: list[tuple[str, int | None]],
+    ) -> dict[str, dict[str, Any]]:
+        """Return at most one active row per name, using the supplied scope precedence.
+
+        Arrays on PostgreSQL and JSON tables on SQLite keep the number of
+        bind parameters fixed. Rank IDs before loading the selected documents.
+        """
+        if not capability_names or not scopes:
+            return {}
+        params: tuple[Any, ...]
+        if getattr(self.db_pool, "pool", None) is not None:
+            requested = """
+                WITH requested_scopes(scope_type, scope_id, precedence) AS (
+                    SELECT * FROM unnest(CAST(? AS TEXT[]), CAST(? AS BIGINT[])) WITH ORDINALITY
+                ), requested_names(name) AS (SELECT unnest(CAST(? AS TEXT[]))),
+            """
+            params = ([kind for kind, _ in scopes], [owner for _, owner in scopes], capability_names, True)
+        else:
+            requested = """
+                WITH requested_scopes(scope_type, scope_id, precedence) AS (
+                    SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), key FROM json_each(?)
+                ), requested_names(name) AS (SELECT value FROM json_each(?)),
+            """
+            params = (json.dumps(scopes), json.dumps(capability_names), 1)
+        winners = """
+            ranked AS (
+                SELECT m.id, ROW_NUMBER() OVER (
+                    PARTITION BY m.capability_name ORDER BY s.precedence, m.id DESC
+                ) AS position
+                FROM mcp_capability_adapter_mappings AS m
+                JOIN requested_scopes AS s ON m.owner_scope_type = s.scope_type
+                  AND (m.owner_scope_id = s.scope_id OR (m.owner_scope_id IS NULL AND s.scope_id IS NULL))
+                WHERE m.capability_name IN (SELECT name FROM requested_names) AND m.is_active = ?
+            )
+            SELECT m.* FROM mcp_capability_adapter_mappings AS m
+            JOIN ranked AS r ON m.id = r.id AND r.position = 1
+        """
+        rows = await self.db_pool.fetchall(requested + winners, params)
+        mappings = {}
+        for row in rows:
+            mapping = self._normalize_capability_adapter_mapping_row(self._row_to_dict(row))
+            if mapping is not None:
+                mappings[mapping["capability_name"]] = mapping
+        return mappings
+
     async def find_active_capability_mapping(
         self,
         *,
