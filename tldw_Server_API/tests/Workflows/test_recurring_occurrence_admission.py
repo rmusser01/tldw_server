@@ -162,6 +162,11 @@ async def test_replica_handoff_persists_one_task_per_owner_and_utc_slot(
             await core.stop()
 
 
+async def saved_cursors(service):
+    """The executed event fires before the cursor is saved, which runs in its own tasks."""
+    await asyncio.wait_for(asyncio.gather(*service._confirmations), 5)
+
+
 def freeze_timer(monkeypatch):
     from apscheduler.schedulers import base as aps_base
 
@@ -225,6 +230,7 @@ async def test_restarted_timer_recovers_original_dispatch(tmp_path, monkeypatch,
             service._add_job(service.get(sid), 47)
             service._aps.resume()
             await asyncio.wait_for(event.wait(), 5)
+            await saved_cursors(service)
             service._aps.pause()
             assert await core.leader_election.release_leadership(recurring._CRON_LEASE)
             service._aps.shutdown(wait=False)
@@ -335,6 +341,7 @@ async def test_coalesced_handoff_skips_expired_slots_and_keeps_latest_nominal(tm
             assert not rows.rows
         service._aps.resume()
         await asyncio.wait_for(delivered.wait(), 5)
+        await saved_cursors(service)
         rows = await core.backend.fetch("SELECT id FROM tasks")
         assert len(rows) == 1
         task = await core.backend.get_task(rows[0]["id"])
@@ -513,6 +520,7 @@ async def test_early_slot_finishing_last_preserves_later_skip(tmp_path, monkeypa
         job.modify(next_run_time=third)
         resume.set()
         assert await asyncio.wait_for(completed.get(), 3) == EVENT_JOB_EXECUTED
+        await saved_cursors(service)
         assert db.get_schedule(sid).dispatch_cursor == third.isoformat()
         assert schedule_store.get_schedule(sid).dispatch_cursor == third.isoformat()
         assert submitted == [first]
@@ -581,10 +589,12 @@ async def test_live_rescan_retries_only_unfinished_slots_in_one_batch(tmp_path, 
         svc._add_job(svc.get(sid), 1)
         svc._aps.resume()
         await asyncio.wait_for(done.wait(), 3)
+        await saved_cursors(svc)
         assert sqlite_schedule_store.get_schedule(sid).dispatch_cursor == last.isoformat()
         done.clear()
         await svc._rescan_once()
         await asyncio.wait_for(done.wait(), 3)
+        await saved_cursors(svc)
         assert presence_checks == [(1, True)] * 3
         ids = await core.backend.fetch("SELECT id FROM tasks")
         assert len(ids) == 1
