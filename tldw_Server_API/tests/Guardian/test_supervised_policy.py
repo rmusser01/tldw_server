@@ -1607,7 +1607,7 @@ class TestGuardianModerationProxySanitizers:
         base_policy = ModerationPolicy(enabled=True)
 
         class Base:
-            def get_effective_policy(self, user_id=None, surface=None):  # noqa: ANN001, ANN202
+            def get_effective_policy(self, user_id=None, surface=None):
                 return base_policy
 
         class Engine:

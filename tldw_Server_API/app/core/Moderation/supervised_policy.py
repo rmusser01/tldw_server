@@ -142,30 +142,27 @@ class SupervisedPolicyEngine:
 
         # Fetch and compile outside the lock
         policies = self._db.list_active_policies_for_dependent(uid)
+        groups = self._db.get_governance_policies_by_id(
+            pol.governance_policy_id for pol in policies if pol.pattern
+        )
         compiled: list[tuple[SupervisedPolicy, re.Pattern, GovernancePolicy | None]] = []
         for pol in policies:
             if not pol.pattern:
                 continue
 
-            # Governance policy filtering
-            gp: GovernancePolicy | None = None
-            if pol.governance_policy_id:
-                try:
-                    gp = self._db.get_governance_policy(pol.governance_policy_id)
-                except _SUPERVISED_NONCRITICAL_EXCEPTIONS:
-                    gp = None
-                if gp:
-                    if not gp.enabled:
-                        continue
-                    if not is_schedule_active(
-                        gp.schedule_start,
-                        gp.schedule_end,
-                        gp.schedule_days,
-                        gp.schedule_timezone,
-                    ):
-                        continue
-                    if not chat_type_matches(gp.scope_chat_types, chat_type):
-                        continue
+            gp = groups.get(pol.governance_policy_id) if pol.governance_policy_id else None
+            if gp:
+                if not gp.enabled:
+                    continue
+                if not is_schedule_active(
+                    gp.schedule_start,
+                    gp.schedule_end,
+                    gp.schedule_days,
+                    gp.schedule_timezone,
+                ):
+                    continue
+                if not chat_type_matches(gp.scope_chat_types, chat_type):
+                    continue
 
             try:
                 if pol.pattern_type == "regex":
@@ -248,7 +245,10 @@ class SupervisedPolicyEngine:
         with execution_scope() as scope:
             try:
                 request = snapshot_supervised_request(text, rules, phase, ExecutionBounds())
-                return get_execution_runner().execute(request, scope).result
+                result = get_execution_runner().execute(request, scope).result
+                if not isinstance(result, SupervisedBatchResult):
+                    raise ModerationExecutionError("invalid_response")
+                return result
             except ModerationExecutionError as error:
                 try:
                     if is_in_moderation_offload():
@@ -275,6 +275,8 @@ class SupervisedPolicyEngine:
         """Associate validated child indices with the exact submitted parent snapshot."""
         if batch.winner_index is None:
             return SupervisedCheckResult()
+        if batch.match_span is None:
+            raise ModerationExecutionError("invalid_response")
         pol, regex, gp = compiled_policies[batch.winner_index]
         snippet = self._build_snippet(text, batch.match_span, pol)
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import zipfile
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -44,12 +44,12 @@ from tldw_Server_API.app.core.Persona.visuals import (
 
 from .archive import (
     DEFAULT_MAX_MEMBER_SIZE_BYTES,
+    index_archive_members,
     normalize_member_name,
+    open_visual_archive,
     staged_video_member,
-    validate_archive_members,
 )
 from .codex_pet import (
-    CODEX_PET_ASSET_ID,
     CODEX_PET_SCHEMA_VERSION,
     is_codex_pet_archive,
     load_codex_pet_archive,
@@ -93,7 +93,7 @@ def read_native_visual_contents(
     checksums = _require_mapping(_read_required_json(archive, members, CHECKSUMS_PATH), CHECKSUMS_PATH)
     if progress is not None:
         progress("validating_checksums", {"member_count": len(members)})
-    _validate_checksums(archive, members, checksums)
+    digests = _validate_checksums(archive, members, checksums)
     pack = _section_record(
         _read_required_json(archive, members, "metadata/pack.json"), key="pack", path="metadata/pack.json"
     )
@@ -104,7 +104,9 @@ def read_native_visual_contents(
         raise ValueError("too_many_archive_assets")
     if progress is not None:
         progress("validating_assets", {"asset_count": len(assets)})
-    asset_summary = _validate_assets(archive, members, assets=assets, max_present_bytes=max_asset_bytes)
+    asset_summary = _validate_assets(
+        archive, members, assets=assets, digests=digests, max_present_bytes=max_asset_bytes
+    )
     return NativeVisualContents(manifest, pack, assets, members, asset_summary)
 
 
@@ -117,7 +119,7 @@ class PersonaVisualPackImportPreviewer:
         archive_path: Path,
         owner_user_id: str,
         target_persona_id: str | None = None,
-        target_packs: Sequence[Mapping[str, Any]] | None = None,
+        target_packs: Iterable[Mapping[str, Any]] | None = None,
         progress: Callable[[str, dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         archive_path = Path(archive_path)
@@ -129,10 +131,9 @@ class PersonaVisualPackImportPreviewer:
                 target_packs=target_packs,
                 progress=progress,
             )
-        validate_archive_members(archive_path, allow_video_members=True)
         archive_sha256 = sha256_file(archive_path)
 
-        with zipfile.ZipFile(archive_path, "r") as archive:
+        with open_visual_archive(archive_path) as archive:
             manifest, pack, assets, members, asset_summary = read_native_visual_contents(archive, progress=progress)
             visual_manifest = artwork_manifest_for_import(pack)
             native_video = visual_manifest.get("renderer_type") == "video_clips"
@@ -214,7 +215,7 @@ class PersonaVisualPackImportPreviewer:
             "default_target_mode": "create_new",
             "review_before_commit": True,
             "default_target_persona_id": target_persona_id or source_persona_id or None,
-            "missing_asset_policy": "import_metadata_only_until_bytes_supplied",
+            "missing_asset_policy": "skip_unreferenced_block_referenced",
             "replaceable_pack_ids": replaceable_pack_ids,
             "update_identity_rules": {
                 "assets": [
@@ -244,6 +245,14 @@ class PersonaVisualPackImportPreviewer:
             asset_summary=asset_summary,
             resolved_required_states=resolved_required_states,
         )
+        if renderer_import_preview is None and any(
+            asset["manifest_referenced"] and asset["asset_bytes_status"] == ASSET_BYTES_STATUS_MISSING
+            for asset in bundle_summary["assets"]
+        ):
+            preview_status = "blocked"
+            proposed_plan.update(
+                commit_eligible=False, activation_eligible=False, commit_blockers=["missing_referenced_asset_bytes"]
+            )
         self._progress(progress, "completed", {"archive_sha256": archive_sha256})
         return {
             "status": preview_status,
@@ -267,7 +276,7 @@ class PersonaVisualPackImportPreviewer:
         *,
         archive_path: Path,
         target_persona_id: str | None,
-        target_packs: Sequence[Mapping[str, Any]] | None,
+        target_packs: Iterable[Mapping[str, Any]] | None,
         progress: Callable[[str, dict[str, Any]], None] | None,
     ) -> dict[str, Any]:
         """Return an import preview for a Petdex/Codex pet archive."""
@@ -276,18 +285,6 @@ class PersonaVisualPackImportPreviewer:
         archive_sha256 = sha256_file(archive_path)
         pack = payload.pack
         assets = payload.assets
-        visual_manifest = pack["visual_manifest"]
-        manifest_validation = validate_visual_manifest(
-            visual_manifest,
-            available_asset_ids={CODEX_PET_ASSET_ID},
-            available_asset_dimensions={
-                CODEX_PET_ASSET_ID: (
-                    int(assets[0]["width"]),
-                    int(assets[0]["height"]),
-                )
-            },
-            require_activatable=False,
-        )
         asset_summary = {
             "present_asset_items": len(assets),
             "missing_asset_items": 0,
@@ -336,7 +333,7 @@ class PersonaVisualPackImportPreviewer:
             pack=pack,
             assets=assets,
             asset_summary=asset_summary,
-            resolved_required_states=manifest_validation.resolved_required_states,
+            resolved_required_states=payload.resolved_required_states,
         )
         self._progress(progress, "completed", {"archive_sha256": archive_sha256})
         return {
@@ -372,11 +369,7 @@ class PersonaVisualPackImportPreviewer:
 
 
 def _archive_members_by_normalized_name(archive: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo]:
-    members: dict[str, zipfile.ZipInfo] = {}
-    for info in archive.infolist():
-        if not info.is_dir():
-            members[normalize_member_name(info.filename)] = info
-    return members
+    return index_archive_members(archive, native=True, allow_video_members=True)
 
 
 def _read_required_json(
@@ -445,7 +438,9 @@ def _validate_checksums(
     archive: zipfile.ZipFile,
     members: Mapping[str, zipfile.ZipInfo],
     checksums: Mapping[str, Any],
-) -> None:
+) -> dict[str, str]:
+    """Return verified digests for this archive read only, keyed by normalized member."""
+    digests: dict[str, str] = {}
     seen_paths: set[str] = set()
     for path, expected in sorted(checksums.items()):
         normalized_path = normalize_member_name(str(path))
@@ -462,6 +457,8 @@ def _validate_checksums(
             actual = sha256_stream(stream)
         if actual != expected:
             raise ValueError(f"checksum_mismatch: {normalized_path}")
+        digests[normalized_path] = actual
+    return digests
 
 
 def _validate_assets(
@@ -469,6 +466,7 @@ def _validate_assets(
     members: Mapping[str, zipfile.ZipInfo],
     *,
     assets: list[dict[str, Any]],
+    digests: dict[str, str],
     max_present_bytes: int | None = None,
 ) -> dict[str, int]:
     present_asset_items = 0
@@ -492,9 +490,11 @@ def _validate_assets(
                 raise ValueError("archive_assets_too_large")
             asset_sha256 = asset.get("asset_sha256")
             if asset_sha256:
-                with archive.open(asset_info) as stream:
-                    if sha256_stream(stream) != str(asset_sha256):
-                        raise ValueError(f"asset_checksum_mismatch: {normalized_path}")
+                if normalized_path not in digests:
+                    with archive.open(asset_info) as stream:
+                        digests[normalized_path] = sha256_stream(stream)
+                if digests[normalized_path] != str(asset_sha256):
+                    raise ValueError(f"asset_checksum_mismatch: {normalized_path}")
             present_asset_items += 1
         else:
             asset["asset_bytes_status"] = ASSET_BYTES_STATUS_MISSING
@@ -638,10 +638,22 @@ def _validation_warnings(assets: list[Mapping[str, Any]]) -> list[str]:
 _REPLACEABLE_TARGET_PACK_STATUSES = frozenset({"draft", "review", "failed"})
 
 
+def iter_target_packs(db: Any, *, persona_id: str, user_id: str) -> Iterator[Mapping[str, Any]]:
+    """Scan the scoped inventory one page at a time for preview and commit."""
+    offset = 0
+    page_size = 100
+    while True:
+        page = db.list_persona_visual_packs(persona_id=persona_id, user_id=user_id, limit=page_size, offset=offset)
+        yield from page
+        if len(page) < page_size:
+            return
+        offset += len(page)
+
+
 def _target_pack_conflicts(
     *,
     pack: Mapping[str, Any],
-    target_packs: Sequence[Mapping[str, Any]] | None,
+    target_packs: Iterable[Mapping[str, Any]] | None,
 ) -> list[dict[str, Any]]:
     """Return title-match conflicts against the current target persona packs."""
     incoming_title = str(pack.get("title") or "").strip()

@@ -689,7 +689,16 @@ class UserDatabase:
 
         permissions = {row['name'] for row in role_perms.rows}
 
-        # Get direct permissions (add granted, remove revoked)
+        for name, granted in self.get_active_permission_overrides(user_id).items():
+            if granted:
+                permissions.add(name)
+            else:
+                permissions.discard(name)
+
+        return list(permissions)
+
+    def get_active_permission_overrides(self, user_id: int) -> dict[str, bool]:
+        """Return only unexpired direct grants and denials, using the database clock."""
         direct_perms = self.backend.execute(
             """
             SELECT p.name, up.granted
@@ -700,13 +709,7 @@ class UserDatabase:
             (user_id,)
         )
 
-        for row in direct_perms.rows:
-            if row['granted']:
-                permissions.add(row['name'])
-            else:
-                permissions.discard(row['name'])
-
-        return list(permissions)
+        return {row["name"]: bool(row["granted"]) for row in direct_perms.rows}
 
     def has_permission(self, user_id: int, permission: str) -> bool:
         """Check if user has a specific permission."""
@@ -1714,10 +1717,6 @@ class UserDatabase:
                 self.backend.execute(
                     "UPDATE users SET failed_login_attempts = 0 WHERE failed_login_attempts IS NULL"
                 )
-                user_step = "users.locked_until backfill"
-                self.backend.execute(
-                    "UPDATE users SET locked_until = NULL WHERE locked_until IS NULL"
-                )
             elif self.backend.backend_type == BackendType.POSTGRESQL:
                 user_step = "users.uuid"
                 self.backend.execute("ALTER TABLE public.users ADD COLUMN IF NOT EXISTS uuid UUID")
@@ -1764,10 +1763,6 @@ class UserDatabase:
                 user_step = "users.failed_login_attempts backfill"
                 self.backend.execute(
                     "UPDATE public.users SET failed_login_attempts = 0 WHERE failed_login_attempts IS NULL"
-                )
-                user_step = "users.locked_until backfill"
-                self.backend.execute(
-                    "UPDATE public.users SET locked_until = NULL WHERE locked_until IS NULL"
                 )
         except Exception as exc:  # noqa: BLE001
             logger.bind(

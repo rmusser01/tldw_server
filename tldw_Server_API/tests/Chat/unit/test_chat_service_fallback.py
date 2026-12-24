@@ -332,6 +332,7 @@ def test_shared_preparation_bounds_replaced_structured_error(monkeypatch, fallba
     state = call_state.NonStreamCall()
     state.structured_request_context = None
     state.selected_provider = "openai"
+    state.model = "gpt-4o"
     state.cleaned_args = {"messages_payload": []}
 
     with pytest.raises(HTTPException) as exc_info:
@@ -516,9 +517,6 @@ async def test_fallback_dispatch_renegotiates_and_validates_the_original_schema(
     payload = {"answer": "ok"}
     content = json.dumps(payload)
 
-    def capabilities(provider):
-        return {"response_format_types": ["json_schema" if provider == "openai" else "json_object"]}
-
     def primary_call():
         raise _certified_pre_dispatch(ChatProviderError(provider="openrouter"))
 
@@ -527,12 +525,12 @@ async def test_fallback_dispatch_renegotiates_and_validates_the_original_schema(
             {
                 "api_endpoint": provider,
                 "messages_payload": [],
-                "model": "gpt-fallback",
+                "model": "gpt-4o",
                 "response_format": {"type": "json_object"},
                 "_structured_requested_response_format": stale_format,
                 "streaming": streaming,
             },
-            "gpt-fallback",
+            "gpt-4o",
         )
 
     async def fallback_call(**args):
@@ -546,7 +544,6 @@ async def test_fallback_dispatch_renegotiates_and_validates_the_original_schema(
             chat_service.sse_done(),
         ))
 
-    monkeypatch.setattr(structured_generation, "_load_provider_capabilities", capabilities)
     monkeypatch.setattr(_usage_tracker, "log_llm_usage", AsyncMock(return_value=None))
     monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     monkeypatch.setattr(_gateway, "perform_chat_api_call_async", fallback_call)
@@ -5150,6 +5147,51 @@ async def test_execute_streaming_call_sync_close_never_blocks_loop_or_leaks(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("unified", ["0", "1"], ids=["legacy", "unified"])
+async def test_chat_transport_preserves_local_heartbeats_not_provider_comments(
+    monkeypatch,
+    unified: str,
+) -> None:
+    """Local keepalives survive either transport without trusting provider comments."""
+    release_provider = asyncio.Event()
+
+    async def provider_stream():
+        yield ": heartbeat untrusted-provider-comment\n\n"
+        await release_provider.wait()
+        yield 'data: {"choices": [{"delta": {"content": "verified output"}}]}\n\n'
+
+    monkeypatch.setenv("STREAMS_UNIFIED", unified)
+    monkeypatch.setenv("STREAM_HEARTBEAT_INTERVAL_S", "60")
+    monkeypatch.setattr(_streaming_utils, "HEARTBEAT_INTERVAL", 0.01)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
+    kwargs = _streaming_call_kwargs(
+        llm_call_func=provider_stream,
+        provider_manager=_DummyProviderManager(),
+        metrics=_DummyMetrics(),
+        conversation_id="conv-local-heartbeat",
+        save_message_fn=_noop_save_message,
+        audit_service=None,
+    )
+    kwargs.update(should_persist=False, chat_db=None, audit_context=None)
+    response = await execute_streaming_call(**kwargs)
+    frames = []
+    try:
+        async with asyncio.timeout(2):
+            async for frame in response.body_iterator:
+                frames.append(str(frame))
+                if str(frame).startswith(": heartbeat "):
+                    release_provider.set()
+    finally:
+        release_provider.set()
+        await response.body_iterator.aclose()
+    body = "".join(frames)
+    assert ": heartbeat " in body
+    assert "untrusted-provider-comment" not in body
+    assert "verified output" in body
+    assert body.count("data: [DONE]") == 1
+
+
+@pytest.mark.asyncio
 async def test_unified_stream_disconnect_bounds_full_queue_resistant_producer(
     monkeypatch,
 ):
@@ -6078,6 +6120,8 @@ async def test_queued_stream_factory_timeout_does_not_exhaust_queue_or_block_shu
     monkeypatch,
 ):
     _install_slow_stream_preflight(monkeypatch)
+    usage_log = AsyncMock(return_value=None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", usage_log)
     release = threading.Event()
     blocked_started = threading.Event()
     queue = RequestQueue(max_queue_size=10, max_concurrent=1, timeout=1.0)
@@ -6164,6 +6208,8 @@ async def test_queued_stream_factory_timeout_does_not_exhaust_queue_or_block_shu
     assert '"code": "provider_unavailable"' in blocked_wire
     assert "late queued output" not in blocked_wire
     assert "healthy queued output" in healthy_wire
+    usage_log.assert_awaited_once()
+    assert usage_log.await_args.kwargs["conversation_id"] == "healthy"
 
 
 @pytest.mark.asyncio
@@ -7540,6 +7586,7 @@ async def test_concurrent_direct_failure_and_queued_success_record_provider_use_
     faulty_task = asyncio.create_task(collect(faulty_response))
     healthy_task = asyncio.create_task(collect(healthy_response))
     try:
+
         await asyncio.wait_for(
             asyncio.gather(faulty_waiting.wait(), healthy_waiting.wait()),
             timeout=1.0,
@@ -7587,7 +7634,6 @@ async def test_concurrent_direct_failure_and_queued_success_record_provider_use_
 
 
 def test_merge_api_keys_prefers_dynamic_over_module():
-
 
     module_keys = {"openai": "module-key", "anthropic": "module-anthropic"}
     dynamic_keys = {"openai": "dynamic-key", "anthropic": ""}
