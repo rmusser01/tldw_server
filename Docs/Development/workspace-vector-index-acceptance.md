@@ -120,8 +120,9 @@ and the run's `apps/tldw-frontend/.next-live-tier-vector-*`.
   a workspace search that names its sources uses only vectors made by this
   feature. If even one named source is not indexed this way, such as one embedded
   by ordinary ingestion, the search gives text results only, and a search for
-  vectors alone finds nothing. Indexing may cost money. A deployment whose provider
-  is not `local_api` cannot index them at all, so leave the flag off there.
+  vectors alone finds nothing. Indexing may cost money. A deployment whose
+  embedding provider is not `local_api` cannot index at all, so leave the flag
+  off there.
 - Plan for one active attempt per owner, at most 1,024 chunks and 4 MiB
   per source, 32 KiB per chunk, 32 chunks or 128 KiB per batch, 60 seconds
   per call, ten minutes per attempt. Model and deployment limits can be
@@ -179,7 +180,8 @@ and the run's `apps/tldw-frontend/.next-live-tier-vector-*`.
   provider may have charged, and the owner can confirm a new index. Reading the
   status first undoes a write that the lost worker left unfinished. If status
   keeps saying that storage is unavailable, check the disk's free space, its
-  permissions and the publication journal. A live
+  permissions and the publication journal. If it persists, restart the API and
+  the workers. A live
   lease, work not yet sent and other Jobs are unaffected. Use `"dry_run": true`
   to check first. With `JOBS_AUDIT_ENABLED=true`, off by default, the Jobs audit
   record names the administrator who released it.
@@ -198,7 +200,9 @@ Branch `codex/open-workspace-copy`, not pushed. It contains `dev` at
 `f68165824d8` and pull request 3020 at `b8ea9f00059`, which must land first or
 together with it. The live run used clean commit `0f65ef89bf6`. Its application
 code is that of `87bda5600e4`; the two commits between change documents and a
-Backlog task only. Comparisons below are with `dev` and 3020 merged without this
+Backlog task only. Two later code changes, `161072da8ae` and `e561411a32d`, are
+covered by "Checks after the last review fixes" below; the full groups and the
+live run were not repeated for them. Comparisons are with `dev` and 3020 merged without this
 work. The feature flag stays off by default, and ADR-351 is still proposed.
 
 Versions: macOS (Apple silicon), Python 3.12.13, Node 24.6.0, Chrome
@@ -256,6 +260,21 @@ review led to three more changes. A status read now clears a write that a dead
 process left behind, which otherwise hid the owner's way to index again. A store
 that could not start, for example on a full disk, no longer stays locked until
 the process restarts. The documents say what the flag does to workspace search.
+
+### Checks after the last review fixes
+
+Run on 2026-12-24 for `161072da8ae` (status read) and `e561411a32d` (failed start).
+
+- Workspace status, commands, context, delivery and recheck suites, SQLite and
+  PostgreSQL: all passed at `161072da8ae`.
+- Shared vector storage, journal, compactor, claims and erasure suites at
+  `e561411a32d`: 425 passed, 5 failed. Each of the five starts a second process
+  and allows it about 15 seconds, on a machine at a load above 90. They fail
+  without these changes too, and pass with longer waits and the same assertions.
+- `tests/lint` at `e561411a32d`: the same 12 failures as before these two
+  commits. Three tests first ran out of time on the busy machine. They and the
+  files left unrun were run again with longer limits and the same assertions.
+- Opus reviewed both commits and reported no open issue.
 
 ### Failures on the way
 
