@@ -24,9 +24,7 @@ import threading
 import time
 import warnings
 from collections.abc import Callable
-from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from enum import Enum
 from functools import partial
 from typing import Any, Optional
 
@@ -385,7 +383,8 @@ class UserRateLimiter:
                     return decode_config(state.config)
                 if state.reserved_until <= time.time():
                     state = await self._gateway.ensure(key, free)
-                    break
+                    if state is not None:
+                        break
             if state is None or state.config is None or not state.config.active(time.time()):
                 raise TimeoutError("Entitlement renewal pending")
         if state.config is None or not state.config.active(time.time()):

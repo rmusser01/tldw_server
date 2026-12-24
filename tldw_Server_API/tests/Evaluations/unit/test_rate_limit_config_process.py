@@ -34,7 +34,18 @@ async def test_children_and_contention(tmp_path):
     assert (await gateway.read("7")).reserved_generation == 1
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX signal handling")
+async def test_worker_succeeds_from_non_repo_cwd(tmp_path, monkeypatch):
+    path = tmp_path / "eval.db"
+    UserRateLimiter(str(path))
+    monkeypatch.chdir(tmp_path)
+    gateway = worker.ConfigWriteGateway("eval.db")
+    ensured = await gateway.ensure("7", FREE)
+    assert ensured is not None and ensured.applied_generation == 1
+    written = await gateway.write("7", FREE)
+    assert written.applied_generation == 2
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Only runs on POSIX signal handling")
 @pytest.mark.parametrize("cancel", [True, False])
 async def test_owned_child_ignores_terminate(monkeypatch, cancel):
     started = asyncio.Event()

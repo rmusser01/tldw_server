@@ -44,7 +44,7 @@ class RateLimitConfigRepository:
     """Explicit reservations have priority over lazy creation and expiry."""
 
     def __init__(self, db_path: str):
-        self.db_path = db_path
+        self.db_path = str(Path(db_path).resolve())
 
     @contextmanager
     def _transaction(self, write: bool = False) -> Iterator[sqlite3.Connection]:

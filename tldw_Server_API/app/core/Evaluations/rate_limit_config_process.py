@@ -7,6 +7,7 @@ import os
 import sys
 from contextlib import suppress
 from dataclasses import asdict
+from pathlib import Path
 from threading import BoundedSemaphore
 from typing import Any, NoReturn
 
@@ -16,6 +17,7 @@ from tldw_Server_API.app.core.DB_Management.evaluation_rate_limit_config_repo im
     StoredRateLimitConfig,
 )
 
+_PACKAGE_ROOT = Path(__file__).resolve().parents[4]
 _slots = BoundedSemaphore(8)
 _ready = True
 
@@ -80,6 +82,7 @@ class ConfigProcessRunner:
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.DEVNULL,
+                    cwd=str(_PACKAGE_ROOT),
                 )
             )
             try:
