@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import pathlib
 import re
 import time
@@ -319,21 +320,36 @@ def _owns_request_adapters(endpoint: Callable[_P, Awaitable[_R]]) -> Callable[_P
     return run
 
 
+async def _close_request_adapter(adapter: VectorStoreAdapter) -> None:
+    """Close a request-scoped adapter without masking a completed route result or error."""
+    close = getattr(adapter, "close", None)
+    if not callable(close):
+        return
+    try:
+        outcome = close()
+        if inspect.isawaitable(outcome):
+            await outcome
+    except Exception as exc:  # noqa: BLE001 - preserve route response/error on teardown failure
+        logger.warning("Failed to close vector store adapter ({})", type(exc).__name__)
+
+
 async def _request_adapter(user: User, dimension: int) -> VectorStoreAdapter:
     """Reuse initialized adapters for the same user object and embedding dimension."""
     resources = _request_resources.get()
     if resources is None:
         raise RuntimeError("Vector store adapter requested outside a route scope")
     stack, opened = resources
-    key = (id(user), dimension)
+    dim_int = int(dimension)
+    key = (id(user), dim_int)
     if key not in opened:
-        adapter = await vector_store_deps.get_adapter_for_user(user, dimension)
+        adapter = await vector_store_deps.get_adapter_for_user(user, dim_int)
         # Some alternate factories reuse a single object or return a stateless adapter.
-        close = getattr(adapter, "close", None)
-        if callable(close) and all(adapter is not other for other in opened.values()):
-            stack.push_async_callback(close)
+        if callable(getattr(adapter, "close", None)) and all(adapter is not other for other in opened.values()):
+            stack.push_async_callback(_close_request_adapter, adapter)
         await adapter.initialize()
-        opened[key] = adapter
+        if getattr(adapter, "_initialized", True):
+            opened[key] = adapter
+        return adapter
     return opened[key]
 
 
