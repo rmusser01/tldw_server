@@ -67,7 +67,7 @@ async def served(service, media_id):
 
 
 @pytest.mark.asyncio
-async def test_a_pack_cannot_replace_the_original_of_a_document_the_user_had(stores, blobs):  # noqa: F811
+async def test_a_pack_cannot_replace_the_original_of_a_document_the_user_had(stores, blobs):  # noqa: F811 -- fixture
     source, destination = stores
     own = await add_document(destination, 202, "My document", OWN_FILE, "My transcript")
     selection, archive = await pack(source, await add_document(source, 101, "Pack", PACK_FILE, "Pack transcript"))
@@ -84,7 +84,7 @@ async def test_a_pack_cannot_replace_the_original_of_a_document_the_user_had(sto
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("own_file", [None, PACK_FILE], ids=["no-original", "same-original"])
-async def test_a_pack_links_to_an_identical_document_the_user_had(stores, blobs, own_file):  # noqa: F811
+async def test_a_pack_links_to_an_identical_document_the_user_had(stores, blobs, own_file):  # noqa: F811 -- fixture
     source, destination = stores
     own = await add_document(destination, 202, "My document", own_file)
     media_id = await add_document(source, 101, "Pack", PACK_FILE)
@@ -99,7 +99,7 @@ async def test_a_pack_links_to_an_identical_document_the_user_had(stores, blobs,
 
 
 @pytest.mark.asyncio
-async def test_importing_a_pack_again_adds_no_files(stores, blobs):  # noqa: F811
+async def test_importing_a_pack_again_adds_no_files(stores, blobs):  # noqa: F811 -- fixture
     source, destination = stores
     media_id = await add_document(source, 101, "Pack", PACK_FILE)
     selection, archive = await pack(source, media_id)
@@ -116,7 +116,7 @@ async def test_importing_a_pack_again_adds_no_files(stores, blobs):  # noqa: F81
 
 
 @pytest.mark.asyncio
-async def test_a_pack_links_to_a_document_saved_before_owners_were_recorded(stores, blobs):  # noqa: F811
+async def test_a_pack_links_to_a_document_saved_before_owners_were_recorded(stores, blobs):  # noqa: F811 -- fixture
     source, destination = stores
     own = await add_document(destination, 202, "My document")
     db = destination._get_media_db()
@@ -132,7 +132,7 @@ async def test_a_pack_links_to_a_document_saved_before_owners_were_recorded(stor
 
 
 @pytest.mark.asyncio
-async def test_a_document_in_the_trash_is_named_as_the_reason(stores, blobs):  # noqa: F811
+async def test_a_document_in_the_trash_is_named_as_the_reason(stores, blobs):  # noqa: F811 -- fixture
     source, destination = stores
     own = await add_document(destination, 202, "My document")
     destination._get_media_db().mark_as_trash(own)
@@ -145,7 +145,7 @@ async def test_a_document_in_the_trash_is_named_as_the_reason(stores, blobs):  #
 
 
 @pytest.mark.asyncio
-async def test_one_archived_file_is_stored_once(stores, blobs):  # noqa: F811
+async def test_one_archived_file_is_stored_once(stores, blobs):  # noqa: F811 -- fixture
     """A small pack cannot fill the disk by naming one file many times."""
     source, destination = stores
     media_id = await add_document(source, 101, "Pack", PACK_FILE)
