@@ -1872,6 +1872,7 @@ class VNAssetPacksRepository:
                 parent_item_id,
                 json.dumps(sorted(staged["items"])),
             ),
+            read_only=True,
         ).fetchall()
         return [int(row["id"]) for row in rows]
 
