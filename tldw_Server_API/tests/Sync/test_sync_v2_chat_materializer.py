@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from tldw_Server_API.app.core.Chat.assistant_startup import AssistantStartup, encode_assistant_startup
+from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
 from tldw_Server_API.app.core.Persona.conversation_admission import PersonaAdmissionError, require_current_persona
@@ -32,11 +35,19 @@ def _ready_encryption():
 
 
 @pytest.fixture()
-def chacha_db(tmp_path: Path) -> CharactersRAGDB:
-    return CharactersRAGDB(
-        db_path=str(tmp_path / "ChaChaNotes.db"),
-        client_id="server-user-1",
+def chacha_db(tmp_path: Path, request: pytest.FixtureRequest):
+    backend = (
+        DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+        if getattr(request, "param", None) == "postgres"
+        else None
     )
+    database = CharactersRAGDB(tmp_path / "ChaChaNotes.db", client_id="server-user-1", backend=backend)
+    try:
+        yield database
+    finally:
+        database.close_all_connections()
+        if backend:
+            backend.get_pool().close_all()
 
 
 @pytest.fixture()
@@ -655,6 +666,11 @@ def test_message_tombstone_soft_deletes_message_without_deleting_conversation(
     chacha_db: CharactersRAGDB,
 ) -> None:
     _push_one(sync_service, _conversation_envelope())
+    _append_and_tombstone_message(sync_service, chacha_db)
+
+
+def _append_and_tombstone_message(sync_service: SyncV2Service, chacha_db: CharactersRAGDB) -> None:
+    """Apply the real envelopes and validate the resulting projection and conversation."""
     _push_one(sync_service, _message_envelope())
     base = sync_service.store.get_object_state("dataset-1", "chat.message", "msg-1")
     assert base is not None
@@ -882,3 +898,52 @@ def test_sync_admission_shaped_payload_never_creates_native_authority(sync_servi
         rows = conn.execute("SELECT history_admission_json FROM messages WHERE conversation_id = 'conv-1'").fetchall()
     assert rows and all(row["history_admission_json"] is None for row in rows)
     assert chacha_db.get_conversation_history_snapshot("conv-1", owner_client_id=chacha_db.client_id).nodes
+
+
+@pytest.mark.parametrize("chacha_db", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize("size", [100, 1000])
+def test_sync_projection_reads_only_matching_payloads(
+    sync_service: SyncV2Service, chacha_db: CharactersRAGDB, monkeypatch: pytest.MonkeyPatch, size: int
+) -> None:
+    """A new projection and its tombstone never transfer unrelated primary images."""
+    _push_one(sync_service, _conversation_envelope())
+    image = b"x" * 2048
+    chacha_db.execute_many(
+        "INSERT INTO messages(id, conversation_id, sender, content, image_data, image_mime_type, client_id) "
+        "VALUES (?, 'conv-1', 'user', 'unrelated', ?, 'image/png', ?)",
+        [(f"older-{n}", image, chacha_db.client_id) for n in range(size)],
+        commit=True,
+    )
+    chacha_db.execute_many(
+        "INSERT INTO message_metadata(message_id, extra_json) VALUES (?, ?)",
+        [(f"older-{n}", json.dumps({"sync_v2": {"stable_message_id": f"other-{n}"}})) for n in range(size)],
+        commit=True,
+    )
+    transfers = []
+    plans = []
+    postgres = chacha_db.backend_type.value == "postgresql"
+    if size == 1000 and postgres:
+        chacha_db.execute_query("ANALYZE messages", commit=True)
+        chacha_db.execute_query("ANALYZE message_metadata", commit=True)
+    execute = chacha_db.execute_query
+
+    def trace(query, params=None, **kwargs):
+        cursor = execute(query, params, **kwargs)
+        fields = [column[0] for column in cursor.description or ()]
+        if {"extra_json", "image_data", "id"} <= set(fields):
+            rows = cursor.fetchall()
+            transfers.append([row["id"] for row in rows])
+            if size == 1000:
+                prefix = "EXPLAIN " if postgres else "EXPLAIN QUERY PLAN "
+                explain = execute(prefix + query, params).fetchall()
+                plans.append(" ".join(str(dict(row)) for row in explain))
+            return SimpleNamespace(description=cursor.description, fetchall=lambda: rows)
+        return cursor
+
+    monkeypatch.setattr(chacha_db, "execute_query", trace)
+    _append_and_tombstone_message(sync_service, chacha_db)
+    assert transfers == [[], ["msg-1"]]
+    for plan in plans:
+        assert "idx_message_metadata_sync_stable" in plan, plan
+        assert "Seq Scan on messages" not in plan and "SCAN m " not in plan, plan
+        assert "Seq Scan on message_metadata" not in plan and "SCAN mm " not in plan, plan

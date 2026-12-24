@@ -270,6 +270,8 @@ Import normalization behavior:
 
 At startup and on each rescan, the scheduler restores enabled schedules across every owner's tenants. If a storage read fails, it keeps that owner's existing timers and retries on the next scan. The list endpoint shows schedules for the signed-in user and current tenant.
 
+If you disable a schedule before the scheduler claims a run, the scheduler leaves the next run time and run history unchanged. Disabling a schedule does not cancel a job already queued.
+
 ### Create schedule
 
 `POST /api/v1/reading/digests/schedules`
