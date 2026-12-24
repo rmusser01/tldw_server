@@ -1,4 +1,4 @@
-# ADR-348: Keep Claim Ledger reviews private to the native workspace owner
+# ADR-359: Keep Claim Ledger reviews private to the native workspace owner
 
 **Status:** Accepted
 
@@ -8,7 +8,7 @@
 
 **Decision owner:** Research Workspace maintainer
 
-**Related task:** TASK-16537, TASK-16538
+**Related task:** TASK-17812, TASK-17813
 
 **Related spec/plan:** [Phase 2 storage design](../Design/research-workspace-claim-review.md) · TASK-16534, Stage 2A
 

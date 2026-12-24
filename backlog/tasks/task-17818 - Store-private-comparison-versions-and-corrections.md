@@ -1,5 +1,5 @@
 ---
-id: TASK-17060
+id: TASK-17818
 title: Store private comparison versions and corrections
 status: Done
 created_date: 2026-12-22 22:49
@@ -11,14 +11,14 @@ labels:
 - studio
 references:
 - Docs/superpowers/plans/2026-12-17-disagreement-explorer.md
-- Docs/ADR/349-workspace-private-comparison-drafts.md
+- Docs/ADR/360-workspace-private-comparison-drafts.md
 updated_date: 2026-12-23 01:49
 ---
 
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Stage 2 of the Disagreement Explorer plan. The owner accepted ADR-349 on 2026-12-22. Waits for the decision in TASK-17058, which sets the stored position shape.
+Stage 2 of the Disagreement Explorer plan. The owner accepted ADR-360 on 2026-12-22. Waits for the decision in TASK-17058, which sets the stored position shape.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -31,7 +31,7 @@ Stage 2 of the Disagreement Explorer plan. The owner accepted ADR-349 on 2026-12
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-Follow the Stage 2 steps in Docs/superpowers/plans/2026-12-17-disagreement-explorer.md. Tests first in test_comparison_store.py. Schema steps 106 on SQLite and 112 on PostgreSQL. Five private tables: heads, operations, runs, versions and candidates. ADR required: yes, ADR-349, accepted 2026-12-22.
+Follow the Stage 2 steps in Docs/superpowers/plans/2026-12-17-disagreement-explorer.md. Tests first in test_comparison_store.py. Schema steps 106 on SQLite and 112 on PostgreSQL. Five private tables: heads, operations, runs, versions and candidates. ADR required: yes, ADR-360, accepted 2026-12-22.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes

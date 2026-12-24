@@ -1,4 +1,4 @@
-"""Owner-only tables that hang off a workspace, with matching checks on both engines (ADR-348, ADR-349)."""
+"""Owner-only tables that hang off a workspace, with matching checks on both engines (ADR-359, ADR-360)."""
 
 from __future__ import annotations
 

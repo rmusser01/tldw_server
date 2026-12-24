@@ -32,7 +32,7 @@ Smaller findings from the Stage 1 review that belong with storage, jobs or displ
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
-Done with TASK-17060: criteria 1, 3, 4 and 6. Criterion 2 is half done: spacing no longer hides a copy, but showing unknown independence belongs to the Stage 4 screen. Criterion 5 is half done: a refused source is incomplete and the rest continue, but the deadline, throttling and usage budget belong to the Stage 3 job.
+Done with TASK-17818: criteria 1, 3, 4 and 6. Criterion 2 is half done: spacing no longer hides a copy, but showing unknown independence belongs to the Stage 4 screen. Criterion 5 is half done: a refused source is incomplete and the rest continue, but the deadline, throttling and usage budget belong to the Stage 3 job.
 After the Stage 2 review, a timeout, a throttled call and any provider failure also cost only their own source or scope check. The overall deadline and usage budget still belong to the Stage 3 job.
 Criterion 5 is done in TASK-17738: a refused, over-quota or unreadable source is incomplete and the rest survive, and extraction uses the engine deadline, throttling and usage record. Criterion 2 still needs the Stage 4 screen, which must show unknown independence.
 Criterion 2 is done in TASK-17741: the coverage box of every result says that it is unknown whether the sources are independent of each other.
@@ -41,7 +41,7 @@ Criterion 2 is done in TASK-17741: the coverage box of every result says that it
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-All six leftovers of the Stage 1 review are done, in TASK-17060, TASK-17738 and TASK-17741. The tests and the Bandit runs are recorded there.
+All six leftovers of the Stage 1 review are done, in TASK-17818, TASK-17738 and TASK-17741. The tests and the Bandit runs are recorded there.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done

@@ -4,7 +4,7 @@ title: Compare positions from selected sources with conservative pair rules
 status: Done
 created_date: 2026-12-22 21:01
 dependencies:
-- TASK-16547
+- TASK-17817
 labels:
 - research-workspace
 - studio
@@ -28,7 +28,7 @@ Stage 1 of the Disagreement Explorer plan. Read only the requested selected sour
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-Docs/superpowers/plans/2026-12-17-disagreement-explorer.md, Stage 1. ADR required: no for this in-memory stage. ADR-348 governs ledger authority and is unchanged. ADR-349 stays proposed and gates Stage 2.
+Docs/superpowers/plans/2026-12-17-disagreement-explorer.md, Stage 1. ADR required: no for this in-memory stage. ADR-359 governs ledger authority and is unchanged. ADR-360 stays proposed and gates Stage 2.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes

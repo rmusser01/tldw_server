@@ -1,4 +1,4 @@
-"""Private comparison storage exercised with native workspaces and real database transactions (ADR-349)."""
+"""Private comparison storage exercised with native workspaces and real database transactions (ADR-360)."""
 
 import json
 import shutil

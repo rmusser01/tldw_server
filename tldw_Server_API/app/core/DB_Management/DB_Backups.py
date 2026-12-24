@@ -61,7 +61,7 @@ def _sqlite_error_is_busy(exc: BaseException) -> bool:
 _POSTGRES_TOOL_ENV = frozenset({"PGPASSWORD", "PGSSLMODE", "PGSSLROOTCERT", "PGCONNECT_TIMEOUT"})
 _POSTGRES_LEGACY_AUTH_ENV = frozenset({"PGSSLCERT", "PGSSLKEY", "PGPASSFILE"})
 # Saved claim checks and comparisons, with the column that names the current one. A restore can bring back other
-# sources than the ones they were checked against, so it closes them and the owner runs them again (ADR-348, ADR-349).
+# sources than the ones they were checked against, so it closes them and the owner runs them again (ADR-359, ADR-360).
 # Their revision jumps to the current time, because the replaced history already used the next numbers.
 _CHECKED_RESULTS = {"workspace_claim_ledgers": "current_run_id", "workspace_comparison_heads": "run_id"}
 

@@ -1,10 +1,10 @@
-# ADR-349: Keep Disagreement Explorer drafts private to the workspace owner
+# ADR-360: Keep Disagreement Explorer drafts private to the workspace owner
 
 **Status:** Accepted
 **Date:** 2026-12-17
 **Backfilled from:** not backfilled
 **Decision owner:** Research Workspace owner (accepted 2026-12-22)
-**Related task:** TASK-16547 under TASK-16534
+**Related task:** TASK-17817 under TASK-16534
 **Related spec/plan:** [Structured drafts](../Design/research-workspace-structured-drafts.md) · [Phase 3 implementation plan](../superpowers/plans/2026-12-17-disagreement-explorer.md)
 
 ## Decision
@@ -13,7 +13,7 @@ Store comparisons as private, versioned children of the native ChaCha workspace,
 
 ## Context
 
-The existing `compare_sources` output is a Markdown synthesis. [Studio Sync](../../tldw_Server_API/app/core/Sync_Contracts/research_studio.py) accepts it as a portable artifact, limits its structured fields and recognizes it for history. Placing a private position or reviewer explanation in its text could leak it through otherwise valid transfers. The [Claim Ledger](348-workspace-claim-review-authority.md) binds verification and approval to saved table occurrences. A comparison may begin with no saved table and include two supported positions that disagree.
+The existing `compare_sources` output is a Markdown synthesis. [Studio Sync](../../tldw_Server_API/app/core/Sync_Contracts/research_studio.py) accepts it as a portable artifact, limits its structured fields and recognizes it for history. Placing a private position or reviewer explanation in its text could leak it through otherwise valid transfers. The [Claim Ledger](359-workspace-claim-review-authority.md) binds verification and approval to saved table occurrences. A comparison may begin with no saved table and include two supported positions that disagree.
 
 ## Alternatives considered
 

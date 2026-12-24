@@ -1,4 +1,4 @@
-"""Private comparisons of selected workspace sources, for their signed-in owner (ADR-349)."""
+"""Private comparisons of selected workspace sources, for their signed-in owner (ADR-360)."""
 
 from __future__ import annotations
 

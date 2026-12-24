@@ -1,4 +1,4 @@
-"""Private, transactional owner reviews for saved Studio tables (ADR-348).
+"""Private, transactional owner reviews for saved Studio tables (ADR-359).
 
 The caller resolves current Media fingerprints under the authenticated account
 before calling this store. Only the trusted Jobs completion installer may supply

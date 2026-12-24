@@ -41,7 +41,7 @@ Verification:
 - Real server and worker with a stand-in model: a detail left out by every report gives a direct conflict with the warning (1440 px), and one left out by a single report gives Not settled (360 px).
 - Ruff, mypy, Bandit and ESLint report nothing new.
 
-ADR required: no. This is a pair rule inside the design. ADR-349 covers storage and authority, which do not change.
+ADR required: no. This is a pair rule inside the design. ADR-360 covers storage and authority, which do not change.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

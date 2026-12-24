@@ -1,4 +1,4 @@
-"""Comparison runs under real Jobs leases. Each race happens while the model is working (ADR-349)."""
+"""Comparison runs under real Jobs leases. Each race happens while the model is working (ADR-360)."""
 
 import asyncio
 import json

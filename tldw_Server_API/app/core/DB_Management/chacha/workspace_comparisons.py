@@ -1,4 +1,4 @@
-"""Private, transactional comparison versions for a native workspace (ADR-349).
+"""Private, transactional comparison versions for a native workspace (ADR-360).
 
 The caller resolves a fresh Manifest under the authenticated account before calling this store.
 Only the trusted Jobs completion may stage and install a result. Neither a request body nor a

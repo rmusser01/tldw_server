@@ -1,4 +1,4 @@
-"""Private Claim Ledger schema for SQLite 105 and PostgreSQL 111 (ADR-348)."""
+"""Private Claim Ledger schema for SQLite 105 and PostgreSQL 111 (ADR-359)."""
 
 from __future__ import annotations
 

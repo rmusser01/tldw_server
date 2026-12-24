@@ -1477,7 +1477,7 @@ class CharactersRAGDB:
             semantic_dataset_id: str | None = None,
         ) -> bool: ...
 
-    _CURRENT_SCHEMA_VERSION = 106  # Private workspace comparisons (ADR-349)
+    _CURRENT_SCHEMA_VERSION = 106  # Private workspace comparisons (ADR-360)
     _POSTGRES_SCHEMA_VERSION = 112
     _SCHEMA_NAME = "rag_char_chat_schema"  # Used for the db_schema_version table
     runtime_schema_version: int | None = None  # the bootstrap writes it; a DB built without init reads None (R29)

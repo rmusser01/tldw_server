@@ -1,8 +1,8 @@
 # Research Workspace structured drafts · Disagreement Explorer
 
-**Phase 3 design for review · TASK-16547 · 17 December 2026**
+**Phase 3 design for review · TASK-17817 · 17 December 2026**
 
-**ADR check** — ADR required: yes for durable private comparison versions. [ADR-349](../ADR/349-workspace-private-comparison-drafts.md) was accepted on 2026-12-22. Existing [ADR-348](../ADR/348-workspace-claim-review-authority.md) limits what can establish approval. [ADR-145](../ADR/145-research-workspace-calm-ia-evidence-integrity-and-server-first-persistence.md) governs Studio and evidence integrity. This design leaves all three existing contracts for generation, history and review intact.
+**ADR check** — ADR required: yes for durable private comparison versions. [ADR-360](../ADR/360-workspace-private-comparison-drafts.md) was accepted on 2026-12-22. Existing [ADR-359](../ADR/359-workspace-claim-review-authority.md) limits what can establish approval. [ADR-145](../ADR/145-research-workspace-calm-ia-evidence-integrity-and-server-first-persistence.md) governs Studio and evidence integrity. This design leaves all three existing contracts for generation, history and review intact.
 
 [Implementation plan](../superpowers/plans/2026-12-17-disagreement-explorer.md) · [Characterization tests](../../tldw_Server_API/tests/Research_Workspace/test_disagreements.py) · Phase 3 follows the [Claim Ledger](research-workspace-claim-review.md). Scope comes from TASK-16534, sections 4 and 7 of `Docs/Product/Research_Workspace_Evidence_and_Interactive_Briefs_PRD.md` at commit `af3b9e67d06`. This checkout contains the implementation through `f26edffee64`. The comparison API, jobs and UI below are new work.
 
@@ -58,7 +58,7 @@ A and C can both support a statement about what each author reported. Neither es
 
 Append a correction with its actor from authentication, operation UUID, expected head revision, reason, affected IDs and before/after membership or labels. Split creates children, merge creates a new group, dismiss hides a candidate and relabel changes the reviewer view. Undo appends a compensating version against the latest applicable operation. Preserve the machine suggestion and prior author rationale. An override never removes a comparability warning or authorizes publication. Stale or foreign targets fail without mutation. Exact retry returns the same receipt. A changed body under the same key conflicts. Invalidate dependent references on any head change.
 
-**Lifecycle.** Use owner-scoped transactions and forced PostgreSQL policies for every private table, including staging and receipts. Keep no open transaction across model calls. Store operational IDs only in Jobs. Soft deletion closes reads and invalidates reservations. Restore closes every saved comparison and needs fresh verification even for identical IDs. Purge all children on workspace hard delete or account erasure. Exclude private records from ordinary transfers, logs and client persistence. Compare the actual workspace parent key, migration heads and backup restore hooks on both engines before implementation. See [ADR-349](../ADR/349-workspace-private-comparison-drafts.md).
+**Lifecycle.** Use owner-scoped transactions and forced PostgreSQL policies for every private table, including staging and receipts. Keep no open transaction across model calls. Store operational IDs only in Jobs. Soft deletion closes reads and invalidates reservations. Restore closes every saved comparison and needs fresh verification even for identical IDs. Purge all children on workspace hard delete or account erasure. Exclude private records from ordinary transfers, logs and client persistence. Compare the actual workspace parent key, migration heads and backup restore hooks on both engines before implementation. See [ADR-360](../ADR/360-workspace-private-comparison-drafts.md).
 
 ## Research and brief boundaries
 

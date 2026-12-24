@@ -1,4 +1,4 @@
-"""Private comparison schema for SQLite 106 and PostgreSQL 112 (ADR-349)."""
+"""Private comparison schema for SQLite 106 and PostgreSQL 112 (ADR-360)."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Typed private comparisons and owner corrections (ADR-349). Nothing here reads, stores or calls a model."""
+"""Typed private comparisons and owner corrections (ADR-360). Nothing here reads, stores or calls a model."""
 
 from __future__ import annotations
 

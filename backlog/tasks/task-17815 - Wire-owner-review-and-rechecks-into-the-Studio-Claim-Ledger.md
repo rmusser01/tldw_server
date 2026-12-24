@@ -1,18 +1,18 @@
 ---
-id: TASK-16545
+id: TASK-17815
 title: Wire owner review and rechecks into the Studio Claim Ledger
 status: Done
 labels:
 - frontend
 - studio
 dependencies:
-- TASK-16544
+- TASK-17814
 ---
 
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Continue Phase 2B of TASK-16534 using the owner endpoints from TASK-16544. Preserve read-only diagnostics and avoid persisting private state.
+Continue Phase 2B of TASK-16534 using the owner endpoints from TASK-17814. Preserve read-only diagnostics and avoid persisting private state.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -25,7 +25,7 @@ Continue Phase 2B of TASK-16534 using the owner endpoints from TASK-16544. Prese
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
-ADR check. ADR required: no new ADR. Docs/ADR/348-workspace-claim-review-authority.md governs owner decisions and evidence. ADR-145, ADR-165 and ADR-166 govern native Studio state and history. Plan in Docs/Design/research-workspace-claim-review.md.
+ADR check. ADR required: no new ADR. Docs/ADR/359-workspace-claim-review-authority.md governs owner decisions and evidence. ADR-145, ADR-165 and ADR-166 govern native Studio state and history. Plan in Docs/Design/research-workspace-claim-review.md.
 Plan. Test scoped transport, stale UI and browser flows first. Then wire existing native identity guards, history and Jobs polling. Finish with both viewport tests, regressions and docs.
 Tests first. The initial 11 owner Vitest cases failed on the read-only ledger. Additional failing cases covered whole-output review state, retired sessions, missing decision provenance and a delayed server read after local source removal. The native Playwright fixture follows the workspace notes search path and accepts the Studio tab count.
 Reused the scoped Studio file access and native artifact identity guards, background proxy, verifier labels, existing ledger and filters. The live state stays in memory. Confirmation precedes model work. Stale or unauthorized responses cannot show cached passages, history or review controls. See Docs/Guides/Research_Workspace_Claim_Ledger.md.

@@ -1,4 +1,4 @@
-"""Private operation receipts and attempt staging for ADR-348. Jobs owns execution."""
+"""Private operation receipts and attempt staging for ADR-359. Jobs owns execution."""
 
 from __future__ import annotations
 

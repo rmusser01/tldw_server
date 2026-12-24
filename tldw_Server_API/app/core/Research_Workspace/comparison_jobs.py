@@ -1,4 +1,4 @@
-"""Private comparison runs (ADR-349). Jobs holds only opaque IDs, digests and counts, never a question or a source."""
+"""Private comparison runs (ADR-360). Jobs holds only opaque IDs, digests and counts, never a question or a source."""
 
 from __future__ import annotations
 

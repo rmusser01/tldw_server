@@ -4,13 +4,13 @@ title: Serve comparisons to their owner and run them as background jobs
 status: Done
 created_date: 2026-12-23 01:18
 dependencies:
-- TASK-17060
+- TASK-17818
 labels:
 - research-workspace
 - studio
 references:
 - Docs/superpowers/plans/2026-12-17-disagreement-explorer.md
-- Docs/ADR/349-workspace-private-comparison-drafts.md
+- Docs/ADR/360-workspace-private-comparison-drafts.md
 ---
 
 ## Description
@@ -31,7 +31,7 @@ Stage 3 of the Disagreement Explorer plan: owner API, exact Jobs admission, the 
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-Follow Stage 3 in the plan. Tests first in test_comparison_api.py and test_comparison_jobs.py. Reuse the ledger API, its Jobs admission and its recovery scan. ADR required: no new one, ADR-349 covers it.
+Follow Stage 3 in the plan. Tests first in test_comparison_api.py and test_comparison_jobs.py. Reuse the ledger API, its Jobs admission and its recovery scan. ADR required: no new one, ADR-360 covers it.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes

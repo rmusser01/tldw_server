@@ -1,10 +1,10 @@
 # Claim Ledger · Durable owner reviews and rechecks
 
-**Phase 2A · Accepted storage design · 2026-12-17 · TASK-16537**
+**Phase 2A · Accepted storage design · 2026-12-17 · TASK-17812**
 
-**ADR check.** ADR required: yes. ADR path: [Docs/ADR/348-workspace-claim-review-authority.md](../ADR/348-workspace-claim-review-authority.md). Deciding which records can establish owner approval creates a durable persistence and access rule. The owner accepted ADR-348 for TASK-16538. No additional ADR is required for implementing this rule.
+**ADR check.** ADR required: yes. ADR path: [Docs/ADR/359-workspace-claim-review-authority.md](../ADR/359-workspace-claim-review-authority.md). Deciding which records can establish owner approval creates a durable persistence and access rule. The owner accepted ADR-359 for TASK-17813. No additional ADR is required for implementing this rule.
 
-**Recommendation.** Keep private verification runs and review history beside the native Studio card in ChaCha. Recheck the saved version on the server before enabling decisions. Preserve the existing [read-only ledger](../Guides/Research_Workspace_Claim_Ledger.md) when there is no trusted run. TASK-16538 implements the storage boundary. TASK-16544 connects the owner API, live Media and Jobs. TASK-16545 connects these routes to the saved Studio table viewer.
+**Recommendation.** Keep private verification runs and review history beside the native Studio card in ChaCha. Recheck the saved version on the server before enabling decisions. Preserve the existing [read-only ledger](../Guides/Research_Workspace_Claim_Ledger.md) when there is no trusted run. TASK-17813 implements the storage boundary. TASK-17814 connects the owner API, live Media and Jobs. TASK-17815 connects these routes to the saved Studio table viewer.
 
 **Scope.** Standard owner-created Studio `data_table` outputs first. Exclude literature templates, the separate Data Tables product, unsaved drafts and recipient views. Sharing a workspace does not transfer owner rights. Disagreement Explorer, briefs and publication remain later phases. Requirements L4–L7 and the Phase 2 plan are in TASK-16534, local planning commit `af3b9e67d06`. The planning files are `Docs/Product/Research_Workspace_Evidence_and_Interactive_Briefs_PRD.md` and `Docs/superpowers/plans/2026-12-17-research-workspace-evidence-and-interactive-briefs.md` in that commit.
 
@@ -27,9 +27,9 @@
 
 The owner accepted these defaults for schema implementation. In particular, retaining event history without copying source text and requiring new review after edits are deliberate product choices.
 
-## Phase 2B backend plan · TASK-16544
+## Phase 2B backend plan · TASK-17814
 
-**ADR check.** ADR required: no new ADR. [ADR-348](../ADR/348-workspace-claim-review-authority.md) governs owner scope and rechecks. Use ADR-018 for request admission, ADR-058 for exact completion and ADR-080 for checkout ownership.
+**ADR check.** ADR required: no new ADR. [ADR-359](../ADR/359-workspace-claim-review-authority.md) governs owner scope and rechecks. Use ADR-018 for request admission, ADR-058 for exact completion and ADR-080 for checkout ownership.
 
 | Stage | Goal and exit test | Status |
 | --- | --- | --- |
@@ -53,9 +53,9 @@ The [worker](../../tldw_Server_API/app/services/workspace_claim_recheck_worker.p
 
 [Route and worker tests](../../tldw_Server_API/tests/Research_Workspace/test_claim_ledger_api.py) exercise the Jobs lifecycle against real SQLite Jobs and both SQLite and PostgreSQL owner stores. A real SQLite Media test moves an installed source to trash and verifies that its passages disappear. The Claims report test uses the actual serializer and stubs the judge. No test calls an external model.
 
-### Studio owner controls · TASK-16545
+### Studio owner controls · TASK-17815
 
-ADR check. ADR required: no new ADR. [ADR-348](../ADR/348-workspace-claim-review-authority.md) governs native owner authority. ADR-145, ADR-165 and ADR-166 govern the connected workspace and saved versions. Keep owner results in memory only.
+ADR check. ADR required: no new ADR. [ADR-359](../ADR/359-workspace-claim-review-authority.md) governs native owner authority. ADR-145, ADR-165 and ADR-166 govern the connected workspace and saved versions. Keep owner results in memory only.
 
 | Stage | Goal and exit test | Status |
 | --- | --- | --- |
@@ -67,7 +67,7 @@ ADR check. ADR required: no new ADR. [ADR-348](../ADR/348-workspace-claim-review
 
 The UI offers full-table and single-row rechecks. Confirmation precedes enrollment or submission. Polling distinguishes execution from installation and stops when the viewer closes. Retrying a lost write uses the original operation ID. A conflict requests a new snapshot and requires another explicit decision. Whole-output review, editing, sharing and publication are independent. See the [component tests](../../apps/packages/ui/src/components/Option/ResearchWorkspace/StudioPane/__tests__/ClaimLedger.owner.test.tsx) and [desktop and mobile workflows](../../apps/tldw-frontend/e2e/workflows/research-workspace.spec.ts).
 
-### Downloading an owner worksheet · TASK-16546
+### Downloading an owner worksheet · TASK-17816
 
 The Studio client calls `GET /api/v1/workspaces/{workspace_id}/artifacts/{artifact_id}/ledger/worksheet` with five required query fields. Send `format` as `json`, `csv` or `md` and pin `artifact_version_id`, `ledger_id`, `run_id` and `expected_ledger_revision` to the displayed current run. The download uses the same owner, expected-user, read-rate and Media guards as the ledger. It never consumes the browser's report or visible row subset.
 
@@ -196,7 +196,7 @@ The staging window is 24 hours after reservation, bounded by authoritative Jobs 
 
 ## Proposed API and UI contract
 
-All routes are relative to `/api/v1/workspaces/{workspace_id}/artifacts/{artifact_id}`. Use dedicated Pydantic schemas, owner dependencies, the expected-user guard, read/write rate limits, Media authorization and [route policy registration](../ADR/018-resource-governance-endpoint-policy-and-route-map.md). TASK-16544 implements the first six routes. TASK-16545 integrates the first six in Studio. TASK-16546 implements the worksheet route and Studio downloads.
+All routes are relative to `/api/v1/workspaces/{workspace_id}/artifacts/{artifact_id}`. Use dedicated Pydantic schemas, owner dependencies, the expected-user guard, read/write rate limits, Media authorization and [route policy registration](../ADR/018-resource-governance-endpoint-policy-and-route-map.md). TASK-17814 implements the first six routes. TASK-17815 integrates the first six in Studio. TASK-17816 implements the worksheet route and Studio downloads.
 
 | Method and path | Inputs and result |
 | --- | --- |
@@ -231,7 +231,7 @@ Use per-owner SQLite with foreign keys enforced. On PostgreSQL enable and force 
 
 ## Implementation and verification gates
 
-Implementation plan for TASK-16538 under TASK-16534. Stages 2A.1 and 2A.2 are complete for the storage layer. TASK-16544 implements the Phase 2B backend. TASK-16545 implements the Studio controls. TASK-16546 implements Phase 2C. The initial verification included 17 storage cases, 8 rule tests and 73 regression tests. The storage suite covered 94% of statements in the three new production modules. Keep exchange, clone and worksheet restrictions covered when changing those integrations.
+Implementation plan for TASK-17813 under TASK-16534. Stages 2A.1 and 2A.2 are complete for the storage layer. TASK-17814 implements the Phase 2B backend. TASK-17815 implements the Studio controls. TASK-17816 implements Phase 2C. The initial verification included 17 storage cases, 8 rule tests and 73 regression tests. The storage suite covered 94% of statements in the three new production modules. Keep exchange, clone and worksheet restrictions covered when changing those integrations.
 
 | Stage | Deliverable and tests to write first | Exit gate |
 | --- | --- | --- |
@@ -240,9 +240,9 @@ Implementation plan for TASK-16538 under TASK-16534. Stages 2A.1 and 2A.2 are co
 | 2B · Rechecks and owner UX | Add API and worker tests with fake providers. Exercise crashes before admission, after admission, before completion and after completion. Race lease loss, cancellation, stale callbacks, two requests, changed Media under one ID and owner revocation. Property-test reordered duplicates, header changes, caps and missing mappings. Repeat desktop and mobile flows with stale tabs. | Only a validated completed attempt can advance the matching head. Every conflict is visible, and failed work cannot hide stale evidence. |
 | 2C · Worksheets | Test all formats, exact JSON IDs, formula prefixes, restricted references, reason omission, draft labeling and a source change mid-export. | The owner receives one consistent authorized snapshot. Reimport cannot authorize anything. |
 
-### Phase 2C · Owner worksheet implementation plan (TASK-16546)
+### Phase 2C · Owner worksheet implementation plan (TASK-17816)
 
-ADR check. ADR required: no new record. [ADR-348](../ADR/348-workspace-claim-review-authority.md) already permits a private worksheet with no review or publication authority.
+ADR check. ADR required: no new record. [ADR-359](../ADR/359-workspace-claim-review-authority.md) already permits a private worksheet with no review or publication authority.
 
 | Stage | Goal and success criteria | Tests | Status |
 | --- | --- | --- | --- |

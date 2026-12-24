@@ -8,9 +8,9 @@
 
 **Tech stack** — FastAPI, Pydantic, ChaCha SQLite and PostgreSQL, Jobs, Claims, React, TypeScript, pytest, Hypothesis, Vitest and Playwright.
 
-**Spec** — [Reuse review and D1–D6 design](../../Design/research-workspace-structured-drafts.md) · TASK-16547 follows TASK-16534 and TASK-16546. Baseline `f26edffee64`. The original PRD and roadmap live in planning commit `af3b9e67d06`. Read section 4 and the release criteria there.
+**Spec** — [Reuse review and D1–D6 design](../../Design/research-workspace-structured-drafts.md) · TASK-17817 follows TASK-16534 and TASK-17816. Baseline `f26edffee64`. The original PRD and roadmap live in planning commit `af3b9e67d06`. Read section 4 and the release criteria there.
 
-**ADR check** — ADR required: yes before new persistence. [ADR-349](../../ADR/349-workspace-private-comparison-drafts.md) was accepted by the owner on 2026-12-22. [ADR-348](../../ADR/348-workspace-claim-review-authority.md) already governs review authority. TASK-17058 settled the stored position shape.
+**ADR check** — ADR required: yes before new persistence. [ADR-360](../../ADR/360-workspace-private-comparison-drafts.md) was accepted by the owner on 2026-12-22. [ADR-359](../../ADR/359-workspace-claim-review-authority.md) already governs review authority. TASK-17058 settled the stored position shape.
 
 ## Global constraints
 
@@ -21,7 +21,7 @@
 
 ## Stage 0 · Review and test assets
 
-**Status** — Complete (TASK-16547). **Goal** — Establish what existing code guarantees before proposing new contracts. **Success criteria** — Verifiable reuse boundaries, runnable characterization tests and a pinned evaluation set. **Tests** — `T/test_disagreements.py`.
+**Status** — Complete (TASK-17817). **Goal** — Establish what existing code guarantees before proposing new contracts. **Success criteria** — Verifiable reuse boundaries, runnable characterization tests and a pinned evaluation set. **Tests** — `T/test_disagreements.py`.
 
 - [x] Inspect verification, contradiction signals, ledger storage, live inputs, Jobs and Studio history.
 - [x] Check the behavior of these modules using synthetic documents. Verify the evaluation gate rejects incomplete and unsafe results.
@@ -174,13 +174,13 @@ def attributed_passages(evidence, association_id, raw):
 
 ## Stage 2 · Private versions and editorial history (D4, D5, D6)
 
-**Status** — Complete (TASK-17060), with entry points disabled. **Goal** — Reopen a comparison with its original findings, corrections and current authorization. **Success criteria** — Atomic compare-and-swap on both database engines, one receipt per operation, no transferred authority. **Tests** — Migration, collision, two-writer, replay, undo, recovery and export exclusion.
+**Status** — Complete (TASK-17818), with entry points disabled. **Goal** — Reopen a comparison with its original findings, corrections and current authorization. **Success criteria** — Atomic compare-and-swap on both database engines, one receipt per operation, no transferred authority. **Tests** — Migration, collision, two-writer, replay, undo, recovery and export exclusion.
 
 **Files** — Add `R/structured_drafts.py` for typed comparison versions and edits, `D/workspace_comparisons.py` for storage, `D/migrations/workspace_comparisons.py` for DDL, `T/test_comparison_store.py`. Modify `D/{workspace_store,schema_bootstrap,migrations/sqlite_steps,migrations/postgres_steps}.py`, `tldw_Server_API/app/core/DB_Management/ChaChaNotes_DB.py`, `tldw_Server_API/tests/DB_Management/test_chacha_structure_pins.py` and `tldw_Server_API/tests/Sync/test_research_studio_history_exchange.py`.
 
 **Interfaces** — `store.read(workspace_id, comparison_id, current) -> Draft`, `store.apply(draft, edit, current) -> Receipt`, `store.install(reservation, completion, current) -> Receipt` and `store.resolve_positions(ref, current) -> tuple[Position, ...]`. The store derives the actor from the authenticated DB scope. `current` is a freshly resolved manifest. `Edit` is a strict union of split, merge, relabel, dismiss, undo and settlement-note commands.
 
-- [x] **2.1** ADR-349 was accepted on 2026-12-22. Inspect the live parent key and schema pins again. Current heads are SQLite 105 and PostgreSQL 111. Allocate the next free steps at implementation time. First test a fresh database, upgrade of a populated workspace, failed upgrade rollback and missing owner policy through the repository fixture. Expect missing comparison tables.
+- [x] **2.1** ADR-360 was accepted on 2026-12-22. Inspect the live parent key and schema pins again. Current heads are SQLite 105 and PostgreSQL 111. Allocate the next free steps at implementation time. First test a fresh database, upgrade of a populated workspace, failed upgrade rollback and missing owner policy through the repository fixture. Expect missing comparison tables.
 - [x] **2.2** Implement one private head per workspace lifetime and comparison, immutable versions, append-only edits, reservations, candidates and receipts. Use an owner key in every relationship, composite foreign keys and deletion cascades. Force owner RLS on **all** new PostgreSQL tables and use the authenticated SQLite database. Wrap public DML in `@owns_chacha_checkouts`. Follow the existing migration registries and bootstrap validation. Reject a newer incompatible DB on rollback. Never silently downgrade.
 - [x] **2.3** Test two independent actors with identical workspace, comparison and operation IDs. Inject failure between version creation, receipt and pointer advance. Race a correction against an installation. Enforce the revision check and source lock inside one transaction. Check the exact receipt after authorization and before rejecting a replay against an advanced revision.
 
@@ -218,7 +218,7 @@ def test_correction_receipt_and_undo(store, draft, current, edit):
 - A reused revision number could let an old tab or job write after a restore, so a restore moves revisions to the current time.
 - Reading compares documents, revisions, digests and coverage, not link versions. The link version is stored, but it also moves when any source is added, reviewed or reordered. This is a ruling on D4. Reading needs the same sources and coverage. If only the policy changed, the draft is readable and marked `outdated`. Installing needs the same documents and the same policy. New sources that were not part of the comparison do not affect it.
 - Soft deletion closes the head and hard deletion removes every row. Permanent workspace deletion now also removes saved artifact versions, which it used to leave behind.
-- Restoring a backup closes every ledger and comparison head on both engines, because the restored sources may not be the ones that were checked. ADR-348 asked for this too and it was missing. On PostgreSQL it runs right after `pg_restore`. If it fails, the restore reports an error and says that the data was already replaced. A bare `pg_restore` skips it, so the admin guide points to the helper script.
+- Restoring a backup closes every ledger and comparison head on both engines, because the restored sources may not be the ones that were checked. ADR-359 asked for this too and it was missing. On PostgreSQL it runs right after `pg_restore`. If it fails, the restore reports an error and says that the data was already replaced. A bare `pg_restore` skips it, so the admin guide points to the helper script.
 - No account erasure path removes workspaces yet, so private children stay until the workspace is deleted. This has its own task.
 - Listing, deleting and superseding comparisons belong to Stage 3. `failure_code` is reserved for it.
 - A comparison closed by a restore can be run again from its ID and revision. Stage 3 must offer its question, sources and settlement note for that, because reading stays closed until the new run is installed.
@@ -399,4 +399,4 @@ def measure(predict):
 - The ten development pairs gave 9 of 10 right labels under the same rules. Pair dev-08 (not settled) was labeled different context, the same kind of error as 03, 11 and 23. An earlier repeat had it right, so labels can vary between runs.
 - This set was seen before the rules changed, so 8 of 10 is a regression result, not an estimate for new documents.
 
-**Current evidence** — TASK-16547 covers the dependency review, proposed ADR and test harness only. The initial run had 11 passing dependency checks and six missing-scorer failures. All 17 passed with the test assets in place. The regression run passed 207 tests and two subtests, including verifier, FVA, adjudication, Research synthesis, Ledger, worksheet and Studio history exchange suites. The eleven planned Stage 1 cases separately reproduced the missing interfaces. No classifier, provider benchmark, migrations, API, Jobs registration, user trial or browser feature has shipped in this task.
+**Current evidence** — TASK-17817 covers the dependency review, proposed ADR and test harness only. The initial run had 11 passing dependency checks and six missing-scorer failures. All 17 passed with the test assets in place. The regression run passed 207 tests and two subtests, including verifier, FVA, adjudication, Research synthesis, Ledger, worksheet and Studio history exchange suites. The eleven planned Stage 1 cases separately reproduced the missing interfaces. No classifier, provider benchmark, migrations, API, Jobs registration, user trial or browser feature has shipped in this task.

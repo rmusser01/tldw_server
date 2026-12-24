@@ -29,7 +29,7 @@ The verifier shows the judge one 480 character excerpt per document. For the Dis
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-The owner chose separate passages on 2026-12-22. Extraction returns a value and a quote for each scope dimension. The finding is checked first. For supported findings, each stated dimension is checked against its own excerpt together with the finding's excerpt, so a detail from another study in the same document cannot be borrowed. Only confirmed values stay in scope, and each keeps its passages. ADR required: no, ADR-349 already covers field-level references.
+The owner chose separate passages on 2026-12-22. Extraction returns a value and a quote for each scope dimension. The finding is checked first. For supported findings, each stated dimension is checked against its own excerpt together with the finding's excerpt, so a detail from another study in the same document cannot be borrowed. Only confirmed values stay in scope, and each keeps its passages. ADR required: no, ADR-360 already covers field-level references.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes

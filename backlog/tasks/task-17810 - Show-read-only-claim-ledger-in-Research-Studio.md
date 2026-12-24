@@ -1,5 +1,5 @@
 ---
-id: TASK-16535
+id: TASK-17810
 title: Show read-only claim ledger in Research Studio
 status: Done
 ---
