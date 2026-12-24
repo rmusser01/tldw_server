@@ -52,7 +52,7 @@ def _preview_count(jm: JobManager, conn: Any, where: list[str], params: list[Any
 
 def batch_cancel(
     jm: JobManager, *, domain: str, queue: str | None, job_type: str | None, job_id: int | None, dry_run: bool,
-    force: bool = False, admin_user_id: int | None = None,
+    force: bool = False, admin_user_id: int | str | None = None,
 ) -> int:
     """Moved verbatim from the batch_cancel_endpoint admin endpoint; returns the affected row count.
 

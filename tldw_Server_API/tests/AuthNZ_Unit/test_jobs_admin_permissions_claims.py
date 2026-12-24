@@ -13,6 +13,12 @@ from tldw_Server_API.app.api.v1.endpoints import jobs_admin as jobs_mod
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
 
 
+@pytest.fixture(autouse=True)
+def _restore_job_manager(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fakes below replace the endpoint module's class. Put the real one back for later tests."""
+    monkeypatch.setattr(jobs_mod, "JobManager", jobs_mod.JobManager)
+
+
 def _make_principal(
     *,
     kind: str = "user",

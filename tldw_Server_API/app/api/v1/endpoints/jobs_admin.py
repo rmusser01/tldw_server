@@ -1396,6 +1396,13 @@ class BatchCancelResponse(BaseModel):
     affected: int
 
 
+def _acting_admin(principal: AuthPrincipal) -> int | str:
+    """Name who really acts: the impersonator, else the user, else a service by its hashed principal id."""
+    return next(
+        actor for actor in (principal.impersonated_by, principal.user_id, principal.principal_id) if actor is not None
+    )
+
+
 @router.post("/jobs/batch/cancel", response_model=BatchCancelResponse)
 async def batch_cancel_endpoint(
     req: BatchCancelRequest,
@@ -1416,7 +1423,7 @@ async def batch_cancel_endpoint(
         if backend == "postgres":
             _set_pg_rls_for_user(admin_user, req.domain)
         jm = JobManager(backend=backend, db_url=db_url)
-        return BatchCancelResponse(affected=admin_operations.batch_cancel(jm, domain=req.domain, queue=req.queue, job_type=req.job_type, job_id=req.job_id, dry_run=req.dry_run, force=req.force, admin_user_id=principal.user_id))
+        return BatchCancelResponse(affected=admin_operations.batch_cancel(jm, domain=req.domain, queue=req.queue, job_type=req.job_type, job_id=req.job_id, dry_run=req.dry_run, force=req.force, admin_user_id=_acting_admin(principal)))
     except HTTPException:
         raise
     except _JOBS_ADMIN_NONCRITICAL_EXCEPTIONS as e:

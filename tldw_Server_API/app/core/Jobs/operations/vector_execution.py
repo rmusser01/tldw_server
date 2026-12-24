@@ -195,7 +195,7 @@ def advance_vector_attempt(
 
 def release_expired_vector_attempt(
     manager: JobManager, *, job_id: int, domain: str, queue: str | None = None, job_type: str | None = None,
-    dry_run: bool = False, admin_user_id: int | None = None,
+    dry_run: bool = False, admin_user_id: int | str | None = None,
 ) -> int:
     """Let an operator end an attempt that no worker can recover, and free its owner.
 

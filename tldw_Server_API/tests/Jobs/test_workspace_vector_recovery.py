@@ -1,12 +1,19 @@
 """Lease expiry and reconciliation for workspace vector attempts."""
 
+import asyncio
+import json
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from threading import Barrier
 
 import pytest
+from starlette.requests import Request
 
+from tldw_Server_API.app.api.v1.endpoints import jobs_admin
+from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.Jobs import admin_operations
+from tldw_Server_API.app.core.Jobs.audit_bridge import shutdown_jobs_audit_bridge
 from tldw_Server_API.app.core.workspace_vector_contract import vector_queue
 from tldw_Server_API.tests.Jobs.test_jobs_resource_admission_sqlite import sql
 from tldw_Server_API.tests.Jobs.workspace_vector_helpers import (
@@ -31,6 +38,24 @@ def _recover(manager, worker="indexer", deployment=DEPLOYMENT, base="default"):
     return manager.acquire_vector_reconciliation(
         worker_id=worker, queue=vector_queue(base), deployment_id=deployment,
     )
+
+
+@pytest.fixture
+def stored_audit(monkeypatch, tmp_path):
+    """Read what the real audit bridge stored, once it has written everything it accepted."""
+    path = tmp_path / "jobs_audit.db"
+    shutdown_jobs_audit_bridge()
+    monkeypatch.setenv("JOBS_AUDIT_ENABLED", "true")
+    monkeypatch.setenv("JOBS_AUDIT_DB_PATH", str(path))
+
+    def read():
+        shutdown_jobs_audit_bridge()
+        with sqlite3.connect(path) as database:
+            rows = database.execute("SELECT resource_id, metadata FROM audit_events ORDER BY rowid").fetchall()
+        return [(job_id, json.loads(metadata)) for job_id, metadata in rows]
+
+    yield read
+    shutdown_jobs_audit_bridge()
 
 
 def test_missing_attempt_cannot_authorize_redelivery(vector_manager):
@@ -222,12 +247,8 @@ def test_reconciliation_requires_exact_worker_route_deployment_and_ledger(vector
 
 
 @pytest.mark.parametrize("phase", ["reserved", "dispatched", "publishing", "reconciling"])
-def test_operator_releases_only_an_expired_unrecoverable_attempt(vector_manager, monkeypatch, phase):
+def test_operator_releases_only_an_expired_unrecoverable_attempt(vector_manager, stored_audit, phase):
     """A replaced storage id leaves the attempt to an operator, who frees its owner and keeps the charge warning."""
-    from tldw_Server_API.app.core.Jobs import event_stream
-
-    observed = []
-    monkeypatch.setattr(event_stream, "submit_job_audit_event", lambda event, **details: observed.append((event, details)))
     manager = vector_manager
     admit(manager)
     attempt = acquire(manager)
@@ -243,31 +264,57 @@ def test_operator_releases_only_an_expired_unrecoverable_attempt(vector_manager,
         target = {"domain": "media_ingest", "queue": None, "job_type": None, "job_id": attempt.job_id, **filters}
         return admin_operations.batch_cancel(manager, **target, dry_run=dry_run, force=True, admin_user_id=7)
 
-    observed.clear()
+    earlier = stored_audit()
     assert release() == release(dry_run=True) == 0, "a live lease still belongs to its worker"
     _expire(manager, attempt)
     if phase == "reserved":
         assert release() == release(dry_run=True) == 0, "ordinary recovery and cancellation still apply"
-        assert not observed
+        assert stored_audit() == earlier
         return
     assert _recover(manager, deployment="0" * 64) is None
     assert release(domain="audio") == release(queue=vector_queue("other")) == 0
     before = sql(manager, "SELECT * FROM jobs ORDER BY id", rows=True)
     assert release(dry_run=True) == 1
-    assert sql(manager, "SELECT * FROM jobs ORDER BY id", rows=True) == before and not observed
+    assert sql(manager, "SELECT * FROM jobs ORDER BY id", rows=True) == before and stored_audit() == earlier
 
     assert release() == 1
     settled = manager.read_vector_attempts(owner_user_id="1", workspace_id="w1", source_ids=["s1"])["s1"]
     assert (settled["phase"], settled["status"]) == ("settled", "failed")
     assert settled["error_code"] == "workspace_vector_dispatch_uncertain"
-    ((event, details),) = observed
-    assert event == "job.failed" and details["job"]["uuid"] == attempt.job_uuid
-    assert details["attrs"]["reason"] == "admin_force_release"
-    assert details["attrs"]["admin_user_id"] == 7
+    ((job_id, details),) = stored_audit()[len(earlier):]
+    assert job_id == str(attempt.job_id) and details["event"] == "job.failed"
+    assert details["reason"] == "admin_force_release" and details["error_code"] == settled["error_code"]
+    assert details["admin_user_id"] == 7
     assert release() == 0
     # The worker that still holds the old lease settles nothing, and the owner may start again.
     assert not manager.settle_vector_attempt(attempt, published=True)
     assert admit(manager, source_id="s2", media_generation=102).kind == "created"
+
+
+SERVICE = AuthPrincipal(kind="service", subject="service:ops@example.com", roles=["admin"])
+
+
+@pytest.mark.parametrize("principal,recorded", [
+    (AuthPrincipal(kind="user", user_id=9, roles=["admin"]), 9),
+    (AuthPrincipal(kind="user", user_id=9, roles=["admin"], impersonation=True, impersonated_by=7), 7),
+    (SERVICE, SERVICE.principal_id),
+], ids=["signed-in", "impersonated", "service"])
+def test_stored_release_names_the_actor_who_ordered_it(vector_manager, monkeypatch, stored_audit, principal, recorded):
+    """The record must not blame an impersonated administrator, or leave a service unnamed."""
+    admit(vector_manager)
+    attempt = acquire(vector_manager)
+    assert vector_manager.mark_vector_dispatched(attempt)
+    _expire(vector_manager, attempt)
+    monkeypatch.setattr(jobs_admin, "JobManager", lambda **_: vector_manager)
+    released = asyncio.run(jobs_admin.batch_cancel_endpoint(
+        jobs_admin.BatchCancelRequest(domain="media_ingest", job_id=attempt.job_id, force=True),
+        Request({"type": "http", "headers": [(b"x-confirm", b"true")]}),
+        principal,
+    ))
+    assert released.affected == 1
+    details = stored_audit()[-1][1]
+    assert details["reason"] == "admin_force_release" and details["admin_user_id"] == recorded
+    assert "@" not in str(recorded)
 
 
 def test_force_names_one_job(vector_manager):

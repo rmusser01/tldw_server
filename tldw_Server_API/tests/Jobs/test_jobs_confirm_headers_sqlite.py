@@ -59,7 +59,7 @@ def test_prune_ttl_batch_require_confirm_header(monkeypatch, tmp_path):
         monkeypatch.setattr(admin_operations, "batch_cancel", observe)
         released = client.post("/api/v1/jobs/batch/cancel", json=forced, headers=confirmed)
         assert released.status_code == 200 and released.json() == {"affected": 0}
-        assert acting == [get_settings().SINGLE_USER_FIXED_ID], "the audit record names who released it"
+        assert acting == [get_settings().SINGLE_USER_FIXED_ID], "the endpoint hands over who released it"
 
         # Batch reschedule without X-Confirm -> 400
         r4 = client.post("/api/v1/jobs/batch/reschedule", json={"domain": "d", "delay_seconds": 10})
