@@ -21,7 +21,7 @@ import hashlib
 import json
 import sqlite3
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -1494,6 +1494,28 @@ class GuardianDB:
                 return self._row_to_governance_policy(row)
             finally:
                 conn.close()
+
+    def get_governance_policies_by_id(
+        self, policy_ids: Iterable[str | None]
+    ) -> dict[str, GovernancePolicy]:
+        """Load only the groups linked by the caller's rules in this database."""
+        ids = list(dict.fromkeys(key for key in policy_ids if key))
+        if not ids:
+            return {}
+
+        groups: dict[str, GovernancePolicy] = {}
+        batch_size = 500
+        with self._lock, closing(self._connect()) as conn:
+            for start in range(0, len(ids), batch_size):
+                rows = conn.execute(
+                    """SELECT * FROM governance_policies
+                       WHERE id IN (SELECT value FROM json_each(?))""",
+                    (json.dumps(ids[start : start + batch_size]),),
+                )
+                for row in rows:
+                    group = self._row_to_governance_policy(row)
+                    groups[group.id] = group
+        return groups
 
     def list_governance_policies(
         self,
