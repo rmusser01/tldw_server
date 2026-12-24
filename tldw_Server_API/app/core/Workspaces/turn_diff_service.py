@@ -11,6 +11,7 @@ from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.Orchestration_DB import OrchestrationDB
 from tldw_Server_API.app.core.MCP_unified.modules.implementations.filesystem_diff import (
+    FilesystemPatchError,
     parse_unified_diff,
 )
 
@@ -69,18 +70,16 @@ class TurnDiffService:
                 continue
             old_lines = (old_text or "").splitlines(keepends=True)
             new_lines = (new_text or "").splitlines(keepends=True)
+            diff_lines = difflib.unified_diff(old_lines, new_lines, fromfile=f"a/{rel_path}", tofile=f"b/{rel_path}")
+            # Keep adjacent removed/added lines distinct when either side ends without a newline.
             patch_text = "".join(
-                difflib.unified_diff(
-                    old_lines,
-                    new_lines,
-                    fromfile=f"a/{rel_path}",
-                    tofile=f"b/{rel_path}",
-                )
+                line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
+                for line in diff_lines
             )
             parsed_hunks: list[dict[str, Any]] = []
             if patch_text.strip():
                 try:
-                    parsed_files = parse_unified_diff(patch_text)
+                    parsed_files = parse_unified_diff(patch_text, max_files=1, max_hunks=200, max_bytes=1_000_000)
                     for pf in parsed_files:
                         for h_idx, hunk in enumerate(pf.hunks):
                             parsed_hunks.append(
@@ -92,7 +91,8 @@ class TurnDiffService:
                                     "new_count": hunk.new_count,
                                 }
                             )
-                except Exception:
+                except FilesystemPatchError:
+                    # Oversized or unsupported diffs still retain the patch and guarded undo.
                     parsed_hunks = []
             files_payload.append(
                 {

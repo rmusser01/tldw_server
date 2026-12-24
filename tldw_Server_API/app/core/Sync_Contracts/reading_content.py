@@ -2,6 +2,7 @@
 
 import json
 import re
+from typing import TypeGuard
 from uuid import UUID
 
 from .reading_bookmarks import _text, _timestamp
@@ -22,7 +23,7 @@ def portable_id(value):
     return value
 
 
-def _token(value, maximum):
+def _token(value: object, maximum: int) -> TypeGuard[str]:
     return _text(value, maximum) and bool(value) and all(ord(c) >= 32 and ord(c) != 127 for c in value)
 
 

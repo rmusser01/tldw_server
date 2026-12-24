@@ -22,18 +22,24 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field
+
+import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
+import tldw_Server_API.app.core.Chunking.chunker as _chunker
+import tldw_Server_API.app.core.Embeddings.vector_store_batches_db as _vector_store_batches_db
+import tldw_Server_API.app.core.Embeddings.vector_store_meta_db as _vector_store_meta_db
+from tldw_Server_API.app.api.v1.API_Deps import vector_store_deps
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
-    get_auth_principal,
-    get_request_user,
-    rbac_rate_limit,
     RequirePermission,
     RequireRole,
     User,
+    get_auth_principal,
+    get_request_user,
+    rbac_rate_limit,
 )
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
-
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_CONFIGURE
+from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.Chunking.base import ChunkerConfig, ChunkingMethod
 from tldw_Server_API.app.core.config import settings
@@ -55,22 +61,9 @@ from tldw_Server_API.app.core.Embeddings.vector_store_meta_db import (
     rename_store as meta_rename_store,
 )
 from tldw_Server_API.app.core.exceptions import InvalidMetadataOrderKeyError
-from tldw_Server_API.app.core.RAG.rag_service.vector_stores.base import (
-    VectorStoreAdapter,
-    VectorStoreConfig,
-    VectorStoreType,
-)
-from tldw_Server_API.app.core.RAG.rag_service.vector_stores.factory import (
-    VectorStoreFactory,
-    create_from_settings_for_user,
-)
+from tldw_Server_API.app.core.RAG.rag_service.vector_stores.base import VectorStoreAdapter
 from tldw_Server_API.app.core.testing import env_flag_enabled
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
-from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS
-import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
-import tldw_Server_API.app.core.Chunking.chunker as _chunker
-import tldw_Server_API.app.core.Embeddings.vector_store_batches_db as _vector_store_batches_db
-import tldw_Server_API.app.core.Embeddings.vector_store_meta_db as _vector_store_meta_db
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -121,7 +114,7 @@ def _principal_has_admin_claims(principal: AuthPrincipal) -> bool:
 # Embeddings batch generator hook. Tests may monkeypatch this attribute directly or
 # replace the resolver via _get_embeddings_fn(). We intentionally avoid importing the
 # heavy embeddings stack at module import time.
-create_embeddings_batch_async = None  # type: ignore[assignment]
+create_embeddings_batch_async = None
 
 
 def _get_embeddings_fn():
@@ -140,7 +133,8 @@ async def _embed_texts(texts: list[str], provider: str, model_id: str, user: Any
 
     model, resolved_provider = _resolve_model_and_provider(model_id, provider)
     uid = str(getattr(user, "id", settings.get("SINGLE_USER_FIXED_ID", "1")))
-    return await _get_embeddings_fn()(texts, resolved_provider, model, metadata={"user_id": uid})
+    vectors: list[list[float]] = await _get_embeddings_fn()(texts, resolved_provider, model, metadata={"user_id": uid})
+    return vectors
 
 
 router = APIRouter(
@@ -289,49 +283,12 @@ class QueryRequest(BaseModel):
     filter: dict[str, Any] | None = Field(None, description="Metadata filter expression.")
 
 
-def _adapter_for_user(user: User, embedding_dim: int) -> VectorStoreAdapter:
-    """Create a vector store adapter for the user via the factory.
-
-    Defaults to ChromaDB if no vector store type is configured. Embedding
-    dimension is taken from the endpoint input to ensure consistency per store.
-    """
-    uid = str(getattr(user, 'id', settings.get("SINGLE_USER_FIXED_ID", "1")))
-    # Use factory to resolve store type and connection params from settings
-    base = create_from_settings_for_user(settings, uid)
-    # Derive config using resolved store type/params, but with the requested dim
-    if base is not None and getattr(base, 'config', None) is not None:
-        cfg = VectorStoreConfig(
-            store_type=base.config.store_type,  # type: ignore[attr-defined]
-            connection_params=base.config.connection_params,  # type: ignore[attr-defined]
-            embedding_dim=int(embedding_dim),
-            distance_metric=getattr(base.config, 'distance_metric', 'cosine'),  # type: ignore[attr-defined]
-            collection_prefix=getattr(base.config, 'collection_prefix', 'unified'),  # type: ignore[attr-defined]
-            user_id=uid,
-        )
-        return VectorStoreFactory.create_adapter(cfg, initialize=False)
-    # Fallback to local Chroma configuration
-    chroma_cfg = VectorStoreConfig(
-        store_type=VectorStoreType.CHROMADB,
-        connection_params={"use_default": True},
-        embedding_dim=int(embedding_dim),
-        user_id=uid,
-    )
-    return VectorStoreFactory.create_adapter(chroma_cfg, initialize=False)
-
-
 def _vs_id() -> str:
     return f"vs_{uuid.uuid4().hex[:24]}"
 
 
 def _now_ts() -> int:
     return int(time.time())
-
-async def _get_adapter_for_user(user: User, embedding_dim: int) -> VectorStoreAdapter:
-    """Obtain adapter; supports both sync and async monkeypatched factories in tests."""
-    maybe = _adapter_for_user(user, embedding_dim)
-    if asyncio.iscoroutine(maybe):
-        return await maybe
-    return maybe
 
 
 _P = ParamSpec("_P")
@@ -370,7 +327,7 @@ async def _request_adapter(user: User, dimension: int) -> VectorStoreAdapter:
     stack, opened = resources
     key = (id(user), dimension)
     if key not in opened:
-        adapter = await _get_adapter_for_user(user, dimension)
+        adapter = await vector_store_deps.get_adapter_for_user(user, dimension)
         # Some alternate factories reuse a single object or return a stateless adapter.
         close = getattr(adapter, "close", None)
         if callable(close) and all(adapter is not other for other in opened.values()):
@@ -500,7 +457,8 @@ async def list_vector_stores(
     async def _stats_for(target_adapter, collection_id: str) -> dict | None:
         async with stats_semaphore:
             try:
-                return await target_adapter.get_collection_stats(collection_id)
+                stats: dict | None = await target_adapter.get_collection_stats(collection_id)
+                return stats
             except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
                 return None
 
@@ -584,7 +542,7 @@ async def list_vector_store_users(current_user: User = Depends(get_request_user)
                 # Count stores via meta DB
                 try:
                     _vector_store_meta_db.init_meta_db(uid)
-                    store_count = len(_vector_store_meta_db.list_stores(uid))
+                    store_count = _vector_store_meta_db.count_stores(uid)
                 except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
                     store_count = 0
                 # Count batches
@@ -677,8 +635,7 @@ async def update_vector_store(
                 error_status=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
             _vector_store_meta_db.init_meta_db(uid_str)
-            rows = _vector_store_meta_db.list_stores(uid_str)
-            if any(r.get('id') == store_id for r in rows):
+            if _vector_store_meta_db.get_store_by_id(uid_str, store_id) is not None:
                 meta_rename_store(uid_str, store_id, payload.name)
             else:
                 # Not present: register with the new name
@@ -966,7 +923,10 @@ async def _copy_vector_pages(
                 total = int(page.get("total", total))
                 items = page["items"]
             else:
-                collection = adapter.manager.get_or_create_collection(store_id)  # type: ignore[attr-defined]
+                manager = getattr(adapter, "manager", None)
+                if manager is None:
+                    raise AttributeError("Adapter does not expose a collection manager")
+                collection = manager.get_or_create_collection(store_id)
                 with contextlib.suppress(_VECTORSTORE_NONCRITICAL_EXCEPTIONS):
                     total = int(collection.count())
                 result = collection.get(limit=step, offset=offset, include=["embeddings", "documents", "metadatas"])
@@ -1166,7 +1126,7 @@ async def vector_stores_health(current_user: User = Depends(get_request_user)):
     if callable(fn):
         try:
             return await fn()  # type: ignore[misc]
-        except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as e:
+        except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
             return {"ok": False, "error": "Vector store health check failed"}
     return {"ok": True}
 
@@ -1318,8 +1278,7 @@ async def delete_vector(
     )
     try:
         _vector_store_meta_db.init_meta_db(uid)
-        rows = _vector_store_meta_db.list_stores(uid)
-        if not any(r.get('id') == store_id for r in rows):
+        if _vector_store_meta_db.get_store_by_id(uid, store_id) is None:
             raise HTTPException(status_code=404, detail="Vector store not found")
     except HTTPException:
         raise
@@ -1372,7 +1331,6 @@ async def query_vectors(
         provider = embedding_settings.get("embedding_provider", "openai")
         # In test contexts, normalize provider baseline to 'openai' for predictable policy behavior
         try:
-            import os as _os
             if env_flag_enabled("TESTING"):
                 provider = "openai"
         except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
@@ -1522,7 +1480,7 @@ async def upsert_vectors_batch(
         except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as _e:
             logger.warning(f"Failed to persist batch failure: {_e}")
         raise
-    except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as e:
+    except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
         logger.error("Vector batch upsert failed for batch {}", batch_id)
         safe_error = "Vector batch upsert failed"
         _BATCH_STATUS[batch_id].update({"status": "failed", "error": safe_error})
@@ -1643,6 +1601,8 @@ async def _copy_media_embedding_page(
     if any((len(column) if column is not None else 0) != count for column in (embeddings, documents, metadatas)):
         raise ValueError("Incomplete existing media embedding page")
     if count:
+        if embeddings is None:
+            raise ValueError("Incomplete existing media embedding page")
         vectors = embeddings.tolist() if hasattr(embeddings, "tolist") else embeddings
         # This import owns the adapter; validate against the stored vectors even
         # when the request supplied a model default for a different dimension.
@@ -1683,7 +1643,7 @@ async def _import_existing_media_embeddings(
             batch_id, store_id=store_id, user_id=uid, meta={"source": "create_from_media", "items": item_count},
         )
         async with contextlib.AsyncExitStack() as resources:
-            adapter = await _get_adapter_for_user(current_user, dimension)
+            adapter = await vector_store_deps.get_adapter_for_user(current_user, dimension)
             resources.push_async_callback(adapter.close)
             await adapter.initialize()
             source = resources.enter_context(_media_embedding_source(adapter, uid))
@@ -1936,11 +1896,9 @@ async def get_vector_store(
             error_status=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
         )
         _vector_store_meta_db.init_meta_db(uid)
-        rows = _vector_store_meta_db.list_stores(uid)
-        for r in rows:
-            if r.get('id') == store_id:
-                md['name'] = r.get('name', md.get('name', store_id))
-                break
+        row = _vector_store_meta_db.get_store_by_id(uid, store_id)
+        if row is not None:
+            md['name'] = row.get('name', md.get('name', store_id))
     except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
         pass
     return {

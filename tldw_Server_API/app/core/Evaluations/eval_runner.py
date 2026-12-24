@@ -12,6 +12,7 @@ Handles:
 import asyncio
 import base64
 import inspect
+import json
 import os
 import re
 import statistics
@@ -40,7 +41,7 @@ except ImportError:
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAPIError, ChatConfigurationError
 from tldw_Server_API.app.core.Chat.chat_helpers import extract_response_content
 from tldw_Server_API.app.core.Chunking import chunk_for_embedding
-from tldw_Server_API.app.core.Chunking.utils.proposition_eval import evaluate_propositions as eval_propositions
+from tldw_Server_API.app.core.Chunking.utils.proposition_eval import evaluate_propositions_async
 from tldw_Server_API.app.core.DB_Management.DB_Manager import (
     create_evaluations_database as _create_evals_db,
 )
@@ -57,8 +58,8 @@ from tldw_Server_API.app.core.Evaluations.run_state import (
 )
 from tldw_Server_API.app.core.Evaluations.scoring import normalize_geval_metric
 from tldw_Server_API.app.core.Evaluations.webhook_security import webhook_validator
+from tldw_Server_API.app.core.Evaluations.webhook_transport import send_webhook_request
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
-from tldw_Server_API.app.core.http_client import RetryPolicy, afetch
 from tldw_Server_API.app.core.LLM_Calls.adapter_registry import ChatProviderRegistry
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
     ensure_app_config,
@@ -176,7 +177,7 @@ def _call_adapter_text(
     raise_if_content_filtered(response)  # a refused answer is a sample error, never a prediction to score
     content = extract_response_content(response)
     # Empty content from a call that succeeded is a non-answer (""), not a label hiding in the response's repr (TASK-15491)
-    return content if content is not None else str(response)
+    return content if isinstance(content, str) else ""
 
 
 _LLM_RUN_TYPES = frozenset({"model_graded", "label_choice", "nli_factcheck"})
@@ -245,13 +246,12 @@ class EvaluationRunner:
         if not isinstance(run_config, dict):
             run_config = {}
 
-        named = str(
-            eval_spec.get("api_name")
-            or eval_spec.get("provider")
-            or run_config.get("api_name")
-            or run_config.get("provider")
-            or ""
-        ).strip()
+        provider_names = (
+            str(source.get(key) or "").strip()
+            for source in (eval_spec, run_config)
+            for key in ("api_name", "provider")
+        )
+        named = next((name for name in provider_names if name), "")
         api_name = named or "openai"
         api_key = (
             eval_spec.get("api_key")
@@ -669,6 +669,36 @@ class EvaluationRunner:
                 grid = grid[:max_trials]
         return grid
 
+    @staticmethod
+    def _rag_custom_metrics(rp: dict[str, Any]) -> tuple[bool, Any, float]:
+        # Metrics helpers (lazy-load only if enabled)
+        enable_custom_metrics = True
+        try:
+            enable_custom_metrics = bool(rp.get("custom_metrics", True))
+        except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
+            enable_custom_metrics = True
+
+        custom_metrics = None
+        if enable_custom_metrics:
+            try:
+                custom_metrics = get_custom_metrics()
+            except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
+                logger.debug(f"Custom metrics initialization skipped: {e}")
+                custom_metrics = None
+
+        # Resolve custom metrics timeout (seconds)
+        metrics_timeout: float = 2.0
+        try:
+            if rp.get("custom_metrics_timeout_seconds") is not None:
+                metrics_timeout = float(rp.get("custom_metrics_timeout_seconds"))
+            else:
+                env_val = os.getenv("TLDW_CUSTOM_METRICS_TIMEOUT_SECONDS")
+                if env_val:
+                    metrics_timeout = float(env_val)
+        except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
+            metrics_timeout = 2.0
+        return enable_custom_metrics, custom_metrics, metrics_timeout
+
     async def _execute_rag_pipeline_run(
         self,
         run_id: str,
@@ -696,32 +726,7 @@ class EvaluationRunner:
         leaderboard = []
         built_collections: list[str] = []
 
-        # Metrics helpers (lazy-load only if enabled)
-        enable_custom_metrics = True
-        try:
-            enable_custom_metrics = bool(rp.get("custom_metrics", True))
-        except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
-            enable_custom_metrics = True
-
-        custom_metrics = None
-        if enable_custom_metrics:
-            try:
-                custom_metrics = get_custom_metrics()
-            except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
-                logger.debug(f"Custom metrics initialization skipped: {e}")
-                custom_metrics = None
-
-        # Resolve custom metrics timeout (seconds)
-        metrics_timeout: float = 2.0
-        try:
-            if rp.get("custom_metrics_timeout_seconds") is not None:
-                metrics_timeout = float(rp.get("custom_metrics_timeout_seconds"))
-            else:
-                env_val = os.getenv("TLDW_CUSTOM_METRICS_TIMEOUT_SECONDS")
-                if env_val:
-                    metrics_timeout = float(env_val)
-        except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
-            metrics_timeout = 2.0
+        enable_custom_metrics, custom_metrics, metrics_timeout = self._rag_custom_metrics(rp)
 
         # Resolve the user scope used by vector-store operations.
         resolved_user_id = self._resolve_rag_pipeline_user_id(run_user_id, eval_config)
@@ -1078,7 +1083,7 @@ class EvaluationRunner:
                 if not scored_samples:
                     config_score = None
 
-                config_summary = {
+                config_summary: dict[str, object] = {
                     "config_id": cfg_id,
                     "config": cfg,
                     "aggregate": {
@@ -1393,8 +1398,8 @@ class EvaluationRunner:
         # Ratios for types
         type_ratios = {}
         if total_chunks > 0:
-            for k, v in type_counts.items():
-                type_ratios[k] = v / total_chunks
+            for kind, frequency in type_counts.items():
+                type_ratios[kind] = frequency / total_chunks
         chunk_stats = {
             "total_chunks": total_chunks,
             "cohesion_mean": statistics.mean(adj_sims) if adj_sims else 0.0,
@@ -1753,7 +1758,7 @@ class EvaluationRunner:
                 if _CANONICAL_METRIC_FOR_ALIAS.get(name) not in scores
             ]
             if not scored:
-                return {"sample_id": sample_id, "error": "No RAG metrics were scored"}
+                return {"sample_id": sample_id, "error": "No RAG metric scores were returned."}
             avg_score = statistics.mean(scored)
             passed = self._evaluate_passed(scores, avg_score, eval_spec, default_threshold=0.7)
 
@@ -1805,13 +1810,16 @@ class EvaluationRunner:
                 try:
                     scores[metric_name] = float(score_val)
                 except (TypeError, ValueError):
-                    scores[metric_name] = 0.0
+                    continue
 
-            # Add overall quality
-            scores["overall_quality"] = result.get("overall_quality", 0)
+            overall = result.get("overall_quality")
+            if isinstance(overall, (int, float)) and not isinstance(overall, bool):
+                scores["overall_quality"] = float(overall)
 
             # Calculate pass/fail
-            avg_score = scores.get("overall_quality", 0)
+            if not scores:
+                return {"sample_id": sample_id, "error": "No response quality scores were returned."}
+            avg_score = scores["overall_quality"] if "overall_quality" in scores else statistics.mean(scores.values())
             passed = self._evaluate_passed(scores, avg_score, eval_spec, default_threshold=0.7)
 
             return {
@@ -1979,7 +1987,7 @@ class EvaluationRunner:
             threshold = float(eval_spec.get("threshold", 0.7))
             f1_threshold = float(eval_spec.get("threshold_f1", threshold))
 
-            result = eval_propositions(extracted=extracted, reference=reference, method=method, threshold=threshold)
+            result = await evaluate_propositions_async(extracted, reference, method, threshold)
 
             scores = {
                 "precision": result.precision,
@@ -1998,6 +2006,7 @@ class EvaluationRunner:
                 "scores": scores,
                 "passed": passed,
                 "avg_score": avg_score,
+                "details": result.details,
                 "counts": {
                     "matched": result.matched,
                     "total_extracted": result.total_extracted,
@@ -2161,14 +2170,14 @@ class EvaluationRunner:
                             parsed = obj["label"]
                     except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
                         parsed = None
-                if parsed is None:
+                else:
                     up = txt.upper()
                     for lab in allowed_up:
                         if lab in up or up.strip() == lab:
                             parsed = lab
                             break
 
-            pred_norm = norm_label(parsed) if parsed is not None else None
+            pred_norm = norm_label(parsed) if isinstance(parsed, str) else None
             gold_norm = norm_label(gold)
 
             if pred_norm is None:
@@ -2353,14 +2362,14 @@ class EvaluationRunner:
                             parsed = obj["label"]
                     except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
                         parsed = None
-                if parsed is None:
+                else:
                     up = txt.upper()
                     for lab in allowed_up:
                         if lab in up or up.strip() == lab:
                             parsed = lab
                             break
 
-            pred_norm = norm_label(parsed) if parsed is not None else None
+            pred_norm = norm_label(parsed) if isinstance(parsed, str) else None
             gold_norm = norm_label(gold)
 
             if pred_norm is None:
@@ -2577,9 +2586,6 @@ class EvaluationRunner:
                     "min": min(scores),
                     "max": max(scores)
                 }
-            else:
-                metric_stats[metric] = {"mean": 0, "std": 0, "min": 0, "max": 0}
-
         return metric_stats
 
     def _calculate_usage(self, results: list[dict[str, Any]]) -> dict[str, int]:
@@ -2619,21 +2625,13 @@ class EvaluationRunner:
                 "results_url": f"/api/v1/runs/{run_id}/results",
                 "summary": summary,
             }
-            delivery_url, host_headers = await webhook_validator.resolve_safe_delivery_target_async(webhook_url)
-            resp = await afetch(
-                method="POST",
-                url=delivery_url,
-                json=payload,
-                headers=host_headers,
-                timeout=10,
-                allow_redirects=False,
-                retry=RetryPolicy(attempts=1),
+            target = await webhook_validator.resolve_safe_delivery_target_async(webhook_url)
+            response = await send_webhook_request(
+                target, method="POST", headers={"Content-Type": "application/json"},
+                payload=json.dumps(payload, ensure_ascii=False, allow_nan=False), timeout=10,
             )
-            if resp.status_code >= 400:
-                try:
-                    resp.raise_for_status()
-                except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
-                    raise
+            if not response.acknowledged:
+                raise RuntimeError("Webhook not acknowledged")
             logger.info(f"Webhook sent for run {run_id}")
 
         except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
