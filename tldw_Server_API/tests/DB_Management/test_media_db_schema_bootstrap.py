@@ -457,62 +457,66 @@ def test_get_db_version_wraps_other_sqlite_errors() -> None:
 
 
 @pytest.mark.unit
-def test_runtime_chunk_fts_ops_ensure_chunk_fts_repairs_legacy_index_once() -> None:
-    """The external table sees both rows even though MATCH only sees the first."""
-    from tldw_Server_API.app.core.DB_Management.media_db.runtime import chunk_fts_ops
-
-    with sqlite3.connect(":memory:") as conn:
-        conn.execute("CREATE TABLE UnvectorizedMediaChunks (id INTEGER PRIMARY KEY, chunk_text TEXT)")
-        conn.execute("INSERT INTO UnvectorizedMediaChunks VALUES (1, 'north')")
-        conn.execute("CREATE VIRTUAL TABLE unvectorized_chunks_fts USING fts5("
-                     "chunk_text, content='UnvectorizedMediaChunks', content_rowid='id')")
-        conn.execute("INSERT INTO unvectorized_chunks_fts(unvectorized_chunks_fts) VALUES('rebuild')")
-        conn.execute("INSERT INTO UnvectorizedMediaChunks VALUES (2, 'south')")
-        db = SimpleNamespace(backend_type=BackendType.SQLITE, execute_query=conn.execute, transaction=lambda: conn)
-
-        def hits(term: str) -> list[tuple[int]]:
-            return conn.execute(
-                "SELECT rowid FROM unvectorized_chunks_fts WHERE unvectorized_chunks_fts MATCH ?", (term,),
-            ).fetchall()
-
-        assert not hits("south")
-        chunk_fts_ops.ensure_chunk_fts(db)
-        assert hits("south") == [(2,)]
-        changes = conn.total_changes
-        chunk_fts_ops.ensure_chunk_fts(db)
-        assert conn.total_changes == changes
-        conn.execute("UPDATE UnvectorizedMediaChunks SET chunk_text='west' WHERE id=1")
-        assert not hits("north") and hits("west") == [(1,)]
-        conn.execute("DELETE FROM UnvectorizedMediaChunks WHERE id=2")
-        assert not hits("south")
+@pytest.mark.parametrize("method", ["ensure_chunk_fts", "maybe_rebuild_chunk_fts_if_empty"])
+def test_runtime_chunk_fts_ops_restore_missing_index_within_caller_transaction(method: str) -> None:
+    """An explicit repair installs and primes the index without committing caller writes."""
+    db = MediaDatabase(":memory:", client_id="test")
+    try:
+        db.add_media_with_keywords(
+            title="Example",
+            media_type="web_document",
+            content="Gamma",
+            chunks=[{"text": "Gamma", "start_char": 0, "end_char": 5, "chunk_type": "text"}],
+        )
+        conn = db.get_connection()
+        conn.execute("DROP TABLE IF EXISTS unvectorized_chunks_fts")
+        conn.execute("BEGIN")
+        getattr(db, method)()
+        assert conn.execute(
+            "SELECT rowid FROM unvectorized_chunks_fts WHERE unvectorized_chunks_fts MATCH 'Gamma'"
+        ).fetchone()
+        assert conn.in_transaction
+        conn.rollback()
+        assert conn.execute("SELECT 1 FROM sqlite_master WHERE name='unvectorized_chunks_fts'").fetchone() is None
+    finally:
+        db.close_connection()
 
 
 @pytest.mark.unit
-def test_runtime_chunk_fts_ops_maybe_rebuild_chunk_fts_if_empty_creates_missing_table_then_rebuilds() -> None:
-    """Installing on demand and restoring an emptied index must both find old data."""
+def test_runtime_chunk_fts_ops_skip_postgres() -> None:
     from tldw_Server_API.app.core.DB_Management.media_db.runtime import chunk_fts_ops
 
-    with sqlite3.connect(":memory:") as conn:
-        conn.execute("CREATE TABLE UnvectorizedMediaChunks (id INTEGER PRIMARY KEY, chunk_text TEXT)")
-        conn.execute("INSERT INTO UnvectorizedMediaChunks VALUES (1, 'oak')")
+    db = SimpleNamespace(
+        backend_type=BackendType.POSTGRESQL,
+        get_connection=lambda: pytest.fail("SQLite repair must not open a PostgreSQL connection"),
+    )
+    chunk_fts_ops.ensure_chunk_fts(db)
+    chunk_fts_ops.maybe_rebuild_chunk_fts_if_empty(db)
 
-        def execute(sql: str, *, commit: bool = False) -> sqlite3.Cursor:
-            cursor = conn.execute(sql)
-            if commit:
-                conn.commit()
-            return cursor
 
-        db = SimpleNamespace(backend_type=BackendType.SQLITE, execute_query=execute, transaction=lambda: conn)
-        db.ensure_chunk_fts = lambda: chunk_fts_ops.ensure_chunk_fts(db)
-        for _ in range(2):
-            chunk_fts_ops.maybe_rebuild_chunk_fts_if_empty(db)
-            assert conn.execute(
-                "SELECT rowid FROM unvectorized_chunks_fts WHERE unvectorized_chunks_fts MATCH 'oak'"
-            ).fetchall() == [(1,)]
-            changes = conn.total_changes
-            chunk_fts_ops.maybe_rebuild_chunk_fts_if_empty(db)
-            assert conn.total_changes == changes
-            conn.execute("INSERT INTO unvectorized_chunks_fts(unvectorized_chunks_fts) VALUES('delete-all')")
+@pytest.mark.unit
+def test_runtime_chunk_fts_ops_skip_primed_index() -> None:
+    db = MediaDatabase(":memory:", client_id="test")
+    try:
+        db.add_media_with_keywords(
+            title="Example",
+            media_type="web_document",
+            content="Gamma",
+            chunks=[{"text": "Gamma", "start_char": 0, "end_char": 5, "chunk_type": "text"}],
+        )
+        db.ensure_chunk_fts()
+        statements: list[str] = []
+        conn = db.get_connection()
+        conn.set_trace_callback(statements.append)
+        try:
+            db.maybe_rebuild_chunk_fts_if_empty()
+        finally:
+            conn.set_trace_callback(None)
+        assert statements
+        assert not any("count(" in sql.lower() or "'rebuild'" in sql.lower() for sql in statements)
+        assert not any(sql.lower().strip().startswith(("create", "begin", "commit")) for sql in statements)
+    finally:
+        db.close_connection()
 
 
 @pytest.mark.unit
@@ -1457,7 +1461,7 @@ def test_schema_features_ensure_sqlite_fts_structures_routes_through_package_hel
 
     db = SimpleNamespace(backend_type=BackendType.SQLITE)
     conn = object()
-    calls: list[tuple[object, object]] = []
+    calls: list[tuple[object, ...]] = []
 
     monkeypatch.setattr(
         fts_feature_module,
@@ -1465,9 +1469,14 @@ def test_schema_features_ensure_sqlite_fts_structures_routes_through_package_hel
         lambda value, connection: calls.append((value, connection)),
     )
 
+    monkeypatch.setattr(
+        fts_feature_module,
+        "ensure_sqlite_chunk_fts",
+        lambda value, connection: calls.append(("chunks", value, connection)),
+    )
     fts_feature_module.ensure_sqlite_fts_structures(db, conn)
 
-    assert calls == [(db, conn)]
+    assert calls == [(db, conn), ("chunks", db, conn)]
 
 
 @pytest.mark.unit
