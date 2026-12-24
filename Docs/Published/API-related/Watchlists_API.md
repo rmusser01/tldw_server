@@ -68,6 +68,12 @@ Jobs and filters:
 - `PATCH /jobs/{job_id}/filters` (replace)
 - `POST /jobs/{job_id}/filters:add` (append)
 
+The append endpoint adds each batch in request order and keeps duplicates.
+Concurrent appends keep both batches. Each response returns the stored filters
+at the time its batch was applied. An empty batch reads the current filters
+without changing the job. Appending preserves the job's `require_include`
+setting. Use `PATCH /jobs/{job_id}/filters` to replace the rules and settings.
+
 Runs:
 - `POST /jobs/{job_id}/run`
 - `GET /jobs/{job_id}/runs`
@@ -374,6 +380,8 @@ Actions: `include`, `exclude`, `flag`
 `require_include` can come from:
 - Job filters payload (`job_filters.require_include`)
 - Org/admin default (when the job value is unset)
+
+Organization admins can read and change the default with `GET` and `PATCH` on `/api/v1/admin/orgs/{org_id}/watchlists/settings`. Send `{"require_include_default": false}` to turn it off. The update preserves other Watchlists settings and organization metadata. If the stored metadata or its `watchlists` entry cannot be merged as a JSON object, PATCH returns HTTP 409 with `invalid_organization_metadata` and leaves the record unchanged.
 
 Decision summary:
 

@@ -152,6 +152,7 @@ def inspect_safe_archive(
             identity = _file_identity(handle)
             if identity[2] > limits.max_archive_bytes:
                 raise SafeArchiveError("archive_size_exceeded")
+            archive_format: Literal["zip", "tgz"]
             signature = handle.read(4)
             if signature.startswith(_ZIP_SIGNATURES):
                 archive_format = "zip"

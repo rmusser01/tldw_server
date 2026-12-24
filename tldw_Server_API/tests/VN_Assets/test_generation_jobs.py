@@ -5126,3 +5126,44 @@ def test_selected_depth_never_guesses_between_approved_backgrounds(
     assert recipe.get("parent_item_id") == (parent["id"] if preferred else None)
     if preferred:
         assert (recipe["width"], recipe["height"]) == (500, 400)
+
+
+@pytest.mark.asyncio
+async def test_guest_generation_uses_frozen_guest_prompt(
+    service: VNAssetPackService, fake_jobs: FakeJobs, character_id: int,
+) -> None:
+    """The dispatched variant keeps its own actor and accepted prompt across edits."""
+    from tldw_Server_API.app.core.VN_Assets.worker import VNAssetGenerationWorker
+
+    guest = service.repo.db.add_character_card({"name": "Jules", "description": "A pilot in gold."})
+    pack = service.create_pack(VNAssetPackCreate(
+        title="Two", primary_character_id=character_id, cast={"lead": character_id, "guest": guest},
+        default_backend="stable_diffusion_cpp", apply_starter_matrix=True,
+    ))
+    slot = next(s for s in service.list_slots(pack.id) if s.slot_key == "sprite.guest.happy")
+    status = service.start_generation(pack.id, VNAssetGenerationRequest(slot_ids=[slot.id]))
+    service.repo.db.update_character_card(
+        guest, {"description": "A later edit."}, expected_version=service.repo.get_character(guest)["version"],
+    )
+    adapter = FakeImageAdapter()
+    worker = VNAssetGenerationWorker(
+        repo=service.repo, jobs_manager=fake_jobs, image_registry=FakeImageRegistry(adapter),
+        backend_gate=FakeGenerationGate(), save_vn_asset_image=RecordingVNSaver(),
+    )
+    worker.handle_enqueue_batch({"pack_id": pack.id, "batch_id": status.batch_id, "user_id": 1})
+    job = next(job for job in fake_jobs.created if job["job_type"] == "vn_asset_generate_variant")
+    await worker.handle_generate_variant(job["payload"])
+    assert "A pilot in gold." in adapter.requests[0].prompt
+    assert "A careful archivist." not in adapter.requests[0].prompt
+    assert "A later edit." not in adapter.requests[0].prompt
+    item = service.repo.list_items(pack.id)[0]
+    assert json.loads(item["source_context_snapshot_json"])["character_id"] == guest
+    accepted = service.repo.get_batch_recipe(status.batch_id, slot.id, job["payload"]["variant_index"])
+    if accepted is None:
+        pytest.fail("Expected a frozen guest variant recipe")
+    expected = {
+        key: accepted[key]
+        for key in ("prompt", "negative_prompt", "token_estimates", "omitted_source_counts", "warnings")
+    }
+    if json.loads(item["source_prompt_snapshot_json"]) != expected:
+        pytest.fail("The persisted guest prompt snapshot differs from the accepted recipe")

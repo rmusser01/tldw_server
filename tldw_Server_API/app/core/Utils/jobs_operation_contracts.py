@@ -467,6 +467,7 @@ class AdmissionRejectionReason(str, Enum):
     QUEUE_PAUSED = "queue_paused"
     QUEUE_DRAINING = "queue_draining"
     QUOTA_EXCEEDED = "quota_exceeded"
+    DAILY_QUOTA_EXCEEDED = "daily_quota_exceeded"
     FAIR_SHARE_LIMIT = "fair_share_limit"
     DEPENDENCY_BLOCKED = "dependency_blocked"
     POLICY_REJECTED = "policy_rejected"

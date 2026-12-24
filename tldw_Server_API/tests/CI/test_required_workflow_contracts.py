@@ -9,9 +9,13 @@ from pathlib import Path
 
 import pytest
 import yaml
+from Helper_Scripts.ci.full_suite_shards import DEFAULT_CI_FILE, load_ci_workflow
 
 
 def _load(path: str) -> dict:
+    """Parse a workflow; ci.yml comes with its shard selections from the data file merged in."""
+    if path == DEFAULT_CI_FILE:
+        return load_ci_workflow(Path("."))
     data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
     assert isinstance(data, dict)
     return data
