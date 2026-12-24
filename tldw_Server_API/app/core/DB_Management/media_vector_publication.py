@@ -232,7 +232,7 @@ def _undo_rows(target: Any, media_id: int, bounded: bool) -> Iterator[tuple[str,
 def _snapshot(db: sqlite3.Connection, target: Any, candidate: VectorCandidate) -> None:
     """Capture old rows and reject ID collisions before the first native mutation."""
     media_id = candidate.media_id
-    bounded = candidate.provenance is not None or not candidate.texts
+    bounded = candidate.provenance is not None
     count = 0
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -245,6 +245,25 @@ def _snapshot(db: sqlite3.Connection, target: Any, candidate: VectorCandidate) -
                     raise ValueError("Canonical vector ID belongs to another Media item")
         db.execute("INSERT INTO pending_detail VALUES (?,?,?)", (media_id, len(candidate.texts), count))
         db.execute("INSERT INTO pending VALUES (?,?,?)", (target.name, media_id, str(target.id)))
+
+
+def _arm_deletion(db: sqlite3.Connection, target: Any, media_id: int) -> None:
+    """Record a deletion with nothing to put back, so recovery in either release finishes it."""
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        # Its rows are about to go and will never be restored.
+        db.execute("DELETE FROM media_vector_proof WHERE media=?", (media_id,))
+        db.execute("INSERT INTO pending_detail VALUES (?,0,0)", (media_id,))
+        db.execute("INSERT INTO pending VALUES (?,?,?)", (target.name, media_id, str(target.id)))
+
+
+def _remove_rows(collection: Any, media_id: int) -> None:
+    """Drain the media filter from offset zero and detect silent or partial deletes."""
+    size = page_size(collection)
+    while ids := collection.get(where={"media_id": str(media_id)}, limit=size, include=[])["ids"]:
+        delete_media_vector_ids(collection, ids)
+        if collection.get(ids=ids, include=[])["ids"]:
+            raise ChromaStorageError("media_vector_undo_incomplete", retryable=True)
 
 
 def _prior_matches(db: sqlite3.Connection, collection: Any, media_id: int, count: int) -> bool:
@@ -281,10 +300,7 @@ def _restore(db: sqlite3.Connection, collection: Any, media_id: int) -> None:
             if collection.get(ids=ids, include=[])["ids"]:
                 raise ChromaStorageError("media_vector_undo_incomplete", retryable=True)
     if not _prior_matches(db, collection, media_id, count):
-        while ids := collection.get(where={"media_id": str(media_id)}, limit=size, include=[])["ids"]:
-            collection.delete(ids=ids)
-            if collection.get(ids=ids, include=[])["ids"]:
-                raise ChromaStorageError("media_vector_undo_incomplete", retryable=True)
+        _remove_rows(collection, media_id)
         rows = db.execute("SELECT id, data FROM prior ORDER BY id")
         while page := rows.fetchmany(size):
             documents, embeddings, metadatas = zip(*(json.loads(data) for _, data in page), strict=True)
@@ -455,6 +471,11 @@ def _publish(
             return
         # The manager may have recreated an empty, wrong-dimension collection.
         collection = target
+        if tombstone:
+            _arm_deletion(db, target, media_id)
+            armed = True
+            _remove_rows(target, media_id)
+            return
         _snapshot(db, target, candidate)
         armed = True
         # Upsert merges old metadata; deleting first prevents obsolete fields
@@ -1092,6 +1113,35 @@ def fence_absent_media(
     """Persist the tombstone only, under the caller's existing_media_writer guard."""
     with _absent_database(user_id, config) as db:
         _delete(db, user_id, media_id, sweep, deletion_revision=deletion_revision)
+
+
+def unsettled_tombstones(
+    manager: Any, owner: str, config: dict[str, Any], tombstones: list[tuple[int, str]]
+) -> list[tuple[int, str]]:
+    """Keep the deletions of one page that are not yet recorded, or whose rows came back since.
+
+    An owner without a store or a journal has reserved no write that could still arrive.
+    """
+    if manager is None:
+        path = DatabasePaths.resolve_user_chroma_directory(owner, base_dir_override=config["USER_DB_BASE_DIR"])
+        if not _journal_exists(journal_path(path)):
+            return []
+        database, collection = _absent_database(owner, config), None
+    else:
+        database, collection = manager.media_publication_database(), _existing_collection(manager, owner)
+    with database as db:
+        recorded = set(db.execute(
+            "SELECT p.media, d.deletion_revision FROM published p JOIN published_detail d "
+            "ON d.media=p.media AND d.generation=p.generation "
+            "WHERE d.tombstone=1 AND p.media IN (SELECT value FROM json_each(?))",
+            (json.dumps([mid for mid, _ in tombstones]),),
+        ))
+    settled = [str(item[0]) for item in tombstones if item in recorded]
+    if settled and collection is not None and collection.get(
+        where={"media_id": {"$in": settled}}, limit=1, include=[]
+    )["ids"]:
+        return tombstones  # A raw write came later. Let the exact deletions below find it.
+    return [item for item in tombstones if item not in recorded]
 
 
 def _settle(db: sqlite3.Connection, attempt: PublicationAttempt) -> PublicationOutcome:

@@ -1092,7 +1092,8 @@ def test_inexact_undo_readback_keeps_pending(durable_owner, monkeypatch, fault):
         assert sorted(rows["documents"]) == ["first", "second"]  # nosec B101
 
 
-def test_oversized_prior_rejected_before_destructive_writes(durable_owner):
+def test_only_proven_publications_limit_what_they_replace(durable_owner):
+    """A person can always delete a large item; the undo budget protects workspace writes only."""
     from tldw_Server_API.app.core.DB_Management import media_vector_publication as journal
     from tldw_Server_API.app.core.DB_Management.chroma_storage_errors import ChromaStorageError
 
@@ -1100,14 +1101,84 @@ def test_oversized_prior_rejected_before_destructive_writes(durable_owner):
         _publish(manager, 1, ["old"] * 1025)
         _publish(manager, 2, ["large"] * 1025)  # Positive legacy replacements remain supported.
         collection = manager.get_collection(journal.media_embedding_collection("43"))
-        for sweep in (False, True):
-            with pytest.raises(ChromaStorageError, match="undo_limit"):
-                journal.delete_media_generation(manager, 1, sweep=sweep)
-        with pytest.raises(ChromaStorageError, match="undo_limit"):
-            _publish(manager, journal.reserve_media_generation("43", durable_owner), [])
         # Positive writes run preflight inside the Chroma writer's wrapped callback.
         with pytest.raises(RuntimeError, match="media_vector_undo_limit") as failure:
             _proven(manager, journal.reserve_media_generation("43", durable_owner))
         assert isinstance(failure.value.__cause__, ChromaStorageError)  # nosec B101
         assert collection.count() == 1025  # nosec B101
         assert collection.get(limit=1)["documents"] == ["large"]  # nosec B101
+        _publish(manager, journal.reserve_media_generation("43", durable_owner), [])
+        assert collection.count() == 0  # nosec B101
+
+
+@pytest.mark.parametrize("sweep", [False, True])
+def test_deletion_of_a_large_item_copies_nothing(durable_owner, monkeypatch, sweep):
+    from tldw_Server_API.app.core.DB_Management import media_vector_publication as journal
+
+    with ChromaDBManager("43", durable_owner) as manager:
+        _publish(manager, 1, ["large"] * 1025)
+        _publish(manager, 2, ["sibling"], media=2)
+        monkeypatch.setattr(journal, "_undo_rows", Mock(side_effect=AssertionError("copied old vectors")))
+        assert journal.delete_media_generation(manager, 1, sweep=sweep, deletion_revision="stable:2")  # nosec B101
+        assert manager.get_collection("user_43_media_embeddings").get()["documents"] == ["sibling"]  # nosec B101
+        assert not journal.delete_media_generation(manager, 1, sweep=True, deletion_revision="stable:2")  # nosec B101
+
+
+@pytest.mark.parametrize("moment", ["before", "during", "after"])
+def test_interrupted_deletion_is_finished_and_never_undone(durable_owner, monkeypatch, moment):
+    """Process death anywhere in a deletion must not bring the deleted text back."""
+    from tldw_Server_API.app.core.DB_Management import media_vector_publication as journal
+    from tldw_Server_API.app.core.DB_Management.chroma_storage_errors import ChromaStorageError
+
+    base = durable_owner["USER_DB_BASE_DIR"]
+    with ChromaDBManager("43", durable_owner) as manager:
+        _proven(manager, journal.reserve_media_generation("43", durable_owner))
+        _publish(manager, 2, ["sibling"], media=2)
+        rows = manager.get_collection("user_43_media_embeddings")
+        for start in range(1, 1025, 128):
+            keys = [f"legacy_{i}" for i in range(start, start + 128)]
+            rows.upsert(ids=keys, documents=["old"] * 128, embeddings=[[1.0, 1.0]] * 128,
+                        metadatas=[{"media_id": "1"}] * 128)
+        assert rows.count() > 1024 + 1  # nosec B101
+        late = journal.reserve_media_generation("43", durable_owner)
+        with monkeypatch.context() as dying:
+            # Losing the process also loses the in-process undo.
+            dying.setattr(journal, "_restore", Mock(side_effect=OSError("process died")))
+            if moment == "after":
+                dying.setattr(journal, "_commit", Mock(side_effect=OSError("process died")))
+            else:
+                delete, calls = journal.delete_media_vector_ids, []
+
+                def die(collection, ids):
+                    if moment == "before" or calls:
+                        raise OSError("process died")
+                    calls.append(ids)
+                    delete(collection, ids)
+
+                dying.setattr(journal, "delete_media_vector_ids", die)
+            with pytest.raises(OSError, match="process died"):
+                journal.delete_media_generation(manager, 1, sweep=True, deletion_revision="stable:2")
+    with pytest.raises(ChromaStorageError, match="recovery_required"):
+        journal.read_proofs("43", [1], config=durable_owner)
+    with ChromaDBManager("43", durable_owner) as manager:
+        rows = manager.get_collection("user_43_media_embeddings")
+        assert rows.get()["documents"] == ["sibling"]  # nosec B101
+        assert journal.read_proofs("43", [1], config=durable_owner) == {}  # nosec B101
+        journal.delete_media_generation(manager, 1, sweep=True, deletion_revision="stable:2")
+        assert journal.read_publication_state("43", [1], base=base)[0][1][1] is True  # nosec B101
+        with pytest.raises(journal.MediaGenerationSuperseded):
+            _publish(manager, late, ["late provider result"])
+
+
+def test_failed_deletion_in_a_live_process_is_finished_at_once(durable_owner, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management import media_vector_publication as journal
+
+    with ChromaDBManager("43", durable_owner) as manager:
+        _proven(manager, journal.reserve_media_generation("43", durable_owner))
+        with monkeypatch.context() as fault:
+            fault.setattr(journal, "_commit", Mock(side_effect=OSError("journal write failed")))
+            with pytest.raises(OSError, match="journal write failed"):
+                journal.delete_media_generation(manager, 1)
+        assert manager.get_collection("user_43_media_embeddings").get()["ids"] == []  # nosec B101
+    # The rows are gone, so nothing may still certify them.
+    assert journal.read_proofs("43", [1], config=durable_owner) == {}  # nosec B101

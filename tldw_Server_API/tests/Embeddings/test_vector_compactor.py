@@ -4,11 +4,13 @@ import asyncio
 import json
 from contextlib import closing, contextmanager
 from functools import partial
+from types import SimpleNamespace
 
 import pytest
 from loguru import logger
 
 from tldw_Server_API.app.api.v1.endpoints import media_embeddings as routes
+from tldw_Server_API.app.api.v1.utils import rag_cache
 from tldw_Server_API.app.core.DB_Management import media_vector_publication as journal
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
@@ -61,6 +63,12 @@ def _seed(manager, name, ids):
         metadatas=[{"media_id": str(mid)} for mid in ids],
     )
     return collection
+
+
+def _tombstones(manager):
+    with manager.storage_access(), manager.media_publication_database() as db:
+        rows = db.execute("SELECT media FROM published_detail WHERE tombstone=1 ORDER BY media")
+        return [mid for (mid,) in rows]
 
 
 async def _store(mid):
@@ -126,6 +134,75 @@ async def test_delete_fences_suspended_publication(monkeypatch, sweep, existing)
         assert await vc.compact_once(_OWNER) == 0
         with journal.media_status_current(_OWNER, config, mid, later) as superseded:
             assert superseded is None
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("entry", ["compactor", "endpoint", "trash"])
+async def test_every_deletion_removes_a_large_item_without_copying_it(monkeypatch, entry):
+    """The rollback budget of a workspace write must never keep a person's deleted text searchable."""
+    monkeypatch.setenv("CHROMADB_FORCE_STUB", "0")
+    monkeypatch.setitem(jobs_worker.settings, "RAG", {"vector_store_type": "chromadb"})
+    with _media() as db:
+        mid, sibling = _add(db, "large"), _add(db, "kept")
+        with closing(_manager()) as manager:
+            shared = _seed(manager, _SHARED, [sibling])
+            for start in range(0, 1100, 100):
+                shared.upsert(
+                    ids=[f"large-{i}" for i in range(start, start + 100)], documents=["large"] * 100,
+                    embeddings=[[1.0, 0.0]] * 100, metadatas=[{"media_id": str(mid)}] * 100,
+                )
+
+        def copied(*args):
+            raise AssertionError("copied old vectors")
+
+        monkeypatch.setattr(journal, "_undo_rows", copied)
+        user = SimpleNamespace(id=71)
+        if entry == "compactor":
+            assert db.soft_delete_media(mid)
+            assert await vc.compact_once(_OWNER) == 1
+        elif entry == "endpoint":
+            assert (await routes.delete_embeddings(mid, db, user))["status"] == "success"
+        else:
+            await rag_cache.delete_media_vectors(user, media_id=mid)
+    with closing(_manager()) as manager:
+        assert manager.get_collection(_SHARED).get()["ids"] == [f"row-{sibling}"]
+        assert _tombstones(manager) == [mid]
+
+
+@pytest.mark.integration
+async def test_settled_tombstones_cost_one_query_per_page_until_rows_return(monkeypatch):
+    monkeypatch.setenv("CHROMADB_FORCE_STUB", "0")
+    with _media() as db:
+        ids = [_add(db, f"settled-{i}") for i in range(3)]
+        for mid in ids:
+            assert db.soft_delete_media(mid)
+    with closing(_manager()) as manager:
+        _seed(manager, _SHARED, ids)
+    assert await vc.compact_once(_OWNER) == 1
+
+    opened, deletions = [], []
+    database, delete = ChromaDBManager.media_publication_database, journal._delete
+
+    def count(manager):
+        opened.append(manager)
+        return database(manager)
+
+    def record(db, owner, media_id, *args, **kwargs):
+        deletions.append(media_id)
+        return delete(db, owner, media_id, *args, **kwargs)
+
+    monkeypatch.setattr(ChromaDBManager, "media_publication_database", count)
+    monkeypatch.setattr(journal, "_delete", record)
+    assert await vc.compact_once(_OWNER) == 0
+    assert len(opened) == 1 and deletions == []
+
+    # A writer that ignores the journal can still store a deleted item's rows.
+    with closing(_manager()) as manager:
+        _seed(manager, _SHARED, [ids[1]])
+    assert await vc.compact_once(_OWNER) == 1
+    assert ids[1] in deletions
+    with closing(_manager()) as manager:
+        assert manager.get_collection(_SHARED).count() == 0
 
 
 @pytest.mark.integration
@@ -347,9 +424,11 @@ async def test_partial_failure_is_reported_and_retried(monkeypatch, failure):
         finally:
             logger.remove(sink)
         assert any(_SHARED in line for line in warnings)
-        assert shared.count() == 2 and legacy.count() == 0
-        assert await vc.compact_once(_OWNER) == 1
-        assert shared.count() == 0
+        # Undoing a failed deletion finishes it, so only the tombstones are left for the next pass.
+        assert shared.count() == 0 and legacy.count() == 0
+        assert _tombstones(manager) == []
+        assert await vc.compact_once(_OWNER) == 0
+        assert _tombstones(manager) == ids
         assert await vc.compact_once(_OWNER) == 0
 
 
@@ -363,6 +442,7 @@ async def test_absent_owner_store_is_not_provisioned(monkeypatch, stub):
     assert not path.exists()
     assert await vc.compact_once(_OWNER) == 0
     assert not path.exists()
+    assert not journal.journal_path(path).exists()
 
 
 @pytest.mark.postgres
@@ -474,12 +554,11 @@ async def test_ambiguous_write_invalidates_cache_even_if_count_is_zero(monkeypat
         with monkeypatch.context() as patch:
             patch.setattr(shared, "delete", lost_ack)
             assert await vc.compact_once(_OWNER) == 0
-        assert shared.count() == 1  # The uncommitted delete was rolled back.
+        assert shared.count() == 0  # Deleted text is never put back.
         assert invalidated == [_OWNER]
-        assert await vc.compact_once(_OWNER) == 1
-        assert shared.count() == 0
         assert await vc.compact_once(_OWNER) == 0
-        assert invalidated == [_OWNER, _OWNER]
+        # Nothing was left to remove, but this pass still recorded the tombstone.
+        assert _tombstones(manager) == [mid]
 
 
 @pytest.mark.unit
