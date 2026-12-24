@@ -15,6 +15,7 @@ from ....exception_types import PromptCatalogError
 from ...persona_scope import assert_identifier_in_scope
 from ..base import BaseModule, create_tool_definition
 from ..disk_space import get_free_disk_space_gb
+from ..health_probe import check_ephemeral_database
 from .prompts_catalog import (
     CONFIG_PROMPT_PREFIX,
     LIBRARY_PROMPT_PREFIX,
@@ -25,6 +26,7 @@ from .prompts_catalog import (
     clamp_prompt_page_size,
     decode_prompt_cursor,
     encode_prompt_cursor,
+    scoped_prompt_ids,
 )
 
 _PROMPTS_HEALTHCHECK_EXCEPTIONS = (
@@ -80,19 +82,14 @@ class PromptsModule(BaseModule):
             checks["disk_space"] = free_gb > 1
         except (AttributeError, OSError, TypeError, ValueError):
             checks["disk_space"] = False
-        # Optional ephemeral DB write test (heavy) for deeper validation
-        try:
-            import os
-            if str(os.getenv("MCP_HEALTHCHECK_DB_WRITE_TEST", "")).lower() in {"1", "true", "yes"}:
-                from tempfile import NamedTemporaryFile
-                with NamedTemporaryFile(prefix="mcp_prompts_health_", suffix=".db", delete=True) as tf:
-                    db = PromptsDatabase(db_path=tf.name, client_id=f"mcp_prompts_{self.config.name}")
-                    # Trivial read to confirm
-                    _ = db.get_prompt_by_name("nonexistent")
-                checks["ephemeral_db_ok"] = True
-        except _PROMPTS_HEALTHCHECK_EXCEPTIONS:
-            checks["ephemeral_db_ok"] = False
-
+        await check_ephemeral_database(
+            checks,
+            client_id=f"mcp_prompts_{self.config.name}",
+            factory=PromptsDatabase,
+            read=lambda db: db.get_prompt_by_name("nonexistent"),
+            errors=_PROMPTS_HEALTHCHECK_EXCEPTIONS,
+            close=lambda db: db.close_connection(),
+        )
         return checks
 
     async def get_tools(self) -> list[dict[str, Any]]:
@@ -243,37 +240,16 @@ class PromptsModule(BaseModule):
     ) -> dict[str, Any]:
         db = self._open_db(context)
         try:
-            page_size = max(1, limit)
-            page = (offset // page_size) + 1
-            local_offset = offset % page_size
             rows, total = db.search_prompts(
                 search_query=query,
                 search_fields=fields or None,
-                page=page,
-                results_per_page=page_size,
+                results_per_page=limit,
                 include_deleted=False,
+                offset=offset,
+                allowed_prompt_ids=scoped_prompt_ids(context),
             )
-            if local_offset:
-                if len(rows) == page_size and (offset + limit) < total:
-                    next_rows, _ = db.search_prompts(
-                        search_query=query,
-                        search_fields=fields or None,
-                        page=page + 1,
-                        results_per_page=page_size,
-                        include_deleted=False,
-                    )
-                    rows = rows + next_rows
-                rows = rows[local_offset: local_offset + limit]
-            else:
-                rows = rows[:limit]
             out = []
-            scope_filtered = False
             for r in rows:
-                try:
-                    assert_identifier_in_scope(context, "prompt_id", r.get("id"), label="Prompt")
-                except PermissionError:
-                    scope_filtered = True
-                    continue
                 desc = r.get("details") or r.get("system_prompt") or ""
                 out.append({
                     "id": r.get("id"),
@@ -289,14 +265,13 @@ class PromptsModule(BaseModule):
                     "tags": r.get("keywords") or None,
                     "loc": None,
                 })
-            visible_total = len(out) if scope_filtered else total
-            has_more = False if scope_filtered else (offset + len(out)) < visible_total
+            has_more = bool(out) and offset + len(out) < total
             next_offset = (offset + len(out)) if has_more else None
             return {
                 "results": out,
                 "has_more": has_more,
                 "next_offset": next_offset,
-                "total_estimated": visible_total,
+                "total_estimated": total,
             }
         finally:
             try:

@@ -3,7 +3,12 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import os
+import sqlite3
+import sys
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -664,3 +669,106 @@ async def test_archived_workspace_blocks_snapshot_save(
             prototype_session_id=session["id"],
             snapshot_id="snap_archived_block",
         )
+
+
+@pytest.mark.parametrize("configured_queue", [None, "  prototype-private  "])
+@pytest.mark.asyncio
+async def test_standalone_worker_consumes_owner_branch_and_stops(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    repo: Any,
+    prototype_db: sqlite3.Connection,
+    configured_queue: str | None,
+) -> None:
+    """Run the deployed worker command with a file-backed AuthNZ and Jobs store."""
+    from tldw_Server_API.app.core.Jobs.worker_utils import jobs_manager_from_env
+    from tldw_Server_API.app.core.Prototype_Workspaces.jobs import PrototypeWorkspaceJobs
+
+    workspace, _ = await _seed_branch_workspace(repo, prototype_db)
+    auth_path = tmp_path / "users.db"
+    with closing(sqlite3.connect(auth_path)) as file_db:
+        prototype_db.backup(file_db)
+
+    monkeypatch.setenv("AUTH_MODE", "single_user")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{auth_path}")
+    monkeypatch.setenv("PROTOTYPE_PREVIEW_SIGNING_SECRET", os.urandom(32).hex())
+    monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
+    monkeypatch.delenv("JOBS_DB_URL", raising=False)
+    if configured_queue is None:
+        monkeypatch.delenv("PROTOTYPE_WORKSPACE_JOBS_QUEUE", raising=False)
+    else:
+        monkeypatch.setenv("JOBS_ALLOWED_QUEUES_PROTOTYPE_WORKSPACES", "prototype-private")
+        monkeypatch.setenv("PROTOTYPE_WORKSPACE_JOBS_QUEUE", configured_queue)
+    producer = PrototypeWorkspaceJobs(repo=repo)
+    submitted = await producer.enqueue_branch_session_bootstrap(
+        prototype_workspace_id=workspace["id"],
+        actor_type="owner",
+        actor_user_id=1,
+        request_nonce="standalone-owner",
+    )
+    assert submitted["queue"] == (configured_queue or "default").strip()
+    manager = jobs_manager_from_env()
+    module = "tldw_Server_API.app.core.Prototype_Workspaces.jobs_worker"
+    with (tmp_path / "worker.log").open("wb") as output:
+        child = await asyncio.create_subprocess_exec(
+            sys.executable, "-m", module, stdout=output, stderr=asyncio.subprocess.STDOUT
+        )
+        try:
+            async with asyncio.timeout(40):
+                while True:
+                    if child.returncode is not None:
+                        pytest.fail(f"Worker exited before completion (exit {child.returncode})")
+                    job = manager.get_job(submitted["id"], owner_user_id="1")
+                    assert job
+                    if job["status"] not in {"queued", "processing", "running", "pending"}:
+                        break
+                    await asyncio.sleep(0.1)
+            assert job["status"] == "completed"
+            assert job["result"]["created"] is True
+            with closing(sqlite3.connect(auth_path)) as reader:
+                rows = reader.execute(
+                    "SELECT id, actor_user_id FROM prototype_sessions WHERE prototype_workspace_id = ?",
+                    (workspace["id"],),
+                ).fetchall()
+            assert rows == [(job["result"]["session_id"], 1)]
+        finally:
+            if child.returncode is None:
+                child.terminate()
+                try:
+                    await asyncio.wait_for(child.wait(), timeout=10)
+                except TimeoutError:
+                    child.kill()
+                    await child.wait()
+                    raise
+        if sys.platform != "win32":
+            assert child.returncode == 0
+
+
+def test_queue_override_takes_precedence_and_blanks_use_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Explicit clients retain their queue choice even when a deployment customizes it."""
+    from tldw_Server_API.app.core.Prototype_Workspaces.jobs import resolve_prototype_queue
+
+    monkeypatch.setenv("PROTOTYPE_WORKSPACE_JOBS_QUEUE", "high")
+    assert resolve_prototype_queue("low") == "low"
+    assert resolve_prototype_queue() == "high"
+    monkeypatch.setenv("PROTOTYPE_WORKSPACE_JOBS_QUEUE", "  ")
+    assert resolve_prototype_queue() == "default"
+
+
+@pytest.mark.asyncio
+async def test_standalone_worker_releases_pool_on_startup_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Even a failed initialization restores the caller's signal handlers and closes the pool."""
+    import signal
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.core.AuthNZ import database
+    from tldw_Server_API.app.core.Prototype_Workspaces import jobs_worker
+
+    previous = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+    pool = AsyncMock()
+    pool.initialize.side_effect = RuntimeError("storage unavailable")
+    monkeypatch.setattr(database, "DatabasePool", lambda: pool)
+    with pytest.raises(RuntimeError, match="storage unavailable"):
+        await jobs_worker._run_standalone()
+    pool.close.assert_awaited_once()
+    assert all(signal.getsignal(sig) == handler for sig, handler in previous.items())

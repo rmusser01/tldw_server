@@ -222,16 +222,17 @@ export const VisualComposerPane: React.FC<VisualComposerPaneProps> = ({
       </div>
 
       {onGenerateSection ? (
-        <div className="rounded-lg border border-border p-3">
-          <div className="mb-2 text-xs font-medium text-text-muted">
-            {t("watchlists:templates.visual.sectionGeneration", "Manual section generation")}
+        <div className="rounded-lg border border-border p-3 space-y-1.5">
+          <div className="text-xs font-medium text-text-muted">
+            {t("watchlists:templates.visual.sectionGeneration", "Run-backed section draft (deterministic)")}
           </div>
           <Select
             value={selectedRunId}
+            aria-label={t("watchlists:templates.visual.selectRunPlaceholder", "Select run for section draft")}
             onChange={(value) => onSelectedRunIdChange?.(value ? Number(value) : undefined)}
             placeholder={t(
               "watchlists:templates.visual.selectRunPlaceholder",
-              "Select run for section generation"
+              "Select run for section draft"
             )}
             className="min-w-[220px]"
             options={runs.map((run) => ({ value: run.id, label: run.label }))}
@@ -270,7 +271,7 @@ export const VisualComposerPane: React.FC<VisualComposerPaneProps> = ({
             disabled={!selectedRunId || !isEnabled}
             data-testid={`visual-generate-${node.id}`}
           >
-            {t("watchlists:templates.visual.generateSection", "Generate section")}
+            {t("watchlists:templates.visual.generateSection", "Draft section from run")}
           </Button>
         )
 
@@ -284,7 +285,7 @@ export const VisualComposerPane: React.FC<VisualComposerPaneProps> = ({
               <div className="flex items-center gap-2">
                 <span className="text-xs font-medium text-text">{label}</span>
                 {!isEnabled && (
-                  <span className="text-[11px] text-text-muted">
+                  <span className="text-xs text-text-muted">
                     ({t("watchlists:templates.visual.disabled", "Disabled")})
                   </span>
                 )}
@@ -337,6 +338,7 @@ export const VisualComposerPane: React.FC<VisualComposerPaneProps> = ({
               <div className="grid grid-cols-1 gap-2 md:grid-cols-[1fr_180px_140px]">
                 <Input
                   value={prompt}
+                  aria-label={t("watchlists:templates.visual.promptAria", "{{label}} prompt", { label })}
                   onChange={(event) => updateNodeConfig(node.id, "prompt", event.currentTarget.value)}
                   placeholder={t(
                     "watchlists:templates.visual.promptPlaceholder",
@@ -345,11 +347,13 @@ export const VisualComposerPane: React.FC<VisualComposerPaneProps> = ({
                 />
                 <Input
                   value={style}
+                  aria-label={t("watchlists:templates.visual.styleAria", "{{label}} style hint", { label })}
                   onChange={(event) => updateNodeConfig(node.id, "style", event.currentTarget.value)}
                   placeholder={t("watchlists:templates.visual.stylePlaceholder", "Style hint")}
                 />
                 <Select
                   value={lengthTarget}
+                  aria-label={t("watchlists:templates.visual.lengthAria", "{{label}} length", { label })}
                   onChange={(value) => updateNodeConfig(node.id, "length_target", String(value))}
                   options={[
                     { value: "short", label: t("watchlists:templates.visual.length.short", "Short") },
@@ -363,6 +367,7 @@ export const VisualComposerPane: React.FC<VisualComposerPaneProps> = ({
             <Input.TextArea
               value={node.source}
               rows={6}
+              aria-label={t("watchlists:templates.visual.sourceAria", "{{label}} content source", { label })}
               onChange={(event) => updateNodeSource(node.id, event.currentTarget.value)}
               placeholder={t(
                 "watchlists:templates.visual.sourcePlaceholder",
@@ -376,7 +381,7 @@ export const VisualComposerPane: React.FC<VisualComposerPaneProps> = ({
                   <Tooltip
                     title={t(
                       "watchlists:templates.visual.generateDisabledHint",
-                      "Select a completed run above to generate this section with AI."
+                      "Select a completed run above to draft this section from run items."
                     )}
                   >
                     <span className="inline-block">{generateButton}</span>

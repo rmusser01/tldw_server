@@ -79,6 +79,39 @@ def test_legacy_image_or_bad_key_never_pins_later_output():
 
 
 @pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "error_code", "expected_details"),
+    [
+        ("steer", -32601, {}),
+        ("redirect", -32602, {"error": "request rejected"}),
+    ],
+)
+async def test_sandbox_control_queues_rpc_failures(
+    mode: str, error_code: int, expected_details: dict[str, str],
+) -> None:
+    async def reply_with_error(data: bytes) -> None:
+        request = json.loads(data)
+        assert request["method"] == f"session/{mode}"
+        response = {
+            "jsonrpc": "2.0",
+            "id": request["id"],
+            "error": {"code": error_code, "message": "request rejected"},
+        }
+        await client.feed_bytes((json.dumps(response) + "\n").encode())
+
+    manager = ACPSandboxRunnerManager(config=ACPSandboxConfig())
+    client = ACPStreamClient(send_bytes=reply_with_error)
+    manager._sessions["s"] = SandboxSessionHandle(
+        "s", 55, "sandbox", "run", client, asyncio.current_task(),
+    )
+
+    result = await manager.forward_session_control("s", mode=mode, content="check the tests")
+
+    assert result == {"forwarded": False, "delivery": "queued_for_next_turn", **expected_details}
+
+
+@pytest.mark.unit
 def test_acp_sandbox_config_default_network_policy_is_deny_all() -> None:
     cfg = ACPSandboxConfig()
     if cfg.network_policy != "deny_all":
@@ -1133,7 +1166,7 @@ async def test_sandbox_permission_request_refreshes_runtime_snapshot_when_policy
                 },
             )()
 
-        async def get_session(self, _session_id: str):
+        async def get_session_metadata(self, _session_id: str):
             return self.record
 
         async def update_policy_snapshot_state(self, _session_id: str, **kwargs):
@@ -1256,7 +1289,7 @@ async def test_low_risk_permission_reuses_cached_runtime_snapshot(monkeypatch) -
                 },
             )()
 
-        async def get_session(self, _session_id: str):
+        async def get_session_metadata(self, _session_id: str):
             return self.record
 
         async def update_policy_snapshot_state(self, _session_id: str, **kwargs):
