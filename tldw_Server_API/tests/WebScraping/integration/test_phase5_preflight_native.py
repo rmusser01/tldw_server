@@ -20,7 +20,7 @@ from tldw_Server_API.app.core.Web_Scraping.runtime.controls import ParentStop
 from tldw_Server_API.tests.Web_Scraping.test_phase4_article_orchestration import _allowed_target, _harness
 from tldw_Server_API.tests.WebScraping.integration.test_phase5_enhanced_browser_native import _legacy_allowed, _sites
 
-pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio, pytest.mark.usefixtures("patient_browser_close")]
 
 
 @pytest.fixture
