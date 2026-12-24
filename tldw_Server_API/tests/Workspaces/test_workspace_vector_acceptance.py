@@ -439,6 +439,30 @@ def test_stop_reaches_children_of_a_service_that_already_died(tmp_path: Path) ->
                 os.kill(pid, signal.SIGKILL)
 
 
+def test_stop_tolerates_a_service_that_dies_while_being_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A process group that vanished after the liveness check is already stopped."""
+    run = object.__new__(runner.Run)
+    run.root = tmp_path
+    leader = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+    run.services = {"web": leader}
+    killpg = os.killpg
+
+    def vanish(pid: int, sig: int) -> None:
+        killpg(pid, signal.SIGKILL)
+        raise ProcessLookupError
+
+    monkeypatch.setattr(runner.os, "killpg", vanish)
+    try:
+        run.stop("web")
+        assert run.services == {}
+        assert leader.returncode == -signal.SIGKILL
+    finally:
+        leader.kill()
+        leader.wait()
+
+
 def test_one_failed_stop_does_not_orphan_the_other_services(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

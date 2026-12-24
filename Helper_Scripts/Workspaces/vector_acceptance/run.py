@@ -199,11 +199,14 @@ class Run:
         """Stop this child's process group, including Next's worker."""
         proc = self.services[name]
         if proc.poll() is None:
-            os.killpg(proc.pid, signal.SIGTERM)
+            # The group may vanish between these checks; macOS reports a dying one as EPERM.
+            with suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGTERM)
             try:
                 proc.wait(timeout=40)
             except subprocess.TimeoutExpired:
-                os.killpg(proc.pid, signal.SIGKILL)
+                with suppress(ProcessLookupError, PermissionError):
+                    os.killpg(proc.pid, signal.SIGKILL)
                 proc.wait()
         # Children can outlive their leader. Its group ID may be reused by then, so match our directory too.
         for child in psutil.process_iter():

@@ -420,6 +420,7 @@ test('live recipient vector indexing and recovery', async () => {
       });
       await test.step('Log in through the WebUI', () => login(page, api, web, fixture.recipient));
       if (step === 'cancel') {
+        test.setTimeout(360_000); // Copying may wait up to 195 s before the usual cancel flow.
         await test.step('Copy and open from Shared With Me', () =>
           cloneAndOpen(page, fixture, web));
         expect(calls(dir)).toBe(0);
