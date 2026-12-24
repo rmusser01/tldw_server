@@ -37,7 +37,7 @@ _MODEL_FEATURES = {
     "google": ("vision", "tool_use", "function_calling", "json_mode", "thinking"),
     "groq": ("tool_use", "function_calling", "json_mode", "thinking"),
     "moonshot": ("tool_use", "function_calling", "json_mode", "thinking"),
-    "openai": ("vision", "tool_use", "function_calling", "json_mode", "thinking"),
+    "openai": ("vision", "tool_use", "function_calling", "json_mode", "supports_json_schema", "thinking"),
 }
 
 

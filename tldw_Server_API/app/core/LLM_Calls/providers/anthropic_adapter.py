@@ -107,6 +107,7 @@ class AnthropicAdapter(ChatProvider):
         return {
             "supports_streaming": True,
             "supports_tools": True,
+            "response_format_types": [],
             "default_timeout_seconds": 60,
             "max_output_tokens_default": 8192,
         }
