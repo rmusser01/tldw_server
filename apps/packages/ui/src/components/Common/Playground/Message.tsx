@@ -384,6 +384,7 @@ type Props = {
   characterIdentityEnabled?: boolean
   speakerCharacterId?: number | null
   speakerCharacterName?: string
+  visualToolActive?: boolean
   moodLabel?: string | null
   moodConfidence?: number | null
   moodTopic?: string | null
@@ -1124,9 +1125,9 @@ const PlaygroundMessageImpl = (props: Props) => {
     speakerMatchesCharacterIdentity
   const explicitMoodLabel = normalizeCharacterEmoteState(props.moodLabel)
   const inferredMoodLabel = React.useMemo(() => {
-    if (explicitMoodLabel || !props.isBot || isSystemMessage) return null
+    if (props.visualToolActive || explicitMoodLabel || !props.isBot || isSystemMessage) return null
     return detectCharacterMood({ assistantText: props.message }).label
-  }, [explicitMoodLabel, isSystemMessage, props.isBot, props.message])
+  }, [explicitMoodLabel, isSystemMessage, props.isBot, props.message, props.visualToolActive])
   const resolvedMoodLabel = explicitMoodLabel || inferredMoodLabel
   const moodBadgeLabel = React.useMemo(() => {
     if (!resolvedMoodLabel) return null

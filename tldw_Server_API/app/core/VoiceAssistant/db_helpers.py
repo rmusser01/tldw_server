@@ -92,8 +92,8 @@ def get_voice_command(
     Returns:
         VoiceCommand if found, None otherwise
     """
-    query = "SELECT * FROM voice_commands WHERE id = ? AND deleted = 0"
-    params = [command_id]
+    query = "SELECT * FROM voice_commands WHERE id = ? AND deleted = ?"
+    params: list[Any] = [command_id, 0]
 
     if user_id is not None:
         query += " AND user_id = ?"
@@ -131,8 +131,9 @@ def get_user_voice_commands(
     Returns:
         List of VoiceCommand objects
     """
-    conditions = ["deleted = 0"]
-    params = []
+    # Bind integer flags so the PostgreSQL adapter does not rewrite them as booleans.
+    conditions = ["deleted = ?"]
+    params: list[Any] = [0]
 
     if include_system:
         if persona_id is not None:
@@ -149,7 +150,8 @@ def get_user_voice_commands(
             params.append(persona_id)
 
     if enabled_only:
-        conditions.append("enabled = 1")
+        conditions.append("enabled = ?")
+        params.append(1)
 
     where_clause = " AND ".join(conditions)
     query_template = """
@@ -170,50 +172,25 @@ def delete_voice_command(
     command_id: str,
     user_id: int,
     hard_delete: bool = False,
+    *,
+    persona_id: str | None = None,
 ) -> bool:
-    """
-    Delete a voice command.
+    """Delete a live user command, optionally requiring an exact persona match."""
+    return (
+        db.delete_owned_voice_command(command_id, user_id, persona_id=persona_id, hard_delete=hard_delete) is not None
+    )
 
-    Args:
-        db: CharactersRAGDB instance
-        command_id: Command ID
-        user_id: User ID (must match for non-system commands)
-        hard_delete: If True, permanently delete; otherwise soft delete
 
-    Returns:
-        True if deleted, False if not found or not authorized
-    """
-    # Check command exists and belongs to user
-    command = get_voice_command(db, command_id)
-    if not command:
-        return False
-
-    # Can't delete system commands (user_id=0) unless admin
-    if command.user_id == 0:
-        return False
-
-    if command.user_id != user_id:
-        return False
-
-    with db.transaction():
-        if hard_delete:
-            db.execute_query(
-                "DELETE FROM voice_commands WHERE id = ?",
-                (command_id,),
-            )
-        else:
-            db.execute_query(
-                "UPDATE voice_commands SET deleted = 1, updated_at = ? WHERE id = ?",
-                (datetime.utcnow().isoformat(), command_id),
-            )
-
-    logger.debug(f"Deleted voice command: {command_id}")
-    return True
+def _stored_action_result(session: VoiceSessionContext) -> str | None:
+    """Serialize the server's last action for voice session storage."""
+    return json.dumps(session.last_action_result) if session.last_action_result else None
 
 
 def save_voice_session(
     db,
     session: VoiceSessionContext,
+    *,
+    expected_activity: str | None = None,
 ) -> str:
     """
     Save a voice session to the database.
@@ -221,10 +198,27 @@ def save_voice_session(
     Args:
         db: CharactersRAGDB instance
         session: VoiceSessionContext to save
+        expected_activity: Original ISO timestamp for a claimed command
 
     Returns:
         The session ID
     """
+    # PostgreSQL interprets naive timestamps in its connection zone.
+    activity = session.last_activity
+    if activity.tzinfo is None:
+        activity = activity.replace(tzinfo=timezone.utc)
+    context = json.dumps(session.metadata)
+    history = json.dumps(session.conversation_history)
+    pending = session.pending_intent.model_dump_json() if session.pending_intent else None
+    result = _stored_action_result(session)
+    if expected_activity is not None:
+        db.complete_voice_turn(
+            session.session_id, session.user_id, activity=expected_activity,
+            state=session.state.value, context=context, history=history, pending=pending,
+            result=result, last_activity=activity.isoformat(),
+        )
+        return session.session_id
+
     with db.transaction():
         db.execute_query(
             """
@@ -245,15 +239,16 @@ def save_voice_session(
                 session.session_id,
                 session.user_id,
                 session.state.value,
-                json.dumps(session.metadata),
-                json.dumps(session.conversation_history),
-                json.dumps(session.pending_intent.model_dump()) if session.pending_intent else None,
-                json.dumps(session.last_action_result) if session.last_action_result else None,
+                context,
+                history,
+                pending,
+                result,
                 utc_iso_sort_key(session.created_at),
-                utc_iso_sort_key(session.last_activity),
+                utc_iso_sort_key(activity),
             ),
         )
 
+    session.awaiting_first_save = False
     logger.debug(f"Saved voice session: {session.session_id}")
     return session.session_id
 
@@ -1016,6 +1011,12 @@ def _row_to_voice_session(row: dict[str, Any]) -> VoiceSessionContext:
     last_activity = row.get("last_activity")
     if isinstance(last_activity, str):
         last_activity = datetime.fromisoformat(last_activity)
+
+    # The in-memory expiry clock is naive UTC. Convert offsets before removing the zone.
+    if created_at and created_at.tzinfo:
+        created_at = created_at.astimezone(timezone.utc).replace(tzinfo=None)
+    if last_activity and last_activity.tzinfo:
+        last_activity = last_activity.astimezone(timezone.utc).replace(tzinfo=None)
 
     return VoiceSessionContext(
         session_id=row["session_id"],

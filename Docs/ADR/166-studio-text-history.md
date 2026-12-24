@@ -10,7 +10,7 @@
 
 **Related task:** TASK-12464.16.11 and Chatbook TASK-1602.16.11
 
-**Related spec/plan:** [Studio history](../API/sync-v2.md#saved-studio-versions-and-restore). Extends [ADR-165](165-studio-artifact-history.md).
+**Related spec/plan:** [Studio history](https://github.com/rmusser01/tldw_server/blob/dev/Docs/API/sync-v2.md#saved-studio-versions-and-restore). Extends [ADR-165](165-studio-artifact-history.md).
 
 ## Decision
 
