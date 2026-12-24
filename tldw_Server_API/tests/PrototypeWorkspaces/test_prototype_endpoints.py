@@ -9,7 +9,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Header
+from fastapi.responses import HTMLResponse
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.core.AuthNZ import blocked_owners
@@ -1157,6 +1158,168 @@ class TestPrototypeWorkspaceEndpoints:
         assert review.json()["detail"]["message"] == (
             "Prototype promotion request is not pending: rejected"
         )
+
+    def test_promoted_url_hands_off_only_the_authorized_handle(
+        self,
+        client: TestClient,
+        test_services: SimpleNamespace,
+        monkeypatch: pytest.MonkeyPatch,
+        owner_user: User,
+    ) -> None:
+        from tldw_Server_API.app.core.AuthNZ import User_DB_Handling
+        from tldw_Server_API.app.core.Prototype_Workspaces import preview_broker
+
+        async def authenticate(request: Any, api_key: str) -> User:
+            return owner_user
+
+        monkeypatch.setattr(User_DB_Handling, "authenticate_api_key_user", authenticate)
+        client.headers["X-API-KEY"] = "fixture-owner"
+        workspace, _, candidate, promotion = _seed_pending_promotion_request(
+            test_services,
+            title="Gateway",
+            share_link_id=67,
+            snapshot_id="psnap_gateway",
+        )
+        review = client.post(
+            f"/api/v1/prototype-promotions/{promotion['id']}/review",
+            json={"decision": "approve"},
+        )
+        assert review.status_code == 200
+        result = review.json()
+        handle = result["preview_handle"]
+        url = result["details"]["preview_url"]
+        renewed = client.post(f"/api/v1/prototype-previews/{handle}/renew", json={})
+        assert renewed.status_code == 200
+        broker_cls = type(test_services.preview_broker)
+        broker_cls._records.clear()
+        broker_cls._active_scope_handles.clear()
+
+        # The private renderer maps the authorized handle to its locally deployed app.
+        runtimes = {f"runtime://canonical/{workspace['id']}/{candidate['snapshot_id']}": "<h1>Gateway</h1>"}
+        renderer = FastAPI()
+
+        @renderer.get("/render")
+        async def render(x_prototype_preview_handle: str = Header()) -> HTMLResponse:
+            target = await test_services.repo.get_preview_handle_record(x_prototype_preview_handle)
+            assert target["is_active"]
+            return HTMLResponse(runtimes[target["target_ref"]])
+
+        for signed_url in (url, renewed.json()["preview_url"]):
+            response = client.get(signed_url)
+            assert response.status_code == 200
+            assert response.headers["cache-control"] == "private, no-store"
+            assert response.headers["referrer-policy"] == "no-referrer"
+            assert response.json() == {"preview_handle": handle}
+            assert "location" not in response.headers
+            approved = response.headers["x-prototype-preview-handle"]
+            assert approved == handle
+            rendered = TestClient(renderer).get("/render", headers={"X-Prototype-Preview-Handle": approved})
+            assert rendered.status_code == 200
+            assert rendered.text == "<h1>Gateway</h1>"
+
+        for bad_url in (
+            url[:-1],
+            url + "&exp=1",
+            url + "&token=x",
+            url.split("?")[0],
+            url[:-1] + ("0" if url[-1] != "0" else "1"),
+            url.replace("token=", "token=%FF"),
+            url.replace(result["preview_handle"], "pph_" + "0" * 32),
+        ):
+            refused = client.get(bad_url)
+            assert refused.status_code == 404
+            assert "x-prototype-preview-handle" not in refused.headers
+            assert "runtime://" not in refused.text
+
+        expires = int(datetime.fromisoformat(renewed.json()["expires_at"]).timestamp())
+        with monkeypatch.context() as patch:
+            patch.setattr(preview_broker, "time", SimpleNamespace(time=lambda: expires))
+            assert client.get(renewed.json()["preview_url"]).status_code == 404
+
+        owner_user.id = 2
+        assert client.get(url).status_code == 404
+        owner_user.id = 1
+        _run(test_services.preview_broker.revoke_preview_handle(handle))
+        assert client.get(url).status_code == 404
+
+    def test_branch_preview_requires_the_signed_in_session_actor(
+        self,
+        client: TestClient,
+        test_services: SimpleNamespace,
+        monkeypatch: pytest.MonkeyPatch,
+        owner_user: User,
+    ) -> None:
+        from tldw_Server_API.app.core.AuthNZ import User_DB_Handling
+
+        async def authenticate(request: Any, api_key: str) -> User:
+            return owner_user
+
+        monkeypatch.setattr(User_DB_Handling, "authenticate_api_key_user", authenticate)
+        workspace, seed = _seed_workspace(test_services)
+        session = _run(
+            test_services.repo.create_session(
+                prototype_workspace_id=workspace["id"],
+                base_snapshot_id=seed["snapshot_id"],
+                actor_type="internal_collaborator",
+                actor_user_id=2,
+            )
+        )
+        grant = _run(
+            test_services.preview_broker.issue_preview_grant(
+                prototype_workspace_id=workspace["id"],
+                prototype_session_id=session["id"],
+                snapshot_id=seed["snapshot_id"],
+                runtime_target_url="runtime://session/private",
+            )
+        )
+        headers = {"Authorization": "Bearer fixture-user"}
+        assert client.get(grant["preview_url"], headers=headers).status_code == 404
+        owner_user.id = 2
+        assert client.get(grant["preview_url"], headers=headers).status_code == 200
+        _run(
+            test_services.repo.update_session_expiry(
+                session["id"],
+                expires_at=(datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(),
+            )
+        )
+        assert client.get(grant["preview_url"], headers=headers).status_code == 404
+
+    def test_session_preview_requires_the_current_shared_actor(
+        self,
+        client: TestClient,
+        test_services: SimpleNamespace,
+    ) -> None:
+        workspace, seed = _seed_workspace(test_services)
+        actor = _seed_external_access(test_services, prototype_workspace_id=workspace["id"])
+        other = _seed_external_access(test_services, prototype_workspace_id=workspace["id"], share_link_id=43)
+        session = _run(
+            test_services.repo.create_session(
+                prototype_workspace_id=workspace["id"],
+                base_snapshot_id=seed["snapshot_id"],
+                actor_type="external_collaborator",
+                actor_shared_actor_id=actor.shared_actor_id,
+                share_link_id=41,
+            )
+        )
+        grant = _run(
+            test_services.preview_broker.issue_preview_grant(
+                prototype_workspace_id=workspace["id"],
+                prototype_session_id=session["id"],
+                snapshot_id=seed["snapshot_id"],
+                runtime_target_url="runtime://session/private",
+            )
+        )
+        url = grant["preview_url"]
+        headers = {"X-Prototype-Session": actor.session_token}
+        assert client.get(url, headers=headers).status_code == 200
+        assert client.get(url, headers={"X-Prototype-Session": other.session_token}).status_code == 404
+        assert client.get(url, headers={"X-Prototype-Session": "invalid"}).status_code == 404
+        _run(
+            test_services.repo.revoke_shared_actor(
+                actor.shared_actor_id, revoked_at=datetime.now(timezone.utc).isoformat()
+            )
+        )
+        assert client.get(url, headers=headers).status_code == 404
 
     def test_preview_grant_renewal_returns_updated_expiry(
         self,
