@@ -22,7 +22,7 @@ import Virtualization
         vmID: "vm-bundle",
         templatePath: bundleDirectory.path(),
         workspacePath: workspace.path(),
-        startupTimeoutSeconds: 5
+        deadline: VMStartupDeadline(seconds: 5)
     )
 
     #expect(machineProvider.recordedConfigurations.count == 1)
@@ -48,7 +48,7 @@ import Virtualization
         vmID: "vm-stop",
         templatePath: bundleDirectory.path(),
         workspacePath: workspace.path(),
-        startupTimeoutSeconds: 5
+        deadline: VMStartupDeadline(seconds: 5)
     )
 
     try driver.stop(vmID: "vm-stop")
@@ -75,19 +75,21 @@ import Virtualization
         vmID: "vm-startup-timeout",
         templatePath: bundleDirectory.path(),
         workspacePath: workspace.path(),
-        startupTimeoutSeconds: 9
+        deadline: VMStartupDeadline(seconds: 9, now: { 0 })
     )
 
     #expect(machineProvider.lastStartupTimeoutSeconds == 9)
 }
 
 private final class RecordingVirtualMachineProvider: VirtualMachineProviding {
+    var onCreate: () -> Void = {}
     private(set) var recordedConfigurations: [VZVirtualMachineConfiguration] = []
     private(set) var startCallCount = 0
     private(set) var stopCallCount = 0
     private(set) var lastStartupTimeoutSeconds: TimeInterval?
 
     func makeVirtualMachine(configuration: VZVirtualMachineConfiguration) throws -> VirtualMachineControlling {
+        onCreate()
         recordedConfigurations.append(configuration)
         return RecordingVirtualMachine(
             onStart: { timeout in
@@ -155,4 +157,73 @@ private func bootDriverBundleDirectory() throws -> URL {
     """
     try manifest.write(to: url.appendingPathComponent("manifest.json"), atomically: true, encoding: .utf8)
     return url
+}
+
+@Test func lateStartOnlyDiscardsSuccessfulMachines() throws {
+    var stopped = 0
+    let late = VMStartAttempt { stopped += 1 }
+    #expect(throws: VirtualizationLinuxBootDriverError.self) { try late.wait(until: .now()) }
+    #expect(stopped == 0)
+    late.complete(.success(()))
+    #expect(stopped == 1)
+
+    let failed = VMStartAttempt { stopped += 1 }
+    #expect(throws: VirtualizationLinuxBootDriverError.self) { try failed.wait(until: .now()) }
+    failed.complete(.failure(TestBootDriverError.bootFailed))
+    #expect(stopped == 1)
+
+    let started = VMStartAttempt { stopped += 1 }
+    started.complete(.success(()))
+    try started.wait(until: .now() + 1)
+    #expect(stopped == 1)
+
+    let immediateFailure = VMStartAttempt { stopped += 1 }
+    immediateFailure.complete(.failure(TestBootDriverError.bootFailed))
+    #expect(throws: TestBootDriverError.self) { try immediateFailure.wait(until: .now() + 1) }
+    #expect(stopped == 1)
+}
+
+@Test func configurationTimeReducesTheNativeStartBudget() throws {
+    let workspace = try bootDriverWorkspaceDirectory()
+    let bundleDirectory = try bootDriverBundleDirectory()
+    defer {
+        try? FileManager.default.removeItem(at: bundleDirectory)
+        try? FileManager.default.removeItem(at: workspace)
+    }
+
+    for elapsed in [3.75, 4.0] {
+        var now: TimeInterval = 50
+        let provider = RecordingVirtualMachineProvider()
+        provider.onCreate = { now += elapsed }
+        let sessions = VSockSessionManager()
+        let driver = VirtualizationLinuxBootDriver(machineProvider: provider, sessionManager: sessions)
+        let deadline = VMStartupDeadline(seconds: 4, now: { now })
+        func boot() throws {
+            try driver.boot(
+                vmID: "setup",
+                templatePath: bundleDirectory.path(),
+                workspacePath: workspace.path(),
+                deadline: deadline
+            )
+        }
+        if elapsed < 4 {
+            try boot()
+            #expect(provider.lastStartupTimeoutSeconds == 0.25)
+            try driver.stop(vmID: "setup")
+        } else {
+            #expect(throws: VirtualizationLinuxBootDriverError.self) { try boot() }
+            #expect(provider.startCallCount == 0)
+        }
+        #expect(!sessions.hasPreparedSession(vmID: "setup"))
+    }
+}
+
+@Test func timedOutWaitDiscardsAnAlreadyDeliveredStartExactlyOnce() throws {
+    var stops = 0
+    let attempt = VMStartAttempt { stops += 1 }
+    attempt.complete(.success(()))
+    #expect(throws: VirtualizationLinuxBootDriverError.self) {
+        try attempt.wait(until: .now())
+    }
+    #expect(stops == 1)
 }

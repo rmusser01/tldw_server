@@ -176,6 +176,13 @@ Malformed JSON shape or non-string fields return `invalid_request`. Semantic
 denials return `runtime_unsupported`, `create_vm_request_invalid`, or
 `create_vm_timeout_invalid`, with `message` carrying the stable reason.
 
+The startup timeout covers configuration, machine start and guest readiness
+on one monotonic clock. Each wait uses only the time left. Synchronous
+configuration work can finish after the deadline, but the helper will then
+skip the start. A guest that reports ready too late cannot be published as
+running. A native start that completes after its caller times out is stopped
+asynchronously using that machine instance, even if its ID has been reused.
+
 Response:
 
 ```json
