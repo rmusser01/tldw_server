@@ -34,7 +34,7 @@ from ..Jobs.manager import JobManager
 from ..Jobs.resource_contracts import ResourceAttempt, ResourceScope, settings_fingerprint
 from ..Provider_Credentials import llm_provider_overrides as overrides
 from ..testing import is_truthy
-from .vector_limits import plan_batches
+from .vector_limits import plan_batches, snapshot_refusal
 from .vector_provider import ApprovedRoute, embedding_deployment_revision, resolve_approved_route
 from .vector_publication import preflight_vectors, vector_recovery_id, vector_storage_id
 
@@ -186,9 +186,8 @@ def _read_source(
             media_db = require_media_database_like(media, error_message="vector_source_unavailable")
             snapshot = read_vector_snapshot(media_db, source["media_id"])
     except InputError as exc:
-        if "exceeds" in str(exc):
-            raise ValueError("vector_limit") from None
-        raise LookupError("vector_source_unavailable") from None
+        reason = snapshot_refusal(exc)
+        raise (LookupError if reason == "vector_source_unavailable" else ValueError)(reason) from None
     return snapshot, str(source["added_at"])
 
 

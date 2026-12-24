@@ -69,8 +69,10 @@ class ApprovedRoute:
 
     def validate_text(self, text: str) -> None:
         """Use a conservative byte bound, never download a tokenizer or estimate by averaging."""
-        if not isinstance(text, str) or not text.strip() or len(text.encode("utf-8")) > self._max_text_bytes:
+        if not isinstance(text, str) or not text.strip():
             raise ValueError("vector_input_limit")
+        if len(text.encode("utf-8")) > self._max_text_bytes:
+            raise ValueError("vector_chunk_too_long")
 
 
 def _limit(*limits: int) -> int:
@@ -124,8 +126,9 @@ def _deployment(owner: int, signing_key: bytes) -> tuple[ApprovedRoute, str, str
     space = resolve_vector_space(app_config, provider, model, dimension)
     configured = settings.get("EMBEDDING_MODEL_MAX_TOKENS", {})
     token_limit = configured.get(qualified, configured.get(model, spec.max_length))
-    # Leave room for the sentence encoder's start/end tokens.
-    tokens = _limit(token_limit, spec.max_length, widths[1] - 2 if widths else spec.max_length)
+    # A recognized encoder's own window is a ceiling, less room for its start/end tokens. The generic
+    # default says nothing about any other model, so there only the operator can state a window.
+    tokens = _limit(token_limit, spec.max_length, widths[1] - 2) if widths else _limit(token_limit)
     limits = deployment_limits()
     chunks = _limit(
         limits.max_batch_chunks, provider_runtime.MAX_BATCH_SIZE, deployment.get("max_batch_size", limits.max_batch_chunks)

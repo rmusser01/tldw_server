@@ -33,11 +33,12 @@ def test_count_and_total_bytes_inclusive_limits():
     assert plan([FULL] * 4 + ["x"]) == [[FULL] * 4, ["x"]]
 
 
-@pytest.mark.parametrize("texts", [[], ["  "], ["x"] * 1025, [FULL + "a"], [FULL] * 128 + ["a"]], ids=[
-    "empty", "blank", "count", "chunk-bytes", "total-bytes",
-])
-def test_no_prefix_on_overflow(texts):
-    with pytest.raises(ValueError, match="vector_limit"):
+@pytest.mark.parametrize("texts,reason", [
+    ([], "vector_limit"), (["  "], "vector_limit"), (["x"] * 1025, "vector_limit"),
+    ([FULL + "a"], "vector_chunk_too_long"), ([FULL] * 128 + ["a"], "vector_limit"),
+], ids=["empty", "blank", "count", "chunk-bytes", "total-bytes"])
+def test_no_prefix_on_overflow(texts, reason):
+    with pytest.raises(ValueError, match=f"^{reason}$"):
         plan(texts)
 
 
@@ -51,7 +52,7 @@ def test_lower_provider_and_deployment_limits(monkeypatch):
     monkeypatch.setenv("WORKSPACE_VECTOR_MAX_BATCH_CHUNKS", "2")
     assert plan(["é", "a", "b", "x"], max_batch_bytes=3) == [["é", "a"], ["b", "x"]]
     assert plan(["x", "y"], max_batch_chunks=1) == [["x"], ["y"]]
-    with pytest.raises(ValueError, match="vector_limit"):
+    with pytest.raises(ValueError, match="vector_chunk_too_long"):
         plan(["é"], max_batch_bytes=1)
     monkeypatch.setenv("WORKSPACE_VECTOR_MAX_BYTES", "3")
     with pytest.raises(ValueError, match="vector_limit"):
@@ -69,7 +70,7 @@ def test_deployment_ceilings_apply_to_planning_and_execution(monkeypatch):
     assert plan(["é", "é"]) == [["é"], ["é"]]
     assert execution_seconds() == 30
     assert call_seconds(10) == 5
-    with pytest.raises(ValueError, match="vector_limit"):
+    with pytest.raises(ValueError, match="vector_chunk_too_long"):
         plan(["éa"])
     with pytest.raises(ValueError, match="vector_limit"):
         plan(["a", "b", "c"])

@@ -21,7 +21,7 @@ from ..Jobs.manager import JobManager
 from ..testing import is_truthy
 from . import vector_policy as policy
 from .status_projection import _is_active_job, _summarize_sources
-from .vector_limits import plan_batches
+from .vector_limits import plan_batches, snapshot_refusal
 from .vector_provider import ApprovedRoute
 from .vector_recheck import read_vector_state, read_vector_status_state
 
@@ -227,7 +227,9 @@ def _project_availability(
             route, proof, current, generation,
         )
     except ValueError as exc:
-        if str(exc) in {"vector_limit", "vector_input_limit"}:
+        if str(exc) == "vector_chunk_too_long":
+            index.update(availability="unsupported", reason="vector_chunk_too_long")
+        elif str(exc) in {"vector_limit", "vector_input_limit"}:
             index.update(availability="unsupported", reason="vector_limit")
         else:
             index.update(availability="unknown", reason="vector_proof_uncertain")
@@ -292,8 +294,9 @@ def _project(
             if row["selected"] and row["vector_index"]["availability"] == "ready":
                 selected_spaces.add(VectorSpace.from_proof(evidence[media_id]))
         except InputError as exc:
-            reason = "vector_limit" if "exceeds" in str(exc) else "vector_source_unavailable"
-            row["vector_index"] = {"availability": "unsupported", "activity": "idle", "reason": reason}
+            row["vector_index"] = {
+                "availability": "unsupported", "activity": "idle", "reason": snapshot_refusal(exc),
+            }
             current = attempts.get(row["id"]) if attempts else None
             if current and current["phase"] != "settled":
                 _attempt_status(row, current, access, row["vector_index"])

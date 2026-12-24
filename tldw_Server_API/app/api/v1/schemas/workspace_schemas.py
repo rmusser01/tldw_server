@@ -947,7 +947,7 @@ class WorkspaceVectorIndex(BaseModel):
     blocked_reason: Literal[
         "vector_worker_unavailable", "vector_queue_paused", "vector_route_unavailable",
         "vector_storage_unavailable", "vector_refresh_required", "vector_permission_denied",
-        "vector_limit", "vector_proof_uncertain", "jobs_unavailable",
+        "vector_limit", "vector_chunk_too_long", "vector_proof_uncertain", "jobs_unavailable",
     ] | None = None
     verified_at: str | None = None
     action: Literal["initial", "retry", "rebuild", "recheck"] | None = None

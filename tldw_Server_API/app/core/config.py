@@ -1560,6 +1560,11 @@ def load_settings():
                 'chunk_overlap': 200
             }
         ),
+        # Largest input, in tokens, of the configured embedding model: {"provider:model": tokens}
+        "EMBEDDING_MODEL_MAX_TOKENS": (lambda _emb: (
+            {f"{_emb['embedding_provider']}:{_emb['embedding_model']}": _emb["embedding_max_tokens"]}
+            if "embedding_max_tokens" in _emb else {}
+        ))(comprehensive_config.get("embedding_config") or {}),
         # HuggingFace remote code allowlist (wildcards supported via fnmatch)
         # HuggingFace remote code allowlist (wildcards supported via fnmatch)
         # Precedence: ENV > config.txt (Embeddings.trusted_hf_remote_code_models) > default
@@ -4323,6 +4328,12 @@ def _build_and_log_configs(
         model_dir = config_parser_object.get('Embeddings', 'model_dir', fallback="./App_Function_Libraries/onnx_models")
         embedding_api_url = config_parser_object.get('Embeddings', 'embedding_api_url', fallback="http://localhost:8080/v1/embeddings")
         embedding_api_key = config_parser_object.get('Embeddings', 'embedding_api_key', fallback='')
+        # What a self-hosted model cannot state itself. Kept as text when malformed, so its readers refuse it.
+        embedding_model_facts = {
+            name: int(value) if value.isdecimal() else value
+            for name in ('embedding_dimension', 'embedding_max_tokens')
+            if (value := config_parser_object.get('Embeddings', name, fallback='').strip())
+        }
         # Fallback model if primary model fails
         embedding_fallback_model = config_parser_object.get('Embeddings', 'embedding_fallback_model', fallback='sentence-transformers/all-MiniLM-L6-v2')
         # Auto-generate embeddings on upload
@@ -5429,6 +5440,7 @@ def _build_and_log_configs(
                 'model_dir': model_dir,
                 'embedding_api_url': embedding_api_url,
                 'embedding_api_key': embedding_api_key,
+                **embedding_model_facts,
                 'chunk_size': chunk_size,
                 'chunk_overlap': overlap,
                 # Contextual chunking defaults for embeddings

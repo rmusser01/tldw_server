@@ -218,6 +218,8 @@ async def submit_vector_command(
             raise_detached_error(VectorCommandError(403, code))
         if code == "vector_source_unavailable":
             raise_detached_error(VectorCommandError(404, code))
+        if code == "vector_chunk_too_long":
+            raise_detached_error(VectorCommandError(413, code))
         if code in ("vector_limit", "vector_input_limit", "media_vector_input_invalid"):
             raise_detached_error(VectorCommandError(413, "vector_limit"))
         if code == "vector_quota_exceeded":
