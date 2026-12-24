@@ -153,7 +153,9 @@ and the run's `apps/tldw-frontend/.next-live-tier-vector-*`.
   `USER_DB_BASE_DIR`. It names this storage, so that a worker can finish an
   interrupted publication after a signing key rotation, a move or a restore.
   Keep it with the data in every backup and move. Never edit it, and never run
-  two copies of the data against one Jobs database.
+  two copies of the data against one Jobs database. The storage must support
+  hard links. The API and worker logs name this file when it is created, or
+  when it cannot be created or read.
 - If that file or the publication journal is lost, no worker can finish an
   interrupted attempt, and its owner cannot index. Nothing releases it by
   itself. Stop the vector workers, wait for the lease to expire, then end that

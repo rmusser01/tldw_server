@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import errno
+import os
 import shutil
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
+from stat import S_ISDIR
 from threading import Barrier
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -421,6 +424,64 @@ def test_recovery_id_is_created_once_and_read_strictly(storage: dict) -> None:
         assert path.read_text() == damaged
     path.unlink()
     path.symlink_to(base / "elsewhere")
-    with pytest.raises(OSError):
+    with pytest.raises(RuntimeError, match="^vector_storage_unavailable$"):
         vector_recovery_id()
     assert not (base / "elsewhere").exists()
+
+
+def test_recovery_id_problems_name_the_file_and_nothing_private(storage: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An operator must learn that the storage failed, or that a lost name was replaced."""
+    from tldw_Server_API.app.core.Workspaces import vector_publication as publication
+
+    name = ".workspace-vector-storage-id"
+    path = Path(storage["USER_DB_BASE_DIR"]) / name
+    logs: list[str] = []
+    sink = publication.logger.add(logs.append, format="{message}", level="INFO")
+
+    def refused(*_args: object) -> None:
+        """Behave like a volume without hard links, whose error names the private paths."""
+        raise OSError(errno.EPERM, "Operation not permitted", str(path))
+
+    def problem() -> str:
+        logs.clear()
+        with pytest.raises(RuntimeError, match="^vector_storage_unavailable$") as raised:
+            publication.vector_recovery_id()
+        assert raised.value.__suppress_context__
+        (line,) = logs
+        assert name in line and str(path.parent) not in line
+        return line
+
+    try:
+        with monkeypatch.context() as unsupported:
+            unsupported.setattr(publication.os, "link", refused)
+            assert "hard links" in problem()
+        assert not [entry for entry in path.parent.iterdir() if entry.is_file()]
+        logs.clear()
+        created = publication.vector_recovery_id()
+        (line,) = logs
+        assert name in line and str(path.parent) not in line and created not in line
+        logs.clear()
+        assert publication.vector_recovery_id() == created and not logs
+        path.write_text("damaged")
+        assert "damaged" not in problem()
+        monkeypatch.setattr(publication, "_storage", lambda: {"USER_DB_BASE_DIR": str(path.parent / "unmounted")})
+        problem()
+    finally:
+        publication.logger.remove(sink)
+
+
+def test_new_recovery_id_is_flushed_with_its_directory(storage: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A name lost with a power failure would strand the attempt that already carries it."""
+    from tldw_Server_API.app.core.Workspaces import vector_publication as publication
+
+    base = Path(storage["USER_DB_BASE_DIR"])
+    fsync, linked = os.fsync, []
+
+    def record(descriptor: int) -> None:
+        if S_ISDIR(os.fstat(descriptor).st_mode):
+            linked.append((base / ".workspace-vector-storage-id").exists())
+        fsync(descriptor)
+
+    monkeypatch.setattr(publication.os, "fsync", record)
+    publication.vector_recovery_id()
+    assert linked == [True]
