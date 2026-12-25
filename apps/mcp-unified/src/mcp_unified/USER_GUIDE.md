@@ -966,6 +966,12 @@ An initial discovery must complete before the gateway publishes any tools.
 Credential grants are metadata that bind a profile, external server, credential
 slot, and broker reference. Do not put secret values in a grant file.
 
+When you specify `external_server_id`, register the server first and list
+the grant's `credential_slot` in the server's `credential_slots`. An empty
+list declares no slots. Creating a grant, editing either part of the binding,
+and restoring a snapshot all require a matching slot. A rejected edit leaves
+the stored grant unchanged. Omit `external_server_id` for an unbound grant.
+
 Create `researcher-search-grant.json`:
 
 ```json
