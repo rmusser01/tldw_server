@@ -11,6 +11,7 @@ from typing import Any
 from sqlalchemy import (
     URL,
     Column,
+    Connection,
     Engine,
     Index,
     Integer,
@@ -20,6 +21,7 @@ from sqlalchemy import (
     and_,
     create_engine,
     delete,
+    false,
     or_,
     select,
     update,
@@ -95,31 +97,46 @@ class SQLiteFilesystemLockManager:
     ) -> tuple[FilesystemLockLease, bool]:
         """Acquire a new lease or renew the current lease when the token matches."""
 
-        now_us = _now_us()
         ttl = max(1, int(ttl_seconds))
-        expires_at_epoch_us = now_us + ttl * 1_000_000
-        if lease_id is not None:
-            return self._renew(
-                workspace_key=workspace_key,
-                path=path,
-                owner=owner,
-                ttl_seconds=ttl,
-                lease_id=lease_id,
-                workspace_id=workspace_id,
-                session_id=session_id,
-                now_us=now_us,
-                expires_at_epoch_us=expires_at_epoch_us,
-            )
-        return self._acquire_new(
-            workspace_key=workspace_key,
-            path=path,
-            owner=owner,
-            ttl_seconds=ttl,
-            workspace_id=workspace_id,
-            session_id=session_id,
-            now_us=now_us,
-            expires_at_epoch_us=expires_at_epoch_us,
-        )
+        with self._engine.begin() as connection:
+            now_us = self._reserve_writer_time(connection)
+            self._maybe_cleanup_expired(connection, now_us=now_us)
+            details = {
+                "owner": owner,
+                "expires_at_epoch_us": now_us + ttl * 1_000_000,
+                "ttl_seconds": ttl,
+                "workspace_id": workspace_id,
+                "session_id": session_id,
+                "updated_at_epoch_us": now_us,
+            }
+            token = secrets.token_urlsafe(self._token_bytes) if lease_id is None else lease_id
+            values = {"workspace_key": workspace_key, "path": path, "lease_id": token, **details}
+            if lease_id is None:
+                statement = (
+                    sqlite_insert(self._table)
+                    .values(**values)
+                    .on_conflict_do_update(
+                        index_elements=[self._table.c.workspace_key, self._table.c.path],
+                        set_={"lease_id": token, **details},
+                        where=self._table.c.expires_at_epoch_us <= now_us,
+                    )
+                )
+                result = connection.execute(statement)
+            else:
+                result = connection.execute(
+                    update(self._table)
+                    .where(
+                        self._table.c.workspace_key == workspace_key,
+                        self._table.c.path == path,
+                        self._table.c.lease_id == lease_id,
+                        self._table.c.expires_at_epoch_us > now_us,
+                    )
+                    .values(**details)
+                )
+            if _affected_rows(result.rowcount):
+                return _lease_from_row(values), lease_id is not None
+            row = self._select_row(connection, workspace_key=workspace_key, path=path)
+        raise self._classify_missing_or_conflict(row, now_us=now_us)
 
     def release(
         self,
@@ -130,9 +147,9 @@ class SQLiteFilesystemLockManager:
     ) -> FilesystemLockLease | None:
         """Release a lease when the caller presents the active token."""
 
-        now_us = _now_us()
         token = lease_id.strip()
         with self._engine.begin() as connection:
+            now_us = self._reserve_writer_time(connection)
             self._maybe_cleanup_expired(connection, now_us=now_us)
             row = self._select_row(connection, workspace_key=workspace_key, path=path)
             if row is None:
@@ -170,8 +187,8 @@ class SQLiteFilesystemLockManager:
     ) -> FilesystemLockLease:
         """Return the active lease when the caller presents the current token."""
 
-        now_us = _now_us()
         with self._engine.begin() as connection:
+            now_us = self._reserve_writer_time(connection)
             row = self._select_row(connection, workspace_key=workspace_key, path=path)
             if row is None:
                 raise FilesystemLockMissing()
@@ -193,99 +210,13 @@ class SQLiteFilesystemLockManager:
 
         self._engine.dispose()
 
-    def _acquire_new(
-        self,
-        *,
-        workspace_key: str,
-        path: str,
-        owner: str,
-        ttl_seconds: int,
-        workspace_id: str | None,
-        session_id: str | None,
-        now_us: int,
-        expires_at_epoch_us: int,
-    ) -> tuple[FilesystemLockLease, bool]:
-        values = {
-            "workspace_key": workspace_key,
-            "path": path,
-            "lease_id": secrets.token_urlsafe(self._token_bytes),
-            "owner": owner,
-            "expires_at_epoch_us": expires_at_epoch_us,
-            "ttl_seconds": ttl_seconds,
-            "workspace_id": workspace_id,
-            "session_id": session_id,
-            "updated_at_epoch_us": now_us,
-        }
-        statement = sqlite_insert(self._table).values(**values)
-        upsert = statement.on_conflict_do_update(
-            index_elements=[self._table.c.workspace_key, self._table.c.path],
-            set_={
-                "lease_id": statement.excluded.lease_id,
-                "owner": statement.excluded.owner,
-                "expires_at_epoch_us": statement.excluded.expires_at_epoch_us,
-                "ttl_seconds": statement.excluded.ttl_seconds,
-                "workspace_id": statement.excluded.workspace_id,
-                "session_id": statement.excluded.session_id,
-                "updated_at_epoch_us": statement.excluded.updated_at_epoch_us,
-            },
-            where=self._table.c.expires_at_epoch_us <= now_us,
-        )
-        with self._engine.begin() as connection:
-            self._maybe_cleanup_expired(connection, now_us=now_us)
-            result = connection.execute(upsert)
-            if _affected_rows(result.rowcount):
-                return _lease_from_row(values), False
-            row = self._select_row(connection, workspace_key=workspace_key, path=path)
-        raise self._classify_missing_or_conflict(row, now_us=now_us)
-
-    def _renew(
-        self,
-        *,
-        workspace_key: str,
-        path: str,
-        owner: str,
-        ttl_seconds: int,
-        lease_id: str,
-        workspace_id: str | None,
-        session_id: str | None,
-        now_us: int,
-        expires_at_epoch_us: int,
-    ) -> tuple[FilesystemLockLease, bool]:
-        values = {
-            "workspace_key": workspace_key,
-            "path": path,
-            "lease_id": lease_id,
-            "owner": owner,
-            "expires_at_epoch_us": expires_at_epoch_us,
-            "ttl_seconds": ttl_seconds,
-            "workspace_id": workspace_id,
-            "session_id": session_id,
-            "updated_at_epoch_us": now_us,
-        }
-        statement = (
-            update(self._table)
-            .where(
-                self._table.c.workspace_key == workspace_key,
-                self._table.c.path == path,
-                self._table.c.lease_id == lease_id,
-                self._table.c.expires_at_epoch_us > now_us,
-            )
-            .values(
-                owner=owner,
-                expires_at_epoch_us=expires_at_epoch_us,
-                ttl_seconds=ttl_seconds,
-                workspace_id=workspace_id,
-                session_id=session_id,
-                updated_at_epoch_us=now_us,
-            )
-        )
-        with self._engine.begin() as connection:
-            self._maybe_cleanup_expired(connection, now_us=now_us)
-            result = connection.execute(statement)
-            if _affected_rows(result.rowcount):
-                return _lease_from_row(values), True
-            row = self._select_row(connection, workspace_key=workspace_key, path=path)
-        raise self._classify_missing_or_conflict(row, now_us=now_us)
+    def _reserve_writer_time(self, connection: Connection) -> int:
+        """Sample the clock once the current transaction owns SQLite's writer slot."""
+        # A SELECT in a deferred transaction can still leave the next write
+        # waiting behind another writer. A zero-row write takes the reservation
+        # through SQLAlchemy without touching any lease.
+        connection.execute(delete(self._table).where(false()))
+        return _now_us()
 
     def _select_row(
         self,

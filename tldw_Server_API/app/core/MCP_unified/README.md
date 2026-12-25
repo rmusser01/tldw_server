@@ -813,13 +813,11 @@ See also: Ops tuning guide at Docs/Deployment/Operations/MCP_Rate_Limits_Tuning.
 
 > **Experimental:** This MCP-specific Dockerfile is not the supported standalone gateway. Unified MCP is embedded in TLDW Server today; use the repository-level TLDW Server Docker or local server launch path for supported MCP usage.
 
+Build from the repository root and run the [isolated image check](docker/README.md).
+
 ```bash
-docker build -f docker/Dockerfile -t mcp-unified .
-docker run -d \
-  -e MCP_JWT_SECRET=$MCP_JWT_SECRET \
-  -e MCP_API_KEY_SALT=$MCP_API_KEY_SALT \
-  -p 8000:8000 \
-  mcp-unified
+docker build -f tldw_Server_API/app/core/MCP_unified/docker/Dockerfile -t mcp-unified .
+bash tldw_Server_API/app/core/MCP_unified/docker/smoke.sh mcp-unified
 ```
 
 ## 📈 Monitoring
@@ -842,7 +840,7 @@ Scrape MCP metrics at `GET /api/v1/mcp/metrics/prometheus` (text exposition form
 Security: The Prometheus endpoint is gated by `RequirePermission(SYSTEM_LOGS)` on `AuthPrincipal` (admin-style principals also pass). Unauthenticated scraping is not supported; use credentials or an auth proxy for Prometheus.
 
 ### Health Checks
-- `/api/v1/mcp/health` - Overall health
+- `/api/v1/mcp/health` - Load-balancer liveness. The built-in server returns 503 before initialization and 200 once initialized. Polling does not trigger module checks. Use `/api/v1/mcp/status` for a refreshed summary.
 - `/api/v1/mcp/modules/health` - Module-specific health
 
 ## ⚙️ Module Runtime Controls

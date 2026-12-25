@@ -18,7 +18,10 @@ from mcp_unified.interfaces.storage import (
     ProfileAssignmentStore,
     ProfileStore,
 )
-from mcp_unified.profiles.defaults import GATEWAY_DEFAULT_ASSIGNMENT_ID
+from mcp_unified.profiles.defaults import (
+    GATEWAY_DEFAULT_ASSIGNMENT_ID,
+    load_gateway_default_assignment,
+)
 from mcp_unified.profiles.models import MCPProfile
 from mcp_unified.storage.models import (
     AuditEvent,
@@ -179,9 +182,9 @@ class GatewayConfigSnapshotManager:
         """Export a deterministic config snapshot from current stores."""
 
         profiles = await self.profile_store.list_profiles()
-        default_assignment = await self.assignment_store.get_assignment(
-            GATEWAY_DEFAULT_ASSIGNMENT_ID
-        )
+        default_assignment = await load_gateway_default_assignment(self.assignment_store)
+        if default_assignment is not None:
+            default_assignment = default_assignment.model_copy(update={"id": GATEWAY_DEFAULT_ASSIGNMENT_ID})
         external_servers = await self.external_registry_store.list_server_definitions()
         credential_grants = await self.credential_grant_store.list_grants()
         return GatewayConfigSnapshot(
@@ -278,57 +281,44 @@ class GatewayConfigSnapshotManager:
             ) from exc
 
     async def _validate_references(self, snapshot: GatewayConfigSnapshot) -> None:
-        incoming_profile_ids = {profile.id for profile in snapshot.profiles}
-        incoming_servers = {server.id: server for server in snapshot.external_servers}
-        current_profile_ids = {profile.id for profile in await self.profile_store.list_profiles()}
-        current_servers = {
-            server.id: server
-            for server in await self.external_registry_store.list_server_definitions()
-        }
+        """Resolve each missing reference once, keeping incoming definitions authoritative."""
 
+        profile_ids = {profile.id for profile in snapshot.profiles}
+        servers = {server.id: server for server in snapshot.external_servers}
         if snapshot.default_assignment is not None:
             self._require_gateway_default_assignment_id(snapshot.default_assignment.id)
-            self._require_profile_reference(
-                snapshot.default_assignment.profile_id,
-                incoming_profile_ids=incoming_profile_ids,
-                current_profile_ids=current_profile_ids,
-            )
+            await self._require_profile_reference(snapshot.default_assignment.profile_id, profile_ids)
 
         for grant in snapshot.credential_grants:
-            self._require_profile_reference(
-                grant.profile_id,
-                incoming_profile_ids=incoming_profile_ids,
-                current_profile_ids=current_profile_ids,
-            )
-            if grant.external_server_id is None:
+            await self._require_profile_reference(grant.profile_id, profile_ids)
+            server_id = grant.external_server_id
+            if server_id is None:
                 continue
-            server = incoming_servers.get(grant.external_server_id) or current_servers.get(
-                grant.external_server_id
-            )
-            if server is None:
-                raise GatewayConfigSnapshotManagementError(
-                    f"External server not found: {grant.external_server_id}",
-                    reason_code="config_snapshot_invalid_reference",
-                )
-            if _credential_slot_missing(server, grant.credential_slot):
+            if server_id not in servers:
+                server = await self.external_registry_store.get_server(server_id)
+                if server is None:
+                    raise GatewayConfigSnapshotManagementError(
+                        f"External server not found: {server_id}",
+                        reason_code="config_snapshot_invalid_reference",
+                    )
+                servers[server_id] = server
+            if _credential_slot_missing(servers[server_id], grant.credential_slot):
                 raise GatewayConfigSnapshotManagementError(
                     "Credential grant references a missing external server slot",
                     reason_code="config_snapshot_invalid_reference",
                 )
 
-    @staticmethod
-    def _require_profile_reference(
-        profile_id: str,
-        *,
-        incoming_profile_ids: set[str],
-        current_profile_ids: set[str],
-    ) -> None:
-        if profile_id in incoming_profile_ids or profile_id in current_profile_ids:
+    async def _require_profile_reference(self, profile_id: str, profile_ids: set[str]) -> None:
+        """Record valid stored profile ids for subsequent references in this import."""
+
+        if profile_id in profile_ids:
             return
-        raise GatewayConfigSnapshotManagementError(
-            f"Profile not found: {profile_id}",
-            reason_code="config_snapshot_invalid_reference",
-        )
+        if await self.profile_store.get_profile(profile_id) is None:
+            raise GatewayConfigSnapshotManagementError(
+                f"Profile not found: {profile_id}",
+                reason_code="config_snapshot_invalid_reference",
+            )
+        profile_ids.add(profile_id)
 
     @staticmethod
     def _require_gateway_default_assignment_id(assignment_id: str) -> None:

@@ -210,7 +210,7 @@ class SelfMonitoringRuleCreate(BaseModel):
     )
     cooldown_minutes: int = Field(
         0,
-        description="Minutes before rule can be disabled after creation (anti-impulsive-disable)",
+        description="Minutes to wait after requesting deactivation in cooldown mode",
     )
     bypass_protection: Literal["none", "cooldown", "confirmation", "partner_approval"] = "none"
     bypass_partner_user_id: str | None = None
@@ -380,7 +380,7 @@ class DeactivationApproveRequest(BaseModel):
     token: str = Field(..., description="Confirmation token from deactivation request")
     owner_user_id: str | None = Field(
         default=None,
-        description="Owner user ID for resolving the rule's Guardian DB in per-user DB mode",
+        description="Owner user ID for older partner tokens without an owner hint",
     )
 
 

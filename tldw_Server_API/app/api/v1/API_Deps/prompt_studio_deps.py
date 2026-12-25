@@ -4,7 +4,7 @@
 import asyncio
 import contextlib
 import threading
-from collections.abc import AsyncGenerator, Iterator
+from collections.abc import AsyncGenerator, Callable, Iterator
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Optional
@@ -39,9 +39,13 @@ MAX_CACHED_INSTANCES = settings.get("MAX_CACHED_PROMPT_STUDIO_DB_INSTANCES", 20)
 _db_instances_cache: LRUCache = LRUCache(maxsize=MAX_CACHED_INSTANCES)
 _db_lock = threading.Lock()
 _PromptStudioCacheKey = tuple[str, str, str]
-_active_db_leases: dict[_PromptStudioCacheKey, int] = {}
-_pending_db_close: dict[_PromptStudioCacheKey, list[PromptStudioDatabase]] = {}
-_request_connection_leases = threading.local()
+# Cache creation can hold _db_lock while schema setup waits for read locks.
+# Finishing a lease must therefore require only _lease_lock. If both are
+# needed, always take _db_lock first. Key leases by facade, not by cache key:
+# an evicted facade can outlive a replacement at the same key.
+_lease_lock = threading.Lock()
+_active_db_leases: dict[int, dict[threading.Thread, int]] = {}
+_pending_db_close: set[int] = set()
 
 _PROMPT_STUDIO_DB_EXCEPTIONS = (
     DatabaseError,
@@ -118,12 +122,25 @@ def _resolve_prompt_studio_db_cache_identity(
     return db_path, backend, (str(db_path), backend_signature, str(client_id))
 
 
-def _close_prompt_studio_db(db_instance: PromptStudioDatabase) -> None:
-    """Close one cached database without leaking backend error details."""
+def _reader_cleanup(
+    db_instance: PromptStudioDatabase,
+    thread: threading.Thread | None = None,
+) -> Callable[[], None] | None:
+    """Detach the finishing thread's reader, or all readers for an idle facade."""
+    if getattr(db_instance, "backend_type", None) == BackendType.POSTGRESQL:
+        detach = getattr(db_instance, "detach_readers", None)
+        if callable(detach):
+            cleanup: Callable[[], None] = detach(thread)
+            return cleanup
     close_method = getattr(db_instance, "close_connection", None)
     if not callable(close_method):
         close_method = getattr(db_instance, "close", None)
-    if not callable(close_method):
+    return close_method if callable(close_method) else None
+
+
+def _release_readers(close_method: Callable[[], None] | None) -> None:
+    """Run pool I/O outside cache and lease locks without logging backend details."""
+    if close_method is None:
         return
     try:
         close_method()
@@ -134,14 +151,22 @@ def _close_prompt_studio_db(db_instance: PromptStudioDatabase) -> None:
         )
 
 
+def _defer_close_if_leased(db_instance: PromptStudioDatabase) -> bool:
+    """Hand retirement to the last caller if the evicted facade is still busy."""
+    with _lease_lock:
+        key = id(db_instance)
+        if key in _active_db_leases:
+            _pending_db_close.add(key)
+            return True
+        return False
+
+
 def _evict_prompt_studio_db_for_insert_locked() -> list[PromptStudioDatabase]:
     """Make room for one cache insert while deferring active DB disposal."""
     close_now: list[PromptStudioDatabase] = []
     while len(_db_instances_cache) >= _db_instances_cache.maxsize:
-        evicted_key, evicted_db = _db_instances_cache.popitem()
-        if _active_db_leases.get(evicted_key, 0) > 0:
-            _pending_db_close.setdefault(evicted_key, []).append(evicted_db)
-        else:
+        _, evicted_db = _db_instances_cache.popitem()
+        if not _defer_close_if_leased(evicted_db):
             close_now.append(evicted_db)
     return close_now
 
@@ -211,36 +236,31 @@ def _get_or_create_prompt_studio_db(user_id: str, client_id: str) -> PromptStudi
             cache_key,
         )
     for evicted_db in close_now:
-        _close_prompt_studio_db(evicted_db)
+        _release_readers(_reader_cleanup(evicted_db))
     return db_instance
 
 
-@contextlib.contextmanager
-def _prompt_studio_request_connection(
-    db_instance: PromptStudioDatabase,
-) -> Iterator[None]:
-    """Release this thread's PG checkout after its last scope for this instance."""
-    if getattr(db_instance, "backend_type", None) != BackendType.POSTGRESQL:
-        yield
-        return
-
-    depths = getattr(_request_connection_leases, "depths", None)
-    if depths is None:
-        depths = {}
-        _request_connection_leases.depths = depths
-    instance_key = id(db_instance)
-    depths[instance_key] = depths.get(instance_key, 0) + 1
-    try:
-        yield
-    finally:
-        remaining = depths[instance_key] - 1
-        if remaining:
-            depths[instance_key] = remaining
-        else:
-            depths.pop(instance_key)
-            # No cache lock here: a different facade may be initializing schema
-            # under that lock and waiting for this completed reader's locks.
-            _close_prompt_studio_db(db_instance)
+def _finish_db_lease(db_instance: PromptStudioDatabase, thread: threading.Thread) -> None:
+    """Detach this thread's reader, plus offloaded reads when the facade is idle."""
+    key = id(db_instance)
+    with _lease_lock:
+        depths = _active_db_leases[key]
+        depths[thread] -= 1
+        if depths[thread]:
+            return
+        del depths[thread]
+        # A different thread may be ending a lease after the entry worker has
+        # started a read for another request. Let the last lease drain it.
+        if depths and thread is not threading.current_thread():
+            return
+        retired = key in _pending_db_close and not depths
+        if not depths:
+            del _active_db_leases[key]
+            _pending_db_close.discard(key)
+        if not retired and getattr(db_instance, "backend_type", None) != BackendType.POSTGRESQL:
+            return
+        cleanup = _reader_cleanup(db_instance, thread if depths else None)
+    _release_readers(cleanup)
 
 
 @contextlib.contextmanager
@@ -273,24 +293,17 @@ def managed_prompt_studio_db(
             backend,
             cache_key,
         )
-        _active_db_leases[cache_key] = _active_db_leases.get(cache_key, 0) + 1
+        thread = threading.current_thread()
+        with _lease_lock:
+            depths = _active_db_leases.setdefault(id(db_instance), {})
+            depths[thread] = depths.get(thread, 0) + 1
 
     try:
-        with _prompt_studio_request_connection(db_instance):
-            for evicted_db in close_now:
-                _close_prompt_studio_db(evicted_db)
-            yield db_instance
+        for evicted_db in close_now:
+            _release_readers(_reader_cleanup(evicted_db))
+        yield db_instance
     finally:
-        deferred_close: list[PromptStudioDatabase] = []
-        with _db_lock:
-            remaining = _active_db_leases.get(cache_key, 0) - 1
-            if remaining > 0:
-                _active_db_leases[cache_key] = remaining
-            else:
-                _active_db_leases.pop(cache_key, None)
-                deferred_close = _pending_db_close.pop(cache_key, [])
-        for evicted_db in deferred_close:
-            _close_prompt_studio_db(evicted_db)
+        _finish_db_lease(db_instance, thread)
 
 ########################################################################################################################
 # User Context Dependencies
@@ -669,19 +682,10 @@ def shutdown_prompt_studio_deps() -> None:
     Cleanup function to close all cached database connections.
     Should be called on application shutdown.
     """
-    close_now: list[PromptStudioDatabase] = []
     with _db_lock:
-        for cache_key, db_instance in list(_db_instances_cache.items()):
-            if _active_db_leases.get(cache_key, 0) > 0:
-                _pending_db_close.setdefault(cache_key, []).append(db_instance)
-            else:
-                close_now.append(db_instance)
+        close_now = [db for db in _db_instances_cache.values() if not _defer_close_if_leased(db)]
         _db_instances_cache.clear()
 
-        for cache_key in list(_pending_db_close):
-            if _active_db_leases.get(cache_key, 0) <= 0:
-                close_now.extend(_pending_db_close.pop(cache_key))
-
     for db_instance in close_now:
-        _close_prompt_studio_db(db_instance)
+        _release_readers(_reader_cleanup(db_instance))
     logger.info("Prompt Studio dependencies cleaned up")

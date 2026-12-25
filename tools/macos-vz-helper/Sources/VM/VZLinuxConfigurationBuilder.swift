@@ -15,6 +15,7 @@ struct GuestTransportMetadata: Equatable {
 protocol VZLinuxConfigurationBuilding {
     func build(
         spec: TemplateBootSpec,
+        writableDisk: VMWritableDisk,
         workspacePath: String,
         guestTransport: GuestTransportMetadata?
     ) throws -> VZVirtualMachineConfiguration
@@ -37,6 +38,7 @@ struct VZLinuxConfigurationBuilder: VZLinuxConfigurationBuilding {
 
     func build(
         spec: TemplateBootSpec,
+        writableDisk: VMWritableDisk,
         workspacePath: String,
         guestTransport: GuestTransportMetadata? = nil
     ) throws -> VZVirtualMachineConfiguration {
@@ -50,7 +52,7 @@ struct VZLinuxConfigurationBuilder: VZLinuxConfigurationBuilding {
         configuration.bootLoader = try bootLoader(for: spec, guestTransport: guestTransport)
         configuration.cpuCount = cpuCount
         configuration.memorySize = memorySize
-        configuration.storageDevices = [try storageDevice(for: spec)]
+        configuration.storageDevices = [try storageDevice(for: writableDisk)]
         configuration.directorySharingDevices = [directorySharingDevice(tag: spec.workspaceMountTag, workspacePath: workspacePath)]
         configuration.socketDevices = [VZVirtioSocketDeviceConfiguration()]
         configuration.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
@@ -99,17 +101,9 @@ struct VZLinuxConfigurationBuilder: VZLinuxConfigurationBuilding {
         return "\(base) \(guestEnv)"
     }
 
-    private func storageDevice(for spec: TemplateBootSpec) throws -> VZVirtioBlockDeviceConfiguration {
-        let diskPath: String
-        switch spec {
-        case let .bundle(bundle):
-            diskPath = bundle.rootfsPath
-        case let .rawDisk(rawDisk):
-            diskPath = rawDisk.diskImagePath
-        }
-
+    private func storageDevice(for disk: VMWritableDisk) throws -> VZVirtioBlockDeviceConfiguration {
         let attachment = try VZDiskImageStorageDeviceAttachment(
-            url: URL(fileURLWithPath: diskPath),
+            url: disk.url,
             readOnly: false
         )
         return VZVirtioBlockDeviceConfiguration(attachment: attachment)
