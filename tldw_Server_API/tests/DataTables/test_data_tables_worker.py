@@ -7,6 +7,7 @@ from tldw_Server_API.tests.helpers.gateway_routing import route_gateway_adapters
 
 from tldw_Server_API.app.api.v1.schemas.data_tables_schemas import DATA_TABLES_MAX_ROWS_LIMIT
 from tldw_Server_API.app.core.Data_Tables import jobs_worker
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.exceptions import DataTablesJobError
 from tldw_Server_API.app.core.Jobs.manager import JobManager
@@ -48,12 +49,16 @@ class _LoggerStub:
     def __init__(self):
         self.warnings: list[tuple[str, tuple[object, ...], dict[str, object]]] = []
         self.debugs: list[tuple[str, tuple[object, ...], dict[str, object]]] = []
+        self.errors: list[tuple[str, tuple[object, ...], dict[str, object]]] = []
 
     def warning(self, message, *args, **kwargs):
         self.warnings.append((str(message), args, kwargs))
 
     def debug(self, message, *args, **kwargs):
         self.debugs.append((str(message), args, kwargs))
+
+    def error(self, message, *args, **kwargs):
+        self.errors.append((str(message), args, kwargs))
 
 
 class _FailingCloseDb:
@@ -88,6 +93,24 @@ def test_close_media_db_sanitizes_close_failure_log(monkeypatch):
         logger_stub,
         "data_tables: failed to close media db",
     )
+
+
+def test_unopenable_chacha_db_gives_the_job_owner_a_fixed_code(monkeypatch, tmp_path):
+    """The job error is shown to its owner, so database details go only to the server log."""
+    logger_stub = _LoggerStub()
+    monkeypatch.setattr(jobs_worker, "logger", logger_stub)
+
+    def refuse(**_kwargs):
+        raise CharactersRAGDBError("GRANT SELECT ON notes TO content_runtime")
+
+    monkeypatch.setattr(jobs_worker, "get_user_chacha_db_path", lambda _user_id: tmp_path / "chacha.db")
+    monkeypatch.setattr(jobs_worker, "CharactersRAGDB", refuse)
+
+    with pytest.raises(DataTablesJobError) as failed:
+        jobs_worker._get_chacha_db("unopenable-user")
+    assert str(failed.value) == "chat_database_unavailable"
+    assert failed.value.retryable is True
+    assert "GRANT SELECT ON notes" in repr(logger_stub.errors)
 
 
 def test_close_chacha_db_sanitizes_close_failure_log(monkeypatch):

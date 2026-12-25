@@ -20,7 +20,7 @@ On PostgreSQL, ChaChaNotes told an operator that tables were missing when a sepa
 - [x] #2 A runtime role facing an absent ingestion_sink_receipts is still told to initialize ChaCha as its schema owner
 - [x] #3 The guide's runtime grants, applied as written to an ordinary role, let startup pass, and the published copy matches
 - [x] #4 Shared table_exists behaviour is unchanged for other callers
-- [x] #5 The same distinction holds for db_schema_version, the note_semantic tables and the document generator tables, and a mix of hidden and absent tables names only the hidden ones in the grant
+- [x] #5 The same distinction holds for db_schema_version, the note_semantic tables and the document generator tables. A mix of hidden and absent note_semantic tables names only the hidden ones; the document generator refusal always names all four of its tables
 <!-- AC:END -->
 
 ## Implementation Notes

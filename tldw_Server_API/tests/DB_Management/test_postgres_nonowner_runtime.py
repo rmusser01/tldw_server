@@ -279,6 +279,27 @@ def test_hidden_and_absent_semantic_tables_are_reported_separately(migrated_runt
         CharactersRAGDB(":memory:", client_id="101", backend=f.backend)
 
 
+@pytest.mark.parametrize("table_grants", [True, False], ids=["with-table-grants", "without-table-grants"])
+def test_no_schema_access_refusal_names_the_schema_grant(migrated_runtime, table_grants):
+    """Table grants are useless without schema access, so the refusal must ask for that first."""
+    f = migrated_runtime
+    role = sql.Identifier(f.role)
+    with f.admin.transaction() as conn:
+        conn.execute(sql.SQL("REVOKE ALL ON SCHEMA public FROM PUBLIC, {}").format(role))
+        if not table_grants:
+            conn.execute(sql.SQL("REVOKE ALL ON ALL TABLES IN SCHEMA public FROM {}").format(role))
+    with pytest.raises(CharactersRAGDBError, match=f"GRANT USAGE ON SCHEMA public TO {f.role}"):
+        CharactersRAGDB(":memory:", client_id="101", backend=f.backend)
+
+    with f.admin.transaction() as conn:
+        conn.execute(sql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(role))
+    if table_grants:
+        CharactersRAGDB(":memory:", client_id="101", backend=f.backend).close_all_connections()
+    else:
+        with pytest.raises(CharactersRAGDBError, match="GRANT SELECT ON db_schema_version"):
+            CharactersRAGDB(":memory:", client_id="101", backend=f.backend)
+
+
 def _guide_grants(role):
     """Return the guide's read-only and writer grants exactly as printed, for this role."""
     guide = Path(__file__).parents[3] / "Docs/Deployment/Postgres_Migration_Guide.md"

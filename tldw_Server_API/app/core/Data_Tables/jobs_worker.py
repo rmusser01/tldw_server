@@ -54,7 +54,7 @@ from tldw_Server_API.app.core.Data_Tables.publication import (
     reservation_for_job,
 )
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import owns_chacha_checkouts
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     get_user_chacha_db_path,
     get_user_media_db_path,
@@ -817,7 +817,12 @@ def _get_chacha_db(user_id: str) -> CharactersRAGDB:
         if cached is not None:
             return cached
     db_path = get_user_chacha_db_path(user_id)
-    db = CharactersRAGDB(db_path=str(db_path), client_id=str(user_id))
+    try:
+        db = CharactersRAGDB(db_path=str(db_path), client_id=str(user_id))
+    except CharactersRAGDBError as exc:
+        # The job error is shown to its owner; database details belong in the server log.
+        logger.error("data_tables: failed to open chacha db: {}", exc)
+        raise DataTablesJobError("chat_database_unavailable", retryable=True) from exc
     with _CHACHA_DB_LOCK:
         cached = _CHACHA_DB_CACHE.get(user_id)
         if cached is not None:

@@ -1171,6 +1171,7 @@ def _postgres_schema_is_current(
         no process-local readiness cache can hide a changed schema. Catalog-only
         verifiers allow ordinary DML while retaining locks against RLS changes.
         """
+    postgres_schema._require_schema_access_postgres(ctx, conn)
     if not ctx.backend.table_exists('db_schema_version', connection=conn):
         postgres_schema._refuse_hidden_tables_postgres(ctx, conn, ["db_schema_version"])
         return False
