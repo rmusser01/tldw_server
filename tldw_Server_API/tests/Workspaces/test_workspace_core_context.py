@@ -630,3 +630,37 @@ def test_project_root_path_hint_redacts_path_like_display_names() -> None:
 
     assert posix_context["project_root"]["path_hint"] == "secret-project"
     assert tilde_context["project_root"]["path_hint"] == "secret-project"
+
+
+def test_archived_project_disables_mutations_even_with_ready_services() -> None:
+    context = build_workspace_core_context(
+        workspace={"id": "ws-1", "workspace_profile": "project", "archived": "1"},
+        primary_root={
+            "root_id": "root-1",
+            "backend": "host_local",
+            "root_state": "attached",
+            "mcp_trust_state": "trusted",
+            "file_inventory_state": "current",
+        },
+        source_summary={},
+        service_capabilities={
+            "workspace_services": {name: {"state": "available"} for name in ("sandbox", "mcp", "acp")},
+            "allowed_actions": {
+                name: {"allowed": True}
+                for name in (
+                    "add_sources", "manage_tools", "run_mcp_tools", "use_acp_agents", "use_sandbox",
+                    "inspect_sources", "export_workspace", "ask_grounded_questions",
+                )
+            },
+        },
+        partial_errors=[],
+    )
+
+    actions = context["allowed_actions"]
+    for name in (
+        "add_sources", "manage_tools", "run_mcp_tools", "use_acp_agents", "use_sandbox", "write_files",
+        "scan_files", "index_file_content", "create_preview", "run_sandbox", "use_mcp_tools",
+    ):
+        assert actions[name] == {"allowed": False, "reason_code": "workspace_archived"}
+    for name in ("inspect_sources", "export_workspace", "ask_grounded_questions", "view_file_inventory"):
+        assert actions[name]["allowed"]

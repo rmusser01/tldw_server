@@ -159,6 +159,7 @@ from tldw_Server_API.app.core.Workspaces.membership_service import (
 from tldw_Server_API.app.core.Workspaces.models import (
     normalize_project_root_state,
     workspace_file_inventory_available,
+    workspace_is_archived,
 )
 from tldw_Server_API.app.core.Workspaces.operations import workspace_operation_response_payload
 from tldw_Server_API.app.core.Workspaces.root_binding_service import (
@@ -800,8 +801,11 @@ def _workspace_runtime_binding_not_found(binding_id: str) -> HTTPException:
     )
 
 
-def _workspace_runtime_binding_archived_conflict(workspace_id: str) -> HTTPException:
-    return HTTPException(
+def _require_writable_workspace(db: CharactersRAGDB, workspace_id: str) -> dict[str, Any]:
+    workspace = _require_workspace(db, workspace_id)
+    if not workspace_is_archived(workspace):
+        return workspace
+    raise HTTPException(
         status_code=status.HTTP_409_CONFLICT,
         detail={
             "code": "workspace_archived",
@@ -867,9 +871,7 @@ def _upsert_workspace_runtime_binding_sync(
     user_id: str,
 ) -> dict[str, Any]:
     """Create or update a runtime binding using synchronous DB APIs."""
-    workspace = _require_workspace(db, workspace_id)
-    if bool(workspace.get("archived", False)):
-        raise _workspace_runtime_binding_archived_conflict(workspace_id)
+    _require_writable_workspace(db, workspace_id)
     payload = body.persistence_payload()
     before = db.workspace_store.get_workspace_runtime_binding(
         workspace_id,
@@ -910,9 +912,7 @@ def _archive_workspace_runtime_binding_sync(
     user_id: str,
 ) -> None:
     """Archive one runtime binding using synchronous DB APIs."""
-    workspace = _require_workspace(db, workspace_id)
-    if bool(workspace.get("archived", False)):
-        raise _workspace_runtime_binding_archived_conflict(workspace_id)
+    _require_writable_workspace(db, workspace_id)
     archived = db.workspace_store.archive_workspace_runtime_binding(
         workspace_id,
         binding_id,
@@ -2115,7 +2115,7 @@ async def attach_workspace_primary_root(
 ) -> WorkspaceRootsResponse:
     """Attach or replace a workspace primary project root through the root-binding service."""
     try:
-        _require_workspace(db, workspace_id)
+        _require_writable_workspace(db, workspace_id)
         attach_primary_workspace_root(
             db=db,
             workspace_id=workspace_id,
@@ -2166,7 +2166,7 @@ async def provision_workspace_primary_sandbox_root(
             },
         )
     try:
-        _require_workspace(db, workspace_id)
+        _require_writable_workspace(db, workspace_id)
         result = provision_and_attach_sandbox_root(
             db=db,
             sandbox_volume_service=sandbox_volume_service,
@@ -2243,7 +2243,7 @@ async def queue_workspace_file_inventory_scan(
     current_user: User = Depends(get_request_user),
 ) -> WorkspaceFileInventoryStatusResponse:
     """Queue a metadata-only inventory scan for the workspace primary root."""
-    _require_workspace(db, workspace_id)
+    _require_writable_workspace(db, workspace_id)
     root = db.workspace_store.get_workspace_primary_root(workspace_id)
     if root is None:
         raise _workspace_file_inventory_no_root_conflict()
@@ -2454,7 +2454,7 @@ async def add_source(
     current_user: User = Depends(get_request_user),
 ) -> WorkspaceSourceResponse:
     """Add a media source to a workspace."""
-    _require_workspace(db, workspace_id)
+    _require_writable_workspace(db, workspace_id)
     try:
         src = db.workspace_store.add_workspace_source(workspace_id, body.model_dump(exclude_unset=True))
         _enqueue_workspace_source_ingest_job(
@@ -2481,7 +2481,7 @@ async def update_source_selection(
     current_user: User = Depends(get_request_user),
 ) -> StatusResponse:
     """Set which sources are selected in a workspace (batch operation)."""
-    _require_workspace(db, workspace_id)
+    _require_writable_workspace(db, workspace_id)
     try:
         db.workspace_store.update_workspace_source_selection(workspace_id, **body.model_dump(exclude_unset=True))
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
@@ -2504,7 +2504,7 @@ async def edit_source_layout(
     current_user: User = Depends(get_request_user),
 ) -> StatusResponse:
     """Apply the browser's explicit edits against its observed native source revision."""
-    _require_workspace(db, workspace_id)
+    _require_writable_workspace(db, workspace_id)
     try:
         db.workspace_store.apply_source_layout(workspace_id, body.expected_revision, body.ordered_ids, body.remove_ids)
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
@@ -2525,7 +2525,7 @@ async def reorder_sources(
     current_user: User = Depends(get_request_user),
 ) -> StatusResponse:
     """Reorder workspace sources by providing an ordered list of IDs."""
-    _require_workspace(db, workspace_id)
+    _require_writable_workspace(db, workspace_id)
     try:
         db.workspace_store.reorder_workspace_sources(workspace_id, body.ordered_ids)
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
@@ -2546,7 +2546,7 @@ async def update_source_review_states(
     current_user: User = Depends(get_request_user),
 ) -> list[WorkspaceSourceResponse]:
     """Set the review state for selected workspace sources atomically."""
-    _require_workspace(db, workspace_id)
+    _require_writable_workspace(db, workspace_id)
     try:
         sources = db.workspace_store.update_workspace_source_review_states(
             workspace_id,
@@ -2576,7 +2576,7 @@ async def update_source(
     current_user: User = Depends(get_request_user),
 ) -> WorkspaceSourceResponse:
     """Update a workspace source with optimistic locking."""
-    _require_workspace(db, workspace_id)
+    _require_writable_workspace(db, workspace_id)
     updates = body.model_dump(exclude_unset=True, exclude={"version"})
     if updates.get("review_state") is None:
         updates.pop("review_state", None)
@@ -2611,7 +2611,7 @@ async def delete_source(
     current_user: User = Depends(get_request_user),
 ):
     """Remove a source from a workspace."""
-    _require_workspace(db, workspace_id)
+    _require_writable_workspace(db, workspace_id)
     try:
         db.workspace_store.delete_workspace_source(workspace_id, source_id)
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
@@ -2635,7 +2635,7 @@ async def submit_workspace_output(
     current_user: User = Depends(get_request_user),
 ) -> ResearchWorkspaceOutputSubmitResponse:
     try:
-        _require_workspace(db, workspace_id)
+        _require_writable_workspace(db, workspace_id)
         if jm is None:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="jobs_unavailable")
         return submit_research_workspace_output_job(
@@ -2717,7 +2717,7 @@ async def add_artifact(
     current_user: User = Depends(get_request_user),
 ) -> WorkspaceArtifactResponse:
     """Add an artifact to a workspace."""
-    _require_workspace(db, workspace_id)
+    _require_writable_workspace(db, workspace_id)
     if "studioFile" in body.version_metadata:
         raise HTTPException(status_code=422, detail="Attach the Studio original through the file endpoint")
     try:
@@ -2741,7 +2741,7 @@ async def update_artifact(
     current_user: User = Depends(get_request_user),
 ) -> WorkspaceArtifactResponse:
     """Update a workspace artifact with optimistic locking."""
-    _require_workspace(db, workspace_id)
+    _require_writable_workspace(db, workspace_id)
     updates = body.model_dump(exclude_unset=True, exclude={"version"})
     try:
         if "version_metadata" in updates:
@@ -2815,6 +2815,7 @@ def restore_studio_version(
 ) -> WorkspaceArtifactResponse:
     """Save a prior Studio snapshot as a new draft without losing intervening versions."""
     _require_artifact_owner(db, current_user)
+    _require_writable_workspace(db, workspace_id)
     try:
         restored = research_studio_history.restore_version(db, workspace_id, artifact_id, version, number)
     except BookmarkSelectionError:
@@ -2848,6 +2849,7 @@ async def put_artifact_file(
 ) -> WorkspaceArtifactResponse:
     """Create a JSON presentation at version zero or replace the current Studio draft file."""
     _require_artifact_owner(db, current_user)
+    _require_writable_workspace(db, workspace_id)
     body = bytearray()
     async for chunk in request.stream():
         if len(body) + len(chunk) > MAX_FILE_BYTES:
@@ -2962,7 +2964,7 @@ async def delete_artifact(
     current_user: User = Depends(get_request_user),
 ):
     """Remove an artifact from a workspace."""
-    _require_workspace(db, workspace_id)
+    _require_writable_workspace(db, workspace_id)
     try:
         db.workspace_store.delete_workspace_artifact(workspace_id, artifact_id)
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
@@ -3005,7 +3007,7 @@ async def add_note(
     current_user: User = Depends(get_request_user),
 ) -> WorkspaceNoteResponse:
     """Add a note to a workspace."""
-    _require_workspace(db, workspace_id)
+    _require_writable_workspace(db, workspace_id)
     try:
         note = db.workspace_store.add_workspace_note(workspace_id, body.model_dump())
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
@@ -3027,7 +3029,7 @@ async def update_note(
     current_user: User = Depends(get_request_user),
 ) -> WorkspaceNoteResponse:
     """Update a workspace note with optimistic locking."""
-    _require_workspace(db, workspace_id)
+    _require_writable_workspace(db, workspace_id)
     updates = body.model_dump(exclude_unset=True, exclude={"version", "keywords"})
     if "keywords" in body.model_fields_set and "keywords_json" not in updates:
         updates["keywords_json"] = json.dumps(body.keywords)
@@ -3053,7 +3055,7 @@ async def delete_note(
     current_user: User = Depends(get_request_user),
 ):
     """Remove a note from a workspace."""
-    _require_workspace(db, workspace_id)
+    _require_writable_workspace(db, workspace_id)
     try:
         db.workspace_store.delete_workspace_note(workspace_id, note_id)
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
@@ -3069,7 +3071,7 @@ async def unlink_workspace_note_version(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
 ):
-    _require_workspace(db, workspace_id)
+    _require_writable_workspace(db, workspace_id)
     try:
         db.workspace_store.delete_workspace_note(workspace_id, note_id, expected_version=expected_version)
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
@@ -3162,7 +3164,7 @@ def _workspace_user_id_int(current_user: User) -> int:
 
 def _require_workspace_open(db: CharactersRAGDB, workspace_id: str) -> dict[str, Any]:
     """Enforce ADR-050 close fence on mutating workspace operations."""
-    ws = _require_workspace(db, workspace_id)
+    ws = _require_writable_workspace(db, workspace_id)
     if bool(ws.get("native_chat_admission_closed")) or bool(ws.get("deleted")):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

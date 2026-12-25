@@ -1,17 +1,23 @@
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import try_get_media_db_for_user
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user
 from tldw_Server_API.app.api.v1.endpoints import workspaces as workspaces_endpoint
-from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import WORKSPACES_READ_RATE_LIMIT
+from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import (
+    WORKSPACES_DELETE_RATE_LIMIT,
+    WORKSPACES_READ_RATE_LIMIT,
+    WORKSPACES_WRITE_RATE_LIMIT,
+)
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
 from tldw_Server_API.app.core.Workspaces import membership_adapters
 from tldw_Server_API.app.core.Workspaces.membership_service import (
     WorkspaceMembershipService,
@@ -536,7 +542,7 @@ def test_context_mcp_permissions_are_not_derived_from_membership_summary(
     }
 
 
-def _context_app(db: ContextFakeDB, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
+def _context_app(db: ContextFakeDB | CharactersRAGDB, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
     app = FastAPI()
     app.include_router(workspaces_endpoint.router, prefix="/api/v1/workspaces")
 
@@ -557,3 +563,76 @@ def _context_app(db: ContextFakeDB, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
     app.dependency_overrides[workspaces_endpoint.try_get_workspace_job_manager] = lambda: None
     app.dependency_overrides[WORKSPACES_READ_RATE_LIMIT] = allow_rate_limit
     return app
+
+
+@pytest.mark.integration
+def test_archived_project_mounted_writes_and_recovery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db = CharactersRAGDB(str(tmp_path / "archived.db"), client_id="user-1")
+    store = db.workspace_store
+    try:
+        store.upsert_workspace("project", "Project", workspace_profile="project")
+        store.upsert_workspace_primary_root("project", {
+            "root_id": "root-1", "backend": "host_local", "absolute_root": str(tmp_path), "root_state": "attached",
+        })
+        note = store.add_workspace_note("project", {"title": "Original"})
+        store.add_workspace_source("project", {"id": "first", "media_id": 1, "title": "First", "source_type": "pdf"})
+        store.upsert_workspace("project", "Project", archived=True)
+        app = _context_app(db, monkeypatch)
+        app.dependency_overrides[WORKSPACES_WRITE_RATE_LIMIT] = app.dependency_overrides[WORKSPACES_READ_RATE_LIMIT]
+        app.dependency_overrides[WORKSPACES_DELETE_RATE_LIMIT] = app.dependency_overrides[WORKSPACES_READ_RATE_LIMIT]
+        for dep in (
+            workspaces_endpoint.try_get_prompts_db_for_user, workspaces_endpoint.try_get_workflows_db_for_user,
+            workspaces_endpoint.try_get_watchlists_db_for_user,
+        ):
+            app.dependency_overrides[dep] = lambda: None
+        job_manager = Mock()
+        job_manager.list_jobs.return_value = []
+        job_manager.create_job.return_value = {"id": 1}
+        app.dependency_overrides[workspaces_endpoint.try_get_workspace_job_manager] = lambda: job_manager
+        base = "/api/v1/workspaces/project"
+        source = {"id": "second", "media_id": 2, "title": "Second", "source_type": "pdf"}
+        with TestClient(app) as client:
+            index = client.get(base + "/index").json()
+            assert any(item["reason_code"] == "workspace_archived" for item in index["warnings"])
+            context = client.get(base + "/context").json()
+            assert context["attention_state"] == "archived"
+            for payload in (context, context["capabilities"], client.get(base + "/capabilities").json()):
+                for action in ("write_files", "scan_files", "add_sources"):
+                    assert payload["allowed_actions"][action] == {"allowed": False, "reason_code": "workspace_archived"}
+                assert payload["allowed_actions"]["inspect_sources"]["allowed"]
+            for path, body in (("/sources", source), ("/notes", {"title": "New"}), ("/file-inventory/scan", {})):
+                response = client.post(base + path, json=body)
+                assert response.status_code == 409
+                assert response.json()["detail"]["code"] == "workspace_archived"
+            for path in ("/sources/first", f"/notes/{note['id']}"):
+                for response in (
+                    client.put(base + path, json={"title": "Other", "version": 1}),
+                    client.delete(base + path),
+                ):
+                    assert response.status_code == 409
+                    assert response.json()["detail"]["code"] == "workspace_archived"
+            job_manager.create_job.assert_not_called()
+            assert [row["title"] for row in client.get(base + "/notes").json()] == ["Original"]
+            assert [row["id"] for row in client.get(base + "/sources").json()] == ["first"]
+            restored = client.put(base, json={"name": "Project", "archived": False})
+            assert restored.status_code == 200
+            actions = client.get(base + "/context").json()["allowed_actions"]
+            assert all(actions[name]["allowed"] for name in ("write_files", "scan_files", "add_sources"))
+            assert client.post(base + "/sources", json=source).status_code == 201
+            assert client.post(base + "/notes", json={"title": "New"}).status_code == 201
+            job_manager.create_job.assert_called_once()
+    finally:
+        db.close_all_connections()
+
+
+@pytest.mark.integration
+@pytest.mark.postgres
+def test_archived_workspace_store_rechecks_writes(postgres_db: CharactersRAGDB) -> None:
+    store = postgres_db.workspace_store
+    store.upsert_workspace("project", "Project", archived=True)
+    with pytest.raises(ConflictError, match="archived"):
+        store.add_workspace_source("project", {"id": "second", "media_id": 2})
+    with pytest.raises(ConflictError, match="archived"):
+        store.add_workspace_note("project", {"title": "New"})
+    assert store.list_workspace_sources("project") == []
+    assert store.list_workspace_notes("project") == []

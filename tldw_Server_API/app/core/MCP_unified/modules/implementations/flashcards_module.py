@@ -9,7 +9,8 @@ tracking, tags, and export.
 import asyncio
 import base64
 import json
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from itertools import chain
 from tempfile import SpooledTemporaryFile
 from typing import Any
@@ -24,6 +25,7 @@ from ....DB_Management.backends.base import BackendType
 from ....DB_Management.chacha.flashcard_cloze import validate_cloze_front
 from ....DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
 from ....Utils.keyword_identity import dedupe_keywords
+from ....Workspaces.models import workspace_is_archived
 from ..base import BaseModule, create_tool_definition
 from ..disk_space import get_free_disk_space_gb
 
@@ -470,6 +472,23 @@ class FlashcardsModule(BaseModule):
         text = str(workspace_id).strip()
         return text or None
 
+    @staticmethod
+    @contextmanager
+    def _workspace_write(db: CharactersRAGDB, *workspace_ids: str | None) -> Iterator[None]:
+        """Lock all affected workspaces in stable order, including unscoped deck moves."""
+        targets = sorted({target for target in workspace_ids if target is not None})
+        if not targets:
+            yield
+            return
+        with db.transaction() as conn:
+            for target in targets:
+                workspace = db.workspace_store.get_workspace(target, conn=conn, for_update=True)
+                if not workspace:
+                    raise PermissionError("Flashcard access denied for workspace")
+                if workspace_is_archived(workspace):
+                    raise PermissionError("workspace_archived")
+            yield
+
     def _assert_card_workspace(self, card: dict[str, Any] | None, workspace_id: str | None) -> None:
         if workspace_id is None or card is None:
             return
@@ -542,11 +561,12 @@ class FlashcardsModule(BaseModule):
         db = self._open_db(context)
         try:
             workspace_id = self._workspace_id_from_context(context)
-            deck_id = db.flashcard_store.add_deck(
-                name=args.get("name"),
-                description=args.get("description"),
-                workspace_id=workspace_id,
-            )
+            with self._workspace_write(db, workspace_id):
+                deck_id = db.flashcard_store.add_deck(
+                    name=args.get("name"),
+                    description=args.get("description"),
+                    workspace_id=workspace_id,
+                )
             deck = db.flashcard_store.get_deck(deck_id)
             return {"deck_id": deck_id, "success": True, "deck": deck}
         finally:
@@ -633,6 +653,7 @@ class FlashcardsModule(BaseModule):
             if not deck or deck.get("deleted"):
                 raise ValueError(f"Deck not found: {deck_id}")
             self._assert_deck_workspace(deck, workspace_id)
+            workspace_id = deck.get("workspace_id")
 
         model_type = args.get("model_type", "basic")
         return {
@@ -653,7 +674,8 @@ class FlashcardsModule(BaseModule):
         try:
             workspace_id = self._workspace_id_from_context(context)
             card_data = self._new_card_data(db, args, workspace_id)
-            card_uuid = db.flashcard_store.add_flashcard(card_data)
+            with self._workspace_write(db, card_data["workspace_id"]):
+                card_uuid = db.flashcard_store.add_flashcard(card_data)
             card = db.flashcard_store.get_flashcard(card_uuid)
             return {"card_uuid": card_uuid, "success": True, "card": card}
         finally:
@@ -670,7 +692,8 @@ class FlashcardsModule(BaseModule):
         try:
             workspace_id = self._workspace_id_from_context(context)
             cards_data = [self._new_card_data(db, card, workspace_id) for card in args["cards"]]
-            card_uuids = db.flashcard_store.add_flashcards_bulk(cards_data)
+            with self._workspace_write(db, *(data["workspace_id"] for data in cards_data)):
+                card_uuids = db.flashcard_store.add_flashcards_bulk(cards_data)
             return {
                 "card_uuids": card_uuids,
                 "count": len(card_uuids),
@@ -697,7 +720,8 @@ class FlashcardsModule(BaseModule):
             card = db.flashcard_store.get_flashcard(card_uuid)
             self._assert_card_workspace(card, workspace_id)
 
-            if "deck_id" in updates and workspace_id is not None:
+            destination_deck = None
+            if "deck_id" in updates and (workspace_id is not None or updates["deck_id"] is not None):
                 destination_deck = db.flashcard_store.get_deck(updates["deck_id"])
                 if destination_deck is None:
                     raise ValueError(f"Deck not found: {updates['deck_id']}")
@@ -709,12 +733,15 @@ class FlashcardsModule(BaseModule):
                 updates["is_cloze"] = model_type == "cloze"
                 updates["reverse"] = model_type == "basic_reverse"
 
-            success = db.flashcard_store.update_flashcard(
-                card_uuid=card_uuid,
-                updates=updates,
-                expected_version=expected_version,
-                tags=tags,
-            )
+            with self._workspace_write(
+                db, workspace_id or (card or {}).get("workspace_id"), (destination_deck or {}).get("workspace_id"),
+            ):
+                success = db.flashcard_store.update_flashcard(
+                    card_uuid=card_uuid,
+                    updates=updates,
+                    expected_version=expected_version,
+                    tags=tags,
+                )
             if not success:
                 raise ValueError(f"Card not found or version conflict: {card_uuid}")
             return {"card_uuid": card_uuid, "success": True, "updated_fields": list(updates.keys())}
@@ -738,7 +765,8 @@ class FlashcardsModule(BaseModule):
 
             card = db.flashcard_store.get_flashcard(card_uuid)
             self._assert_card_workspace(card, workspace_id)
-            success = db.flashcard_store.soft_delete_flashcard(card_uuid, expected_version)
+            with self._workspace_write(db, workspace_id or (card or {}).get("workspace_id")):
+                success = db.flashcard_store.soft_delete_flashcard(card_uuid, expected_version)
             if not success:
                 raise ValueError(f"Card not found or version conflict: {card_uuid}")
             return {"card_uuid": card_uuid, "action": "soft_deleted", "success": True}
@@ -765,11 +793,12 @@ class FlashcardsModule(BaseModule):
 
             card = db.flashcard_store.get_flashcard(card_uuid)
             self._assert_card_workspace(card, workspace_id)
-            result = db.flashcard_store.review_flashcard(
-                card_uuid=card_uuid,
-                rating=rating,
-                answer_time_ms=answer_time_ms,
-            )
+            with self._workspace_write(db, workspace_id or (card or {}).get("workspace_id")):
+                result = db.flashcard_store.review_flashcard(
+                    card_uuid=card_uuid,
+                    rating=rating,
+                    answer_time_ms=answer_time_ms,
+                )
             return {"card_uuid": card_uuid, "review_result": result, "success": True}
         finally:
             try:
@@ -792,7 +821,8 @@ class FlashcardsModule(BaseModule):
             card = db.flashcard_store.get_flashcard(card_uuid)
             self._assert_card_workspace(card, workspace_id)
             norm_tags = dedupe_keywords(tags)[:50]
-            success = db.flashcard_store.set_flashcard_tags(card_uuid, norm_tags)
+            with self._workspace_write(db, workspace_id or (card or {}).get("workspace_id")):
+                success = db.flashcard_store.set_flashcard_tags(card_uuid, norm_tags)
             if not success:
                 raise ValueError(f"Card not found: {card_uuid}")
             return {"card_uuid": card_uuid, "tags": norm_tags, "success": True}

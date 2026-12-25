@@ -1,4 +1,5 @@
 import base64
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any, Dict, List
 
@@ -20,6 +21,14 @@ class FakeFlashcardsDB:
         self.list_flashcards_calls: List[Dict[str, Any]] = []
         self.count_flashcards_calls: List[Dict[str, Any]] = []
         self.export_flashcards_calls: List[Dict[str, Any]] = []
+
+    workspace_store = property(lambda self: self)
+
+    def transaction(self):
+        return nullcontext(self)
+
+    def get_workspace(self, workspace_id, *, conn, for_update):
+        return {"id": workspace_id, "archived": False}
 
     def add_deck(self, name: str, description=None, workspace_id=None):
         self._deck_id += 1
