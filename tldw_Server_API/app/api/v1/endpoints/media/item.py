@@ -372,6 +372,19 @@ async def permanently_delete_media_item(
             )
         _rag_cache.invalidate_rag_caches(current_user, media_id=media_id)
         await _rag_cache.delete_media_vectors(current_user, media_id=media_id)
+        user_id_raw = getattr(current_user, "id", None)
+        if user_id_raw is not None:
+            try:
+                from tldw_Server_API.app.services.storage_quota_service import get_storage_service
+
+                quota_service = await get_storage_service()
+                await quota_service.reconcile_media_originals(int(user_id_raw), db)
+            except Exception as exc:  # noqa: BLE001 - permanent delete already committed; quota reconcile is best-effort
+                logger.warning(
+                    "Failed to reconcile retained media bytes after permanent delete of media {}: {}",
+                    media_id,
+                    type(exc).__name__,
+                )
         logger.warning(
             "User {} permanently deleted media {}",
             getattr(current_user, "id", "?"),

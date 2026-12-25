@@ -12,6 +12,15 @@ def resolve_path(path: Path) -> Path:
     return expanded.resolve(strict=False)
 
 
+def _normalize_windows_extended_prefix(path: str) -> str:
+    """Normalize Windows extended-length path prefixes so containment checks compare one spelling."""
+    if path.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + path[8:]
+    if path.startswith("\\\\?\\"):
+        return path[4:]
+    return path
+
+
 def safe_join(
     base_dir: str,
     name: str,
@@ -38,8 +47,8 @@ def safe_join(
     if not name or os.path.isabs(name):
         return _fail()
 
-    base_dir_abs = os.path.abspath(base_dir)
-    candidate = os.path.abspath(os.path.join(base_dir_abs, name))
+    base_dir_abs = _normalize_windows_extended_prefix(os.path.abspath(base_dir))
+    candidate = _normalize_windows_extended_prefix(os.path.abspath(os.path.join(base_dir_abs, name)))
     # Reject lexical escapes before probing any candidate path. Keep the
     # caller-configured base distinct from the untrusted child candidate.
     if candidate == base_dir_abs:
@@ -65,8 +74,8 @@ def safe_join(
             return _fail()
     # Parents are checked before children, so resolving the candidate cannot
     # traverse a pre-existing directory link beneath the trusted base.
-    base_real = os.path.realpath(base_dir_abs)
-    candidate_real = os.path.realpath(lexical_path)
+    base_real = _normalize_windows_extended_prefix(os.path.realpath(base_dir_abs))
+    candidate_real = _normalize_windows_extended_prefix(os.path.realpath(lexical_path))
     # Compare canonical spelling: case-only siblings can be distinct on Windows.
     if candidate_real == base_real:
         validated_path = base_real

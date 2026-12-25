@@ -132,13 +132,14 @@ class FileSystemStorage(StorageBackend):
             raise StorageError(f"Path escapes base directory: {candidate}", path=str(candidate))
         # Reject symlinks, including aliases to other files within this store.
         # Otherwise deletion could affect a different entry than retrieval.
+        base_str = str(_ordinary_windows_path(self.base_path))
         try:
-            validated = safe_join(str(self.base_path), key)
+            validated = safe_join(base_str, key)
         except (OSError, ValueError) as exc:
             raise StorageError("Invalid path", path=str(candidate)) from exc
         if validated is None:
             raise StorageError(f"Path escapes base directory: {candidate}", path=str(candidate))
-        return Path(validated)
+        return Path(_ordinary_windows_path(Path(validated)))
 
     async def store(
         self,
@@ -188,7 +189,9 @@ class FileSystemStorage(StorageBackend):
                 if hasattr(data, 'seek'):
                     data.seek(0)  # Reset position for potential re-use
 
-            relative_path = str(file_path.relative_to(self.base_path))
+            relative_path = str(
+                _ordinary_windows_path(file_path).relative_to(_ordinary_windows_path(self.base_path))
+            )
             # An executor rename keeps running if its awaiter is cancelled. Settle
             # that operation so the caller knows whether its new key needs cleanup.
             publish = asyncio.create_task(aiofiles.os.replace(temp_path, file_path))
@@ -357,7 +360,7 @@ class FileSystemStorage(StorageBackend):
             dir_path: Starting directory to check
         """
         try:
-            key = dir_path.relative_to(self.base_path)
+            key = _ordinary_windows_path(dir_path).relative_to(_ordinary_windows_path(self.base_path))
             while key.parts:
                 current = self._key_path(str(key))
                 if current.exists() and not any(current.iterdir()):

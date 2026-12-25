@@ -938,8 +938,10 @@ class AuthnzGeneratedFilesRepo:
             logger.error(f"AuthnzGeneratedFilesRepo.get_expired_files failed: {exc}")
             raise
 
-    async def get_old_trashed_files(self, days_old: int = 30, limit: int = 100) -> list[dict[str, Any]]:
-        """Get files that have been in trash for more than specified days."""
+    async def get_old_trashed_files(
+        self, days_old: int = 30, limit: int = 100, *, after_id: int = 0
+    ) -> list[dict[str, Any]]:
+        """Get purge_pending files immediately plus files in trash beyond retention."""
         cutoff = datetime.now(timezone.utc) - timedelta(days=days_old)
 
         try:
@@ -951,11 +953,16 @@ class AuthnzGeneratedFilesRepo:
                         """
                         SELECT * FROM generated_files
                         WHERE is_deleted = TRUE
-                          AND deleted_at < (CURRENT_TIMESTAMP - ($1::int * INTERVAL '1 day'))
-                        ORDER BY deleted_at
-                        LIMIT $2
+                          AND (
+                              COALESCE(retention_policy, '') = 'purge_pending'
+                              OR deleted_at < (CURRENT_TIMESTAMP - ($1::int * INTERVAL '1 day'))
+                          )
+                          AND id > $2
+                        ORDER BY id
+                        LIMIT $3
                         """,
                         days_old,
+                        after_id,
                         limit,
                     )
                     return [self._normalize_record(row) for row in rows]
@@ -964,11 +971,15 @@ class AuthnzGeneratedFilesRepo:
                         """
                         SELECT * FROM generated_files
                         WHERE is_deleted = 1
-                          AND deleted_at < ?
-                        ORDER BY deleted_at
+                          AND (
+                              COALESCE(retention_policy, '') = 'purge_pending'
+                              OR deleted_at < ?
+                          )
+                          AND id > ?
+                        ORDER BY id
                         LIMIT ?
                         """,
-                        (cutoff.isoformat(), limit),
+                        (cutoff.isoformat(), after_id, limit),
                     )
                     rows = await cursor.fetchall()
                     cols = [desc[0] for desc in cursor.description] if cursor.description else []
