@@ -1988,6 +1988,10 @@ class AdminDataOpsError(ValueError):
     """Base exception for admin data ops validation errors."""
 
 
+class ToolCatalogScopeInUse(TransactionPassthroughError):
+    """A catalog must be explicitly removed before its owning scope can be deleted."""
+
+
 class ToolCatalogConflictError(AdminDataOpsError):
     """Raised when a tool catalog already exists."""
 

@@ -168,6 +168,7 @@ async def _validate_pg_serving_schema(db_pool: DatabasePool) -> bool:
     )
     from tldw_Server_API.app.core.DB_Management.backends.pg_sharing_schema import postgres_sharing_schema_issues
     from tldw_Server_API.app.core.DB_Management.calendar_permission_schema import postgres_calendar_permissions_ready
+    from tldw_Server_API.app.core.DB_Management.tool_catalog_schema import postgres_catalogs_ready
 
     readiness_error = "AUTHNZ_CORE_SCHEMA_NOT_READY"
     try:
@@ -181,6 +182,9 @@ async def _validate_pg_serving_schema(db_pool: DatabasePool) -> bool:
             ):
                 readiness_error = failure_reason
                 await validator(conn)
+            readiness_error = "AUTHNZ_PG_TOOL_CATALOGS_NOT_READY"
+            if await postgres_catalogs_ready(conn) is False:
+                raise AuthStartupError(readiness_error)
             readiness_error = "AUTHNZ_CALENDAR_PERMISSIONS_NOT_READY"
             if not await postgres_calendar_permissions_ready(conn):
                 raise AuthStartupError(readiness_error)
@@ -285,7 +289,7 @@ async def _ensure_pg_extras(db_pool: DatabasePool) -> None:
             ("notification permissions", ensure_notification_permissions_pg, None),
             ("calendar permissions", ensure_calendar_permissions_pg, "AUTHNZ_CALENDAR_PERMISSIONS_NOT_READY"),
             ("generated_files table", ensure_generated_files_table_pg, None),
-            ("tool catalogs tables", ensure_tool_catalogs_tables_pg, None),
+            ("tool catalogs tables", ensure_tool_catalogs_tables_pg, "AUTHNZ_PG_TOOL_CATALOGS_NOT_READY"),
             ("privilege_snapshots table", ensure_privilege_snapshots_table_pg, None),
             ("api_keys tables", ensure_api_keys_tables_pg, None),
             ("usage tables", ensure_usage_tables_pg, None),

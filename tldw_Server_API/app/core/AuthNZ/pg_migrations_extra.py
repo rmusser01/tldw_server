@@ -30,6 +30,10 @@ from tldw_Server_API.app.core.DB_Management.media_original_usage import ensure_m
 from tldw_Server_API.app.core.DB_Management.postgres_auth_catalog import (
     POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL,
 )
+from tldw_Server_API.app.core.DB_Management.tool_catalog_schema import (
+    migrate_postgres_catalogs,
+    postgres_catalogs_ready,
+)
 from tldw_Server_API.app.core.exceptions import (
     PGUsageSchemaError,
     SchemaReadinessError,
@@ -79,8 +83,8 @@ _CREATE_TOOL_CATALOGS = [
             id SERIAL PRIMARY KEY,
             name TEXT NOT NULL,
             description TEXT NULL,
-            org_id INTEGER NULL REFERENCES organizations(id) ON DELETE SET NULL,
-            team_id INTEGER NULL REFERENCES teams(id) ON DELETE SET NULL,
+            org_id INTEGER NULL REFERENCES organizations(id) ON DELETE RESTRICT,
+            team_id INTEGER NULL REFERENCES teams(id) ON DELETE RESTRICT,
             is_active BOOLEAN DEFAULT TRUE,
             created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
             updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
@@ -2644,29 +2648,22 @@ _CREATE_BYOK_VALIDATION_RUNS_TABLES = [
 
 
 async def ensure_tool_catalogs_tables_pg(pool: DatabasePool | None = None) -> bool:
-    """Ensure tool catalogs tables exist on PostgreSQL backends.
-
-    Returns True if ensured (or not needed), False if skipped due to non-PG backend.
-    """
-    try:
-        db_pool = pool or await get_db_pool()
-        if getattr(db_pool, "pool", None) is None:
-            return False  # not postgres
-        try:
-            await ensure_authnz_core_tables_pg(db_pool)
-        except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug(f"PG ensure authnz core tables before tool catalogs failed: {exc}")
-        for sql, params in _CREATE_TOOL_CATALOGS:
-            try:
-                await db_pool.execute(sql, *params)
-            except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
-                # Continue attempting subsequent statements; log and surface at the end
-                logger.debug(f"PG ensure tool catalogs DDL failed: {exc}")
-        logger.info("Ensured PostgreSQL tool catalogs tables (idempotent)")
-        return True
-    except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
-        logger.warning(f"Failed to ensure PostgreSQL tool catalogs tables: {exc}")
+    """Install both catalog tables and the scope constraints atomically."""
+    db_pool = pool or await get_db_pool()
+    if getattr(db_pool, "pool", None) is None:
         return False
+    async with db_pool.acquire() as conn:
+        if await postgres_catalogs_ready(conn):
+            return True
+    if not await ensure_authnz_core_tables_pg(db_pool):
+        return False
+    async with db_pool.acquire() as conn, conn.transaction():
+        await conn.execute("SELECT pg_advisory_xact_lock(hashtext('tldw.tool_catalogs'))")
+        if not await postgres_catalogs_ready(conn):
+            for sql, params in _CREATE_TOOL_CATALOGS:
+                await conn.execute(sql, *params)
+            await migrate_postgres_catalogs(conn)
+    return True
 
 
 async def ensure_backup_schedules_tables_pg(pool: DatabasePool | None = None) -> bool:
