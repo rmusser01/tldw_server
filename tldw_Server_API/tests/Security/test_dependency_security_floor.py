@@ -70,7 +70,7 @@ def _expect_project_dependency(name: str, expected: str) -> None:
 
 def test_starlette_dependency_floor_excludes_badhost_cve_versions():
     """Guard against resolving Starlette versions vulnerable to CVE-2026-48710."""
-    _expect_project_dependency("starlette", "starlette>=1.0.1")
+    _expect_project_dependency("starlette", "starlette>=1.3.1")
 
 
 def test_fastapi_dependency_floor_supports_starlette_1_series_and_form_defaults():
@@ -85,7 +85,7 @@ def test_httpcore_dependency_floor_supports_validated_network_backend():
 
 def test_certifi_dependency_is_direct_for_environment_independent_tls_roots():
     """Secure hops build a TLS context from this explicit CA bundle."""
-    _expect_project_dependency("certifi", "certifi>=2024.2.2")
+    _expect_project_dependency("certifi", "certifi>=2026.10.18")
 
 
 def test_tzlocal_declared_for_apscheduler_session_import_path():
@@ -95,7 +95,7 @@ def test_tzlocal_declared_for_apscheduler_session_import_path():
 
 def test_python_multipart_dependency_floor_excludes_header_dos_cve_versions():
     """Guard against resolving python-multipart versions vulnerable to CVE-2026-42561."""
-    _expect_project_dependency("python-multipart", "python-multipart>=0.0.27")
+    _expect_project_dependency("python-multipart", "python-multipart>=0.0.31")
 
 
 def test_dependency_lookup_uses_exact_normalized_package_names():
@@ -106,7 +106,7 @@ def test_dependency_lookup_uses_exact_normalized_package_names():
 
 
 def test_mock_server_manifests_share_multipart_security_floor():
-    expected = "python-multipart>=0.0.27"
+    expected = "python-multipart>=0.0.31"
     mock_pyproject_dependencies = _mock_pyproject()["project"]["dependencies"]
     mock_requirements = (MOCK_SERVER_ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()
     mock_setup_dependencies = _mock_setup_keywords()["install_requires"]
