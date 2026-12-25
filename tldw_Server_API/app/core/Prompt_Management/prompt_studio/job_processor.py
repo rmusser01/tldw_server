@@ -5,27 +5,34 @@ import asyncio
 import json
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
+from itertools import product
 from typing import Any, Optional
 
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import PromptStudioDatabase
+from tldw_Server_API.app.core.LLM_Calls.adapter_utils import provider_auth_is_resolved
+from tldw_Server_API.app.core.LLM_Calls.provider_metadata import provider_requires_api_key
 from tldw_Server_API.app.core.Logging.log_context import (
     log_context,
     new_request_id,
 )
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
     ProviderCallCredentials,
+    ProviderCredentialRuntime,
+    mark_provider_credential_used,
 )
 
 from ..optimization_model_config import (
     normalize_durable_optimization_config,
+    normalize_optimization_model_config,
     reconcile_optimization_strategy,
     strip_sensitive_optimization_config,
 )
 from .job_types import JobType
 from .test_case_generator import TestCaseGenerator
 from .test_case_manager import TestCaseManager
+from .test_runner import TestRunner
 
 ########################################################################################################################
 # Job Processor
@@ -254,7 +261,7 @@ class JobProcessor:
         row: dict[str, Any],
         raw_result: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Return completed fields from the authoritative Prompt row."""
+        """Return terminal metrics from the authoritative Prompt row, including scored zeroes."""
 
         def _metrics(value: Any) -> dict[str, Any]:
             if isinstance(value, dict):
@@ -431,17 +438,15 @@ class JobProcessor:
     ####################################################################################################################
     # Evaluation Jobs
 
-    async def process_evaluation_job(self, payload: dict[str, Any], entity_id: int) -> dict[str, Any]:
-        """
-        Process an evaluation job.
-
-        Args:
-            payload: Job payload with evaluation parameters
-            entity_id: Evaluation ID
-
-        Returns:
-            Evaluation results
-        """
+    async def process_evaluation_job(
+        self,
+        payload: dict[str, Any],
+        entity_id: int,
+        *,
+        get_runtime: Callable[[], Awaitable[ProviderCredentialRuntime]] | None = None,
+    ) -> dict[str, Any]:
+        """Grade the persisted case/model matrix, preserving terminal records on replay."""
+        evaluation_id = entity_id
         # A malformed queue entry cannot establish which evaluation to update.
         queued_project = (
             self._positive_id(payload["project_id"], label="queued project") if "project_id" in payload else None
@@ -458,20 +463,29 @@ class JobProcessor:
             self._model_config_list(payload["model_configs"], label="queued model config")
             if "model_configs" in payload else None
         )
+        evaluation = self.db.get_evaluation(evaluation_id)
+        if not evaluation:
+            raise _StaleEvaluationJob(f"Evaluation {evaluation_id} not found")
+        if evaluation.get("status") in {"completed", "cancelled"}:
+            return {
+                "evaluation_id": evaluation_id,
+                "test_runs": len(evaluation.get("test_run_ids") or []),
+                "aggregate_metrics": evaluation.get("aggregate_metrics"),
+                "total_tokens": evaluation.get("total_tokens"),
+                "total_cost": evaluation.get("total_cost"),
+                "status": evaluation["status"],
+            }
+
+        test_runs: list[dict[str, Any]] = []
         try:
-            evaluation_id = entity_id
-            req_id = payload.get("request_id") or new_request_id()
             with log_context(
                 ps_component="job_processor",
                 ps_job_kind="evaluation",
-                request_id=req_id,
+                request_id=payload.get("request_id") or new_request_id(),
                 evaluation_id=evaluation_id,
-                prompt_id=queued_prompt,
+                prompt_id=queued_prompt if queued_prompt is not None else evaluation.get("prompt_id"),
                 job_id=payload.get("job_id"),
             ):
-                evaluation = self.db.get_evaluation(evaluation_id)
-                if not evaluation:
-                    raise _StaleEvaluationJob(f"Evaluation {evaluation_id} not found")
                 project_id = self._positive_id(evaluation.get("project_id"), label="project")
                 if queued_project is not None and queued_project != project_id:
                     raise _StaleEvaluationJob("Queued project does not match the persisted evaluation project")
@@ -481,10 +495,19 @@ class JobProcessor:
                 test_case_ids = self._positive_id_list(evaluation.get("test_case_ids"), label="test case")
                 if queued_cases is not None and queued_cases != test_case_ids:
                     raise _StaleEvaluationJob("Queued test case snapshot does not match the persisted evaluation")
-                model_configs = self._model_config_list(evaluation.get("model_configs"), label="model config")
-                if queued_models is not None and queued_models != model_configs:
+                persisted_model_configs = self._model_config_list(evaluation.get("model_configs"), label="model config")
+                if queued_models is not None and queued_models != persisted_model_configs:
                     raise _StaleEvaluationJob("Queued model config snapshot does not match the persisted evaluation")
-
+                if not test_case_ids:
+                    raise ValueError("Evaluation requires at least one test case")
+                # Normalize the whole snapshot before the first billable call.
+                model_configs = []
+                for selection in persisted_model_configs:
+                    if "provider" not in selection and "api_name" not in selection:
+                        selection["provider"] = "openai"
+                    model_configs.append(
+                        normalize_optimization_model_config(selection, allow_default=True, reject_sensitive=True)
+                    )
                 logger.info(
                     "PS evaluation.start evaluation_id={} prompt_id={} test_cases={} models={}",
                     evaluation_id,
@@ -496,6 +519,22 @@ class JobProcessor:
                 for test_case_id in test_case_ids:
                     self._require_test_case_in_project(test_case_id, project_id)
 
+                remaining = product(test_case_ids, model_configs)
+                saved_ids = self._positive_id_list(
+                    evaluation.get("test_run_ids") or [], label="test run"
+                )
+                # A failed attempt records a case-major prefix. Validate all of
+                # it before dispatch, and keep the original IDs if validation fails.
+                if len(saved_ids) > len(test_case_ids) * len(model_configs):
+                    raise ValueError("Evaluation has more runs than configured cases")
+                restored = []
+                for run_id in saved_ids:
+                    case_id, config = next(remaining)
+                    restored.append(self._load_evaluation_run(
+                        run_id, project_id, prompt_id, case_id, config
+                    ))
+                test_runs = restored
+
                 self.db.update_evaluation(
                     evaluation_id,
                     {
@@ -504,31 +543,24 @@ class JobProcessor:
                     },
                 )
 
-                # Process test cases
-                test_runs = []
-                total_tokens = 0
-                total_cost = 0.0
+                runtime = None
+                for test_case_id, model_config in remaining:
+                    if runtime is None and get_runtime is not None:
+                        runtime = await get_runtime()
+                    run = await self._execute_test_case(
+                        prompt_id, test_case_id, model_config, runtime=runtime
+                    )
+                    test_runs.append(run)
 
-                for test_case_id in test_case_ids:
-                    for model_config in model_configs:
-                        # Simulate test execution (would call actual LLM here)
-                        test_run = await self._execute_test_case(
-                            prompt_id, test_case_id, model_config
-                        )
-                        test_runs.append(test_run)
-                        total_tokens += test_run.get("tokens_used", 0)
-                        total_cost += test_run.get("cost_estimate", 0.0)
-
-                    # Add small delay to avoid rate limiting
-                    await asyncio.sleep(0.1)
-
-                # Calculate aggregate metrics
                 aggregate_metrics = self._calculate_aggregate_metrics(test_runs)
+                total_tokens = aggregate_metrics["total_tokens"]
+                total_cost = aggregate_metrics["total_cost"]
 
                 self.db.update_evaluation(
                     evaluation_id,
                     {
                         "status": "completed",
+                        "error_message": None,
                         "completed_at": datetime.now(timezone.utc),
                         "test_run_ids": [tr["id"] for tr in test_runs],
                         "aggregate_metrics": aggregate_metrics,
@@ -560,9 +592,9 @@ class JobProcessor:
             raise
         except Exception as e:
             logger.error(
-                "PS evaluation.error evaluation_id={} error={}",
+                "PS evaluation.error evaluation_id={} error_type={}",
                 entity_id,
-                e,
+                type(e).__name__,
             )
 
             # Update evaluation status to failed
@@ -571,99 +603,85 @@ class JobProcessor:
                 {
                     "status": "failed",
                     "error_message": "Prompt Studio evaluation job failed",
+                    **({"test_run_ids": [run["id"] for run in test_runs]} if test_runs else {}),
                     "completed_at": datetime.now(timezone.utc),
                 },
             )
 
             raise
 
-    async def _execute_test_case(self, prompt_id: int, test_case_id: int,
-                                 model_config: dict[str, Any]) -> dict[str, Any]:
-        """
-        Execute a single test case (simulation).
+    def _load_evaluation_run(
+        self, run_id: int, project_id: int, prompt_id: int, case_id: int, config: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Only reuse a measured result for the same case and model in this project."""
+        run = self.db.get_test_run(run_id)
+        params = config["parameters"]
+        if (
+            not run
+            or run.get("project_id") != project_id
+            or run.get("prompt_id") != prompt_id
+            or run.get("test_case_id") != case_id
+            or run.get("model_name") != config["model"]
+            or run.get("model_params") != {
+                "provider": config["provider"],
+                "temperature": float(params.get("temperature", 0.7)),
+                "max_tokens": int(params.get("max_tokens", 1000)),
+            }
+            or "aggregate_score" not in (run.get("scores") or {})
+            or run.get("execution_time_ms") is None
+            or run.get("error_message")
+        ):
+            raise ValueError("Stored test run does not match the evaluation snapshot")
+        return run
 
-        In production, this would call the actual LLM API.
-        """
-        import random
-        import uuid
+    async def _execute_test_case(
+        self,
+        prompt_id: int,
+        test_case_id: int,
+        model_config: dict[str, Any],
+        *,
+        runtime: ProviderCredentialRuntime | None,
+    ) -> dict[str, Any]:
+        """Run and persist exactly one case using the worker owner's provider scope."""
+        if runtime is None:
+            raise ValueError("Evaluation requires a provider credential runtime")
+        provider = model_config["provider"]
+        credentials = await runtime.resolve(provider, model=model_config["model"])
+        if provider_requires_api_key(provider) and not provider_auth_is_resolved(
+            provider,
+            api_key=credentials.api_key,
+            app_config=credentials.app_config,
+            credentials_resolved=credentials.credentials_resolved,
+        ):
+            raise ValueError("Provider credentials are unavailable")
 
-        # Simulate execution delay
-        await asyncio.sleep(random.uniform(0.5, 1.5))  # nosec B311 - simulated latency
+        async def mark_used() -> None:
+            if not await mark_provider_credential_used(runtime, credentials):
+                raise RuntimeError("Evaluation provider execution was not validated")
 
-        # Resolve both persisted resources before creating a dependent run.
-        test_case = self.test_manager.get_test_case(test_case_id)
-        if not test_case or test_case.get("deleted"):
-            raise ValueError(f"Test case {test_case_id} not found")
-        test_case_project_id = self._positive_id(
-            test_case.get("project_id"),
-            label="test case project",
-        )
-        self._require_prompt_in_project(prompt_id, test_case_project_id)
-
-        # Simulate test run result
-        test_run = {
-            "id": random.randint(1000, 9999),  # nosec B311 - simulated run number
-            "uuid": str(uuid.uuid4()),
-            "prompt_id": prompt_id,
-            "test_case_id": test_case_id,
-            "model_name": model_config.get("model", "gpt-3.5-turbo"),
-            "inputs": test_case["inputs"],
-            "outputs": {
-                "result": f"Simulated output for {test_case.get('name', 'test')}"
-            },
-            "expected_outputs": test_case.get("expected_outputs"),
-            "scores": {
-                "accuracy": random.uniform(0.7, 1.0),  # nosec B311 - simulated accuracy
-                "relevance": random.uniform(0.6, 1.0)  # nosec B311 - simulated relevance
-            },
-            "execution_time_ms": random.randint(100, 2000),  # nosec B311 - simulated duration
-            "tokens_used": random.randint(50, 500),  # nosec B311 - simulated token count
-            "cost_estimate": random.uniform(0.001, 0.01)  # nosec B311 - simulated cost
-        }
-
-        # Store test run in database
-        tc_project_id = test_case_project_id
-
-        persisted = self.db.create_test_run(
-            project_id=tc_project_id,
+        return await TestRunner(self.db).run_single_test(
             prompt_id=prompt_id,
             test_case_id=test_case_id,
-            model_name=test_run["model_name"],
-            model_params=model_config,
-            inputs=test_run["inputs"],
-            outputs=test_run["outputs"],
-            expected_outputs=test_run["expected_outputs"],
-            scores=test_run["scores"],
-            execution_time_ms=test_run["execution_time_ms"],
-            tokens_used=test_run["tokens_used"],
-            cost_estimate=test_run["cost_estimate"],
-            client_id=self.db.client_id,
+            model_config=model_config,
+            provider_credentials=credentials,
+            on_provider_success=mark_used,
+            strict_provider_errors=True,
         )
 
-        test_run["id"] = persisted.get("id", test_run.get("id"))
-        test_run["uuid"] = persisted.get("uuid", test_run.get("uuid"))
-
-        return test_run
-
-    def _calculate_aggregate_metrics(self, test_runs: list[dict[str, Any]]) -> dict[str, Any]:
-        """Calculate aggregate metrics from test runs."""
-        if not test_runs:
-            return {}
-
-        # Calculate averages
-        total_accuracy = sum(tr.get("scores", {}).get("accuracy", 0) for tr in test_runs)
-        total_relevance = sum(tr.get("scores", {}).get("relevance", 0) for tr in test_runs)
-
-        metrics = {
+    @staticmethod
+    def _calculate_aggregate_metrics(test_runs: list[dict[str, Any]]) -> dict[str, Any]:
+        """Exclude ungraded cases from the mean and leave incomplete usage unknown."""
+        scores = [run["scores"]["aggregate_score"] for run in test_runs]
+        graded = [score for score in scores if score is not None]
+        tokens = [run.get("tokens_used") for run in test_runs]
+        costs = [run.get("cost_estimate") for run in test_runs]
+        return {
             "total_runs": len(test_runs),
-            "avg_accuracy": total_accuracy / len(test_runs),
-            "avg_relevance": total_relevance / len(test_runs),
-            "avg_execution_time_ms": sum(tr.get("execution_time_ms", 0) for tr in test_runs) / len(test_runs),
-            "total_tokens": sum(tr.get("tokens_used", 0) for tr in test_runs),
-            "total_cost": sum(tr.get("cost_estimate", 0) for tr in test_runs)
+            "average_score": sum(graded) / len(graded) if graded else None,
+            "avg_execution_time_ms": sum(run["execution_time_ms"] for run in test_runs) / len(test_runs),
+            "total_tokens": sum(tokens) if None not in tokens else None,
+            "total_cost": sum(costs) if None not in costs else None,
         }
-
-        return metrics
 
     ####################################################################################################################
     # Optimization Jobs
@@ -682,6 +700,7 @@ class JobProcessor:
         holdout_attempt: tuple[int, str] | None = None,
         validate_holdout_lease: Callable[[], bool] | None = None,
         validate_holdout_access: Callable[[str], Awaitable[None]] | None = None,
+        job_cancelled: Callable[[], bool] | None = None,
         before_finalize: Callable[[], Awaitable[bool]] | None = None,
         before_completion: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
         on_completion_applied: Callable[[], None] | None = None,
@@ -734,20 +753,7 @@ class JobProcessor:
 
             optimization_status = str(optimization.get("status") or "").lower()
             if optimization_status == "cancelled":
-                final_metrics = optimization.get("final_metrics")
-                if isinstance(final_metrics, str):
-                    try:
-                        final_metrics = json.loads(final_metrics)
-                    except Exception:
-                        final_metrics = {}
-                if not isinstance(final_metrics, dict):
-                    final_metrics = {}
-
-                best_metric = (
-                    final_metrics.get("score")
-                    or final_metrics.get("accuracy")
-                    or final_metrics.get("best_metric")
-                )
+                best_metric = self._completed_optimization_result(optimization_id, optimization)["best_metric"]
                 logger.info(
                     "PS optimization.skip_cancelled optimization_id={} strategy={} status=cancelled",
                     optimization_id,
@@ -879,6 +885,8 @@ class JobProcessor:
                     engine_kwargs["holdout_attempt"] = holdout_attempt
                     engine_kwargs["validate_holdout_lease"] = validate_holdout_lease
                     engine_kwargs["validate_holdout_access"] = validate_holdout_access
+                if job_cancelled is not None:
+                    engine_kwargs["job_cancelled"] = job_cancelled
                 if before_finalize is not None:
                     engine_kwargs["before_finalize"] = before_finalize
                 if before_completion is not None:
@@ -942,7 +950,7 @@ class JobProcessor:
             measured = isinstance(metrics, dict) and isinstance(metrics.get("held_out"), dict)
             if manage_failure_status and not measured:
                 try:
-                    self.db.set_optimization_status(
+                    terminal = self.db.set_optimization_status(
                         optimization_id,
                         "failed",
                         error_message=(
@@ -952,6 +960,8 @@ class JobProcessor:
                         ),
                         mark_completed=True,
                     )
+                    if terminal and terminal.get("status") == "cancelled":
+                        return {"optimization_id": optimization_id, "status": "cancelled"}
                 except Exception as status_exc:  # noqa: BLE001
                     logger.warning(
                         "PS optimization.mark_failed_failed optimization_id={} error_type={}",
