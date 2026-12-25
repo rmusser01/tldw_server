@@ -927,6 +927,11 @@ async def test_fallback_refresh_bad_request_propagates_without_recording_fallbac
     )
 
     direct_stream_pm = _ProviderManager()
+    refund_calls: list[tuple[bool, bool]] = []
+
+    async def _record_refund(*, cancelled: bool = False, error: bool = False) -> None:
+        refund_calls.append((cancelled, error))
+
     direct_kwargs = _common_call_kwargs(
         client_id="direct-stream-bad-refresh",
         metrics=_Metrics(),
@@ -935,8 +940,10 @@ async def test_fallback_refresh_bad_request_propagates_without_recording_fallbac
         streaming=True,
     )
     direct_kwargs["queue_execution_enabled"] = False
+    direct_kwargs["rg_refund_cb"] = _record_refund
     with pytest.raises(ChatBadRequestError, match="Saved grammar could not be resolved"):
         await execute_streaming_call(**direct_kwargs)
+    assert refund_calls == [(False, True)]
     assert all(
         failed_provider != "openai"
         for failed_provider, _err in direct_stream_pm.failure_records
@@ -955,8 +962,55 @@ async def test_fallback_refresh_bad_request_propagates_without_recording_fallbac
         )
     )
     queued_wire = await _response_wire(queued_response)
-    assert queued_wire
+    from tldw_Server_API.app.core.Chat.completion_errors import _provider_credential_http_exception_for_code
+
+    assert isinstance(queue.errors["queued-stream-bad-refresh"], ChatBadRequestError)
+    assert _terminal_wire_code(queued_wire) == "invalid_provider_request"
+    assert _provider_credential_http_exception_for_code("invalid_provider_request").status_code == 400
     assert all(
         failed_provider != "openai"
         for failed_provider, _err in queued_pm.failure_records
     )
+
+
+@pytest.mark.asyncio
+async def test_upfront_fallback_selection_propagates_bad_request_without_503(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Upfront fallback selection must re-raise ChatBadRequestError instead of wrapping it as 503."""
+    from types import SimpleNamespace
+    from tldw_Server_API.app.core.Chat import completion_execution as _ce
+    from tldw_Server_API.app.core.exceptions import ChatBadRequestError
+
+    class _UnhealthyPrimaryManager:
+        circuit_breakers: dict[str, Any] = {}
+
+        def get_available_provider(self, exclude: list[str] | None = None) -> str:
+            assert "anthropic" in (exclude or [])
+            return "openai"
+
+    monkeypatch.setattr(_ce._provider_manager, "get_provider_manager", lambda: _UnhealthyPrimaryManager())
+    monkeypatch.setattr(_ce, "get_llm_provider_overrides_snapshot", lambda: {})
+
+    async def _bad_rebuild(_provider: str):
+        raise ChatBadRequestError(provider="openai", message="Saved grammar could not be resolved")
+
+    state = SimpleNamespace(
+        provider="anthropic",
+        selected_provider="anthropic",
+        model="claude-3-5-sonnet",
+        cleaned_args={"api_endpoint": "anthropic"},
+        allow_provider_fallback_for_request=True,
+        provider_manager=None,
+        rebuild_call_params_for_provider=_bad_rebuild,
+        override_error=None,
+        refreshed_args=None,
+        refreshed_model=None,
+    )
+
+    with pytest.raises(ChatBadRequestError, match="Saved grammar could not be resolved"):
+        await _ce._select_chat_provider_and_queue(
+            state,
+            None,
+            queue_requires_opt_in=True,
+        )

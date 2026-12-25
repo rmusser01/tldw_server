@@ -36,10 +36,7 @@ async def test_exemplar_worker_owns_an_operation_without_middleware() -> None:
 @pytest.mark.unit
 async def test_exemplar_worker_queued_cancellation_aborts_without_running() -> None:
     limiter = current_default_thread_limiter()
-    tokens = [object() for _ in range(int(limiter.total_tokens))]
-    for token in tokens:
-        await limiter.acquire_on_behalf_of(token)
-
+    acquired: list[object] = []
     ran = False
 
     def queued_work() -> str:
@@ -48,6 +45,10 @@ async def test_exemplar_worker_queued_cancellation_aborts_without_running() -> N
         return "done"
 
     try:
+        for _ in range(int(limiter.total_tokens)):
+            token = object()
+            await limiter.acquire_on_behalf_of(token)
+            acquired.append(token)
         task = asyncio.create_task(run_exemplar_worker(queued_work))
         await asyncio.sleep(0)
         assert not task.done()
@@ -57,7 +58,7 @@ async def test_exemplar_worker_queued_cancellation_aborts_without_running() -> N
             await asyncio.wait_for(task, timeout=1.0)
         assert ran is False
     finally:
-        for token in tokens:
+        for token in acquired:
             limiter.release_on_behalf_of(token)
     await asyncio.sleep(0.05)
     assert ran is False

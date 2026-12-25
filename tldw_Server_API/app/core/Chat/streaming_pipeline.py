@@ -1256,6 +1256,12 @@ async def run_streaming_call(cst: StreamCall) -> _responses.StreamingResponse:
                     )
                     _prepare_chat_fallback_request(cst, cst.fallback_provider, cst.refreshed_args)
                 except _exceptions.ChatBadRequestError:
+                    _emit_chat_run_first_completion_metric(
+                        cst.metrics,
+                        context=cst.run_first_metric_context,
+                        outcome="error",
+                    )
+                    await _maybe_refund_streaming_rg(cst.rg_refund_cb, cancelled=False, error=True)
                     raise
                 except _CHAT_NONCRITICAL_EXCEPTIONS as refresh_error:
                     cst.provider_manager.record_failure(
