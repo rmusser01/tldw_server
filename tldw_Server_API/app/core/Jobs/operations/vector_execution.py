@@ -221,7 +221,7 @@ def release_expired_vector_attempt(
     }
     if dry_run:
         with contextlib.closing(manager._connect()) as conn:
-            return manager._preview_resource_mutation(conn, **target)
+            return int(manager._preview_resource_mutation(conn, **target))
     with manager._vector_store() as store, manager._resource_mutation(
         store.executor, postgres=postgres, batch=True, **target
     ) as mutation:
