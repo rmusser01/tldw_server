@@ -72,7 +72,7 @@ exports[`StatsGrid > matches snapshot at viewport width 375 1`] = `
                 320 ms
               </div>
               <p
-                class="inline-flex items-center gap-1 text-xs text-emerald-600"
+                class="inline-flex items-center gap-1 text-xs text-emerald-700 dark:text-emerald-400"
               >
                 <svg
                   class="lucide lucide-arrow-down-right h-3.5 w-3.5"
@@ -142,7 +142,7 @@ exports[`StatsGrid > matches snapshot at viewport width 375 1`] = `
                 1.52%
               </div>
               <p
-                class="inline-flex items-center gap-1 text-xs text-emerald-600"
+                class="inline-flex items-center gap-1 text-xs text-emerald-700 dark:text-emerald-400"
               >
                 <svg
                   class="lucide lucide-arrow-down-right h-3.5 w-3.5"
@@ -235,7 +235,7 @@ exports[`StatsGrid > matches snapshot at viewport width 375 1`] = `
                 Ready 13, scheduled 3, processing 5, quarantined 4, failed unavailable
               </p>
               <p
-                class="inline-flex items-center gap-1 text-xs text-emerald-600"
+                class="inline-flex items-center gap-1 text-xs text-emerald-700 dark:text-emerald-400"
               >
                 <svg
                   class="lucide lucide-arrow-down-right h-3.5 w-3.5"
@@ -326,7 +326,7 @@ exports[`StatsGrid > matches snapshot at viewport width 375 1`] = `
                   role="progressbar"
                 >
                   <div
-                    class="h-2 rounded-full bg-green-500"
+                    class="h-2 rounded-full bg-emerald-600 dark:bg-emerald-400"
                     style="width: 25%;"
                   />
                 </div>
@@ -704,7 +704,7 @@ exports[`StatsGrid > matches snapshot at viewport width 375 1`] = `
                 $18.23
               </div>
               <p
-                class="inline-flex items-center gap-1 text-xs text-amber-600"
+                class="inline-flex items-center gap-1 text-xs text-amber-700 dark:text-amber-400"
               >
                 <svg
                   class="lucide lucide-arrow-up-right h-3.5 w-3.5"
@@ -915,7 +915,7 @@ exports[`StatsGrid > matches snapshot at viewport width 768 1`] = `
                 320 ms
               </div>
               <p
-                class="inline-flex items-center gap-1 text-xs text-emerald-600"
+                class="inline-flex items-center gap-1 text-xs text-emerald-700 dark:text-emerald-400"
               >
                 <svg
                   class="lucide lucide-arrow-down-right h-3.5 w-3.5"
@@ -985,7 +985,7 @@ exports[`StatsGrid > matches snapshot at viewport width 768 1`] = `
                 1.52%
               </div>
               <p
-                class="inline-flex items-center gap-1 text-xs text-emerald-600"
+                class="inline-flex items-center gap-1 text-xs text-emerald-700 dark:text-emerald-400"
               >
                 <svg
                   class="lucide lucide-arrow-down-right h-3.5 w-3.5"
@@ -1078,7 +1078,7 @@ exports[`StatsGrid > matches snapshot at viewport width 768 1`] = `
                 Ready 13, scheduled 3, processing 5, quarantined 4, failed unavailable
               </p>
               <p
-                class="inline-flex items-center gap-1 text-xs text-emerald-600"
+                class="inline-flex items-center gap-1 text-xs text-emerald-700 dark:text-emerald-400"
               >
                 <svg
                   class="lucide lucide-arrow-down-right h-3.5 w-3.5"
@@ -1169,7 +1169,7 @@ exports[`StatsGrid > matches snapshot at viewport width 768 1`] = `
                   role="progressbar"
                 >
                   <div
-                    class="h-2 rounded-full bg-green-500"
+                    class="h-2 rounded-full bg-emerald-600 dark:bg-emerald-400"
                     style="width: 25%;"
                   />
                 </div>
@@ -1547,7 +1547,7 @@ exports[`StatsGrid > matches snapshot at viewport width 768 1`] = `
                 $18.23
               </div>
               <p
-                class="inline-flex items-center gap-1 text-xs text-amber-600"
+                class="inline-flex items-center gap-1 text-xs text-amber-700 dark:text-amber-400"
               >
                 <svg
                   class="lucide lucide-arrow-up-right h-3.5 w-3.5"
@@ -1758,7 +1758,7 @@ exports[`StatsGrid > matches snapshot at viewport width 1280 1`] = `
                 320 ms
               </div>
               <p
-                class="inline-flex items-center gap-1 text-xs text-emerald-600"
+                class="inline-flex items-center gap-1 text-xs text-emerald-700 dark:text-emerald-400"
               >
                 <svg
                   class="lucide lucide-arrow-down-right h-3.5 w-3.5"
@@ -1828,7 +1828,7 @@ exports[`StatsGrid > matches snapshot at viewport width 1280 1`] = `
                 1.52%
               </div>
               <p
-                class="inline-flex items-center gap-1 text-xs text-emerald-600"
+                class="inline-flex items-center gap-1 text-xs text-emerald-700 dark:text-emerald-400"
               >
                 <svg
                   class="lucide lucide-arrow-down-right h-3.5 w-3.5"
@@ -1921,7 +1921,7 @@ exports[`StatsGrid > matches snapshot at viewport width 1280 1`] = `
                 Ready 13, scheduled 3, processing 5, quarantined 4, failed unavailable
               </p>
               <p
-                class="inline-flex items-center gap-1 text-xs text-emerald-600"
+                class="inline-flex items-center gap-1 text-xs text-emerald-700 dark:text-emerald-400"
               >
                 <svg
                   class="lucide lucide-arrow-down-right h-3.5 w-3.5"
@@ -2012,7 +2012,7 @@ exports[`StatsGrid > matches snapshot at viewport width 1280 1`] = `
                   role="progressbar"
                 >
                   <div
-                    class="h-2 rounded-full bg-green-500"
+                    class="h-2 rounded-full bg-emerald-600 dark:bg-emerald-400"
                     style="width: 25%;"
                   />
                 </div>
@@ -2390,7 +2390,7 @@ exports[`StatsGrid > matches snapshot at viewport width 1280 1`] = `
                 $18.23
               </div>
               <p
-                class="inline-flex items-center gap-1 text-xs text-amber-600"
+                class="inline-flex items-center gap-1 text-xs text-amber-700 dark:text-amber-400"
               >
                 <svg
                   class="lucide lucide-arrow-up-right h-3.5 w-3.5"

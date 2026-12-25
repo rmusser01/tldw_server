@@ -92,8 +92,17 @@ describe('StatsGrid', () => {
     const storageBar = within(liveOpsSection).getByRole('progressbar');
     expect(storageBar.className).toContain('bg-muted');
     expect(storageBar.className).not.toContain('bg-gray-200');
+    const storageFill = storageBar.firstElementChild as HTMLElement;
+    expect(storageFill.className).toContain('dark:bg-emerald-400');
+
+    const improvementTrend = within(liveOpsSection).getByText(/7\.2% down vs previous day/);
+    expect(improvementTrend.className).toContain('text-emerald-700');
+    expect(improvementTrend.className).toContain('dark:text-emerald-400');
 
     const inventorySection = screen.getByRole('region', { name: 'Platform Inventory' });
+    const regressionTrend = within(inventorySection).getByText(/13\.0% up vs previous day/);
+    expect(regressionTrend.className).toContain('text-amber-700');
+    expect(regressionTrend.className).toContain('dark:text-amber-400');
     expect(within(inventorySection).getByText('Total Users')).toBeInTheDocument();
     expect(within(inventorySection).getByText('Organizations')).toBeInTheDocument();
     expect(within(inventorySection).getByText('LLM Providers')).toBeInTheDocument();

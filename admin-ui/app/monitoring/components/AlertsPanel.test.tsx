@@ -210,4 +210,30 @@ describe('AlertsPanel', () => {
     expect(dismissButton.className).toContain('bg-destructive');
     expect(dismissButton.parentElement?.className).toContain('border-l');
   });
+
+  it('renders WCAG AA high-contrast light and dark classes on warning severity badges', () => {
+    render(
+      <AlertsPanel
+        alerts={[baseAlert]}
+        history={[]}
+        showSnoozed={false}
+        assignableUsers={[]}
+        loading={false}
+        onToggleShowSnoozed={vi.fn()}
+        onAcknowledge={vi.fn()}
+        onDismiss={vi.fn()}
+        onAssign={vi.fn()}
+        onSnooze={vi.fn()}
+        onEscalate={vi.fn()}
+        localActionsEnabled
+      />
+    );
+
+    const warningBadge = screen.getByText('Warning');
+    expect(warningBadge.className).not.toContain('bg-yellow-500');
+    expect(warningBadge.className).toContain('bg-amber-100');
+    expect(warningBadge.className).toContain('text-amber-900');
+    expect(warningBadge.className).toContain('dark:bg-amber-950');
+    expect(warningBadge.className).toContain('dark:text-amber-200');
+  });
 });

@@ -44,7 +44,14 @@ const getSeverityBadge = (severity: string) => {
     case 'error':
       return <Badge variant="destructive">Error</Badge>;
     case 'warning':
-      return <Badge className="bg-yellow-500">Warning</Badge>;
+      return (
+        <Badge
+          variant="outline"
+          className="border-amber-300 bg-amber-100 text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200"
+        >
+          Warning
+        </Badge>
+      );
     default:
       return <Badge variant="secondary">Info</Badge>;
   }

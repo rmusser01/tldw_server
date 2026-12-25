@@ -35,7 +35,7 @@ export default function MonitoringPageHeader({
   return (
     <div className="mb-8 flex items-center justify-between">
       <div>
-        <h1 className="text-3xl font-bold">Monitoring</h1>
+        <h1 className="text-2xl font-semibold tracking-tight">Monitoring</h1>
         <p className="text-muted-foreground">System health, metrics, and alerts</p>
       </div>
       <div className="flex items-center gap-4">

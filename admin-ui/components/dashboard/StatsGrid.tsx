@@ -84,7 +84,7 @@ const TrendBadge = ({
   const trendText = formatTrendValue(trend);
 
   return (
-    <p className={`inline-flex items-center gap-1 text-xs ${isImprovement ? 'text-emerald-600' : 'text-amber-600'}`}>
+    <p className={`inline-flex items-center gap-1 text-xs ${isImprovement ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'}`}>
       <Icon className="h-3.5 w-3.5" />
       {trendText} {directionLabel} vs {label}
     </p>
@@ -277,8 +277,8 @@ export const StatsGrid = ({
                   >
                     <div
                       className={`h-2 rounded-full ${
-                        storagePercentage > 90 ? 'bg-red-500'
-                          : storagePercentage > 70 ? 'bg-yellow-500' : 'bg-green-500'
+                        storagePercentage > 90 ? 'bg-red-600 dark:bg-red-400'
+                          : storagePercentage > 70 ? 'bg-amber-700 dark:bg-amber-400' : 'bg-emerald-600 dark:bg-emerald-400'
                       }`}
                       style={{ width: `${storagePercentage}%` }}
                     />

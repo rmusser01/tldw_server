@@ -42,6 +42,21 @@ exports[`dark mode contrast tokens > keeps dark mode token values stable 1`] = `
     84,
     45,
   ],
+  "chart-3": [
+    32,
+    95,
+    58,
+  ],
+  "chart-4": [
+    271,
+    81,
+    72,
+  ],
+  "chart-5": [
+    0,
+    84,
+    66,
+  ],
   "destructive": [
     0,
     62.8,
@@ -96,6 +111,66 @@ exports[`dark mode contrast tokens > keeps dark mode token values stable 1`] = `
     210,
     40,
     98,
+  ],
+  "success": [
+    152,
+    69,
+    52,
+  ],
+  "success-border": [
+    152,
+    55,
+    38,
+  ],
+  "success-foreground": [
+    222.2,
+    84,
+    4.9,
+  ],
+  "success-surface": [
+    152,
+    48,
+    13,
+  ],
+  "uncertain": [
+    215,
+    25,
+    68,
+  ],
+  "uncertain-border": [
+    215,
+    25,
+    48,
+  ],
+  "uncertain-foreground": [
+    222.2,
+    84,
+    4.9,
+  ],
+  "uncertain-surface": [
+    217,
+    30,
+    16,
+  ],
+  "warning": [
+    38,
+    92,
+    56,
+  ],
+  "warning-border": [
+    38,
+    70,
+    42,
+  ],
+  "warning-foreground": [
+    222.2,
+    84,
+    4.9,
+  ],
+  "warning-surface": [
+    35,
+    55,
+    14,
   ],
 }
 `;

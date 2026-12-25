@@ -219,4 +219,43 @@ describe('ActivitySection', () => {
       expect(el.dataset.fill ?? '').not.toContain('#');
     }
   });
+
+  it('uses WCAG AA light and dark contrast classes on healthy and degraded subsystem badges', () => {
+    const systemHealth: DashboardSystemHealth = {
+      api: { status: 'healthy', checkedAt: '2026-02-17T10:00:00.000Z' },
+      database: { status: 'degraded', checkedAt: '2026-02-17T10:00:01.000Z' },
+      llm: { status: 'down', checkedAt: '2026-02-17T10:00:02.000Z' },
+      rag: { status: 'unknown', checkedAt: '2026-02-17T10:00:03.000Z' },
+      tts: { status: 'healthy', checkedAt: '2026-02-17T10:00:04.000Z' },
+      stt: { status: 'healthy', checkedAt: '2026-02-17T10:00:05.000Z' },
+      embeddings: { status: 'healthy', checkedAt: '2026-02-17T10:00:06.000Z' },
+      cache: { status: 'healthy', checkedAt: '2026-02-17T10:00:07.000Z' },
+      jobQueue: { status: 'healthy', checkedAt: '2026-02-17T10:00:08.000Z' },
+    };
+
+    render(
+      <ActivitySection
+        activityChartData={activityData}
+        systemHealth={systemHealth}
+        activityRange="7d"
+        onActivityRangeChange={vi.fn()}
+      />
+    );
+
+    const healthyBadges = screen.getAllByText('Healthy');
+    for (const badge of healthyBadges) {
+      expect(badge.className).not.toContain('bg-green-500');
+      expect(badge.className).toContain('bg-emerald-100');
+      expect(badge.className).toContain('text-emerald-900');
+      expect(badge.className).toContain('dark:bg-emerald-950');
+      expect(badge.className).toContain('dark:text-emerald-200');
+    }
+
+    const degradedBadge = screen.getByText('Degraded');
+    expect(degradedBadge.className).not.toContain('bg-yellow-500');
+    expect(degradedBadge.className).toContain('bg-amber-100');
+    expect(degradedBadge.className).toContain('text-amber-900');
+    expect(degradedBadge.className).toContain('dark:bg-amber-950');
+    expect(degradedBadge.className).toContain('dark:text-amber-200');
+  });
 });

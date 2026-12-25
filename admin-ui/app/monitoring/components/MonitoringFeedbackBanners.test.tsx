@@ -41,4 +41,25 @@ describe('MonitoringFeedbackBanners', () => {
     expect(screen.queryByText('Watchlist created')).not.toBeInTheDocument();
     expect(screen.queryByText(/require attention$/)).not.toBeInTheDocument();
   });
+
+  it('applies dark-mode surface, border, and text contrast classes to feedback banners', () => {
+    render(
+      <MonitoringFeedbackBanners
+        error="Metrics request failed"
+        success="Watchlist created"
+        activeAlertsCount={1}
+      />
+    );
+
+    const successText = screen.getByText('Watchlist created');
+    const successAlert = successText.closest('[role="alert"]');
+    expect(successAlert?.className).toContain('dark:bg-emerald-950/60');
+    expect(successAlert?.className).toContain('dark:border-emerald-800');
+    expect(successText.className).toContain('text-emerald-900');
+    expect(successText.className).toContain('dark:text-emerald-200');
+
+    const errorAlert = screen.getByText('Metrics request failed').closest('[role="alert"]');
+    expect(errorAlert?.className).toContain('dark:bg-red-950/60');
+    expect(errorAlert?.className).toContain('dark:text-red-200');
+  });
 });

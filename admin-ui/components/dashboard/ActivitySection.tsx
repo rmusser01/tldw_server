@@ -57,11 +57,11 @@ type ActivitySectionProps = {
 const getHealthIcon = (status: DashboardHealthStatus) => {
   switch (status) {
     case 'healthy':
-      return <CheckCircle className="h-4 w-4 text-green-500" aria-hidden="true" />;
+      return <CheckCircle className="h-4 w-4 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />;
     case 'degraded':
-      return <AlertTriangle className="h-4 w-4 text-yellow-500" aria-hidden="true" />;
+      return <AlertTriangle className="h-4 w-4 text-amber-700 dark:text-amber-400" aria-hidden="true" />;
     case 'down':
-      return <AlertTriangle className="h-4 w-4 text-red-500" aria-hidden="true" />;
+      return <AlertTriangle className="h-4 w-4 text-red-700 dark:text-red-400" aria-hidden="true" />;
     default:
       return <Clock className="h-4 w-4 text-muted-foreground" aria-hidden="true" />;
   }
@@ -70,9 +70,25 @@ const getHealthIcon = (status: DashboardHealthStatus) => {
 const getHealthBadge = (status: DashboardHealthStatus) => {
   switch (status) {
     case 'healthy':
-      return <Badge className="bg-green-500" role="status">Healthy</Badge>;
+      return (
+        <Badge
+          variant="outline"
+          className="border-emerald-300 bg-emerald-100 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-200"
+          role="status"
+        >
+          Healthy
+        </Badge>
+      );
     case 'degraded':
-      return <Badge className="bg-yellow-500" role="status">Degraded</Badge>;
+      return (
+        <Badge
+          variant="outline"
+          className="border-amber-300 bg-amber-100 text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200"
+          role="status"
+        >
+          Degraded
+        </Badge>
+      );
     case 'down':
       return <Badge variant="destructive" role="status">Down</Badge>;
     default:
@@ -200,7 +216,7 @@ export const ActivitySection = ({
             className="text-xs"
             title={hasCostData ? 'Toggle cost overlay' : 'Cost time-series not available'}
           >
-            <DollarSign className="h-3 w-3 mr-1.5 text-emerald-600" />
+            <DollarSign className="h-3 w-3 mr-1.5 text-emerald-700 dark:text-emerald-400" />
             Cost
           </Button>
         </div>
