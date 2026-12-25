@@ -141,20 +141,33 @@ def test_explicit_recreation_keeps_previous_files_and_restores_on_failure(runtim
     assert yaml.safe_load(config.read_text())["providers"]["omnivoice"]["enabled"]
 
 
-def test_recreate_with_skip_install_fails_fast_without_moving_venv(runtime):
+def test_recreate_with_skip_install_fails_fast_without_moving_venv(runtime, monkeypatch):
     layout, config, _, module, args = runtime
+    clone_called = False
+
+    def _fail_clone(*_a, **_kw):
+        nonlocal clone_called
+        clone_called = True
+        pytest.fail("clone_repository should not run for --recreate-venv --skip-install")
+
+    monkeypatch.setattr(installer, "clone_repository", _fail_clone)
     with pytest.raises(SystemExit, match="cannot be combined with --skip-install"):
-        installer.main([*args, "--skip-clone", "--recreate-venv"])
+        installer.main([*args, "--recreate-venv"])
+    assert not clone_called
     assert module.exists()
     assert not list(layout.runtime_base.glob(".omnivoice-backup-*"))
     assert config.read_text() == _CONFIG
 
 
 def test_recreate_handles_corrupted_non_utf8_pyvenv_cfg(runtime):
-    layout, config, _, _, args = runtime
+    layout, config, source, _, args = runtime
+    args.remove("--skip-install")
+    (source / "omnivoice").mkdir(parents=True)
+    (source / "omnivoice/__init__.py").touch()
+    (source / "pyproject.toml").touch()
     (layout.venv_dir / "pyvenv.cfg").write_bytes(b"\xff\xfe\x00invalid")
     with pytest.raises(SystemExit, match="unrecognized"):
-        installer.main([*args, "--skip-clone", "--recreate-venv"])
+        installer.main([*args, "--recreate-venv"])
     assert config.read_text() == _CONFIG
 
 
@@ -165,15 +178,52 @@ def test_install_rejects_existing_venv_missing_pip(runtime):
     (source / "omnivoice/__init__.py").touch()
     (source / "pyproject.toml").touch()
     (module.parent / "pip.py").unlink()
-    with pytest.raises(SystemExit, match="--recreate-venv"):
+    with pytest.raises(SystemExit, match="interpreter or pip.*--recreate-venv"):
         installer.main(args)
     assert config.read_text() == _CONFIG
+
+
+def test_create_virtualenv_missing_pyvenv_cfg_gives_manual_removal_guidance(tmp_path):
+    broken_dir = tmp_path / ".venv"
+    broken_dir.mkdir()
+    with pytest.raises(SystemExit, match="Repair or remove the directory manually"):
+        installer.create_virtualenv(broken_dir)
+
+
+def test_preserve_virtualenv_cleans_backup_on_initial_rename_error_and_preserves_original_error_on_rollback_failure(
+    runtime, monkeypatch
+):
+    layout, _, _, _, _ = runtime
+    orig_rename = Path.rename
+
+    def _fail_first_rename(self: Path, target: Path):
+        if self == layout.venv_dir:
+            raise OSError("locked by process")
+        return orig_rename(self, target)
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "rename", _fail_first_rename)
+        with pytest.raises(OSError, match="locked by process"):
+            with installer._preserve_virtualenv(layout.venv_dir, recreate=True):
+                pass
+    assert not list(layout.runtime_base.glob(".omnivoice-backup-*"))
+
+    def _fail_restore_rename(self: Path, target: Path):
+        if target == layout.venv_dir:
+            raise OSError("restore denied")
+        return orig_rename(self, target)
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "rename", _fail_restore_rename)
+        with pytest.raises(RuntimeError, match="original provisioning error"):
+            with installer._preserve_virtualenv(layout.venv_dir, recreate=True):
+                raise RuntimeError("original provisioning error")
 
 
 def test_supervisor_normalizes_out_of_repo_relative_python_path(runtime, tmp_path):
     from tldw_Server_API.app.core.TTS.adapters.omnivoice_sidecar_supervisor import OmniVoiceSidecarSupervisor
 
-    layout, config, _, _, args = runtime
+    layout, _, _, _, _ = runtime
     nested_repo = tmp_path / "repo"
     nested_repo.mkdir()
     rel = os.path.relpath(layout.interpreter_path, nested_repo)
@@ -185,7 +235,11 @@ def test_supervisor_normalizes_out_of_repo_relative_python_path(runtime, tmp_pat
 
 @pytest.mark.parametrize("linked", [False, True])
 def test_recreate_refuses_unrelated_directory_or_link(runtime, linked):
-    layout, config, _, _, args = runtime
+    layout, config, source, _, args = runtime
+    args.remove("--skip-install")
+    (source / "omnivoice").mkdir(parents=True)
+    (source / "omnivoice/__init__.py").touch()
+    (source / "pyproject.toml").touch()
     original = layout.runtime_base / "original"
     layout.venv_dir.rename(original)
     if linked:
@@ -194,7 +248,7 @@ def test_recreate_refuses_unrelated_directory_or_link(runtime, linked):
         layout.venv_dir.mkdir()
         (layout.venv_dir / "unrelated").touch()
     with pytest.raises(SystemExit):
-        installer.main([*args, "--skip-clone", "--recreate-venv"])
+        installer.main([*args, "--recreate-venv"])
     assert config.read_text() == _CONFIG
     assert (original / "pyvenv.cfg").is_file()
     assert layout.venv_dir.is_symlink() if linked else (layout.venv_dir / "unrelated").exists()
@@ -247,10 +301,12 @@ def test_incomplete_interpreter_cannot_run_install_commands(runtime):
 
 def test_recreate_refuses_linked_runtime_root_before_writing_to_it(runtime, monkeypatch):
     layout, config, _, _, args = runtime
+    args.remove("--skip-install")
     original = layout.runtime_base.rename(layout.runtime_base.with_name("other-runtime"))
     layout.runtime_base.symlink_to(original, target_is_directory=True)
+    monkeypatch.setattr(installer, "clone_repository", lambda *_a, **_kw: pytest.fail("should not clone"))
     monkeypatch.setattr(installer, "create_virtualenv", _stage)
     with pytest.raises(SystemExit, match="linked"):
-        installer.main([*args, "--skip-clone", "--recreate-venv"])
+        installer.main([*args, "--recreate-venv"])
     assert not (original / "logs").exists()
     assert config.read_text() == _CONFIG

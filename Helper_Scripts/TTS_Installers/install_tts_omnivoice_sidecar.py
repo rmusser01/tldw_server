@@ -181,7 +181,11 @@ if not callable(getattr(OmniVoice, "from_pretrained", None)):
             if lines:
                 detail = f": {lines[-1][:200]}"
         logger.warning("OmniVoice interpreter check failed at {} ({}){}", interpreter, type(exc).__name__, detail)
-    check = "interpreter or OmniVoice dependency imports" if check_packages else "interpreter"
+    check = (
+        "interpreter or OmniVoice dependency imports"
+        if check_packages
+        else ("interpreter or pip" if check_pip else "interpreter")
+    )
     return f"failed {check} at {interpreter}"
 
 
@@ -496,15 +500,11 @@ def _ensure_unlinked_runtime_paths(venv_dir: Path) -> None:
 
 
 @contextmanager
-def _preserve_virtualenv(venv_dir: Path, *, recreate: bool, require_install: bool = False) -> Iterator[None]:
+def _preserve_virtualenv(venv_dir: Path, *, recreate: bool) -> Iterator[None]:
     """Move only a recognized venv aside and restore it if provisioning fails."""
     if recreate:
         _ensure_unlinked_runtime_paths(venv_dir)
     if not recreate or not os.path.lexists(venv_dir):
-        if recreate and require_install:
-            raise SystemExit(
-                "--recreate-venv requires an installable source checkout and cannot be combined with --skip-install."
-            )
         yield
         return
     marker = venv_dir / "pyvenv.cfg"
@@ -514,10 +514,6 @@ def _preserve_virtualenv(venv_dir: Path, *, recreate: bool, require_install: boo
         marker_text = ""
     if venv_dir.name != ".venv" or not re.search(r"(?m)^home\s*=\s*\S", marker_text):
         raise SystemExit(f"Refusing to replace an unrecognized virtual environment at {venv_dir}")
-    if require_install:
-        raise SystemExit(
-            "--recreate-venv requires an installable source checkout and cannot be combined with --skip-install."
-        )
 
     backup = Path(tempfile.mkdtemp(prefix=".omnivoice-backup-", dir=venv_dir.parent))
     try:
@@ -642,6 +638,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     layout = build_runtime_layout(runtime_base, repo_root=repo_root)
     if args.recreate_venv:
         _ensure_unlinked_runtime_paths(layout.venv_dir)
+        if args.skip_install:
+            raise SystemExit(
+                "--recreate-venv requires an installable source checkout and cannot be combined with --skip-install."
+            )
     if not args.skip_clone and not source_checkout.exists():
         _ensure_prerequisites()
         clone_repository(args.repo_url, source_checkout)
@@ -649,9 +649,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         _validate_source_checkout(source_checkout)
 
     install = not args.skip_install and source_checkout.is_dir()
-    with _preserve_virtualenv(layout.venv_dir, recreate=args.recreate_venv, require_install=not install):
+    if args.recreate_venv and not install:
+        raise SystemExit(
+            "--recreate-venv requires an installable source checkout and cannot be combined with --skip-install."
+        )
+    with _preserve_virtualenv(layout.venv_dir, recreate=args.recreate_venv):
         create_runtime_layout(layout)
-        if install or args.recreate_venv:
+        if install:
             create_virtualenv(layout.venv_dir)
         if install:
             install_sidecar_runtime(
