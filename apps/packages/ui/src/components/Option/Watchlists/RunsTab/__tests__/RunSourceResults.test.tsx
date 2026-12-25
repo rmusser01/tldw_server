@@ -88,4 +88,20 @@ describe("RunSourceResults", () => {
     expect(within(row).getByText("Unknown feed")).toBeInTheDocument()
     expect(within(row).queryByRole("button")).not.toBeInTheDocument()
   })
+
+  it("falls back to sourceNamesById and shows Resumed badge for optimistically resumed feeds", () => {
+    render(
+      <RunSourceResults
+        statuses={[{ source_id: 42, status: "paused:429", error: "Paused", items_found: 0, items_ingested: 0 }]}
+        sourceNamesById={{ 42: "ArXiv Security Feed" }}
+        resumedSourceIds={[42]}
+        onEditSource={vi.fn()}
+        onResumeSource={vi.fn()}
+      />
+    )
+    const [row] = screen.getAllByRole("row").slice(1)
+    expect(within(row).getByText("ArXiv Security Feed")).toBeInTheDocument()
+    expect(within(row).getByText("Resumed")).toBeInTheDocument()
+    expect(within(row).queryByRole("button", { name: /Resume feed/i })).not.toBeInTheDocument()
+  })
 })

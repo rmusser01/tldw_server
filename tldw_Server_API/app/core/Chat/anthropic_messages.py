@@ -11,6 +11,7 @@ from tldw_Server_API.app.core.Chat.streaming_utils import (
     MAX_TOOL_ARGUMENT_LENGTH,
     MAX_TOOL_CALL_INDEX,
     invoke_stream_close_bounded,
+    is_empty_choices_usage_chunk,
     normalize_provider_stream_error,
     provider_result_contains_error,
 )
@@ -443,6 +444,20 @@ def _openai_stream_payload_has_structural_error(data: dict[str, Any]) -> bool:
     return False
 
 
+def _merge_stream_usage(final_usage: dict[str, int], usage: Any) -> bool:
+    """Apply cumulative counts from an inline or trailing provider usage object."""
+    if not isinstance(usage, dict):
+        return False
+    for source, target in (("prompt_tokens", "input_tokens"), ("completion_tokens", "output_tokens")):
+        if source not in usage:
+            continue
+        value = usage[source]
+        if type(value) is not int or value < 0:
+            return False
+        final_usage[target] = value
+    return True
+
+
 async def openai_stream_to_anthropic(
     stream: Any,
     *,
@@ -538,8 +553,8 @@ async def openai_stream_to_anthropic(
             )
         return events
 
-    def valid_usage_count(value: Any) -> bool:
-        return type(value) is int and value >= 0
+    stop_reason: str | None = None
+    tool_events: list[str] | None = None
 
     try:
         async for raw_line in _aiter_lines(stream):
@@ -554,6 +569,13 @@ async def openai_stream_to_anthropic(
             if _openai_stream_payload_has_structural_error(data):
                 yield _openai_error_to_anthropic_event(data)
                 return
+
+            # A finished choice may be followed by cumulative usage before DONE or EOF.
+            if stop_reason is not None and is_empty_choices_usage_chunk(data):
+                if not _merge_stream_usage(final_usage, data["usage"]):
+                    yield _openai_error_to_anthropic_event({})
+                    return
+                continue
 
             choices = data.get("choices")
             if (
@@ -578,6 +600,10 @@ async def openai_stream_to_anthropic(
             ):
                 yield _openai_error_to_anthropic_event({})
                 return
+
+            if stop_reason is not None:
+                # Later choices cannot reopen a completed message or change its stop reason.
+                continue
 
             if not message_started:
                 message_started = True
@@ -753,32 +779,18 @@ async def openai_stream_to_anthropic(
                             state["buffer"] += args
 
             usage = data.get("usage")
-            if isinstance(usage, dict):
-                prompt_tokens = usage.get("prompt_tokens")
-                completion_tokens = usage.get("completion_tokens")
-                if "prompt_tokens" in usage and not valid_usage_count(prompt_tokens):
-                    yield _openai_error_to_anthropic_event({})
-                    return
-                if "completion_tokens" in usage and not valid_usage_count(
-                    completion_tokens
-                ):
-                    yield _openai_error_to_anthropic_event({})
-                    return
-                if valid_usage_count(prompt_tokens):
-                    final_usage["input_tokens"] = prompt_tokens
-                if valid_usage_count(completion_tokens):
-                    final_usage["output_tokens"] = completion_tokens
-            elif usage is not None:
+            if usage is not None and not _merge_stream_usage(final_usage, usage):
                 yield _openai_error_to_anthropic_event({})
                 return
 
             if finish_reason:
                 stop_reason = _finish_reason_to_stop_reason(finish_reason)
                 has_tools = bool(tool_states)
-                if stop_reason is None or (
-                    has_tools
-                    and stop_reason not in {"max_tokens", "tool_use"}
-                ) or (not has_tools and stop_reason == "tool_use"):
+                if (
+                    stop_reason is None
+                    or (has_tools and stop_reason not in {"max_tokens", "tool_use"})
+                    or (not has_tools and stop_reason == "tool_use")
+                ):
                     yield _openai_error_to_anthropic_event({})
                     return
                 tool_events = finalized_tool_events(
@@ -788,27 +800,25 @@ async def openai_stream_to_anthropic(
                 if tool_events is None:
                     yield _openai_error_to_anthropic_event({})
                     return
-                for idx in list(open_blocks):
-                    yield _sse_event(
-                        "content_block_stop",
-                        {"index": idx},
-                    )
-                open_blocks.clear()
-                for event in tool_events:
-                    yield event
-                yield _sse_event(
-                    "message_delta",
-                    {
-                        "delta": {
-                            "stop_reason": stop_reason,
-                            "stop_sequence": None,
-                        },
-                        "usage": dict(final_usage),
-                    },
-                )
-                yield _sse_event("message_stop", {})
-                return
+                # Complete inline counts are authoritative. Avoid exhausting the source
+                # before the caller has processed this terminal and marked credentials.
+                if usage is not None and "prompt_tokens" in usage and "completion_tokens" in usage:
+                    break
 
-        yield _openai_error_to_anthropic_event({})
+        if stop_reason is None or tool_events is None:
+            yield _openai_error_to_anthropic_event({})
+            return
+        for idx in open_blocks:
+            yield _sse_event("content_block_stop", {"index": idx})
+        for event in tool_events:
+            yield event
+        yield _sse_event(
+            "message_delta",
+            {
+                "delta": {"stop_reason": stop_reason, "stop_sequence": None},
+                "usage": dict(final_usage),
+            },
+        )
+        yield _sse_event("message_stop", {})
     finally:
         await _maybe_close_stream(stream)

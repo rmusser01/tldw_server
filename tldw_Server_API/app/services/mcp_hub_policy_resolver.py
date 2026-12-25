@@ -516,15 +516,13 @@ class McpHubPolicyResolver:
             return self._disabled_policy()
 
         authored_policy_document = deepcopy(merged_policy_document)
-        allow_capability_resolution = await self.capability_resolution_service.resolve_capabilities(
-            capability_names=_as_str_list(authored_policy_document.get("capabilities")),
+        (
+            allow_capability_resolution,
+            deny_capability_resolution,
+        ) = await self.capability_resolution_service.resolve_policy_capabilities(
+            allow=_as_str_list(authored_policy_document.get("capabilities")),
+            deny=_as_str_list(authored_policy_document.get("denied_capabilities")),
             metadata=metadata_map,
-            resolution_intent="allow",
-        )
-        deny_capability_resolution = await self.capability_resolution_service.resolve_capabilities(
-            capability_names=_as_str_list(authored_policy_document.get("denied_capabilities")),
-            metadata=metadata_map,
-            resolution_intent="deny",
         )
         resolved_policy_document = _merge_resolved_policy_documents(
             authored_policy_document,
