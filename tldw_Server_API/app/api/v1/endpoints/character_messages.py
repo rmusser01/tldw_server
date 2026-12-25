@@ -564,8 +564,10 @@ async def save_character_alternative(
     await limiter.check_message_send_rate(user.id)
     scope = ConversationScopeParams()
     _verify_conversation_access(db, chat_id, user.id, scope)
-    if chat_request.document or _active_message_sync_service(user, scope) is not None:
-        raise HTTPException(409, detail="Alternatives require a personal character chat without Sync v2.")
+    if chat_request.document:
+        raise HTTPException(409, detail={"code": "document_alternatives_unsupported"})
+    if _active_message_sync_service(user, scope) is not None:
+        raise HTTPException(409, detail={"code": "sync_v2_alternatives_unsupported"})
     try:
         receipt: dict[str, Any] = await run_in_threadpool(
             db.message_store.add_character_alternative,

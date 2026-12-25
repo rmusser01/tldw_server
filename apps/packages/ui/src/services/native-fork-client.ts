@@ -42,6 +42,8 @@ export type NativeForkCapabilitiesV1 = {
   character_snapshot: boolean
   fork_of_fork: boolean
   temporary_fork_promotion: boolean
+  /** False while Sync refuses saved alternatives. Older servers omit it. */
+  character_alternatives?: boolean
   supported_fidelities: Array<"strict" | "allow_unavailable">
 }
 

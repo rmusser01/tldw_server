@@ -13,6 +13,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.concurrency import run_in_threadpool
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import (
@@ -36,6 +37,8 @@ from tldw_Server_API.app.core.DB_Management.chacha.native_fork_store import (
     NativeForkStoreError,
 )
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.notes_deletion_ledger import LedgerUnavailable
+from tldw_Server_API.app.core.Sync.v2.server_origin import get_active_server_origin_sync_service_for_user
 
 router = APIRouter(prefix="/chat/native-forks", tags=["chat-native-forks"])
 
@@ -120,6 +123,11 @@ async def get_native_fork_capabilities(
     current_user: User = Depends(get_request_user),
 ) -> dict[str, Any]:
     """Advertise ADR-050 H2 public native-fork protocol capabilities for the authenticated owner."""
+    try:
+        sync_active = await run_in_threadpool(get_active_server_origin_sync_service_for_user, str(current_user.id))
+    except LedgerUnavailable:
+        # The save itself would be refused here too. Forking does not depend on Sync enrollment.
+        sync_active = True
     return {
         "protocol": "native_atomic_v1",
         "projection_version": "native-fork-v1",
@@ -129,6 +137,7 @@ async def get_native_fork_capabilities(
         "fork_of_fork": True,
         "temporary_fork_promotion": True,
         "supported_fidelities": ["strict", "allow_unavailable"],
+        "character_alternatives": not sync_active,
     }
 
 

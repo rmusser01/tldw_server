@@ -528,7 +528,8 @@
     "workspacePlayground": "Multi-model compare",
     "insertSavedPrompt": "Insert saved prompt…",
     "buildFromRecipe": "Build from recipe…",
-    "insertSavedPromptHint": "/prompt"
+    "insertSavedPromptHint": "/prompt",
+    "guidedRewrite": "Guided rewrite"
   },
   "composer": {
     "webSearchFailedTitle": "Web search failed",
@@ -2156,5 +2157,32 @@
     "retry": "Retry with search",
     "interactiveFallback": "Asked for an interactive view; this answer is plain text.",
     "regenerateBlocked": "Turn web search off to regenerate. Regenerating can't search the web."
+  },
+  "guidedRewrite": {
+    "incomplete": "Could not get a complete, different version. Your original is unchanged. Try another direction.",
+    "requestFailed": "The model request failed. Your original is unchanged.",
+    "saveUnconfirmed": "Could not confirm the save. Retry to check the same alternative, or reopen the chat before starting another rewrite.",
+    "savedNotOpened": "The alternative was saved. Reopen the chat to select it from the response arrows.",
+    "chatChanged": "The active chat changed. Reopen the message to start a new review.",
+    "syncUnsupported": "The alternative was not saved. Rewrites are unavailable while Sync is active for your chats. Copy the text if you want to keep it.",
+    "saveNotAllowed": "The alternative was not saved. This chat has reached its message limit, or your account cannot change it. Copy the text if you want to keep it.",
+    "saveStale": "The alternative was not saved. This chat or message has changed. Copy the text if you want to keep it, then reopen the chat.",
+    "model": "Model:",
+    "greetingScope": "It receives only this greeting and your direction. Later turns stay with the original.",
+    "replyScope": "It receives only this reply and your direction. Later turns stay with the original.",
+    "chooseModel": "Choose a chat model before requesting a rewrite.",
+    "original": "Original",
+    "alternative": "Alternative",
+    "direction": "Direction",
+    "directionExample": "Keep the warning, but make the captain sound reluctant.",
+    "saving": "Saving alternative…",
+    "previewing": "Preparing preview…",
+    "continueNotice": "After you save, this chat continues from the alternative. The original stays available from the response arrows. To continue the original instead, open its latest message and choose New Branch.",
+    "tryAgain": "Try again",
+    "preview": "Preview rewrite",
+    "retrySave": "Retry save",
+    "save": "Save and use alternative",
+    "chooseSpecificModel": "Select a specific chat model and provider before rewriting.",
+    "replyChanged": "The selected reply changed. Open it again to start a rewrite."
   }
 }

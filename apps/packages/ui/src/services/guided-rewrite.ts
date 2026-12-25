@@ -1,7 +1,9 @@
 import type { HistorySelectionController } from "@/hooks/chat/useHistorySelection"
+import { removeReasoning } from "@/libs/reasoning"
 import { bgRequest } from "@/services/background-proxy"
 import { finalizeHistorySelection, prepareHistoryContext } from "@/services/chat-history-selection"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
+import { getStructuredApiErrorCode } from "@/services/tldw/api-error"
 import { requestScopeFields } from "@/services/tldw/domains/service-prompts"
 
 export type RewriteModel = { model: string; provider?: string }
@@ -40,7 +42,7 @@ export function rewriteTargets(history: History | null | undefined): Set<string>
       !node.assets?.length &&
       source?.id === node.id &&
       source.revision === node.revision &&
-      source.message.trim() &&
+      removeReasoning(source.message) &&
       !source.images.length &&
       !source.tool_calls?.length &&
       (meta.sender_role === undefined || meta.sender_role === "assistant") &&
@@ -65,7 +67,8 @@ export function captureRewrite(
     !rewriteTargets(current).has(id)
   )
     throw new Error("rewrite_target_changed")
-  const original = capture.selected_content.find((row) => row.id === id)!.message
+  // Hidden reasoning is never dialogue: keep it out of the request and the saved text.
+  const original = removeReasoning(capture.selected_content.find((row) => row.id === id)!.message)
   const parent = capture.rows.find((row) => row.id === id)!.parent_id
   const fence = controller.fence()
   const stillHere = () => {
@@ -111,11 +114,11 @@ export function captureRewrite(
       const data = await response.json()
       check(signal)
       const choice = data?.choices?.[0]
-      const text = choice?.message?.content
+      const raw = choice?.message?.content
+      const text = typeof raw === "string" ? removeReasoning(raw) : ""
       if (
-        typeof text !== "string" ||
-        !text.trim() ||
-        text.trim() === original.trim() ||
+        !text ||
+        text === original ||
         text.length > 32000 ||
         text.includes("\0") ||
         choice.message.tool_calls?.length ||
@@ -145,4 +148,12 @@ export function captureRewrite(
       return controller.followResult(view, receipt.id, () => !signal.aborted && stillHere())
     }
   }
+}
+
+/** Only an answered refusal is final. Anything else may hide a completed save, so it keeps the retry. */
+export function saveRefusal(error: unknown): "sync" | "limit" | "stale" | undefined {
+  const status = (error as { status?: unknown } | null)?.status
+  if (status === 403) return "limit"
+  if (status !== 400 && status !== 404 && status !== 409 && status !== 422) return undefined
+  return getStructuredApiErrorCode(error) === "sync_v2_alternatives_unsupported" ? "sync" : "stale"
 }

@@ -74,6 +74,7 @@ const useMessageOptionState = vi.hoisted(() => ({
 
 // A saved role-play chat is a native saved history whose server chat has a character.
 const savedHistory = vi.hoisted(() => ({ current: null as unknown }))
+const forkCapabilities = vi.hoisted(() => ({ current: null as unknown }))
 vi.mock("@/hooks/chat/useHistorySelection", async (original) => ({
   ...(await original<typeof import("@/hooks/chat/useHistorySelection")>()),
   useHistorySelectionContext: () => savedHistory.current
@@ -91,7 +92,9 @@ vi.mock("@tanstack/react-query", async (original) => {
   return {
     ...actual,
     useQueryClient: () => queryClient,
-    useQuery: () => ({ data: [] })
+    useQuery: ({ queryKey }: { queryKey: unknown[] }) => ({
+      data: queryKey[0] === "native-fork-capabilities" ? forkCapabilities.current : []
+    })
   }
 })
 
@@ -169,6 +172,7 @@ describe("PlaygroundChat role-play steering scope", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     savedHistory.current = null
+    forkCapabilities.current = null
     useStoreMessageOption.setState({ serverChatId: null, serverChatCharacterId: null, serverChatAssistantKind: null })
     useStoreMessageOption.getState().clearMessageSteering()
     Object.assign(useMessageOptionState.value, {
@@ -299,12 +303,17 @@ describe("PlaygroundChat role-play steering scope", () => {
     }
     let live = history
     savedHistory.current = { ...history, getCurrent: () => live, fence: () => () => true }
+    forkCapabilities.current = { character_alternatives: false }
     const view = render(<PlaygroundChat />)
+    expect(screen.queryByRole("button", { name: "Rewrite" })).toBeNull()
+    forkCapabilities.current = { character_alternatives: true }
+    view.rerender(<PlaygroundChat />)
     fireEvent.click(screen.getByRole("button", { name: "Rewrite" }))
     expect(await screen.findByRole("dialog")).toHaveTextContent("Beep, hello.")
     expect(screen.getByRole("dialog")).toHaveTextContent("gpt-4o (openai)")
     live = { ...history, owner: { ...history.owner, conversation_id: "another" } }
     savedHistory.current = null
+    forkCapabilities.current = null
     view.rerender(<PlaygroundChat />)
     expect(screen.queryByRole("dialog")).toBeNull()
     expect(screen.queryByRole("button", { name: "Rewrite" })).toBeNull()

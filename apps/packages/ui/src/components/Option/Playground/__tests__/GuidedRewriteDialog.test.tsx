@@ -194,3 +194,107 @@ it("moves focus to the alternative for keyboard review after preview", async () 
   const alternative = await screen.findByText(candidate)
   await waitFor(() => expect(alternative).toHaveFocus())
 })
+
+const reply = (content: unknown, finish_reason = "stop") => ({
+  json: async () => ({ choices: [{ message: { content }, finish_reason }] })
+})
+const refusal = (status: number, code?: string) =>
+  Object.assign(new Error("refused"), { status, details: code ? { detail: { code } } : undefined })
+
+it("keeps hidden reasoning out of the request, the preview and the saved text", async () => {
+  const { controller, current } = example()
+  current.capture.selected_content[0].message = "<think>Old secret &#x00003c;b></think>Welcome {{user}}"
+  api.generate.mockResolvedValue(reply("<think>New secret</think>\n" + candidate))
+  const target = captureRewrite(controller, "a", { model: "local-test", provider: "local-llm" })
+  expect(target.original).toBe("Welcome {{user}}")
+  const draft = await target.preview("Make it quieter", new AbortController().signal)
+  expect(JSON.stringify(api.generate.mock.calls[0][0])).not.toMatch(/secret/i)
+  expect(draft.content).toBe(candidate)
+})
+it.each([
+  ["only reasoning", "<think>Nothing else</think>"],
+  ["unfinished reasoning", "<think>Still going"],
+  ["the original after reasoning", "<think>Hm</think>Welcome {{user}}"]
+])("refuses a rewrite that is %s", async (_name, content) => {
+  api.generate.mockResolvedValue(reply(content))
+  mount()
+  expect(await screen.findByRole("alert")).toHaveTextContent("complete, different version")
+  expect(screen.queryByRole("button", { name: "Save and use alternative" })).toBeNull()
+})
+it("does not offer a rewrite of a reply that is only reasoning", () => {
+  const { controller, current } = example()
+  current.capture.selected_content[0].message = "<think>Nothing else</think>"
+  expect(rewriteTargets(controller).size).toBe(0)
+})
+it("says the model request failed instead of blaming the direction", async () => {
+  api.generate.mockRejectedValueOnce(refusal(429))
+  mount()
+  const alert = await screen.findByRole("alert")
+  expect(alert).toHaveTextContent("The model request failed. Your original is unchanged.")
+  expect(alert).toHaveTextContent("Wait a moment and try again.")
+})
+it.each([
+  [409, "stale_selection", "This chat or message has changed"],
+  [409, "sync_v2_alternatives_unsupported", "Sync"],
+  [403, undefined, "message limit"]
+])("does not offer a retry for a refused save (%s %s)", async (status, code, text) => {
+  api.save.mockRejectedValue(refusal(status, code))
+  mount()
+  fireEvent.click(await screen.findByRole("button", { name: "Save and use alternative" }))
+  expect(await screen.findByRole("alert")).toHaveTextContent(text)
+  expect(screen.getByText(candidate)).toBeInTheDocument()
+  expect(screen.queryByRole("button", { name: "Retry save" })).toBeNull()
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull()
+  expect(api.follow).not.toHaveBeenCalled()
+})
+it.each([0, 401, 429, 503])("keeps the retry after status %s", async (status) => {
+  api.save.mockRejectedValueOnce(refusal(status))
+  mount()
+  fireEvent.click(await screen.findByRole("button", { name: "Save and use alternative" }))
+  await screen.findByRole("alert")
+  expect(screen.getByRole("button", { name: "Retry save" })).toBeEnabled()
+})
+it("explains before saving how to continue the original", async () => {
+  mount()
+  expect(screen.queryByText(/New Branch/)).toBeNull()
+  await screen.findByText(candidate)
+  expect(screen.getByText(/New Branch/)).toHaveTextContent("this chat continues from the alternative")
+})
+it("keeps a typed direction when the backdrop is clicked", async () => {
+  const { close } = mount()
+  await screen.findByText(candidate)
+  fireEvent.click(document.querySelector(".ant-modal-wrap")!)
+  expect(close).not.toHaveBeenCalled()
+})
+it("starts in the direction field and returns focus to the opener", async () => {
+  const { controller } = example()
+  const target = captureRewrite(controller, "a", { model: "local-test", provider: "local-llm" })
+  const Host = () => {
+    const [open, setOpen] = React.useState(false)
+    return (
+      <>
+        <button onClick={() => setOpen(true)}>More actions</button>
+        {open && <GuidedRewriteDialog target={target} onClose={() => setOpen(false)} />}
+      </>
+    )
+  }
+  render(<Host />)
+  const opener = screen.getByRole("button", { name: "More actions" })
+  opener.focus()
+  fireEvent.click(opener)
+  await waitFor(() => expect(screen.getByRole("textbox", { name: "Direction" })).toHaveFocus())
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+  await waitFor(() => expect(opener).toHaveFocus())
+})
+it("moves focus to the newest reply when the opener is gone", async () => {
+  const { controller } = example()
+  const target = captureRewrite(controller, "a", { model: "local-test", provider: "local-llm" })
+  const { rerender } = render(
+    <>
+      <button autoFocus>More actions</button>
+      <GuidedRewriteDialog target={target} onClose={vi.fn()} />
+    </>
+  )
+  rerender(<div data-testid="chat-message" tabIndex={0}>Alternative</div>)
+  await waitFor(() => expect(screen.getByTestId("chat-message")).toHaveFocus())
+})

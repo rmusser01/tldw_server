@@ -846,6 +846,26 @@ class MessageStore:
                 or (not chat["character_id"] and chat["assistant_kind"] != "character")
             ):
                 raise HistorySelectionError("unsupported_rewrite_chat")
+            authority = {
+                "version": 1,
+                "interpretation": {"kind": "parent_graph_v1"},
+                "settled": True,
+                "alternative_for": source_id,
+                "intent_digest": self._history_digest([source_id, selection["selection_digest"], content]),
+            }
+            # A lost reply is confirmed before the selection check: the chat may have moved on since the save.
+            existing = conn.execute(
+                "SELECT conversation_id, parent_message_id, sender, content, deleted, history_admission_json "
+                "FROM messages WHERE id = ?",
+                (message_id,),
+            ).fetchone()
+            if existing:
+                if (
+                    existing["conversation_id"] != conversation_id or existing["sender"] != "assistant"
+                    or existing["deleted"] or json.loads(existing["history_admission_json"] or "null") != authority
+                ):
+                    raise HistorySelectionError("message_id_conflict")
+                return {"id": message_id, "parent_message_id": existing["parent_message_id"]}
             snapshot, rows = self.validate_history_selection(
                 conversation_id, selection, owner_client_id=owner_client_id, owner_key=owner_key, conn=conn,
             )
@@ -860,28 +880,7 @@ class MessageStore:
                 or any(key in metadata for key in ("tool_call_id", "function_call", "content_placeholder_reason"))
             ):
                 raise HistorySelectionError("unsupported_rewrite_target")
-            parent = node["parent_id"]
-            receipt = {"id": message_id, "parent_message_id": parent}
-            authority = {
-                "version": 1,
-                "interpretation": {"kind": "parent_graph_v1"},
-                "settled": True,
-                "alternative_for": source_id,
-                "intent_digest": self._history_digest([source_id, selection["selection_digest"], content]),
-            }
-            existing = conn.execute(
-                "SELECT conversation_id, parent_message_id, sender, content, deleted, history_admission_json "
-                "FROM messages WHERE id = ?",
-                (message_id,),
-            ).fetchone()
-            if existing:
-                if (
-                    existing["conversation_id"] != conversation_id or existing["sender"] != "assistant"
-                    or existing["parent_message_id"] != parent or existing["content"] != content
-                    or existing["deleted"] or json.loads(existing["history_admission_json"] or "null") != authority
-                ):
-                    raise HistorySelectionError("message_id_conflict")
-                return receipt
+            receipt = {"id": message_id, "parent_message_id": node["parent_id"]}
             validate_limit(len(snapshot.nodes) + 1)
             created = self.add_message(
                 {**receipt, "conversation_id": conversation_id, "sender": "assistant",
@@ -890,6 +889,13 @@ class MessageStore:
             )
             if created != message_id:
                 raise HistorySelectionError("alternative_not_saved")
+            speaker = {
+                key: metadata[key]
+                for key in ("sender_role", "sender_name", "speaker_character_id", "speaker_character_name")
+                if key in metadata
+            }
+            if speaker:
+                self._add_message_metadata_with_conn(message_id, None, speaker, conn, advance_history=False)
             self._write_history_authority(conn, message_id, authority)
             return receipt
 

@@ -1403,9 +1403,10 @@ export const PlaygroundChat = ({
   const [rewrite, setRewrite] = React.useState<RewriteTarget | null>(null)
   const rewriteIds = React.useMemo(() =>
     !streaming && !isProcessing && !requestPending && !temporaryChat && !compareMode &&
+      nativeForkCapabilities?.character_alternatives !== false &&
       historySelection?.owner?.kind === "native" && isSavedRoleplayConversation(historySelection)
       ? rewriteTargets(historySelection) : new Set<string>(),
-    [historySelection, streaming, isProcessing, requestPending, temporaryChat, compareMode]
+    [historySelection, streaming, isProcessing, requestPending, temporaryChat, compareMode, nativeForkCapabilities]
   )
   React.useEffect(() => {
     if (rewrite && !rewrite.stillHere()) setRewrite(null)
@@ -1427,13 +1428,13 @@ export const PlaygroundChat = ({
         ? [...providers][0]
         : preferred && (!providers.size || providers.has(preferred)) ? preferred : undefined)
       if (!model || isAutoModelId(model) || typeof provider !== "string" || !provider) {
-        notification.warning({ message: "Select a specific chat model and provider before rewriting." })
+        notification.warning({ message: t("playground:guidedRewrite.chooseSpecificModel", "Select a specific chat model and provider before rewriting.") })
         return
       }
       try {
         setRewrite(captureRewrite(historySelection, id, { model, provider }))
       } catch {
-        notification.warning({ message: "The selected reply changed. Open it again to start a rewrite." })
+        notification.warning({ message: t("playground:guidedRewrite.replyChanged", "The selected reply changed. Open it again to start a rewrite.") })
       }
     },
     editMessage,

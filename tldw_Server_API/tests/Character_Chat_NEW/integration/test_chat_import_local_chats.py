@@ -1286,7 +1286,9 @@ def test_guided_rewrite_refuses_wrong_target_stale_history_or_invalid_text(
     assert client.post(url, json={**payload, "selection": foreign}).status_code == 409
     with monkeypatch.context() as patch:
         patch.setattr(messages_api, "_active_message_sync_service", lambda *_args: object())
-        assert client.post(url, json=payload).status_code == 409
+        refused = client.post(url, json=payload)
+        assert refused.status_code == 409
+        assert refused.json()["detail"]["code"] == "sync_v2_alternatives_unsupported"
     db.update_message("pa_a1", {"content": "edited on the server"}, expected_version=1)
     assert client.post(url, json=payload).status_code == 409
     assert len(_stored_messages(client)) == 2
@@ -1310,3 +1312,44 @@ def test_guided_rewrite_rejects_ineligible_chats_and_replies_without_writing(
     )
     assert response.status_code == (403 if case == "full" else 409), response.text
     assert _capture(client, cursor)["snapshot"]["nodes"] == before["snapshot"]["nodes"]
+
+
+def test_guided_rewrite_confirms_a_lost_save_after_the_chat_moves_on(
+    client: TestClient, db: CharactersRAGDB,
+) -> None:
+    card = db.add_character_card({"name": "Ari"})
+    assert client.post(PATH, json=_simple(character_id=card)).status_code == 201
+    captured = _capture(client, {"kind": "after_message", "message_id": "pa_a1"})
+    selection = resolve_history_selection(captured["snapshot"], captured["view"], "send", "reviewed")["selection"]
+    url = f"{CHATS}{CHAT_ID}/messages/pa_a1/alternatives"
+    payload = {"id": "a469a828-a510-4dc5-ade3-810709855135", "content": "Alternative.", "selection": selection}
+    saved = client.post(url, json=payload)
+    assert saved.status_code == 200, saved.text
+    db.update_message("pa_a1", {"content": "edited on the server"}, expected_version=1)
+    retried = client.post(url, json=payload)
+    assert (retried.status_code, retried.json()) == (200, saved.json())
+    assert client.post(url, json={**payload, "content": "Different."}).status_code == 409
+    assert client.post(url.replace("pa_a1", "pa_q1"), json=payload).status_code == 409
+    assert len(_stored_messages(client)) == 3
+
+
+def test_guided_rewrite_keeps_who_spoke_but_not_the_original_mood(
+    client: TestClient, db: CharactersRAGDB,
+) -> None:
+    card = db.add_character_card({"name": "Ari"})
+    assert client.post(PATH, json=_simple(character_id=card)).status_code == 201
+    speaker = {
+        "sender_role": "assistant", "sender_name": "Ari",
+        "speaker_character_id": card, "speaker_character_name": "Ari",
+    }
+    assert db.message_store.add_message_metadata("pa_a1", None, {**speaker, "mood_label": "happy"})
+    captured = _capture(client, {"kind": "after_message", "message_id": "pa_a1"})
+    selection = resolve_history_selection(captured["snapshot"], captured["view"], "send", "reviewed")["selection"]
+    new_id = "a469a828-a510-4dc5-ade3-810709855135"
+    saved = client.post(
+        f"{CHATS}{CHAT_ID}/messages/pa_a1/alternatives",
+        json={"id": new_id, "content": "Alternative.", "selection": selection},
+    )
+    assert saved.status_code == 200, saved.text
+    alternative = _capture(client, {"kind": "after_message", "message_id": new_id})["selected_content"][-1]
+    assert alternative["extra_metadata"] == speaker
