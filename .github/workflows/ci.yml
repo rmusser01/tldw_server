@@ -997,9 +997,11 @@ jobs:
               tldw_Server_API/tests/AuthNZ/integration/test_pg_migrations_calendar_permissions.py
               tldw_Server_API/tests/AuthNZ/integration/test_postgres*.py
               tldw_Server_API/tests/AuthNZ/integration/test_profile*.py
-          - name: auth-integration-prompts-providers
+          - name: auth-integration-prompts
             paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_prompt*.py
+          - name: auth-integration-providers-r
+            paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_provider*.py
               tldw_Server_API/tests/AuthNZ/integration/test_r*.py
           - name: auth-integration-single-user
@@ -2941,9 +2943,11 @@ jobs:
               tldw_Server_API/tests/AuthNZ/integration/test_pg_migrations_calendar_permissions.py
               tldw_Server_API/tests/AuthNZ/integration/test_postgres*.py
               tldw_Server_API/tests/AuthNZ/integration/test_profile*.py
-          - name: auth-integration-prompts-providers
+          - name: auth-integration-prompts
             paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_prompt*.py
+          - name: auth-integration-providers-r
+            paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_provider*.py
               tldw_Server_API/tests/AuthNZ/integration/test_r*.py
           - name: auth-integration-single-user
@@ -4550,9 +4554,11 @@ jobs:
               tldw_Server_API/tests/AuthNZ/integration/test_pg_migrations_calendar_permissions.py
               tldw_Server_API/tests/AuthNZ/integration/test_postgres*.py
               tldw_Server_API/tests/AuthNZ/integration/test_profile*.py
-          - name: auth-integration-prompts-providers
+          - name: auth-integration-prompts
             paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_prompt*.py
+          - name: auth-integration-providers-r
+            paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_provider*.py
               tldw_Server_API/tests/AuthNZ/integration/test_r*.py
           - name: auth-integration-single-user

@@ -76,10 +76,14 @@ async def test_one_terminal_reason_before_done(monkeypatch, capacity, full, reas
             for index in range(capacity):
                 await stream.send_json({"index": index})
 
+    real_get = stream._queue.get
+
     async def racing_get():
         try:
             await asyncio.Future()
         except asyncio.CancelledError:
+            # A coarse clock can end this wait early; the next one must see the queue.
+            monkeypatch.setattr(stream._queue, "get", real_get)
             await fill()
             raise
 

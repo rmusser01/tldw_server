@@ -50,6 +50,13 @@ class _SlowDatabase:
         self.closed += 1
 
 
+async def _seed_slot_freed(db):
+    """The worker frees its slot just after its future settles."""
+    async with asyncio.timeout(5):
+        while db.default_character_state._worker is not None:
+            await asyncio.sleep(0.001)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_caller_exit_never_abandons_factory(runtime, monkeypatch, cancel):
@@ -165,6 +172,7 @@ async def test_seed_timeout_does_not_overlap_retry(runtime, monkeypatch):
     finally:
         db.release.set()
         await runtime._drain_futures()
+    await _seed_slot_freed(db)
     assert db.calls == 1
     provider._schedule_default_character_ensure(db, 11)
     await runtime._drain_tasks()
@@ -342,7 +350,7 @@ async def test_schedule_default_character_handles_executor_shutdown_and_create_t
         db2.release.set()
         await asyncio.to_thread(worker.result, 5)
         await runtime._drain_futures()
-        assert db2.default_character_state._worker is None
+        await _seed_slot_freed(db2)
 
         monkeypatch.setattr(provider, "_ensure_default_character_owned", lambda _db: 42)
         provider._schedule_default_character_ensure(db2, 11)

@@ -2175,6 +2175,34 @@ def test_stop_safe_when_owner_loop_closed():
     Path(db_path).unlink(missing_ok=True)
 
 
+@pytest.mark.parametrize("lock_name", ["buffer_lock", "_flush_lock", "_pool_lock", "_db_lock"])
+def test_stop_saves_events_when_a_closed_loop_left_a_lock_waiter(tmp_path, lock_name):
+    """A lock contended on a closed loop cannot be awaited; buffered events must still be written."""
+    db_path = tmp_path / "audit.db"
+    service = UnifiedAuditService(db_path=str(db_path), buffer_size=10, flush_interval=60.0, inline_io=False)
+
+    async def abandon_waiter() -> asyncio.Task:
+        await service.initialize(start_background_tasks=False)
+        await service.log_event(
+            event_type=AuditEventType.DATA_READ, context=AuditContext(user_id="1"), resource_id="kept"
+        )
+        await getattr(service, lock_name).acquire()
+        waiter = asyncio.create_task(getattr(service, lock_name).acquire())
+        await asyncio.sleep(0)
+        return waiter
+
+    owner_loop = asyncio.new_event_loop()
+    waiter = owner_loop.run_until_complete(abandon_waiter())
+    getattr(service, lock_name).release()  # The loop stops before the waiter can wake.
+    owner_loop.close()
+    assert not waiter.done()
+
+    asyncio.run(service.stop())
+
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT resource_id FROM audit_events").fetchall() == [("kept",)]
+
+
 @pytest.mark.asyncio
 async def test_migration_drops_legacy_views_and_triggers(tmp_path):
     """Legacy audit views/triggers should be removed during unified migration."""

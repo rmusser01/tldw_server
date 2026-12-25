@@ -51,6 +51,7 @@ def test_credentials_never_choose_fabricated_scores(monkeypatch, key):
     assert len(prompts) == 4
 
 
+@pytest.mark.usefixtures("offline_token_encodings")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("selection,expected", [
     (["coherence"], {"coherence"}), (["fluency", "relevance", "fluency"], {"fluency", "relevance"}),
@@ -143,6 +144,7 @@ def test_invalid_scores_make_one_call_and_keep_private_response_out_of_errors(mo
     assert len(calls) == 1
 
 
+@pytest.mark.usefixtures("offline_token_encodings")
 @pytest.mark.asyncio
 async def test_mounted_unreadable_score_leaves_only_the_started_event(
     monkeypatch, async_api_client, auth_headers, override_unified_service, healthy_no_override_tts_credential_snapshot,
@@ -254,6 +256,7 @@ def test_unlabeled_summary_keeps_the_source_only_rubric(tmp_path, monkeypatch):
     assert run.metadata["dataset_mode"] == "unlabeled"
     assert run.recommendation_slots["best_overall"].candidate_run_id
 
+@pytest.mark.usefixtures("offline_token_encodings")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("workers", [1, 2])
 @pytest.mark.parametrize("continue_on_error", [True, False])

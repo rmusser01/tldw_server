@@ -2131,6 +2131,13 @@ class UnifiedAuditService:
 
         await self._drain_requested_flush_task(current_loop)
 
+        # A lock contended on a dead owner loop stays bound to it and raises here.
+        if owner_closed:
+            self.buffer_lock = asyncio.Lock()
+            self._flush_lock = asyncio.Lock()
+            self._pool_lock = asyncio.Lock()
+            self._db_lock = asyncio.Lock()
+
         # If the owner loop has been closed, a pooled aiosqlite connection created
         # on that loop may not be usable here. Close and recreate on the current loop
         # before performing the final flush.
