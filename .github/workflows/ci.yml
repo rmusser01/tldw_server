@@ -1675,7 +1675,11 @@ jobs:
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_workspace_message_citations.py
           - name: chat-integration-a-c
             paths: >-
-              tldw_Server_API/tests/Chat/integration/test_[a-c]*.py
+              tldw_Server_API/tests/Chat/integration/test_a*.py
+              tldw_Server_API/tests/Chat/integration/test_chat_[a-df-z]*.py
+          - name: chat-integration-chat-e
+            paths: >-
+              tldw_Server_API/tests/Chat/integration/test_chat_e*.py
           - name: chat-integration-d-z
             paths: >-
               tldw_Server_API/tests/Chat/test*.py
@@ -1891,14 +1895,21 @@ jobs:
               tldw_Server_API/tests/Notes
           - name: product-notes-new-integration
             paths: >-
-              tldw_Server_API/tests/Notes_NEW/integration/test_n*.py
+              tldw_Server_API/tests/Notes_NEW/integration/test_notes_[b-z]*.py
+          - name: product-notes-new-integration-api
+            paths: >-
+              tldw_Server_API/tests/Notes_NEW/integration/test_notes_a*.py
           - name: product-notes-new-core
             paths: >-
               tldw_Server_API/tests/Notes_NEW/integration/test_[a-mo-z]*.py
               tldw_Server_API/tests/Notes_NEW/unit
           - name: product-persona
             paths: >-
-              tldw_Server_API/tests/Persona
+              tldw_Server_API/tests/Persona/test_[a-oq-z]*.py
+              tldw_Server_API/tests/Persona/test_persona_[a-u]*.py
+          - name: product-persona-v-z
+            paths: >-
+              tldw_Server_API/tests/Persona/test_persona_[v-z]*.py
           - name: product-personalization
             paths: >-
               tldw_Server_API/tests/Personalization
@@ -3553,7 +3564,11 @@ jobs:
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_workspace_message_citations.py
           - name: chat-integration-a-c
             paths: >-
-              tldw_Server_API/tests/Chat/integration/test_[a-c]*.py
+              tldw_Server_API/tests/Chat/integration/test_a*.py
+              tldw_Server_API/tests/Chat/integration/test_chat_[a-df-z]*.py
+          - name: chat-integration-chat-e
+            paths: >-
+              tldw_Server_API/tests/Chat/integration/test_chat_e*.py
           - name: chat-integration-d-z
             paths: >-
               tldw_Server_API/tests/Chat/test*.py
@@ -3730,14 +3745,21 @@ jobs:
               tldw_Server_API/tests/Notes
           - name: product-notes-new-integration
             paths: >-
-              tldw_Server_API/tests/Notes_NEW/integration/test_n*.py
+              tldw_Server_API/tests/Notes_NEW/integration/test_notes_[b-z]*.py
+          - name: product-notes-new-integration-api
+            paths: >-
+              tldw_Server_API/tests/Notes_NEW/integration/test_notes_a*.py
           - name: product-notes-new-core
             paths: >-
               tldw_Server_API/tests/Notes_NEW/integration/test_[a-mo-z]*.py
               tldw_Server_API/tests/Notes_NEW/unit
           - name: product-persona
             paths: >-
-              tldw_Server_API/tests/Persona
+              tldw_Server_API/tests/Persona/test_[a-oq-z]*.py
+              tldw_Server_API/tests/Persona/test_persona_[a-u]*.py
+          - name: product-persona-v-z
+            paths: >-
+              tldw_Server_API/tests/Persona/test_persona_[v-z]*.py
           - name: product-personalization
             paths: >-
               tldw_Server_API/tests/Personalization
@@ -5164,7 +5186,11 @@ jobs:
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_workspace_message_citations.py
           - name: chat-integration-a-c
             paths: >-
-              tldw_Server_API/tests/Chat/integration/test_[a-c]*.py
+              tldw_Server_API/tests/Chat/integration/test_a*.py
+              tldw_Server_API/tests/Chat/integration/test_chat_[a-df-z]*.py
+          - name: chat-integration-chat-e
+            paths: >-
+              tldw_Server_API/tests/Chat/integration/test_chat_e*.py
           - name: chat-integration-d-z
             paths: >-
               tldw_Server_API/tests/Chat/test*.py
@@ -5341,14 +5367,21 @@ jobs:
               tldw_Server_API/tests/Notes
           - name: product-notes-new-integration
             paths: >-
-              tldw_Server_API/tests/Notes_NEW/integration/test_n*.py
+              tldw_Server_API/tests/Notes_NEW/integration/test_notes_[b-z]*.py
+          - name: product-notes-new-integration-api
+            paths: >-
+              tldw_Server_API/tests/Notes_NEW/integration/test_notes_a*.py
           - name: product-notes-new-core
             paths: >-
               tldw_Server_API/tests/Notes_NEW/integration/test_[a-mo-z]*.py
               tldw_Server_API/tests/Notes_NEW/unit
           - name: product-persona
             paths: >-
-              tldw_Server_API/tests/Persona
+              tldw_Server_API/tests/Persona/test_[a-oq-z]*.py
+              tldw_Server_API/tests/Persona/test_persona_[a-u]*.py
+          - name: product-persona-v-z
+            paths: >-
+              tldw_Server_API/tests/Persona/test_persona_[v-z]*.py
           - name: product-personalization
             paths: >-
               tldw_Server_API/tests/Personalization

@@ -1216,6 +1216,7 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
         }.issubset(shard_names)
         chat_core_shards = {
             "chat-integration-a-c",
+            "chat-integration-chat-e",
             "chat-integration-d-z",
             "chat-unit-a-l",
             "chat-unit-m-z",
@@ -1256,7 +1257,9 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "product-notes-legacy",
             "product-notes-new-core",
             "product-notes-new-integration",
+            "product-notes-new-integration-api",
             "product-persona",
+            "product-persona-v-z",
             "product-personalization",
             "product-prompt-studio-integration-a",
             "product-prompt-studio-integration-b-z",
@@ -2920,7 +2923,7 @@ SPLIT_SHARD_GROUPS = {
         "media-legacy-free-integration",
         "media-legacy-free-unit",
     ),
-    ("Chat/integration",): ("chat-integration-a-c", "chat-integration-d-z"),
+    ("Chat/integration",): ("chat-integration-a-c", "chat-integration-chat-e", "chat-integration-d-z"),
     ("Chat_NEW/integration", "Chat_NEW/property"): (
         "chat-new-integration-a-g",
         "chat-new-integration-h",
@@ -2932,7 +2935,9 @@ SPLIT_SHARD_GROUPS = {
         "product-notes-legacy",
         "product-notes-new-core",
         "product-notes-new-integration",
+        "product-notes-new-integration-api",
         "product-persona",
+        "product-persona-v-z",
         "product-personalization",
     ),
     ("prompt_studio",): (
