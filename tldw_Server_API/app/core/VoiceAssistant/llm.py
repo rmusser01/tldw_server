@@ -50,7 +50,7 @@ async def request_reply(
     from tldw_Server_API.app.core.Usage.llm_call_context import llm_call_context
 
     context_overrides: dict[str, Any] = {"endpoint": "voice.assistant"}
-    if user_id is not None:
+    if user_id:
         context_overrides["user_id"] = user_id
 
     try:

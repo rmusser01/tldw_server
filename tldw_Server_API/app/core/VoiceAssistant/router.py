@@ -423,6 +423,12 @@ class VoiceCommandRouter:
                     )
                 except Exception as exc:  # noqa: BLE001 - preserve cancellation if storage went offline
                     logger.warning("Could not release cancelled voice turn ({})", type(exc).__name__)
+            else:
+                session.state = (
+                    VoiceSessionState.AWAITING_CONFIRMATION
+                    if session.pending_intent
+                    else VoiceSessionState.IDLE
+                )
             raise
         except Exception as e:
             logger.error(f"Error processing voice command: {e}")
@@ -1296,8 +1302,9 @@ Respond conversationally and get straight to the point."""
         session: VoiceSessionContext,
     ) -> ActionResult:
         """Handle stop command."""
-        # Clear any pending operations
-        await self.session_manager.set_pending_intent(session.session_id, None)
+        # Clear any pending operations directly on the claimed session.
+        session.pending_intent = None
+        session.state = VoiceSessionState.IDLE
         return ActionResult(
             success=True,
             action_type=ActionType.CUSTOM,
@@ -1310,9 +1317,10 @@ Respond conversationally and get straight to the point."""
         session: VoiceSessionContext,
     ) -> ActionResult:
         """Handle cancel command."""
-        # Clear pending intent if any
+        # Clear pending intent directly on the claimed session.
         pending = session.pending_intent
-        await self.session_manager.set_pending_intent(session.session_id, None)
+        session.pending_intent = None
+        session.state = VoiceSessionState.IDLE
 
         if pending:
             return ActionResult(

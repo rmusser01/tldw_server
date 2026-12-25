@@ -12,6 +12,7 @@ import contextlib
 import json
 import time
 import uuid
+import weakref
 from functools import partial
 from typing import Any, Literal, Optional
 
@@ -1004,7 +1005,11 @@ class _VoiceSocket:
             if task is not None and task.cancelling():
                 raise asyncio.CancelledError
             await self.transport.send_json(frame)
-            if frame["type"] == WSMessageType.WORKFLOW_COMPLETE and frame["run_id"] == self.run_id:
+            if (
+                frame["type"] == WSMessageType.WORKFLOW_COMPLETE
+                and frame["run_id"] == self.run_id
+                and frame.get("status") not in {"timeout", "error"}
+            ):
                 self.completed_run = frame["run_id"]
 
     async def receive_json(self) -> dict[str, Any]:
@@ -1513,26 +1518,41 @@ async def _process_audio_command(
 
 
 _STT_CONCURRENCY_LIMIT = 4
-_STT_SEMAPHORES: dict[int, asyncio.Semaphore] = {}
+_STT_SEMAPHORES: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
+    weakref.WeakKeyDictionary()
+)
 
 
 def _get_stt_semaphore() -> asyncio.Semaphore:
-    loop_id = id(asyncio.get_running_loop())
-    sem = _STT_SEMAPHORES.get(loop_id)
+    loop = asyncio.get_running_loop()
+    sem = _STT_SEMAPHORES.get(loop)
     if sem is None:
         sem = asyncio.Semaphore(_STT_CONCURRENCY_LIMIT)
-        if len(_STT_SEMAPHORES) > 16:
-            _STT_SEMAPHORES.clear()
-        _STT_SEMAPHORES[loop_id] = sem
+        _STT_SEMAPHORES[loop] = sem
     return sem
 
 
 async def _transcribe_audio(audio_bytes: bytes | bytearray, config: dict[str, Any]) -> str:
     """Transcribe a complete float32 utterance on a bounded worker slot."""
+    loop = asyncio.get_running_loop()
+    sem = _get_stt_semaphore()
+    await sem.acquire()
+    released_by_worker = False
+
+    def _run_and_release() -> str:
+        try:
+            return _transcribe_voice_pcm(audio_bytes, config)
+        finally:
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(sem.release)
+
     try:
-        async with _get_stt_semaphore():
-            return await asyncio.to_thread(_transcribe_voice_pcm, audio_bytes, config)
+        task = asyncio.to_thread(_run_and_release)
+        released_by_worker = True
+        return await task
     except Exception:
+        if not released_by_worker:
+            sem.release()
         logger.error("Audio transcription failed")
         raise
 
@@ -1726,6 +1746,7 @@ async def _stream_workflow_progress(
 ) -> None:
     """Stream workflow progress events to WebSocket."""
     stream = None
+    terminal_sent = False
     try:
         stream = router_instance.stream_workflow_progress(
             run_id=run_id,
@@ -1746,6 +1767,7 @@ async def _stream_workflow_progress(
                         response_text=event.message or "Workflow completed.",
                     ).model_dump()
                 )
+                terminal_sent = True
                 break
             else:
                 # Send progress update
@@ -1761,15 +1783,19 @@ async def _stream_workflow_progress(
 
     except (AttributeError, OSError, RuntimeError, TypeError, ValueError, asyncio.TimeoutError) as e:
         logger.error("Workflow progress streaming failed")
-        await websocket.send_json(
-            WSErrorMessage(
-                error=f"Workflow progress failed: {e}",
-                recoverable=True,
-            ).model_dump()
-        )
+        if not terminal_sent:
+            await websocket.send_json(
+                WSErrorMessage(
+                    error=f"Workflow progress failed: {e}",
+                    recoverable=True,
+                ).model_dump()
+            )
     finally:
         if stream is not None:
-            await stream.aclose()
+            try:
+                await stream.aclose()
+            except Exception as exc:  # noqa: BLE001 -- do not unwind WS after workflow stream finishes
+                logger.warning("Workflow progress stream cleanup failed ({})", type(exc).__name__)
 
 
 #######################################################################################################################
@@ -1864,7 +1890,14 @@ async def voice_command_dry_run(
             detail="Voice assistant module not available",
         ) from exc
     except VoiceProviderError as exc:
-        status_code = 429 if exc.code in {"provider_rate_limited", "quota_exceeded"} else 502
+        if exc.code == "llm_policy_refused":
+            status_code = 400
+        elif exc.code == "llm_quota_exceeded":
+            status_code = 402
+        elif exc.code == "provider_rate_limited":
+            status_code = 429
+        else:
+            status_code = 502
         raise HTTPException(
             status_code=status_code,
             detail={"error_code": exc.code, "message": str(exc)},

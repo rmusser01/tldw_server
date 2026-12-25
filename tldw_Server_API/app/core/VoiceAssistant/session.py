@@ -256,7 +256,9 @@ class VoiceSessionManager:
             self._clear_cached_pending(session_id, user_id)
             return True
         cached = self._sessions.get(session_id)
-        if cached is None or cached.user_id != user_id:
+        if cached is None:
+            return True
+        if cached.user_id != user_id:
             return False
         if cached.state == VoiceSessionState.PROCESSING:
             return False

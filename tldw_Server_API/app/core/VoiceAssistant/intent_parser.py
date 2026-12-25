@@ -208,7 +208,7 @@ class IntentParser:
         matches = self.registry.find_matching_commands(
             text,
             user_id,
-            persona_id=persona_id,
+            persona_id=persona_id or "",
             include_disabled=include_disabled,
         )
 
@@ -272,7 +272,9 @@ class IntentParser:
         """Extract entities from text based on command configuration."""
         text = text.strip()
         compiled = VoiceCommandRegistry.phrase_pattern(matched_phrase)
-        match = compiled.match(text) if compiled is not None else None
+        if compiled is None or (compiled.groups and len(text) > VoiceCommandRegistry._MAX_TEMPLATE_TEXT_CHARS):
+            return {}
+        match = compiled.match(text)
         if not match:
             return {}
         if match.re.groups:
