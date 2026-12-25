@@ -212,10 +212,11 @@ def test_exact_empty_clears_owner_output_and_inactive_assignment_only(db):
     result = db.publish_claim_cluster_rebuild(**empty)
     assert result.result["clusters_created"] == 0
     assert db.execute_query("SELECT claim_cluster_id FROM Claims WHERE id = ?", (own,)).fetchone()[0] is None
-    assert (
-        db.execute_query("SELECT claim_cluster_id FROM Claims WHERE id = ?", (foreign,)).fetchone()[0]
-        == foreign_cluster["id"]
-    )
+    with scoped_context(user_id=43, is_admin=False):  # only its owner can read it on PostgreSQL
+        assert (
+            db.execute_query("SELECT claim_cluster_id FROM Claims WHERE id = ?", (foreign,)).fetchone()[0]
+            == foreign_cluster["id"]
+        )
 
 
 @pytest.mark.parametrize("reference", ["assignment", "membership", "representative"])

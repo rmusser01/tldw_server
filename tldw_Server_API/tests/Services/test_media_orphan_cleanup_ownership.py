@@ -9,6 +9,8 @@ from pathlib import Path
 import pytest
 
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
+from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_files_repository import MediaFilesRepository
 from tldw_Server_API.app.core.Storage import get_storage_backend
 from tldw_Server_API.app.services import media_files_cleanup_service as cleanup
 
@@ -215,6 +217,42 @@ async def test_shared_postgres_uses_database_owners_and_retains_all_registration
             assert result["status"] == "degraded" and result["files_selected"] == 0 and retry.exists()
     finally:
         backend.get_pool().close_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("drift", [False, True])
+async def test_shared_postgres_cleanup_works_for_the_restricted_runtime_role(
+    roots, pg_restricted_backend, monkeypatch, drift
+):
+    """Row security on file registrations must neither stop cleanup nor hide a registration (TASK-16935)."""
+    from dataclasses import replace
+
+    _, blobs = roots
+    config = replace(
+        cleanup.media_db.build_media_runtime_config(),
+        postgres_content_mode=True,
+        backend_loader=lambda: pg_restricted_backend,
+    )
+    monkeypatch.setattr(cleanup.media_db, "build_media_runtime_config", lambda: config)
+    with cleanup.scoped_context(user_id=21, is_admin=False):
+        db = MediaDatabase(":memory:", client_id="21", backend=pg_restricted_backend)
+        kept, _, _ = db.add_media_with_keywords(
+            title="Kept", content="Kept.", media_type="document", keywords=[], owner_user_id=21
+        )
+        trashed, _, _ = db.add_media_with_keywords(
+            title="Deleted", content="Deleted.", media_type="document", keywords=[], owner_user_id=21
+        )
+        repository = MediaFilesRepository(db)
+        repository.insert(kept, "original", "21/media/1/active")
+        repository.insert(trashed, "original", "21/media/1/retained")
+        assert db.soft_delete_media(trashed)
+        if drift:
+            db.execute_query("CREATE POLICY extra ON mediafiles AS RESTRICTIVE USING (false)", commit=True)
+        db.close_connection()
+    files = [_file(blobs, 21, name) for name in ("active", "retained", "orphan")]
+    result = await cleanup.cleanup_orphaned_files()
+    assert result["status"] == ("degraded" if drift else "completed")
+    assert [f.exists() for f in files] == [True, True, drift]
 
 
 @pytest.mark.asyncio

@@ -66,7 +66,9 @@ def _explain_page(db, query, binds):
         assert len(version_reads) == 1, version_reads
         [read] = version_reads
         assert read["Actual Loops"] == 1, json.dumps(read)
-        assert "media_id" in read.get("Index Cond", ""), json.dumps(read)
+        # A bitmap scan keeps its index condition on the child node.
+        conditions = [node.get("Index Cond", "") for node in [read, *read.get("Plans", [])]]
+        assert any("media_id" in condition for condition in conditions), json.dumps(read)
         assert not any(node["Node Type"] == "WindowAgg" for node in nodes)
         return read["Actual Rows"] + read.get("Rows Removed by Filter", 0)
 

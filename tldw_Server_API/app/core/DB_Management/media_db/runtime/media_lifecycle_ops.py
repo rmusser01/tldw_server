@@ -17,6 +17,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import (
     MEDIA_NONCRITICAL_EXCEPTIONS,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.row_security_scope import hidden_rows_visible
 
 _MEDIA_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = MEDIA_NONCRITICAL_EXCEPTIONS
 
@@ -177,46 +178,48 @@ def soft_delete_media(
                         "UPDATE DocumentVersions SET deleted = 1, last_modified = ?, version = ?, client_id = ? WHERE id = ? AND version = ? AND deleted = 0",
                     ),
                 ]
-                for table, fk_col, uuid_col, update_sql in child_tables:
-                    children = self._fetchall_with_connection(
-                        conn,
-                        f"SELECT id, {uuid_col} AS uuid, version FROM {table} WHERE {fk_col} = ? AND deleted = 0",  # nosec B608
-                        (media_id,),
-                    )
-                    if not children:
-                        continue
+                # The tombstone above already hid these children from their owner.
+                with hidden_rows_visible(self, conn):
+                    for table, fk_col, uuid_col, update_sql in child_tables:
+                        children = self._fetchall_with_connection(
+                            conn,
+                            f"SELECT id, {uuid_col} AS uuid, version FROM {table} WHERE {fk_col} = ? AND deleted = 0",  # nosec B608
+                            (media_id,),
+                        )
+                        if not children:
+                            continue
 
-                    processed_children_count = 0
-                    for child in children:
-                        child_id = child["id"]
-                        child_uuid = child["uuid"]
-                        child_current_version = child["version"]
-                        child_new_version = child_current_version + 1
-                        params = (current_time, child_new_version, client_id, child_id, child_current_version)
-                        child_cursor = self._execute_with_connection(conn, update_sql, params)
-                        if child_cursor.rowcount == 1:
-                            processed_children_count += 1
-                            child_delete_payload = {
-                                "uuid": child_uuid,
-                                "media_uuid": media_uuid,
-                                "last_modified": current_time,
-                                "version": child_new_version,
-                                "client_id": client_id,
-                                "deleted": 1,
-                            }
-                            self._log_sync_event(
-                                conn,
-                                table,
-                                child_uuid,
-                                "delete",
-                                child_new_version,
-                                child_delete_payload,
-                            )
-                        else:
-                            logger.warning(f"Conflict/error cascade deleting {table} ID {child_id}")
-                    logger.debug(
-                        f"Cascade deleted {processed_children_count}/{len(children)} records in {table}."
-                    )
+                        processed_children_count = 0
+                        for child in children:
+                            child_id = child["id"]
+                            child_uuid = child["uuid"]
+                            child_current_version = child["version"]
+                            child_new_version = child_current_version + 1
+                            params = (current_time, child_new_version, client_id, child_id, child_current_version)
+                            child_cursor = self._execute_with_connection(conn, update_sql, params)
+                            if child_cursor.rowcount == 1:
+                                processed_children_count += 1
+                                child_delete_payload = {
+                                    "uuid": child_uuid,
+                                    "media_uuid": media_uuid,
+                                    "last_modified": current_time,
+                                    "version": child_new_version,
+                                    "client_id": client_id,
+                                    "deleted": 1,
+                                }
+                                self._log_sync_event(
+                                    conn,
+                                    table,
+                                    child_uuid,
+                                    "delete",
+                                    child_new_version,
+                                    child_delete_payload,
+                                )
+                            else:
+                                logger.warning(f"Conflict/error cascade deleting {table} ID {child_id}")
+                        logger.debug(
+                            f"Cascade deleted {processed_children_count}/{len(children)} records in {table}."
+                        )
 
         logger.info(f"Soft delete successful for Media ID: {media_id}.")
         try:

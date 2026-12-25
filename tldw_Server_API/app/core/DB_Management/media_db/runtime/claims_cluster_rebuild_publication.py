@@ -25,6 +25,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_cluster_rebu
     lock_claim_cluster_cleanup,
     read_claim_cluster_source_on_connection,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.row_security_scope import hidden_rows_visible
 from tldw_Server_API.app.core.Utils.claims_cluster_rebuild_contract import (
     ClusterRebuildLimits,
     ClusterRebuildSettings,
@@ -273,14 +274,15 @@ def _replace_output(
             membership_delete.replace("{ids}", _placeholders(page)),
             (owner, *page),
         )
-    for page in _id_pages(claim_ids):
-        cursor = db._execute_with_connection(
-            conn,
-            assignment_clear.replace("{ids}", _placeholders(page)),
-            (*page, owner),
-        )
-        if cursor.rowcount != len(page):
-            raise _corruption()
+    with hidden_rows_visible(db, conn):  # these may belong to the owner's deleted Media
+        for page in _id_pages(claim_ids):
+            cursor = db._execute_with_connection(
+                conn,
+                assignment_clear.replace("{ids}", _placeholders(page)),
+                (*page, owner),
+            )
+            if cursor.rowcount != len(page):
+                raise _corruption()
     for page in _id_pages(cluster_ids):
         db._execute_with_connection(
             conn,

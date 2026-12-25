@@ -197,6 +197,7 @@ def ensure_private_scope(ctx: Any, conn: Any, *, migrate: bool) -> bool:
     # they are never visible without a policy.
     install_manuscript_versions(lambda statement: ctx.backend.execute(statement, connection=conn), postgres=True)
     ctx.db.ensure_chat_grammars_table(connection=conn)
+    ctx.db.persona_state_store._ensure_persona_live_voice_session_summaries_table(connection=conn)
     for statement in _PERSONA_SETUP_DDL:
         ctx.backend.execute(statement, connection=conn)
     for table in CLIENT_TABLES:
