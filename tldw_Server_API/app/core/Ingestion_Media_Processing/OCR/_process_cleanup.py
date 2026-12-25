@@ -13,16 +13,37 @@ import psutil
 from loguru import logger
 
 
-def _owned_group(process: Any) -> int | None:
+def _owned_group(process: Any, *, isolated_session: bool = False) -> int | None:
     """Only a dedicated session leader started by this process may own a group."""
     if os.name != "posix" or not isinstance(process, Popen) or process.returncode is not None:
         return None
     pid = process.pid
+    if pid <= 1:
+        return None
     try:
-        if pid > 1 and pid != os.getpgrp() and os.getsid(pid) == pid and os.getpgid(pid) == pid:
-            return pid
+        own_pgrp = os.getpgrp()
     except OSError:
         return None
+    if pid == own_pgrp:
+        return None
+    try:
+        if os.getsid(pid) == pid and os.getpgid(pid) == pid:
+            return pid
+    except ProcessLookupError:
+        # A fast launcher started with start_new_session=True may already be a zombie
+        # before inspection. Because process.returncode is still None, the PID has not
+        # been reaped or reused; preserve the group if isolated or if pgroup pid exists.
+        if isolated_session:
+            return pid
+        try:
+            os.killpg(pid, 0)
+        except ProcessLookupError:
+            return None
+        except OSError:
+            return pid
+        return pid
+    except OSError:
+        return pid if isolated_session else None
     return None
 
 
@@ -31,11 +52,12 @@ class OwnedChild:
     """Remember the group while the leader is still alive, even across a later poll()."""
 
     process: Any
+    isolated_session: bool = False
     group: int | None = field(init=False)
     descendants: list[psutil.Process] = field(default_factory=list, init=False)
 
     def __post_init__(self) -> None:
-        self.group = _owned_group(self.process)
+        self.group = _owned_group(self.process, isolated_session=self.isolated_session)
 
     def _group_present(self) -> bool:
         if self.group is None:
@@ -47,6 +69,9 @@ class OwnedChild:
                 os.getpgid(self.group)
             except ProcessLookupError:
                 pass
+            except OSError:
+                self.group = None
+                return False
             else:
                 self.group = None
                 return False

@@ -5,9 +5,11 @@ from __future__ import annotations
 import atexit
 import os
 import subprocess  # nosec B404 - managed OCR servers use operator-configured argv
+import threading
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from threading import RLock
+from threading import Condition, RLock
 from typing import Any
 
 from loguru import logger
@@ -22,10 +24,11 @@ class ManagedProcessRecord:
     port: int | None = None
     argv: tuple[str, ...] = field(default_factory=tuple)
     ready: bool = True
+    isolated_session: bool = False
     child: OwnedChild = field(init=False)
 
     def __post_init__(self) -> None:
-        self.child = OwnedChild(self.process)
+        self.child = OwnedChild(self.process, isolated_session=self.isolated_session)
 
     def is_running(self) -> bool:
         return self.ready and is_process_running(self.process)
@@ -46,8 +49,11 @@ class _ProcessRegistry:
     def reset_after_fork(self) -> None:
         """Start with a fresh lock and no handles owned by another process."""
         self.lock = RLock()
+        self.drain_done = Condition(self.lock)
         self.records: dict[str, ManagedProcessRecord] = {}
         self.draining = False
+        self.drain_owner: int | None = None
+        self.last_drain_ok = True
         self.generation = 0
 
 
@@ -117,7 +123,14 @@ def start_managed_process(
         stdin=subprocess.DEVNULL,
         start_new_session=True,
     )
-    record = ManagedProcessRecord(process, host, port, tuple(command), ready=False)
+    record = ManagedProcessRecord(
+        process,
+        host,
+        port,
+        tuple(command),
+        ready=False,
+        isolated_session=(os.name == "posix"),
+    )
     _track_child(backend_name, record, generation)
     try:
         healthy = ready()
@@ -177,13 +190,13 @@ def _cleanup_record(backend_name: str, record: ManagedProcessRecord, timeout: fl
     with _registry.lock:
         if _registry.draining or _registry.records.get(backend_name) is not record:
             return False
-        del _registry.records[backend_name]
         record.ready = False
-    if not stop_children([record.child], timeout):
-        return True
+    if stop_children([record.child], timeout):
+        return False
     with _registry.lock:
-        _registry.records.setdefault(backend_name, record)
-    return False
+        if _registry.records.get(backend_name) is record:
+            del _registry.records[backend_name]
+    return True
 
 
 def cleanup_managed_process(backend_name: str, *, timeout: float = 5.0) -> bool:
@@ -198,14 +211,27 @@ def terminate_process(process: Any, *, timeout: float = 5.0) -> bool:
 
 def shutdown_managed_processes(*, timeout: float = 5.0) -> bool:
     """Drain only this process's managed runtimes. Keep failed handles available for retry."""
-    with _registry.lock:
-        if _registry.draining:
-            return False
+    deadline = time.monotonic() + max(0.0, timeout)
+    current_thread = threading.get_ident()
+    with _registry.drain_done:
+        waited = False
+        while _registry.draining:
+            if _registry.drain_owner == current_thread:
+                return False
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            waited = True
+            _registry.drain_done.wait(timeout=remaining)
+        if waited:
+            return _registry.last_drain_ok and not _registry.records
         _registry.draining = True
+        _registry.drain_owner = current_thread
         _registry.generation += 1
         records = dict(_registry.records)
         for record in records.values():
             record.ready = False
+    pending: set[int] = set()
     try:
         owned = {id(record.process): record.child for record in records.values()}
         pending = {id(child.process) for child in stop_children(list(owned.values()), timeout)}
@@ -217,8 +243,11 @@ def shutdown_managed_processes(*, timeout: float = 5.0) -> bool:
             logger.warning("OCR shutdown timed out with {} owned runtime(s) remaining", len(pending))
         return not pending
     finally:
-        with _registry.lock:
+        with _registry.drain_done:
+            _registry.last_drain_ok = not pending
             _registry.draining = False
+            _registry.drain_owner = None
+            _registry.drain_done.notify_all()
 
 
 atexit.register(shutdown_managed_processes)
