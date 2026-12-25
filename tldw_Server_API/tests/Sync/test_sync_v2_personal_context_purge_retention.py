@@ -24,6 +24,7 @@ from tldw_Server_API.app.api.v1.API_Deps.personal_context_deps import (
 )
 from tldw_Server_API.app.api.v1.endpoints.personal_context import router
 from tldw_Server_API.app.api.v1.endpoints.sync import _safe_sync_v2_http_error
+from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.Personal_Context_Repository import (
     DirectPurgeCleanupIntent,
     PurgeRequestIdentity,
@@ -70,6 +71,7 @@ from tldw_Server_API.app.core.Sync.v2.personal_context_relay import (
 )
 from tldw_Server_API.app.core.Sync.v2.profile import PersonalContextBootstrapError
 from tldw_Server_API.app.core.Sync.v2.store import SyncStoreError, SyncV2Store
+from tldw_Server_API.tests.Sync import test_sync_v2_personal_context_authority_identity as authority_identity
 from tldw_Server_API.tests.Sync.test_sync_v2_personal_context_authority_identity import (
     AuthorityHarness,
 )
@@ -2835,3 +2837,29 @@ def test_signed_purge_refusals_are_not_reported_as_server_faults(
 ) -> None:
     response = _safe_sync_v2_http_error(SyncStoreError(message))
     assert (response.status_code, response.detail) == (status_code, {"code": code})
+
+
+@pytest.mark.integration
+def test_postgres_refuses_a_signed_purge_before_deleting_and_still_revokes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pg_database_config,
+) -> None:
+    """Signed erasure is qualified for SQLite only, so PostgreSQL must change nothing."""
+
+    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    try:
+        monkeypatch.setattr(authority_identity, "SyncDatabase", lambda **_kwargs: SyncDatabase(backend=backend))
+        purge = _SignedPurge(tmp_path, monkeypatch)
+        canonical = purge.runtime.canonical
+        scopes = canonical.list_scopes()
+        assert scopes
+
+        with pytest.raises(SyncStoreError, match="^personal_context_purge_backend_unsupported$"):
+            purge.submit()
+        for device_id in ("signer", "second"):
+            assert purge.runtime.service.revoke_device(user_id="user-a", device_id=device_id).status == "revoked"
+
+        assert canonical.get_manifest() == purge.manifest
+        assert canonical.list_scopes() == scopes
+        assert purge.history_is_readable()
+    finally:
+        backend.get_pool().close_all()
