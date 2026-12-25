@@ -47,7 +47,7 @@ def _failure(code: str, domain: ModelFailureDomain) -> ModelCompletionFailure:
 def _trusted_failure(error: Exception) -> ModelCompletionFailure:
     """Copy only explicit trusted provenance; arbitrary exceptions are neutral."""
     if type(error) is ModelCompletionFailure:
-        return _failure(error.code, error.domain)
+        return ModelCompletionFailure(error.code, error.domain, response_issue=error.response_issue)
     return _failure("model_completion_failed", ModelFailureDomain.REQUEST)
 
 

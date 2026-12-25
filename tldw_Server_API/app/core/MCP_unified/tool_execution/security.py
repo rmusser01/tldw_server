@@ -50,6 +50,7 @@ from .models import (
     IdempotencyExecutionPolicy,
     PreparedExecutionPolicy,
 )
+from .skill_policy import RUNNER_TOOL, has_runner_policy, runner_requires_approval
 
 _TOOL_AUTHORIZATION_ALIASES = {
     "bash": "run",
@@ -136,6 +137,8 @@ class _CheckedToolCall:
     force_approval: bool
     approval_reason: str | None
     scope_payload: dict[str, Any] | None
+    runner: bool = False
+    skill_ask: bool = False
 
 
 class ToolExecutionSecurity:
@@ -648,6 +651,8 @@ class ToolExecutionSecurity:
         if not isinstance(tool_args, dict):
             return tool_args
         hardened_args = self.strip_forbidden_tool_argument_overrides(tool_args)
+        if tool_name == RUNNER_TOOL and hardened_args.keys() != tool_args.keys():
+            raise InvalidParamsException("Invalid Skills runner parameters")
         # Duck-typed modules (fakes, federation shims) may not inherit the hook.
         declared = getattr(module, "verbatim_argument_keys", None)
         verbatim_keys = declared(tool_name) if callable(declared) else frozenset()
@@ -1171,12 +1176,24 @@ class ToolExecutionSecurity:
             # Be forgiving on schema format errors
             return
 
-    async def _resolve_effective_tool_policy(self, context: RequestContext) -> dict[str, Any] | None:
+    async def _resolve_effective_tool_policy(
+        self, context: RequestContext, *, runner: bool = False
+    ) -> dict[str, Any] | None:
         metadata = getattr(context, "metadata", None)
         if not isinstance(metadata, dict):
             return None
         if not _is_truthy(metadata.get("mcp_policy_context_enabled")):
             return None
+        if runner:
+            if metadata.get("mcp_policy_context_enabled") is not True:
+                return None
+            # Resolve only active, authenticated scopes; neither use nor populate
+            # the general-purpose discovery cache for a billable invocation.
+            excluded = {"_mcp_effective_tool_policy", "team_id", "team_ids", "org_id", "org_ids"}
+            metadata = {k: v for k, v in metadata.items() if k not in excluded}
+            scope = context.server_auth_scope
+            if scope is not None:
+                metadata.update(team_id=scope.active_team_id, org_id=scope.active_org_id)
         cached = metadata.get("_mcp_effective_tool_policy")
         if isinstance(cached, dict):
             return cached
@@ -1198,9 +1215,22 @@ class ToolExecutionSecurity:
                 "sources": [],
                 "resolution_error": "policy_resolution_failed",
             }
-        if policy is not None:
+        if policy is not None and not runner:
             metadata["_mcp_effective_tool_policy"] = policy
         return policy
+
+    async def discovery_policy_for_tool(
+        self,
+        tool_name: str,
+        context: RequestContext,
+        default_policy: dict[str, Any] | None,
+        normalize: Callable[[dict[str, Any] | None], dict[str, Any] | None],
+    ) -> dict[str, Any] | None:
+        """Use the execution scope for runner discovery without changing other tools' policy."""
+        if tool_name != RUNNER_TOOL:
+            return default_policy
+        policy = await self._resolve_effective_tool_policy(context, runner=True)
+        return normalize(policy)
 
     def _is_tool_allowed_by_effective_policy(
         self,
@@ -1210,6 +1240,8 @@ class ToolExecutionSecurity:
         *,
         matches_tool_authorization_pattern: Callable[[str, Any, str], bool] | None = None,
     ) -> bool:
+        if tool_name == RUNNER_TOOL and not has_runner_policy(policy):
+            return False
         if not isinstance(policy, dict) or not bool(policy.get("enabled", False)):
             return True
         if str(policy.get("resolution_error") or "").strip():
@@ -1268,7 +1300,7 @@ class ToolExecutionSecurity:
                 "Failed to evaluate MCP Hub runtime approval error_type={error_type}",
                 error_type=_safe_exception_family(exc),
             )
-            if policy.get("approval_policy_id") is not None or policy.get("approval_mode"):
+            if tool_name == RUNNER_TOOL or policy.get("approval_policy_id") is not None or policy.get("approval_mode"):
                 return {"status": "deny", "reason": "approval_unavailable"}
             return {"status": "allow" if within_effective_policy else "deny", "reason": "approval_not_configured"}
 
@@ -1983,7 +2015,13 @@ class ToolExecutionSecurity:
             "resolve_effective_tool_policy",
             self._resolve_effective_tool_policy,
         )
-        effective_policy = await resolve_effective_tool_policy(context)
+        # Re-resolve for every runner call, including batch items and idempotent replay.
+        runner = tool_name == RUNNER_TOOL
+        effective_policy = (
+            await self._resolve_effective_tool_policy(context, runner=True)
+            if runner
+            else await resolve_effective_tool_policy(context)
+        )
 
         is_tool_allowed_by_effective_policy = self._prepare_callback(
             "is_tool_allowed_by_effective_policy",
@@ -2158,6 +2196,15 @@ class ToolExecutionSecurity:
             # by raising a sentinel exception handled by process_request
             raise InvalidParamsException(str(ve)) from ve
 
+        skill_ask = False
+        if runner:
+            if not within_effective_policy or not effective_policy or not is_write:
+                raise PermissionError("Tool not allowed by MCP Hub policy")
+            skill_name = tool_args.get("skill_name") if isinstance(tool_args, dict) else None
+            if not isinstance(skill_name, str):
+                raise InvalidParamsException("Invalid skill_name")
+            skill_ask = runner_requires_approval(effective_policy, skill_name)
+
         policy_document = (effective_policy or {}).get("policy_document")
         path_scope_mode = self._policy_document_path_scope_mode(policy_document)
         path_scope_candidates = None
@@ -2214,6 +2261,8 @@ class ToolExecutionSecurity:
                     },
                 )
 
+        if runner and not within_resolved_scope:
+            raise PermissionError("Tool outside MCP Hub scope")
         return _CheckedToolCall(
             module=module,
             module_id=module_id,
@@ -2227,9 +2276,11 @@ class ToolExecutionSecurity:
             idempotency_cache_key=idempotency_cache_key,
             effective_policy=effective_policy,
             within_policy=within_effective_policy and within_resolved_scope,
-            force_approval=bool(path_scope_result.get("force_approval", False)),
-            approval_reason=approval_reason,
+            force_approval=skill_ask or bool(path_scope_result.get("force_approval", False)),
+            approval_reason="skill_permission_required" if skill_ask else approval_reason,
             scope_payload=scope_payload,
+            runner=runner,
+            skill_ask=skill_ask,
         )
 
     async def prepare_tool_call(
@@ -2252,6 +2303,8 @@ class ToolExecutionSecurity:
         is_write = checked.is_write
         normalized_idempotency_key = checked.normalized_idempotency_key
         scope_payload = checked.scope_payload
+        runner = checked.runner
+        skill_ask = checked.skill_ask
         evaluate_runtime_approval = self._prepare_callback(
             "evaluate_runtime_approval",
             self._evaluate_runtime_approval,
@@ -2268,6 +2321,16 @@ class ToolExecutionSecurity:
             approval_reason=checked.approval_reason,
             scope_payload=scope_payload,
         )
+        if runner and (
+            not isinstance(approval_result, dict)
+            or approval_result.get("status") not in ("allow", "approval_required")
+            or (
+                skill_ask
+                and approval_result["status"] == "allow"
+                and approval_result.get("reason") != "active_approval"
+            )
+        ):
+            raise PermissionError("Missing MCP Hub approval")
         approval_status = str(approval_result.get("status") or "allow").strip().lower()
         if approval_status == "approval_required":
             raise ApprovalRequiredError(

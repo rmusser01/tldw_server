@@ -27,6 +27,63 @@ The MCP Unified stack is the production Model Context Protocol surface that ship
 - `External_Federation.md` - Enabling and operating external MCP server federation (read + write policy controls)
 - `../../API-related/Tools_API_Documentation.md` - REST facade for listing/executing tools via MCP
 
+## Skills execution status
+
+The embedded server provides the read-only `skills.list`, `skills.get`, and
+`skills.render` tools when the `skills` module is enabled. They do not invoke
+a model. The separate `skills_runner` module is **disabled by default**.
+Its only tool, `skills.run`, can send Skill instructions and arguments to a
+provider and incur charges. It accepts a user-owned, integrity-approved,
+single-file `SKILL.md` with `context: fork`, user invocation and model
+invocation allowed, and no tools, supporting files or model selector.
+
+1. Configure enforcing Context Integrity and a qualified managed completion
+   port. Set `MCP_SKILLS_RUNNER_PROVIDER=openai` and `MCP_SKILLS_RUNNER_MODEL`
+   to a fixed model. Use the normal provider credential and endpoint settings.
+   The host requires `[MCP-Model-Completion]` / `policy_json` with explicit
+   accounting, fail-closed governor and output token field settings. See the
+   [policy shape](../../../tldw_Server_API/app/core/MCP_unified/tests/test_model_completion_factory.py)
+   for an example, not production prices or quotas.
+2. Enable MCP Hub policy enforcement and assign an effective profile granting
+   both the tool and the Skill. For example:
+
+   ```json
+   {"allowed_tools":["skills.run"],"permission_rules":[{"pattern":"Skill(review)","outcome":"ask"}]}
+   ```
+
+   Every permission rule must explicitly specify `pattern` and `outcome`.
+   Bare strings and mixed string/object lists do not grant runner access.
+   For `ask`, attach an active Hub approval policy. Submit the returned
+   challenge through the Hub approval-decisions endpoint, then retry with
+   the same arguments and scope. A one-time approval is consumed during
+   preparation. Use `allow` only for Skills that may run without this extra
+   prompt. Tool permissions, write access, governance and rate limits still
+   apply. Missing or unmatched Skill rules deny execution. Hub overrides
+   replace the rule list; within the effective list, deny wins over ask and
+   ask over allow. Gateway-only rules do not grant embedded execution.
+3. Set `enabled: true` on the single shipped `skills_runner` entry in
+   [mcp_modules.yaml](../../../tldw_Server_API/Config_Files/mcp_modules.yaml)
+   or the file selected by `MCP_MODULES_CONFIG`, then restart. Check
+   `/api/v1/mcp/status` and `tools/list`. Leave retries at zero. Use 1–32
+   concurrent calls, snapshot and cleanup budgets of 1–15 seconds each,
+   and a run budget of 1–120 seconds. The module timeout must cover their
+   sum plus one second, up to 300 seconds. See the [strict settings](../../../tldw_Server_API/app/core/MCP_unified/modules/implementations/skills_runner_settings.py)
+   for prompt, output and response ceilings. Never add secrets, endpoints,
+   fallback models or idempotency settings to this entry.
+
+With `idempotencyKey`, shared MCP replay can retain the **entire normalized
+success response**, including model output that may reproduce sensitive
+inputs. Protect Redis and process-local fallback storage accordingly.
+`MCP_IDEMPOTENCY_TTL_SECONDS` defaults to 300 (1–604800). Authorization is
+checked again before replay. A changed argument set conflicts with a bound
+key; expected failures are not replayed. An edit to the Skill or a change
+to the model configuration does **not** invalidate a cached success. Use a
+new key for a fresh run. On `/tools/execute`, send `idempotencyKey` beside
+`tool_name` and `arguments`, not inside the arguments. A degraded cache or uncertain
+finalization does not trigger an automatic second dispatch. Eviction, expiry,
+process-local fallback and requests without keys can permit repeat charges.
+This is neither durable storage nor exactly-once execution.
+
 ## When to Use MCP Unified
 
 - You are contributing new modules, endpoints, or protocol features.

@@ -364,11 +364,10 @@ class ToolExecutionHooks:
         except asyncio.CancelledError:
             raise
         except self._noncritical_exceptions as exc:
-            logger.exception(
-                "MCP pre-tool hook failed closed: tool_name={} module_id={} request_id={} error_type={}",
+            logger.warning(
+                "MCP pre-tool hook failed closed: tool_name={} module_id={} error_type={}",
                 tool_name,
                 module_id,
-                context.request_id,
                 exc.__class__.__name__,
             )
             payload = {
@@ -492,12 +491,11 @@ class ToolExecutionHooks:
         except asyncio.CancelledError:
             raise
         except self._noncritical_exceptions as exc:
-            logger.exception(
+            logger.warning(
                 "MCP post-tool hook failed; suppressed to preserve tool outcome: "
-                "tool_name={} module_id={} request_id={} status={} error_type={}",
+                "tool_name={} module_id={} status={} error_type={}",
                 tool_name,
                 module_id,
-                context.request_id,
                 status,
                 exc.__class__.__name__,
             )

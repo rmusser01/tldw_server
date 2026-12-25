@@ -12,6 +12,7 @@ core dependencies:
 
 import contextlib
 import os
+import selectors
 import time
 import weakref
 from collections.abc import Callable, Generator, Sequence
@@ -174,6 +175,40 @@ def _close_native_pool(pool: "_psycopg_pool.ConnectionPool[psycopg.Connection[An
         pool.close()
 
 
+if PSYCOPG2_AVAILABLE:
+
+    class _PooledConnection(psycopg.Connection):
+        """Optionally bound all driver waits from checkout through the final reset."""
+
+        operation_deadline: float | None = None
+
+        def wait(self, gen: Any, *args: Any, **kwargs: Any) -> Any:
+            """Bound synchronous protocol I/O without changing ordinary driver waits."""
+            deadline = self.operation_deadline
+            if deadline is None:
+                return super().wait(gen, *args, **kwargs)
+
+            # psycopg 3.1 polls internally without resuming the generator on
+            # idle ticks. Its read/write requests use the selectors event mask.
+            ready = None
+            with selectors.DefaultSelector() as selector:
+                while time.monotonic() < deadline:
+                    try:
+                        waiting = gen.send(ready)
+                    except StopIteration as done:
+                        return done.value
+                    fd = self.fileno()
+                    selector.register(fd, waiting)
+                    events = selector.select(max(0.0, deadline - time.monotonic()))
+                    if not events:
+                        break
+                    selector.unregister(fd)
+                    ready = events[0][1]
+            # An interrupted exchange is not safe to reset or lend again.
+            self.close()
+            raise TimeoutError("PostgreSQL operation deadline exceeded")
+
+
 class PostgreSQLConnectionPool(ConnectionPool):
     """PostgreSQL connection pool backed by psycopg_pool.
 
@@ -200,6 +235,7 @@ class PostgreSQLConnectionPool(ConnectionPool):
         try:
             self._pool = psycopg_pool.ConnectionPool(
                 self._dsn,
+                connection_class=_PooledConnection,
                 min_size=1,
                 max_size=max_size,
                 timeout=timeout,
@@ -212,7 +248,7 @@ class PostgreSQLConnectionPool(ConnectionPool):
         except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS:
             # Session cleanup is owned by return_connection on both paths.
             self._pool = psycopg_pool.ConnectionPool(
-                self._dsn, min_size=1, max_size=max_size, timeout=timeout, open=True
+                self._dsn, connection_class=_PooledConnection, min_size=1, max_size=max_size, timeout=timeout, open=True
             )
         self._close_pool = weakref.finalize(self, _close_native_pool, self._pool)
         pool_class = type(self._pool)
@@ -227,9 +263,10 @@ class PostgreSQLConnectionPool(ConnectionPool):
         """Whether the existing pool has stopped accepting checkouts."""
         return self._closed or self._pool.closed
 
-    def get_connection(self, *, timeout: float | None = None) -> Any:
+    def get_connection(self, *, timeout: float | None = None, bound_operation: bool = False) -> Any:
         if self._closed:
             raise DatabaseError("Connection pool is closed")
+        deadline = time.monotonic() + timeout if bound_operation and timeout is not None else None
         if timeout is None:
             conn = self._pool.getconn()
         else:
@@ -240,6 +277,8 @@ class PostgreSQLConnectionPool(ConnectionPool):
         if hasattr(conn, 'row_factory'):
             conn.row_factory = dict_row
         try:
+            if deadline is not None:
+                conn.operation_deadline = deadline
             self._apply_scope_settings(conn)
         except BaseException:
             # The checkout may still carry the previous borrower's tenant GUCs.
@@ -247,8 +286,12 @@ class PostgreSQLConnectionPool(ConnectionPool):
             raise
         return conn
 
-    def return_connection(self, connection: Any) -> None:
+    def return_connection(self, connection: Any, *, strict: bool = False) -> None:
+        """Return a checkout, optionally surfacing reset and check-in failures."""
         if self._closed or connection is None:
+            if strict and connection is not None:
+                connection.close()
+                return
             with suppress(*_POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS):
                 connection.close()
             return
@@ -257,9 +300,11 @@ class PostgreSQLConnectionPool(ConnectionPool):
         try:
             connection.rollback()
             _reset_pooled_connection(connection)
+            if isinstance(connection, _PooledConnection):
+                connection.operation_deadline = None
         except BaseException as exc:
             self.discard_connection(connection)
-            if not isinstance(exc, _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS):
+            if strict or not isinstance(exc, _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS):
                 raise
             logger.bind(exception_type=type(exc).__name__).warning(
                 "Discarding PostgreSQL checkout after return cleanup failed"
@@ -270,6 +315,8 @@ class PostgreSQLConnectionPool(ConnectionPool):
         except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS:
             with suppress(*_POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS):
                 connection.close()
+            if strict:
+                raise
 
     def invalidate_connection(self, connection: Any) -> None:
         """Discard a failed checkout while preserving pool capacity bookkeeping.

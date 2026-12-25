@@ -20,6 +20,7 @@ from tldw_Server_API.app.core.MCP_unified.interfaces.model_completion import (
     ModelCompletionFailure,
     ModelCompletionRequest,
     ModelFailureDomain,
+    ModelResponseIssue,
 )
 from tldw_Server_API.app.core.Moderation.gateway_hooks import (
     moderate_input_messages_for_surface_async,
@@ -281,7 +282,7 @@ class OpenAICompletionTransport:
             {"role": "system", "content": request.system_prompt},
             {"role": "user", "content": request.user_prompt},
         ]
-        payload = {
+        payload: dict[str, Any] = {
             "model": self._policy.model,
             "messages": input_messages,
             "stream": False,
@@ -289,16 +290,28 @@ class OpenAICompletionTransport:
             "tools": None,
             self._policy.output_token_field: request.max_output_tokens,
         }
-        # No gateway here (R7): the user prompt is moderated before the POST. A refusal is a request-local
-        # failure like a quota refusal, so it cannot count against the shared transport.
+        # Unlike chat, the system message can contain user-authored instructions and arguments.
         try:
             messages = await moderate_input_messages_for_surface_async(
-                input_messages, surface=_SURFACE, user_id=current_llm_user_id()
+                input_messages, surface=_SURFACE, user_id=current_llm_user_id(), include_system=True
             )
         except LLMPolicyRefusal:
             _fail("model_policy_refused", ModelFailureDomain.REQUEST)
-        if messages is not payload["messages"]:
-            payload["messages"] = messages
+        # The caller bounded characters and reserved input bytes before moderation.
+        # Compare with the frozen request even when a hook modified messages in place.
+        original = (request.system_prompt, request.user_prompt)
+        if len(messages) != 2:
+            _fail("model_policy_refused", ModelFailureDomain.REQUEST)
+        for message, role, prompt in zip(messages, ("system", "user"), original, strict=True):
+            content = message.get("content")
+            if (
+                message.get("role") != role
+                or type(content) is not str
+                or len(content) > len(prompt)
+                or len(content.encode("utf-8")) > len(prompt.encode("utf-8"))
+            ):
+                _fail("model_policy_refused", ModelFailureDomain.REQUEST)
+        payload["messages"] = messages
         response_received = False
         response_rejected = False
 
@@ -400,14 +413,15 @@ class OpenAICompletionTransport:
                 result = None
                 failure = ModelCompletionFailure("model_policy_refused", ModelFailureDomain.REQUEST)
             else:
-                result = result if content == result.content else replace(result, content=content)
+                if content != result.content:
+                    result = replace(result, content=normalization.normalize_model_text(content, request))
                 if on_receipt is not None:
                     on_receipt(result.content)
         except asyncio.CancelledError as error:
             cancellation = error
         except EgressPolicyError:
             failure = ModelCompletionFailure("model_egress_denied", ModelFailureDomain.REQUEST)
-        except Exception:  # noqa: BLE001 - phase, not exception class, establishes provenance
+        except Exception as error:  # noqa: BLE001 - phase, not exception class, establishes provenance
             if phase == "certification":
                 self._capabilities = _UNCERTIFIED_CAPABILITIES
                 failure = ModelCompletionFailure(
@@ -418,13 +432,22 @@ class OpenAICompletionTransport:
             elif phase == "dispatch":
                 failure = dispatch_failure
             elif phase == "normalize":
-                failure = ModelCompletionFailure("invalid_model_output", ModelFailureDomain.REQUEST)
+                failure = ModelCompletionFailure(
+                    "invalid_model_output",
+                    ModelFailureDomain.REQUEST,
+                    response_issue=error.response_issue if type(error) is ModelCompletionFailure else None,
+                )
             elif phase == "moderate":  # the policy could not be resolved: fail closed, nothing is released
                 failure = ModelCompletionFailure("model_policy_refused", ModelFailureDomain.REQUEST)
             elif response_received:
                 failure = ModelCompletionFailure(
                     "model_response_rejected" if response_rejected else "model_response_invalid",
                     ModelFailureDomain.REQUEST,
+                    response_issue=(
+                        ModelResponseIssue.ENVELOPE_TOO_LARGE
+                        if not response_rejected and isinstance(error, hc.JSONResponseTooLarge)
+                        else None
+                    ),
                 )
             else:
                 failure = ModelCompletionFailure(

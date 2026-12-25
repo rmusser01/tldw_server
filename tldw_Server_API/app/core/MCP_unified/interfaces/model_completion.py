@@ -11,6 +11,7 @@ from mcp_unified.interfaces.model_completion import (
     ModelCompletionResult,
     ModelFailureDomain,
     ModelInvocationIdentity,
+    ModelResponseIssue,
 )
 
 __all__ = [
@@ -24,4 +25,5 @@ __all__ = [
     "ModelCompletionResult",
     "ModelFailureDomain",
     "ModelInvocationIdentity",
+    "ModelResponseIssue",
 ]

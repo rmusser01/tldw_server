@@ -816,6 +816,12 @@ class BackendManagedTransaction:
         self._depth = 0
         self._claimed = False
 
+    def _log_failure(self, action: str, error: Exception) -> None:
+        if self._db._skill_execution:
+            logger.error("{} ({})", action, type(error).__name__)
+        else:
+            logger.error("{} on {}: {}", action, self._db.db_path_str, error, exc_info=True)
+
     def __enter__(self):
         self._state = self._db._connection_state()
         self._use = self._state.use() if isinstance(self._state, ConnectionState) else contextlib.nullcontext()
@@ -855,32 +861,19 @@ class BackendManagedTransaction:
                     try:
                         self._raw_conn.commit()
                     except _CHACHA_NONCRITICAL_EXCEPTIONS as commit_exc:
-                        logger.error(
-                            'Commit failed for backend transaction on {}: {}',
-                            self._db.db_path_str,
-                            commit_exc,
-                            exc_info=True,
-                        )
+                        self._log_failure("Commit failed for backend transaction", commit_exc)
                         try:
                             self._raw_conn.rollback()
                         except _CHACHA_NONCRITICAL_EXCEPTIONS as rollback_exc:  # noqa: BLE001
-                            logger.error(
-                                'Rollback after commit failure also failed on {}: {}',
-                                self._db.db_path_str,
-                                rollback_exc,
-                                exc_info=True,
-                            )
+                            self._log_failure("Rollback after commit failure also failed", rollback_exc)
+                        if self._db._skill_execution:
+                            raise CharactersRAGDBError("Database commit failed.") from None
                         raise CharactersRAGDBError(f"Database commit failed: {commit_exc}") from commit_exc  # noqa: TRY003
                 else:
                     try:
                         self._raw_conn.rollback()
                     except _CHACHA_NONCRITICAL_EXCEPTIONS as rollback_exc:  # noqa: BLE001
-                        logger.error(
-                            'Rollback failed for backend transaction on {}: {}',
-                            self._db.db_path_str,
-                            rollback_exc,
-                            exc_info=True,
-                        )
+                        self._log_failure("Rollback failed for backend transaction", rollback_exc)
         finally:
             self._state.tx_depth = self._depth
             if self._claimed:
@@ -923,6 +916,9 @@ class CharactersRAGDB:
         is_memory_db (bool): True if the database is in-memory.
         db_path_str (str): String representation of the database path for SQLite connection.
     """
+    _skill_execution = False
+    _skill_registry_verified = False
+
     if TYPE_CHECKING:
 
         get_character_card_by_id = _store_signature(CharacterStore.get_character_card_by_id)
@@ -1704,6 +1700,7 @@ class CharactersRAGDB:
         config: ConfigParser | None = None,
         owner_user_id: str | None = None,
         require_existing_sqlite: bool = False,
+        _skill_execution: bool = False,
         sqlite_preflight: Callable[[Path], None] | None = None,
     ) -> None:
         """
@@ -1731,7 +1728,15 @@ class CharactersRAGDB:
                                   a critical error.
             SchemaError: If schema migration or versioning issues occur.
         """
-        is_memory, resolved_path = self._resolve_sqlite_db_path(db_path)
+        self._skill_execution = _skill_execution
+        if _skill_execution:
+            # The execution scope has validated the exact owner path. Ordinary
+            # resolution provisions the base directory, even in PostgreSQL mode.
+            if not isinstance(db_path, Path) or not require_existing_sqlite or backend is None:
+                raise CharactersRAGDBError("Invalid execution database target.")
+            is_memory, resolved_path = False, db_path
+        else:
+            is_memory, resolved_path = self._resolve_sqlite_db_path(db_path)
 
         self.is_memory_db = is_memory
         self.db_path = resolved_path
@@ -1839,6 +1844,11 @@ class CharactersRAGDB:
         self.study_assistant_store = StudyAssistantStore(self)
         self.note_clipper_store = NoteClipperStore(self)
         self.sync_outbox = SyncOutboxStore(ctx)
+
+        if _skill_execution:
+            # The execution scope owns a pinned target. Never migrate, provision,
+            # refresh, or acquire a bootstrap checkout on this path.
+            return
 
         if self.backend_type != BackendType.SQLITE:
             self.is_memory_db = False
@@ -2213,6 +2223,11 @@ class CharactersRAGDB:
 
     def _get_connection_for_state(self, state: Any) -> Any:
         conn = getattr(state, 'conn', None)
+        if self._skill_execution:
+            # Never replace the verified checkout, including after scope exit.
+            if conn is None or getattr(conn, "closed", False) is True:
+                raise CharactersRAGDBError("Skill registry checkout unavailable.")
+            return conn
         backend = self._get_pinned_backend() or self.backend
 
         if backend.backend_type == BackendType.SQLITE:
@@ -2535,6 +2550,8 @@ class CharactersRAGDB:
             ConflictError: If an SQLite IntegrityError due to a "unique constraint failed" occurs.
             CharactersRAGDBError: For other SQLite errors or general query execution failures.
         """
+        if self._skill_execution:
+            log_params = log_errors = False
         conn = self.get_connection()
         read_scope: contextlib.AbstractContextManager[Any] = contextlib.nullcontext()
         if read_only and self.backend_type == BackendType.POSTGRESQL:
@@ -3991,8 +4008,10 @@ class CharactersRAGDB:
 
     def _ensure_skill_registry_table(self, *, initialize_sqlite: bool = False) -> None:
         """Install the local schema at bootstrap or verify PostgreSQL owner isolation at access."""
+        if self._skill_execution and self._skill_registry_verified:
+            return
         if self.backend_type == BackendType.SQLITE:
-            if not initialize_sqlite:
+            if self._skill_execution or not initialize_sqlite:
                 return
             self.execute_query(
                 """
@@ -4286,7 +4305,8 @@ class CharactersRAGDB:
             cursor = self.execute_query(query, tuple(params))
             return self._skill_row_to_dict(cursor.fetchone())
         except CharactersRAGDBError as exc:
-            logger.error(f"Database error fetching skill '{name}': {exc}")
+            if not self._skill_execution:
+                logger.error(f"Database error fetching skill '{name}': {exc}")
             raise
 
     def get_skill_registry_by_uuid(self, skill_uuid: str) -> dict[str, Any] | None:
@@ -4344,7 +4364,8 @@ class CharactersRAGDB:
             int(skill_data.get("version", 1)),
         )
         try:
-            self.execute_query(query, params, commit=True)
+            in_execution_tx = self._skill_execution and bool(getattr(self._connection_state(), "tx_depth", 0))
+            self.execute_query(query, params, commit=not in_execution_tx)
             return skill_uuid
         except sqlite3.IntegrityError as exc:
             if "unique constraint failed: skill_registry.name" in str(exc).lower():
@@ -4374,8 +4395,10 @@ class CharactersRAGDB:
         name: str,
         update_data: dict[str, Any],
         expected_version: int,
+        *,
+        expected_uuid: str | None = None,
     ) -> bool:
-        """Update a skill registry row using optimistic locking."""
+        """Compare the active version and, when supplied, the immutable row identity."""
         if not update_data:
             raise InputError(f"No data provided for update of skill '{name}'.")
 
@@ -4420,23 +4443,30 @@ class CharactersRAGDB:
             "WHERE name = ? AND version = ? AND deleted = ?"
         )
         params.append(self._skill_bool_value(False))
+        if expected_uuid is not None:
+            query += " AND uuid = ?"
+            params.append(expected_uuid)
 
         try:
             with self.transaction() as conn:
-                current_db_version = self._get_current_db_version(
-                    conn, "skill_registry", "name", name,
-                    owner_client_id=OwnerScope.NOT_APPLICABLE,  # OwnerScope.NOT_APPLICABLE: skill_registry has no client_id
-                )
-                if current_db_version != expected_version:
-                    raise ConflictError(
-                        f"Skill '{name}' was modified (db has {current_db_version}, expected {expected_version}).",
-                        entity="skill_registry",
-                        entity_id=name,
+                if not self._skill_execution:
+                    current_db_version = self._get_current_db_version(
+                        conn,
+                        "skill_registry",
+                        "name",
+                        name,
+                        owner_client_id=OwnerScope.NOT_APPLICABLE,  # OwnerScope.NOT_APPLICABLE: skill_registry has no client_id
                     )
+                    if current_db_version != expected_version:
+                        raise ConflictError(
+                            f"Skill '{name}' was modified (db has {current_db_version}, expected {expected_version}).",
+                            entity="skill_registry",
+                            entity_id=name,
+                        )
 
                 prepared_query, prepared_params = self._prepare_backend_statement(query, tuple(params))
                 cursor = conn.execute(prepared_query, prepared_params)
-                if cursor.rowcount == 0:
+                if cursor.rowcount == 0 or (expected_uuid is not None and cursor.rowcount != 1):
                     raise ConflictError(
                         f"Skill '{name}' update affected 0 rows.",
                         entity="skill_registry",
@@ -4446,7 +4476,8 @@ class CharactersRAGDB:
         except ConflictError:
             raise
         except CharactersRAGDBError as exc:
-            logger.error(f"Database error updating skill '{name}': {exc}")
+            if not self._skill_execution:
+                logger.error(f"Database error updating skill '{name}': {exc}")
             raise
 
     def mark_skill_registry_deleted(

@@ -166,6 +166,9 @@ def _is_authnz_access_token(token: str) -> bool:
     return isinstance(payload, dict) and bool(payload.get("sub"))
 
 
+_RUNNER_CLASS = "tldw_Server_API.app.core.MCP_unified.modules.implementations.skills_runner_module:SkillsRunnerModule"
+
+
 def _resolve_env_placeholders(value: Any) -> Any:
     if isinstance(value, dict):
         return {key: _resolve_env_placeholders(item) for key, item in value.items()}
@@ -387,6 +390,7 @@ class MCPServer:
         self._resource_shutdown_task: asyncio.Task[None] | None = None
         self._module_shutdown_task: asyncio.Task[None] | None = None
         self._module_shutdown_complete = False
+        self._module_shutdown_deferred = False
         self.lifecycle_guard.register_shutdown_transport_family(
             "mcp.websocket",
             active_count=self.get_active_connection_count,
@@ -791,6 +795,7 @@ class MCPServer:
         )
         task = asyncio.create_task(operation, name="mcp-module-registry-shutdown")
         self._module_shutdown_task = task
+        self._module_shutdown_deferred = deferred
         task.add_done_callback(self._module_shutdown_done)
         return task
 
@@ -842,7 +847,15 @@ class MCPServer:
                 "MCP module shutdown deferred pending_idempotency=true",
             )
         elif module_task is not None:
-            await module_task
+            # A snapshot thread or provider cleanup may outlive its cancelled caller.
+            # Keep the registry task owned for wait_for_shutdown_completion().
+            done, _ = await asyncio.wait({module_task}, timeout=_DEFERRED_MODULE_SHUTDOWN_WAIT_SECONDS)
+            if done:
+                await module_task
+            else:
+                self._module_shutdown_deferred = True
+                defer_modules = True
+                logger.warning("MCP module shutdown deferred pending_cleanup=true")
 
         logger.info(
             "MCP Server shutdown complete module_cleanup={module_cleanup}",
@@ -867,11 +880,14 @@ class MCPServer:
         else:
             defer_modules = self.protocol.has_pending_shutdown_work
             module_task = self._start_module_shutdown(deferred=defer_modules)
-            if module_task is not None and not defer_modules:
-                deferred_cancellation, _module_error = await _await_owned_shutdown_task(
-                    module_task,
-                    deferred_cancellation,
-                )
+            # The protocol can drain between calls. Never turn an already deferred
+            # task into a blocking wait; bound a fresh retry after a prior failure.
+            if module_task is not None and not self._module_shutdown_deferred:
+                try:
+                    await self.wait_for_shutdown_completion(timeout_seconds=_DEFERRED_MODULE_SHUTDOWN_WAIT_SECONDS)
+                except asyncio.CancelledError as exc:
+                    if deferred_cancellation is None:
+                        deferred_cancellation = exc
         if deferred_cancellation is not None:
             raise deferred_cancellation
 
@@ -1189,6 +1205,19 @@ class MCPServer:
                     })
                 logger.info("MCP_ENABLE_RPG_MODULE=true; queuing RPGModule for registration")
 
+            # Never route runner settings through generic autoload or its diagnostic logs.
+            runner_entries = []
+            for index, entry in enumerate(modules_to_load):
+                if not isinstance(entry, dict):
+                    continue
+                if entry.get("id") == "skills_runner" or entry.get("class") == _RUNNER_CLASS:
+                    runner_entries.append(entry)
+                    modules_to_load[index] = {"id": "skills_runner", "enabled": False}
+            if len(runner_entries) == 1 and runner_entries[0].get("enabled") is True:
+                await self._register_skills_runner(runner_entries[0])
+            elif len(runner_entries) > 1:
+                logger.warning("MCP skills_runner unavailable: conflicting entries")
+
             self._remember_configured_modules_for_status(modules_to_load)
 
             # Register all specified modules
@@ -1235,6 +1264,89 @@ class MCPServer:
 
         except _MCP_SERVER_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Default modules registration failed: {self._mask_secrets(str(e))}")
+
+    async def _register_skills_runner(self, entry: dict[str, Any]) -> None:
+        """Construct a managed port only for a qualified, explicit YAML opt-in."""
+        port = None
+        try:
+            from .interfaces.model_completion import ModelCompletionPortSettings
+            from .modules.base import ModuleConfig
+            from .modules.implementations.skills_runner_module import (
+                SkillsRunnerModule,
+                model_port_ready,
+                validate_runner_config,
+            )
+
+            allowed = {
+                "id",
+                "class",
+                "enabled",
+                "name",
+                "description",
+                "department",
+                "version",
+                "max_retries",
+                "max_concurrent",
+                "timeout_seconds",
+                "settings",
+            }
+            factory = self.dependencies.model_completion_port_factory
+            if (
+                entry.get("id") != "skills_runner"
+                or entry.get("class") != _RUNNER_CLASS
+                or not entry.keys() <= allowed
+                or not self._policy_context_enabled()
+                or not callable(factory)
+            ):
+                raise ValueError
+            settings = entry["settings"].copy()
+            for key in ("model", "provider"):
+                placeholder = "${MCP_SKILLS_RUNNER_" + key.upper() + ":-}"
+                if settings[key] == placeholder:
+                    settings[key] = _resolve_env_placeholders(placeholder)
+                elif "${" in settings[key]:
+                    raise ValueError
+            config = ModuleConfig(
+                name="Skills Runner",
+                version="0.1.0",
+                department="agentic_execution",
+                settings=settings,
+                max_retries=entry.get("max_retries", 0),
+                max_concurrent=entry.get("max_concurrent", 2),
+                timeout_seconds=entry.get("timeout_seconds", 75),
+                circuit_breaker_factory=self.dependencies.circuit_breaker_factory,
+                skill_integrity_resolver=self.module_config_provider.skill_integrity_resolver,
+            )
+            validated = validate_runner_config(config)
+            port = factory(
+                ModelCompletionPortSettings(
+                    provider=validated.provider,
+                    model=validated.model,
+                    run_timeout_seconds=validated.run_timeout_seconds,
+                    cancellation_cleanup_seconds=validated.cancellation_cleanup_seconds,
+                )
+            )
+            if not model_port_ready(port):
+                raise ValueError
+            config.model_completion_port = port
+            await self.module_registry.register_module("skills_runner", SkillsRunnerModule, config)
+            # The registry records initialization failures instead of raising them.
+            port = None
+            module = await self.module_registry.get_module("skills_runner")
+            if module is None or not model_port_ready(config.model_completion_port):
+                await self.module_registry.unregister_module("skills_runner")
+                raise ValueError
+        except Exception:  # noqa: BLE001 - isolate optional registration; never log selectors or factory errors
+            logger.warning("MCP skills_runner unavailable: configuration or qualification failed")
+        finally:
+            if port is not None:
+                try:
+                    try:
+                        await port.shutdown()
+                    finally:
+                        await port.wait_for_shutdown_completion()
+                except Exception:  # noqa: BLE001 - unqualified ports may not implement cleanup
+                    logger.warning("MCP skills_runner port cleanup failed")
 
     def _queue_optional_lsp_module(self, modules_to_load: list[dict[str, Any]]) -> None:
         if not self._env_flag_enabled("MCP_ENABLE_LSP_MODULE"):
@@ -1450,7 +1562,7 @@ class MCPServer:
             client_id: Optional client identifier
             auth_token: Optional authentication token
         """
-        connection_id = f"ws_{client_id or 'anonymous'}_{datetime.now().timestamp()}"
+        connection_id = f"ws_{secrets.token_hex(16)}"
         websocket_state = getattr(websocket, "state", None)
         cookie_session_id = getattr(websocket_state, "single_user_session_id", None)
         user_id = (
@@ -1513,10 +1625,10 @@ class MCPServer:
             resolved_ip = "127.0.0.1"
 
         if not controller.is_allowed(resolved_ip) and not _is_test_env:
-            with suppress(_MCP_SERVER_NONCRITICAL_EXCEPTIONS):
+            with suppress(*_MCP_SERVER_NONCRITICAL_EXCEPTIONS):
                 logger.warning(
                     "Rejecting MCP WebSocket connection from disallowed IP",
-                    extra={"audit": True, "ip": resolved_ip or "unknown", "client_id": client_id},
+                    extra={"audit": True, "ip": resolved_ip or "unknown"},
                 )
             await websocket.close(code=1008, reason="IP not allowed")
             return
@@ -1786,8 +1898,8 @@ class MCPServer:
             with suppress(_MCP_SERVER_NONCRITICAL_EXCEPTIONS):
                 self.metrics_collector.update_connection_count("websocket", len(self.connections))
 
-        logger.bind(connection_id=connection_id, user_id=user_id, client_id=client_id, client_ip=client_ip).info(
-            f"WebSocket connected: {connection_id} (client={client_id}, user={user_id}, ip={client_ip})"
+        logger.bind(connection_id=connection_id, user_id=user_id, client_ip=client_ip).info(
+            f"WebSocket connected: {connection_id} (user={user_id}, ip={client_ip})"
         )
 
         # Initialize unified WS lifecycle (ping/idle/error) and accept the socket

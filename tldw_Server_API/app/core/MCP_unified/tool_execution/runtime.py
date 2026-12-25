@@ -486,7 +486,6 @@ class ToolExecutionRuntime:
                     "mcp.tool": tool_name,
                     "mcp.module": getattr(module, "name", "unknown"),
                     "mcp.user_id": str(context.user_id or ""),
-                    "mcp.client_id": str(context.client_id or ""),
                 },
             ) as span:
                 try:

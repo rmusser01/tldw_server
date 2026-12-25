@@ -31,13 +31,15 @@ _VALID_SCOPE_TYPES = {"global", "org", "team", "user"}
 _VALID_CAPABILITY_ADAPTER_SCOPE_TYPES = {"global", "org", "team"}
 _VALID_TARGET_TYPES = {"default", "group", "persona"}
 _VALID_PROFILE_MODES = {"preset", "custom"}
-_VALID_APPROVAL_MODES = {
-    "allow_silently",
-    "ask_every_time",
-    "ask_outside_profile",
-    "ask_on_sensitive_actions",
-    "temporary_elevation_allowed",
-}
+VALID_APPROVAL_MODES = frozenset(
+    {
+        "allow_silently",
+        "ask_every_time",
+        "ask_outside_profile",
+        "ask_on_sensitive_actions",
+        "temporary_elevation_allowed",
+    }
+)
 _VALID_CREDENTIAL_SLOT_PRIVILEGE_CLASSES = {"read", "write", "admin"}
 _VALID_CREDENTIAL_BINDING_TARGET_TYPES = {"profile", "assignment"}
 _VALID_CREDENTIAL_BINDING_MODES = {"grant", "disable"}
@@ -171,7 +173,7 @@ def _normalize_profile_mode(mode: str | None) -> str:
 
 def _normalize_approval_mode(mode: str | None) -> str:
     value = str(mode or "").strip().lower()
-    if value not in _VALID_APPROVAL_MODES:
+    if value not in VALID_APPROVAL_MODES:
         raise ValueError(f"Invalid approval mode: {mode}")
     return value
 

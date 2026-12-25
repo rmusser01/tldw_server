@@ -298,7 +298,13 @@ async def _check_output_async(check: Callable[[], _T], refuse: Callable[[], _T])
 
 
 def _moderate_input(
-    messages: list[dict], policy: Any, surface: str | None, provider: str | None, user_id: int | None
+    messages: list[dict],
+    policy: Any,
+    surface: str | None,
+    provider: str | None,
+    user_id: int | None,
+    *,
+    include_system: bool = False,
 ) -> list[dict]:
     if not policy.enabled or not policy.input_enabled:
         return messages
@@ -311,8 +317,9 @@ def _moderate_input(
             raise LLMPolicyRefusal(INPUT_REFUSAL)
 
     out: list[dict] | None = None
+    roles = _MODERATED_ROLES | {"system"} if include_system else _MODERATED_ROLES
     for i, message in enumerate(messages):
-        if not isinstance(message, dict) or message.get("role") not in _MODERATED_ROLES:
+        if not isinstance(message, dict) or message.get("role") not in roles:
             continue
         content = message.get("content")
         new = _moderate_content(content, policy, note)
@@ -335,14 +342,22 @@ def moderate_input_messages_for_surface(
 
 
 async def moderate_input_messages_for_surface_async(
-    messages: list[dict], *, surface: str | None, user_id: int | None, policy: Any = None
+    messages: list[dict],
+    *,
+    surface: str | None,
+    user_id: int | None,
+    policy: Any = None,
+    include_system: bool = False,
 ) -> list[dict]:
     """Moderate a raw async transport's request without waiting on the event loop."""
     with _input_check_refusal(surface, None, user_id):
         policy = resolve_policy(surface, user_id) if policy is None else policy
         if policy is None or not _has_rules(policy) or not policy.input_enabled:
             return messages
-        return await _check_async(functools.partial(_moderate_input, messages, policy, surface, None, user_id), "input")
+        check = functools.partial(
+            _moderate_input, messages, policy, surface, None, user_id, include_system=include_system
+        )
+        return await _check_async(check, "input")
 
 
 def _moderate_output(

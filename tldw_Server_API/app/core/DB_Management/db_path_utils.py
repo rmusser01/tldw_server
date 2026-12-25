@@ -111,15 +111,15 @@ def _ensure_dir(path: Path, *, label: str) -> bool:
     except FileExistsError as e:
         # lgtm[py/path-injection] callers pass paths normalized to trusted project/user database roots.
         if path.is_symlink():
-            logger.error(f"Refusing to use symlinked {label} directory {path}")
+            logger.error(f"Refusing to use symlinked {label} directory")
             raise StorageUnavailableError(f"Failed to create {label} directory") from e
         # lgtm[py/path-injection] callers pass paths normalized to trusted project/user database roots.
         if path.is_dir():
             return False
-        logger.error(f"Failed to create {label} directory {path}: {e}")
+        logger.error(f"Failed to create {label} directory: {type(e).__name__}")
         raise StorageUnavailableError(f"Failed to create {label} directory") from e
     except OSError as e:
-        logger.error(f"Failed to create {label} directory {path}: {e}")
+        logger.error(f"Failed to create {label} directory: {type(e).__name__}")
         raise StorageUnavailableError(f"Failed to create {label} directory") from e
 
 
@@ -500,12 +500,10 @@ class DatabasePaths:
                 base_path = (
                     Path(tempfile.gettempdir()) / "tldw_user_databases_test" / safe_run_tag
                 ).resolve()
-                logger.warning(
-                    f"USER_DB_BASE_DIR not configured in tests, using isolated fallback: {base_path}"
-                )
+                logger.warning("USER_DB_BASE_DIR not configured in tests, using isolated fallback")
             else:
                 base_path = (project_root / "Databases" / "user_databases").resolve()
-                logger.warning(f"USER_DB_BASE_DIR not configured, using fallback: {base_path}")
+                logger.warning("USER_DB_BASE_DIR not configured, using fallback")
         else:
             base_path = _normalize_user_db_base_dir(Path(user_db_base))
         return base_path
@@ -556,7 +554,7 @@ class DatabasePaths:
             base_path = DatabasePaths.get_user_db_base_dir(allow_legacy_alias=allow_legacy_alias)
         user_dir, created = _build_user_dir(base_path, user_id)
         if created:
-            logger.debug(f"Created user directory: {user_dir}")
+            logger.debug("Created user database directory")
         return user_dir
 
     @staticmethod

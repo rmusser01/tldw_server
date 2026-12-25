@@ -75,10 +75,16 @@ from tldw_Server_API.app.core.Skills.registry_reconciliation import (
     shared_scan,
 )
 from tldw_Server_API.app.core.Skills.runtime_metadata import build_skill_runtime_metadata
+from tldw_Server_API.app.core.Skills.skill_parser import MAX_SKILL_MD_BYTES as MAX_SKILL_MD_BYTES
+from tldw_Server_API.app.core.Skills.skill_parser import SKILL_NAME_PATTERN as SKILL_NAME_PATTERN
 from tldw_Server_API.app.core.Skills.skill_parser import ParsedSkill, SkillFrontmatter, SkillParser
 
-# Skill name validation pattern (same as in schemas)
-SKILL_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
+# Supporting file name validation pattern (same as in schemas)
+SUPPORTING_FILE_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$")
+MAX_SUPPORTING_FILES_COUNT = 20
+MAX_SUPPORTING_FILE_BYTES = 500000
+MAX_SUPPORTING_FILES_TOTAL_BYTES = 5 * 1024 * 1024  # 5MB
+MAX_ZIP_IMPORT_ENTRIES = 100
 SKILLS_TRASH_LOCK_TIMEOUT_SECONDS = 10.0
 SkillFileFingerprint = tuple[tuple[str, int, int, int, int, int], ...]
 _TrashResult = TypeVar("_TrashResult")
@@ -156,6 +162,21 @@ def _read_regular_file_bytes_no_follow(path: Path) -> bytes:
     finally:
         if fd >= 0:
             os.close(fd)
+
+
+def skill_asset_id(user_id: int, name: str) -> str:
+    """Canonical Context Integrity identity for a user Skill."""
+    return f"skill:user:{user_id}/{name}"
+
+
+def skill_digest(user_id: int, name: str, files: dict[str, bytes]) -> str:
+    """Bind the exact file map to the owner and canonical Skill name."""
+    return canonical_filesystem_digest(
+        source_type="skill_file",
+        asset_id=skill_asset_id(user_id, name),
+        files=files,
+        metadata={"skill_name": name},
+    )
 
 
 class SkillMetadata:
@@ -1036,7 +1057,7 @@ class SkillsService:
 
     def _skill_asset_id(self, name: str) -> str:
         """Return the Context Integrity asset id for a user skill."""
-        return f"skill:user:{self.user_id}/{name}"
+        return skill_asset_id(self.user_id, name)
 
     def _relative_skill_path(self, skill_dir: Path, path: Path) -> str:
         try:
@@ -1179,12 +1200,7 @@ class SkillsService:
 
     def _skill_digest(self, name: str, files: dict[str, bytes]) -> str:
         """Compute the same canonical digest used by startup skill inventory."""
-        return canonical_filesystem_digest(
-            source_type="skill_file",
-            asset_id=self._skill_asset_id(name),
-            files=files,
-            metadata={"skill_name": name},
-        )
+        return skill_digest(self.user_id, name, files)
 
     def _is_skill_allowed(self, name: str, *, purpose: str) -> bool:
         """Return whether a skill can be advertised for a model-facing purpose."""

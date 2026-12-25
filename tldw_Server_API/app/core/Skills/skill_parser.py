@@ -27,6 +27,7 @@ ${0}, ${1}, etc. for specific arguments.
 """
 
 import hashlib
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -36,6 +37,9 @@ from loguru import logger
 
 from tldw_Server_API.app.core.skill_bundle_format import is_skill_bundle_file
 from tldw_Server_API.app.core.Skills.exceptions import SkillParseError
+
+SKILL_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
+MAX_SKILL_MD_BYTES = 500_000
 
 
 @dataclass
@@ -159,7 +163,7 @@ class SkillParser:
 
         # If no description, try to extract from first paragraph
         if not frontmatter.description:
-            frontmatter.description = self._extract_first_paragraph(markdown_content)
+            frontmatter.description = self.extract_first_paragraph(markdown_content)
 
         return ParsedSkill(
             frontmatter=frontmatter,
@@ -210,7 +214,8 @@ class SkillParser:
         parsed.supporting_files = supporting_files
         return parsed
 
-    def _extract_first_paragraph(self, content: str) -> Optional[str]:
+    @staticmethod
+    def extract_first_paragraph(content: str) -> Optional[str]:
         """Extract first non-empty paragraph from markdown content."""
         if not content:
             return None
