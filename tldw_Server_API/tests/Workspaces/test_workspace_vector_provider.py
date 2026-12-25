@@ -22,7 +22,7 @@ from tldw_Server_API.app.core.Provider_Credentials import llm_provider_overrides
 from tldw_Server_API.app.core.RAG.rag_service.vector_search_space import resolve_vector_space
 from tldw_Server_API.app.core.Usage.llm_call_context import llm_call_context
 from tldw_Server_API.app.core.Workspaces import vector_provider as vp
-from tldw_Server_API.tests.AuthNZ.conftest import isolated_test_environment  # noqa: F401
+from tldw_Server_API.tests.AuthNZ.conftest import isolated_test_environment  # noqa: F401 -- pytest discovers the imported fixture in this module
 
 pytestmark = pytest.mark.asyncio
 MODEL = "sentence-transformers/all-MiniLM-L6-v2"

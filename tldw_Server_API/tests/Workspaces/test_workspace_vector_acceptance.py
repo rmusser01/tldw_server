@@ -314,8 +314,8 @@ def test_webui_is_built_once_for_this_api_before_any_service_starts(
 
     def launch(cmd: list[str], **options: object) -> SimpleNamespace:
         """Record a child that has already exited, in case of the build with a chosen code."""
-        name = Path(options["stdout"].name).stem  # type: ignore[attr-defined]
-        started.append((name, cmd, options["env"], options["cwd"]))  # type: ignore[arg-type]
+        name = Path(options["stdout"].name).stem  # type: ignore[attr-defined]  # Popen options are untyped here
+        started.append((name, cmd, options["env"], options["cwd"]))  # type: ignore[arg-type]  # Popen options are untyped here
         return SimpleNamespace(pid=-1, poll=lambda: code, wait=lambda timeout=None: code)
 
     monkeypatch.setattr(subprocess, "Popen", launch)

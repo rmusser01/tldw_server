@@ -19,7 +19,7 @@ from tldw_Server_API.app.core.DB_Management.media_vector_proof import VectorProo
 from tldw_Server_API.app.core.workspace_vector_contract import vector_queue
 from tldw_Server_API.app.core.Workspaces import vector_commands as commands
 from tldw_Server_API.app.core.Workspaces import vector_policy as policy
-from tldw_Server_API.tests.Jobs.conftest import jobs_pg_dsn  # noqa: F401
+from tldw_Server_API.tests.Jobs.conftest import jobs_pg_dsn  # noqa: F401 -- pytest discovers the imported fixture in this module
 from tldw_Server_API.tests.Jobs.test_jobs_resource_admission_sqlite import archive, sql
 from tldw_Server_API.tests.Jobs.workspace_vector_helpers import acquire
 from tldw_Server_API.tests.Workspaces import test_workspace_vector_policy

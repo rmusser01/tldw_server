@@ -37,7 +37,7 @@ from tldw_Server_API.app.core.workspace_vector_contract import matches_deploymen
 # Import this here: a first import while a test fakes vector_deployment_id keeps the fake for the whole run.
 from tldw_Server_API.app.core.Workspaces import vector_execution as run
 from tldw_Server_API.app.core.Workspaces import vector_policy as policy
-from tldw_Server_API.tests.Jobs.conftest import jobs_pg_dsn  # noqa: F401
+from tldw_Server_API.tests.Jobs.conftest import jobs_pg_dsn  # noqa: F401 -- pytest discovers the imported fixture in this module
 from tldw_Server_API.tests.Jobs.workspace_vector_helpers import (
     DEPLOYMENT,
     acquire,
