@@ -185,6 +185,8 @@ async def _close_tracked_aiosqlite_connections() -> None:
     except RuntimeError:
         current_loop = None
     for conn in conns:
+        if not getattr(conn, "_thread", conn).is_alive():
+            continue  # Its worker is gone, so nothing would confirm a close and it would never return.
         try:
             loop = getattr(conn, "_loop", None)
             if loop and loop is not current_loop and loop.is_running():
