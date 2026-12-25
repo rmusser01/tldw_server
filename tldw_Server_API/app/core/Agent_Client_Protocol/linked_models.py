@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+import hashlib
+import json
+from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
@@ -155,3 +157,109 @@ def replay_or_conflict(
     ):
         raise LinkedACPError("idempotency_input_conflict")
     return existing
+
+
+_ALLOWED_TEXT_ROLES = frozenset({"user", "assistant", "system"})
+_FORBIDDEN_RAW_MESSAGE_KEYS = frozenset(
+    {
+        "tool_calls",
+        "tool_call",
+        "tool_result",
+        "tool_use",
+        "image",
+        "audio",
+        "resource",
+        "resource_link",
+        "function_call",
+        "attachments",
+        "blocks",
+    }
+)
+
+
+def validate_restorable_messages(messages: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """Validate that stored messages contain only plain text conversation turns."""
+    if not isinstance(messages, list) or not messages:
+        raise LinkedACPError("history_not_restorable")
+    normalized: list[dict[str, str]] = []
+    for item in messages:
+        if not isinstance(item, dict):
+            raise LinkedACPError("history_not_restorable")
+        role = item.get("role")
+        content = item.get("content")
+        if type(role) is not str or role not in _ALLOWED_TEXT_ROLES or type(content) is not str:
+            raise LinkedACPError("history_not_restorable")
+        raw = item.get("raw_data")
+        if raw is not None:
+            parsed_raw: Any = raw
+            if isinstance(raw, str):
+                try:
+                    parsed_raw = json.loads(raw)
+                except (TypeError, ValueError):
+                    raise LinkedACPError("history_not_restorable") from None
+            if not isinstance(parsed_raw, dict):
+                raise LinkedACPError("history_not_restorable")
+            if _FORBIDDEN_RAW_MESSAGE_KEYS.intersection(parsed_raw.keys()):
+                raise LinkedACPError("history_not_restorable")
+            if "type" in parsed_raw and parsed_raw["type"] != "text":
+                raise LinkedACPError("history_not_restorable")
+            if "role" in parsed_raw and (
+                type(parsed_raw["role"]) is not str or parsed_raw["role"] not in _ALLOWED_TEXT_ROLES
+            ):
+                raise LinkedACPError("history_not_restorable")
+            if "content" in parsed_raw and type(parsed_raw["content"]) is not str:
+                raise LinkedACPError("history_not_restorable")
+        normalized.append({"role": role, "content": content})
+    return normalized
+
+
+def canonical_messages_bytes(messages: list[dict[str, str]]) -> int:
+    """Measure exact UTF-8 byte length of canonical serialized text messages."""
+    encoded = json.dumps(messages, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode(
+        "utf-8"
+    )
+    return len(encoded)
+
+
+def compute_source_cut_fingerprint(messages: list[dict[str, str]]) -> str:
+    """Return canonical lowercase SHA-256 hex digest for plain text conversation messages."""
+    cleaned = validate_restorable_messages(messages)
+    encoded = json.dumps(cleaned, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode(
+        "utf-8"
+    )
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def normalize_linked_prompt(prompt: object) -> list[dict[str, str]]:
+    """Strictly validate and copy supported text-only prompt messages or ACP v1 text blocks."""
+    if not isinstance(prompt, list) or not prompt:
+        raise LinkedACPError("invalid_operation_claim")
+    normalized: list[dict[str, str]] = []
+    for item in prompt:
+        if not isinstance(item, dict):
+            raise LinkedACPError("invalid_operation_claim")
+        keys = set(item.keys())
+        if keys == {"role", "content"}:
+            role = item["role"]
+            content = item["content"]
+        elif keys == {"type", "text"} and type(item["type"]) is str and item["type"] == "text":
+            role = "user"
+            content = item["text"]
+        elif keys == {"role", "type", "text"} and type(item["type"]) is str and item["type"] == "text":
+            role = item["role"]
+            content = item["text"]
+        else:
+            raise LinkedACPError("invalid_operation_claim")
+        if type(role) is not str or role not in _ALLOWED_TEXT_ROLES or type(content) is not str:
+            raise LinkedACPError("invalid_operation_claim")
+        normalized.append({"role": role, "content": content})
+    return normalized
+
+
+def canonical_prompt_fingerprint(prompt: list[dict[str, str]]) -> str:
+    """Return canonical SHA-256 hex digest for a strictly validated linked prompt."""
+    normalized = normalize_linked_prompt(prompt)
+    encoded = json.dumps(normalized, sort_keys=True, ensure_ascii=True, separators=(",", ":"), allow_nan=False).encode(
+        "utf-8"
+    )
+    return hashlib.sha256(encoded).hexdigest()

@@ -234,3 +234,134 @@ def test_prompt_step_output_can_be_consumed_by_post_result():
     )
     macro = load_macro_definition(raw)
     assert macro.steps[0].type == "prompt"
+
+
+def test_parse_macro_args_with_presence_tracks_explicit_false_and_omitted_default() -> None:
+    from tldw_Server_API.app.core.Chat_Macros.parser import parse_macro_args_with_presence
+
+    spec = wrapup_args_spec()
+    explicit_false, supplied_false = parse_macro_args_with_presence("--keep-forks=false", spec)
+    assert explicit_false["keep_forks"] is False
+    assert supplied_false == frozenset({"keep_forks"})
+
+    explicit_true, supplied_true = parse_macro_args_with_presence("--keep-forks", spec)
+    assert explicit_true["keep_forks"] is True
+    assert supplied_true == frozenset({"keep_forks"})
+
+    omitted, supplied_omitted = parse_macro_args_with_presence("", spec)
+    assert omitted["keep_forks"] is False
+    assert supplied_omitted == frozenset()
+
+    assert parse_macro_args("--keep-forks=false", spec) == explicit_false
+
+
+def test_normalize_structured_macro_args_with_presence_records_keys_before_defaults() -> None:
+    from tldw_Server_API.app.core.Chat_Macros.parser import normalize_structured_macro_args_with_presence
+
+    macro = load_macro_definition(BUILTIN_WRAPUP_PATH.read_text())
+    normalized_false, supplied_false = normalize_structured_macro_args_with_presence(
+        macro,
+        {"keep_forks": False},
+    )
+    assert normalized_false["keep_forks"] is False
+    assert supplied_false == frozenset({"keep_forks"})
+
+    normalized_omitted, supplied_omitted = normalize_structured_macro_args_with_presence(
+        macro,
+        {"question": ["Q1"]},
+    )
+    assert normalized_omitted["keep_forks"] is False
+    assert supplied_omitted == frozenset({"question"})
+
+
+def test_explicit_false_beats_macro_and_user() -> None:
+    from tldw_Server_API.app.core.Chat_Macros.parser import parse_macro_args_with_presence
+    from tldw_Server_API.app.core.Chat_Macros.settings import resolve_retention_intent
+
+    raw = (
+        "schema_version: 1\n"
+        "name: retain_opt_in\n"
+        "command: retain_opt_in\n"
+        "args:\n"
+        "  keep_forks:\n"
+        "    type: boolean\n"
+        "    default: true\n"
+        "    aliases: [keep-forks]\n"
+        "execution:\n"
+        "  retain_scratch_branches: true\n"
+        "steps: []\n"
+    )
+    macro = load_macro_definition(raw)
+    args, supplied = parse_macro_args_with_presence("--keep-forks=false", macro.args)
+    assert resolve_retention_intent(args, supplied, macro, user_preference=True) == (False, "explicit")
+
+
+def test_resolve_retention_intent_precedence_and_defaults() -> None:
+    from tldw_Server_API.app.core.Chat_Macros.parser import parse_macro_args_with_presence
+    from tldw_Server_API.app.core.Chat_Macros.settings import (
+        default_settings,
+        normalize_settings,
+        resolve_retention_intent,
+    )
+
+    assert default_settings()["retain_scratch_branches"] is False
+    assert normalize_settings({"retain_scratch_branches": True})["retain_scratch_branches"] is True
+    assert normalize_settings({"retain_scratch_branches": "yes"})["retain_scratch_branches"] is False
+
+    base_macro = load_macro_definition(BUILTIN_WRAPUP_PATH.read_text())
+    args_empty, supplied_empty = parse_macro_args_with_presence("", base_macro.args)
+    assert resolve_retention_intent(args_empty, supplied_empty, base_macro, user_preference=False) == (
+        False,
+        "temporary",
+    )
+    assert resolve_retention_intent(args_empty, supplied_empty, base_macro, user_preference=True) == (
+        True,
+        "user",
+    )
+
+    args_true, supplied_true = parse_macro_args_with_presence("--keep-forks=true", base_macro.args)
+    assert resolve_retention_intent(args_true, supplied_true, base_macro, user_preference=False) == (
+        True,
+        "explicit",
+    )
+
+    macro_arg_default = load_macro_definition(
+        "schema_version: 1\n"
+        "name: m_arg\n"
+        "command: m_arg\n"
+        "args:\n"
+        "  keep_forks:\n"
+        "    type: boolean\n"
+        "    default: true\n"
+        "steps: []\n"
+    )
+    args_m1, sup_m1 = parse_macro_args_with_presence("", macro_arg_default.args)
+    assert resolve_retention_intent(args_m1, sup_m1, macro_arg_default, user_preference=False) == (True, "macro")
+
+    macro_exec_default = load_macro_definition(
+        "schema_version: 1\n"
+        "name: m_exec\n"
+        "command: m_exec\n"
+        "execution:\n"
+        "  retain_scratch_branches: true\n"
+        "steps: []\n"
+    )
+    args_m2, sup_m2 = parse_macro_args_with_presence("", macro_exec_default.args)
+    assert resolve_retention_intent(args_m2, sup_m2, macro_exec_default, user_preference=False) == (True, "macro")
+
+
+def test_macro_execution_retain_scratch_branches_yaml_round_trip() -> None:
+    import yaml
+
+    raw = (
+        "schema_version: 1\n"
+        "name: retain_rt\n"
+        "command: retain_rt\n"
+        "execution:\n"
+        "  retain_scratch_branches: true\n"
+        "steps: []\n"
+    )
+    loaded = load_macro_definition(raw)
+    assert loaded.execution.retain_scratch_branches is True
+    reloaded = load_macro_definition(yaml.safe_dump(loaded.model_dump(mode="json"), sort_keys=False))
+    assert reloaded.execution.retain_scratch_branches is True

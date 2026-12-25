@@ -11,7 +11,10 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import check_rate_limit
-from tldw_Server_API.app.api.v1.API_Deps.Chat_Macros_Deps import get_chat_macros_service
+from tldw_Server_API.app.api.v1.API_Deps.Chat_Macros_Deps import (
+    get_chat_macros_service,
+    try_get_acp_linked_store,
+)
 from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import try_get_job_manager
 from tldw_Server_API.app.api.v1.schemas.chat_macros import (
     ChatMacroBranchSummary,
@@ -32,6 +35,10 @@ from tldw_Server_API.app.api.v1.schemas.chat_macros import (
     ChatMacroValidateRequest,
     ChatMacroValidateResponse,
 )
+from tldw_Server_API.app.core.Chat_Macros.acp_adapter import (
+    capture_source_cut_for_admission,
+    normalize_admission_acp_session_id,
+)
 from tldw_Server_API.app.core.Chat_Macros.context_snapshot import build_macro_context_snapshot
 from tldw_Server_API.app.core.Chat_Macros.exceptions import (
     MacroNotFoundError,
@@ -42,9 +49,10 @@ from tldw_Server_API.app.core.Chat_Macros.jobs import enqueue_chat_macro_run_job
 from tldw_Server_API.app.core.Chat_Macros.models import MacroBranchRecord, MacroRunRecord
 from tldw_Server_API.app.core.Chat_Macros.parser import (
     enforce_background_execution,
-    normalize_structured_macro_args,
+    normalize_structured_macro_args_with_presence,
 )
 from tldw_Server_API.app.core.Chat_Macros.service import ChatMacroCatalogItem, ChatMacrosService
+from tldw_Server_API.app.core.Chat_Macros.settings import resolve_retention_intent
 
 router = APIRouter(dependencies=[Depends(check_rate_limit)])
 
@@ -287,13 +295,17 @@ async def create_chat_macro_run(
     request: ChatMacroRunRequest,
     service: ChatMacrosService = Depends(get_chat_macros_service),
     job_manager: Any = Depends(try_get_job_manager),
+    acp_linked_store: Any = Depends(try_get_acp_linked_store),
 ) -> ChatMacroRunResponse:
     """Create a durable macro run and enqueue it for background execution."""
     try:
         item = await asyncio.to_thread(service.get_macro, request.macro_name)
         if not item.enabled:
             raise MacroValidationError("macro is disabled")
-        normalized_args = normalize_structured_macro_args(item.definition, request.args)
+        normalized_args, supplied_args = normalize_structured_macro_args_with_presence(
+            item.definition,
+            request.args,
+        )
         enforce_background_execution(normalized_args)
         normalized_args["mode"] = request.mode
         output_profile = request.output_profile or str(normalized_args.get("output_profile") or item.definition.output_profile)
@@ -305,16 +317,37 @@ async def create_chat_macro_run(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Jobs manager unavailable.",
             )
+        user_settings = await asyncio.to_thread(service.get_settings)
+        retention_intent, retention_source = resolve_retention_intent(
+            normalized_args,
+            supplied_args,
+            item.definition,
+            bool(user_settings.get("retain_scratch_branches", False)),
+        )
         raw_context = dict(request.context_snapshot or {})
+        acp_session_id = normalize_admission_acp_session_id(request.acp_session_id)
+        if acp_session_id is None:
+            acp_session_id = normalize_admission_acp_session_id(raw_context.get("acp_session_id"))
+        source_cut, source_cut_error = await asyncio.to_thread(
+            capture_source_cut_for_admission,
+            user_id=service.user_id,
+            acp_session_id=acp_session_id,
+            acp_linked_store=acp_linked_store,
+        )
         snapshot = build_macro_context_snapshot(
             chat_db=None,
             conversation_id=request.conversation_id or raw_context.get("conversation_id"),
             workspace_id=request.workspace_id or raw_context.get("workspace_id"),
-            acp_session_id=request.acp_session_id or raw_context.get("acp_session_id"),
+            acp_session_id=acp_session_id,
             request_messages=raw_context.get("messages"),
             model_selection=request.model_selection or raw_context.get("model_selection"),
             output_profile=output_profile,
             request_metadata=raw_context,
+            supplied_args=supplied_args,
+            retention_intent=retention_intent,
+            retention_source=retention_source,
+            source_cut=source_cut,
+            source_cut_error=source_cut_error,
         )
         run = await asyncio.to_thread(
             service.repository.create_run,

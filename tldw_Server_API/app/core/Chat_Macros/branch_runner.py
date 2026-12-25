@@ -4,11 +4,35 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from functools import partial
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import BranchRef, SourceCut
+
 from .context_snapshot import MacroContextSnapshot
+
+RetryDisposition = Literal[
+    "retryable_prelaunch",
+    "retryable_after_stop",
+    "recovery_required",
+    "non_retryable",
+]
+
+
+class BranchExecutionContext(BaseModel):
+    """Per-attempt immutable execution identity passed to branch prompt runners."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    branch: BranchRef
+    attempt: int = Field(ge=1)
+    create_key: str = Field(min_length=1, max_length=256)
+    prompt_key: str = Field(min_length=1, max_length=256)
+    source_cut: SourceCut
+    strategy: Literal["chat_native", "acp_fork"]
+    retain_history: bool
+    retention_source: Literal["explicit", "macro", "user", "temporary"]
 
 
 class BranchPromptResult(BaseModel):
@@ -21,6 +45,17 @@ class BranchPromptResult(BaseModel):
     citations: list[Any] = Field(default_factory=list)
     usage: dict[str, Any] = Field(default_factory=dict)
     acp_child_session_id: str | None = None
+    acp_root_session_id: str | None = None
+    acp_latest_session_id: str | None = None
+    acp_generation: int | None = None
+    acp_history_revision: int | None = None
+    acp_history_status: Literal["none", "saved", "expired", "unavailable"] | None = None
+    acp_runtime_status: Literal["not_created", "creating", "active", "stopping", "stopped", "unknown"] | None = None
+    acp_active_receipt_id: str | None = None
+    acp_cleanup_receipt_id: str | None = None
+    acp_history_expires_at: str | None = None
+    retry_disposition: RetryDisposition | None = None
+    cleanup_error_code: str | None = None
     error_code: str | None = None
     error_message: str | None = None
 
@@ -34,6 +69,7 @@ class BranchPromptRunner(Protocol):
         prompt: str,
         snapshot: MacroContextSnapshot,
         model_selection: dict[str, Any],
+        execution_context: BranchExecutionContext | None = None,
     ) -> BranchPromptResult:
         """Run one branch prompt against a stable context snapshot."""
 
@@ -60,7 +96,9 @@ class ChatMacroLLMBranchRunner:
         prompt: str,
         snapshot: MacroContextSnapshot,
         model_selection: dict[str, Any],
+        execution_context: BranchExecutionContext | None = None,
     ) -> BranchPromptResult:
+        del execution_context
         chat_call = self._chat_call
         if chat_call is None:
             from tldw_Server_API.app.core.Chat.chat_service import perform_chat_api_call_async

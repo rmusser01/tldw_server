@@ -7,13 +7,17 @@ import hashlib
 import inspect
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 
+from loguru import logger
+from pydantic import ValidationError
+
+from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import BranchRef, SourceCut
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 
 from .acp_adapter import resolve_acp_branch_capability, select_branch_strategy
-from .branch_runner import BranchPromptRunner
+from .branch_runner import BranchExecutionContext, BranchPromptResult, BranchPromptRunner
 from .context_snapshot import MacroContextSnapshot, redact_sensitive_text, snapshot_from_mapping
 from .exceptions import MacroExecutionError, MacroStorageError
 from .models import MacroBranchRecord, MacroDefinition, MacroRunRecord, MacroStep
@@ -23,6 +27,7 @@ from .output_profiles import (
     render_output_profile,
 )
 from .repository import ChatMacroRepository
+from .settings import RetentionSource, resolve_retention_intent
 
 MacroLoader = Callable[[MacroRunRecord], MacroDefinition]
 ModelAvailable = Callable[[dict[str, Any]], bool]
@@ -56,6 +61,9 @@ class ChatMacroExecutor:
         repository: ChatMacroRepository,
         macro_loader: MacroLoader,
         branch_runner: BranchPromptRunner,
+        acp_branch_runner: BranchPromptRunner | None = None,
+        acp_runtime_eligible: bool | None = None,
+        user_retain_preference: bool = False,
         settings: MacroExecutorSettings | None = None,
         model_available: ModelAvailable | None = None,
         merge_runner: MergeRunner | None = None,
@@ -64,6 +72,13 @@ class ChatMacroExecutor:
         self.repository = repository
         self.macro_loader = macro_loader
         self.branch_runner = branch_runner
+        self.acp_branch_runner = acp_branch_runner
+        self.acp_runtime_eligible = (
+            False
+            if acp_branch_runner is None and acp_runtime_eligible is None
+            else acp_runtime_eligible
+        )
+        self.user_retain_preference = bool(user_retain_preference)
         self.settings = settings or MacroExecutorSettings()
         self.model_available = model_available or _default_model_available
         self.merge_runner = merge_runner
@@ -153,6 +168,7 @@ class ChatMacroExecutor:
         try:
             branches = await self._run_branches(
                 run_id=run_id,
+                user_id=run.user_id,
                 macro=macro,
                 steps=planned_steps,
                 snapshot=snapshot,
@@ -167,6 +183,9 @@ class ChatMacroExecutor:
                 error_code="branch_persistence_failed",
                 error_message="A branch result could not be persisted.",
             )
+
+        if any(branch.status not in _TERMINAL_RUN_STATUSES for branch in branches):
+            return cast(MacroRunRecord, await self._repo_call("get_run", run_id) or started)
 
         completed = [branch for branch in branches if branch.status == "completed"]
         failed = [branch for branch in branches if branch.status != "completed"]
@@ -273,13 +292,31 @@ class ChatMacroExecutor:
         self,
         *,
         run_id: str,
+        user_id: str,
         macro: MacroDefinition,
         steps: list[MacroStep],
         snapshot: MacroContextSnapshot,
         model_selection: dict[str, Any],
         normalized_args: dict[str, Any],
     ) -> list[MacroBranchRecord]:
-        capability = resolve_acp_branch_capability(snapshot)
+        if self.acp_branch_runner is None:
+            effective_eligible = False
+        elif self.acp_runtime_eligible is not None:
+            effective_eligible = bool(self.acp_runtime_eligible)
+        else:
+            probe = getattr(self.acp_branch_runner, "is_runtime_eligible", None)
+            effective_eligible = bool(probe()) if callable(probe) else True
+        capability = resolve_acp_branch_capability(
+            snapshot,
+            runtime_eligible=effective_eligible,
+            require_source_cut=(self.acp_branch_runner is not None),
+        )
+        retain_history, retention_source = _resolve_run_retention(
+            snapshot=snapshot,
+            normalized_args=normalized_args,
+            macro=macro,
+            user_preference=self.user_retain_preference or self.settings.retain_scratch_branches,
+        )
         semaphore = asyncio.Semaphore(max(1, min(self.settings.max_concurrency, macro.execution.max_concurrency)))
 
         async def run_step(step: MacroStep) -> MacroBranchRecord:
@@ -303,7 +340,15 @@ class ChatMacroExecutor:
                     attempt_count=0,
                     prompt_digest=_digest(step.prompt or ""),
                     usage={"branch_strategy": strategy_metadata},
-                    retained=_retain_branch(normalized_args, macro, self.settings),
+                    retained=retain_history,
+                    execution_strategy=(
+                        "acp_fork"
+                        if (step.branch_strategy or macro.execution.branch_strategy) == "acp_fork"
+                        else "auto"
+                    ),
+                    fallback_reason=str(decision.metadata.get("reason") or decision.error_code or "failed"),
+                    retention_intent=retain_history,
+                    retention_source=retention_source,
                     error_code=decision.error_code,
                     error_message=str(decision.metadata.get("reason") or decision.error_code or "failed"),
                 )
@@ -314,12 +359,20 @@ class ChatMacroExecutor:
                     return cancelled_branch
                 return await self._run_branch_with_retries(
                     run_id=run_id,
+                    user_id=user_id,
                     step=step,
                     snapshot=snapshot,
                     model_selection=model_selection,
-                    normalized_args=normalized_args,
                     macro=macro,
+                    strategy=decision.strategy,
+                    fallback_reason=(
+                        str(decision.metadata.get("reason") or "acp_unavailable")
+                        if decision.fallback
+                        else None
+                    ),
                     strategy_metadata=strategy_metadata,
+                    retain_history=retain_history,
+                    retention_source=retention_source,
                 )
 
         results = await asyncio.gather(*(run_step(step) for step in steps), return_exceptions=True)
@@ -332,6 +385,14 @@ class ChatMacroExecutor:
         self,
         run_id: str,
         step: MacroStep,
+        *,
+        branch_id: str | None = None,
+        attempt_count: int = 0,
+        retained: bool = False,
+        execution_strategy: str | None = None,
+        retention_intent: bool | None = None,
+        retention_source: RetentionSource | None = None,
+        min_acp_generation: int | None = None,
     ) -> MacroBranchRecord | None:
         current = await self._repo_call("get_run", run_id)
         if current is None or (current.status != "cancel_requested" and not current.cancel_requested_at):
@@ -340,10 +401,17 @@ class ChatMacroExecutor:
             "upsert_branch",
             run_id,
             step_id=step.id,
+            branch_id=branch_id,
             label=step.label,
             status="cancelled",
+            attempt_count=attempt_count,
+            retained=retained,
+            execution_strategy=execution_strategy,
+            retention_intent=retention_intent,
+            retention_source=retention_source,
             error_code="cancelled",
             error_message="Macro run was cancelled before this branch started.",
+            min_acp_generation=min_acp_generation,
         )
 
     async def _cancelled_run_if_requested(
@@ -401,13 +469,30 @@ class ChatMacroExecutor:
         self,
         *,
         run_id: str,
+        user_id: str,
         step: MacroStep,
         snapshot: MacroContextSnapshot,
         model_selection: dict[str, Any],
-        normalized_args: dict[str, Any],
         macro: MacroDefinition,
+        strategy: str,
+        fallback_reason: str | None,
         strategy_metadata: dict[str, Any],
+        retain_history: bool,
+        retention_source: RetentionSource,
     ) -> MacroBranchRecord:
+        if strategy == "acp_fork":
+            return await self._run_acp_branch_with_retries(
+                run_id=run_id,
+                user_id=user_id,
+                step=step,
+                snapshot=snapshot,
+                model_selection=model_selection,
+                macro=macro,
+                strategy_metadata=strategy_metadata,
+                retain_history=retain_history,
+                retention_source=retention_source,
+            )
+
         attempts = 0
         last_error = "branch failed"
         last_error_code = "branch_failed"
@@ -457,7 +542,11 @@ class ChatMacroExecutor:
                         citations=result.citations,
                         usage=usage,
                         acp_child_session_id=result.acp_child_session_id,
-                        retained=_retain_branch(normalized_args, macro, self.settings),
+                        retained=retain_history,
+                        execution_strategy="chat_native",
+                        fallback_reason=fallback_reason,
+                        retention_intent=retain_history,
+                        retention_source=retention_source,
                     )
             if attempts < max_attempts:
                 cancelled_branch = await self._cancelled_branch_if_requested(run_id, step)
@@ -474,10 +563,482 @@ class ChatMacroExecutor:
             attempt_count=attempts,
             prompt_digest=_digest(prompt),
             usage={"branch_strategy": strategy_metadata},
-            retained=_retain_branch(normalized_args, macro, self.settings),
+            retained=retain_history,
+            execution_strategy="chat_native",
+            fallback_reason=fallback_reason,
+            retention_intent=retain_history,
+            retention_source=retention_source,
             error_code=last_error_code,
             error_message=last_error,
         )
+
+    async def _run_acp_branch_with_retries(
+        self,
+        *,
+        run_id: str,
+        user_id: str,
+        step: MacroStep,
+        snapshot: MacroContextSnapshot,
+        model_selection: dict[str, Any],
+        macro: MacroDefinition,
+        strategy_metadata: dict[str, Any],
+        retain_history: bool,
+        retention_source: RetentionSource,
+    ) -> MacroBranchRecord:
+        prompt = step.prompt or ""
+        if self.acp_branch_runner is None or snapshot.source_cut is None:
+            return cast(
+                MacroBranchRecord,
+                await self._repo_call(
+                    "upsert_branch",
+                    run_id,
+                    step_id=step.id,
+                    label=step.label,
+                    status="failed",
+                    attempt_count=0,
+                    prompt_digest=_digest(prompt),
+                    usage={"branch_strategy": strategy_metadata},
+                    retained=retain_history,
+                    execution_strategy="acp_fork",
+                    retention_intent=retain_history,
+                    retention_source=retention_source,
+                    error_code="acp_unavailable" if self.acp_branch_runner is None else "source_cut_unavailable",
+                    error_message="ACP execution is unavailable for this branch.",
+                    min_acp_generation=0,
+                ),
+            )
+
+        try:
+            owner_id = int(user_id)
+        except (TypeError, ValueError):
+            owner_id = -1
+        if isinstance(user_id, bool) or owner_id < 0 or owner_id > (1 << 63) - 1:
+            return cast(
+                MacroBranchRecord,
+                await self._repo_call(
+                    "upsert_branch",
+                    run_id,
+                    step_id=step.id,
+                    label=step.label,
+                    status="failed",
+                    attempt_count=0,
+                    prompt_digest=_digest(prompt),
+                    usage={"branch_strategy": strategy_metadata},
+                    retained=retain_history,
+                    execution_strategy="acp_fork",
+                    retention_intent=retain_history,
+                    retention_source=retention_source,
+                    error_code="invalid_owner_id",
+                    error_message="Invalid branch owner identifier.",
+                    min_acp_generation=0,
+                ),
+            )
+
+        try:
+            source_cut = SourceCut.model_validate(snapshot.source_cut)
+            BranchRef(user_id=owner_id, run_id=run_id, branch_id="validate")
+        except ValidationError:
+            return cast(
+                MacroBranchRecord,
+                await self._repo_call(
+                    "upsert_branch",
+                    run_id,
+                    step_id=step.id,
+                    label=step.label,
+                    status="failed",
+                    attempt_count=0,
+                    prompt_digest=_digest(prompt),
+                    usage={"branch_strategy": strategy_metadata},
+                    retained=retain_history,
+                    execution_strategy="acp_fork",
+                    retention_intent=retain_history,
+                    retention_source=retention_source,
+                    error_code="source_cut_unavailable",
+                    error_message="ACP source cut is invalid or unavailable.",
+                    min_acp_generation=0,
+                ),
+            )
+
+        branch_record: MacroBranchRecord = await self._repo_call(
+            "upsert_branch",
+            run_id,
+            step_id=step.id,
+            label=step.label,
+            status="running",
+            attempt_count=0,
+            prompt_digest=_digest(prompt),
+            usage={"branch_strategy": strategy_metadata},
+            retained=retain_history,
+            execution_strategy="acp_fork",
+            retention_intent=retain_history,
+            retention_source=retention_source,
+            min_acp_generation=0,
+        )
+        if branch_record.acp_generation > 0 and branch_record.status in _TERMINAL_RUN_STATUSES:
+            return branch_record
+        branch_ref = BranchRef(user_id=owner_id, run_id=run_id, branch_id=branch_record.branch_id)
+        max_attempts = max(1, macro.execution.retries_per_branch + 1)
+        attempts = max(0, min(max_attempts, branch_record.attempt_count))
+        last_error_code = "branch_failed"
+        last_error = "branch failed"
+        last_result: BranchPromptResult | None = None
+        completed_stopped_generations: set[int] = set()
+        attempt_min_gen = branch_record.acp_generation
+        if branch_record.acp_generation > 0 and attempts >= max_attempts:
+            last_result = self._inspect_attempt_state(
+                BranchExecutionContext(
+                    branch=branch_ref,
+                    attempt=attempts,
+                    create_key=_bounded_key(f"macro:{run_id}:{branch_record.branch_id}:a{attempts}:create"),
+                    prompt_key=_bounded_key(f"macro:{run_id}:{branch_record.branch_id}:a{attempts}:prompt"),
+                    source_cut=source_cut,
+                    strategy="acp_fork",
+                    retain_history=retain_history,
+                    retention_source=retention_source,
+                )
+            )
+            if last_result is not None:
+                if last_result.error_code:
+                    last_error_code = last_result.error_code
+                if last_result.error_message:
+                    last_error = redact_sensitive_text(last_result.error_message)
+                if last_result.acp_generation is not None:
+                    attempt_min_gen = max(attempt_min_gen, last_result.acp_generation)
+                    if last_result.acp_generation >= 1 and last_result.acp_runtime_status == "stopped":
+                        completed_stopped_generations.add(last_result.acp_generation)
+
+        for _ in range(max_attempts - attempts):
+            cancelled_branch = await self._cancelled_branch_if_requested(
+                run_id,
+                step,
+                branch_id=branch_record.branch_id,
+                attempt_count=attempts,
+                retained=retain_history,
+                execution_strategy="acp_fork",
+                retention_intent=retain_history,
+                retention_source=retention_source,
+                min_acp_generation=branch_record.acp_generation,
+            )
+            if cancelled_branch is not None:
+                self._reconcile_generations(branch_ref, completed_stopped_generations)
+                return cancelled_branch
+            attempts += 1
+            pre_gen = branch_record.acp_generation
+            pre_rev = branch_record.acp_history_revision
+            attempt_min_gen = pre_gen
+            execution_context = BranchExecutionContext(
+                branch=branch_ref,
+                attempt=attempts,
+                create_key=_bounded_key(f"macro:{run_id}:{branch_record.branch_id}:a{attempts}:create"),
+                prompt_key=_bounded_key(f"macro:{run_id}:{branch_record.branch_id}:a{attempts}:prompt"),
+                source_cut=source_cut,
+                strategy="acp_fork",
+                retain_history=retain_history,
+                retention_source=retention_source,
+            )
+            try:
+                result = await asyncio.wait_for(
+                    self.acp_branch_runner.run_branch(
+                        prompt=prompt,
+                        snapshot=snapshot,
+                        model_selection=model_selection,
+                        execution_context=execution_context,
+                    ),
+                    timeout=macro.execution.timeout_seconds,
+                )
+            except TimeoutError:
+                last_error_code = "timeout"
+                last_error = f"Branch timed out after {macro.execution.timeout_seconds} seconds."
+                last_result = self._inspect_attempt_state(execution_context)
+                if last_result is not None and last_result.acp_generation is not None:
+                    attempt_min_gen = max(pre_gen, last_result.acp_generation)
+                if (
+                    last_result is not None
+                    and last_result.acp_generation is not None
+                    and last_result.acp_generation >= 1
+                    and last_result.acp_runtime_status == "stopped"
+                ):
+                    completed_stopped_generations.add(last_result.acp_generation)
+                break
+            except asyncio.CancelledError:
+                inspected = self._inspect_attempt_state(execution_context)
+                inspected_gen = inspected.acp_generation if (inspected and inspected.acp_generation is not None) else 0
+                if inspected is not None and inspected.acp_generation is not None and inspected.acp_generation >= 1:
+                    if inspected.acp_runtime_status == "stopped":
+                        completed_stopped_generations.add(inspected.acp_generation)
+                await self._repo_call(
+                    "upsert_branch",
+                    run_id,
+                    step_id=step.id,
+                    branch_id=branch_record.branch_id,
+                    label=step.label,
+                    status="cancelled",
+                    attempt_count=attempts,
+                    prompt_digest=_digest(prompt),
+                    usage=self._acp_failure_usage(strategy_metadata, inspected),
+                    acp_child_session_id=inspected.acp_child_session_id if inspected else None,
+                    acp_root_session_id=inspected.acp_root_session_id if inspected else None,
+                    acp_latest_session_id=inspected.acp_latest_session_id if inspected else None,
+                    acp_generation=inspected.acp_generation if inspected else None,
+                    acp_history_revision=inspected.acp_history_revision if inspected else None,
+                    acp_history_status=self._safe_retry_history_status(branch_record, inspected),
+                    acp_runtime_status=inspected.acp_runtime_status if inspected else None,
+                    acp_active_receipt_id=inspected.acp_active_receipt_id if inspected else None,
+                    acp_cleanup_receipt_id=inspected.acp_cleanup_receipt_id if inspected else None,
+                    retained=retain_history,
+                    execution_strategy="acp_fork",
+                    retention_intent=retain_history,
+                    retention_source=retention_source,
+                    error_code="cancelled",
+                    error_message="ACP branch execution was cancelled.",
+                    min_acp_generation=max(pre_gen, inspected_gen),
+                )
+                self._reconcile_generations(branch_ref, completed_stopped_generations)
+                raise
+            except Exception as exc:  # noqa: BLE001 - uncertain ACP outcome never retries or falls back native
+                last_error_code = "recovery_required"
+                last_error = redact_sensitive_text(str(exc) or type(exc).__name__)
+                last_result = self._inspect_attempt_state(execution_context)
+                if last_result is not None and last_result.acp_generation is not None:
+                    attempt_min_gen = max(pre_gen, last_result.acp_generation)
+                    if last_result.acp_generation >= 1 and last_result.acp_runtime_status == "stopped":
+                        completed_stopped_generations.add(last_result.acp_generation)
+                break
+
+            result_gen = result.acp_generation if result.acp_generation is not None else 0
+            attempt_min_gen = max(pre_gen, result_gen)
+            if (
+                result.acp_generation is not None
+                and result.acp_generation >= 1
+                and result.acp_runtime_status == "stopped"
+            ):
+                completed_stopped_generations.add(result.acp_generation)
+
+            if result.acp_generation is not None and result.acp_generation < branch_record.acp_generation:
+                existing = await self._get_branch_by_id(run_id, branch_record.branch_id)
+                if existing is not None:
+                    self._reconcile_generations(branch_ref, completed_stopped_generations)
+                    return existing
+
+            last_result = result
+            if result.status == "completed":
+                usage = dict(result.usage)
+                usage["branch_strategy"] = strategy_metadata
+                if result.cleanup_error_code:
+                    usage["cleanup_error_code"] = result.cleanup_error_code
+                head_advanced = True
+                if (
+                    retain_history
+                    and result.acp_history_status == "saved"
+                    and result.acp_latest_session_id
+                    and result.acp_active_receipt_id
+                    and result.acp_generation is not None
+                    and result.acp_generation >= pre_gen
+                    and result.acp_generation >= 1
+                ):
+                    head_advanced = bool(
+                        await self._repo_call(
+                            "advance_acp_head",
+                            run_id,
+                            branch_record.branch_id,
+                            pre_gen,
+                            pre_rev,
+                            result.acp_latest_session_id,
+                            result.acp_active_receipt_id,
+                            new_generation=result.acp_generation,
+                            root_session_id=result.acp_root_session_id,
+                            user_id=user_id,
+                        )
+                    )
+                if not head_advanced:
+                    existing = await self._get_branch_by_id(run_id, branch_record.branch_id)
+                    if existing is not None:
+                        self._reconcile_generations(branch_ref, completed_stopped_generations)
+                        return existing
+                saved_branch = cast(
+                    MacroBranchRecord,
+                    await self._repo_call(
+                        "upsert_branch",
+                        run_id,
+                        step_id=step.id,
+                        branch_id=branch_record.branch_id,
+                        label=step.label,
+                        status="completed",
+                        output_text=result.text,
+                        attempt_count=attempts,
+                        prompt_digest=_digest(prompt),
+                        citations=result.citations,
+                        usage=usage,
+                        acp_child_session_id=None if retain_history and result.acp_history_status == "saved" else result.acp_child_session_id,
+                        acp_root_session_id=None if retain_history and result.acp_history_status == "saved" else result.acp_root_session_id,
+                        acp_latest_session_id=result.acp_latest_session_id,
+                        acp_generation=result.acp_generation,
+                        acp_history_revision=result.acp_history_revision,
+                        acp_history_status=result.acp_history_status,
+                        acp_runtime_status=result.acp_runtime_status,
+                        acp_active_receipt_id=result.acp_active_receipt_id,
+                        acp_cleanup_receipt_id=result.acp_cleanup_receipt_id,
+                        acp_history_expires_at=result.acp_history_expires_at,
+                        retained=retain_history,
+                        execution_strategy="acp_fork",
+                        retention_intent=retain_history,
+                        retention_source=retention_source,
+                        min_acp_generation=attempt_min_gen,
+                    ),
+                )
+                self._reconcile_generations(branch_ref, completed_stopped_generations)
+                return saved_branch
+
+            last_error_code = result.error_code or "branch_failed"
+            last_error = redact_sensitive_text(
+                result.error_message or result.error_code or "branch failed"
+            )
+            branch_record = await self._repo_call(
+                "upsert_branch",
+                run_id,
+                step_id=step.id,
+                branch_id=branch_record.branch_id,
+                label=step.label,
+                status="running",
+                attempt_count=attempts,
+                prompt_digest=_digest(prompt),
+                usage={"branch_strategy": strategy_metadata},
+                acp_child_session_id=result.acp_child_session_id,
+                acp_root_session_id=result.acp_root_session_id,
+                acp_latest_session_id=result.acp_latest_session_id,
+                acp_generation=result.acp_generation,
+                acp_history_revision=result.acp_history_revision,
+                acp_history_status=self._safe_retry_history_status(branch_record, result),
+                acp_runtime_status=result.acp_runtime_status,
+                acp_active_receipt_id=result.acp_active_receipt_id,
+                acp_cleanup_receipt_id=result.acp_cleanup_receipt_id,
+                retained=retain_history,
+                execution_strategy="acp_fork",
+                retention_intent=retain_history,
+                retention_source=retention_source,
+                min_acp_generation=attempt_min_gen,
+            )
+            if branch_record.acp_generation > attempt_min_gen:
+                self._reconcile_generations(branch_ref, completed_stopped_generations)
+                return branch_record
+            if result.retry_disposition not in {"retryable_prelaunch", "retryable_after_stop"}:
+                break
+            if attempts < max_attempts:
+                cancelled_branch = await self._cancelled_branch_if_requested(
+                    run_id,
+                    step,
+                    branch_id=branch_record.branch_id,
+                    attempt_count=attempts,
+                    retained=retain_history,
+                    execution_strategy="acp_fork",
+                    retention_intent=retain_history,
+                    retention_source=retention_source,
+                    min_acp_generation=branch_record.acp_generation,
+                )
+                if cancelled_branch is not None:
+                    self._reconcile_generations(branch_ref, completed_stopped_generations)
+                    return cancelled_branch
+                await asyncio.sleep(min(2.0, 0.25 * (2 ** (attempts - 1))))
+
+        final_usage = self._acp_failure_usage(strategy_metadata, last_result)
+        failed_branch = cast(
+            MacroBranchRecord,
+            await self._repo_call(
+                "upsert_branch",
+                run_id,
+                step_id=step.id,
+                branch_id=branch_record.branch_id,
+                label=step.label,
+                status="failed",
+                attempt_count=attempts,
+                prompt_digest=_digest(prompt),
+                usage=final_usage,
+                acp_child_session_id=last_result.acp_child_session_id if last_result else None,
+                acp_root_session_id=last_result.acp_root_session_id if last_result else None,
+                acp_latest_session_id=last_result.acp_latest_session_id if last_result else None,
+                acp_generation=last_result.acp_generation if last_result else None,
+                acp_history_revision=last_result.acp_history_revision if last_result else None,
+                acp_history_status=self._safe_retry_history_status(branch_record, last_result),
+                acp_runtime_status=last_result.acp_runtime_status if last_result else None,
+                acp_active_receipt_id=last_result.acp_active_receipt_id if last_result else None,
+                acp_cleanup_receipt_id=last_result.acp_cleanup_receipt_id if last_result else None,
+                retained=retain_history,
+                execution_strategy="acp_fork",
+                retention_intent=retain_history,
+                retention_source=retention_source,
+                error_code=last_error_code,
+                error_message=last_error,
+                min_acp_generation=attempt_min_gen,
+            ),
+        )
+        self._reconcile_generations(branch_ref, completed_stopped_generations)
+        return failed_branch
+
+    def _inspect_attempt_state(self, execution_context: BranchExecutionContext) -> BranchPromptResult | None:
+        inspector = getattr(self.acp_branch_runner, "inspect_attempt_state", None)
+        if not callable(inspector):
+            return None
+        try:
+            inspected = inspector(execution_context)
+        except Exception as exc:  # noqa: BLE001 - best-effort durable inspection after timeout/cancel
+            logger.warning(
+                "Chat macro failed to inspect ACP attempt state run={} branch={} attempt={}: {}",
+                execution_context.branch.run_id,
+                execution_context.branch.branch_id,
+                execution_context.attempt,
+                type(exc).__name__,
+            )
+            return None
+        return inspected if isinstance(inspected, BranchPromptResult) else None
+
+    def _reconcile_generations(self, branch: BranchRef, generations: set[int]) -> None:
+        reconciler = getattr(self.acp_branch_runner, "reconcile_branch_receipts", None)
+        if not callable(reconciler):
+            return
+        for generation in sorted(generations):
+            try:
+                reconciler(branch, generation)
+            except Exception as exc:  # noqa: BLE001 - receipt reconciliation failure leaves rows safe for retry
+                logger.warning(
+                    "Chat macro failed to reconcile ACP receipts run={} branch={} generation={}: {}",
+                    branch.run_id,
+                    branch.branch_id,
+                    generation,
+                    type(exc).__name__,
+                )
+
+    async def _get_branch_by_id(self, run_id: str, branch_id: str) -> MacroBranchRecord | None:
+        branches = cast(list[MacroBranchRecord], await self._repo_call("list_branches", run_id))
+        return next((b for b in branches if b.branch_id == branch_id), None)
+
+    @staticmethod
+    def _safe_retry_history_status(
+        branch_record: MacroBranchRecord,
+        result: BranchPromptResult | None,
+    ) -> str | None:
+        if result is None:
+            return None
+        # Do not create a mixed-generation chimera (prior retained session ID + "none").
+        if (
+            result.acp_latest_session_id is None
+            and result.acp_history_status == "none"
+            and branch_record.acp_latest_session_id is not None
+        ):
+            return None
+        return result.acp_history_status
+
+    @staticmethod
+    def _acp_failure_usage(
+        strategy_metadata: dict[str, Any],
+        result: BranchPromptResult | None,
+    ) -> dict[str, Any]:
+        usage: dict[str, Any] = dict(result.usage) if result is not None else {}
+        usage["branch_strategy"] = strategy_metadata
+        if result is not None and result.cleanup_error_code:
+            usage["cleanup_error_code"] = result.cleanup_error_code
+        if result is not None and result.retry_disposition:
+            usage["retry_disposition"] = result.retry_disposition
+        return usage
 
     async def _merge_outputs(
         self,
@@ -594,12 +1155,27 @@ def _include_branch_outputs(args: dict[str, Any], profile: MacroOutputProfile) -
     return bool(args.get("include_branches")) and profile.include_branch_outputs
 
 
-def _retain_branch(
-    args: dict[str, Any],
+def _resolve_run_retention(
+    *,
+    snapshot: MacroContextSnapshot,
+    normalized_args: dict[str, Any],
     macro: MacroDefinition,
-    settings: MacroExecutorSettings,
-) -> bool:
-    return bool(args.get("keep_forks")) or macro.execution.retain_scratch_branches or settings.retain_scratch_branches
+    user_preference: bool,
+) -> tuple[bool, RetentionSource]:
+    if snapshot.retention_intent is not None and snapshot.retention_source is not None:
+        return snapshot.retention_intent, snapshot.retention_source
+    return resolve_retention_intent(
+        normalized_args,
+        frozenset(snapshot.supplied_args),
+        macro,
+        user_preference,
+    )
+
+
+def _bounded_key(raw: str) -> str:
+    if len(raw) <= 256:
+        return raw
+    return f"macro:{hashlib.sha256(raw.encode('utf-8')).hexdigest()}"
 
 
 def _estimated_total_tokens(snapshot: MacroContextSnapshot, steps: list[MacroStep]) -> int:

@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from copy import deepcopy
-from typing import Any
+from typing import Any, Literal
 
+from .models import MacroDefinition
 from .output_profiles import DEFAULT_OUTPUT_PROFILE, SECTION_TITLE_CONTROLS, normalize_output_profile, profile_to_dict
+
+RetentionSource = Literal["explicit", "macro", "user", "temporary"]
 
 
 def default_settings() -> dict[str, Any]:
@@ -14,10 +17,26 @@ def default_settings() -> dict[str, Any]:
     return {
         "disabled_builtins": [],
         "user_macro_enabled": {},
+        "retain_scratch_branches": False,
         "output_profiles": {
             "default": profile_to_dict(DEFAULT_OUTPUT_PROFILE),
         },
     }
+
+
+def resolve_retention_intent(
+    normalized_args: dict[str, Any],
+    supplied_args: frozenset[str],
+    macro: MacroDefinition,
+    user_preference: bool,
+) -> tuple[bool, RetentionSource]:
+    """Resolve branch retention once from explicit flag, macro default, user preference, or temporary."""
+    if "keep_forks" in supplied_args:
+        return bool(normalized_args["keep_forks"]), "explicit"
+    arg = macro.args.get("keep_forks")
+    if (arg is not None and arg.default is True) or macro.execution.retain_scratch_branches:
+        return True, "macro"
+    return (True, "user") if user_preference else (False, "temporary")
 
 
 def normalize_settings(raw: Mapping[str, Any] | None, *, from_storage: bool = False) -> dict[str, Any]:
@@ -29,6 +48,10 @@ def normalize_settings(raw: Mapping[str, Any] | None, *, from_storage: bool = Fa
     disabled = raw.get("disabled_builtins", [])
     if isinstance(disabled, list):
         settings["disabled_builtins"] = sorted({str(name) for name in disabled})
+
+    retain_scratch = raw.get("retain_scratch_branches")
+    if isinstance(retain_scratch, bool):
+        settings["retain_scratch_branches"] = retain_scratch
 
     user_enabled = raw.get("user_macro_enabled", {})
     if isinstance(user_enabled, Mapping):

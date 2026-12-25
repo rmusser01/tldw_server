@@ -2348,6 +2348,25 @@ class ACPSessionsDB:
             )
         return total
 
+    def list_linked_sessions_pending_stop(self, limit: int = 100) -> list[tuple[str, str]]:
+        """Return (session_id, reason) for active linked sessions carrying durable stop intent."""
+        if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
+            return []
+        conn = self._get_conn()
+        rows = conn.execute(
+            """
+            SELECT session_id, COALESCE(linked_stop_reason, 'ttl_expired') AS reason
+            FROM sessions
+            WHERE status = 'active'
+              AND linked_run_id IS NOT NULL
+              AND linked_stop_intent_at IS NOT NULL
+            ORDER BY linked_stop_intent_at ASC, session_id ASC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+        return [(str(row["session_id"]), str(row["reason"])) for row in rows]
+
     def purge_retained_sessions(
         self,
         *,

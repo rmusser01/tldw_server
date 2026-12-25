@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
-from typing import Any
+from collections.abc import Iterable, Mapping, Sequence
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import SourceCut
+
+RetentionSource = Literal["explicit", "macro", "user", "temporary"]
+_VALID_RETENTION_SOURCES = frozenset({"explicit", "macro", "user", "temporary"})
 
 _SECRET_KEY_FRAGMENTS = (
     "authorization",
@@ -49,6 +54,10 @@ class MacroContextSnapshot(BaseModel):
     output_profile: str = "default"
     token_estimate: int = 0
     acp: dict[str, Any] = Field(default_factory=dict)
+    supplied_args: list[str] = Field(default_factory=list)
+    retention_intent: bool | None = None
+    retention_source: RetentionSource | None = None
+    source_cut: dict[str, Any] | None = None
 
 
 def build_macro_context_snapshot(
@@ -62,6 +71,11 @@ def build_macro_context_snapshot(
     output_profile: str | None,
     request_metadata: Mapping[str, Any] | None = None,
     max_excerpt_chars: int = DEFAULT_MAX_EXCERPT_CHARS,
+    supplied_args: Iterable[str] | None = None,
+    retention_intent: bool | None = None,
+    retention_source: RetentionSource | None = None,
+    source_cut: Mapping[str, Any] | None = None,
+    source_cut_error: str | None = None,
 ) -> MacroContextSnapshot:
     """Build a bounded, secret-safe snapshot for later macro execution."""
     del chat_db  # Reserved for future DB-backed message/source lookups.
@@ -82,6 +96,11 @@ def build_macro_context_snapshot(
 
     safe_model_selection = _sanitize_model_selection(model_selection or {})
     token_estimate = sum(max(1, len(str(message.get("excerpt", ""))) // 4) for message in messages)
+    acp_metadata = _sanitize_mapping(metadata.get("acp") if isinstance(metadata.get("acp"), Mapping) else {})
+    # Never let browser metadata spoof a server-side source-cut failure reason.
+    acp_metadata.pop("source_cut_error", None)
+    if source_cut_error:
+        acp_metadata["source_cut_error"] = redact_sensitive_text(source_cut_error)
 
     return MacroContextSnapshot(
         conversation_id=conversation_id,
@@ -93,13 +112,24 @@ def build_macro_context_snapshot(
         model_selection=safe_model_selection,
         output_profile=output_profile or "default",
         token_estimate=token_estimate,
-        acp=_sanitize_mapping(metadata.get("acp") if isinstance(metadata.get("acp"), Mapping) else {}),
+        acp=acp_metadata,
+        supplied_args=sorted({str(name) for name in (supplied_args or ())}),
+        retention_intent=retention_intent if isinstance(retention_intent, bool) else None,
+        retention_source=_normalize_retention_source(retention_source),
+        source_cut=_normalize_source_cut(source_cut),
     )
 
 
 def snapshot_from_mapping(raw: Mapping[str, Any] | None) -> MacroContextSnapshot:
     """Normalize a stored snapshot mapping into ``MacroContextSnapshot``."""
     raw = raw or {}
+    raw_supplied = raw.get("supplied_args")
+    supplied_args = (
+        sorted({str(name) for name in raw_supplied})
+        if isinstance(raw_supplied, Sequence) and not isinstance(raw_supplied, (bytes, bytearray, str))
+        else []
+    )
+    raw_intent = raw.get("retention_intent")
     return MacroContextSnapshot(
         conversation_id=raw.get("conversation_id"),
         workspace_id=raw.get("workspace_id"),
@@ -114,7 +144,26 @@ def snapshot_from_mapping(raw: Mapping[str, Any] | None) -> MacroContextSnapshot
         output_profile=str(raw.get("output_profile") or "default"),
         token_estimate=max(0, int(raw.get("token_estimate") or 0)),
         acp=_sanitize_mapping(raw.get("acp") if isinstance(raw.get("acp"), Mapping) else {}),
+        supplied_args=supplied_args,
+        retention_intent=raw_intent if isinstance(raw_intent, bool) else None,
+        retention_source=_normalize_retention_source(raw.get("retention_source")),
+        source_cut=_normalize_source_cut(raw.get("source_cut")),
     )
+
+
+def _normalize_retention_source(value: Any) -> RetentionSource | None:
+    if isinstance(value, str) and value in _VALID_RETENTION_SOURCES:
+        return value  # type: ignore[return-value]  # guarded by _VALID_RETENTION_SOURCES membership
+    return None
+
+
+def _normalize_source_cut(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, Mapping):
+        return None
+    try:
+        return SourceCut.model_validate(dict(value)).model_dump(mode="json")
+    except ValidationError:
+        return None
 
 
 def _message_excerpt(message: Any, *, max_excerpt_chars: int) -> dict[str, Any] | None:

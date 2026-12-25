@@ -399,16 +399,22 @@ class ChatMacroRepository:
         acp_history_expires_at: str | None = None,
         error_code: str | None = None,
         error_message: str | None = None,
+        min_acp_generation: int | None = None,
     ) -> MacroBranchRecord:
         """Insert or update a branch record for one run step without clobbering linked refs."""
+        if min_acp_generation is not None and (
+            isinstance(min_acp_generation, bool)
+            or not isinstance(min_acp_generation, int)
+            or min_acp_generation < 0
+        ):
+            raise ValueError("min_acp_generation must be a non-negative integer")
         saved_branch_id = branch_id or uuid.uuid4().hex
+        is_explicit_generation = 1 if acp_generation is not None else 0
         insert_generation = 0 if acp_generation is None else acp_generation
         insert_history_revision = 0 if acp_history_revision is None else acp_history_revision
         insert_history_status = "none" if acp_history_status is None else acp_history_status
         insert_runtime_status = "not_created" if acp_runtime_status is None else acp_runtime_status
-        with self.db.transaction() as conn:
-            conn.execute(
-                """
+        base_sql = """
                 INSERT INTO chat_macro_run_branches (
                     branch_id, run_id, step_id, label, status, attempt_count,
                     prompt_digest, output_text, citations, usage,
@@ -435,7 +441,7 @@ class ChatMacroRepository:
                     citations = excluded.citations,
                     usage = excluded.usage,
                     acp_child_session_id = COALESCE(
-                        excluded.acp_child_session_id, chat_macro_run_branches.acp_child_session_id
+                        chat_macro_run_branches.acp_child_session_id, excluded.acp_child_session_id
                     ),
                     retained = excluded.retained,
                     execution_strategy = COALESCE(
@@ -451,69 +457,99 @@ class ChatMacroRepository:
                         excluded.retention_source, chat_macro_run_branches.retention_source
                     ),
                     acp_root_session_id = COALESCE(
-                        excluded.acp_root_session_id, chat_macro_run_branches.acp_root_session_id
+                        chat_macro_run_branches.acp_root_session_id, excluded.acp_root_session_id
                     ),
-                    acp_latest_session_id = COALESCE(
-                        excluded.acp_latest_session_id, chat_macro_run_branches.acp_latest_session_id
-                    ),
+                    acp_latest_session_id = CASE
+                        WHEN ? = 1 AND excluded.acp_generation < chat_macro_run_branches.acp_generation
+                            THEN chat_macro_run_branches.acp_latest_session_id
+                        ELSE COALESCE(excluded.acp_latest_session_id, chat_macro_run_branches.acp_latest_session_id)
+                    END,
                     acp_generation = CASE
                         WHEN excluded.acp_generation > chat_macro_run_branches.acp_generation
                             THEN excluded.acp_generation
                         ELSE chat_macro_run_branches.acp_generation
                     END,
                     acp_history_revision = CASE
+                        WHEN excluded.acp_generation < chat_macro_run_branches.acp_generation AND ? = 1
+                            THEN chat_macro_run_branches.acp_history_revision
                         WHEN excluded.acp_history_revision > chat_macro_run_branches.acp_history_revision
                             THEN excluded.acp_history_revision
                         ELSE chat_macro_run_branches.acp_history_revision
                     END,
-                    acp_history_status = COALESCE(?, chat_macro_run_branches.acp_history_status),
-                    acp_runtime_status = COALESCE(?, chat_macro_run_branches.acp_runtime_status),
-                    acp_active_receipt_id = COALESCE(
-                        excluded.acp_active_receipt_id, chat_macro_run_branches.acp_active_receipt_id
-                    ),
-                    acp_cleanup_receipt_id = COALESCE(
-                        excluded.acp_cleanup_receipt_id, chat_macro_run_branches.acp_cleanup_receipt_id
-                    ),
-                    acp_history_expires_at = COALESCE(
-                        excluded.acp_history_expires_at, chat_macro_run_branches.acp_history_expires_at
-                    ),
+                    acp_history_status = CASE
+                        WHEN ? = 1 AND excluded.acp_generation < chat_macro_run_branches.acp_generation
+                            THEN chat_macro_run_branches.acp_history_status
+                        ELSE COALESCE(?, chat_macro_run_branches.acp_history_status)
+                    END,
+                    acp_runtime_status = CASE
+                        WHEN ? = 1 AND excluded.acp_generation < chat_macro_run_branches.acp_generation
+                            THEN chat_macro_run_branches.acp_runtime_status
+                        ELSE COALESCE(?, chat_macro_run_branches.acp_runtime_status)
+                    END,
+                    acp_active_receipt_id = CASE
+                        WHEN ? = 1 AND excluded.acp_generation < chat_macro_run_branches.acp_generation
+                            THEN chat_macro_run_branches.acp_active_receipt_id
+                        ELSE COALESCE(excluded.acp_active_receipt_id, chat_macro_run_branches.acp_active_receipt_id)
+                    END,
+                    acp_cleanup_receipt_id = CASE
+                        WHEN ? = 1 AND excluded.acp_generation < chat_macro_run_branches.acp_generation
+                            THEN chat_macro_run_branches.acp_cleanup_receipt_id
+                        ELSE COALESCE(excluded.acp_cleanup_receipt_id, chat_macro_run_branches.acp_cleanup_receipt_id)
+                    END,
+                    acp_history_expires_at = CASE
+                        WHEN ? = 1 AND excluded.acp_generation < chat_macro_run_branches.acp_generation
+                            THEN chat_macro_run_branches.acp_history_expires_at
+                        ELSE COALESCE(excluded.acp_history_expires_at, chat_macro_run_branches.acp_history_expires_at)
+                    END,
                     error_code = excluded.error_code,
                     error_message = excluded.error_message,
                     completed_at = excluded.completed_at
-                """,
-                (
-                    saved_branch_id,
-                    run_id,
-                    step_id,
-                    label,
-                    status,
-                    attempt_count,
-                    prompt_digest,
-                    output_text,
-                    _json_dumps(citations or []),
-                    _json_dumps(usage or {}),
-                    acp_child_session_id,
-                    retained,
-                    execution_strategy,
-                    fallback_reason,
-                    retention_intent,
-                    retention_source,
-                    acp_root_session_id,
-                    acp_latest_session_id,
-                    insert_generation,
-                    insert_history_revision,
-                    insert_history_status,
-                    insert_runtime_status,
-                    acp_active_receipt_id,
-                    acp_cleanup_receipt_id,
-                    acp_history_expires_at,
-                    error_code,
-                    error_message,
-                    status,
-                    acp_history_status,
-                    acp_runtime_status,
-                ),
-            )
+                """
+        guarded_sql = base_sql + "\nWHERE chat_macro_run_branches.acp_generation <= ?"
+        params: tuple[Any, ...] = (
+            saved_branch_id,
+            run_id,
+            step_id,
+            label,
+            status,
+            attempt_count,
+            prompt_digest,
+            output_text,
+            _json_dumps(citations or []),
+            _json_dumps(usage or {}),
+            acp_child_session_id,
+            retained,
+            execution_strategy,
+            fallback_reason,
+            retention_intent,
+            retention_source,
+            acp_root_session_id,
+            acp_latest_session_id,
+            insert_generation,
+            insert_history_revision,
+            insert_history_status,
+            insert_runtime_status,
+            acp_active_receipt_id,
+            acp_cleanup_receipt_id,
+            acp_history_expires_at,
+            error_code,
+            error_message,
+            status,
+            is_explicit_generation,
+            is_explicit_generation,
+            is_explicit_generation,
+            acp_history_status,
+            is_explicit_generation,
+            acp_runtime_status,
+            is_explicit_generation,
+            is_explicit_generation,
+            is_explicit_generation,
+        )
+        with self.db.transaction() as conn:
+            if min_acp_generation is not None:
+                conn.execute(guarded_sql, (*params, min_acp_generation))
+            else:
+                conn.execute(base_sql, params)
             row = conn.execute(
                 """
                 SELECT *
@@ -536,6 +572,7 @@ class ChatMacroRepository:
         receipt_id: str,
         *,
         new_generation: int | None = None,
+        root_session_id: str | None = None,
         user_id: str | None = None,
     ) -> bool:
         """Atomically advance a branch's linked ACP head while preserving its original session refs."""
@@ -551,6 +588,10 @@ class ChatMacroRepository:
             or expected_history_revision < 0
             or not session_id.strip()
             or not receipt_id.strip()
+            or (
+                root_session_id is not None
+                and (not isinstance(root_session_id, str) or not root_session_id.strip())
+            )
             or (user_id is not None and (not isinstance(user_id, str) or not user_id.strip()))
         ):
             raise ValueError("invalid ACP head advance arguments")
@@ -561,7 +602,7 @@ class ChatMacroRepository:
         user_clause = ""
         params: list[Any] = [
             session_id,
-            session_id,
+            root_session_id or session_id,
             session_id,
             target_generation,
             target_history_revision,

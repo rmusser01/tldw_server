@@ -1218,7 +1218,7 @@ def test_is_session_teardown_verified_rejects_recovery_required_or_unstopped_rec
         # Inconsistent create still active -> must return False.
         assert store.is_session_teardown_verified("sess-v") is False
 
-        # Create stopped, but prompt sibling is recovery_required -> must return False.
+        # Create stopped, but prompt sibling is still pending (in-flight) -> must return False.
         assert (
             store.mark_stop(
                 created.receipt_id,
@@ -1231,15 +1231,29 @@ def test_is_session_teardown_verified_rejects_recovery_required_or_unstopped_rec
             )
             is True
         )
-        store.mark_recovery_required(prompt.receipt_id)
         assert store.is_session_teardown_verified("sess-v") is False
         assert store.is_session_teardown_verified("sess-v", operation_id=created.receipt_id) is False
 
-        # Once prompt is completed (no recovery_required), teardown verification returns True.
+        # Prompt in recovery_required marks history unavailable, NOT a live runtime -> teardown stays verified.
+        store.mark_recovery_required(prompt.receipt_id)
+        assert store.get_linked_session("sess-v")["linked_history_status"] == "unavailable"
+        assert store.is_session_teardown_verified("sess-v") is True
+        assert store.is_session_teardown_verified("sess-v", operation_id=created.receipt_id) is True
+
+        # A lifecycle receipt (create/reopen/stop) in recovery_required must still return False.
+        with conn:
+            conn.execute(
+                "UPDATE acp_linked_operation_receipts SET state = 'recovery_required' WHERE receipt_id = ?",
+                (created.receipt_id,),
+            )
+        assert store.is_session_teardown_verified("sess-v") is False
+        assert store.is_session_teardown_verified("sess-v", operation_id=created.receipt_id) is False
+
+        # Restoring lifecycle receipt to completed returns True even with prompt recovery_required.
         with conn:
             conn.execute(
                 "UPDATE acp_linked_operation_receipts SET state = 'completed' WHERE receipt_id = ?",
-                (prompt.receipt_id,),
+                (created.receipt_id,),
             )
         assert store.is_session_teardown_verified("sess-v") is True
         assert store.is_session_teardown_verified("sess-v", operation_id=created.receipt_id) is True
