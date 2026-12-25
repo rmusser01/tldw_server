@@ -32,12 +32,13 @@ This task was first filed as TASK-17791. That file was lost uncommitted when its
 Verification (2026-12-24): live run of /notes, 7 of 7 Playwright tests passed (frontend 3b3951bd59f, backend cad4e76a081, Chromium, 1440x900 and 390x844). It confirmed every finding it could test and overturned none. Specs, screenshots and measurements are in ux-audit/notes-affine/ (gitignored). Section 10 of the report lists the findings that rest on code alone.
 Bandit: skipped, docs only, no code touched.
 Renumbered from TASK-17846 before the first push: that id is used by a scheduled-question task on another branch.
+Independent review (2026-12-24, Opus): no critical issues, 9 important and 10 minor, all accepted and fixed in the report. AF-NAV-03 (Timeline description) was withdrawn because PR #5896 already fixes it, so the report has 14 findings (1 P1, 8 P2, 5 P3). Row density and remembered pane widths moved to the already-claimed table (#3132, #3116, #3114, #3131). The descriptions of all open Notes PRs were then read for further overlaps.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Wrote Docs/Design/2026-12-23-notes-ux-review-affine.md: /notes compared with AFFiNE area by area, what merged PRs, open PRs and open issues already cover, 15 new findings (1 P1, 8 P2, 6 P3), what not to copy, a ranked plan and 5 owner decisions. Checked on a running /notes on 2026-12-24.
+Wrote Docs/Design/2026-12-23-notes-ux-review-affine.md: /notes compared with AFFiNE area by area, what merged PRs, open PRs and open issues already cover, 14 new findings (1 P1, 8 P2, 5 P3), what not to copy, a ranked plan and 6 owner decisions. Checked on a running /notes on 2026-12-24 and corrected after an independent review.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
