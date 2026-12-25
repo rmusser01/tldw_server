@@ -47,6 +47,10 @@ def resolve_output_path_for_user(user_id: int, path_value: str | Path) -> Path:
     return Path(joined)
 
 
+class AmbiguousOutputRegistrationError(RuntimeError):
+    """Raised when DB registration status is unknown and the reserved file must stay on disk."""
+
+
 @contextmanager
 def reserved_output_file(proposed: Path) -> Iterator[Path]:
     """Reserve a private filename under the caller's validated output directory."""
@@ -58,6 +62,8 @@ def reserved_output_file(proposed: Path) -> Iterator[Path]:
     try:
         os.close(fd)
         yield path
+    except AmbiguousOutputRegistrationError:
+        raise
     except BaseException:
         try:
             path.unlink(missing_ok=True)
@@ -81,5 +87,8 @@ def publish_output_text(
             raise OutputFileWriteError("output_write_failed") from exc
         row = register(storage_path=path.name)
         if idempotent and row.storage_path != path.name:
-            path.unlink()
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("losing output candidate cleanup failed")
         return row

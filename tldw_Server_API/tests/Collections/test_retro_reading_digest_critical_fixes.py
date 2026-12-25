@@ -1,0 +1,158 @@
+"""Regression tests for retroactive Reading digest critical fixes (#5194 / TASK-17869)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tldw_Server_API.app.core.Collections import output_files, reading_digest_jobs
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig, DatabaseError
+from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+from tldw_Server_API.app.core.exceptions import ReadingDigestJobError
+
+
+def _make_collections_db(tmp_path: Path) -> CollectionsDatabase:
+    backend = DatabaseBackendFactory.create_backend(
+        DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(tmp_path / "collections.db"))
+    )
+    return CollectionsDatabase.from_backend(1, backend)
+
+
+@pytest.mark.unit
+def test_start_reading_digest_run_preserves_active_token_across_concurrent_redelivery(tmp_path: Path) -> None:
+    """Second concurrent delivery must not overwrite last_run_at and deadlock the schedule (#5194 C1)."""
+    db = _make_collections_db(tmp_path)
+    sched = db.create_reading_digest_schedule(
+        id="sched-concurrent-1",
+        tenant_id="default",
+        name="Morning Digest",
+        cron="0 8 * * *",
+        timezone="UTC",
+        enabled=True,
+        require_online=False,
+        filters={},
+        template_id=None,
+        template_name=None,
+        format="markdown",
+        retention_days=None,
+    )
+    t1 = db.start_reading_digest_run(sched.id, "2026-01-01T08:00:00+00:00")
+    assert t1 == "2026-01-01T08:00:00+00:00"
+
+    # Concurrent second worker starts at T2 > T1: canonical active token remains T1.
+    t2 = db.start_reading_digest_run(sched.id, "2026-01-01T08:00:05+00:00")
+    assert t2 == t1
+
+    # Worker A finishes using T1 -> schedule transitions cleanly to succeeded (not deadlocked in running).
+    db.finish_reading_digest_run(sched.id, t1, "succeeded")
+    updated = db.get_reading_digest_schedule(sched.id)
+    assert updated.last_status == "succeeded"
+    assert updated.last_run_at == t1
+
+
+@pytest.mark.unit
+def test_reserved_output_file_keeps_disk_file_on_ambiguous_registration(tmp_path: Path) -> None:
+    """When post-insert reread fails with DatabaseError, reserved file must NOT be unlinked (#5194 I1)."""
+    proposed = tmp_path / "digest.md"
+    created_paths: list[Path] = []
+
+    def _ambiguous_register(*, storage_path: str) -> Any:
+        created_paths.append(tmp_path / storage_path)
+        raise output_files.AmbiguousOutputRegistrationError("ambiguous")
+
+    with pytest.raises(output_files.AmbiguousOutputRegistrationError):
+        output_files.publish_output_text(proposed, "hello digest", _ambiguous_register, idempotent=True)
+
+    assert len(created_paths) == 1
+    assert created_paths[0].exists()
+    assert created_paths[0].read_text(encoding="utf-8") == "hello digest"
+
+
+@pytest.mark.unit
+def test_digest_result_handles_malformed_metadata_and_database_error_in_finish(tmp_path: Path) -> None:
+    """_digest_result tolerates corrupt/minimal metadata_json and catches DatabaseError (#5194 I2/I3)."""
+    db = _make_collections_db(tmp_path)
+    row = db.create_output_artifact(
+        storage_path="digest.md",
+        type_="reading_digest",
+        title="Digest",
+        format_="markdown",
+        metadata_json="{not-json",
+        job_id=77,
+    )
+
+    class _FailingFinishDB:
+        def finish_reading_digest_run(self, *_args: Any, **_kwargs: Any) -> None:
+            raise DatabaseError("transient pool drop")
+
+    res = reading_digest_jobs._digest_result(
+        _FailingFinishDB(),
+        row,
+        started_at="2026-01-01T08:00:00+00:00",
+        schedule_id="sched-1",
+    )
+    assert res == {"status": "succeeded", "output_id": row.id, "item_count": 0}
+
+    # Also verifies fallback to len(item_ids) when item_count is omitted.
+    row2 = db.create_output_artifact(
+        storage_path="digest2.md",
+        type_="reading_digest",
+        title="Digest 2",
+        format_="markdown",
+        metadata_json=json.dumps({"item_ids": [1, 2, 3]}),
+        job_id=78,
+    )
+    res2 = reading_digest_jobs._digest_result(_FailingFinishDB(), row2, schedule_id="sched-1")
+    assert res2["item_count"] == 3
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_concurrent_worker_error_after_commit_does_not_overwrite_schedule_to_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If Worker A commits output and Worker B raises, schedule must not be overwritten to error (#5194 C1)."""
+    db = _make_collections_db(tmp_path)
+    sched = db.create_reading_digest_schedule(
+        id="sched-error-race-1",
+        tenant_id="default",
+        name="Daily",
+        cron="0 9 * * *",
+        timezone="UTC",
+        enabled=True,
+        require_online=False,
+        filters={},
+        template_id=None,
+        template_name=None,
+        format="markdown",
+        retention_days=None,
+    )
+    monkeypatch.setattr(CollectionsDatabase, "for_user", classmethod(lambda cls, _uid, **_kw: db))
+    monkeypatch.setattr(reading_digest_jobs, "_outputs_dir_for_user", lambda _uid: tmp_path)
+
+    def _boom_publish(*_args: Any, **_kwargs: Any) -> Any:
+        # Simulate Worker A committing the job output while Worker B fails.
+        db.create_output_artifact(
+            storage_path="winner.md",
+            type_="reading_digest",
+            title="Winner",
+            format_="markdown",
+            metadata_json=json.dumps({"schedule_id": sched.id, "item_count": 1}),
+            job_id=9001,
+            idempotency_key="reading_digest:job:9001",
+        )
+        raise DatabaseError("worker B transient failure")
+
+    monkeypatch.setattr(reading_digest_jobs, "publish_output_text", _boom_publish)
+    with pytest.raises(ReadingDigestJobError):
+        await reading_digest_jobs.handle_reading_digest_job(
+            {"id": 9001, "owner_user_id": "1", "payload": {"schedule_id": sched.id, "user_id": 1}}
+        )
+
+    after = db.get_reading_digest_schedule(sched.id)
+    assert after.last_status != "error"

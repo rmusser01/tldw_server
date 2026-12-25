@@ -9543,11 +9543,28 @@ class CollectionsDatabase:
         ).first
         return CollectionsDatabase.OutputArtifactRow(**row) if row else None
 
+    def start_reading_digest_run(self, schedule_id: str, started_at: str) -> str:
+        """Mark a schedule running while preserving any already-active run_started_at token."""
+        row = self.backend.execute(
+            "UPDATE reading_digest_schedules "
+            "SET last_run_at = CASE "
+            "WHEN last_status = 'running' AND last_run_at IS NOT NULL THEN last_run_at "
+            "ELSE ? END, "
+            "last_status = 'running', updated_at = ? "
+            "WHERE id = ? AND user_id = ? "
+            "RETURNING last_run_at",
+            (started_at, _utcnow_iso(), schedule_id, self.user_id),
+        ).first
+        if row and row.get("last_run_at"):
+            return str(row["last_run_at"])
+        return started_at
+
     def finish_reading_digest_run(self, schedule_id: str, started_at: str, status: str) -> None:
-        """Close only the matching running attempt, leaving later schedule claims intact."""
+        """Close only the matching active attempt, leaving later schedule claims intact."""
         self.backend.execute(
             "UPDATE reading_digest_schedules SET last_status = ?, updated_at = ? "
-            "WHERE id = ? AND user_id = ? AND last_status = 'running' AND last_run_at = ?",
+            "WHERE id = ? AND user_id = ? "
+            "AND last_status IN ('running', 'queued', 'pending') AND last_run_at = ?",
             (status, _utcnow_iso(), schedule_id, self.user_id, started_at),
         )
 
