@@ -200,9 +200,11 @@ async def test_interleaved_writer_is_applied_once(service: VNPlayService, monkey
 
     monkeypatch.setattr(service.repo, "append_event", append_with_interleaving)
     for turn in range(2):
-        await service.submit_turn(
+        response = await service.submit_turn(
             session_id, input_text="Read", client_scene_version=2 * turn, idempotency_key=str(turn)
         )
+        assert response.scene_version == 2 * turn + 2
+        assert response.scene_version == service.get_session(session_id).scene_version
         _assert_replay(service, session_id)
 
 
@@ -307,6 +309,23 @@ async def test_checkpoint_roundtrip_preserves_all_scene_fields_including_current
     assert expected_fields.issubset(checkpoint.keys())
     assert checkpoint["current_bgm"] == bgm
 
+    # Boolean scene_version in a non-restore anchor at scene_version == 1 must be rejected (True != 1).
+    with service.repo.db.transaction() as conn:
+        conn.execute(
+            "UPDATE vn_play_events SET event_payload_json = ? WHERE id = ?",
+            ('{"scene_version": true}', event["id"]),
+        )
+    assert service.repo.get_scene_checkpoint(session_id, owner_user_id=42) is None
+    with service.repo.db.transaction() as conn:
+        conn.execute(
+            "UPDATE vn_play_events SET event_payload_json = ? WHERE id = ?",
+            (
+                '{"scene_version": 1, "directive": {"op": "play_bgm", "media_ref": "theme_loop", "generated_file_id": 705}}',
+                event["id"],
+            ),
+        )
+    assert service.repo.get_scene_checkpoint(session_id, owner_user_id=42) is not None
+
     # Incremental turn must preserve current_bgm and match full replay.
     turn = await service.submit_turn(session_id, input_text="Look around", client_scene_version=1, idempotency_key="t1")
     assert turn.scene_version == service.get_session(session_id).scene_version
@@ -326,20 +345,22 @@ async def test_checkpoint_roundtrip_preserves_all_scene_fields_including_current
     assert restored_cp is not None and restored_cp["current_bgm"] == bgm
     _assert_replay(service, session_id)
 
-    # Malformed current_bgm_json must trigger checkpoint rejection and full replay recovery.
-    service.repo.db.execute_query(
-        "UPDATE vn_play_scene_state SET current_bgm_json = ? WHERE session_id = ? AND owner_user_id = ?",
-        ("{bad json", session_id, 42),
-    )
-    assert service.repo.get_scene_checkpoint(session_id, owner_user_id=42) is None
-    rebuilt = service._advance_scene_state(session_id)
-    assert rebuilt.current_bgm == bgm
+    # Malformed and non-dict current_bgm_json must trigger checkpoint rejection and full replay recovery.
+    for bad_bgm in ("{bad json", "[]"):
+        with service.repo.db.transaction() as conn:
+            conn.execute(
+                "UPDATE vn_play_scene_state SET current_bgm_json = ? WHERE session_id = ? AND owner_user_id = ?",
+                (bad_bgm, session_id, 42),
+            )
+        assert service.repo.get_scene_checkpoint(session_id, owner_user_id=42) is None
+        rebuilt = service._advance_scene_state(session_id)
+        assert rebuilt.current_bgm == bgm
+        repaired = service.repo.get_scene_checkpoint(session_id, owner_user_id=42)
+        assert repaired is not None and repaired["current_bgm"] == bgm
 
-    # Boolean scene_version in anchor payload must be rejected (True != 1).
-    service.repo.db.execute_query(
-        "UPDATE vn_play_events SET event_payload_json = ? WHERE id = ?",
-        ('{"scene_version": true}', service.repo.get_scene_state(session_id, owner_user_id=42)["last_event_id"]),
-    )
+    # Soft-deleted sessions must never return a checkpoint.
+    with service.repo.db.transaction() as conn:
+        conn.execute("UPDATE vn_play_sessions SET deleted = 1 WHERE id = ? AND owner_user_id = ?", (session_id, 42))
     assert service.repo.get_scene_checkpoint(session_id, owner_user_id=42) is None
 
 
