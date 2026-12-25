@@ -217,30 +217,50 @@ def test_missing_chat_metadata_requires_owner_repair(migrated_runtime):
         reopened.close_all_connections()
 
 
-def test_unreadable_receipts_refusal_names_the_missing_grant(migrated_runtime):
+@pytest.mark.parametrize(
+    "tables",
+    [
+        "ingestion_sink_receipts",
+        "db_schema_version",
+        "note_semantic_index_configs, note_semantic_generations, note_semantic_note_state, note_semantic_chunks, "
+        "note_semantic_work, note_semantic_obsolete_vectors, note_semantic_operation_receipts",
+    ],
+    ids=["receipts", "version", "semantic"],
+)
+def test_hidden_tables_refusal_names_the_missing_grant(migrated_runtime, tables):
     """PostgreSQL hides a table the role cannot use, which must not be reported as absent."""
     f = migrated_runtime
     role = sql.Identifier(f.role)
     with f.admin.transaction() as conn:
-        conn.execute(sql.SQL("REVOKE ALL ON ingestion_sink_receipts FROM {}").format(role))
-    with pytest.raises(CharactersRAGDBError, match="GRANT SELECT ON ingestion_sink_receipts") as refused:
+        conn.execute(sql.SQL("REVOKE ALL ON " + tables + " FROM {}").format(role))
+    with pytest.raises(CharactersRAGDBError, match=f"GRANT SELECT ON {tables} for that role") as refused:
         CharactersRAGDB(":memory:", client_id="101", backend=f.backend)
-    assert "missing" not in str(refused.value)  # nosec B101
+    assert not re.search("missing|incomplete|later fork", str(refused.value))  # nosec B101
 
-    # The advice in the message must be enough to start.
+    # The advice in the message must be enough to open.
     with f.admin.transaction() as conn:
-        conn.execute(sql.SQL("GRANT SELECT ON ingestion_sink_receipts TO {}").format(role))
+        conn.execute(sql.SQL("GRANT SELECT ON " + tables + " TO {}").format(role))
     CharactersRAGDB(":memory:", client_id="101", backend=f.backend).close_all_connections()
 
 
-def test_absent_receipts_refusal_asks_for_schema_owner(migrated_runtime):
-    """A table that really is absent still needs its owner, never runtime DDL."""
+@pytest.mark.parametrize(
+    ("table", "message"),
+    [
+        ("ingestion_sink_receipts", "receipts table is missing; initialize ChaCha as its schema owner"),
+        ("db_schema_version", "schema 0 already contains a later fork object"),
+        ("note_semantic_work", r"schema is incomplete: \['note_semantic_work'\]"),
+    ],
+    ids=["receipts", "version", "semantic"],
+)
+def test_absent_tables_refusal_is_not_a_grant_message(migrated_runtime, table, message):
+    """A table that really is absent still needs its owner, never a grant or runtime DDL."""
     f = migrated_runtime
     with f.admin.transaction() as conn:
-        conn.execute("DROP TABLE ingestion_sink_receipts")
-    with pytest.raises(CharactersRAGDBError, match="receipts table is missing; initialize ChaCha as its schema owner"):
+        conn.execute(sql.SQL("DROP TABLE {} CASCADE").format(sql.Identifier(table)))
+    with pytest.raises(CharactersRAGDBError, match=message) as refused:
         CharactersRAGDB(":memory:", client_id="101", backend=f.backend)
-    assert not f.admin.table_exists("ingestion_sink_receipts")  # nosec B101
+    assert "GRANT" not in str(refused.value)  # nosec B101
+    assert not f.admin.table_exists(table)  # nosec B101
 
 
 def _guide_grants(role):
