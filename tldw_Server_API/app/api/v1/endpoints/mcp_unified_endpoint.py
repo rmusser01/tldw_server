@@ -25,6 +25,17 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from loguru import logger
 from pydantic import BaseModel, Field
 
+import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
+import tldw_Server_API.app.core.AuthNZ.api_key_manager as _api_key_manager
+import tldw_Server_API.app.core.AuthNZ.ip_allowlist as _ip_allowlist
+import tldw_Server_API.app.core.AuthNZ.orgs_teams as _orgs_teams
+import tldw_Server_API.app.core.AuthNZ.settings as _settings
+import tldw_Server_API.app.core.AuthNZ.websocket_session_auth as _websocket_session_auth
+import tldw_Server_API.app.core.MCP_unified as _MCP_unified
+import tldw_Server_API.app.core.MCP_unified.auth.jwt_manager as _jwt_manager
+import tldw_Server_API.app.core.MCP_unified.server as _server
+import tldw_Server_API.app.core.Security.url_validation as _url_validation
+import tldw_Server_API.app.core.testing as _testing
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
     get_db_transaction,
@@ -66,17 +77,6 @@ from tldw_Server_API.app.core.Slides.standalone_html_validation_pool import (
     get_app_standalone_html_validation_pool,
 )
 from tldw_Server_API.app.services import admin_tool_catalog_service
-import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
-import tldw_Server_API.app.core.AuthNZ.api_key_manager as _api_key_manager
-import tldw_Server_API.app.core.AuthNZ.ip_allowlist as _ip_allowlist
-import tldw_Server_API.app.core.AuthNZ.orgs_teams as _orgs_teams
-import tldw_Server_API.app.core.AuthNZ.settings as _settings
-import tldw_Server_API.app.core.AuthNZ.websocket_session_auth as _websocket_session_auth
-import tldw_Server_API.app.core.MCP_unified as _MCP_unified
-import tldw_Server_API.app.core.MCP_unified.auth.jwt_manager as _jwt_manager
-import tldw_Server_API.app.core.MCP_unified.server as _server
-import tldw_Server_API.app.core.Security.url_validation as _url_validation
-import tldw_Server_API.app.core.testing as _testing
 
 _MCP_UNIFIED_NONCRITICAL_EXCEPTIONS = (
     OSError,
@@ -1895,14 +1895,13 @@ async def health_check(
             detail="Server not initialized",
         )
 
-    server_status = await server.get_status()
+    status_value = getattr(server, "liveness_status", None)
+    if status_value is None:
+        # Older injected servers may report an independent top-level status.
+        server_status = await server.get_status()
+        status_value = server_status.get("status") if isinstance(server_status, dict) else None
 
-    status_value = "unhealthy"
-    if isinstance(server_status, dict):
-        raw_status = server_status.get("status", "unhealthy")
-        status_value = raw_status if isinstance(raw_status, str) else "unhealthy"
-
-    if status_value != "healthy":
+    if not isinstance(status_value, str) or status_value != "healthy":
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="MCP server is not healthy",

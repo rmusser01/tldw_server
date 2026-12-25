@@ -32,7 +32,6 @@ import contextlib
 from tldw_Server_API.app.api.v1.API_Deps.backpressure import guard_backpressure_and_quota
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.schemas.pagination import PagePaginationMeta
-from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.paper_search_schemas import (
     BioRxivFunderPaper,
     BioRxivFunderSearchRequestForm,
@@ -71,6 +70,8 @@ from tldw_Server_API.app.api.v1.schemas.research_schemas import (
     SemanticScholarSearchRequestForm,
     SemanticScholarSearchResponse,
 )
+from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
+from tldw_Server_API.app.core import http_client as _http_client
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     MediaDbSession,
@@ -78,7 +79,6 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import (
 )
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError as MediaDatabaseError
 from tldw_Server_API.app.core.exceptions import DownloadError, EgressPolicyError, NetworkError, RetryExhaustedError
-from tldw_Server_API.app.core import http_client as _http_client
 from tldw_Server_API.app.core.Third_Party import PMC_OA as PMC_OA
 from tldw_Server_API.app.core.Third_Party import PMC_OAI as PMC_OAI
 from tldw_Server_API.app.core.Third_Party import Arxiv as Arxiv
@@ -2302,8 +2302,8 @@ from tldw_Server_API.app.api.v1.schemas.paper_search_schemas import (  # noqa: E
     ChemRxivSearchRequestForm,
     DOIRequestForm,
     FigsharePageSearchResponse,
-    GenericPaper,
     GenericPageSearchResponse,
+    GenericPaper,
     GenericSearchResponse,
     IacrConferenceResponse,
     IEEESearchRequestForm,
@@ -2401,10 +2401,10 @@ def _handle_provider_error(err: str) -> None:
 
 # ---------------- RePEc / CitEc Endpoints ----------------
 
+import tldw_Server_API.app.core.DB_Management.media_db.api as _api
 from tldw_Server_API.app.api.v1.schemas.paper_search_schemas import (  # noqa: E402
     RepecCitationsResponse,
 )
-import tldw_Server_API.app.core.DB_Management.media_db.api as _api
 
 
 @router.get(
@@ -2866,7 +2866,7 @@ async def paper_search_wiley_by_doi(params: DOIRequestForm = Depends()):
 
 def _doi_chunk_span(piece: dict[str, Any]) -> tuple[int, int] | None:
     """Read character offsets from the PDF processor or its older chunk format."""
-    meta = piece.get("metadata") if isinstance(piece.get("metadata"), dict) else {}
+    meta = piece["metadata"] if isinstance(piece.get("metadata"), dict) else {}
     start = piece.get("start_char", meta.get("start_offset", meta.get("start_index")))
     end = piece.get("end_char", meta.get("end_offset", meta.get("end_index")))
     if isinstance(start, int) and isinstance(end, int) and 0 <= start < end:
@@ -2925,7 +2925,7 @@ def _doi_paper_document(result: dict[str, Any], chunking: bool) -> tuple[str | N
     rows = []
     for piece in pieces:
         text = piece["text"]
-        meta = piece.get("metadata") if isinstance(piece.get("metadata"), dict) else {}
+        meta = piece["metadata"] if isinstance(piece.get("metadata"), dict) else {}
         span = _doi_chunk_span(piece)
         # A generated heading or analyzed excerpt may have no literal source span.
         if span is not None and span[1] <= len(body) and body[span[0]:span[1]] == text:

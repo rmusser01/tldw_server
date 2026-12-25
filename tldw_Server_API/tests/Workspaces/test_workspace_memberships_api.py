@@ -1,18 +1,20 @@
 from __future__ import annotations
 
 import inspect
+from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
+from tldw_Server_API.app.api.v1.API_Deps import DB_Deps
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import try_get_media_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps import try_get_prompts_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.Watchlists_DB_Deps import try_get_watchlists_db_for_user
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user
 from tldw_Server_API.app.api.v1.endpoints import workspace_memberships as workspace_memberships_endpoint
 from tldw_Server_API.app.api.v1.endpoints import workspaces as workspaces_endpoint
 from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import (
@@ -20,10 +22,14 @@ from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import (
     WORKSPACES_READ_RATE_LIMIT,
     WORKSPACES_WRITE_RATE_LIMIT,
 )
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import ConflictError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError, ConflictError
+from tldw_Server_API.app.core.exceptions import WorkspaceMembershipServiceError
+from tldw_Server_API.app.core.Workspaces import membership_adapters
 
 
 class FakeMembershipDB:
+    """Emulate ChaCha membership pages including the extra row for cursor detection."""
+
     workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
     def __init__(self) -> None:
         self.workspaces: dict[str, dict[str, object]] = {
@@ -132,7 +138,6 @@ class FakeMembershipDB:
         limit: int = 100,
         cursor: tuple[str, str, str] | None = None,
     ) -> list[dict[str, object]]:
-        _ = cursor
         rows = [
             row
             for (row_workspace_id, _, _), row in self.memberships.items()
@@ -141,15 +146,18 @@ class FakeMembershipDB:
             and (role is None or row["role"] == role)
             and (include_deleted or not row.get("deleted"))
         ]
-        rows.sort(
-            key=lambda row: (
-                str(row["updated_at"]),
-                str(row["resource_type"]),
-                str(row["resource_id"]),
-            ),
-            reverse=True,
-        )
-        return [dict(row) for row in rows[:limit]]
+        rows.sort(key=lambda row: (str(row["resource_type"]), str(row["resource_id"])))
+        rows.sort(key=lambda row: str(row["updated_at"]), reverse=True)
+        if cursor:
+            rows = [
+                row
+                for row in rows
+                if str(row["updated_at"]) < cursor[0]
+                or (
+                    row["updated_at"] == cursor[0] and (str(row["resource_type"]), str(row["resource_id"])) > cursor[1:]
+                )
+            ]
+        return [dict(row) for row in rows[: limit + 1]]
 
     def list_resource_workspace_memberships(
         self,
@@ -160,7 +168,6 @@ class FakeMembershipDB:
         limit: int = 100,
         cursor: tuple[str, str] | None = None,
     ) -> list[dict[str, object]]:
-        _ = cursor
         rows = [
             row
             for (_, row_resource_type, row_resource_id), row in self.memberships.items()
@@ -168,8 +175,16 @@ class FakeMembershipDB:
             and row_resource_id == resource_id
             and (include_deleted or not row.get("deleted"))
         ]
-        rows.sort(key=lambda row: (str(row["updated_at"]), str(row["workspace_id"])), reverse=True)
-        return [dict(row) for row in rows[:limit]]
+        rows.sort(key=lambda row: str(row["workspace_id"]))
+        rows.sort(key=lambda row: str(row["updated_at"]), reverse=True)
+        if cursor:
+            rows = [
+                row
+                for row in rows
+                if str(row["updated_at"]) < cursor[0]
+                or (row["updated_at"] == cursor[0] and str(row["workspace_id"]) > cursor[1])
+            ]
+        return [dict(row) for row in rows[: limit + 1]]
 
     def delete_workspace_resource_membership(
         self,
@@ -269,7 +284,6 @@ def membership_app(db: FakeMembershipDB) -> FastAPI:
     app.dependency_overrides[try_get_prompts_db_for_user] = lambda: FakePromptsDB()
     app.dependency_overrides[try_get_watchlists_db_for_user] = lambda: FakeWatchlistsDB()
     app.dependency_overrides[workspaces_endpoint.try_get_workflows_db_for_user] = lambda: FakeWorkflowsDB()
-    app.dependency_overrides[workspace_memberships_endpoint.try_get_workflows_db_for_user] = lambda: FakeWorkflowsDB()
     app.dependency_overrides[WORKSPACES_READ_RATE_LIMIT] = _allow_rate_limit
     app.dependency_overrides[WORKSPACES_WRITE_RATE_LIMIT] = _allow_rate_limit
     app.dependency_overrides[WORKSPACES_DELETE_RATE_LIMIT] = _allow_rate_limit
@@ -593,3 +607,187 @@ def test_missing_media_db_on_media_link_returns_503_code(membership_app: FastAPI
 
     assert response.status_code == 503
     assert response.json()["detail"]["code"] == "media_db_unavailable"
+
+
+_FORWARD = "/api/v1/workspaces/workspace-1/memberships"
+_REVERSE = "/api/v1/workspace-memberships/resources"
+
+
+@pytest.fixture
+def opened(membership_app: FastAPI) -> list[str]:
+    """Record optional acquisitions through the same overrides as the route fixtures."""
+    calls: list[str] = []
+
+    def instrument(name: str, dependency: Any) -> None:
+        provide = membership_app.dependency_overrides[dependency]
+
+        def record() -> Any:
+            calls.append(name)
+            return provide()
+
+        membership_app.dependency_overrides[dependency] = record
+
+    instrument("media", try_get_media_db_for_user)
+    instrument("prompt", try_get_prompts_db_for_user)
+    instrument("workflow", workspaces_endpoint.try_get_workflows_db_for_user)
+    instrument("watchlist", try_get_watchlists_db_for_user)
+    return calls
+
+
+@pytest.mark.parametrize("url", [_FORWARD, f"{_REVERSE}/workspace_note/1", f"{_FORWARD}?resolve=true&role=source"])
+def test_local_lists_skip_optional_stores(
+    client: TestClient, db: FakeMembershipDB, opened: list[str], url: str
+) -> None:
+    db.add_workspace_resource_membership("workspace-1", _membership_payload(resource_type="media", resource_id="2"))
+    assert client.get(url).status_code == 200
+    assert opened == []
+
+
+def test_forward_summaries_open_only_the_returned_page_stores(
+    client: TestClient, db: FakeMembershipDB, opened: list[str]
+) -> None:
+    for kind, identifier in [("workflow", "9"), ("prompt", "7")]:
+        db.add_workspace_resource_membership(
+            "workspace-1", _membership_payload(resource_type=kind, resource_id=identifier)
+        )
+    params = {"limit": "1"}
+    for kind, title in [("prompt", "Research Prompt"), ("workflow", "Investigation")]:
+        plain = client.get(_FORWARD, params=params).json()
+        assert opened == []
+        resolved = client.get(_FORWARD, params={**params, "resolve": "true"}).json()
+        assert opened == [kind]
+        opened.clear()
+        assert resolved["items"][0]["summary"]["title"] == title
+        resolved["items"][0]["summary"] = None
+        assert resolved == plain
+        if kind == "prompt":
+            assert plain["next_cursor"]
+            params["cursor"] = plain["next_cursor"]
+        else:
+            assert plain["next_cursor"] is None
+
+
+@pytest.mark.parametrize("resolve", [True, False])
+def test_reverse_pagination_validates_only_the_selected_domain(
+    client: TestClient, db: FakeMembershipDB, opened: list[str], resolve: bool
+) -> None:
+    for workspace_id in ["workspace-1", "workspace-2"]:
+        db.add_workspace_resource_membership(
+            workspace_id, _membership_payload(resource_type="watchlist", resource_id="12")
+        )
+    url = f"{_REVERSE}/watchlist/12"
+    params = {"limit": "1", "resolve": str(resolve)}
+    first = client.get(url, params=params).json()
+    assert first["next_cursor"]
+    second = client.get(url, params={**params, "cursor": first["next_cursor"]}).json()
+    assert second["next_cursor"] is None
+    assert [page["items"][0]["workspace_id"] for page in [first, second]] == ["workspace-2", "workspace-1"]
+    assert all((page["items"][0]["summary"] is not None) == resolve for page in [first, second])
+    assert opened == ["watchlist", "watchlist"]
+
+
+@pytest.mark.parametrize("found", [True, False])
+def test_reverse_media_checks_owner_and_releases_on_success_or_error(
+    client: TestClient, membership_app: FastAPI, opened: list[str], monkeypatch: pytest.MonkeyPatch, found: bool
+) -> None:
+    del membership_app.dependency_overrides[try_get_media_db_for_user]
+
+    def media_for_user(user: Any) -> SimpleNamespace:
+        opened.append(f"media:{user.id}")
+        return SimpleNamespace(owner=user.id, release_context_connection=lambda: opened.append("release"))
+
+    def lookup(db: Any, media_id: int, *, include_deleted: bool, include_trash: bool) -> dict[str, int] | None:
+        assert (db.owner, media_id, include_deleted, include_trash) == ("user-1", 42, False, False)
+        opened.append("validated")
+        return {"id": media_id} if found else None
+
+    monkeypatch.setattr(DB_Deps, "_resolve_media_db_for_user", media_for_user)
+    monkeypatch.setattr(membership_adapters.media_db_api, "get_media_by_id", lookup)
+    response = client.get(f"{_REVERSE}/media/042")
+    assert response.status_code == (200 if found else 404)
+    assert opened == ["media:user-1", "validated", "release"]
+
+
+def test_unavailable_media_degrades_summary_but_blocks_reverse(
+    client: TestClient, membership_app: FastAPI, db: FakeMembershipDB, opened: list[str]
+) -> None:
+    db.add_workspace_resource_membership("workspace-1", _membership_payload(resource_type="media", resource_id="42"))
+    membership_app.dependency_overrides[try_get_media_db_for_user] = lambda: None
+    summary = client.get(_FORWARD, params={"resolve": True}).json()["items"][0]["summary"]
+    assert summary["state"] == "unresolved"
+    assert summary["metadata"]["code"] == "media_db_unavailable"
+    reverse = client.get(f"{_REVERSE}/media/42")
+    assert reverse.status_code == 503
+    assert reverse.json()["detail"]["code"] == "media_db_unavailable"
+    assert opened == []
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_required_provider_auth_errors_propagate(client: TestClient, membership_app: FastAPI, status: int) -> None:
+    async def denied() -> None:
+        raise HTTPException(status_code=status, detail="denied")
+
+    membership_app.dependency_overrides[try_get_prompts_db_for_user] = denied
+    response = client.get(f"{_REVERSE}/prompt/7")
+    assert response.status_code == status
+    assert response.json() == {"detail": "denied"}
+
+
+@pytest.mark.parametrize(
+    ("url", "method", "fallback"),
+    [
+        (_FORWARD, "list_workspace_resource_memberships", "Failed to fetch workspace memberships"),
+        (
+            f"{_REVERSE}/chat/chat-1",
+            "list_resource_workspace_memberships",
+            "Failed to fetch resource workspace memberships",
+        ),
+    ],
+)
+@pytest.mark.parametrize("details", [None, {}, {"context": {"resources": ["chat-1"]}}])
+def test_list_error_contracts(
+    client: TestClient,
+    db: FakeMembershipDB,
+    monkeypatch: pytest.MonkeyPatch,
+    url: str,
+    method: str,
+    fallback: str,
+    details: dict[str, Any] | None,
+) -> None:
+    def fail(*args: Any, **kwargs: Any) -> None:
+        if details is None:
+            raise CharactersRAGDBError("internal error")
+        raise WorkspaceMembershipServiceError("conflict", "Try again", status_code=409, details=details)
+
+    monkeypatch.setattr(db, method, fail)
+    response = client.get(url)
+    if details is None:
+        assert response.status_code == 500
+        assert response.json() == {"detail": fallback}
+    else:
+        assert response.status_code == 409
+        assert response.json() == {"detail": {"code": "conflict", "message": "Try again", "details": details}}
+
+
+def test_mixed_page_reuses_owner_media_and_releases_if_prompt_access_denied(
+    client: TestClient, membership_app: FastAPI, db: FakeMembershipDB, opened: list[str]
+) -> None:
+    for kind, identifier in [("media", "1"), ("media", "2"), ("prompt", "7")]:
+        db.add_workspace_resource_membership(
+            "workspace-1", _membership_payload(resource_type=kind, resource_id=identifier)
+        )
+
+    async def media(current_user: Any = Depends(get_request_user)) -> AsyncIterator[object]:
+        opened.append(f"media:{current_user.id}")
+        try:
+            yield object()
+        finally:
+            opened.append("release")
+
+    def denied() -> None:
+        raise HTTPException(status_code=403, detail="denied")
+
+    membership_app.dependency_overrides[try_get_media_db_for_user] = media
+    membership_app.dependency_overrides[try_get_prompts_db_for_user] = denied
+    assert client.get(_FORWARD, params={"resolve": True}).status_code == 403
+    assert opened == ["media:user-1", "release"]

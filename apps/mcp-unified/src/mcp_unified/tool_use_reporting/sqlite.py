@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -27,7 +26,7 @@ from sqlalchemy import (
     or_,
     select,
 )
-from sqlalchemy.engine import Engine, URL
+from sqlalchemy.engine import URL, Engine
 
 from mcp_unified.tool_use_reporting.models import (
     ToolUseEvent,
@@ -37,6 +36,7 @@ from mcp_unified.tool_use_reporting.models import (
 from mcp_unified.tool_use_reporting.store import (
     cutoff_epoch_us,
     decode_event_cursor,
+    serialize_events,
 )
 
 _T = TypeVar("_T")
@@ -239,13 +239,7 @@ class SQLiteToolUseEventStore:
     ) -> str:
         """Export events matching the query as JSON or JSON Lines."""
 
-        rows = await self.query_events(query)
-        if format == "jsonl":
-            return "\n".join(event.model_dump_json() for event in rows)
-        return json.dumps(
-            [event.model_dump(mode="json") for event in rows],
-            separators=(",", ":"),
-        )
+        return serialize_events(await self.query_events(query), format=format)
 
     def close(self) -> None:
         """Dispose SQLAlchemy engine resources."""

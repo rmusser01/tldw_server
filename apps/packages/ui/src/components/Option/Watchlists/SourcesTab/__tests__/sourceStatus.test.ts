@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
-import { getSourceStatusVisual } from "../sourceStatus"
+import { getSourceHealthCategory, getSourceStatusVisual } from "../sourceStatus"
 
 describe("getSourceStatusVisual", () => {
   it("returns inactive when source is disabled", () => {
@@ -91,5 +91,31 @@ describe("getSourceStatusVisual", () => {
       label: "Unknown",
       iconToken: "neutral"
     })
+  })
+})
+
+describe("getSourceHealthCategory", () => {
+  const futureDefer = new Date(Date.now() + 3600_000).toISOString()
+
+  it("treats quiet 304 adaptive backoff without errors as healthy (ADR-109)", () => {
+    expect(
+      getSourceHealthCategory({
+        active: true,
+        status: "not_modified_backoff:3600",
+        defer_until: futureDefer,
+        consec_errors: 0
+      })
+    ).toBe("healthy")
+  })
+
+  it("treats error-backed deferral as error", () => {
+    expect(
+      getSourceHealthCategory({
+        active: true,
+        status: "error:429",
+        defer_until: futureDefer,
+        consec_errors: 2
+      })
+    ).toBe("error")
   })
 })

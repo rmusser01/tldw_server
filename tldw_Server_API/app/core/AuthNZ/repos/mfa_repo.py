@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from string import whitespace
 from typing import Any
 
 from loguru import logger
@@ -236,6 +237,50 @@ class AuthnzMfaRepo:
                 f"AuthnzMfaRepo.get_encrypted_totp_secret failed for user {user_id}: {exc}"
             )
             raise
+
+    async def get_admin_mfa_statuses(
+        self,
+        user_ids: list[int],
+        *,
+        scope_user_id: int | None,
+        team_roles: tuple[str, ...],
+    ) -> dict[int, bool]:
+        """Read only known flags in scope. Only platform admins pass an unrestricted (None) scope."""
+        # An out-of-range ID must not invalidate the rest of the batch.
+        ids = [uid for uid in user_ids if 0 <= uid < 2**63]
+        if not ids:
+            return {}
+        postgres = self._is_postgres_backend()
+        params: list[Any] = list(ids)
+        query = "SELECT u.id, u.two_factor_enabled FROM main.users u WHERE u.id IN ("
+        query += ", ".join(["?::bigint" if postgres else "?"] * len(ids)) + ")"
+        if scope_user_id is not None:
+            # Scope and flags must come from the same snapshot. Shared organizations
+            # allow reads directly, while shared teams require a lead or higher.
+            query += """
+                AND (
+                    EXISTS (
+                        SELECT 1 FROM main.org_members actor
+                        JOIN main.org_members target ON target.org_id = actor.org_id
+                        WHERE actor.user_id = ? AND target.user_id = u.id
+                    ) OR EXISTS (
+                        SELECT 1 FROM main.team_members actor
+                        JOIN main.team_members target ON target.team_id = actor.team_id
+                        JOIN main.teams t ON t.id = actor.team_id
+                        JOIN main.organizations o ON o.id = t.org_id
+                        WHERE actor.user_id = ? AND target.user_id = u.id
+                          AND lower(trim(actor.role, ?)) IN (
+            """
+            query += ", ".join(["?"] * len(team_roles)) + ")))"
+            params.extend((scope_user_id, scope_user_id, whitespace, *team_roles))
+        if postgres:
+            query = query.replace("main.", "public.").replace("trim(", "btrim(")
+        rows = await self.db_pool.fetchall(query, *params)
+        return {
+            int(row["id"]): bool(row["two_factor_enabled"])
+            for row in rows
+            if row["two_factor_enabled"] in (True, False)
+        }
 
     async def get_mfa_status_row(self, user_id: int) -> dict[str, Any] | None:
         """

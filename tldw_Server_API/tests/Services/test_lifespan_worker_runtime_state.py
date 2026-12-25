@@ -7,13 +7,14 @@ import pytest
 pytestmark = pytest.mark.unit
 
 
-def test_runtime_state_stores_only_lifecycle_session() -> None:
+def test_runtime_state_stores_only_worker_session_and_consolidation_lifespan() -> None:
     from tldw_Server_API.app.services.lifespan_worker_runtime_state import (
         LifespanWorkerRuntimeState,
     )
 
     assert {field.name for field in fields(LifespanWorkerRuntimeState)} == {
         "worker_lifecycle_session",
+        "consolidation_lifespan",
     }
 
 
@@ -51,10 +52,6 @@ def test_runtime_state_no_longer_exposes_shutdown_apply_bridge_methods() -> None
         LifespanWorkerRuntimeState,
     )
 
-    apply_methods = {
-        name
-        for name in dir(LifespanWorkerRuntimeState)
-        if name.startswith("apply_")
-    }
+    apply_methods = {name for name in dir(LifespanWorkerRuntimeState) if name.startswith("apply_")}
 
     assert apply_methods == {"apply_startup_worker_bootstrap_handles"}

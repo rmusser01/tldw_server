@@ -95,16 +95,17 @@ async def prepare_retriever(rcfg: RagRunConfig, state: "PipelineState") -> None:
     ):
         # Normal search can recover with lexical hits. A fixed-index comparison requires its existing vectors.
         media = state.retriever.retrievers.get(up.DataSource.MEDIA_DB)
-        if media is None or media.vector_store is None:
+        vector_store = getattr(media, "vector_store", None)
+        if vector_store is None:
             raise ValueError("The owner has no serving Media vector store")
-        await media.vector_store.verify_existing_collection(f"user_{rcfg.scope.user_id}_media_embeddings")
+        await vector_store.verify_existing_collection(f"user_{rcfg.scope.user_id}_media_embeddings")
 
     # An A/B arm owns its query vector. Resolve it only when a vector source
     # will consume it, then reuse it throughout this single retrieval.
     arm_query_vector = None
     if rcfg.runtime.evaluation_query_embedder is not None and state.hybrid_alpha > 0:
         media = state.retriever.retrievers.get(up.DataSource.MEDIA_DB)
-        if media is None or media.vector_store is None:
+        if getattr(media, "vector_store", None) is None:
             raise ValueError("The evaluated arm has no Media vector store")
         arm_query_vector = await rcfg.runtime.evaluation_query_embedder(state.retrieval_query)
 
@@ -155,7 +156,7 @@ async def prepare_retriever(rcfg: RagRunConfig, state: "PipelineState") -> None:
         user_key = str(rcfg.scope.user_id or rcfg.scope.feedback_user_id or "0").strip() or "0"
         source_names = {
             str(getattr(source, "value", source)).strip().lower()
-            for source in state.retrieval_sources
+            for source in (state.retrieval_sources or ())
             if str(getattr(source, "value", source)).strip()
         }
         collection_names: dict[str, str] = {
@@ -177,7 +178,7 @@ async def prepare_retriever(rcfg: RagRunConfig, state: "PipelineState") -> None:
         if plan is None:
             plan = up.RetrievalPlan(
                 query=query_text,
-                sources=tuple(str(source) for source in state.retrieval_sources),
+                sources=tuple(str(source) for source in (state.retrieval_sources or ())),
                 search_mode=str(state.retrieval_search_mode),
                 top_k=int(state.retrieval_top_k),
                 min_score=float(state.retrieval_min_score),
@@ -676,7 +677,7 @@ def record_retrieval_diagnostics(rcfg: RagRunConfig, state: "PipelineState") -> 
             state.result.metadata["retrieval_guidance"] = _rg
     except (ImportError, OSError, RuntimeError, TypeError, ValueError):
         pass
-    state.result.metadata["sources_searched"] = list(state.retrieval_sources)
+    state.result.metadata["sources_searched"] = list(state.retrieval_sources or ())
     state.result.metadata["documents_retrieved"] = len(state.documents)
 
     state.result.timings["retrieval"] = time.time() - state.retrieval_start
@@ -740,7 +741,7 @@ async def run_retrieval(rcfg: RagRunConfig, state: "PipelineState") -> None:
                 try:
                     _tm = up.get_telemetry_manager()
                     _tr = _tm.get_tracer("tldw.rag")
-                    _attrs = {
+                    _attrs: dict[str, str | int] = {
                         "rag.phase": "retrieval",
                         "rag.search_mode": str(state.retrieval_search_mode),
                         "rag.top_k": int(state.retrieval_top_k or 0),
@@ -791,6 +792,13 @@ async def run_retrieval(rcfg: RagRunConfig, state: "PipelineState") -> None:
                 rcfg.runtime.credential_runtime is not None and isinstance(e, up._RAG_PROVIDER_FAILURES)
             ):
                 raise
+            if rcfg.runtime.evaluation_query_embedder is not None:
+                from tldw_Server_API.app.core.Evaluations.embeddings_abtest_service import (
+                    EmbeddingsABTestRunError,
+                )
+
+                if isinstance(e, EmbeddingsABTestRunError):
+                    raise
             state.result.errors.append("document_retrieval_failed")
             up.logger.error("Document retrieval failed")
             # Sample payload exemplar on retrieval failure

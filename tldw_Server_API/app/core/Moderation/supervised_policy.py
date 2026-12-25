@@ -82,6 +82,7 @@ class SupervisedCheckResult:
     context_snippet: str | None = None
     redacted_text: str | None = None
     rule_name_visible: str | None = None  # set when governance policy is transparent
+    guardian_user_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -142,30 +143,27 @@ class SupervisedPolicyEngine:
 
         # Fetch and compile outside the lock
         policies = self._db.list_active_policies_for_dependent(uid)
+        groups = self._db.get_governance_policies_by_id(
+            pol.governance_policy_id for pol in policies if pol.pattern
+        )
         compiled: list[tuple[SupervisedPolicy, re.Pattern, GovernancePolicy | None]] = []
         for pol in policies:
             if not pol.pattern:
                 continue
 
-            # Governance policy filtering
-            gp: GovernancePolicy | None = None
-            if pol.governance_policy_id:
-                try:
-                    gp = self._db.get_governance_policy(pol.governance_policy_id)
-                except _SUPERVISED_NONCRITICAL_EXCEPTIONS:
-                    gp = None
-                if gp:
-                    if not gp.enabled:
-                        continue
-                    if not is_schedule_active(
-                        gp.schedule_start,
-                        gp.schedule_end,
-                        gp.schedule_days,
-                        gp.schedule_timezone,
-                    ):
-                        continue
-                    if not chat_type_matches(gp.scope_chat_types, chat_type):
-                        continue
+            gp = groups.get(pol.governance_policy_id) if pol.governance_policy_id else None
+            if gp:
+                if not gp.enabled:
+                    continue
+                if not is_schedule_active(
+                    gp.schedule_start,
+                    gp.schedule_end,
+                    gp.schedule_days,
+                    gp.schedule_timezone,
+                ):
+                    continue
+                if not chat_type_matches(gp.scope_chat_types, chat_type):
+                    continue
 
             try:
                 if pol.pattern_type == "regex":
@@ -248,7 +246,10 @@ class SupervisedPolicyEngine:
         with execution_scope() as scope:
             try:
                 request = snapshot_supervised_request(text, rules, phase, ExecutionBounds())
-                return get_execution_runner().execute(request, scope).result
+                result = get_execution_runner().execute(request, scope).result
+                if not isinstance(result, SupervisedBatchResult):
+                    raise ModerationExecutionError("invalid_response")
+                return result
             except ModerationExecutionError as error:
                 try:
                     if is_in_moderation_offload():
@@ -275,6 +276,8 @@ class SupervisedPolicyEngine:
         """Associate validated child indices with the exact submitted parent snapshot."""
         if batch.winner_index is None:
             return SupervisedCheckResult()
+        if batch.match_span is None:
+            raise ModerationExecutionError("invalid_response")
         pol, regex, gp = compiled_policies[batch.winner_index]
         snippet = self._build_snippet(text, batch.match_span, pol)
 
@@ -294,6 +297,7 @@ class SupervisedPolicyEngine:
             severity=pol.severity,
             message_to_dependent=msg_to_dependent,
             notify_guardian=pol.notify_guardian,
+            guardian_user_id=pol.guardian_user_id,
             notify_context=pol.notify_context,
             context_snippet=snippet,
             rule_name_visible=rule_name_visible,
@@ -389,7 +393,7 @@ def dispatch_guardian_notification(
 ) -> str:
     """Send a guardian notification when a supervised policy triggers.
 
-    Returns "sent", "skipped", or "failed".
+    Returns "logged", "batched", "skipped", or "failed".
     """
     if not result.notify_guardian or result.action == "pass":
         return "skipped"
@@ -406,13 +410,19 @@ def dispatch_guardian_notification(
             "pattern": result.matched_pattern,
             "dependent_user_id": dependent_user_id,
         }
-        if guardian_user_id:
+        if guardian_user_id is not None:
             payload["guardian_user_id"] = guardian_user_id
         if result.context_snippet:
             payload["context_snippet"] = result.context_snippet
         if result.rule_name_visible:
             payload["rule_name"] = result.rule_name_visible
         svc = get_notification_service()
+        if (
+            guardian_user_id is None
+            and result.guardian_user_id is not None
+            and svc.digest_mode in ("hourly", "daily")
+        ):
+            payload["guardian_user_id"] = result.guardian_user_id
         return svc.notify_or_batch(payload)
     except _SUPERVISED_NONCRITICAL_EXCEPTIONS:
         logger.debug("Guardian notification dispatch failed")
