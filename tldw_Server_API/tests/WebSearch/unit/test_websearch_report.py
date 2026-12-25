@@ -158,3 +158,147 @@ async def test_report_passes_remaining_deadline_timeout_and_avoids_to_thread_on_
     monkeypatch.setattr(workflow.asyncio, "to_thread", fail_to_thread)
     fallback = await _report(provider=None)
     assert fallback["text"] == "A" * 6100 + "\n\nB\n\nC"
+
+
+async def test_generate_report_returns_completed_result_on_same_tick_cancel(
+    monkeypatch: pytest.MonkeyPatch, report_pool: bounded_daemon.BoundedDaemonPool
+) -> None:
+    """When cancel_event fires on the same tick the worker already completed, return the completed report."""
+    event = asyncio.Event()
+    calls: list[str] = []
+
+    def fast_provider(**kwargs: Any) -> str:
+        kind = "summary" if "input_data" in kwargs else "final"
+        calls.append(kind)
+        return "digest" if kind == "summary" else "report[1][2]"
+
+    monkeypatch.setattr(workflow, "summarize", fast_provider)
+    monkeypatch.setattr(workflow, "chat_api_call", fast_provider)
+
+    real_wait = workflow.asyncio.wait
+
+    async def wait_and_trigger_same_tick_cancel(fs, **kwargs: Any):
+        done, pending = await real_wait(fs, **kwargs)
+        event.set()
+        for fut in pending:
+            if not fut.done():
+                fut.cancel()
+        return done, pending
+
+    monkeypatch.setattr(workflow.asyncio, "wait", wait_and_trigger_same_tick_cancel)
+    answer = await _report(event=event, provider="fake")
+    assert answer["text"] == "report[1][2]"
+    assert calls == ["summary", "summary", "final"]
+
+
+def test_summarization_and_call_adapter_text_cap_provider_api_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both analyze() and _call_adapter_text() cap configured api_timeout for adapters like OpenAIAdapter."""
+    from tldw_Server_API.app.core.LLM_Calls import Summarization_General_Lib as sgl
+    from tldw_Server_API.app.core.LLM_Calls.providers.openai_adapter import OpenAIAdapter
+
+    raw_cfg = {"openai_api": {"api_key": "sk-test", "model": "gpt-4o-mini", "api_timeout": "90"}}
+    observed_calls: list[tuple[str, float | None, float | None]] = []
+
+    class FakeAdapter:
+        def chat(self, request: dict[str, Any], *, timeout: float | None = None) -> dict[str, Any]:
+            resolved = OpenAIAdapter()._resolve_timeout(request, fallback=timeout or 30.0)
+            observed_calls.append(("chat", timeout, resolved))
+            return {"choices": [{"message": {"content": "ok-summary"}}]}
+
+        def stream(self, request: dict[str, Any], *, timeout: float | None = None):
+            resolved = OpenAIAdapter()._resolve_timeout(request, fallback=timeout or 30.0)
+            observed_calls.append(("stream", timeout, resolved))
+            yield 'data: {"choices":[{"delta":{"content":"ok-stream"}}]}\n\n'
+            yield "data: [DONE]\n\n"
+
+    class FakeRegistry:
+        def get_adapter(self, provider: str):
+            return FakeAdapter()
+
+    monkeypatch.setattr(sgl, "get_registry", lambda: FakeRegistry())
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.LLM_Calls.gateway.run_policy_pre_hooks",
+        lambda call: None,
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.LLM_Calls.gateway.run_policy_post_hooks",
+        lambda call, response: response,
+    )
+
+    out = sgl.analyze(
+        input_data="hello world",
+        custom_prompt_arg=None,
+        api_name="openai",
+        api_key="sk-test",
+        temp=0.0,
+        streaming=False,
+        app_config=raw_cfg,
+        timeout=5.0,
+    )
+    assert out == "ok-summary"
+    stream_out = "".join(
+        sgl.analyze(
+            input_data="hello world",
+            custom_prompt_arg=None,
+            api_name="openai",
+            api_key="sk-test",
+            temp=0.0,
+            streaming=True,
+            app_config=raw_cfg,
+            timeout=4.0,
+        )
+    )
+    assert "ok-stream" in stream_out
+    # Invalid bool / inf timeouts must fall back to configured api_timeout (90.0)
+    invalid_bool: Any = True
+    sgl.analyze(
+        input_data="hello world",
+        custom_prompt_arg=None,
+        api_name="openai",
+        api_key="sk-test",
+        temp=0.0,
+        streaming=False,
+        app_config=raw_cfg,
+        timeout=invalid_bool,
+    )
+    sgl.analyze(
+        input_data="hello world",
+        custom_prompt_arg=None,
+        api_name="openai",
+        api_key="sk-test",
+        temp=0.0,
+        streaming=False,
+        app_config=raw_cfg,
+        timeout=float("inf"),
+    )
+
+    assert observed_calls == [
+        ("chat", 5.0, 5.0),
+        ("stream", 4.0, 4.0),
+        ("chat", 90.0, 90.0),
+        ("chat", 90.0, 90.0),
+    ]
+    assert raw_cfg["openai_api"]["api_timeout"] == "90"
+
+    captured_gateway: dict[str, Any] = {}
+
+    def fake_perform_chat_api_call(**kwargs: Any) -> dict[str, Any]:
+        captured_gateway.update(kwargs)
+        resolved = OpenAIAdapter()._resolve_timeout(
+            {"app_config": kwargs["app_config"]}, fallback=kwargs["timeout"] or 30.0
+        )
+        captured_gateway["resolved"] = resolved
+        return {"choices": [{"message": {"content": "final-report"}}]}
+
+    monkeypatch.setattr(workflow, "perform_chat_api_call", fake_perform_chat_api_call)
+    result = workflow._call_adapter_text(
+        api_endpoint="openai",
+        messages_payload=[{"role": "user", "content": "synth"}],
+        llm_surface="web_search.answer_synthesis",
+        app_config=raw_cfg,
+        timeout=6.5,
+    )
+    assert result == "final-report"
+    assert captured_gateway["timeout"] == 6.5
+    assert captured_gateway["resolved"] == 6.5
+    assert raw_cfg["openai_api"]["api_timeout"] == "90"

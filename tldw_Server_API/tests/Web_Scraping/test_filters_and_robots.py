@@ -205,3 +205,43 @@ def test_domain_filter_blocks_userinfo_and_port_bypass_variants():
     ):
         assert df_external.apply(blocked_url) is False
     assert df_external.apply("https://example.com:notaport/docs") is False
+
+
+@pytest.mark.unit
+def test_domain_filter_ipv6_port_scoping_and_without_default_port_edge_cases():
+    from tldw_Server_API.app.core.Web_Scraping.filters import is_content_page, should_scrape_url
+    from tldw_Server_API.app.core.Web_Scraping.url_utils import normalize_for_crawl, without_default_port
+
+    # Unbracketed IPv6 and malformed multi-colon authorities must not be corrupted
+    assert without_default_port("http", "fe80::80") == "fe80::80"
+    assert without_default_port("http", "::") == "::"
+    assert without_default_port("https", "2001:db8::443") == "2001:db8::443"
+    assert without_default_port("https", "example.com:80:443") == "example.com:80:443"
+    assert without_default_port("https", "example.com:foo:") == "example.com:foo:"
+    assert without_default_port("https", "evil.com:08080") == "evil.com:8080"
+    assert normalize_for_crawl("https://example.com:0443/docs", "https://example.com") == "https://example.com/docs"
+
+    # IPv6 allowed and blocked (bracketed and unbracketed)
+    assert DomainFilter(blocked={"[::1]"}).apply("https://[::1]/secret") is False
+    assert DomainFilter(blocked={"::1"}).apply("https://[::1]/secret") is False
+    assert DomainFilter(blocked={"::1"}).apply("https://[::1]:8080/secret") is False
+    assert DomainFilter(allowed={"[::1]"}).apply("https://[::1]/docs") is True
+    assert DomainFilter(allowed={"[::1]"}).apply("https://[::1]:443/docs") is True
+    assert DomainFilter(allowed={"[::1]"}).apply("https://[::1]:8080/docs") is False
+    assert DomainFilter(allowed={"[::1]:8080"}).apply("https://[::1]:08080/docs") is True
+
+    # Port-scoped blocked entries and default-port equivalence
+    assert DomainFilter(blocked={"evil.com:8080"}).apply("https://evil.com:08080/secret") is False
+    assert DomainFilter(blocked={"evil.com:443"}).apply("https://evil.com/secret") is False
+    assert DomainFilter(blocked={"evil.com:443"}).apply("https://evil.com:443/secret") is False
+    assert DomainFilter(blocked={"evil.com:"}).apply("https://evil.com/secret") is False
+
+    # Unqualified allowed entries must not admit arbitrary non-default ports
+    assert DomainFilter(allowed={"example.com"}).apply("https://example.com:8080/internal") is False
+    assert DomainFilter(allowed={"example.com:8443"}).apply("https://example.com:8443/internal") is True
+
+    # Legacy helpers delegate extension filtering to ContentTypeFilter without substring false positives
+    assert is_content_page("https://example.com/docs.pdf/overview") is True
+    assert is_content_page("https://example.com/docs/file.pdf") is False
+    assert should_scrape_url("https://example.com/article/v1.pdf/overview") is True
+    assert should_scrape_url("https://example.com/article/file.pdf") is False

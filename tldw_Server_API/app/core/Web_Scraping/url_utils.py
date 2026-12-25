@@ -41,7 +41,7 @@ def without_default_port(scheme: str, netloc: str) -> str:
         port = rest[1:]
     else:
         host, colon, port = hostport.rpartition(":")
-        if not colon:
+        if not colon or ":" in host:
             return netloc
     if port == "":
         return f"{userinfo}{sep}{host}"
@@ -49,6 +49,8 @@ def without_default_port(scheme: str, netloc: str) -> str:
         port_num = int(port)
         if (scheme_lower == "http" and port_num == 80) or (scheme_lower == "https" and port_num == 443):
             return f"{userinfo}{sep}{host}"
+        if 0 <= port_num <= 65535 and port != str(port_num):
+            return f"{userinfo}{sep}{host}:{port_num}"
     return netloc
 
 
@@ -105,12 +107,7 @@ def normalize_for_crawl(url: str, source: str) -> str:
     if scheme not in {"http", "https"}:
         return abs_url  # return as-is; caller may further decide
 
-    netloc = p.netloc.lower()
-    # Strip default ports
-    if (scheme == "http" and netloc.endswith(":80")):
-        netloc = netloc[:-3]
-    elif (scheme == "https" and netloc.endswith(":443")):
-        netloc = netloc[:-4]
+    netloc = without_default_port(scheme, p.netloc.lower())
 
     # Clean query params
     q_items = parse_qsl(p.query, keep_blank_values=True)

@@ -278,7 +278,8 @@ class ProfileTraversalPolicy:
                 return decision
         if phase == "visit" and self.enhanced:
             self.active_entry = entry
-            relevance, ordering = self.scorer.score(entry.url), self.order.score(entry.url)
+            score_url = normalize_reference(entry.url, entry.url, self.plan)
+            relevance, ordering = self.scorer.score(score_url), self.order.score(score_url)
             strategy = str(self.plan.options["crawl_strategy"])
             if strategy in {"best_first", "best-first", "bestfirst"}:
                 strategy, ordering = "best_first", entry.score

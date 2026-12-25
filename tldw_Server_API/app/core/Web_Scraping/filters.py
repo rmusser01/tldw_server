@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -68,48 +69,134 @@ class DomainFilter(URLFilter):
     blocked: set[str] | None = None
     include_subdomains: bool = True
 
-    def _host_and_hostname(self, url: str) -> tuple[str, str]:
+    @staticmethod
+    def _normalize_host(host: str) -> tuple[str, bool]:
+        """Return ``(normalized_host, is_ip_literal)`` with compressed IP literals."""
+        try:
+            return ipaddress.ip_address(host).compressed, True
+        except ValueError:
+            return host.lower(), False
+
+    @classmethod
+    def _parse_url_target(cls, url: str) -> tuple[str, bool, int | None, bool] | None:
         try:
             parsed = urlparse(url)
-            _ = parsed.port  # fail closed on malformed port suffixes
-            _, _, hostport = parsed.netloc.lower().rpartition("@")
-            authority = without_default_port(parsed.scheme, hostport)
-            hostname = (parsed.hostname or "").lower()
-            if not authority or not hostname:
-                return "", ""
-            return authority, hostname
+            explicit_port = parsed.port  # fail closed on malformed or out-of-range ports
+            raw_hostname = (parsed.hostname or "").strip().lower()
+            if not raw_hostname:
+                return None
+            host, is_ip = cls._normalize_host(raw_hostname)
+            scheme = (parsed.scheme or "").lower()
+            default_port = 80 if scheme == "http" else (443 if scheme == "https" else None)
+            effective_port = explicit_port if explicit_port is not None else default_port
+            has_nondefault_port = explicit_port is not None and explicit_port != default_port
+            return host, is_ip, effective_port, has_nondefault_port
         except (TypeError, ValueError):
-            return "", ""
+            return None
+
+    @classmethod
+    def _parse_entry(cls, entry: str) -> tuple[str, bool, int | None] | None:
+        _, _, target = (entry or "").strip().lower().rpartition("@")
+        if not target:
+            return None
+        port: int | None = None
+        if target.startswith("["):
+            bracket_end = target.find("]")
+            if bracket_end == -1:
+                return None
+            raw_host = target[1:bracket_end]
+            rest = target[bracket_end + 1 :]
+            if rest:
+                if not rest.startswith(":"):
+                    return None
+                port_str = rest[1:]
+                if port_str:
+                    if not (port_str.isascii() and port_str.isdigit()):
+                        return None
+                    port_num = int(port_str)
+                    if not (0 <= port_num <= 65535):
+                        return None
+                    port = port_num
+        elif target.count(":") > 1:
+            # Unbracketed IPv6 literal (e.g. "::1"); reject malformed multi-colon hostnames
+            try:
+                ipaddress.ip_address(target)
+            except ValueError:
+                return None
+            raw_host = target
+        else:
+            raw_host, colon, port_str = target.rpartition(":")
+            if not colon:
+                raw_host = target
+            elif port_str:
+                if not (port_str.isascii() and port_str.isdigit()):
+                    return None
+                port_num = int(port_str)
+                if not (0 <= port_num <= 65535):
+                    return None
+                port = port_num
+        if not raw_host:
+            return None
+        host, is_ip = cls._normalize_host(raw_host)
+        return host, is_ip, port
 
     def _host(self, url: str) -> str:
-        return self._host_and_hostname(url)[0]
+        try:
+            parsed = urlparse(url)
+            _ = parsed.port
+            _, _, hostport = parsed.netloc.lower().rpartition("@")
+            return without_default_port(parsed.scheme, hostport)
+        except (TypeError, ValueError):
+            return ""
 
     def _is_sub(self, host: str, root: str) -> bool:
         if not host or not root:
             return False
         return host == root or host.endswith("." + root)
 
-    def _matches(self, authority: str, hostname: str, entry: str) -> bool:
-        _, _, target = (entry or "").strip().lower().rpartition("@")
-        if not target:
+    def _matches(
+        self,
+        url_host: str,
+        url_is_ip: bool,
+        url_effective_port: int | None,
+        url_has_nondefault_port: bool,
+        entry: str,
+        *,
+        is_block: bool,
+    ) -> bool:
+        parsed_entry = self._parse_entry(entry)
+        if parsed_entry is None:
             return False
-        has_port = (":" in target.split("]")[-1]) if target.startswith("[") else (":" in target)
-        candidate = authority if has_port else hostname
-        return self._is_sub(candidate, target) if self.include_subdomains else candidate == target
+        target_host, target_is_ip, target_port = parsed_entry
+        if url_is_ip or target_is_ip or not self.include_subdomains:
+            host_ok = url_host == target_host
+        else:
+            host_ok = self._is_sub(url_host, target_host)
+        if not host_ok:
+            return False
+        if target_port is not None:
+            return url_effective_port == target_port
+        return True if is_block else not url_has_nondefault_port
 
     def apply(self, url: str) -> bool:
-        authority, hostname = self._host_and_hostname(url)
-        if not authority:
+        parsed_url = self._parse_url_target(url)
+        if parsed_url is None:
             return False
+        url_host, url_is_ip, url_effective_port, url_has_nondefault_port = parsed_url
         # Blocked wins
         if self.blocked:
             for d in self.blocked:
-                if self._matches(authority, hostname, d):
+                if self._matches(
+                    url_host, url_is_ip, url_effective_port, url_has_nondefault_port, d, is_block=True
+                ):
                     return False
         # If no allowed set, pass
         if not self.allowed:
             return True
-        return any(self._matches(authority, hostname, d) for d in self.allowed)
+        return any(
+            self._matches(url_host, url_is_ip, url_effective_port, url_has_nondefault_port, d, is_block=False)
+            for d in self.allowed
+        )
 
 
 class ContentTypeFilter(URLFilter):
@@ -192,11 +279,6 @@ def is_content_page(url: str) -> bool:
         "cart",
         "checkout",
         "account",
-        ".jpg",
-        ".png",
-        ".gif",
-        ".pdf",
-        ".zip",
     ]
     chain = FilterChain(
         [ContentTypeFilter(), URLPatternFilter(include_patterns=None, exclude_patterns=exclude_patterns)]
@@ -225,11 +307,6 @@ def should_scrape_url(url: str) -> bool:
         "cart",
         "checkout",
         "account",
-        ".jpg",
-        ".png",
-        ".gif",
-        ".pdf",
-        ".zip",
     ]
     include_patterns = ["/article/", "/post/", "/blog/"]
     chain = FilterChain(

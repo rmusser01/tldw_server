@@ -27,6 +27,7 @@ Fix live Important findings from retroactive code reviews of PR #5118 (pass rema
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Addressed all pre-push review (aecfb4da) findings: canonical IPv6/port-scoped DomainFilter matching, without_default_port multi-colon/unbracketed IPv6 guard and leading-zero non-default port canonicalization, normalize_for_crawl & legacy filter cleanup, visit-phase normalized scoring in ProfileTraversalPolicy, shared cap_provider_app_config_timeout used by both Summarization_General_Lib and workflow._call_adapter_text (plus BYOK credentials cap and finite/non-bool timeout guard), and full regression tests (37/37 passed, ruff/mypy 0 new, guard PASS, Bandit 0 new).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -37,10 +38,10 @@ Remediated retroactive code review findings from PRs #5118 and #5113. #5118: for
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
