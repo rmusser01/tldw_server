@@ -626,17 +626,14 @@ def build_extractive_hard_citations(
     out: dict[str, Any] = {"sentences": [], "coverage": 0.0, "total": 0, "supported": 0}
     if not spans:
         return out
-    combined = " ".join(text for _, text in spans if isinstance(text, str) and text.strip())
-    if not combined:
+    cleaned = [text.strip() for _, text in spans if isinstance(text, str) and text.strip()]
+    if not cleaned:
         return out
-    if len(combined) > _MAX_GUARDRAIL_TEXT:
+    if len(" ".join(cleaned)) > _MAX_GUARDRAIL_TEXT:
         out["truncated"] = True
     sources = list(_source_texts((docs or [])[:10]))
     consumed = 0
-    for _doc_id, span_text in spans:
-        s = (span_text or "").strip()
-        if not s:
-            continue
+    for s in cleaned:
         if consumed >= _MAX_GUARDRAIL_TEXT:
             out["truncated"] = True
             break

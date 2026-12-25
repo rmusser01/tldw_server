@@ -1288,10 +1288,13 @@ async def test_hard_citations_suppress_stream_claims_verification() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("env_key,env_val", [("ENVIRONMENT", "production"), ("TLDW_PRODUCTION", "1")])
 async def test_production_env_preserves_incremental_streaming_for_paraphrased_answers(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, env_key: str, env_val: str
 ) -> None:
-    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.delenv("ENVIRONMENT", raising=False)
+    monkeypatch.delenv("TLDW_PRODUCTION", raising=False)
+    monkeypatch.setenv(env_key, env_val)
     monkeypatch.delenv("RAG_GUARDRAILS_STRICT", raising=False)
     monkeypatch.delenv("RAG_REQUIRE_HARD_CITATIONS", raising=False)
     monkeypatch.delenv("RAG_LOW_CONFIDENCE_BEHAVIOR", raising=False)
@@ -1332,6 +1335,7 @@ async def test_production_env_preserves_incremental_streaming_for_paraphrased_an
     "profile,behavior,expect_note,expect_decline",
     [
         ("production", "ask", True, False),
+        ("research", "continue", False, False),
         ("accuracy", "continue", False, False),
         ("production", "decline", False, True),
     ],
@@ -1344,11 +1348,13 @@ async def test_profile_and_low_confidence_behavior_control_hard_citation_gating(
     expect_decline: bool,
 ) -> None:
     monkeypatch.delenv("RAG_GUARDRAILS_STRICT", raising=False)
+    monkeypatch.delenv("RAG_REQUIRE_HARD_CITATIONS", raising=False)
+    monkeypatch.delenv("RAG_LOW_CONFIDENCE_BEHAVIOR", raising=False)
     request = _resolved_request()
     request.rag_profile = profile
     request.payload["require_hard_citations"] = True
     request.payload["low_confidence_behavior"] = behavior
-    request.payload["enable_claims"] = profile == "accuracy"
+    request.payload["enable_claims"] = profile in ("research", "accuracy")
     if behavior == "decline":
         request.explicit_fields = frozenset({"low_confidence_behavior"})
     seen_enable_claims: list[bool] = []
@@ -1388,8 +1394,220 @@ async def test_profile_and_low_confidence_behavior_control_hard_citation_gating(
             assert any("lack supporting citations" in d for d in deltas)
         else:
             assert len(deltas) == 1
-        if profile == "accuracy":
+        if profile in ("research", "accuracy"):
             assert seen_enable_claims == [True]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "profile,behavior",
+    [
+        ("production", "ask"),
+        ("accuracy", "continue"),
+        ("research", "continue"),
+        (None, "continue"),
+        (None, "ask"),
+    ],
+)
+async def test_rag_guardrails_strict_cannot_be_bypassed_by_profile_or_client_behavior(
+    monkeypatch: pytest.MonkeyPatch,
+    profile: str | None,
+    behavior: str,
+) -> None:
+    monkeypatch.setenv("RAG_GUARDRAILS_STRICT", "true")
+    monkeypatch.delenv("RAG_REQUIRE_HARD_CITATIONS", raising=False)
+    monkeypatch.delenv("RAG_LOW_CONFIDENCE_BEHAVIOR", raising=False)
+    request = _resolved_request()
+    request.rag_profile = profile
+    request.payload["low_confidence_behavior"] = behavior
+    request.explicit_fields = frozenset({"low_confidence_behavior"})
+    if profile is not None:
+        request.payload["require_hard_citations"] = True
+
+    async def retrieve(**kwargs: Any) -> UnifiedSearchResult:
+        return UnifiedSearchResult(
+            query=kwargs["query"],
+            documents=[Document(id="doc-1", content="Project Juniper launches in October.", metadata={})],
+        )
+
+    async def generate(context: Any, **kwargs: Any) -> None:
+        async def chunks():
+            yield "Unverified paraphrase."
+
+        context.stream_generator = chunks()
+
+    events = [
+        event
+        async for event in stream_rag_events(
+            resolved_request=request,
+            retrieval_plan=_retrieval_plan(),
+            standard_pipeline=retrieve,
+            extra_context={"generate_streaming_response": generate},
+        )
+    ]
+    assert not any(e["type"] == "delta" for e in events)
+    assert events[-1]["type"] == "error" and events[-1]["code"] == "insufficient_evidence"
+
+
+@pytest.mark.asyncio
+async def test_stream_claims_merge_across_overlays_and_survive_timeout_and_hard_decline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("RAG_GUARDRAILS_STRICT", raising=False)
+    monkeypatch.delenv("RAG_REQUIRE_HARD_CITATIONS", raising=False)
+    monkeypatch.delenv("RAG_LOW_CONFIDENCE_BEHAVIOR", raising=False)
+    doc = Document(id="doc-1", content="Project Juniper launches in October. Budget is approved.", metadata={})
+
+    async def retrieve(**kwargs: Any) -> UnifiedSearchResult:
+        return UnifiedSearchResult(query=kwargs["query"], documents=[doc])
+
+    # 1) Incremental mode merges rolling overlays and ignores late claims_timeout wipe
+    req_inc = _resolved_request()
+    req_inc.rag_profile = "accuracy"
+    req_inc.payload["require_hard_citations"] = True
+    req_inc.payload["enable_claims"] = True
+
+    async def generate_overlays(context: Any, **kwargs: Any) -> None:
+        async def chunks():
+            context.metadata["claims_overlay"] = {
+                "claims": [
+                    {
+                        "text": "Juniper ships this fall.",
+                        "status": "verified",
+                        "label": "supported",
+                        "citations": [{"doc_id": "doc-1", "start": 0, "end": 36}],
+                        "evidence": [
+                            {
+                                "doc_id": "doc-1",
+                                "snippet": "Project Juniper launches in October.",
+                                "stance": "supports",
+                            }
+                        ],
+                    }
+                ],
+                "verification_available": True,
+            }
+            yield "Juniper ships this fall. "
+            context.metadata["claims_overlay"] = {
+                "claims": [
+                    {
+                        "text": "Funding is cleared.",
+                        "status": "verified",
+                        "label": "supported",
+                        "citations": [{"doc_id": "doc-1", "start": 37, "end": 56}],
+                        "evidence": [
+                            {
+                                "doc_id": "doc-1",
+                                "snippet": "Budget is approved.",
+                                "stance": "supports",
+                            }
+                        ],
+                    }
+                ],
+                "verification_available": True,
+            }
+            yield "Funding is cleared."
+            context.metadata["claims_overlay"] = {
+                "claims": [],
+                "verification_available": False,
+                "failure_code": "claims_timeout",
+            }
+
+        context.stream_generator = chunks()
+
+    inc_events = [
+        event
+        async for event in stream_rag_events(
+            resolved_request=req_inc,
+            retrieval_plan=_retrieval_plan(),
+            standard_pipeline=retrieve,
+            extra_context={"generate_streaming_response": generate_overlays},
+        )
+    ]
+    inc_hc = [e for e in inc_events if e["type"] == "hard_citations"]
+    assert len(inc_hc) == 1 and inc_hc[0]["coverage"] == 1.0
+
+    # 2) hard_decline + enable_claims=True verifies buffered paraphrase via _verify_buffered_claims
+    req_dec = _resolved_request()
+    req_dec.payload["require_hard_citations"] = True
+    req_dec.payload["low_confidence_behavior"] = "decline"
+    req_dec.payload["enable_claims"] = True
+    req_dec.explicit_fields = frozenset({"require_hard_citations", "low_confidence_behavior"})
+
+    async def generate_paraphrase(context: Any, **kwargs: Any) -> None:
+        assert kwargs.get("enable_claims") is False
+
+        async def chunks():
+            yield "Juniper ships this fall."
+
+        context.stream_generator = chunks()
+
+    async def fake_verify(**kwargs: Any) -> list[dict[str, Any]]:
+        return [
+            {
+                "text": "Juniper ships this fall.",
+                "status": "verified",
+                "label": "supported",
+                "citations": [{"doc_id": "doc-1", "start": 0, "end": 36}],
+                "evidence": [
+                    {
+                        "doc_id": "doc-1",
+                        "snippet": "Project Juniper launches in October.",
+                        "stance": "supports",
+                    }
+                ],
+            }
+        ]
+
+    monkeypatch.setattr(streaming_executor, "_verify_buffered_claims", fake_verify)
+    dec_events = [
+        event
+        async for event in stream_rag_events(
+            resolved_request=req_dec,
+            retrieval_plan=_retrieval_plan(),
+            standard_pipeline=retrieve,
+            extra_context={"generate_streaming_response": generate_paraphrase},
+        )
+    ]
+    dec_hc = [e for e in dec_events if e["type"] == "hard_citations"]
+    assert len(dec_hc) == 1 and dec_hc[0]["coverage"] == 1.0
+    assert [e["text"] for e in dec_events if e["type"] == "delta"] == ["Juniper ships this fall."]
+    assert dec_events[-1]["type"] == "complete"
+
+
+@pytest.mark.asyncio
+async def test_advisory_ask_mode_emits_hard_citations_and_note_when_docs_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("RAG_GUARDRAILS_STRICT", raising=False)
+    request = _resolved_request()
+    request.rag_profile = "production"
+    request.payload["require_hard_citations"] = True
+    request.payload["low_confidence_behavior"] = "ask"
+
+    async def retrieve(**kwargs: Any) -> UnifiedSearchResult:
+        return UnifiedSearchResult(query=kwargs["query"], documents=[])
+
+    async def generate(context: Any, **kwargs: Any) -> None:
+        async def chunks():
+            yield "Answer without sources."
+
+        context.stream_generator = chunks()
+
+    events = [
+        event
+        async for event in stream_rag_events(
+            resolved_request=request,
+            retrieval_plan=_retrieval_plan(),
+            standard_pipeline=retrieve,
+            extra_context={"generate_streaming_response": generate},
+        )
+    ]
+    hc = [e for e in events if e["type"] == "hard_citations"]
+    deltas = [e["text"] for e in events if e["type"] == "delta"]
+    assert len(hc) == 1 and hc[0]["coverage"] == 0.0
+    assert any("lack supporting citations" in d for d in deltas)
+    assert events[-1]["type"] == "complete"
 
 
 @pytest.mark.asyncio
@@ -1428,4 +1646,14 @@ async def test_strict_extractive_hard_citations_handle_unpunctuated_multidoc_and
         "Observatory Director: Rowan The observatory opened in 2024."
     ]
     assert events[-1]["type"] == "complete" and events[-1]["output_emitted"] is True
+
+    # Also verify extract_answer_spans enforces the 5-span cap after skipping leading empty docs
+    from tldw_Server_API.app.core.RAG.rag_service.pipeline.generation import extract_answer_spans
+
+    many_docs = [Document(id=f"empty-{i}", content=" ", metadata={}) for i in range(5)] + [
+        Document(id=f"doc-{i}", content=f"Fact number {i}", metadata={}) for i in range(7)
+    ]
+    spans = extract_answer_spans("Fact", many_docs)
+    assert len(spans) == 5
+    assert [doc_id for doc_id, _ in spans] == [f"doc-{i}" for i in range(5)]
 
