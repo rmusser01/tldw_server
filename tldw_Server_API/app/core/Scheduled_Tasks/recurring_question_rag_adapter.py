@@ -6,7 +6,8 @@ import inspect
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from tldw_Server_API.app.core.exceptions import RecurringQuestionRAGError
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import owns_chacha_checkouts
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError, RecurringQuestionRAGError
 from tldw_Server_API.app.core.RAG.rag_schemas_unified import UnifiedRAGRequest, UnifiedRAGResponse
 
 _PRIVATE_KEY_PARTS = (
@@ -66,6 +67,8 @@ def build_rag_request_from_definition(
         "min_score": min_score,
         "enable_generation": enable_generation,
         "enable_chunk_citations": True,
+        # Each run must see what was added since the last one, not that run's cached result.
+        "enable_cache": False,
     }
     if scope_snapshot.get("workspace_id"):
         request_payload["workspace_id"] = str(scope_snapshot["workspace_id"])
@@ -82,18 +85,34 @@ def build_rag_request_from_definition(
 async def execute_recurring_question_rag(
     request: UnifiedRAGRequest,
     *,
+    owner_user_id: int | None = None,
     rag_executor: Callable[[UnifiedRAGRequest], Any] | None = None,
     generation_mode: str = "optional",
     finding_policy: dict[str, Any] | None = None,
 ) -> RecurringQuestionRAGResult:
-    """Execute RAG with an injectable executor and classify the response."""
-    executor = rag_executor or _default_rag_executor
+    """Execute RAG and classify the response.
+
+    Without an injected ``rag_executor`` the search runs on the databases of ``owner_user_id``.
+    """
+
+    async def _search(search_request: UnifiedRAGRequest) -> Any:
+        if rag_executor is None:
+            return await _search_owner_library(search_request, owner_user_id)
+        found = rag_executor(search_request)
+        return await found if inspect.isawaitable(found) else found
+
     try:
-        response = executor(request)
-        if inspect.isawaitable(response):
-            response = await response
+        try:
+            response = await _search(request)
+        except (LLMQuotaExceededError, LLMPolicyRefusal):
+            if generation_mode == "required" or not request.enable_generation:
+                raise
+            # An optional answer was refused: report the evidence without one.
+            response = await _search(request.model_copy(update={"enable_generation": False}))
     except RecurringQuestionRAGError:
         raise
+    except (LLMQuotaExceededError, LLMPolicyRefusal) as exc:
+        raise RecurringQuestionRAGError(exc.failure_code, retryable=exc.retryable) from exc
     except Exception as exc:
         from tldw_Server_API.app.core.Embeddings.provider_runtime import is_embeddings_refusal
 
@@ -216,10 +235,35 @@ def safe_rag_request_snapshot(
     return _sanitize_snapshot(snapshot)
 
 
-async def _default_rag_executor(request: UnifiedRAGRequest) -> UnifiedRAGResponse:
+@owns_chacha_checkouts
+async def _search_owner_library(request: UnifiedRAGRequest, owner_user_id: int | None) -> UnifiedRAGResponse:
+    """Run the search on the owner's databases; without a valid owner, fail instead of using another library."""
+    if type(owner_user_id) is not int or owner_user_id <= 0:
+        raise RecurringQuestionRAGError("owner_missing", retryable=False)
+    from tldw_Server_API.app.core.Character_Chat.chacha_db_provider import get_chacha_db_for_owner
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
+    from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
     from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import RagRunConfig, run_rag_pipeline
 
-    return await run_rag_pipeline(RagRunConfig.from_kwargs(**request.model_dump()))
+    owner = str(owner_user_id)
+    media_db_path = str(DatabasePaths.get_media_db_path(owner_user_id))
+    with (
+        scoped_context(user_id=owner_user_id, is_admin=False),
+        managed_media_database(owner, db_path=media_db_path, initialize=False) as media_db,
+    ):
+        chacha_db = await get_chacha_db_for_owner(owner_user_id)
+        return await run_rag_pipeline(
+            RagRunConfig.from_kwargs(
+                **{
+                    **request.model_dump(),
+                    "user_id": owner,
+                    "feedback_user_id": owner,
+                    "media_db": media_db,
+                    "chacha_db": chacha_db,
+                }
+            )
+        )
 
 
 def _sources_from_scope(scope: dict[str, Any]) -> list[str]:
@@ -255,6 +299,8 @@ def _confidence_from_documents(documents: list[dict[str, Any]], finding_policy: 
 def _source_refs(documents: list[dict[str, Any]]) -> list[dict[str, Any]]:
     refs: list[dict[str, Any]] = []
     for index, document in enumerate(documents[:5]):
+        # The pipeline keeps the title in the metadata and the passage in "content".
+        metadata = document.get("metadata") or {}
         refs.append(
             {
                 "source_id": str(
@@ -263,10 +309,21 @@ def _source_refs(documents: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     or document.get("id")
                     or f"source-{index + 1}"
                 ),
-                "title": _short_text(str(document.get("title") or document.get("source") or "Untitled"), limit=160),
+                "title": _short_text(
+                    str(
+                        document.get("title") or metadata.get("title") or document.get("source") or "Untitled"
+                    ),
+                    limit=160,
+                ),
                 "score": document.get("score"),
                 "snippet": _short_text(
-                    str(document.get("snippet") or document.get("excerpt") or document.get("summary") or ""),
+                    str(
+                        document.get("snippet")
+                        or document.get("excerpt")
+                        or document.get("summary")
+                        or document.get("content")
+                        or ""
+                    ),
                     limit=300,
                 ),
             }

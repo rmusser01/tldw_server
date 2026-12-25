@@ -22,6 +22,9 @@ In **Updates**, use **Description rows** to show up to two, three, four, or five
 
 ### Recurring Question results
 
+A question searches only its owner's documents, notes and chats, as they are when
+the run starts.
+
 For RAG-backed runs started with `POST /api/v1/scheduled-tasks/definitions/{id}/runs`,
 the default `findings_only` policy surfaces matching evidence as an unread
 finding in Results. In optional generation mode, the finding contains the

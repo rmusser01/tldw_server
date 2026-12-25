@@ -70,6 +70,7 @@ async def handle_recurring_question_run_job(
         )
         adapter_result = await execute_recurring_question_rag(
             rag_request,
+            owner_user_id=owner_id,
             rag_executor=rag_executor,
             generation_mode=generation_mode,
             finding_policy=running.finding_policy_snapshot,

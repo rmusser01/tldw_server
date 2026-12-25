@@ -1,0 +1,53 @@
+---
+id: TASK-17831
+title: Scheduled questions never search the owner's library
+status: In Progress
+labels:
+- scheduled-tasks
+- rag
+- bug
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+A scheduled Recurring Question always answers "No matching sources found", even when the owner's library holds a matching document. The default RAG executor runs the pipeline without a user or any database, so nothing is searched. The existing tests inject an executor and miss this. The worker knows the owner and must run the search in that owner's scope, on the owner's databases, and fail when the owner is missing.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 A scheduled question finds a matching document, note and chat in its owner's library through the default executor
+- [ ] #2 A question never returns another owner's documents, and a run without a valid owner fails instead of using another user or a shared database
+- [ ] #3 The search uses the owner's databases on SQLite and on shared PostgreSQL storage
+- [ ] #4 The nightly RAG quality evaluation is checked for the same defect and the decision is recorded
+- [ ] #5 A scheduled question run on a live local server finds a document
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+ADR required: no. The change restores documented behaviour (phase 4c design) and reuses the existing owner-scoped database access; it sets no new lasting rule.
+
+Cause: the default executor called the RAG pipeline without a user or any database, so no source was searched. The run now opens the job owner's media and ChaChaNotes databases inside that owner's scope. A missing or invalid owner fails with owner_missing and is not retried.
+
+Found while testing and fixed: (1) a repeated question returned the previous run's cached result, so new documents were missed: caching is off for these runs; (2) findings showed the title media_db and an empty passage; (3) a quota or moderation refusal of an optional answer lost the evidence and was retried.
+
+Nightly RAG quality evaluation (services/quality_eval_scheduler.py): not changed. It also searches no database, but it has no owner or library setting, and its sample questions are about the tldw_server project. Giving it a library needs a product decision about whose library it reads. A query without a verification result counts as fully faithful (1.0). It is off by default.
+
+Live check on a local server (SQLite, separate scratch databases): an uploaded document was found by a manual run in evidence-only and in optional mode. The worker starts only when SCHEDULED_TASKS_RECURRING_QUESTION_WORKER_ENABLED is true and config.txt lists scheduled-tasks-recurring-question under [API-Routes] enable; with the variable alone, runs stay queued.
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+<!-- SECTION:FINAL_SUMMARY:END -->
+
+## Definition of Done
+<!-- DOD:BEGIN -->
+- [ ] #1 Acceptance criteria completed
+- [ ] #2 Tests or verification recorded
+- [ ] #3 Documentation updated when relevant
+- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [ ] #5 Final summary added
+- [ ] #6 Known skips or blockers documented
+<!-- DOD:END -->
