@@ -81,6 +81,7 @@ from tldw_Server_API.app.core.Agent_Client_Protocol.event_bus import (
     get_session_event_bus,
 )
 from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import (
+    ACPGovernanceCoordinator,
     ACPGovernanceDeniedError,
     ACPRunnerClient,
     SessionWebSocketSender,
@@ -1063,8 +1064,8 @@ async def _prepare_acp_runtime_prompt(
         prompt, tool_hints = await preprocess_mentions(prompt)
         if tool_hints and prompt:
             last_msg = prompt[-1]
-            meta = last_msg.setdefault("metadata", {})
-            meta["tool_hints"] = tool_hints
+            meta = {**last_msg.get("metadata", {}), "tool_hints": tool_hints}
+            prompt = [*prompt[:-1], {**last_msg, "metadata": meta}]
     except Exception:
         logger.debug("@mention preprocessing failed for session {}", session_id)
 
@@ -1094,7 +1095,7 @@ async def _execute_acp_prompt(
     if require_access_check:
         await _require_session_access(client, session_id=session_id, user_id=int(user_id))
 
-    from tldw_Server_API.app.core.Agent_Client_Protocol.prompt_utils import normalize_prompt_content
+    from tldw_Server_API.app.core.Agent_Client_Protocol.prompt_utils import AuthoredPrompt, normalize_prompt_content
 
     normalize_prompt_content(prompt)
     runtime_prompt, used_bootstrap = await _prepare_acp_runtime_prompt(
@@ -1179,15 +1180,18 @@ async def _execute_acp_prompt(
     attempt_terminal_status = "failed"
     attempt_stop_reason: str | None = None
     try:
-        await _check_prompt_governance(
-            client,
-            session_id=session_id,
-            prompt=prompt,
-            user_id=int(user_id),
-        )
         native_text: list[str] = []
         prompt_sig = inspect.signature(client.prompt)
         prompt_kwargs: dict[str, Any] = {}
+        if "authored" in prompt_sig.parameters:
+            prompt_kwargs["authored"] = AuthoredPrompt(prompt, int(user_id))
+        else:
+            # Older adapters do not combine authored and effective input checks.
+            decision = await _check_prompt_governance(
+                client, session_id=session_id, prompt=prompt, user_id=int(user_id)
+            )
+            if ACPGovernanceCoordinator.is_denied_with_enforcement(decision):
+                raise ACPGovernanceDeniedError(governance=decision or {})
         if "on_native_text" in prompt_sig.parameters:
             prompt_kwargs["on_native_text"] = native_text.append
         if "attempt_id" in prompt_sig.parameters:

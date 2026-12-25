@@ -71,6 +71,15 @@ logs database resolution errors before its existing flat-template fallback.
 - Session output is normalized into ACP event objects in `events.py`, published through `SessionEventBus`, and consumed by audit, checkpoint, metrics, replay, SSE, and WebSocket consumers under `consumers/`.
 - Scheduled ACP runs use the core Scheduler handler `app/core/Scheduler/handlers/acp.py`; keep that payload contract aligned with the endpoint run creation path.
 
+### Prompt policy checks
+
+The REST and WebSocket paths pass the authored prompt and caller ID to the runner.
+Each turn checks an unchanged prompt once. Bootstrap, steering, tool hints or an
+owner change require separate decisions for the original and effective inputs.
+An enforced denial at either boundary stops dispatch. Direct calls always check
+their effective input. Diagnostics contain the first 1,200 characters of the
+sorted JSON representation. A shared prefix never establishes prompt equality.
+
 ### State And Data
 
 - Durable session, run, checkpoint, replay, and permission decision state lives in `DB_Management/ACP_Sessions_DB.py`; do not add side stores for ACP lifecycle data without also updating migration and persistence tests.
