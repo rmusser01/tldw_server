@@ -17,14 +17,28 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.types import OCRRes
 def _kill_command(process: subprocess.Popen[str]) -> None:
     """Stop the dedicated session, including children that inherited the capture pipes."""
     if os.name == "posix":
+        # If the leader was already reaped (e.g. during KeyboardInterrupt handling in
+        # Popen.communicate()), guard against PID reuse before signalling process.pid.
+        if getattr(process, "returncode", None) is not None:
+            try:
+                os.getpgid(process.pid)
+            except ProcessLookupError:
+                pass
+            except OSError:
+                return
+            else:
+                return
         try:
             os.killpg(process.pid, signal.SIGKILL)
         except OSError as exc:
             if not isinstance(exc, ProcessLookupError):
                 logger.warning("Failed to kill OCR process group ({})", type(exc).__name__)
-            with suppress(OSError):
-                process.kill()
+            if getattr(process, "returncode", None) is None:
+                with suppress(OSError):
+                    process.kill()
     else:
+        if getattr(process, "returncode", None) is not None:
+            return
         import psutil
 
         try:

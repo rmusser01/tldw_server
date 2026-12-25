@@ -60,13 +60,14 @@ class OwnedChild:
         self.group = _owned_group(self.process, isolated_session=self.isolated_session)
 
     def _group_present(self) -> bool:
-        if self.group is None:
+        group = self.group
+        if group is None:
             return False
         # A reaped leader's PID may have been reused. A surviving group has
         # no process with the leader's PID, even if descendants still run.
         if self.process.returncode is not None:
             try:
-                os.getpgid(self.group)
+                os.getpgid(group)
             except ProcessLookupError:
                 pass
             except OSError:
@@ -76,7 +77,7 @@ class OwnedChild:
                 self.group = None
                 return False
         try:
-            os.killpg(self.group, 0)
+            os.killpg(group, 0)
         except ProcessLookupError:
             self.group = None
             return False

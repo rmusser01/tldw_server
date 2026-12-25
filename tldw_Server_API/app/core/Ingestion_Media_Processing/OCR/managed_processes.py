@@ -211,7 +211,8 @@ def terminate_process(process: Any, *, timeout: float = 5.0) -> bool:
 
 def shutdown_managed_processes(*, timeout: float = 5.0) -> bool:
     """Drain only this process's managed runtimes. Keep failed handles available for retry."""
-    deadline = time.monotonic() + max(0.0, timeout)
+    budget = max(0.0, timeout)
+    deadline = time.monotonic() + budget
     current_thread = threading.get_ident()
     with _registry.drain_done:
         waited = False
@@ -224,27 +225,32 @@ def shutdown_managed_processes(*, timeout: float = 5.0) -> bool:
             waited = True
             _registry.drain_done.wait(timeout=remaining)
         if waited:
-            return _registry.last_drain_ok and not _registry.records
+            if _registry.last_drain_ok and not _registry.records:
+                return True
+            budget = deadline - time.monotonic()
+            if budget <= 0:
+                return False
         _registry.draining = True
         _registry.drain_owner = current_thread
         _registry.generation += 1
         records = dict(_registry.records)
         for record in records.values():
             record.ready = False
-    pending: set[int] = set()
+    drain_ok = False
     try:
         owned = {id(record.process): record.child for record in records.values()}
-        pending = {id(child.process) for child in stop_children(list(owned.values()), timeout)}
+        pending = {id(child.process) for child in stop_children(list(owned.values()), budget)}
         with _registry.lock:
             for name, record in records.items():
                 if id(record.process) not in pending and _registry.records.get(name) is record:
                     del _registry.records[name]
         if pending:
             logger.warning("OCR shutdown timed out with {} owned runtime(s) remaining", len(pending))
-        return not pending
+        drain_ok = not pending
+        return drain_ok
     finally:
         with _registry.drain_done:
-            _registry.last_drain_ok = not pending
+            _registry.last_drain_ok = drain_ok
             _registry.draining = False
             _registry.drain_owner = None
             _registry.drain_done.notify_all()

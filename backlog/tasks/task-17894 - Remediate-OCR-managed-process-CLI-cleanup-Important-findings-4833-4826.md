@@ -23,6 +23,7 @@ Batch remediation of 6 live Important findings from retroactive Carbon code revi
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Addressed all pre-push review findings: snapshotted self.group in _group_present(), fixed concurrent shutdown waiter retry & drain_ok exception safety, added PID-reuse guard in cli._kill_command(), and fixed ruff/mypy/test precision in test_ocr_runtime_cli_retro_fixes.py. Verified 73/73 pytest, direct ruff/mypy 0, guard PASS, Bandit 0.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -33,10 +34,10 @@ Remediated all 6 live Important findings across PRs #4833 and #4826 in OCR manag
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
