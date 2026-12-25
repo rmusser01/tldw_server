@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 
 import { useEffect } from 'react';
-import { OrgContextProvider, useOrgContext } from './OrgContextSwitcher';
+import { OrgContextProvider, OrgContextSwitcher, useOrgContext } from './OrgContextSwitcher';
 import { setScopedItem } from '@/lib/scoped-storage';
 
 const apiMock = vi.hoisted(() => ({
@@ -104,5 +104,28 @@ describe('OrgContextProvider', () => {
     await waitFor(() => {
       expect(apiMock.getOrganizations).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it('uses wider truncation in OrgContextSwitcher instead of cramped max-w-[120px]', async () => {
+    apiMock.getOrganizations.mockResolvedValue([
+      { id: 1, name: 'Enterprise Production Workspace', slug: 'enterprise-prod' },
+    ]);
+    usePermissionsMock.mockReturnValue({
+      isSuperAdmin: () => true,
+      isAdmin: () => true,
+      user: { id: 1, role: 'super_admin' },
+      loading: false,
+    });
+
+    render(
+      <OrgContextProvider>
+        <OrgContextSwitcher />
+      </OrgContextProvider>,
+    );
+
+    const label = await screen.findByText('All Organizations');
+    expect(label.className).toContain('truncate');
+    expect(label.className).toContain('max-w-[170px]');
+    expect(label.className).not.toContain('max-w-[120px]');
   });
 });

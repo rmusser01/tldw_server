@@ -162,8 +162,8 @@ export function OrgContextSwitcher({ className = '' }: OrgContextSwitcherProps) 
     }
     return (
       <div className={`flex min-w-0 items-center gap-2 px-3 py-2 ${className}`} data-testid="org-badge">
-        <Building2 className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-        <Badge variant="secondary" className="cursor-default hover:bg-secondary truncate max-w-[140px]" title={selectedOrg.name}>
+        <Building2 className="h-4 w-4 flex-shrink-0 text-muted-foreground" aria-hidden="true" />
+        <Badge variant="secondary" className="cursor-default hover:bg-secondary min-w-0 flex-1 truncate max-w-[170px]" title={selectedOrg.name}>
           {selectedOrg.name}
         </Badge>
       </div>
@@ -188,14 +188,14 @@ export function OrgContextSwitcher({ className = '' }: OrgContextSwitcherProps) 
     <div className={className}>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button variant="ghost" size="sm" className="group w-full justify-between">
-            <div className="flex items-center gap-2">
-              <Building2 className="h-4 w-4" />
-              <span className="truncate max-w-[120px]">
+          <Button variant="ghost" size="sm" className="group w-full justify-between gap-2">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <Building2 className="h-4 w-4 flex-shrink-0" aria-hidden="true" />
+              <span className="min-w-0 flex-1 truncate max-w-[170px] text-left">
                 {selectedOrg ? selectedOrg.name : 'All Organizations'}
               </span>
             </div>
-            <ChevronDown className="h-4 w-4 transition-transform group-data-[state=open]:rotate-180" />
+            <ChevronDown className="h-4 w-4 flex-shrink-0 transition-transform group-data-[state=open]:rotate-180" aria-hidden="true" />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="min-w-[200px]">

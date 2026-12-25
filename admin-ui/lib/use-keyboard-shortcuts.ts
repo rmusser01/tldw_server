@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useCallback, useMemo, useState } from 'react';
+import { useEffect, useCallback, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { requestSensitiveNavigation } from './use-sensitive-navigation-guard';
 
@@ -16,6 +16,26 @@ interface ShortcutConfig {
 }
 
 export const SHORTCUTS_HELP_EVENT = 'admin:shortcuts:open';
+export const CHORD_TIMEOUT_MS = 2000;
+
+export const NAVIGATION_SHORTCUT_CHORDS: Record<string, string> = {
+  '/': 'G H',
+  '/users': 'G U',
+  '/organizations': 'G O',
+  '/teams': 'G T',
+  '/roles': 'G R',
+  '/audit': 'G A',
+  '/monitoring': 'G M',
+  '/providers': 'G P',
+  '/config': 'G C',
+  '/security': 'G S',
+  '/budgets': 'G B',
+  '/jobs': 'G J',
+  '/incidents': 'G I',
+  '/data-ops': 'G D',
+  '/api-keys': 'G K',
+  '/logs': 'G L',
+};
 
 export function openShortcutsHelp(): void {
   if (typeof window === 'undefined') return;
@@ -90,7 +110,7 @@ export function useKeyboardShortcuts() {
     {
       key: 'g s',
       action: () => navigate('/security'),
-      description: 'Go to Security',
+      description: 'Go to Security Posture',
       category: 'Navigation',
     },
     {
@@ -132,7 +152,6 @@ export function useKeyboardShortcuts() {
     // Help
     {
       key: '?',
-      shiftKey: true,
       action: () => setIsHelpOpen(true),
       description: 'Show keyboard shortcuts',
       category: 'General',
@@ -147,7 +166,14 @@ export function useKeyboardShortcuts() {
 
   // Track for "g" prefix shortcuts
   const [pendingPrefix, setPendingPrefix] = useState<string | null>(null);
-  const [prefixTimeout, setPrefixTimeout] = useState<NodeJS.Timeout | null>(null);
+  const prefixTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearPendingPrefixTimeout = useCallback(() => {
+    if (prefixTimeoutRef.current) {
+      clearTimeout(prefixTimeoutRef.current);
+      prefixTimeoutRef.current = null;
+    }
+  }, []);
 
   const handleKeyDown = useCallback(
     (event: KeyboardEvent) => {
@@ -168,11 +194,12 @@ export function useKeyboardShortcuts() {
       if (key === 'escape') {
         setIsHelpOpen(false);
         setPendingPrefix(null);
+        clearPendingPrefixTimeout();
         return;
       }
 
-      // Handle ? for help (requires shift)
-      if (event.key === '?' && event.shiftKey) {
+      // Handle ? for help (works across US and non-US layouts without requiring shiftKey)
+      if (event.key === '?' && !event.ctrlKey && !event.metaKey && !event.altKey) {
         event.preventDefault();
         setIsHelpOpen(true);
         return;
@@ -183,12 +210,12 @@ export function useKeyboardShortcuts() {
       if (key === 'g' && !pendingPrefix && !event.ctrlKey && !event.metaKey) {
         setPendingPrefix('g');
 
-        // Clear prefix after 1 second
-        if (prefixTimeout) clearTimeout(prefixTimeout);
-        const timeout = setTimeout(() => {
+        // Clear prefix after 2 seconds
+        clearPendingPrefixTimeout();
+        prefixTimeoutRef.current = setTimeout(() => {
           setPendingPrefix(null);
-        }, 1000);
-        setPrefixTimeout(timeout);
+          prefixTimeoutRef.current = null;
+        }, CHORD_TIMEOUT_MS);
         return;
       }
 
@@ -203,7 +230,7 @@ export function useKeyboardShortcuts() {
         }
 
         setPendingPrefix(null);
-        if (prefixTimeout) clearTimeout(prefixTimeout);
+        clearPendingPrefixTimeout();
         return;
       }
 
@@ -224,16 +251,19 @@ export function useKeyboardShortcuts() {
         shortcut.action();
       }
     },
-    [pendingPrefix, prefixTimeout, shortcuts]
+    [clearPendingPrefixTimeout, pendingPrefix, shortcuts]
   );
 
   useEffect(() => {
     window.addEventListener('keydown', handleKeyDown);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
-      if (prefixTimeout) clearTimeout(prefixTimeout);
     };
-  }, [handleKeyDown, prefixTimeout]);
+  }, [handleKeyDown]);
+
+  useEffect(() => () => {
+    clearPendingPrefixTimeout();
+  }, [clearPendingPrefixTimeout]);
 
   useEffect(() => {
     const handleHelpOpen = () => setIsHelpOpen(true);

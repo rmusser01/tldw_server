@@ -13,7 +13,7 @@ import {
 } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { LogOut, Menu, Search, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, LogOut, Menu, Search, X } from 'lucide-react';
 import { isSingleUserMode, logout } from '@/lib/auth';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -23,16 +23,21 @@ import { logger } from '@/lib/logger';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import { Breadcrumbs } from '@/components/Breadcrumbs';
 import { OrgContextSwitcher, OrgContextBanner } from '@/components/OrgContextSwitcher';
+import { KeyboardShortcutsButton } from '@/components/KeyboardShortcuts';
+import { CommandPalette, type CommandPaletteItem } from '@/components/CommandPalette';
 import { usePermissions } from '@/components/PermissionGuard';
 import { useToast } from '@/components/ui/toast';
 import { useHostedBillingCapabilities } from '@/lib/use-hosted-billing';
 import { isBillingEnabled } from '@/lib/billing';
+import { NAVIGATION_SHORTCUT_CHORDS } from '@/lib/use-keyboard-shortcuts';
 import {
   buildBreadcrumbs,
+  findActiveNavigationHref,
   getPageTitleForPath,
   matchesNavigationQuery,
   navigationSections,
   type NavigationItem,
+  type NavigationSection,
 } from '@/lib/navigation';
 
 // Mobile menu context
@@ -51,6 +56,52 @@ const MobileMenuContext = createContext<MobileMenuContextType>({
 });
 
 const SHORTCUT_BANNER_STORAGE_KEY_PREFIX = 'admin_shortcuts_tip_dismissed_v1';
+const NAV_COLLAPSED_STORAGE_KEY = 'admin_nav_collapsed_v1';
+const DEFAULT_EXPANDED_NAV_SECTIONS = new Set([
+  'Overview',
+  'Identity & Access',
+  'Operations',
+]);
+
+function readCollapsedNavSections(): Record<string, boolean> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(NAV_COLLAPSED_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const result: Record<string, boolean> = {};
+      for (const [key, value] of Object.entries(parsed)) {
+        if (typeof value === 'boolean') {
+          result[key] = value;
+        }
+      }
+      return result;
+    }
+  } catch {
+    // Fall back to default expanded sections when localStorage is unavailable or invalid.
+  }
+  return {};
+}
+
+function writeCollapsedNavSections(state: Record<string, boolean>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(NAV_COLLAPSED_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Best-effort persistence.
+  }
+}
+
+function isSectionCollapsedByDefaultOrUser(
+  title: string,
+  collapsedOverrides: Record<string, boolean>
+): boolean {
+  if (Object.prototype.hasOwnProperty.call(collapsedOverrides, title)) {
+    return collapsedOverrides[title];
+  }
+  return !DEFAULT_EXPANDED_NAV_SECTIONS.has(title);
+}
 
 export function useMobileMenu() {
   return useContext(MobileMenuContext);
@@ -79,14 +130,29 @@ function MobileHeader() {
 }
 
 // Sidebar content (shared between mobile and desktop)
-function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
-  const pathname = usePathname();
+interface SidebarContentProps {
+  onNavigate?: () => void;
+  accessibleSections: NavigationSection[];
+  activeHref: string | null;
+  collapsedSections: Record<string, boolean>;
+  onToggleSection: (title: string) => void;
+  onOpenCommandPalette: () => void;
+}
+
+function SidebarContent({
+  onNavigate,
+  accessibleSections,
+  activeHref,
+  collapsedSections,
+  onToggleSection,
+  onOpenCommandPalette,
+}: SidebarContentProps) {
   const router = useRouter();
-  const { user, hasRole, loading: permLoading, refresh } = usePermissions();
+  const { user, refresh } = usePermissions();
   const { error: showError } = useToast();
   const [navQuery, setNavQuery] = useState('');
   const searchInputId = useId();
-  const hostedBilling = useHostedBillingCapabilities(isBillingEnabled() && !!user && !permLoading && hasRole(['admin', 'super_admin', 'owner']));
+  const sectionIdPrefix = useId();
 
   const handleLogout = async () => {
     try {
@@ -103,37 +169,38 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
     if (onNavigate) onNavigate();
   };
 
-  // Filter items based on permissions and billing
-  const isItemVisible = useCallback((item: NavigationItem) => {
-    // Filter out billing-only items when billing is disabled
-    if (item.billingOnly && !isBillingEnabled()) return false;
-    if (item.hostedCapability && !hostedBilling?.[item.hostedCapability]) return false;
-    if (!item.role) return true;
-    if (permLoading) return false;
-    if (item.href === '/debug' && isSingleUserMode() && hasRole('admin')) return true;
-    return hasRole(item.role);
-  }, [hasRole, permLoading, hostedBilling]);
+  const hasSearchQuery = navQuery.trim().length > 0;
 
-  // Get visible sections with visible items
+  // Get visible sections filtered by search query
   const visibleSections = useMemo(
     () =>
-      navigationSections
+      accessibleSections
         .map((section) => ({
           ...section,
-          items: section.items.filter(
-            (item) => isItemVisible(item) && matchesNavigationQuery(item, section.title, navQuery)
-          ),
+          items: section.items.filter((item) => matchesNavigationQuery(item, section.title, navQuery)),
         }))
         .filter((section) => section.items.length > 0),
-    [isItemVisible, navQuery]
+    [accessibleSections, navQuery]
   );
 
   return (
     <>
       {/* Header - hidden on mobile since we have MobileHeader */}
-      <div className="hidden lg:flex h-16 items-center justify-between border-b px-6">
-        <h1 className="text-xl font-bold">tldw Admin</h1>
-        <ThemeToggle />
+      <div className="hidden lg:flex h-16 items-center justify-between gap-2 border-b px-4">
+        <h1 className="text-lg font-bold truncate">tldw Admin</h1>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={onOpenCommandPalette}
+          aria-label="Quick jump (Cmd+K)"
+          title="Quick jump (⌘K)"
+          className="h-8 shrink-0 gap-1.5 px-2 text-xs text-muted-foreground"
+        >
+          <Search className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>Quick jump</span>
+          <kbd className="rounded border bg-muted px-1 py-0.5 font-mono text-[10px]">⌘K</kbd>
+        </Button>
       </div>
 
       {/* User info */}
@@ -166,51 +233,75 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
         </div>
       </div>
 
-      {/* Navigation with sections */}
+      {/* Navigation with collapsible sections */}
       <nav className="flex-1 px-3 py-4 overflow-y-auto" aria-label="Main navigation">
         {visibleSections.length === 0 ? (
           <p className="px-3 py-2 text-sm text-muted-foreground">
             No navigation matches your search.
           </p>
         ) : (
-          visibleSections.map((section, sectionIndex) => (
-            <div key={section.title} className={sectionIndex > 0 ? 'mt-6' : ''}>
-              <h3 className="px-3 mb-2 text-xs font-semibold text-muted-foreground uppercase tracking-wider">
-                {section.title}
-              </h3>
-              <div className="space-y-1">
-                {section.items.map((item) => {
-                  const Icon = item.icon;
-                  const isActive = pathname === item.href ||
-                    (item.href !== '/' && pathname.startsWith(item.href));
+          visibleSections.map((section, sectionIndex) => {
+            const ownsActiveRoute = activeHref !== null && section.items.some((item) => item.href === activeHref);
+            const isExpanded = hasSearchQuery
+              || ownsActiveRoute
+              || !isSectionCollapsedByDefaultOrUser(section.title, collapsedSections);
+            const sectionPanelId = `${sectionIdPrefix}-section-${sectionIndex}`;
 
-                  return (
-                    <Link
-                      key={item.name}
-                      href={item.href}
-                      onClick={handleNavClick}
-                      className={cn(
-                        'flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors',
-                        isActive
-                          ? 'bg-primary/10 text-primary border border-primary/20'
-                          : 'text-foreground hover:bg-muted'
-                      )}
-                      aria-current={isActive ? 'page' : undefined}
-                    >
-                      <Icon className="h-5 w-5 flex-shrink-0" aria-hidden="true" />
-                      <span className="truncate">{item.name}</span>
-                    </Link>
-                  );
-                })}
+            return (
+              <div key={section.title} className={sectionIndex > 0 ? 'mt-4' : ''}>
+                <button
+                  type="button"
+                  onClick={() => onToggleSection(section.title)}
+                  aria-expanded={isExpanded}
+                  aria-controls={sectionPanelId}
+                  className="flex w-full items-center justify-between rounded-md px-3 py-1.5 mb-1 text-xs font-semibold text-muted-foreground uppercase tracking-wider hover:bg-muted/60 hover:text-foreground transition-colors"
+                >
+                  <span className="truncate">{section.title}</span>
+                  {isExpanded ? (
+                    <ChevronDown className="h-3.5 w-3.5 flex-shrink-0" aria-hidden="true" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5 flex-shrink-0" aria-hidden="true" />
+                  )}
+                </button>
+                {isExpanded && (
+                  <div id={sectionPanelId} className="space-y-1">
+                    {section.items.map((item) => {
+                      const Icon = item.icon;
+                      const isActive = item.href === activeHref;
+
+                      return (
+                        <Link
+                          key={item.href}
+                          href={item.href}
+                          onClick={handleNavClick}
+                          className={cn(
+                            'flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors',
+                            isActive
+                              ? 'bg-primary/10 text-primary border border-primary/20'
+                              : 'text-foreground hover:bg-muted'
+                          )}
+                          aria-current={isActive ? 'page' : undefined}
+                        >
+                          <Icon className="h-5 w-5 flex-shrink-0" aria-hidden="true" />
+                          <span className="truncate">{item.name}</span>
+                        </Link>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
-            </div>
-          ))
+            );
+          })
         )}
       </nav>
 
-      {/* Logout */}
-      <div className="border-t px-3 py-4">
-        <p className="mb-3 text-xs text-muted-foreground" data-testid="sidebar-shortcuts-hint">
+      {/* Footer: Shortcuts, Theme, Logout */}
+      <div className="border-t px-3 py-3 space-y-2">
+        <div className="hidden lg:flex items-center justify-between gap-2">
+          <KeyboardShortcutsButton />
+          <ThemeToggle />
+        </div>
+        <p className="px-1 text-xs text-muted-foreground" data-testid="sidebar-shortcuts-hint">
           Press ? for shortcuts
         </p>
         <Button
@@ -227,16 +318,16 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
 }
 
 // Desktop sidebar
-function DesktopSidebar() {
+function DesktopSidebar(props: Omit<SidebarContentProps, 'onNavigate'>) {
   return (
     <div className="hidden lg:flex h-screen w-64 flex-col bg-card border-r flex-shrink-0">
-      <SidebarContent />
+      <SidebarContent {...props} />
     </div>
   );
 }
 
 // Mobile sidebar (slide-out drawer)
-function MobileSidebar() {
+function MobileSidebar(props: Omit<SidebarContentProps, 'onNavigate'>) {
   const { isOpen, close } = useMobileMenu();
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const drawerRef = useRef<HTMLDivElement | null>(null);
@@ -341,7 +432,7 @@ function MobileSidebar() {
         </div>
 
         <div className="flex flex-col h-[calc(100%-3.5rem)]">
-          <SidebarContent onNavigate={close} />
+          <SidebarContent {...props} onNavigate={close} />
         </div>
       </div>
     </>
@@ -355,14 +446,70 @@ interface ResponsiveLayoutProps {
 
 export function ResponsiveLayout({ children }: ResponsiveLayoutProps) {
   const [isOpen, setIsOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>(() =>
+    readCollapsedNavSections()
+  );
   const pathname = usePathname();
-  const { user, loading: permissionsLoading } = usePermissions();
+  const { user, hasRole, loading: permissionsLoading } = usePermissions();
+  const hostedBilling = useHostedBillingCapabilities(
+    isBillingEnabled() && !!user && !permissionsLoading && hasRole(['admin', 'super_admin', 'owner'])
+  );
   const prevPathnameRef = useRef(pathname);
   const focusedPathnameRef = useRef(pathname);
   const [dismissedShortcutBannerKeys, setDismissedShortcutBannerKeys] = useState<Set<string>>(new Set());
   const openMenu = useCallback(() => setIsOpen(true), []);
   const closeMenu = useCallback(() => setIsOpen(false), []);
   const toggleMenu = useCallback(() => setIsOpen((prev) => !prev), []);
+  const openCommandPalette = useCallback(() => setCommandPaletteOpen(true), []);
+
+  const toggleSection = useCallback((title: string) => {
+    setCollapsedSections((prev) => {
+      const currentlyCollapsed = isSectionCollapsedByDefaultOrUser(title, prev);
+      const next = { ...prev, [title]: !currentlyCollapsed };
+      writeCollapsedNavSections(next);
+      return next;
+    });
+  }, []);
+
+  // Filter items based on permissions and billing
+  const isItemVisible = useCallback((item: NavigationItem) => {
+    if (item.billingOnly && !isBillingEnabled()) return false;
+    if (item.hostedCapability && !hostedBilling?.[item.hostedCapability]) return false;
+    if (!item.role) return true;
+    if (permissionsLoading) return false;
+    if (item.href === '/debug' && isSingleUserMode() && hasRole('admin')) return true;
+    return hasRole(item.role);
+  }, [hasRole, permissionsLoading, hostedBilling]);
+
+  const accessibleSections = useMemo<NavigationSection[]>(
+    () =>
+      navigationSections
+        .map((section) => ({
+          ...section,
+          items: section.items.filter(isItemVisible),
+        }))
+        .filter((section) => section.items.length > 0),
+    [isItemVisible]
+  );
+
+  const commandPaletteItems = useMemo<CommandPaletteItem[]>(
+    () =>
+      accessibleSections.flatMap((section) =>
+        section.items.map((item) => ({
+          ...item,
+          section: section.title,
+          shortcut: NAVIGATION_SHORTCUT_CHORDS[item.href],
+        }))
+      ),
+    [accessibleSections]
+  );
+
+  const activeHref = useMemo(
+    () => findActiveNavigationHref(pathname || '/', commandPaletteItems),
+    [pathname, commandPaletteItems]
+  );
+
   const breadcrumbs = useMemo(() => buildBreadcrumbs(pathname || '/'), [pathname]);
   const showBreadcrumbs = breadcrumbs.length >= 3;
   const shortcutBannerStorageKey = user ? `${SHORTCUT_BANNER_STORAGE_KEY_PREFIX}:${user.id}` : null;
@@ -460,10 +607,29 @@ export function ResponsiveLayout({ children }: ResponsiveLayoutProps) {
       </a>
       <div className="flex h-screen bg-background">
         {/* Desktop sidebar */}
-        <DesktopSidebar />
+        <DesktopSidebar
+          accessibleSections={accessibleSections}
+          activeHref={activeHref}
+          collapsedSections={collapsedSections}
+          onToggleSection={toggleSection}
+          onOpenCommandPalette={openCommandPalette}
+        />
 
         {/* Mobile sidebar */}
-        <MobileSidebar />
+        <MobileSidebar
+          accessibleSections={accessibleSections}
+          activeHref={activeHref}
+          collapsedSections={collapsedSections}
+          onToggleSection={toggleSection}
+          onOpenCommandPalette={openCommandPalette}
+        />
+
+        {/* Command palette */}
+        <CommandPalette
+          open={commandPaletteOpen}
+          onOpenChange={setCommandPaletteOpen}
+          items={commandPaletteItems}
+        />
 
         {/* Mobile header */}
         <MobileHeader />
@@ -476,7 +642,7 @@ export function ResponsiveLayout({ children }: ResponsiveLayoutProps) {
                 <Alert data-testid="shortcuts-tip-banner">
                   <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
                     <span>
-                      Tip: Use keyboard shortcuts for faster navigation. Press Shift+? for help.
+                      Tip: Use keyboard shortcuts for faster navigation. Press ? for help.
                     </span>
                     <Button variant="ghost" size="sm" onClick={dismissShortcutBanner}>
                       Dismiss

@@ -114,7 +114,7 @@ describe('ResponsiveLayout mobile navigation', () => {
     render(<ResponsiveLayout>Page content</ResponsiveLayout>);
     fireEvent.click(screen.getByRole('button', { name: 'Open navigation menu' }));
     const dialog = screen.getByRole('dialog', { name: 'Main navigation' });
-    const link = within(dialog).getByRole('link', { name: 'Registration', exact: true });
+    const link = within(dialog).getByRole('link', { name: 'Registration Codes', exact: true });
     link.focus();
     await new Promise(resolve => window.setTimeout(resolve, 0));
     expect(document.activeElement).toBe(link);
@@ -148,7 +148,7 @@ describe('ResponsiveLayout mobile navigation', () => {
     const breadcrumbs = screen.getByTestId('breadcrumbs-nav');
     expect(within(breadcrumbs).getByRole('link', { name: 'Users' }).getAttribute('href')).toBe('/users');
     expect(within(breadcrumbs).getByText('User 123')).toBeTruthy();
-    expect(document.title).toBe('User 123 | Admin Dashboard');
+    expect(document.title).toBe('User 123 | tldw Admin');
   });
 
   it('moves focus to main content on route changes', async () => {
@@ -214,10 +214,11 @@ describe('ResponsiveLayout mobile navigation', () => {
       </ResponsiveLayout>
     );
 
+    fireEvent.click(screen.getByRole('button', { name: 'Advanced' }));
     expect(screen.queryByRole('link', { name: 'Debug' })).toBeNull();
   });
 
-  it('shows debug navigation for single-user admins', () => {
+  it('shows debug navigation for single-user admins when Advanced is expanded', () => {
     isSingleUserModeMock.mockReturnValue(true);
 
     render(
@@ -226,6 +227,110 @@ describe('ResponsiveLayout mobile navigation', () => {
       </ResponsiveLayout>
     );
 
+    fireEvent.click(screen.getByRole('button', { name: 'Advanced' }));
     expect(screen.getByRole('link', { name: 'Debug' })).toBeInTheDocument();
+  });
+
+  it('renders collapsible sections with core ops expanded by default and secondary sections collapsed', () => {
+    render(
+      <ResponsiveLayout>
+        <div>Page content</div>
+      </ResponsiveLayout>
+    );
+
+    expect(screen.getByRole('button', { name: 'Overview' }).getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('button', { name: 'Identity & Access' }).getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('button', { name: 'Operations' }).getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('button', { name: 'AI & Models' }).getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByRole('button', { name: 'Security & Compliance' }).getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByRole('button', { name: 'Cost & Usage' }).getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByRole('button', { name: 'Integrations' }).getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByRole('button', { name: 'Advanced' }).getAttribute('aria-expanded')).toBe('false');
+
+    expect(screen.queryByRole('link', { name: 'Webhooks' })).toBeNull();
+  });
+
+  it('persists section collapse state in localStorage under admin_nav_collapsed_v1', () => {
+    render(
+      <ResponsiveLayout>
+        <div>Page content</div>
+      </ResponsiveLayout>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Integrations' }));
+    expect(screen.getByRole('button', { name: 'Integrations' }).getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('link', { name: 'Webhooks' })).toBeInTheDocument();
+    expect(localStorage.getItem('admin_nav_collapsed_v1')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Operations' }));
+    expect(screen.getByRole('button', { name: 'Operations' }).getAttribute('aria-expanded')).toBe('false');
+
+    cleanup();
+
+    render(
+      <ResponsiveLayout>
+        <div>Page content</div>
+      </ResponsiveLayout>
+    );
+
+    expect(screen.getByRole('button', { name: 'Integrations' }).getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('button', { name: 'Operations' }).getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('auto-expands the section owning the active route and highlights only the longest matching nav link', () => {
+    mockPathname = '/security';
+    const { rerender } = render(
+      <ResponsiveLayout>
+        <div>Security content</div>
+      </ResponsiveLayout>
+    );
+
+    expect(screen.getByRole('button', { name: 'Security & Compliance' }).getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('link', { name: 'Security Posture' }).getAttribute('aria-current')).toBe('page');
+
+    mockPathname = '/users/registration';
+    rerender(
+      <ResponsiveLayout>
+        <div>Registration content</div>
+      </ResponsiveLayout>
+    );
+
+    const nav = screen.getByRole('navigation', { name: 'Main navigation' });
+    expect(within(nav).getByRole('link', { name: 'Registration Codes' }).getAttribute('aria-current')).toBe('page');
+    expect(within(nav).getByRole('link', { name: 'Users' }).getAttribute('aria-current')).toBeNull();
+  });
+
+  it('auto-expands collapsed sections that match the sidebar search query', () => {
+    render(
+      <ResponsiveLayout>
+        <div>Page content</div>
+      </ResponsiveLayout>
+    );
+
+    expect(screen.queryByRole('link', { name: 'Webhooks' })).toBeNull();
+
+    fireEvent.change(screen.getByLabelText('Find navigation page'), {
+      target: { value: 'hooks' },
+    });
+
+    expect(screen.getByRole('button', { name: 'Integrations' }).getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('link', { name: 'Webhooks' })).toBeInTheDocument();
+  });
+
+  it('wires Quick jump Cmd+K trigger, KeyboardShortcutsButton, and updated ? tip banner', () => {
+    render(
+      <ResponsiveLayout>
+        <div>Page content</div>
+      </ResponsiveLayout>
+    );
+
+    const tipBanner = screen.getByTestId('shortcuts-tip-banner');
+    expect(tipBanner.textContent).toContain('Press ? for help.');
+    expect(tipBanner.textContent).not.toContain('Shift+?');
+
+    expect(screen.getByRole('button', { name: /shortcuts/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /quick jump/i }));
+    expect(screen.getByRole('combobox', { name: 'Search pages' })).toBeInTheDocument();
   });
 });
