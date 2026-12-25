@@ -5,6 +5,7 @@
 import asyncio
 import base64
 import binascii
+import importlib
 import importlib.util
 import io
 import math
@@ -34,6 +35,24 @@ _AUDIO_PROCESS_EXCEPTIONS = (
 )
 _AUDIO_BASE64_EXCEPTIONS = (binascii.Error, TypeError, ValueError)
 _AUDIO_INT_PARSE_EXCEPTIONS = (OverflowError, TypeError, ValueError)
+
+
+def _audio_codec_exceptions() -> tuple[type[Exception], ...]:
+    """Return process exceptions plus installed audioread/librosa/soundfile base errors."""
+    excs: list[type[Exception]] = list(_AUDIO_PROCESS_EXCEPTIONS)
+    for mod_name, attr in (
+        ("audioread.exceptions", "DecodeError"),
+        ("librosa.util.exceptions", "LibrosaError"),
+        ("soundfile", "SoundFileError"),
+    ):
+        try:
+            mod = importlib.import_module(mod_name)
+        except ImportError:
+            continue
+        exc_cls = getattr(mod, attr, None)
+        if isinstance(exc_cls, type) and issubclass(exc_cls, Exception):
+            excs.append(exc_cls)
+    return tuple(excs)
 
 #
 #######################################################################################################################
@@ -195,9 +214,10 @@ class AudioProcessor:
         try:
             data, rate = _decode_reference(audio_bytes)
             return self._validate_waveform(data, rate, provider, check_duration, check_quality)
-        except _AUDIO_PROCESS_EXCEPTIONS as exc:
+        except _audio_codec_exceptions() as exc:
             logger.error("Audio validation error ({})", type(exc).__name__)
-            return False, f"Failed to validate audio: {exc}", {}
+            detail = str(exc) or type(exc).__name__
+            return False, f"Failed to validate audio: {detail}", {}
 
     def _validate_waveform(
         self, audio_data: np.ndarray, sample_rate: int, provider: str,
@@ -354,7 +374,7 @@ class AudioProcessor:
                 if target_sample_rate:
                     cmd.extend(['-ar', str(target_sample_rate)])
 
-                if provider and provider.lower() in self.PROVIDER_REQUIREMENTS and target_format == "wav":
+                if provider and provider.lower() in self.PROVIDER_REQUIREMENTS and target_format.lower() == "wav":
                     cmd.extend(["-ac", "1", "-c:a", "pcm_s16le"])
                 if max_output_bytes is not None:
                     cmd.extend(['-fs', str(max_output_bytes + 1)])
@@ -379,7 +399,7 @@ class AudioProcessor:
 
         except subprocess.TimeoutExpired as e:
             return conversion_failure(e)
-        except _AUDIO_PROCESS_EXCEPTIONS as e:
+        except _audio_codec_exceptions() as e:
             return conversion_failure(e)
         finally:
             if input_path is not None:
@@ -474,7 +494,7 @@ class AudioProcessor:
             finally:
                 Path(tmp_path).unlink(missing_ok=True)
 
-        except _AUDIO_PROCESS_EXCEPTIONS as e:
+        except _audio_codec_exceptions() as e:
             logger.error("Failed to extract clean segment ({})", type(e).__name__)
             return audio_bytes
 
@@ -524,15 +544,26 @@ def _convert_reference(
                 import librosa
 
                 data = librosa.resample(data, orig_sr=original_rate, target_sr=rate)
+            if not len(data) or not np.isfinite(data).all():
+                raise ValueError("Invalid resampled voice reference")
             samples = np.clip(data * 32768, -32768, 32767).astype("<i2").tobytes()
-            if not samples or not np.isfinite(data).all():
+            if not samples:
                 raise ValueError("Invalid resampled voice reference")
             return _reference_wav(samples, rate), samples
-        except _AUDIO_PROCESS_EXCEPTIONS as exc:
+        except _audio_codec_exceptions() as exc:
             logger.warning("Voice resampling failed ({})", type(exc).__name__)
 
+    requirements = processor.PROVIDER_REQUIREMENTS.get(provider.lower())
+    max_duration = float(requirements["max_duration"]) if requirements else 30.0
+    max_output_bytes = max(32 * 1024 * 1024, int((max_duration + 5.0) * rate * 2) + 4096)
     converted = processor.convert_audio(
-        raw, target_format="wav", target_sample_rate=rate, provider=provider, strict=True, timeout_seconds=30,
+        raw,
+        target_format="wav",
+        target_sample_rate=rate,
+        provider=provider,
+        strict=True,
+        timeout_seconds=30,
+        max_output_bytes=max_output_bytes,
     )
     pcm = _reference_pcm(converted, rate)
     if pcm is None:
@@ -562,10 +593,10 @@ def _process_voice_reference(
         rate = target_sample_rate or requirements["preferred_sample_rate"]
         pcm = _reference_pcm(raw, rate)
         decoded = None
-        if processor.librosa_available and (validate or (convert and pcm is None)):
+        if processor.librosa_available and pcm is None and (validate or convert):
             try:
                 decoded = _decode_reference(raw)
-            except _AUDIO_PROCESS_EXCEPTIONS as exc:
+            except _audio_codec_exceptions() as exc:
                 logger.warning("Voice reference decode failed ({})", type(exc).__name__)
                 if validate and not convert:
                     return None, "Failed to validate audio"
@@ -585,10 +616,10 @@ def _process_voice_reference(
         if convert and trim_seconds and pcm and len(pcm) > trim_seconds * rate * 2:
             raw = _reference_wav(pcm[:trim_seconds * rate * 2], rate)
         return raw, None
-    except _AUDIO_PROCESS_EXCEPTIONS as exc:
+    except _audio_codec_exceptions() as exc:
         suffix = " (async)" if async_call else ""
         logger.error("Failed to process voice reference{} ({})", suffix, type(exc).__name__)
-        return None, str(exc)
+        return None, str(exc) or type(exc).__name__
 
 
 def process_voice_reference(

@@ -222,3 +222,100 @@ async def test_required_reference_failure_never_generates_a_default_voice(offlin
     request = TTSRequest(text="Sample voice", voice="clone", voice_reference=reference(12000, 5), stream=True)
     with pytest.raises(TTSInvalidVoiceReferenceError, match="prepar"):
         await adapter.generate(request)
+
+
+@pytest.mark.asyncio
+async def test_audioread_nobackend_error_reaches_ffmpeg_fallback_and_fails_closed(monkeypatch, tmp_path):
+    """audioread/librosa/soundfile exceptions (subclassing Exception directly) must not escape unhandled."""
+    try:
+        import audioread.exceptions as audioread_exc
+    except ImportError:
+        class DecodeError(Exception):
+            pass
+
+        class NoBackendError(DecodeError):
+            pass
+
+        audioread_exc = SimpleNamespace(DecodeError=DecodeError, NoBackendError=NoBackendError)
+        monkeypatch.setitem(sys.modules, "audioread", SimpleNamespace(exceptions=audioread_exc))
+        monkeypatch.setitem(sys.modules, "audioread.exceptions", audioread_exc)
+
+    monkeypatch.setattr(audio.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(audio.AudioProcessor, "_check_librosa", lambda self: True)
+
+    def fail_nobackend(data: bytes):
+        raise audioread_exc.NoBackendError()
+
+    monkeypatch.setattr(audio, "_decode_reference", fail_nobackend)
+
+    # 1) Without FFmpeg, corrupt bytes fail closed with a truthy error (never uncaught NoBackendError)
+    monkeypatch.setattr(audio.shutil, "which", lambda _name: None)
+    audio._reference_processor.cache_clear()
+    data, error = await audio.process_voice_reference_async(b"not audio", "higgs")
+    assert data is None and error
+    valid, val_err, _ = audio.AudioProcessor().validate_audio(b"not audio", "higgs")
+    assert valid is False and val_err and "NoBackendError" in val_err
+
+    # 2) With FFmpeg available, NoBackendError falls through to FFmpeg conversion cleanly
+    expected = reference()
+
+    def run_ffmpeg(command, **kwargs):
+        Path(command[-1]).write_bytes(expected)
+        return SimpleNamespace(returncode=0, stderr="")
+
+    monkeypatch.setattr(audio.shutil, "which", lambda _name: sys.executable)
+    monkeypatch.setattr(audio.subprocess, "run", run_ffmpeg)
+    audio._reference_processor.cache_clear()
+    converted, err2 = await audio.process_voice_reference_async(b"RIFF\x24\x00\x00\x00WAVEfmt ", "higgs")
+    assert err2 is None and converted == expected
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["higgs", "vibevoice", "chatterbox"])
+async def test_empty_message_error_and_none_audio_never_leak_temp_files(monkeypatch, tmp_path, provider):
+    from tldw_Server_API.app.core.TTS.adapters.chatterbox_adapter import ChatterboxAdapter
+    from tldw_Server_API.app.core.TTS.adapters.higgs_adapter import HiggsAdapter
+    from tldw_Server_API.app.core.TTS.adapters.vibevoice_adapter import VibeVoiceAdapter
+
+    monkeypatch.setattr(audio.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(audio.AudioProcessor, "_check_librosa", lambda self: False)
+    monkeypatch.setattr(audio.shutil, "which", lambda _name: None)
+
+    def raise_empty(*args, **kwargs):
+        raise TimeoutError()
+
+    monkeypatch.setattr(audio.AudioProcessor, "convert_audio", raise_empty)
+    processed, err = await audio.process_voice_reference_async(reference(12000), provider)
+    assert processed is None and err == "TimeoutError"
+
+    # Even if process_voice_reference_async returns (None, ""), adapters must not write None or leak temp files
+    async def return_falsy_none(*args, **kwargs):
+        return None, ""
+
+    monkeypatch.setattr(audio, "process_voice_reference_async", return_falsy_none)
+    adapter = {"higgs": HiggsAdapter, "chatterbox": ChatterboxAdapter, "vibevoice": VibeVoiceAdapter}[provider]({})
+    assert await adapter._prepare_voice_reference(reference(12000)) is None
+    assert not list(tmp_path.iterdir())
+
+
+def test_compatible_wav_skips_redundant_librosa_decode_and_rejects_nonfinite_resample(decoder, monkeypatch, tmp_path):
+    # Compatible 24kHz mono WAV validates via PCM without invoking librosa.load
+    data, error = audio.process_voice_reference(reference(24000, seconds=4), "higgs")
+    assert error is None and data is not None
+    assert len(decoder) == 0
+
+    # Non-finite resampled samples raise cleanly without NumPy RuntimeWarning and fail closed without FFmpeg
+    def nan_resample(samples, *, orig_sr, target_sr):
+        return np.array([np.nan, np.inf, 0.0], dtype=np.float32)
+
+    monkeypatch.setattr(sys.modules["librosa"], "resample", nan_resample)
+    monkeypatch.setattr(audio.shutil, "which", lambda _name: None)
+    audio._reference_processor.cache_clear()
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        bad_data, bad_err = audio.process_voice_reference(reference(12000, seconds=4), "higgs", validate=False)
+    assert bad_data is None and bad_err
+    assert not list(tmp_path.iterdir())
