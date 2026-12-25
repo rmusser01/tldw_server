@@ -1039,19 +1039,59 @@ class VNPlayRepository:
 
         if limit is not None and limit <= 0:
             return []
-        # Bind the entire tree once, including trees beyond SQLite's variable limit.
-        cursor = self.db.execute_query(
-            """
-            SELECT *
-            FROM vn_play_events
-            WHERE session_id = ?
-              AND branch_node_id IN (SELECT value FROM json_each(?))
-              AND (? IS NULL OR sequence_number > ?)
-            ORDER BY sequence_number ASC
-            LIMIT COALESCE(?, -1)
-            """,
-            (session_id, _json_dump(normalized_branch_ids), after_sequence, after_sequence, limit),
-        )
+        # Preserve single-branch and cursor index seeks; bind multi-branch trees via json_each.
+        if len(normalized_branch_ids) == 1:
+            branch_id = normalized_branch_ids[0]
+            if after_sequence is None:
+                cursor = self.db.execute_query(
+                    """
+                    SELECT *
+                    FROM vn_play_events
+                    WHERE session_id = ?
+                      AND branch_node_id = ?
+                    ORDER BY sequence_number ASC
+                    LIMIT COALESCE(?, -1)
+                    """,
+                    (session_id, branch_id, limit),
+                )
+            else:
+                cursor = self.db.execute_query(
+                    """
+                    SELECT *
+                    FROM vn_play_events
+                    WHERE session_id = ?
+                      AND branch_node_id = ?
+                      AND sequence_number > ?
+                    ORDER BY sequence_number ASC
+                    LIMIT COALESCE(?, -1)
+                    """,
+                    (session_id, branch_id, after_sequence, limit),
+                )
+        elif after_sequence is None:
+            cursor = self.db.execute_query(
+                """
+                SELECT *
+                FROM vn_play_events
+                WHERE session_id = ?
+                  AND branch_node_id IN (SELECT value FROM json_each(?))
+                ORDER BY sequence_number ASC
+                LIMIT COALESCE(?, -1)
+                """,
+                (session_id, _json_dump(normalized_branch_ids), limit),
+            )
+        else:
+            cursor = self.db.execute_query(
+                """
+                SELECT *
+                FROM vn_play_events
+                WHERE session_id = ?
+                  AND branch_node_id IN (SELECT value FROM json_each(?))
+                  AND sequence_number > ?
+                ORDER BY sequence_number ASC
+                LIMIT COALESCE(?, -1)
+                """,
+                (session_id, _json_dump(normalized_branch_ids), after_sequence, limit),
+            )
         return [_decode_event(row) for row in cursor.fetchall()]
 
     def create_turn_request(

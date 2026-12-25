@@ -14,7 +14,7 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import (
     ChatRateLimitError,
 )
 from tldw_Server_API.app.core.config_llm_providers import get_default_provider
-from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError
 from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
 from tldw_Server_API.app.core.Usage.llm_call_context import current_llm_user_id, llm_call_context
 from tldw_Server_API.app.core.VN_Play.generated_outputs import generation_output_contract
@@ -147,8 +147,8 @@ class ChatVNPlayTurnAdapter:
             with llm_call_context(user_id=owner if owner is not None else current_llm_user_id(), operation="vn_play"):
                 response = await perform_chat_api_call_async(**kwargs, llm_surface="vn_play")
             raise_if_content_filtered(response)
-        except LLMPolicyRefusal:
-            raise  # the route answers 400; a refusal is not a provider failure
+        except (LLMPolicyRefusal, LLMQuotaExceededError):
+            raise  # the route answers 400/402; neither is a retryable provider failure
         except Exception as exc:
             raise VNPlayModelError("vn_play_chat_provider_failed") from exc
 
@@ -207,8 +207,12 @@ class ScriptedVNGenerationAdapter:
             kwargs["max_tokens"] = max_tokens
 
         try:
-            response = await perform_chat_api_call_async(**kwargs, llm_surface="vn_play")
+            owner = request.usage_context.get("owner_user_id")
+            with llm_call_context(user_id=owner if owner is not None else current_llm_user_id(), operation="vn_play"):
+                response = await perform_chat_api_call_async(**kwargs, llm_surface="vn_play")
             raise_if_content_filtered(response)
+        except LLMQuotaExceededError:
+            raise
         except LLMPolicyRefusal as exc:
             # A refusal is its own terminal code, never "model_error" or a provider failure.
             raise VNGenerationAdapterError(
@@ -466,7 +470,10 @@ def _session_setting(context: Any, key: str) -> Any:
     session = getattr(context, "session", None)
     settings = getattr(session, "settings", {}) or {}
     if isinstance(settings, Mapping):
-        return settings.get(key)
+        value = settings.get(key)
+        if isinstance(value, str):
+            return value.strip() or None
+        return value
     return None
 
 
