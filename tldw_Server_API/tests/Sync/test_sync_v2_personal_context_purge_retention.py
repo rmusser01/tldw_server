@@ -853,7 +853,8 @@ def test_signed_purge_requires_both_linked_replicas_before_retention(
         )
         assert receipt is not None
         if scenario == "all-revoked":
-            runtime.service.revoke_device(user_id="user-a", device_id="second", revoke_key_records=True)
+            # Commit only the revocation, as if the process died before it resumed the cleanup.
+            runtime.store.revoke_device(user_id="user-a", device_id="second", revoke_key_records=True)
             with pytest.raises(SyncStoreError, match="personal_context_purge_dataset_invalid"):
                 runtime.service.purge_personal_context_everywhere(
                     user_id="other-user", identity=identity, signature=signature,
@@ -2165,9 +2166,9 @@ def test_bootstrap_releases_completed_signed_purge_fence_after_crash(
     )
     assert receipt.state == "barrier_pending"
     _drain(runtime)
-    # Revoke the single replica so owner retry completes cleanup, then simulate crash
+    # Commit only the revocation so owner retry completes cleanup, then simulate crash
     # right between canonical cleanup settlement and Sync fence release.
-    runtime.service.revoke_device(user_id="user-a", device_id="signer", revoke_key_records=True)
+    runtime.store.revoke_device(user_id="user-a", device_id="signer", revoke_key_records=True)
     with monkeypatch.context() as crash_scope:
         def fail_release(**_kwargs):
             raise RuntimeError("simulated crash before Sync fence release")
