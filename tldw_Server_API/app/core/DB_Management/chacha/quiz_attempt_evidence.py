@@ -120,8 +120,19 @@ def attempt_evidence_cursor(
         questions = "json_array_elements(t.questions) WITH ORDINALITY AS q(value, ord)"
         answers = "json_array_elements(t.answers) WITH ORDINALITY AS a(value, ord)"
         qpos, apos = "q.ord - 1", "a.ord - 1"
-        question_value = "t.questions -> CAST(p.qpos AS integer)"
-        answer_value = "t.answers -> CAST(p.apos AS integer)"
+        selection = """
+            ordered AS (
+                SELECT p.qpos, p.apos FROM attempt t LEFT JOIN page p ON TRUE
+                ORDER BY p.qpos OFFSET 0
+            ),
+            selected AS (
+                SELECT p.qpos, t.questions -> CAST(p.qpos AS integer) AS question,
+                       t.answers -> CAST(p.apos AS integer) AS answer
+                FROM ordered p CROSS JOIN attempt t
+            )
+        """
+        snapshot = "FROM (SELECT p.question, p.answer) s"
+        rank = ""
     else:
         attempt_sql = """
             SELECT CASE WHEN json_valid(questions_snapshot) THEN
@@ -132,8 +143,18 @@ def attempt_evidence_cursor(
         """
         questions, answers = "json_each(t.questions) q", "json_each(t.answers) a"
         qpos, apos = "q.key", "a.key"
-        question_value = "json_extract(t.questions, '$[' || p.qpos || ']')"
-        answer_value = "json_extract(t.answers, '$[' || p.apos || ']')"
+        # Older SQLite versions can sort fully projected rows even when an
+        # inner query sorted positions. Use a matching window to sort just the
+        # positions before the correlated subqueries extract snapshot JSON.
+        selection = "selected AS (SELECT p.qpos, p.apos FROM attempt t LEFT JOIN page p ON TRUE)"
+        rank = ", ROW_NUMBER() OVER (ORDER BY p.qpos) AS snapshot_rank"
+        snapshot = """
+            FROM (
+                SELECT json_extract(t.questions, '$[' || p.qpos || ']') AS question,
+                       json_extract(t.answers, '$[' || p.apos || ']') AS answer
+                FROM attempt t LIMIT -1
+            ) s
+        """
 
     # The breakdown indexed the last answer per question. An explicit question
     # lookup selected the first answer, including on old duplicate submissions.
@@ -144,7 +165,6 @@ def attempt_evidence_cursor(
         params.append(question_id)
     missed_filter = "WHERE missed = any_missed" if question_id is None else ""
     question, answer = _evidence_projection(postgres)
-    barrier = "OFFSET 0" if postgres else "LIMIT -1"
     params.extend((max_text_chars, STRIP_CHARS))
     sql = f"""
         WITH attempt AS ({attempt_sql}),
@@ -166,16 +186,10 @@ def attempt_evidence_cursor(
         page AS (
             SELECT qpos, apos FROM candidates {missed_filter}
         ),
-        ordered AS (
-            SELECT p.qpos, p.apos FROM attempt t LEFT JOIN page p ON TRUE
-            ORDER BY p.qpos {barrier}
-        ),
-        selected AS (
-            SELECT p.qpos, {question_value} AS question, {answer_value} AS answer
-            FROM ordered p CROSS JOIN attempt t
-        )
-        SELECT {question} AS question, {answer} AS answer FROM selected s
-        CROSS JOIN (SELECT CAST(? AS integer) AS n, CAST(? AS text) AS spaces) b ORDER BY s.qpos
+        {selection}
+        SELECT (SELECT {question} {snapshot}) AS question, (SELECT {answer} {snapshot}) AS answer {rank}
+        FROM selected p
+        CROSS JOIN (SELECT CAST(? AS integer) AS n, CAST(? AS text) AS spaces) b ORDER BY p.qpos
     """  # nosec B608 -- SQL fragments select fixed dialect syntax; inputs are bound below.
     with evidence_cursor(db, sql, tuple(params)) as cursor:
         yield cursor
