@@ -73,9 +73,32 @@ logs database resolution errors before its existing flat-template fallback.
 
 ### State And Data
 
-- Durable session, run, checkpoint, replay, and permission decision state lives in `DB_Management/ACP_Sessions_DB.py`; do not add side stores for ACP lifecycle data without also updating migration and persistence tests.
+- Durable session, run, and permission decision state lives in `DB_Management/ACP_Sessions_DB.py`; do not add side stores for ACP lifecycle data without also updating migration and persistence tests.
 - Permission decisions flow through `permission_decision_service.py` into the `permission_decisions` table, so tool gates can reuse user-scoped allow/deny decisions across requests.
 - Event payloads may carry file paths, terminal fragments, tool arguments, and generated content. New consumers must preserve redaction and audit expectations before fanning events to clients.
+
+### Sandbox workspace checkpoints
+
+The sandbox runner takes an initial workspace snapshot before it starts the
+interactive run. After ACP registration succeeds, a `workspace_initial`
+lifecycle event gives that snapshot its sequence. Later `file_change`
+notifications can capture the observed workspace only when the sandbox is
+idle. A notification may arrive after the edit. Failed or immediately evicted
+snapshots never become checkpoints.
+
+- `GET /api/v1/acp/sessions/{session_id}/checkpoints` lists retained sequence
+  and snapshot ID pairs. The path uses the ACP session ID. The server verifies
+  both the ACP owner and the owner of its recorded sandbox workspace.
+- `POST /api/v1/acp/sessions/{session_id}/rollback` accepts `to_snapshot_id`
+  or `to_sequence`. Sequence lookup selects the latest retained checkpoint
+  at or before that event. An active sandbox run blocks rollback with HTTP 409,
+  including time between prompts while the agent process is running. Restore
+  after the run ends and before closing the ACP session.
+- Native sessions return HTTP 400. A missing session, checkpoint or archive
+  returns HTTP 404. Closing a sandbox session stops its checkpoint subscription
+  and clears its sequence map. That map is local to the live ACP event bus.
+  A reattached session can restore a retained snapshot by ID, but it cannot
+  reconstruct earlier event sequences.
 
 ### Python transport lifetimes
 
