@@ -708,6 +708,7 @@ class PromptExecutor:
                 prompt["prompt_definition"],
                 inputs,
                 resolved_inputs=strict,
+                max_total_length=cls.MAX_TOTAL_PROMPT_LENGTH,
                 extras={
                     "few_shot_examples": prompt.get("few_shot_examples"),
                     "modules_config": prompt.get("modules_config"),

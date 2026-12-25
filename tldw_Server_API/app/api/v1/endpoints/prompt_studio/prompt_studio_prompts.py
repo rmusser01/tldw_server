@@ -864,15 +864,19 @@ async def execute_prompt_simple(
         result = await maybe if _inspect.isawaitable(maybe) else maybe
         if not isinstance(result, dict) or result.get("success") is False:
             code = result.get("error_code") if isinstance(result, dict) else None
-            if code in ("missing_required_variable", "prompt_length_limit"):
-                message = (
-                    "Required prompt inputs are missing."
-                    if code == "missing_required_variable"
-                    else "Prompt exceeds the maximum total length."
-                )
+            local_assembly_messages = {
+                "missing_required_variable": "Required prompt inputs are missing.",
+                "prompt_length_limit": "Prompt exceeds the maximum total length.",
+                "single_text_recipe_requires_render_apply": "Single-text recipe prompts must be rendered before execution.",
+                "invalid_prompt_definition": "Prompt definition is invalid.",
+                "unknown_variable_reference": "Prompt references an unknown variable.",
+                "prompt_assembly_failed": "Prompt could not be assembled for execution.",
+            }
+            if isinstance(code, str) and code in local_assembly_messages:
                 raise_detached_error(
                     HTTPException(
-                        status_code=status.HTTP_400_BAD_REQUEST, detail={"error_code": code, "message": message}
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail={"error_code": code, "message": local_assembly_messages[code]},
                     )
                 )
             raise_detached_error(

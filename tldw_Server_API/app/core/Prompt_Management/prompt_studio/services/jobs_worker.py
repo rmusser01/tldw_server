@@ -780,9 +780,9 @@ def _mark_retry_pending_safely(
             {
                 "status": "pending",
                 "error_message": str(error),
-                "started_at": None,
-                "completed_at": None,
             },
+            clear_started_at=True,
+            clear_completed_at=True,
             expected_statuses=("pending", "running"),
             expected_uuid=expected_uuid,
             _return_transition_applied=True,

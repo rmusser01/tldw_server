@@ -284,7 +284,7 @@ class EvaluationReportGenerator:
                 "total_tests": evaluation_results.get("total_tests", 0),
                 "successful_tests": evaluation_results.get("successful_tests", 0),
                 "success_rate": evaluation_results.get("success_rate", 0),
-                "overall_score": evaluation_results.get("aggregated_metrics", {}).get("overall_score", 0)
+                "overall_score": (evaluation_results.get("aggregated_metrics") or {}).get("overall_score")
             },
             "metrics": evaluation_results.get("aggregated_metrics", {}),
             "model_comparison": evaluation_results.get("model_comparison", {}),
@@ -579,7 +579,10 @@ class EvaluationReportGenerator:
 def _stored_json(value: Any, default: Any) -> Any:
     """Decode legacy serialized values only when the repository has not already done so."""
     if isinstance(value, str) and value.strip():
-        value = json.loads(value)
+        try:
+            value = json.loads(value)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return default
     return value if isinstance(value, type(default)) else default
 
 
@@ -671,8 +674,16 @@ class ReportManager:
         if evaluation is None:
             return None
 
-        ids = _stored_json(evaluation.get("test_run_ids"), [])
-        runs = self.db.get_report_runs(evaluation["project_id"], [int(i) for i in ids])
+        raw_ids = _stored_json(evaluation.get("test_run_ids"), [])
+        parsed_ids: list[int] = []
+        for item in raw_ids:
+            if isinstance(item, bool):
+                continue
+            try:
+                parsed_ids.append(int(item))
+            except (TypeError, ValueError):
+                continue
+        runs = self.db.get_report_runs(evaluation["project_id"], parsed_ids)
         test_runs = [_report_run(run) for run in runs]
         successful = sum(run["success"] for run in test_runs)
         metrics = _stored_json(evaluation.get("aggregate_metrics"), {})

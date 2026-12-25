@@ -1056,7 +1056,7 @@ class OptimizationEngine:
                     "cancelled",
                     "Cancelled by Jobs runtime",
                 ) or self._get_optimization(optimization_id) or {}
-            if str(latest.get("status") or "").lower() != "cancelled":
+            if str(latest.get("status") or "").lower() not in {"completed", "failed", "cancelled"}:
                 if before_completion is not None:
                     await before_completion(results)
                 if isinstance(holdout_state, dict) and validate_holdout_access is not None:

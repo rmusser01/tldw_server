@@ -1160,14 +1160,19 @@ async def run_test_cases_simple(
         )
         return {"results": results}
     except StructuredPromptAssemblyError as exc:
-        if exc.code != "missing_required_variable":
+        if exc.code not in ("missing_required_variable", "prompt_length_limit"):
             raise
+        message = (
+            "Required prompt inputs are missing or empty."
+            if exc.code == "missing_required_variable"
+            else "Prompt exceeds the maximum total length."
+        )
         raise_detached_error(
             HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail={
-                    "error_code": "missing_required_variable",
-                    "message": "Required prompt inputs are missing or empty.",
+                    "error_code": exc.code,
+                    "message": message,
                 },
             )
         )
