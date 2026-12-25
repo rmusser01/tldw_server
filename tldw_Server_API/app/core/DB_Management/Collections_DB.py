@@ -9548,7 +9548,7 @@ class CollectionsDatabase:
         row = self.backend.execute(
             "UPDATE reading_digest_schedules "
             "SET last_run_at = CASE "
-            "WHEN last_status = 'running' AND last_run_at IS NOT NULL THEN last_run_at "
+            "WHEN last_status IN ('running', 'queued', 'pending') AND last_run_at IS NOT NULL THEN last_run_at "
             "ELSE ? END, "
             "last_status = 'running', updated_at = ? "
             "WHERE id = ? AND user_id = ? "

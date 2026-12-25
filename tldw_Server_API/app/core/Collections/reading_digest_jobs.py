@@ -455,7 +455,7 @@ def _digest_result(
         except _READING_DIGEST_NONCRITICAL_EXCEPTIONS:
             logger.exception("reading_digest: failed to record success for output {}", row.id)
     item_count = metadata.get("item_count")
-    if item_count is None:
+    if not isinstance(item_count, int) or isinstance(item_count, bool):
         item_ids = metadata.get("item_ids")
         item_count = len(item_ids) if isinstance(item_ids, list) else 0
     return {"status": "succeeded", "output_id": row.id, "item_count": item_count}
@@ -494,7 +494,7 @@ async def handle_reading_digest_job(job: dict[str, Any]) -> dict[str, Any]:
             started_at,
         )
     except _READING_DIGEST_NONCRITICAL_EXCEPTIONS as exc:
-        if schedule.last_run_at:
+        if schedule.last_run_at and schedule.last_status in {"running", "queued", "pending"}:
             started_at = schedule.last_run_at
         logger.debug(
             "reading_digest: failed to mark schedule as running (schedule_id={}, user_id={}): {}",
@@ -713,23 +713,30 @@ async def handle_reading_digest_job(job: dict[str, Any]) -> dict[str, Any]:
         return await asyncio.to_thread(
             _digest_result, collections_db, row, started_at=started_at, schedule_id=schedule.id
         )
-    except Exception:
-        committed_already = False
+    except Exception as exc:
+        committed_already: bool | None = False
         if job_id is not None:
             try:
                 committed_already = (
                     await asyncio.to_thread(collections_db.find_reading_digest_output, job_id)
                 ) is not None
             except _READING_DIGEST_NONCRITICAL_EXCEPTIONS:
-                committed_already = False
-        if not committed_already:
+                committed_already = None
+        if committed_already is True:
+            target_status: str | None = "succeeded"
+        elif isinstance(exc, ReadingDigestJobError) and exc.retryable:
+            target_status = None
+        else:
+            target_status = "error"
+        if target_status is not None:
             try:
                 await asyncio.to_thread(
-                    collections_db.finish_reading_digest_run, schedule.id, started_at, "error"
+                    collections_db.finish_reading_digest_run, schedule.id, started_at, target_status
                 )
             except _READING_DIGEST_NONCRITICAL_EXCEPTIONS as inner_exc:
                 logger.debug(
-                    "reading_digest: failed to mark schedule error (schedule_id={}, user_id={}): {}",
+                    "reading_digest: failed to mark schedule {} (schedule_id={}, user_id={}): {}",
+                    target_status,
                     schedule.id,
                     user_id,
                     inner_exc,

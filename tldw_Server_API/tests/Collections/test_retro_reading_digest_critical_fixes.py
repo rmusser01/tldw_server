@@ -40,6 +40,25 @@ def test_start_reading_digest_run_preserves_active_token_across_concurrent_redel
         format="markdown",
         retention_days=None,
     )
+    # Scheduler queued state also preserves the canonical active token when workers start.
+    sched_q = db.create_reading_digest_schedule(
+        id="sched-queued-1",
+        tenant_id="default",
+        name="Queued Digest",
+        cron="0 8 * * *",
+        timezone="UTC",
+        enabled=True,
+        require_online=False,
+        filters={},
+        template_id=None,
+        template_name=None,
+        format="markdown",
+        retention_days=None,
+    )
+    db.set_reading_digest_history(sched_q.id, last_run_at="2026-01-01T07:59:00+00:00", last_status="queued")
+    tq = db.start_reading_digest_run(sched_q.id, "2026-01-01T08:00:00+00:00")
+    assert tq == "2026-01-01T07:59:00+00:00"
+
     t1 = db.start_reading_digest_run(sched.id, "2026-01-01T08:00:00+00:00")
     assert t1 == "2026-01-01T08:00:00+00:00"
 
@@ -134,6 +153,11 @@ async def test_concurrent_worker_error_after_commit_does_not_overwrite_schedule_
     )
     monkeypatch.setattr(CollectionsDatabase, "for_user", classmethod(lambda cls, _uid, **_kw: db))
     monkeypatch.setattr(reading_digest_jobs, "_outputs_dir_for_user", lambda _uid: tmp_path)
+    monkeypatch.setattr(
+        reading_digest_jobs,
+        "_resolve_output_path_for_user",
+        lambda _uid, fname: tmp_path / fname,
+    )
 
     def _boom_publish(*_args: Any, **_kwargs: Any) -> Any:
         # Simulate Worker A committing the job output while Worker B fails.
@@ -155,4 +179,88 @@ async def test_concurrent_worker_error_after_commit_does_not_overwrite_schedule_
         )
 
     after = db.get_reading_digest_schedule(sched.id)
-    assert after.last_status != "error"
+    assert after.last_status == "succeeded"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_ambiguous_insert_and_reread_keeps_file_and_running_status_for_retry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When create_output_artifact and find_reading_digest_output both fail, file and running status stay intact (#5194 I1/I2)."""
+    db = _make_collections_db(tmp_path)
+    sched = db.create_reading_digest_schedule(
+        id="sched-ambig-1",
+        tenant_id="default",
+        name="Ambiguous",
+        cron="0 9 * * *",
+        timezone="UTC",
+        enabled=True,
+        require_online=False,
+        filters={},
+        template_id=None,
+        template_name=None,
+        format="markdown",
+        retention_days=None,
+    )
+    monkeypatch.setattr(CollectionsDatabase, "for_user", classmethod(lambda cls, _uid, **_kw: db))
+    monkeypatch.setattr(reading_digest_jobs, "_outputs_dir_for_user", lambda _uid: tmp_path)
+    monkeypatch.setattr(
+        reading_digest_jobs,
+        "_resolve_output_path_for_user",
+        lambda _uid, fname: tmp_path / fname,
+    )
+
+    orig_find = db.find_reading_digest_output
+    calls = 0
+
+    def _find_after_start(job_id: int) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return orig_find(job_id)
+        raise DatabaseError("reread unavailable")
+
+    def _fail_create(*_args: Any, **_kwargs: Any) -> Any:
+        raise DatabaseError("commit response lost")
+
+    monkeypatch.setattr(db, "find_reading_digest_output", _find_after_start)
+    monkeypatch.setattr(db, "create_output_artifact", _fail_create)
+
+    with pytest.raises(ReadingDigestJobError) as exc_info:
+        await reading_digest_jobs.handle_reading_digest_job(
+            {"id": 9002, "owner_user_id": "1", "payload": {"schedule_id": sched.id, "user_id": 1}}
+        )
+    assert exc_info.value.retryable is True
+    assert str(exc_info.value) == "reading_digest_db_insert_ambiguous"
+    # Reserved file must remain on disk and schedule must remain running (not flipped to error).
+    md_files = list(tmp_path.glob("*.md"))
+    assert len(md_files) == 1
+    after = db.get_reading_digest_schedule(sched.id)
+    assert after.last_status == "running"
+
+
+@pytest.mark.unit
+def test_publish_output_text_tolerates_losing_candidate_unlink_oserror(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Losing idempotent registration candidate ignores OSError during cleanup unlink (#5194 I1)."""
+    proposed = tmp_path / "winner_candidate.md"
+    winner_row = type("_Row", (), {"storage_path": "different_winner.md"})()
+    orig_unlink = Path.unlink
+
+    def _boom_unlink(self: Path, *args: Any, **kwargs: Any) -> None:
+        if self.parent == tmp_path:
+            raise OSError("eperm")
+        orig_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", _boom_unlink)
+    row = output_files.publish_output_text(
+        proposed,
+        "body",
+        lambda **_kw: winner_row,
+        idempotent=True,
+    )
+    assert row is winner_row
