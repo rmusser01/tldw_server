@@ -40,6 +40,7 @@ from tldw_Server_API.app.core.config import settings as core_settings
 from tldw_Server_API.app.core.config_sections.workflows import scheduled_virtual_keys_enabled
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     BackendType,
+    ConnectionUnavailableError,
 )
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError as BackendDatabaseError,
@@ -1091,6 +1092,8 @@ class _WFRecurringScheduler:
             found = self._db.get_schedule(schedule_id)
             if found or self._db.backend.config.backend_type == BackendType.POSTGRESQL:
                 return found
+        except ConnectionUnavailableError:
+            raise  # "no schedule" would be wrong, and every retry could wait for the pool again
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(
                 f"Workflows scheduler: default DB lookup failed for schedule {schedule_id}: {e}"
@@ -1131,6 +1134,8 @@ class _WFRecurringScheduler:
             return db.list_schedules(
                 tenant_id=tenant_id, user_id=user_id, limit=limit, offset=offset, acp_only=acp_only,
             )
+        except ConnectionUnavailableError:
+            raise
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(f"Workflows scheduler: list failed for user {user_id}: {e}")
             return []

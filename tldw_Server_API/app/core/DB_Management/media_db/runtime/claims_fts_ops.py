@@ -9,7 +9,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
     BackendType,
     DatabaseError as BackendDatabaseError,
 )
-from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError, wrapper_type
 
 
 def rebuild_claims_fts(self) -> int:
@@ -77,4 +77,4 @@ def rebuild_claims_fts(self) -> int:
         raise DatabaseError(f"Failed to rebuild claims_fts: {exc}") from exc  # noqa: TRY003
     except BackendDatabaseError as exc:
         logging.error(f"Failed to rebuild claims_fts (backend): {exc}", exc_info=True)
-        raise DatabaseError(f"Failed to rebuild claims_fts: {exc}") from exc  # noqa: TRY003
+        raise wrapper_type(exc)(f"Failed to rebuild claims_fts: {exc}") from exc

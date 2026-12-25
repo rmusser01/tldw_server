@@ -61,6 +61,9 @@ from tldw_Server_API.app.core.Claims_Extraction.runtime_config import (
 from tldw_Server_API.app.core.config import settings as _settings
 from tldw_Server_API.app.core.Context_Integrity.prompt_loader import load_prompt
 from tldw_Server_API.app.core.DB_Management.backends.base import (
+    ConnectionUnavailableError,
+)
+from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError as BackendDatabaseError,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
@@ -105,7 +108,9 @@ _CLAIMS_RESPONSE_PARSE_EXCEPTIONS = (
     AttributeError,
 )
 
-_CLAIMS_STORE_EXCEPTIONS = _CLAIMS_NONCRITICAL_EXCEPTIONS + (sqlite3.Error,) + _CLAIMS_PG_EXCEPTIONS
+_CLAIMS_STORE_EXCEPTIONS = (
+    _CLAIMS_NONCRITICAL_EXCEPTIONS + (sqlite3.Error, ConnectionUnavailableError) + _CLAIMS_PG_EXCEPTIONS
+)
 
 _INGESTION_CLAIMS_RESPONSE_SCHEMA: dict[str, Any] = {
     "type": "object",

@@ -58,6 +58,15 @@ class TransientContentionError(DatabaseError):
     """
 
 
+class ConnectionUnavailableError(DatabaseError):
+    """No PostgreSQL connection: the pool is exhausted or closed, or the server is down.
+
+    The statement did not run, so this says nothing about the data. Catch it before
+    ``DatabaseError`` wherever that would be read as a missing row, a bad request or a
+    schema problem.
+    """
+
+
 class AuthorizationDeniedError(DatabaseError):
     """PostgreSQL refused the statement under SQLSTATE 42501.
 
