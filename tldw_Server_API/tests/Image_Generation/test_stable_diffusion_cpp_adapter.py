@@ -226,7 +226,7 @@ def test_invalid_inputs_rejected_before_launch(monkeypatch, project, fields):
     assert "private-" not in str(exc.value)
 
 
-def test_request_model_confined_to_configured_model_directory_with_uniform_error(monkeypatch, project, tmp_path):
+def test_request_model_confined_to_configured_model_directory_with_uniform_error(monkeypatch, project):
     outside = project.parent / "outside-secret-model"
     outside.write_text("secret", encoding="utf-8")
     symlink_escape = project / "weights" / "symlink-escape"
@@ -270,24 +270,61 @@ def test_adapter_enforces_allowlist_blocks_output_and_core_flags_and_confines_ex
     # Output/core flags rejected in both structured extra_params and cli_args even if allowlisted.
     adapter_all = _adapter(
         monkeypatch,
-        sd_cpp_allowed_extra_params=["cli_args", "output", "o", "preview-path", "llm", "init-img", "t5xxl"],
+        sd_cpp_allowed_extra_params=[
+            "cli_args",
+            "output",
+            "o",
+            "preview",
+            "preview-path",
+            "mode",
+            "batch-count",
+            "vae-tiling",
+            "diffusion-fa",
+            "clip-on-cpu",
+            "llm",
+            "init-img",
+            "t5xxl",
+            "pm-id-embed-path",
+            "pm-id-images-dir",
+        ],
     )
     for bad_extra in (
         {"output": str(project / "pwn.png")},
         {"o": str(project / "pwn.png")},
+        {"preview": "proj"},
         {"preview-path": str(project / "pwn.png")},
+        {"mode": "convert"},
+        {"batch-count": 4},
+        {"vae-tiling": f"--output={project / 'pwn.png'}"},
+        {"diffusion-fa": f"-o{project / 'pwn.png'}"},
+        {"clip-on-cpu": "--t5xxl=/etc/passwd"},
+        {"vae-tiling": "--output"},
+        {"vae-tiling": {"nested": "dict"}},
         {"cli_args": ["-o", str(project / "pwn.png")]},
         {"cli_args": [f"-o{project / 'pwn.png'}"]},
+        {"cli_args": [f"-o{project / 'pwn=1.png'}"]},
+        {"cli_args": [f"-m{project / 'weights/override=1'}"]},
         {"cli_args": [f"--output={project / 'pwn.png'}"]},
         {"cli_args": [f"--OUTPUT={project / 'pwn.png'}"]},
         {"cli_args": ["--out", str(project / "pwn.png")]},
+        {"cli_args": ["--output-begin-idx", "2"]},
+        {"cli_args": ["--preview", "proj"]},
         {"cli_args": ["--preview_path", str(project / "pwn.png")]},
+        {"cli_args": ["-M", "convert"]},
+        {"cli_args": ["-Mconvert"]},
+        {"cli_args": ["-s", "42"]},
+        {"cli_args": ["-b", "8"]},
         {"cli_args": ["--prompt", "override"]},
         {"cli_args": ["-m", str(project / "weights/override")]},
         {"cli_args": ["--diffusion_model", str(project / "weights/override")]},
         {"cli_args": ["--t5xxl", str(outside)]},
         {"cli_args": ["--init-img", str(outside)]},
         {"cli_args": [f"-i{outside}"]},
+        {"cli_args": [f"-i{outside}=1"]},
+        {"cli_args": [f"-i={outside}"]},
+        {"cli_args": [f"-r{outside}=1"]},
+        {"cli_args": ["--pm-id-embed-path", str(outside)]},
+        {"cli_args": ["--pm-id-images-dir", str(project.parent)]},
         {"cli_args": ["--vae"]},
         {"llm": None},
         {"llm": True},
@@ -295,12 +332,16 @@ def test_adapter_enforces_allowlist_blocks_output_and_core_flags_and_confines_ex
         {"llm": str(outside)},
         {"init-img": str(outside)},
         {"t5xxl": str(outside)},
+        {"pm-id-embed-path": str(outside)},
+        {"pm-id-images-dir": str(project.parent)},
     ):
         with pytest.raises(ImageGenerationError):
             adapter_all.generate(_request(**bad_extra))
 
 
-def test_structured_extra_param_value_not_rescanned_as_path_flag_and_stdin_devnull(monkeypatch, project):
+def test_structured_extra_param_value_allows_negative_numbers_and_non_path_strings_with_stdin_devnull(
+    monkeypatch, project
+):
     seen = {}
 
     def fake_run(cmd, **kwargs):
@@ -309,12 +350,14 @@ def test_structured_extra_param_value_not_rescanned_as_path_flag_and_stdin_devnu
         return _write_output(cmd)
 
     monkeypatch.setattr(stable_module.subprocess, "run", fake_run)
-    adapter = _adapter(monkeypatch, sd_cpp_allowed_extra_params=["custom-tag"])
-    result = adapter.generate(_request(**{"custom-tag": "--llm"}))
+    adapter = _adapter(monkeypatch, sd_cpp_allowed_extra_params=["custom-tag", "clip-skip"])
+    result = adapter.generate(_request(**{"custom-tag": "weights/override", "clip-skip": "-1"}))
     assert result.content_type == "image/png"
     assert seen["stdin"] is stable_module.subprocess.DEVNULL
     idx = seen["cmd"].index("--custom-tag")
-    assert seen["cmd"][idx + 1] == "--llm"
+    assert seen["cmd"][idx + 1] == "weights/override"
+    skip_idx = seen["cmd"].index("--clip-skip")
+    assert seen["cmd"][skip_idx + 1] == "-1"
 
 
 def test_unexpected_exception_wrapped_and_redacted_in_logs(monkeypatch, project):

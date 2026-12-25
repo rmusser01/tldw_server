@@ -18,10 +18,10 @@ Remediate critical and important security findings from retroactive review of PR
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 request.model cannot probe or open arbitrary host files and HTTP unavailable details do not leak path-kind oracle
-- [ ] #2 Adapter enforces sd_cpp_allowed_extra_params and blocks -o/--output and reserved control flags in extra_params and cli_args
-- [ ] #3 Structured extra_params path flags and sd_cpp_llm_path are validated cleanly without token-stream confusion
-- [ ] #4 stdin=DEVNULL, safe metadata/fallback logging, listing.py parity, regression tests, and static gates pass
+- [x] #1 request.model cannot probe or open arbitrary host files and HTTP unavailable details do not leak path-kind oracle
+- [x] #2 Adapter enforces sd_cpp_allowed_extra_params and blocks -o/--output and reserved control flags in extra_params and cli_args
+- [x] #3 Structured extra_params path flags and sd_cpp_llm_path are validated cleanly without token-stream confusion
+- [x] #4 stdin=DEVNULL, safe metadata/fallback logging, listing.py parity, regression tests, and static gates pass
 <!-- AC:END -->
 
 ## Implementation Notes

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import subprocess  # nosec B404 # Required for configured local stable-diffusion.cpp binary invocation.
 import tempfile
@@ -31,7 +32,16 @@ _BLOCKED_CLI_FLAGS = frozenset(
         "-o",
         "--output",
         "--out",
+        "--output-begin-idx",
+        "--output-end-idx",
+        "--preview",
         "--preview-path",
+        "--preview-interval",
+        "--preview-noisy",
+        "-M",
+        "--mode",
+        "-b",
+        "--batch-count",
         "-p",
         "--prompt",
         "-n",
@@ -42,6 +52,7 @@ _BLOCKED_CLI_FLAGS = frozenset(
         "--height",
         "--steps",
         "--cfg-scale",
+        "-s",
         "--seed",
         "--sampling-method",
         "--device",
@@ -51,7 +62,7 @@ _BLOCKED_CLI_FLAGS = frozenset(
     }
 )
 _BLOCKED_LONG_FLAGS = frozenset(flag.lower() for flag in _BLOCKED_CLI_FLAGS if flag.startswith("--"))
-_BLOCKED_SHORT_PREFIXES = ("-o", "-p", "-n", "-W", "-H", "-m")
+_BLOCKED_SHORT_PREFIXES = ("-o", "-p", "-n", "-W", "-H", "-m", "-M", "-s", "-b")
 _RESERVED_EXTRA_KEYS = frozenset(
     {
         "prompt",
@@ -68,7 +79,14 @@ _RESERVED_EXTRA_KEYS = frozenset(
         "format",
         "output",
         "out",
+        "output-begin-idx",
+        "output-end-idx",
+        "preview",
         "preview-path",
+        "preview-interval",
+        "preview-noisy",
+        "mode",
+        "batch-count",
         "device",
         "o",
         "p",
@@ -76,6 +94,8 @@ _RESERVED_EXTRA_KEYS = frozenset(
         "w",
         "h",
         "m",
+        "s",
+        "b",
     }
 )
 _INPUT_FILE_FLAGS = frozenset(
@@ -94,6 +114,7 @@ _INPUT_FILE_FLAGS = frozenset(
         "--control-image",
         "--upscale-model",
         "--photo-maker",
+        "--pm-id-embed-path",
         "-i",
         "--init-img",
         "-r",
@@ -110,6 +131,7 @@ _INPUT_DIR_FLAGS = frozenset(
         "--embd-dir",
         "--stacked-id-embd-dir",
         "--input-id-images-dir",
+        "--pm-id-images-dir",
     }
 )
 _INPUT_SHORT_PREFIXES = ("-i", "-r")
@@ -356,22 +378,24 @@ class StableDiffusionCppAdapter:
         has_llm = False
         tokens = iter(tokens_list)
         for token in tokens:
+            if token.startswith("-") and not token.startswith("--") and len(token) > 2:
+                short_flag = token[:2]
+                if short_flag in _BLOCKED_SHORT_PREFIXES:
+                    raise ImageGenerationError("disallowed cli_args flag")
+                if short_flag in _INPUT_SHORT_PREFIXES:
+                    short_raw_path = token[3:] if token[2] == "=" else token[2:]
+                    path = cls._resolve_user_path(
+                        short_raw_path,
+                        allowed_file_roots,
+                        directory=False,
+                        error_message="invalid extra input path",
+                    )
+                    resolved.extend([short_flag, str(path)])
+                    continue
             flag, separator, value = token.partition("=")
             norm_flag = cls._normalize_flag(flag)
             if flag in _BLOCKED_CLI_FLAGS or norm_flag in _BLOCKED_LONG_FLAGS:
                 raise ImageGenerationError("disallowed cli_args flag")
-            if not separator and len(token) > 2 and token[:2] in _BLOCKED_SHORT_PREFIXES:
-                raise ImageGenerationError("disallowed cli_args flag")
-            if not separator and len(token) > 2 and token[:2] in _INPUT_SHORT_PREFIXES:
-                short_flag = token[:2]
-                path = cls._resolve_user_path(
-                    token[2:],
-                    allowed_file_roots,
-                    directory=False,
-                    error_message="invalid extra input path",
-                )
-                resolved.extend([short_flag, str(path)])
-                continue
             if norm_flag in _INPUT_FILE_FLAGS or norm_flag in _INPUT_DIR_FLAGS:
                 is_dir = norm_flag in _INPUT_DIR_FLAGS
                 roots = allowed_dir_roots if is_dir else allowed_file_roots
@@ -501,22 +525,33 @@ class StableDiffusionCppAdapter:
                     continue
                 if isinstance(value, (list, tuple)):
                     for item in value:
-                        if item is None or isinstance(item, bool):
-                            raise ImageGenerationError("invalid extra_params value")
-                        text = str(item)
-                        if "\x00" in text:
-                            raise ImageGenerationError("invalid extra_params value")
-                        extra_args.extend([flag, text])
+                        extra_args.extend([flag, cls._serialize_scalar_extra_value(item)])
                     continue
-                text = str(value)
-                if "\x00" in text:
-                    raise ImageGenerationError("invalid extra_params value")
-                extra_args.extend([flag, text])
+                extra_args.extend([flag, cls._serialize_scalar_extra_value(value)])
 
         if llm_path is not None and not has_explicit_llm:
             cmd += ["--llm", str(llm_path)]
         cmd.extend(extra_args)
         return cmd
+
+    @staticmethod
+    def _serialize_scalar_extra_value(value: Any) -> str:
+        """Validate a structured non-path scalar value and block CLI flag injection."""
+        if not isinstance(value, (str, int, float)) or isinstance(value, bool):
+            raise ImageGenerationError("invalid extra_params value")
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ImageGenerationError("invalid extra_params value")
+        text = str(value)
+        if not text or "\x00" in text:
+            raise ImageGenerationError("invalid extra_params value")
+        if text.startswith("-"):
+            try:
+                parsed = float(text)
+            except ValueError:
+                raise ImageGenerationError("invalid extra_params value") from None
+            if not math.isfinite(parsed):
+                raise ImageGenerationError("invalid extra_params value")
+        return text
 
 
 def _content_type_for_format(fmt: str) -> str:
