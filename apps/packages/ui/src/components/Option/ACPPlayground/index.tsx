@@ -569,7 +569,7 @@ export const ACPPlaygroundContent: React.FC = () => {
           items={mobileTabItems}
           centered
           destroyOnHidden
-          className="flex-1 [&_.ant-tabs-content]:h-full [&_.ant-tabs-content-holder]:flex-1 [&_.ant-tabs-tabpane]:h-full"
+          className="flex-1 [&_.ant-tabs-body]:h-full [&_.ant-tabs-body-holder]:flex-1 [&_.ant-tabs-content]:h-full"
           tabBarStyle={{ marginBottom: 0, borderBottom: "1px solid var(--border)" }}
         />
 
@@ -660,7 +660,7 @@ export const ACPPlaygroundContent: React.FC = () => {
                 },
               ]}
               destroyOnHidden
-              className="h-full [&_.ant-tabs-content]:h-full [&_.ant-tabs-content-holder]:flex-1 [&_.ant-tabs-tabpane]:h-full"
+              className="h-full [&_.ant-tabs-body]:h-full [&_.ant-tabs-body-holder]:flex-1 [&_.ant-tabs-content]:h-full"
             />
           </aside>
         )}
@@ -700,7 +700,7 @@ export const ACPPlaygroundContent: React.FC = () => {
               },
             ]}
             destroyOnHidden
-            className="h-full [&_.ant-tabs-content]:h-full [&_.ant-tabs-content-holder]:flex-1 [&_.ant-tabs-tabpane]:h-full"
+            className="h-full [&_.ant-tabs-body]:h-full [&_.ant-tabs-body-holder]:flex-1 [&_.ant-tabs-content]:h-full"
           />
         </Drawer>
       </div>

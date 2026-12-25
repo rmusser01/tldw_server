@@ -149,7 +149,7 @@ test.describe("Flashcards workspace UX", () => {
     label: string
   ) => {
     const errorToast = page
-      .locator(".ant-message-notice-content")
+      .locator(".ant-message-notice")
       .filter({ hasText: /Create failed|Failed to create/i })
       .first()
     const deadline = Date.now() + 20000

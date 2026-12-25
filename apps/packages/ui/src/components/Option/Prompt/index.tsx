@@ -500,6 +500,11 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
 
     if (currentTab !== expectedTab) {
       const newParams = new URLSearchParams(searchParams)
+      // The router applies URL changes late, so these params may still hold a link already used.
+      if (lastProcessedPromptIdRef.current && newParams.get("prompt") === lastProcessedPromptIdRef.current) {
+        newParams.delete("prompt")
+        newParams.delete("source")
+      }
       if (expectedTab) {
         newParams.set("tab", expectedTab)
       } else {
