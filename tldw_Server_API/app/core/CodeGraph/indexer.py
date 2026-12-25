@@ -517,7 +517,7 @@ class CodeGraphIndexer:
                 # Check the selected grammar before charging foreground limits.
                 # Extraction reuses this parser through the run-scoped cache.
                 grammar = language.language_id
-                if grammar == "typescript" and relative_path.endswith(".tsx"):
+                if grammar == "typescript" and relative_path.lower().endswith(".tsx"):
                     grammar = "tsx"
                 if language.stage == "foundation" and (
                     not language.symbol_extraction

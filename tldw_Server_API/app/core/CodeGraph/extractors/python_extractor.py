@@ -11,8 +11,8 @@ from tldw_Server_API.app.core.CodeGraph.models import (
     CodeGraphNode,
     CodeGraphUnresolvedRef,
     ExtractionResult,
+    allocate_node_identity,
     make_edge_id,
-    make_node_id,
 )
 from tldw_Server_API.app.core.CodeGraph.python_source import read_python_lines
 
@@ -60,6 +60,7 @@ class _PythonGraphBuilder(ast.NodeVisitor):
         self._class_stack: list[str] = []
         self._call_sites: list[_CallSite] = []
         self._callable_by_name: dict[str, CodeGraphNode | None] = {}
+        self._seen_identities: set[str] = set()
 
     def build(self, tree: ast.Module) -> ExtractionResult:
         """Visit a parsed module and resolve captured same-file call references."""
@@ -86,12 +87,13 @@ class _PythonGraphBuilder(ast.NodeVisitor):
     def visit_Import(self, node: ast.Import) -> None:  # noqa: N802
         """Record import statements as graph nodes without following them."""
         for alias in node.names:
+            span_node: ast.AST = alias if getattr(alias, "lineno", None) is not None else node
             self.nodes.append(
                 self._make_node(
                     kind="import",
                     name=alias.asname or alias.name.partition(".")[0],
                     qualified_name=alias.name,
-                    node=node,
+                    node=span_node,
                     metadata={"imported": alias.name, "alias": alias.asname, "form": "import"},
                 )
             )
@@ -101,12 +103,13 @@ class _PythonGraphBuilder(ast.NodeVisitor):
         prefix = "." * node.level + (f"{node.module}." if node.module else "")
         for alias in node.names:
             imported = prefix + alias.name
+            span_node: ast.AST = alias if getattr(alias, "lineno", None) is not None else node
             self.nodes.append(
                 self._make_node(
                     kind="import",
                     name=alias.asname or alias.name,
                     qualified_name=imported,
-                    node=node,
+                    node=span_node,
                     metadata={"imported": imported, "alias": alias.asname},
                 )
             )
@@ -209,9 +212,19 @@ class _PythonGraphBuilder(ast.NodeVisitor):
     ) -> CodeGraphNode:
         """Create a stable CodeGraph node from an AST node and qualified name."""
         resolved_start = start_line or int(getattr(node, "lineno", 1) or 1)
-        identity_key = f"{self.workspace_key}:python:{self.file_path}:{kind}:{qualified_name}:{resolved_start}"
+        start_column = int(getattr(node, "col_offset", 0) or 0) + 1
+        node_id, identity_key = allocate_node_identity(
+            self._seen_identities,
+            self.workspace_key,
+            "python",
+            self.file_path,
+            kind,
+            qualified_name,
+            resolved_start,
+            start_column,
+        )
         return CodeGraphNode(
-            id=make_node_id(self.workspace_key, "python", self.file_path, kind, qualified_name, resolved_start),
+            id=node_id,
             identity_key=identity_key,
             kind=kind,
             name=name,
@@ -220,7 +233,7 @@ class _PythonGraphBuilder(ast.NodeVisitor):
             language="python",
             start_line=resolved_start,
             end_line=end_line or int(getattr(node, "end_lineno", resolved_start) or resolved_start),
-            start_column=int(getattr(node, "col_offset", 0) or 0) + 1,
+            start_column=start_column,
             end_column=(
                 int(getattr(node, "end_col_offset", 0)) + 1
                 if getattr(node, "end_col_offset", None) is not None

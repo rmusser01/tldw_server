@@ -669,15 +669,36 @@ def test_indexer_converts_non_value_extractor_exceptions_to_file_errors(tmp_path
     assert files["healthy.py"].status == "indexed"
 
 
-def test_indexer_registers_typescript_extractor_when_ts_parser_exists_without_tsx(monkeypatch) -> None:
-    def fake_load_parser(language_id: str) -> SimpleNamespace:
-        return SimpleNamespace(available=language_id == "typescript")
+def test_indexer_registers_typescript_extractor_when_ts_parser_exists_without_tsx(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When TypeScript grammar is available without TSX, .ts files index while .tsx files skip cleanly."""
+    from tldw_Server_API.app.core.CodeGraph.extractors import tree_sitter_loader as loader
 
-    monkeypatch.setattr(indexer_module, "load_parser", fake_load_parser)
+    if not loader.load_parser("typescript").available:
+        pytest.skip("tree-sitter-typescript parser is not available")
 
+    real_build = loader._build_parser  # noqa: SLF001 -- monkeypatch internal factory to simulate missing tsx grammar
+
+    def ts_without_tsx(module_name: str, language_function: str) -> loader.ParserLoadResult:
+        if language_function == "language_tsx":
+            return loader.ParserLoadResult(missing=("tree_sitter_typescript",))
+        return real_build(module_name, language_function)
+
+    monkeypatch.setattr(loader, "_build_parser", ts_without_tsx)
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "app.ts").write_text("export function ok(): number { return 1; }\n", encoding="utf-8")
+    (workspace / "view.tsx").write_text("export function View() { return <div />; }\n", encoding="utf-8")
+    repo = CodeGraphRepository(tmp_path / "codegraph.db")
     indexer = CodeGraphIndexer(settings=CodeGraphSettings.from_mapping({}), registry=CodeGraphLanguageRegistry())
 
-    assert "typescript" in indexer._extractors  # noqa: SLF001
+    result = indexer.index_workspace(workspace, "ws", repo, force=True, languages=None, max_files=10)
+
+    assert result.status == "partial"
+    assert result.counters["dependency_missing_language_skipped"] == 1
+    assert [item.path for item in repo.list_files(limit=10)] == ["app.ts"]
 
 
 def test_indexer_does_not_read_full_inventory_only_file_into_memory(tmp_path: Path) -> None:

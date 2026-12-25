@@ -24,13 +24,69 @@ def make_node_id(
     start_line: int,
     *,
     collision_column: int | None = None,
+    collision_ordinal: int | None = None,
 ) -> str:
     """Keep the original six fields unless a same-line declaration needs a tie-breaker."""
     parts = [workspace_key, language, file_path, kind, qualified_name, int(start_line)]
     if collision_column is not None:
         parts.append(int(collision_column))
+    if collision_ordinal is not None:
+        parts.append(int(collision_ordinal))
     identity = json.dumps(parts, separators=(",", ":"))
     return stable_hash_id("node", identity)
+
+
+def allocate_node_identity(
+    seen_identities: set[str],
+    workspace_key: str,
+    language: str,
+    file_path: str,
+    kind: str,
+    qualified_name: str,
+    start_line: int,
+    start_column: int,
+) -> tuple[str, str]:
+    """Return a unique (node_id, identity_key) within one file extraction."""
+    base_key = f"{workspace_key}:{language}:{file_path}:{kind}:{qualified_name}:{int(start_line)}"
+    if base_key not in seen_identities:
+        seen_identities.add(base_key)
+        return (
+            make_node_id(workspace_key, language, file_path, kind, qualified_name, start_line),
+            base_key,
+        )
+    col_key = f"{base_key}:{int(start_column)}"
+    if col_key not in seen_identities:
+        seen_identities.add(col_key)
+        return (
+            make_node_id(
+                workspace_key,
+                language,
+                file_path,
+                kind,
+                qualified_name,
+                start_line,
+                collision_column=start_column,
+            ),
+            col_key,
+        )
+    ordinal = 2
+    while f"{col_key}#{ordinal}" in seen_identities:
+        ordinal += 1
+    ordinal_key = f"{col_key}#{ordinal}"
+    seen_identities.add(ordinal_key)
+    return (
+        make_node_id(
+            workspace_key,
+            language,
+            file_path,
+            kind,
+            qualified_name,
+            start_line,
+            collision_column=start_column,
+            collision_ordinal=ordinal,
+        ),
+        ordinal_key,
+    )
 
 
 def make_edge_id(

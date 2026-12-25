@@ -159,3 +159,45 @@ def test_nested_parser_cache_restores_outer_run_after_failure(monkeypatch: pytes
             raise RuntimeError("interrupted")
         assert loader.load_parser("javascript") is outer
     assert loader.load_parser("javascript") is not outer
+
+
+def test_parser_cache_does_not_share_native_parser_across_copied_context_threads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A copied ContextVar in another thread must never reuse the parent thread's parser."""
+    import contextvars
+    from concurrent.futures import ThreadPoolExecutor
+
+    reset_calls = 0
+
+    class _FakeParser:
+        def reset(self) -> None:
+            nonlocal reset_calls
+            reset_calls += 1
+
+    monkeypatch.setattr(loader, "_build_parser", lambda module, factory: loader.ParserLoadResult(parser=_FakeParser()))
+
+    with loader.cache_parsers():
+        parent_first = loader.load_parser("javascript")
+        parent_second = loader.load_parser("javascript")
+        assert parent_second is parent_first
+        assert reset_calls == 1
+
+        ctx = contextvars.copy_context()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            child_result = pool.submit(ctx.run, loader.load_parser, "javascript").result()
+        assert child_result.parser is not parent_first.parser
+
+
+def test_uppercase_tsx_extension_uses_tsx_grammar(tmp_path: Path) -> None:
+    """Case-insensitive .TSX paths must select the tsx parser in both indexer and extractor."""
+    _grammar("tsx")
+    root = tmp_path / "src"
+    root.mkdir()
+    (root / "Card.TSX").write_text("export function Card() { return <div />; }\n", encoding="utf-8")
+    repo = CodeGraphRepository(tmp_path / "index.db")
+    indexer = CodeGraphIndexer(settings=CodeGraphSettings(), registry=CodeGraphLanguageRegistry())
+    result = indexer.index_workspace(root, "tsx-upper", repo, force=True, languages=None, max_files=5)
+    assert result.status == "complete"
+    assert [item.path for item in repo.list_files(limit=10)] == ["Card.TSX"]
+    assert repo.find_node_by_symbol("Card") is not None

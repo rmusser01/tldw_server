@@ -381,7 +381,9 @@ class CodeGraphRepository:
                     END,
                     file_path,
                     COALESCE(start_line, 0),
-                    qualified_name
+                    COALESCE(start_column, 0),
+                    qualified_name,
+                    id
                 LIMIT ?
                 """,
                 params,
@@ -408,7 +410,9 @@ class CodeGraphRepository:
                 ORDER BY
                     CASE WHEN lower(qualified_name) = lower(?) THEN 0 ELSE 1 END,
                     file_path,
-                    COALESCE(start_line, 0)
+                    COALESCE(start_line, 0),
+                    COALESCE(start_column, 0),
+                    id
                 LIMIT 1
                 """,
                 (text, text, text),
@@ -681,8 +685,18 @@ class CodeGraphRepository:
                 return 0
             changed_sources = {existing[key] for key in obsolete} | {desired[key].source for key in added}
             changed_names = {
-                (node.file_path, str(node.metadata.get("alias") or node.name))
-                for node in nodes if node.id in changed_sources
+                (
+                    node.file_path,
+                    (
+                        node.qualified_name
+                        if node.language == "python"
+                        and node.metadata.get("form") == "import"
+                        and not node.metadata.get("alias")
+                        else str(node.metadata.get("alias") or node.name)
+                    ),
+                )
+                for node in nodes
+                if node.id in changed_sources
             }
             conn.executemany("DELETE FROM edges WHERE id=?", [(key,) for key in obsolete])
             # A row cap can split a file's import list. Leave the calls for its other
@@ -934,6 +948,7 @@ def _ensure_schema_compat(conn: sqlite3.Connection) -> None:
     # Legacy stores gain the resolution columns in the compatibility upgrade above.
     conn.execute("CREATE INDEX IF NOT EXISTS idx_unresolved_refs_target ON unresolved_refs(resolved_target)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_unresolved_refs_edge ON unresolved_refs(resolved_edge)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_nodes_kind_qualified_name ON nodes(kind, qualified_name, language)")
 
 
 def _clear_stale_reference_resolutions(
