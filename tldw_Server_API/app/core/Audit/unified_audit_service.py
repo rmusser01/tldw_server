@@ -1107,6 +1107,8 @@ class UnifiedAuditService:
 
         # Event buffer
         self.event_buffer: list[AuditEvent] = []
+        # Events taken by the current flush. One that dies with its loop leaves them for the next.
+        self._in_flight: list[AuditEvent] = []
         self.buffer_lock = asyncio.Lock()
         self._flush_lock = asyncio.Lock()
         self._accepting_events = True
@@ -1146,6 +1148,8 @@ class UnifiedAuditService:
                 explicitly call `flush()` and `stop()`.
         """
         current_loop = asyncio.get_running_loop()
+        if self._owner_loop is not current_loop and self._owner_loop_is_dead():
+            await self._take_over_from_dead_loop(current_loop)
         self._owner_loop = current_loop
         worker = self._requested_flush_task
         if worker is not None and (worker.done() or self._task_loop(worker) is not current_loop):
@@ -2092,20 +2096,31 @@ class UnifiedAuditService:
                 self._flush_requested = False
                 return
 
+    def _owner_loop_is_dead(self) -> bool:
+        """Return True when the owner loop is closed or no longer running."""
+        try:
+            loop = self._owner_loop
+            return loop is not None and (loop.is_closed() or not loop.is_running())
+        except _AUDIT_NONCRITICAL_EXCEPTIONS:
+            return False
+
+    async def _take_over_from_dead_loop(self, current_loop: asyncio.AbstractEventLoop) -> None:
+        """Replace the locks and connection still bound to a dead owner loop."""
+        self.buffer_lock = asyncio.Lock()
+        self._flush_lock = asyncio.Lock()
+        self._pool_lock = asyncio.Lock()
+        self._db_lock = asyncio.Lock()
+        # Claim ownership and detach the pool before waiting, so an overlapping stop() keeps the new ones.
+        self._owner_loop = current_loop
+        pool, self._db_pool = self._db_pool, None
+        if pool:
+            with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
+                await pool.close()
+
     async def stop(self):
         """Stop background tasks and flush remaining events"""
         current_loop = asyncio.get_running_loop()
-        owner_closed = False
-        try:
-            if self._owner_loop:
-                owner_closed = bool(self._owner_loop.is_closed())
-                if not owner_closed:
-                    try:
-                        owner_closed = not self._owner_loop.is_running()
-                    except _AUDIT_NONCRITICAL_EXCEPTIONS:
-                        owner_closed = False
-        except _AUDIT_NONCRITICAL_EXCEPTIONS:
-            owner_closed = False
+        owner_closed = self._owner_loop_is_dead()
         # Enforce same-loop shutdown only when the owner loop is still alive.
         if self._owner_loop and (not owner_closed) and current_loop is not self._owner_loop:
             raise RuntimeError("UnifiedAuditService.stop must run on the owner event loop")
@@ -2131,23 +2146,9 @@ class UnifiedAuditService:
 
         await self._drain_requested_flush_task(current_loop)
 
-        # A lock contended on a dead owner loop stays bound to it and raises here.
-        if owner_closed:
-            self.buffer_lock = asyncio.Lock()
-            self._flush_lock = asyncio.Lock()
-            self._pool_lock = asyncio.Lock()
-            self._db_lock = asyncio.Lock()
-
-        # If the owner loop has been closed, a pooled aiosqlite connection created
-        # on that loop may not be usable here. Close and recreate on the current loop
-        # before performing the final flush.
-        if owner_closed and self._db_pool:
-            try:
-                await self._db_pool.close()
-            except _AUDIT_NONCRITICAL_EXCEPTIONS:
-                pass
-            finally:
-                self._db_pool = None
+        # Recheck: an overlapping stop() may have taken over already.
+        if owner_closed and self._owner_loop_is_dead():
+            await self._take_over_from_dead_loop(current_loop)
 
         try:
             # Finish existing work before sealing admission. Producers may already
@@ -2189,10 +2190,11 @@ class UnifiedAuditService:
         finally:
             await self._drain_requested_flush_task(current_loop, cancel=True)
             # Close connection pool deterministically even when shutdown fails.
-            if self._db_pool:
+            # Detach it first: closing one connection twice never returns.
+            pool, self._db_pool = self._db_pool, None
+            if pool:
                 with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
-                    await self._db_pool.close()
-                self._db_pool = None
+                    await pool.close()
             self._owner_loop = None
 
     @property
@@ -2508,7 +2510,9 @@ class UnifiedAuditService:
     async def flush(self, *, raise_on_failure: bool = False) -> bool:
         """Retain flush ownership until commit or complete failure recovery."""
         async with self._flush_lock:
-            return await self._flush_buffer(raise_on_failure=raise_on_failure)
+            result = await self._flush_buffer(raise_on_failure=raise_on_failure)
+            self._in_flight.clear()
+            return result
 
     async def _flush_buffer(self, *, raise_on_failure: bool = False) -> bool:
         """Flush buffered events to database.
@@ -2517,11 +2521,11 @@ class UnifiedAuditService:
         True, exceptions are propagated after fallback handling.
         """
         async with self.buffer_lock:
-            if not self.event_buffer:
-                return True
-
-            events = self.event_buffer.copy()
+            self._in_flight.extend(self.event_buffer)
             self.event_buffer.clear()
+            if not self._in_flight:
+                return True
+            events = self._in_flight.copy()
 
         try:
             max_retries = 3
@@ -2593,6 +2597,7 @@ class UnifiedAuditService:
         except asyncio.CancelledError:
             async with self.buffer_lock:
                 self.event_buffer[:0] = events
+                self._in_flight.clear()
             raise
         except _AUDIT_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Failed to flush audit events: {e}")
@@ -2600,6 +2605,7 @@ class UnifiedAuditService:
 
             async with self.buffer_lock:
                 self.event_buffer[:0] = events
+                self._in_flight.clear()
                 max_buffer = self.buffer_size * 2
                 overflow = self.event_buffer[max_buffer:]
                 if overflow:
