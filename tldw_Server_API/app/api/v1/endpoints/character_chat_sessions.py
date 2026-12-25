@@ -7866,6 +7866,7 @@ def _finish_character_completion(
                 is_user_message=False,
                 parent_message_id=appended_user_id,
                 owner_user_id=current_user.id,
+                defer_conversation_update=True,
             ),
             background_tasks=background_tasks,
             db=db,
@@ -7881,6 +7882,9 @@ def _finish_character_completion(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Failed to persist assistant message"
             )
+        from tldw_Server_API.app.core.Character_Chat.modules.character_chat import _finish_message_batch
+
+        _finish_message_batch(db, chat_id, current_user.id)
         metadata_extra: dict[str, Any] = {
             "speaker_character_id": active_character_id,
             "speaker_character_name": char_label,

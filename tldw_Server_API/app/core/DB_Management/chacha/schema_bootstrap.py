@@ -74,7 +74,7 @@ def postgres_schema_migration(backend: DatabaseBackend, lock_timeout: str) -> It
 
 # Change the marker name if a compatibility repair changes without a main
 # schema migration. SQLite increments the schema cookie on every DDL change.
-_SQLITE_REPAIR_MARKER = "chacha_sqlite_repairs_v1"
+_SQLITE_REPAIR_MARKER = "chacha_sqlite_repairs_v2"
 _sqlite_maintenance = threading.local()
 
 

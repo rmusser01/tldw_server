@@ -512,7 +512,6 @@ def test_memory_threshold_survives_worker_switch_and_restart(
 ):
     """Split ten HTTP saves across workers and reopen the second after its fourth turn."""
     from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
-    from tldw_Server_API.app.api.v1.endpoints import character_chat_sessions
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
     chat_id, _ = extraction_chat
@@ -540,8 +539,6 @@ def test_memory_threshold_survives_worker_switch_and_restart(
 
     monkeypatch.setitem(test_client.app.dependency_overrides, get_chacha_db_for_user, active_worker)
     for start, stop in ((0, 5), (5, 9), (9, 10)):
-        # A different worker has a fresh process dictionary, even when sharing the database.
-        monkeypatch.setattr(character_chat_sessions, "_extraction_message_counters", {}, raising=False)
         db = CharactersRAGDB(db_path=str(test_db_path), client_id="1", owner_user_id="1")
         try:
             for turn in range(start, stop):
@@ -669,6 +666,12 @@ def test_memory_settings_upgrade_keeps_payload_and_reopens(memory_store):
     before = db.get_conversation_settings(chat)
     with db.transaction() as conn:
         conn.execute("ALTER TABLE conversation_settings DROP COLUMN memory_extraction_turns")
+        if db.backend_type.value == "sqlite":
+            cookie = int(conn.execute("PRAGMA main.schema_version").fetchone()[0])
+            conn.execute(
+                "INSERT OR REPLACE INTO db_schema_version (schema_name, version) VALUES (?, ?)",
+                ("chacha_sqlite_repairs_v1", cookie),
+            )
     db._initialize_schema()
     assert db.get_conversation_settings(chat) == before
     with db.transaction() as conn:
