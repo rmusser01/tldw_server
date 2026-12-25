@@ -282,6 +282,26 @@ def test_create_campaign_session_and_record_user_event():
     assert payload["proposal"] is None  # nosec B101
 
 
+def test_owner_journal_stamps_actual_source_and_rejects_client_provenance():
+    client = TestClient(app)
+    _, sid = _create_campaign_and_session(client, "journal-origin")
+    payload = {"entry_id": "tide", "kind": "Threat", "text": "High tide", "resolved": False}
+    for index in range(2):
+        response = client.post(
+            f"/api/v1/rpg/sessions/{sid}/events",
+            headers=_headers(**{"Idempotency-Key": f"journal-{index}"}),
+            json={"expected_last_event_sequence": index,
+                  "events": [{"event_type": "journal.upserted", "event_payload": payload}]},
+        )
+        if index:
+            assert response.status_code in (400, 422)
+        else:
+            assert response.status_code == 200
+            saved = response.json()["committed_events"][0]["event_payload"]
+            assert saved == {**payload, "source_session_id": sid, "sequence_number": 1}
+            payload["source_session_id"] = 999
+
+
 def test_create_campaign_requires_idempotency_key():
     client = TestClient(app)
 
@@ -1031,6 +1051,21 @@ def test_continue_session_from_specific_checkpoint() -> None:
     child = created.json()["id"]
     snapshot = client.get(f"/api/v1/rpg/sessions/{child}/snapshot", headers=_headers()).json()
     assert snapshot["snapshot"]["actors"]["leader"]["name"] == "Ari"
+
+
+def test_oracle_http_validates_the_die_and_replays_one_recorded_answer():
+    client = TestClient(app)
+    _, sid = _create_campaign_and_session(client, "oracle-roll")
+    path = f"/api/v1/rpg/sessions/{sid}/rolls"
+    headers = _headers(**{"Idempotency-Key": "ask-oracle"})
+    body = {"expected_last_event_sequence": 0, "expression": "1d2",
+            "oracle": {"kind": "table", "entries": ["North", "South"]}}
+    assert client.post(path, headers=headers, json=dict(body, expression="2d6")).status_code == 400
+    response = client.post(path, headers=headers, json=body)
+    assert response.status_code == 200
+    result = response.json()["result"]
+    assert result["answer"] == ["North", "South"][result["total"] - 1]
+    assert client.post(path, headers=headers, json=body).json() == response.json()
 
 
 def test_rpg_roll_and_check_routes() -> None:

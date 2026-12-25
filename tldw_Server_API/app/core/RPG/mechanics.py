@@ -12,16 +12,18 @@ from tldw_Server_API.app.core.RPG.checks import resolve_check
 from tldw_Server_API.app.core.RPG.constants import RPG_ADAPTER_FATE
 from tldw_Server_API.app.core.RPG.dice import DiceRoller
 from tldw_Server_API.app.core.RPG.errors import RPGValidationError
+from tldw_Server_API.app.core.RPG.oracle import Oracle, resolve_oracle
 from tldw_Server_API.app.core.RPG.rules.adapters import RuleAdapter
 from tldw_Server_API.app.core.RPG.sheets import attribute_modifier
 
 
 class RollRequest(BaseModel):
-    """One standard or Fate expression at the expected session cursor."""
+    """One standard or Fate expression, optionally interpreting the die with a solo oracle."""
 
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
     expected_last_event_sequence: int = Field(ge=0)
     expression: str = Field(min_length=1, max_length=40)
+    oracle: Oracle | None = None
 
 
 class CheckRequest(BaseModel):
@@ -56,6 +58,8 @@ def resolve_command(
 ) -> dict[str, Any]:
     """Resolve an expression or dispatch a check after rejecting mismatched options."""
     if isinstance(command, RollRequest):
+        if command.oracle is not None:
+            return resolve_oracle(command.oracle, command.expression, roller)
         fate = re.fullmatch(r"(\d{1,3})dF([+-]\d{1,4})?", command.expression)
         if fate:
             return asdict(roller.roll_fate(dice_count=int(fate[1]), modifier=int(fate[2] or 0)))

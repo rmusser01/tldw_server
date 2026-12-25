@@ -94,6 +94,7 @@ function setup({ empty = false, adapter = "fate" } = {}) {
   let campaigns = empty ? [] : [campaign]
   let sessions = empty ? [] : [{ ...session, adapter_key: adapter }]
   let proposals = [proposal]
+  let replacement: typeof proposal | undefined
   let currentSnapshot = 3
   const failures = new Map<string, Error>()
   const writes: Array<{
@@ -129,7 +130,8 @@ function setup({ empty = false, adapter = "fate" } = {}) {
           return sessions[0]
         case "/sessions/2/proposals/5/apply":
         case "/sessions/2/proposals/5/reject":
-          proposals = []
+          proposals = replacement ? [replacement] : []
+          sessions = [{ ...active!, pending_proposal_count: proposals.length }]
           return {}
         case "/sessions/2/checks":
         case "/sessions/2/rolls":
@@ -253,6 +255,9 @@ function setup({ empty = false, adapter = "fate" } = {}) {
       )
     )
   return {
+    replaceOnReview: (next: typeof proposal) => {
+      replacement = next
+    },
     failNext: (route: string, error: Error) => failures.set(route, error),
     reorder: (label: string) => {
       if (label === "Campaign")
@@ -531,6 +536,60 @@ describe("RPG session workspace", () => {
     }
   })
 
+  it("previews an original starter and saves its scene, contact and choices", async () => {
+    const { mount, user, writes } = setup({ empty: true })
+    await mount()
+    const pick = await screen.findByLabelText("Starter adventure")
+    for (const genre of ["Fantasy", "Science fiction", "Mystery", "Horror"])
+      expect(
+        within(pick).getByRole("option", { name: new RegExp(genre) })
+      ).toBeInTheDocument()
+    await user.selectOptions(pick, "Horror")
+    expect(screen.getByText(/A voice from the linen chute/)).toBeVisible()
+    await user.click(await button("Start adventure"))
+    await screen.findByText("Follow the tide")
+    expect(writes[2].body).toMatchObject({
+      events: expect.arrayContaining([
+        expect.objectContaining({
+          event_type: "scene.updated",
+          event_payload: expect.objectContaining({
+            summary: expect.stringContaining("linen chute"),
+            opening_choices: expect.arrayContaining([
+              expect.stringMatching(/chute/)
+            ])
+          })
+        }),
+        expect.objectContaining({
+          event_type: "npc.upserted",
+          event_payload: expect.objectContaining({
+            name: expect.stringContaining("Oren")
+          })
+        })
+      ])
+    })
+  })
+  it("starts a solo adventure in one batch without contacting a model", async () => {
+    const { mount, user, writes } = setup({ empty: true })
+    await mount()
+    await user.click(await button("Start adventure"))
+    expect(await screen.findByText("Follow the tide")).toBeVisible()
+    expect(writes.map((w) => w.path)).toEqual([
+      "/campaigns",
+      "/campaigns/9/sessions",
+      "/sessions/2/events"
+    ])
+    expect(writes[2].body).toMatchObject({
+      events: expect.arrayContaining([
+        expect.objectContaining({ event_type: "scene.updated" })
+      ])
+    })
+    expect(
+      request.mock.calls.filter(([input]) =>
+        input.path.endsWith("/rules/adapters")
+      )
+    ).toHaveLength(1)
+    expect(getChat).not.toHaveBeenCalled()
+  })
   it("starts a new campaign and fresh session using only the keyboard", async () => {
     const { mount, writes, user } = setup({ empty: true })
     await mount()
@@ -544,6 +603,11 @@ describe("RPG session workspace", () => {
     next.focus()
     await user.keyboard("Southbound{Enter}")
     expect(await screen.findByText("Follow the tide")).toBeVisible()
+    expect(
+      request.mock.calls.filter(([input]) =>
+        input.path.endsWith("/rules/adapters")
+      )
+    ).toHaveLength(1)
     expect(writes.map((w) => w.body)).toEqual([
       { title: "Paper Sea", default_adapter_key: "fate" },
       { title: "Southbound", adapter_key: "fate" }
@@ -552,6 +616,79 @@ describe("RPG session workspace", () => {
     expect(writes[0].key).not.toBe(writes[1].key)
   })
 
+  it.each(["campaign", "session"])(
+    "never reopens the prior %s while the new list is still in flight",
+    async (kind) => {
+      const { mount, user } = setup()
+      const respond = request.getMockImplementation()!
+      const reads: string[] = []
+      let created = false
+      request.mockImplementation(async (input) => {
+        const { path, method, abortSignal } = input
+        if (
+          method === "POST" &&
+          path.endsWith(
+            kind === "campaign" ? "/campaigns" : "/campaigns/9/sessions"
+          )
+        ) {
+          created = true
+          return kind === "campaign"
+            ? { ...campaign, id: 99, title: "New arrival" }
+            : {
+                ...session,
+                id: 33,
+                title: "New arrival",
+                last_event_sequence: 0
+              }
+        }
+        if (created && method === "GET") {
+          reads.push(path)
+          if (
+            path.includes(
+              kind === "campaign" ? "/campaigns?" : "/campaigns/9/sessions?"
+            )
+          )
+            return untilAborted(abortSignal)
+          if (path.includes("/sessions/33/snapshot"))
+            return { snapshot_version: 3, last_event_sequence: 0, snapshot: {} }
+        }
+        return respond(input)
+      })
+      await mount()
+      await screen.findByText("Follow the tide")
+      await user.click(
+        await button(
+          kind === "campaign" ? "New campaign" : "Continue in new session"
+        )
+      )
+      await user.type(
+        await screen.findByLabelText(
+          kind === "campaign" ? "Campaign title" : "Session title"
+        ),
+        "New arrival{Enter}"
+      )
+      await waitFor(() =>
+        expect(
+          reads.some((path) =>
+            path.includes(
+              kind === "campaign" ? "/campaigns?" : "/campaigns/9/sessions?"
+            )
+          )
+        ).toBe(true)
+      )
+      expect(reads.filter((path) => path.includes("/sessions/2"))).toEqual([])
+      await waitFor(() =>
+        expect(
+          reads.some((path) =>
+            path.includes(
+              kind === "campaign" ? "/campaigns/99/sessions" : "/sessions/33"
+            )
+          )
+        ).toBe(true)
+      )
+      expect(screen.queryByText("Follow the tide")).toBeNull()
+    }
+  )
   it("continues from the displayed snapshot version, independently of the event cursor", async () => {
     const { mount, writes, user } = setup()
     await mount()
@@ -628,6 +765,16 @@ describe("RPG session workspace", () => {
     )
   })
 
+  it("reloads the queue when a concurrent proposal replaces the one reviewed", async () => {
+    const { mount, replaceOnReview } = setup()
+    replaceOnReview({ ...proposal, id: 6, rationale: "The ferry arrived" })
+    await mount()
+    fireEvent.click(await button("Reject"))
+    expect(await screen.findByText("The ferry arrived")).toBeVisible()
+    expect(screen.getByText(/Proposal #6/)).toBeVisible()
+    expect(screen.queryByText(/Proposal #5/)).toBeNull()
+  })
+
   it.each(["Apply", "Reject"])(
     "lets the owner inspect and %s a pending change",
     async (action) => {
@@ -636,6 +783,11 @@ describe("RPG session workspace", () => {
       expect(screen.getByText("Pier")).toBeVisible()
       fireEvent.click(screen.getByRole("button", { name: action }))
       await waitFor(() => expect(screen.queryByText("Pier")).toBeNull())
+      expect(
+        request.mock.calls.filter(([input]) =>
+          input.path.includes("/sessions/2/proposals?")
+        )
+      ).toHaveLength(1)
       expect(writes[0]).toMatchObject({
         path: "/sessions/2/proposals/5/" + action.toLowerCase(),
         body: action === "Apply" ? { expected_last_event_sequence: 4 } : {}

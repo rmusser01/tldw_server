@@ -8,7 +8,7 @@ import {
 } from "@tanstack/react-query"
 import { Button } from "@/components/Common/Button"
 import { getAuthConnectionRevision } from "@/services/tldw/auth-connection-target"
-import type { RpgPage } from "@/services/tldw/rpg"
+import { rpg, type RpgPage, type RpgSession } from "@/services/tldw/rpg"
 import { newUuid } from "@/utils/uuid"
 
 export const field =
@@ -33,12 +33,25 @@ export function useRpgRead<T>(
       ? (query) => (query.state.status === "success" ? "static" : 0)
       : undefined,
     queryFn: ({ signal }) => read(signal),
+    // A second observer (the briefing) must not retry a failed journal read.
+    // Explicit retry and workspace refresh remain available.
+    retryOnMount: key[0] !== "events",
     retry: false,
     gcTime: 0,
     refetchInterval,
     placeholderData: keepPrevious ? (previous) => previous : undefined,
     enabled
   })
+}
+
+/** Journal and briefing share the immutable 20-event page ending at this cursor. */
+export function useEventWindow(sessionId: number, end: number, enabled = true) {
+  const after = Math.max(0, end - 20)
+  return useRpgRead(
+    ["events", sessionId, end],
+    (signal) => rpg.events(sessionId, after, end - after, signal),
+    enabled && end > 0
+  )
 }
 
 export function useRpgList<T>(
@@ -72,11 +85,21 @@ export function useRpgList<T>(
   }
 }
 
+type RefreshScope = "all" | "lists" | "review"
+
 export function useRpgRefresh() {
   const client = useQueryClient()
   const revision = getAuthConnectionRevision()
-  return async () => {
+  return async (scope: RefreshScope = "all") => {
     const queryKey = ["rpg", revision]
+    // Creation only changes the lists. Refreshing the departing form or
+    // source session here starts reads that the next render will cancel.
+    if (scope === "lists")
+      return client.invalidateQueries({
+        queryKey,
+        predicate: ({ queryKey: [, , kind] }) =>
+          kind === "campaigns" || kind === "sessions"
+      })
     // A poll already in flight can return pre-write state. Let it settle, then
     // refresh that same active session without waiting for the next interval.
     const polls = client.getQueryCache().findAll({
@@ -89,7 +112,9 @@ export function useRpgRefresh() {
     await Promise.all([
       client.invalidateQueries({
         queryKey,
-        predicate: (query) => !polls.includes(query)
+        predicate: (query) =>
+          !polls.includes(query) &&
+          !(scope === "review" && query.queryKey[2] === "proposals")
       }),
       ...polls.map(async (poll) => {
         try {
@@ -111,6 +136,16 @@ export function useRpgRefresh() {
         )
       })
     ])
+    // A review can close the panel. Use the refreshed count, since another
+    // proposal may have arrived while the owner was deciding.
+    if (scope === "review" && revision === getAuthConnectionRevision()) {
+      await client.invalidateQueries({
+        queryKey: [...queryKey, "proposals"],
+        predicate: ({ queryKey: [, , , sessionId] }) =>
+          client.getQueryData<RpgSession>([...queryKey, "session", sessionId])
+            ?.pending_proposal_count !== 0
+      })
+    }
   }
 }
 
@@ -151,7 +186,13 @@ export function ReadStatus({
 
 // Retain the original operation and idempotency key for an unconfirmed save.
 // A fresh form submission after a rejected write gets a fresh key.
-export function useRpgWrite({ preserveRetryOnRefresh = false } = {}) {
+export function useRpgWrite({
+  preserveRetryOnRefresh = false,
+  refreshOnSuccess = "all"
+}: {
+  preserveRetryOnRefresh?: boolean
+  refreshOnSuccess?: RefreshScope
+} = {}) {
   const refresh = useRpgRefresh()
   const revision = getAuthConnectionRevision()
   const mutation = useMutation({
@@ -163,7 +204,7 @@ export function useRpgWrite({ preserveRetryOnRefresh = false } = {}) {
     networkMode: "always",
     retry: false,
     gcTime: 0,
-    onSuccess: refresh,
+    onSuccess: () => refresh(refreshOnSuccess),
     onError: (error) => {
       if (statusOf(error) === 409) void refresh()
     }

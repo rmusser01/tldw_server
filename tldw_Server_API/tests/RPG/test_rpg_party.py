@@ -128,3 +128,13 @@ def test_two_players_can_only_win_one_cursor(tmp_path):
         assert sorted(players.map(post, [2, 3])) == ["recorded", "stale"]
     assert len(party.view(sid, 2)["messages"]) == 1
     gm.repo.db.close_connection()
+
+
+def test_private_journal_is_never_projected_to_invited_accounts(party):
+    """A continued world entry is owner-only even while playing in shared mode."""
+    gm, sid, shared = party
+    entry = {"entry_id": "debt", "text": "Secret creditor", "kind": "Promise", "resolved": False}
+    gm.record_events(sid, [{"event_type": "journal.upserted", "event_payload": entry}], "user", 3, "journal")
+    for guest in (2, 3):
+        view = shared.view(sid, guest)
+        assert "journal" not in view and "Secret creditor" not in json.dumps(view)
