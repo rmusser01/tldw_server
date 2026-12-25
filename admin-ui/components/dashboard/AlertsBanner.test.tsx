@@ -139,10 +139,9 @@ describe('AlertsBanner', () => {
     const warningBadge = screen.getByText('1 warning');
     expect(warningBadge.className).not.toContain('bg-yellow-500');
     expect(warningBadge.className).not.toContain('text-white');
-    expect(warningBadge.className).toContain('bg-amber-100');
-    expect(warningBadge.className).toContain('text-amber-900');
-    expect(warningBadge.className).toContain('dark:bg-amber-950');
-    expect(warningBadge.className).toContain('dark:text-amber-200');
+    expect(warningBadge.className).toContain('bg-warning-surface');
+    expect(warningBadge.className).toContain('text-warning');
+    expect(warningBadge.className).toContain('border-warning-border');
 
     const infoBadge = screen.getByText('1 info');
     expect(infoBadge.className).not.toContain('bg-blue-500');
@@ -154,8 +153,8 @@ describe('AlertsBanner', () => {
 
     rerender(<AlertsBanner alerts={[{ severity: 'warning' }]} />);
     const warningBanner = screen.getByRole('alert');
-    expect(warningBanner.className).toContain('dark:bg-amber-950/60');
-    expect(warningBanner.className).toContain('dark:border-amber-800');
+    expect(warningBanner.className).toContain('bg-warning-surface');
+    expect(warningBanner.className).toContain('border-warning-border');
 
     rerender(<AlertsBanner alerts={[{ severity: 'info' }]} />);
     const infoBanner = screen.getByRole('alert');

@@ -231,9 +231,8 @@ describe('AlertsPanel', () => {
 
     const warningBadge = screen.getByText('Warning');
     expect(warningBadge.className).not.toContain('bg-yellow-500');
-    expect(warningBadge.className).toContain('bg-amber-100');
-    expect(warningBadge.className).toContain('text-amber-900');
-    expect(warningBadge.className).toContain('dark:bg-amber-950');
-    expect(warningBadge.className).toContain('dark:text-amber-200');
+    expect(warningBadge.className).toContain('bg-warning-surface');
+    expect(warningBadge.className).toContain('text-warning');
+    expect(warningBadge.className).toContain('border-warning-border');
   });
 });

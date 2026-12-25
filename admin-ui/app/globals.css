@@ -86,3 +86,20 @@ body {
   color: hsl(var(--foreground));
   transition: background-color 0.3s ease, color 0.3s ease;
 }
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --color-success: hsl(var(--success));
+  --color-success-foreground: hsl(var(--success-foreground));
+  --color-success-surface: hsl(var(--success-surface));
+  --color-success-border: hsl(var(--success-border));
+  --color-warning: hsl(var(--warning));
+  --color-warning-foreground: hsl(var(--warning-foreground));
+  --color-warning-surface: hsl(var(--warning-surface));
+  --color-warning-border: hsl(var(--warning-border));
+  --color-uncertain: hsl(var(--uncertain));
+  --color-uncertain-foreground: hsl(var(--uncertain-foreground));
+  --color-uncertain-surface: hsl(var(--uncertain-surface));
+  --color-uncertain-border: hsl(var(--uncertain-border));
+}

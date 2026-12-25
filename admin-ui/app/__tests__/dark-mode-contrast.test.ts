@@ -164,4 +164,26 @@ describe('dark mode contrast tokens', () => {
     const tokens = parseDarkThemeTokens();
     expect(tokens).toMatchSnapshot();
   });
+
+  it('binds Tailwind v4 dark variant to .dark class and exposes semantic theme tokens', () => {
+    const css = readFileSync(path.join(process.cwd(), 'app/globals.css'), 'utf-8');
+    expect(css).toMatch(/@custom-variant\s+dark\s+\(&:where\(\.dark,\s*\.dark\s*\*\)\);/);
+    expect(css).toContain('@theme inline');
+    for (const token of [
+      '--color-success',
+      '--color-success-foreground',
+      '--color-success-surface',
+      '--color-success-border',
+      '--color-warning',
+      '--color-warning-foreground',
+      '--color-warning-surface',
+      '--color-warning-border',
+      '--color-uncertain',
+      '--color-uncertain-foreground',
+      '--color-uncertain-surface',
+      '--color-uncertain-border',
+    ]) {
+      expect(css, `Missing Tailwind v4 theme mapping ${token}`).toContain(`${token}:`);
+    }
+  });
 });

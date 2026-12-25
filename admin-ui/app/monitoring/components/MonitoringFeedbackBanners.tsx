@@ -28,22 +28,22 @@ export default function MonitoringFeedbackBanners({
       {error ? (
         <Alert
           variant="destructive"
-          className="mb-6 dark:border-red-800 dark:bg-red-950/60 dark:text-red-200 dark:[&>svg]:text-red-300"
+          className="mb-6 border-red-200 bg-red-50 text-red-900 [&>svg]:text-red-700 dark:border-red-800 dark:bg-red-950/60 dark:text-red-200 dark:[&>svg]:text-red-300"
         >
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       ) : null}
 
       {success ? (
-        <Alert className="mb-6 border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200">
-          <AlertDescription className="text-emerald-900 dark:text-emerald-200">{success}</AlertDescription>
+        <Alert className="mb-6 border-success-border bg-success-surface text-success">
+          <AlertDescription className="text-success">{success}</AlertDescription>
         </Alert>
       ) : null}
 
       {activeAlertsCount > 0 ? (
         <Alert
           variant="destructive"
-          className="mb-6 dark:border-red-800 dark:bg-red-950/60 dark:text-red-200 dark:[&>svg]:text-red-300"
+          className="mb-6 border-red-200 bg-red-50 text-red-900 [&>svg]:text-red-700 dark:border-red-800 dark:bg-red-950/60 dark:text-red-200 dark:[&>svg]:text-red-300"
         >
           <AlertTriangle className="h-4 w-4" />
           <AlertDescription>

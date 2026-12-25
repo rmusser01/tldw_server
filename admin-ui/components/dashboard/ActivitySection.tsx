@@ -73,7 +73,7 @@ const getHealthBadge = (status: DashboardHealthStatus) => {
       return (
         <Badge
           variant="outline"
-          className="border-emerald-300 bg-emerald-100 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-200"
+          className="border-success-border bg-success-surface text-success"
           role="status"
         >
           Healthy
@@ -83,7 +83,7 @@ const getHealthBadge = (status: DashboardHealthStatus) => {
       return (
         <Badge
           variant="outline"
-          className="border-amber-300 bg-amber-100 text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200"
+          className="border-warning-border bg-warning-surface text-warning"
           role="status"
         >
           Degraded
@@ -92,7 +92,15 @@ const getHealthBadge = (status: DashboardHealthStatus) => {
     case 'down':
       return <Badge variant="destructive" role="status">Down</Badge>;
     default:
-      return <Badge variant="secondary" role="status">Unknown</Badge>;
+      return (
+        <Badge
+          variant="outline"
+          className="border-uncertain-border bg-uncertain-surface text-uncertain"
+          role="status"
+        >
+          Unknown
+        </Badge>
+      );
   }
 };
 
@@ -216,7 +224,10 @@ export const ActivitySection = ({
             className="text-xs"
             title={hasCostData ? 'Toggle cost overlay' : 'Cost time-series not available'}
           >
-            <DollarSign className="h-3 w-3 mr-1.5 text-emerald-700 dark:text-emerald-400" />
+            <DollarSign
+              className={showCost ? 'h-3 w-3 mr-1.5' : 'h-3 w-3 mr-1.5 text-emerald-700 dark:text-emerald-400'}
+              aria-hidden="true"
+            />
             Cost
           </Button>
         </div>

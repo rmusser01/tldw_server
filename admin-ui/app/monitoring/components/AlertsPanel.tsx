@@ -47,7 +47,7 @@ const getSeverityBadge = (severity: string) => {
       return (
         <Badge
           variant="outline"
-          className="border-amber-300 bg-amber-100 text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200"
+          className="border-warning-border bg-warning-surface text-warning"
         >
           Warning
         </Badge>

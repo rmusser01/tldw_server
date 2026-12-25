@@ -220,7 +220,7 @@ describe('ActivitySection', () => {
     }
   });
 
-  it('uses WCAG AA light and dark contrast classes on healthy and degraded subsystem badges', () => {
+  it('uses semantic WCAG AA status token classes on healthy, degraded, and unknown subsystem badges', () => {
     const systemHealth: DashboardSystemHealth = {
       api: { status: 'healthy', checkedAt: '2026-02-17T10:00:00.000Z' },
       database: { status: 'degraded', checkedAt: '2026-02-17T10:00:01.000Z' },
@@ -235,7 +235,10 @@ describe('ActivitySection', () => {
 
     render(
       <ActivitySection
-        activityChartData={activityData}
+        activityChartData={[
+          { name: 'Mon', requests: 1200, users: 120, costUsd: 12.5 },
+          { name: 'Tue', requests: 1400, users: 136, costUsd: 15.0 },
+        ]}
         systemHealth={systemHealth}
         activityRange="7d"
         onActivityRangeChange={vi.fn()}
@@ -245,17 +248,31 @@ describe('ActivitySection', () => {
     const healthyBadges = screen.getAllByText('Healthy');
     for (const badge of healthyBadges) {
       expect(badge.className).not.toContain('bg-green-500');
-      expect(badge.className).toContain('bg-emerald-100');
-      expect(badge.className).toContain('text-emerald-900');
-      expect(badge.className).toContain('dark:bg-emerald-950');
-      expect(badge.className).toContain('dark:text-emerald-200');
+      expect(badge.className).toContain('bg-success-surface');
+      expect(badge.className).toContain('text-success');
+      expect(badge.className).toContain('border-success-border');
     }
 
     const degradedBadge = screen.getByText('Degraded');
     expect(degradedBadge.className).not.toContain('bg-yellow-500');
-    expect(degradedBadge.className).toContain('bg-amber-100');
-    expect(degradedBadge.className).toContain('text-amber-900');
-    expect(degradedBadge.className).toContain('dark:bg-amber-950');
-    expect(degradedBadge.className).toContain('dark:text-amber-200');
+    expect(degradedBadge.className).toContain('bg-warning-surface');
+    expect(degradedBadge.className).toContain('text-warning');
+    expect(degradedBadge.className).toContain('border-warning-border');
+
+    const unknownBadge = screen.getByText('Unknown');
+    expect(unknownBadge.className).toContain('bg-uncertain-surface');
+    expect(unknownBadge.className).toContain('text-uncertain');
+    expect(unknownBadge.className).toContain('border-uncertain-border');
+
+    const costButton = screen.getByRole('button', { name: /Cost/i });
+    const costIconBefore = costButton.querySelector('svg');
+    expect(costIconBefore?.getAttribute('class')).toContain('text-emerald-700');
+    expect(costIconBefore?.getAttribute('class')).toContain('dark:text-emerald-400');
+
+    fireEvent.click(costButton);
+    expect(costButton.getAttribute('aria-pressed')).toBe('true');
+    const costIconAfter = costButton.querySelector('svg');
+    expect(costIconAfter?.getAttribute('class')).not.toContain('text-emerald-700');
+    expect(costIconAfter?.getAttribute('class')).not.toContain('dark:text-emerald-400');
   });
 });

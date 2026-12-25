@@ -87,9 +87,9 @@ const getAlertToneClasses = (critical: number, warning: number) => {
   }
   if (warning > 0) {
     return {
-      container: 'border-amber-200 bg-amber-50 dark:border-amber-800 dark:bg-amber-950/60',
-      icon: 'text-amber-700 dark:text-amber-300',
-      description: 'text-amber-900 dark:text-amber-200',
+      container: 'border-warning-border bg-warning-surface',
+      icon: 'text-warning',
+      description: 'text-warning',
     };
   }
   return {
@@ -117,7 +117,7 @@ export const AlertsBanner = ({ alerts, acknowledging, onAcknowledgeAll }: Alerts
           </Badge>
           <Badge
             variant="outline"
-            className="border-amber-300 bg-amber-100 text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200"
+            className="border-warning-border bg-warning-surface text-warning"
           >
             {summary.warning} warning
           </Badge>
