@@ -329,8 +329,8 @@ function OrganizationsPageContent() {
     }
   };
 
-  async function deleteOrganizations(targets: Organization[]) {
-    const result = await deletion.remove(targets);
+  async function deleteOrganizations(targets: Organization[], bulk = false) {
+    const result = await deletion.remove(targets, undefined, { bulk });
     if (!result) return;
     setDeleteFailures(result.failed.map(failure => failure.message));
     setSelectedOrgIds(previous => {
@@ -597,8 +597,8 @@ function OrganizationsPageContent() {
                       <Button
                         variant="outline"
                         size="sm"
-                        onClick={() => deleteOrganizations(organizations.filter(org => selectedOrgIds.has(org.id)))}
-                        loading={deletion.busy}
+                        onClick={() => deleteOrganizations(organizations.filter(org => selectedOrgIds.has(org.id)), true)}
+                        loading={deletion.deletingBulk}
                         loadingText="Deleting..."
                         disabled={deletion.busy}
                       >

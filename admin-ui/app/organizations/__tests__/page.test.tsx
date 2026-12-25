@@ -255,4 +255,88 @@ describe('OrganizationsPage critical CRUD controls', () => {
     await waitFor(() => expect(apiMock.deleteOrganization.mock.calls).toEqual([['1'], ['2'], ['2']]));
     expect(confirmMock).not.toHaveBeenCalled();
   });
+
+  it('falls back to trimmed name or org-<id> for typed confirmation when slug is blank', async () => {
+    const user = userEvent.setup();
+    apiMock.getOrganizationsPage.mockResolvedValue({
+      items: [
+        { id: 7, name: '  Fallback Org  ', slug: '   ', created_at: '2026-01-10T00:00:00Z' },
+        { id: 8, name: '   ', slug: '', created_at: '2026-01-11T00:00:00Z' },
+      ],
+      total: 2,
+    });
+
+    render(<OrganizationsPage />);
+
+    const fallbackRow = (await screen.findByText('Fallback Org')).closest('tr') as HTMLElement;
+    await user.click(within(fallbackRow).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => {
+      expect(privilegedActionMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ requiredConfirmationText: 'Fallback Org' })
+      );
+    });
+
+    const idOnlyRow = screen.getByText('8').closest('tr') as HTMLElement;
+    await user.click(within(idOnlyRow).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => {
+      expect(privilegedActionMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ requiredConfirmationText: 'org-8' })
+      );
+    });
+  });
+
+  it('does not spin the bulk Delete button during a single-row delete dialog or request', async () => {
+    const user = userEvent.setup();
+    let approveDialog!: (value: { reason: string; adminPassword: string } | null) => void;
+    let resolveDelete!: () => void;
+    apiMock.getOrganizationsPage.mockResolvedValue({
+      items: [
+        { id: 1, name: 'Acme Inc', slug: 'acme-inc', created_at: '2026-01-10T00:00:00Z' },
+        { id: 2, name: 'Beta Corp', slug: 'beta-corp', created_at: '2026-01-11T00:00:00Z' },
+      ],
+      total: 2,
+    });
+    privilegedActionMock.mockReturnValueOnce(
+      new Promise<{ reason: string; adminPassword: string } | null>((resolve) => {
+        approveDialog = resolve;
+      })
+    );
+    apiMock.deleteOrganization.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        resolveDelete = resolve;
+      })
+    );
+
+    render(<OrganizationsPage />);
+
+    const acmeRow = (await screen.findByText('Acme Inc')).closest('tr') as HTMLElement;
+    const betaRow = screen.getByText('Beta Corp').closest('tr') as HTMLElement;
+    await user.click(screen.getByRole('checkbox', { name: 'Select organization Acme Inc' }));
+
+    const getBulkDeleteButton = () =>
+      screen.getAllByRole('button', { name: 'Delete', exact: true }).find((item) => !item.closest('tr'))!;
+
+    await user.click(within(betaRow).getByRole('button', { name: 'Delete' }));
+
+    // While confirmation dialog is open, bulk Delete is disabled but not spinning
+    const bulkDuringDialog = getBulkDeleteButton();
+    expect(bulkDuringDialog).toBeDisabled();
+    expect(bulkDuringDialog.getAttribute('data-loading')).toBeNull();
+    expect(bulkDuringDialog.textContent).not.toContain('Deleting...');
+
+    // While single-row delete is in flight, only Beta's row spins; bulk Delete stays non-loading
+    approveDialog({ reason: 'single delete', adminPassword: '' });
+    await waitFor(() => {
+      expect(within(betaRow).getByText('Deleting...')).toBeInTheDocument();
+    });
+    const bulkDuringRequest = getBulkDeleteButton();
+    expect(bulkDuringRequest).toBeDisabled();
+    expect(bulkDuringRequest.getAttribute('data-loading')).toBeNull();
+    expect(within(acmeRow).queryByText('Deleting...')).toBeNull();
+
+    resolveDelete();
+    await waitFor(() => {
+      expect(within(betaRow).queryByText('Deleting...')).toBeNull();
+    });
+  });
 });

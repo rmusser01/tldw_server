@@ -4,7 +4,7 @@ import { renderToString } from 'react-dom/server';
 import { hydrateRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { ResponsiveLayout } from './ResponsiveLayout';
+import { ResponsiveLayout, resetCollapsedNavSectionsForTest } from './ResponsiveLayout';
 
 let mockPathname = '/';
 const isSingleUserModeMock = vi.hoisted(() => vi.fn(() => false));
@@ -76,6 +76,7 @@ afterEach(() => {
   mockPathname = '/';
   isSingleUserModeMock.mockReturnValue(false);
   localStorage.clear();
+  resetCollapsedNavSectionsForTest();
 });
 
 beforeEach(() => {
@@ -439,5 +440,44 @@ describe('ResponsiveLayout mobile navigation', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /quick jump/i }));
     expect(screen.getByRole('combobox', { name: 'Search pages' })).toBeInTheDocument();
+  });
+
+  it('toggles nav sections in memory when localStorage.setItem throws QuotaExceededError while getItem succeeds', () => {
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Quota exceeded', 'QuotaExceededError');
+    });
+
+    try {
+      render(
+        <ResponsiveLayout>
+          <div>Page content</div>
+        </ResponsiveLayout>
+      );
+
+      const integrationsToggle = screen.getByRole('button', { name: 'Integrations' });
+      expect(integrationsToggle.getAttribute('aria-expanded')).toBe('false');
+      expect(screen.queryByRole('link', { name: 'Webhooks' })).toBeNull();
+
+      fireEvent.click(integrationsToggle);
+      expect(integrationsToggle.getAttribute('aria-expanded')).toBe('true');
+      expect(screen.getByRole('link', { name: 'Webhooks' })).toBeInTheDocument();
+
+      fireEvent.click(integrationsToggle);
+      expect(integrationsToggle.getAttribute('aria-expanded')).toBe('false');
+      expect(screen.queryByRole('link', { name: 'Webhooks' })).toBeNull();
+
+      // Re-expand in memory, then fire a storage event to resume reading from localStorage
+      fireEvent.click(integrationsToggle);
+      expect(integrationsToggle.getAttribute('aria-expanded')).toBe('true');
+
+      setItemSpy.mockRestore();
+      localStorage.setItem('admin_nav_collapsed_v1', JSON.stringify({ Integrations: true }));
+      act(() => {
+        window.dispatchEvent(new StorageEvent('storage', { key: 'admin_nav_collapsed_v1' }));
+      });
+      expect(integrationsToggle.getAttribute('aria-expanded')).toBe('false');
+    } finally {
+      setItemSpy.mockRestore();
+    }
   });
 });

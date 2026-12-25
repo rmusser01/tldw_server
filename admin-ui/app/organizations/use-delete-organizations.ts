@@ -14,16 +14,19 @@ export function useDeleteOrganizations() {
   const mounted = useRef(false);
   const [busy, setBusy] = useState(false);
   const [deletingIds, setDeletingIds] = useState<ReadonlySet<number>>(() => new Set());
+  const [deletingBulk, setDeletingBulk] = useState(false);
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
 
-  async function remove(targets: Target[], valid = () => true) {
+  async function remove(targets: Target[], valid = () => true, options?: { bulk?: boolean }) {
     if (locked.current || !targets.length) return;
     locked.current = true;
     setBusy(true);
     try {
+      const singleTargetConfirmation =
+        targets[0].slug?.trim() || targets[0].name?.trim() || `org-${targets[0].id}`;
       const approved = await promptPrivilegedAction({
         title: targets.length === 1 ? 'Delete organization' : 'Delete organizations',
         message: `Permanently delete ${targets.map(label).join(', ')}? Members will lose access.`,
@@ -31,9 +34,10 @@ export function useDeleteOrganizations() {
         confirmVariant: 'destructive',
         requirePassword: false,
         requiredConfirmationText:
-          targets.length === 1 ? targets[0].slug : `DELETE ${targets.length} ORGANIZATIONS`,
+          targets.length === 1 ? singleTargetConfirmation : `DELETE ${targets.length} ORGANIZATIONS`,
       });
       if (!approved || !mounted.current || !valid()) return;
+      setDeletingBulk(Boolean(options?.bulk));
       setDeletingIds(new Set(targets.map((target) => target.id)));
       const outcomes = await Promise.allSettled(targets.map(target => api.deleteOrganization(String(target.id))));
       if (!mounted.current || !valid()) return;
@@ -49,9 +53,10 @@ export function useDeleteOrganizations() {
       locked.current = false;
       if (mounted.current) {
         setBusy(false);
+        setDeletingBulk(false);
         setDeletingIds(new Set());
       }
     }
   }
-  return { remove, busy, deletingIds };
+  return { remove, busy, deletingIds, deletingBulk };
 }

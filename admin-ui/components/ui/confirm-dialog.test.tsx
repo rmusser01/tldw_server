@@ -157,6 +157,10 @@ describe('useConfirm', () => {
     const confirmBtn = screen.getByRole('button', { name: 'Purge' });
     expect(confirmBtn.className).not.toContain('bg-primary');
     expect(confirmBtn.className).toContain('amber');
+    expect(confirmBtn.className).not.toContain('shadow-md');
+    expect(confirmBtn.className).not.toContain('hover:shadow-lg');
+    expect(confirmBtn.className).toContain('dark:text-amber-950');
+    expect(confirmBtn.className).not.toContain('slate-950');
 
     fireEvent.click(confirmBtn);
     await waitFor(() => {

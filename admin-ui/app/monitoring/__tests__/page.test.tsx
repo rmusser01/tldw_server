@@ -653,7 +653,7 @@ describe('MonitoringPage', () => {
     });
   });
 
-  it('renders Alerts before Alert Rules, wraps alert diagnostics with snooze aria-label, omits dead CTA, and uses destructive token for Queue Depth', async () => {
+  it('renders Alerts before Alert Rules, wraps alert diagnostics with snooze aria-label, omits dead CTA, and uses chart-5 token for Queue Depth', async () => {
     const longDiagnosticMessage =
       'Database connection pool exhausted while draining background ingestion workers on primary replica shard 04';
     apiMock.getAlerts.mockResolvedValue([
@@ -687,6 +687,6 @@ describe('MonitoringPage', () => {
     ).toBeNull();
 
     const queueDepthLine = screen.getByTestId('chart-line-queueDepth');
-    expect(queueDepthLine.getAttribute('data-stroke')).toBe('hsl(var(--destructive))');
+    expect(queueDepthLine.getAttribute('data-stroke')).toBe('hsl(var(--chart-5))');
   });
 });

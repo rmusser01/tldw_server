@@ -49,7 +49,7 @@ export function CommandPalette({ open, onOpenChange, items }: CommandPaletteProp
 
   useEffect(() => {
     const handleGlobalKeyDown = (event: globalThis.KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'k') {
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         handleOpenChange(!open);
       }
@@ -134,7 +134,7 @@ export function CommandPalette({ open, onOpenChange, items }: CommandPaletteProp
           <DialogDescription>Search and jump to an admin page</DialogDescription>
         </DialogHeader>
 
-        <div className="flex items-center border-b px-3 py-2.5 pr-10">
+        <div className="flex items-center border-b px-3 py-2.5 pr-10 focus-within:ring-2 focus-within:ring-ring focus-within:ring-inset">
           <Search className="mr-2 h-4 w-4 flex-shrink-0 text-muted-foreground" aria-hidden="true" />
           <Input
             role="combobox"

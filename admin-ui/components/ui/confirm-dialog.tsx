@@ -19,7 +19,7 @@ type ConfirmVariant = 'danger' | 'warning' | 'default';
 type ButtonVariant = NonNullable<ButtonProps['variant']>;
 
 const WARNING_BUTTON_CLASS =
-  'border-amber-700 bg-amber-700 text-white hover:bg-amber-800 hover:text-white shadow-md hover:shadow-lg dark:border-amber-400 dark:bg-amber-500 dark:text-slate-950 dark:hover:bg-amber-400 dark:hover:text-slate-950';
+  'border-amber-700 bg-amber-700 text-white hover:bg-amber-800 hover:text-white dark:border-amber-400 dark:bg-amber-500 dark:text-amber-950 dark:hover:bg-amber-400 dark:hover:text-amber-950';
 
 export interface ConfirmOptions {
   title: string;

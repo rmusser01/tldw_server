@@ -136,4 +136,23 @@ describe('CommandPalette', () => {
 
     expect(screen.queryByRole('combobox', { name: 'Search pages' })).toBeNull();
   });
+
+  it('ignores Meta+Shift+K and Ctrl+Shift+K and indicates keyboard focus on the search wrapper', () => {
+    render(<ControlledPalette />);
+
+    fireEvent.keyDown(window, { key: 'k', metaKey: true, shiftKey: true });
+    expect(screen.queryByRole('combobox', { name: 'Search pages' })).toBeNull();
+
+    fireEvent.keyDown(window, { key: 'K', ctrlKey: true, shiftKey: true });
+    expect(screen.queryByRole('combobox', { name: 'Search pages' })).toBeNull();
+
+    fireEvent.keyDown(window, { key: 'k', metaKey: true });
+    const input = screen.getByRole('combobox', { name: 'Search pages' });
+    const wrapper = input.parentElement;
+    expect(wrapper?.className).toContain('focus-within:ring-2');
+    expect(wrapper?.className).toContain('focus-within:ring-ring');
+
+    fireEvent.keyDown(window, { key: 'k', metaKey: true, shiftKey: true });
+    expect(screen.getByRole('combobox', { name: 'Search pages' })).toBeInTheDocument();
+  });
 });

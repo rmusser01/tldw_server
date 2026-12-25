@@ -69,6 +69,14 @@ const navCollapsedListeners = new Set<() => void>();
 let cachedNavCollapsedRaw: string | null = null;
 let cachedNavCollapsedSnapshot: Record<string, boolean> = EMPTY_COLLAPSED_SECTIONS;
 let inMemoryNavCollapsedFallback: Record<string, boolean> | null = null;
+let useInMemoryNavCollapsedFallback = false;
+
+export function resetCollapsedNavSectionsForTest(): void {
+  cachedNavCollapsedRaw = null;
+  cachedNavCollapsedSnapshot = EMPTY_COLLAPSED_SECTIONS;
+  inMemoryNavCollapsedFallback = null;
+  useInMemoryNavCollapsedFallback = false;
+}
 
 function parseCollapsedNavSections(raw: string | null): Record<string, boolean> {
   if (!raw) return EMPTY_COLLAPSED_SECTIONS;
@@ -91,6 +99,9 @@ function parseCollapsedNavSections(raw: string | null): Record<string, boolean> 
 
 function getCollapsedNavSectionsSnapshot(): Record<string, boolean> {
   if (typeof window === 'undefined') return EMPTY_COLLAPSED_SECTIONS;
+  if (useInMemoryNavCollapsedFallback) {
+    return inMemoryNavCollapsedFallback ?? EMPTY_COLLAPSED_SECTIONS;
+  }
   try {
     const raw = window.localStorage.getItem(NAV_COLLAPSED_STORAGE_KEY);
     if (raw === cachedNavCollapsedRaw) {
@@ -118,6 +129,8 @@ function subscribeCollapsedNavSections(listener: () => void): () => void {
   }
   const handleStorage = (event: StorageEvent) => {
     if (event.key === null || event.key === NAV_COLLAPSED_STORAGE_KEY) {
+      useInMemoryNavCollapsedFallback = false;
+      inMemoryNavCollapsedFallback = null;
       listener();
     }
   };
@@ -136,9 +149,11 @@ function writeCollapsedNavSections(state: Record<string, boolean>): void {
     cachedNavCollapsedRaw = serialized;
     cachedNavCollapsedSnapshot = state;
     inMemoryNavCollapsedFallback = null;
+    useInMemoryNavCollapsedFallback = false;
   } catch {
     // Best-effort persistence: preserve toggle state in memory for current session.
     inMemoryNavCollapsedFallback = state;
+    useInMemoryNavCollapsedFallback = true;
   }
   navCollapsedListeners.forEach((listener) => listener());
 }
