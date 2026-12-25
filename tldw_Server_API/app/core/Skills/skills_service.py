@@ -1435,6 +1435,50 @@ class SkillsService:
             raise SkillValidationError("Supporting files exceed 5MB limit", field="supporting_files")
         return changes
 
+    def _validate_remaining_bundle_utf8(
+        self,
+        skill_dir: Path,
+        updates: dict[str, Optional[str]],
+        *,
+        replacing_skill_md: bool,
+    ) -> None:
+        """Fail closed before mutating disk or DB if any untouched bundle file is non-UTF-8."""
+        if not replacing_skill_md:
+            skill_file = self._skill_main_file(skill_dir)
+            try:
+                _read_regular_file_bytes_no_follow(skill_file).decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise SkillValidationError("SKILL.md is not valid UTF-8", field="content") from exc
+            except OSError as exc:
+                raise SkillStorageError(f"Failed to read SKILL.md before update: {exc}", path=str(skill_file)) from exc
+
+        for path in skill_dir.iterdir():
+            if path.name.lower() == "skill.md" or path.name in updates:
+                continue
+            if not SUPPORTING_FILE_NAME_PATTERN.fullmatch(path.name):
+                continue
+            try:
+                entry = path.lstat()
+            except OSError as exc:
+                raise SkillStorageError(
+                    f"Failed to inspect supporting file '{path.name}' before update: {exc}",
+                    path=str(path),
+                ) from exc
+            if stat.S_ISLNK(entry.st_mode) or not stat.S_ISREG(entry.st_mode):
+                continue
+            try:
+                _read_regular_file_bytes_no_follow(path).decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise SkillValidationError(
+                    f"Supporting file '{path.name}' is not valid UTF-8",
+                    field="supporting_files",
+                ) from exc
+            except OSError as exc:
+                raise SkillStorageError(
+                    f"Failed to read supporting file '{path.name}' before update: {exc}",
+                    path=str(path),
+                ) from exc
+
     def _parse_skill_file(self, skill_dir: Path) -> Optional[Any]:
         """Parse SKILL.md content without loading supporting files."""
         skill_file = self._skill_main_file(skill_dir)
@@ -1699,7 +1743,16 @@ class SkillsService:
             return False
         parsed = self._parse_skill_file(directory)
         if not parsed:
-            return False
+            # Deterministic UTF-8/frontmatter parse failures on unchanged files should not
+            # disable scan debouncing; only transient storage OSErrors retry un-debounced.
+            skill_file = self._skill_main_file(directory)
+            try:
+                _read_regular_file_bytes_no_follow(skill_file)
+            except FileNotFoundError:
+                return True
+            except OSError:
+                return False
+            return True
         data = self._registry_payload(name, directory, parsed)
         try:
             if existing is None:
@@ -1728,9 +1781,7 @@ class SkillsService:
         db = self._get_db()
         scope = self.user_id, db.owner_user_id, db.client_id, id(db), self.skills_dir, self._sync_interval
         task = shared_scan(scope, self._sync_registry, force)
-        _, cancellation = await self._await_task_completion(task)
-        if cancellation:
-            raise cancellation
+        await asyncio.shield(task)
 
     async def list_skills(
         self,
@@ -2170,6 +2221,12 @@ class SkillsService:
         normalized_supporting_files = (
             await asyncio.to_thread(self._validated_file_update, skill_dir, supporting_files)
             if supporting_files else {}
+        )
+        await asyncio.to_thread(
+            self._validate_remaining_bundle_utf8,
+            skill_dir,
+            normalized_supporting_files,
+            replacing_skill_md=(content is not None),
         )
         update_data: dict[str, Any] = {}
         touched_files: dict[Path, Optional[bytes]] = {}

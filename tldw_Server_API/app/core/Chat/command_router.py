@@ -678,11 +678,11 @@ async def _list_invocable_skills(ctx: CommandContext, filter_text: str | None = 
 
     user_id, base_path, db = await _resolve_skills_runtime(ctx)
     service = await asyncio.to_thread(SkillsService, user_id=user_id, base_path=base_path, db=db)
-    payload = await service.get_context_payload_async()
+    metadata_list = await service.list_skills(include_hidden=False, limit=10000)
     skills = [
-        skill
-        for skill in list(payload.get("available_skills") or [])
-        if isinstance(skill, dict) and str(skill.get("name") or "").strip()
+        item.to_dict()
+        for item in metadata_list
+        if str(getattr(item, "name", "") or "").strip()
     ]
     filtered = _filter_skills_for_query(skills, filter_text)
     return sorted(filtered, key=lambda skill: str(skill.get("name") or ""))

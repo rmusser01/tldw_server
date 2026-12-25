@@ -220,6 +220,15 @@ class ExternalFederationModule(BaseModule):
                 return await self._manager.refresh_discovery(server_id=server_id)
             finally:
                 self.invalidate_capability_caches()
+                try:
+                    from ..registry import get_module_registry
+
+                    await get_module_registry().refresh_module_registries(self.name)
+                except Exception as exc:  # noqa: BLE001 - best-effort index refresh after discovery cache invalidation
+                    logger.debug(
+                        "Skipping module registry refresh after external.tools.refresh ({})",
+                        type(exc).__name__,
+                    )
 
         if tool_name.startswith("ext."):
             return await self._manager.execute_virtual_tool(
