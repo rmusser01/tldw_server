@@ -252,6 +252,7 @@ describe('IncidentsPage Stage 3 workflows', () => {
     const user = userEvent.setup();
     render(<IncidentsPage />);
 
+    await user.click(await screen.findByText('Post-mortem'));
     const rootCause = await screen.findByTestId('incident-root-cause-inc-1');
     const impact = screen.getByTestId('incident-impact-inc-1');
 
@@ -306,6 +307,7 @@ describe('IncidentsPage Stage 3 workflows', () => {
     const user = userEvent.setup();
     render(<IncidentsPage />);
 
+    await user.click(await screen.findByText('Post-mortem'));
     const rootCause = await screen.findByTestId('incident-root-cause-inc-1');
     const impact = screen.getByTestId('incident-impact-inc-1');
 
@@ -356,8 +358,10 @@ describe('IncidentsPage Stage 3 workflows', () => {
       reload: reloadMock,
     });
 
+    const user = userEvent.setup();
     render(<IncidentsPage />);
 
+    await user.click(await screen.findByText('Post-mortem'));
     const rootCause = await screen.findByTestId('incident-root-cause-inc-2');
     const impact = screen.getByTestId('incident-impact-inc-2');
     const assigneeSelect = screen.getByTestId('incident-assigned-to-inc-2');
@@ -419,6 +423,7 @@ describe('IncidentsPage Stage 3 workflows', () => {
     const user = userEvent.setup();
     render(<IncidentsPage />);
 
+    await user.click(await screen.findByText('Post-mortem'));
     const rootCause = await screen.findByTestId('incident-root-cause-inc-2');
     const impact = screen.getByTestId('incident-impact-inc-2');
 
@@ -1026,11 +1031,13 @@ describe('IncidentsPage Stage 3 workflows', () => {
     render(<IncidentsPage />);
 
     await screen.findByText('Unsafe runbook test');
-    expect(screen.queryByRole('link', { name: 'Runbook' })).not.toBeInTheDocument();
+    expect(screen.queryAllByRole('link')).toHaveLength(0);
 
-    await user.type(screen.getByLabelText('Title'), 'Queue outage');
-    await user.type(screen.getByLabelText('Runbook URL (optional)'), 'javascript:alert(1)');
     await user.click(screen.getByRole('button', { name: 'Create Incident' }));
+    const dialog = screen.getByRole('dialog', { name: /create incident/i });
+    await user.type(within(dialog).getByLabelText('Title'), 'Queue outage');
+    await user.type(within(dialog).getByLabelText('Runbook URL (optional)'), 'javascript:alert(1)');
+    await user.click(within(dialog).getByRole('button', { name: 'Create Incident' }));
 
     await waitFor(() => {
       expect(toastErrorMock).toHaveBeenCalledWith('Runbook URL must start with http:// or https://');
@@ -1201,5 +1208,201 @@ describe('IncidentsPage Stage 3 workflows', () => {
     expect(failedOutcome).toBeInTheDocument();
     expect(failedOutcome?.textContent).toContain('Failed');
     expect(failedOutcome?.innerHTML).toContain('text-red-');
+  });
+
+  it('keeps Create Incident in a dialog, retains draft on close/reopen, and closes on create', async () => {
+    showWebhookIncident();
+    const user = userEvent.setup();
+    render(<IncidentsPage />);
+
+    expect(await screen.findByText('API gateway timeout')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: /create incident/i })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Title')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Summary')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Runbook URL (optional)')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Create Incident' }));
+    const dialog = screen.getByRole('dialog', { name: /create incident/i });
+    expect(within(dialog).getByLabelText('Title')).toBeInTheDocument();
+    expect(within(dialog).getByLabelText('Status')).toBeInTheDocument();
+    expect(within(dialog).getByLabelText('Severity')).toBeInTheDocument();
+    expect(within(dialog).getByLabelText('Summary')).toBeInTheDocument();
+    expect(within(dialog).getByLabelText('Tags')).toBeInTheDocument();
+    expect(within(dialog).getByLabelText('Runbook URL (optional)')).toBeInTheDocument();
+
+    await user.type(within(dialog).getByLabelText('Title'), 'Cache cluster failover');
+    await user.selectOptions(within(dialog).getByLabelText('Severity'), 'critical');
+    await user.type(within(dialog).getByLabelText('Summary'), 'Redis primary stepped down');
+    await user.type(within(dialog).getByLabelText('Tags'), 'cache, redis');
+    await user.type(
+      within(dialog).getByLabelText('Runbook URL (optional)'),
+      'https://wiki.example.com/runbooks/redis',
+    );
+
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog', { name: /create incident/i })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Create Incident' }));
+    const reopenedDialog = screen.getByRole('dialog', { name: /create incident/i });
+    expect((within(reopenedDialog).getByLabelText('Title') as HTMLInputElement).value)
+      .toBe('Cache cluster failover');
+    expect((within(reopenedDialog).getByLabelText('Severity') as HTMLSelectElement).value)
+      .toBe('critical');
+    expect((within(reopenedDialog).getByLabelText('Summary') as HTMLInputElement).value)
+      .toBe('Redis primary stepped down');
+
+    await user.click(within(reopenedDialog).getByRole('button', { name: 'Create Incident' }));
+
+    await waitFor(() => {
+      expect(apiMock.createIncident).toHaveBeenCalledWith({
+        title: 'Cache cluster failover',
+        status: 'open',
+        severity: 'critical',
+        summary: 'Redis primary stepped down',
+        tags: ['cache', 'redis'],
+        runbook_url: 'https://wiki.example.com/runbooks/redis',
+      });
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: /create incident/i })).not.toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Create Incident' }));
+    const freshDialog = screen.getByRole('dialog', { name: /create incident/i });
+    expect((within(freshDialog).getByLabelText('Title') as HTMLInputElement).value).toBe('');
+    expect((within(freshDialog).getByLabelText('Summary') as HTMLInputElement).value).toBe('');
+  });
+
+  it('collapses resolved incident post-mortems behind a Post-mortem disclosure toggle by default', async () => {
+    usePagedResourceMock.mockReturnValue({
+      items: [{
+        id: 'inc-resolved',
+        version: 1,
+        title: 'Worker backlog',
+        status: 'resolved',
+        severity: 'medium',
+        summary: 'Workers recovered after restart',
+        tags: ['workers'],
+        created_at: '2026-03-27T08:00:00Z',
+        updated_at: '2026-03-27T09:00:00Z',
+        resolved_at: '2026-03-27T09:00:00Z',
+        assigned_to_user_id: null,
+        assigned_to_label: null,
+        root_cause: 'Deadlock in worker pool',
+        impact: 'Delayed jobs for 8 minutes',
+        action_items: [],
+        timeline: [],
+      }],
+      total: 1,
+      loading: false,
+      error: '',
+      reload: reloadMock,
+    });
+
+    const user = userEvent.setup();
+    render(<IncidentsPage />);
+
+    const postmortem = await screen.findByTestId('incident-postmortem-inc-resolved');
+    expect(postmortem.tagName).toBe('DETAILS');
+    expect((postmortem as HTMLDetailsElement).open).toBe(false);
+
+    const toggle = within(postmortem).getByText('Post-mortem');
+    expect(toggle.tagName).toBe('SUMMARY');
+
+    await user.click(toggle);
+    expect((postmortem as HTMLDetailsElement).open).toBe(true);
+    expect((within(postmortem).getByTestId('incident-root-cause-inc-resolved') as HTMLTextAreaElement).value)
+      .toBe('Deadlock in worker pool');
+  });
+
+  it('renders a single canonical runbook link per incident card', async () => {
+    usePagedResourceMock.mockReturnValue({
+      items: [{
+        id: 'inc-rb-single',
+        version: 1,
+        title: 'Single runbook test',
+        status: 'investigating',
+        severity: 'high',
+        summary: 'Ensure runbook is not duplicated',
+        tags: ['infra'],
+        created_at: '2026-03-27T08:00:00Z',
+        updated_at: '2026-03-27T08:05:00Z',
+        resolved_at: null,
+        assigned_to_user_id: null,
+        assigned_to_label: null,
+        root_cause: null,
+        impact: null,
+        action_items: [],
+        timeline: [],
+        runbook_url: 'https://wiki.example.com/runbooks/single',
+      }],
+      total: 1,
+      loading: false,
+      error: '',
+      reload: reloadMock,
+    });
+
+    render(<IncidentsPage />);
+
+    await screen.findByText('Single runbook test');
+    const links = screen.getAllByRole('link');
+    expect(links).toHaveLength(1);
+    expect(screen.getByRole('link', { name: 'Runbook' })).toBe(links[0]);
+    expect(links[0].getAttribute('href')).toBe('https://wiki.example.com/runbooks/single');
+    expect(links[0].getAttribute('target')).toBe('_blank');
+    expect(links[0].getAttribute('rel')).toBe('noopener noreferrer');
+  });
+
+  it('uses descriptive action-item checkbox labels, confirms before deletion, and labels inline updates', async () => {
+    usePagedResourceMock.mockReturnValue({
+      items: [{
+        id: 'inc-a11y',
+        version: 1,
+        title: 'Search cluster degradation',
+        status: 'resolved',
+        severity: 'high',
+        summary: 'Search replicas fell behind',
+        tags: ['search'],
+        created_at: '2026-03-27T08:00:00Z',
+        updated_at: '2026-03-27T09:00:00Z',
+        resolved_at: '2026-03-27T09:00:00Z',
+        assigned_to_user_id: null,
+        assigned_to_label: null,
+        root_cause: 'Replica lag',
+        impact: 'Stale search results',
+        action_items: [
+          { id: 'ai_opaque_99', text: 'Add replica lag alert', done: false },
+        ],
+        timeline: [],
+      }],
+      total: 1,
+      loading: false,
+      error: '',
+      reload: reloadMock,
+    });
+
+    const user = userEvent.setup();
+    render(<IncidentsPage />);
+
+    const updateInput = await screen.findByLabelText('Add incident update');
+    expect(updateInput).toBeInTheDocument();
+
+    await user.click(screen.getByText('Post-mortem'));
+    const checkbox = screen.getByRole('checkbox');
+    const ariaLabel = checkbox.getAttribute('aria-label') ?? '';
+    expect(ariaLabel).toContain('Add replica lag alert');
+    expect(ariaLabel).not.toContain('ai_opaque_99');
+
+    confirmMock.mockResolvedValueOnce(false);
+    await user.click(screen.getByRole('button', { name: 'Remove' }));
+    expect(confirmMock).toHaveBeenCalledTimes(1);
+    expect(screen.getByDisplayValue('Add replica lag alert')).toBeInTheDocument();
+
+    confirmMock.mockResolvedValueOnce(true);
+    await user.click(screen.getByRole('button', { name: 'Remove' }));
+    expect(confirmMock).toHaveBeenCalledTimes(2);
+    await waitFor(() => {
+      expect(screen.queryByDisplayValue('Add replica lag alert')).not.toBeInTheDocument();
+    });
   });
 });

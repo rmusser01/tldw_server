@@ -17,6 +17,7 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
@@ -47,8 +48,8 @@ import {
 import { useUrlPagination } from '@/lib/use-url-state';
 import { usePagedResource } from '@/lib/use-paged-resource';
 import { useSensitiveNavigationGuard } from '@/lib/use-sensitive-navigation-guard';
-import type { IncidentItem } from '@/types/incidents';
-import { AlertTriangle, Bell, ExternalLink, Mail, RefreshCw, Trash2 } from 'lucide-react';
+import type { IncidentActionItem, IncidentItem } from '@/types/incidents';
+import { AlertTriangle, Bell, ExternalLink, Mail, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { ExportMenu } from '@/components/ui/export-menu';
 import { exportIncidents, ExportFormat } from '@/lib/export';
 import type {
@@ -152,6 +153,7 @@ function IncidentsPageContent() {
   const [tagFilterInput, setTagFilterInput] = useState('');
   const deferredTagFilter = useDeferredValue(tagFilterInput);
 
+  const [createDialogOpen, setCreateDialogOpen] = useState(false);
   const [title, setTitle] = useState('');
   const [status, setStatus] = useState<typeof STATUSES[number]>('open');
   const [severity, setSeverity] = useState<typeof SEVERITIES[number]>('medium');
@@ -357,9 +359,12 @@ function IncidentsPageContent() {
       });
       success('Incident created');
       setTitle('');
+      setStatus('open');
+      setSeverity('medium');
       setSummary('');
       setTags('');
       setRunbookUrl('');
+      setCreateDialogOpen(false);
       resetPagination();
       await reload();
     } catch (err: unknown) {
@@ -483,6 +488,20 @@ function IncidentsPageContent() {
     } finally {
       setIncidentUpdating(incident.id, false);
     }
+  };
+
+  const handleRemoveActionItem = async (incidentId: string, item: IncidentActionItem) => {
+    const label = item.text.trim();
+    const confirmed = await confirm({
+      title: 'Remove action item?',
+      message: label
+        ? `Remove "${label}" from this post-mortem?`
+        : 'Remove this action item from the post-mortem?',
+      confirmText: 'Remove',
+      variant: 'danger',
+    });
+    if (!confirmed) return;
+    setIncidentWorkflow((prev) => removeIncidentActionItem(prev, incidentId, item.id));
   };
 
   const handleDeleteIncident = async (incidentId: string) => {
@@ -787,6 +806,10 @@ function IncidentsPageContent() {
               <p className="text-muted-foreground">Track operational events and updates.</p>
             </div>
             <div className="flex flex-wrap gap-2">
+              <Button onClick={() => setCreateDialogOpen(true)}>
+                <Plus className="mr-2 h-4 w-4" aria-hidden="true" />
+                Create Incident
+              </Button>
               <ExportMenu
                 onExport={(format: ExportFormat) => exportIncidents(incidents, format)}
                 disabled={incidents.length === 0}
@@ -803,92 +826,6 @@ function IncidentsPageContent() {
               </Button>
             </div>
           </div>
-
-          <Card>
-            <CardHeader>
-              <CardTitle>Create Incident</CardTitle>
-              <CardDescription>Log a new operational event.</CardDescription>
-            </CardHeader>
-            <CardContent className="grid gap-4 md:grid-cols-2">
-              <div className="space-y-1 md:col-span-2">
-                <Label htmlFor="incident-title">Title</Label>
-                <Input
-                  id="incident-title"
-                  placeholder="Brief incident title"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                />
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor="incident-status">Status</Label>
-                <Select
-                  id="incident-status"
-                  value={status}
-                  onChange={(e) => setStatus(e.target.value as IncidentItem['status'])}
-                >
-                  {STATUSES.map((value) => (
-                    <option key={value} value={value}>
-                      {value}
-                    </option>
-                  ))}
-                </Select>
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor="incident-severity">Severity</Label>
-                <Select
-                  id="incident-severity"
-                  value={severity}
-                  onChange={(e) => setSeverity(e.target.value as IncidentItem['severity'])}
-                >
-                  {SEVERITIES.map((value) => (
-                    <option key={value} value={value}>
-                      {value}
-                    </option>
-                  ))}
-                </Select>
-              </div>
-              <div className="space-y-1 md:col-span-2">
-                <Label htmlFor="incident-summary">Summary</Label>
-                <Input
-                  id="incident-summary"
-                  placeholder="What happened?"
-                  value={summary}
-                  onChange={(e) => setSummary(e.target.value)}
-                />
-              </div>
-              <div className="space-y-1 md:col-span-2">
-                <Label htmlFor="incident-tags">Tags</Label>
-                <Input
-                  id="incident-tags"
-                  placeholder="comma separated"
-                  value={tags}
-                  onChange={(e) => setTags(e.target.value)}
-                />
-              </div>
-              <div className="space-y-1 md:col-span-2">
-                <Label htmlFor="incident-runbook-url">Runbook URL (optional)</Label>
-                <Input
-                  id="incident-runbook-url"
-                  type="url"
-                  placeholder="https://wiki.example.com/runbooks/..."
-                  value={runbookUrl}
-                  onChange={(e) => setRunbookUrl(e.target.value)}
-                />
-              </div>
-              <div>
-                <Button
-                  onClick={() => {
-                    void handleCreateIncident();
-                  }}
-                  disabled={creating}
-                  loading={creating}
-                  loadingText="Creating..."
-                >
-                  Create Incident
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
 
           <Card>
             <CardHeader>
@@ -1021,18 +958,15 @@ function IncidentsPageContent() {
                 const currentAssigneeLabel = currentAssigneeId
                   ? getAssigneeLabel(currentAssigneeId, workflowState.assignedToLabel)
                   : 'Unassigned';
+                const safeRunbookUrl = normalizeSafeRunbookUrl(
+                  workflowState.runbookUrl || incident.runbook_url,
+                );
                 return (
                   <Card key={incident.id}>
                   <CardHeader className="flex flex-col gap-2 md:flex-row md:items-start md:justify-between">
                     <div>
                       <CardTitle className="flex flex-wrap items-center gap-2">
                         {incident.title}
-                        {workflowState.runbookUrl && (
-                          <a href={workflowState.runbookUrl} target="_blank" rel="noopener noreferrer"
-                            className="text-primary hover:underline text-sm font-normal" title="Open runbook">
-                            <ExternalLink className="h-3.5 w-3.5 inline" />
-                          </a>
-                        )}
                         <Badge variant={displayStatus === 'resolved' ? 'secondary' : 'outline'}>
                           {displayStatus}
                         </Badge>
@@ -1111,11 +1045,11 @@ function IncidentsPageContent() {
                         </Badge>
                       ))}
                     </div>
-                    {normalizeSafeRunbookUrl(incident.runbook_url) && (
+                    {safeRunbookUrl && (
                       <div className="flex items-center gap-1 text-sm">
-                        <ExternalLink className="h-3.5 w-3.5 text-muted-foreground" />
+                        <ExternalLink className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
                         <a
-                          href={normalizeSafeRunbookUrl(incident.runbook_url) ?? undefined}
+                          href={safeRunbookUrl}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="text-primary hover:underline"
@@ -1189,11 +1123,14 @@ function IncidentsPageContent() {
                       </div>
                     </div>
                     {displayStatus === 'resolved' && (
-                      <div
-                        className="space-y-3 rounded-md border p-3"
+                      <details
+                        className="rounded-md border p-3"
                         data-testid={`incident-postmortem-${incident.id}`}
                       >
-                        <div className="text-sm font-medium">Post-mortem</div>
+                        <summary className="cursor-pointer select-none text-sm font-medium">
+                          Post-mortem
+                        </summary>
+                        <div className="mt-3 space-y-3">
                         <div className="grid gap-3 md:grid-cols-2">
                           <div className="space-y-1">
                             <Label htmlFor={`root-cause-${incident.id}`}>Root Cause</Label>
@@ -1251,45 +1188,51 @@ function IncidentsPageContent() {
                               No action items added yet.
                             </p>
                           ) : (
-                            workflowState.actionItems.map((item) => (
-                              <div key={item.id} className="grid gap-2 md:grid-cols-[auto_1fr_auto] md:items-center">
-                                <Checkbox
-                                  checked={item.done}
-                                  onCheckedChange={(checked) => {
-                                    setIncidentWorkflow((prev) =>
-                                      updateIncidentActionItem(prev, incident.id, item.id, {
-                                        done: Boolean(checked),
-                                      })
-                                    );
-                                  }}
-                                  aria-label={`Toggle action item ${item.id}`}
-                                />
-                                <Input
-                                  value={item.text}
-                                  onChange={(event) => {
-                                    setIncidentWorkflow((prev) =>
-                                      updateIncidentActionItem(prev, incident.id, item.id, {
-                                        text: event.target.value,
-                                      })
-                                    );
-                                  }}
-                                  placeholder="Describe follow-up action"
-                                  data-testid={`incident-action-item-${incident.id}-${item.id}`}
-                                />
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="sm"
-                                  onClick={() => {
-                                    setIncidentWorkflow((prev) =>
-                                      removeIncidentActionItem(prev, incident.id, item.id)
-                                    );
-                                  }}
-                                >
-                                  Remove
-                                </Button>
-                              </div>
-                            ))
+                            workflowState.actionItems.map((item, index) => {
+                              const actionItemText = item.text.trim();
+                              return (
+                                <div key={item.id} className="grid gap-2 md:grid-cols-[auto_1fr_auto] md:items-center">
+                                  <Checkbox
+                                    checked={item.done}
+                                    onCheckedChange={(checked) => {
+                                      setIncidentWorkflow((prev) =>
+                                        updateIncidentActionItem(prev, incident.id, item.id, {
+                                          done: Boolean(checked),
+                                        })
+                                      );
+                                    }}
+                                    aria-label={
+                                      actionItemText
+                                        ? `Complete action item: ${actionItemText}`
+                                        : `Complete action item ${index + 1}`
+                                    }
+                                  />
+                                  <Input
+                                    value={item.text}
+                                    onChange={(event) => {
+                                      setIncidentWorkflow((prev) =>
+                                        updateIncidentActionItem(prev, incident.id, item.id, {
+                                          text: event.target.value,
+                                        })
+                                      );
+                                    }}
+                                    placeholder="Describe follow-up action"
+                                    aria-label={`Action item ${index + 1} description`}
+                                    data-testid={`incident-action-item-${incident.id}-${item.id}`}
+                                  />
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => {
+                                      void handleRemoveActionItem(incident.id, item);
+                                    }}
+                                  >
+                                    Remove
+                                  </Button>
+                                </div>
+                              );
+                            })
                           )}
                         </div>
                         <div className="flex justify-end">
@@ -1305,10 +1248,12 @@ function IncidentsPageContent() {
                             Save Post-mortem
                           </Button>
                         </div>
-                      </div>
+                        </div>
+                      </details>
                     )}
                     <div className="grid gap-2 md:grid-cols-[1fr_auto]">
                       <Input
+                        aria-label="Add incident update"
                         placeholder="Add update..."
                         value={updateNotes[incident.id] || ''}
                         onChange={(e) =>
@@ -1355,6 +1300,113 @@ function IncidentsPageContent() {
             onPageChange={setPage}
             onPageSizeChange={setPageSize}
           />
+
+          {/* Create Incident Dialog */}
+          <Dialog
+            open={createDialogOpen}
+            onOpenChange={(open) => {
+              if (!creating) setCreateDialogOpen(open);
+            }}
+          >
+            <DialogContent className="sm:max-w-xl">
+              <DialogHeader>
+                <DialogTitle>Create Incident</DialogTitle>
+                <DialogDescription>Log a new operational event.</DialogDescription>
+              </DialogHeader>
+              <form
+                noValidate
+                className="grid gap-4 md:grid-cols-2"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void handleCreateIncident();
+                }}
+              >
+                <div className="space-y-1 md:col-span-2">
+                  <Label htmlFor="incident-title">Title</Label>
+                  <Input
+                    id="incident-title"
+                    placeholder="Brief incident title"
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="incident-status">Status</Label>
+                  <Select
+                    id="incident-status"
+                    value={status}
+                    onChange={(e) => setStatus(e.target.value as IncidentItem['status'])}
+                  >
+                    {STATUSES.map((value) => (
+                      <option key={value} value={value}>
+                        {value}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="incident-severity">Severity</Label>
+                  <Select
+                    id="incident-severity"
+                    value={severity}
+                    onChange={(e) => setSeverity(e.target.value as IncidentItem['severity'])}
+                  >
+                    {SEVERITIES.map((value) => (
+                      <option key={value} value={value}>
+                        {value}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+                <div className="space-y-1 md:col-span-2">
+                  <Label htmlFor="incident-summary">Summary</Label>
+                  <Input
+                    id="incident-summary"
+                    placeholder="What happened?"
+                    value={summary}
+                    onChange={(e) => setSummary(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1 md:col-span-2">
+                  <Label htmlFor="incident-tags">Tags</Label>
+                  <Input
+                    id="incident-tags"
+                    placeholder="comma separated"
+                    value={tags}
+                    onChange={(e) => setTags(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1 md:col-span-2">
+                  <Label htmlFor="incident-runbook-url">Runbook URL (optional)</Label>
+                  <Input
+                    id="incident-runbook-url"
+                    type="url"
+                    placeholder="https://wiki.example.com/runbooks/..."
+                    value={runbookUrl}
+                    onChange={(e) => setRunbookUrl(e.target.value)}
+                  />
+                </div>
+                <DialogFooter className="md:col-span-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setCreateDialogOpen(false)}
+                    disabled={creating}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="submit"
+                    disabled={creating}
+                    loading={creating}
+                    loadingText="Creating..."
+                  >
+                    Create Incident
+                  </Button>
+                </DialogFooter>
+              </form>
+            </DialogContent>
+          </Dialog>
 
           {/* Notify Stakeholders Dialog */}
           <Dialog open={!!notifyIncidentId} onOpenChange={(open) => { if (!open) closeNotifyDialog(); }}>
