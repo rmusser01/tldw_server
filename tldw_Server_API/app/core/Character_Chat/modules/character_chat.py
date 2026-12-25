@@ -1707,4 +1707,6 @@ def find_messages_in_conversation(
             exc,
             exc_info=True,
         )
+        if raise_on_error:
+            raise
         return []

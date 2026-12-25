@@ -1294,7 +1294,6 @@ def test_pooled_local_chat_isolates_cookies_and_reuses_client(
         )
 
     transport = httpx.MockTransport(handler)
-    orig_create = http_client.create_client
 
     def fake_create_client(**kwargs: Any) -> httpx.Client:
         client = httpx.Client(transport=transport)
@@ -1305,7 +1304,7 @@ def test_pooled_local_chat_isolates_cookies_and_reuses_client(
     monkeypatch.setattr(http_client, "_HTTPX_CLIENT_CACHE", {})
     monkeypatch.setattr(http_client, "_is_url_allowed", lambda *_args, **_kwargs: True)
     try:
-        for _ in range(3):
+        for _ in range(2):
             resp = local_adapters._chat_with_openai_compatible_local_server(
                 api_base_url="https://example.com/v1",
                 model_name="snapshot-model",
@@ -1313,13 +1312,67 @@ def test_pooled_local_chat_isolates_cookies_and_reuses_client(
                 http_fetcher=http_client.fetch,
             )
             assert resp["choices"][0]["message"]["content"] == "ok"
+        explicit_resp = http_client.fetch(
+            method="POST",
+            url="https://example.com/v1/chat/completions",
+            cookies={"explicit": "tenant-b"},
+            json={"model": "snapshot-model", "messages": []},
+        )
+        assert explicit_resp.status_code == 200
+        plain_resp = http_client.fetch(
+            method="POST",
+            url="https://example.com/v1/chat/completions",
+            json={"model": "snapshot-model", "messages": []},
+        )
+        assert plain_resp.status_code == 200
         assert len(created_clients) == 1
-        assert seen_cookies == [None, None, None]
+        assert seen_cookies == [None, None, "explicit=tenant-b", None]
         assert len(created_clients[0].cookies.jar) == 0
     finally:
         for client in created_clients:
             client.close()
-        monkeypatch.setattr(http_client, "create_client", orig_create)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_pooled_async_httpx_client_isolates_cookies_and_preserves_explicit_cookies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pooled httpx.AsyncClient drops Set-Cookie across callers while honoring explicit cookies= (#5242 C1)."""
+    import httpx
+    from tldw_Server_API.app.core import http_client
+
+    created_clients: list[httpx.AsyncClient] = []
+    seen_cookies: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_cookies.append(request.headers.get("cookie"))
+        headers = {"Set-Cookie": "session_id=tenant-a-secret; Path=/"} if len(seen_cookies) == 1 else {}
+        return httpx.Response(200, json={"ok": True}, headers=headers)
+
+    transport = httpx.MockTransport(handler)
+
+    def fake_create_async_client(**kwargs: Any) -> httpx.AsyncClient:
+        client = httpx.AsyncClient(transport=transport)
+        created_clients.append(client)
+        return client
+
+    monkeypatch.setattr(http_client, "create_async_client", fake_create_async_client)
+    monkeypatch.setattr(http_client, "_HTTPX_ASYNC_CLIENT_CACHE", {})
+    try:
+        c1 = http_client._get_httpx_async_client()
+        c2 = http_client._get_httpx_async_client()
+        assert c1 is c2
+        r1 = await c1.get("https://example.com/v1/models")
+        r2 = await c2.get("https://example.com/v1/models", cookies={"explicit": "tenant-b"})
+        r3 = await c1.get("https://example.com/v1/models")
+        assert (r1.status_code, r2.status_code, r3.status_code) == (200, 200, 200)
+        assert len(created_clients) == 1
+        assert seen_cookies == [None, "explicit=tenant-b", None]
+        assert len(created_clients[0].cookies.jar) == 0
+    finally:
+        for client in created_clients:
+            await client.aclose()
 
 
 @pytest.mark.unit
@@ -1327,19 +1380,43 @@ def test_local_adapter_class_patch_not_shadowed_by_prior_instance_patch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Undoing an instance patch on a singleton adapter must not shadow later class patches (#5242 I1)."""
+    from types import SimpleNamespace
+
     adapter = local_adapters.LocalLLMAdapter()
     with monkeypatch.context() as ctx:
         ctx.setattr(adapter, "http_fetcher", lambda **_kwargs: _OpenAICompatibleResponse())
+        ctx.setattr(adapter, "http_streamer", lambda **_kwargs: iter(()))
     assert adapter.__dict__.get("http_fetcher") is None
-    called: list[str] = []
+    assert adapter.__dict__.get("http_streamer") is None
 
     def class_fetcher(**_kwargs: Any) -> _OpenAICompatibleResponse:
-        called.append("class")
         return _OpenAICompatibleResponse()
 
+    def class_streamer(**_kwargs: Any) -> Any:
+        return iter(())
+
+    captured: list[dict[str, Any]] = []
+
+    def fake_handler(**kwargs: Any) -> Any:
+        captured.append(kwargs)
+        if kwargs.get("streaming"):
+            return iter(["data: [DONE]\n\n"])
+        return {"choices": [{"message": {"content": "ok"}}]}
+
+    trusted_endpoint = SimpleNamespace(
+        base_url="http://127.0.0.1:8080/v1",
+        scope=SimpleNamespace(matches=lambda _url: True),
+    )
     monkeypatch.setattr(local_adapters._LocalAdapterBase, "http_fetcher", staticmethod(class_fetcher))
-    resolved = adapter.__dict__.get("http_fetcher") or type(adapter).http_fetcher
-    assert resolved is class_fetcher
+    monkeypatch.setattr(local_adapters._LocalAdapterBase, "http_streamer", staticmethod(class_streamer))
+    monkeypatch.setattr(local_adapters, "resolve_trusted_provider_endpoint", lambda _name: trusted_endpoint)
+    monkeypatch.setattr(adapter, "_handler", fake_handler)
+
+    adapter.chat({"messages": [{"role": "user", "content": "hi"}], "model": "local-model"})
+    list(adapter.stream({"messages": [{"role": "user", "content": "hi"}], "model": "local-model"}))
+    assert len(captured) == 2
+    assert captured[0]["http_fetcher"] is class_fetcher
+    assert captured[1]["http_streamer"] is class_streamer
 
 
 @pytest.mark.unit

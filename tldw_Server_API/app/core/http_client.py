@@ -2628,16 +2628,13 @@ class _RejectAllCookiePolicy(http.cookiejar.DefaultCookiePolicy):
         return False
 
 
-_REJECT_ALL_COOKIE_POLICY = _RejectAllCookiePolicy()
-
-
 def _disable_pooled_client_cookies(client: Any) -> None:
     """Ensure pooled httpx clients never store or replay ambient cookies across requests/tenants."""
     cookies = getattr(client, "cookies", None)
     jar = getattr(cookies, "jar", None)
     set_policy = getattr(jar, "set_policy", None)
     if callable(set_policy):
-        set_policy(_REJECT_ALL_COOKIE_POLICY)
+        set_policy(_RejectAllCookiePolicy(netscape=False, rfc2965=False))
 
 
 def _get_httpx_async_client(
