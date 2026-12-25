@@ -345,10 +345,57 @@ async def test_cancelled_initiating_loop_retries_on_surviving_loop(monkeypatch: 
         result = await asyncio.wait_for(survivor, timeout=3)
     finally:
         release.set()
-    assert result in created
+    assert len(created) == 2
+    assert result is created[1]
     assert not result.closed.is_set()
-    if len(created) > 1:
-        await wait_for_gate(created[0].closed)
+    await wait_for_gate(created[0].closed)
+
+
+async def test_closed_owner_loop_pending_future_is_replaced(monkeypatch: pytest.MonkeyPatch) -> None:
+    stale: Future[Database] = Future()
+    closed_loop = asyncio.new_event_loop()
+    closed_loop.close()
+    deps._kanban_db_pending["kanban::1"] = stale
+    deps._kanban_db_pending_loops[stale] = closed_loop
+    fresh = Database()
+    monkeypatch.setattr(deps, "_create_kanban_db", lambda owner: fresh)
+
+    assert await asyncio.wait_for(get_db(1), timeout=2) is fresh
+
+
+async def test_executor_shutdown_cancelling_queued_work_returns_503_without_reopening(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    started, release = threading.Event(), threading.Event()
+    calls: list[int] = []
+
+    def create(owner: int) -> Database:
+        calls.append(owner)
+        if owner == 1:
+            started.set()
+            release.wait(5)
+        return Database()
+
+    monkeypatch.setattr(deps, "_create_kanban_db", create)
+    single_worker = ThreadPoolExecutor(max_workers=1)
+    monkeypatch.setattr(deps, "_get_kanban_executor", lambda: single_worker)
+    try:
+        blocker = asyncio.create_task(get_db(1))
+        await wait_for_gate(started)
+        queued = asyncio.create_task(get_db(2))
+        await asyncio.sleep(0.05)
+        single_worker.shutdown(wait=False, cancel_futures=True)
+        with pytest.raises(HTTPException) as error:
+            await asyncio.wait_for(queued, timeout=2)
+        assert error.value.status_code == 503
+        assert calls == [1]
+    finally:
+        release.set()
+        try:
+            await blocker
+        except Exception:
+            pass
+        single_worker.shutdown(wait=True)
 
 
 def test_close_kanban_db_ignores_object_without_close() -> None:

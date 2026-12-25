@@ -205,7 +205,8 @@ async def _is_instance_healthy(db_instance: KanbanDB) -> bool:
 async def _get_or_init_db_instance(user_id: int) -> KanbanDB:
     """Join the owner's probe or initialization without sharing request cancellation."""
     key = f"kanban::{user_id}"
-    while True:
+    running_loop = asyncio.get_running_loop()
+    for _ in range(3):
         created_pending = False
         with _kanban_db_lock:
             instance = _kanban_db_instances.get(key)
@@ -217,18 +218,19 @@ async def _get_or_init_db_instance(user_id: int) -> KanbanDB:
             ):
                 return instance
 
+            joined_generation = _kanban_db_generation[0]
             pending = _kanban_db_pending.get(key)
             owner_loop = _kanban_db_pending_loops.get(pending) if pending is not None else None
             if pending is None or pending.done() or (owner_loop is not None and owner_loop.is_closed()):
                 # The process-wide cache can be used from multiple event loops.
                 # Publish a concurrent future before starting any asynchronous work.
-                running_loop = asyncio.get_running_loop()
                 pending = asyncio.run_coroutine_threadsafe(
-                    _refresh_kanban_db(user_id, key, instance, _kanban_db_generation[0]),
+                    _refresh_kanban_db(user_id, key, instance, joined_generation),
                     running_loop,
                 )
                 _kanban_db_pending[key] = pending
                 _kanban_db_pending_loops[pending] = running_loop
+                owner_loop = running_loop
                 created_pending = True
 
         if created_pending:
@@ -254,8 +256,24 @@ async def _get_or_init_db_instance(user_id: int) -> KanbanDB:
                     if _kanban_db_pending.get(key) is pending:
                         del _kanban_db_pending[key]
                     _kanban_db_pending_loops.pop(pending, None)
-                continue
+                    generation_changed = _kanban_db_generation[0] != joined_generation
+                if generation_changed:
+                    raise HTTPException(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail="Kanban database cache closed",
+                    ) from None
+                if owner_loop is not running_loop:
+                    continue
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Kanban database initialization cancelled",
+                ) from None
             raise
+
+    raise HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="Kanban database initialization cancelled",
+    )
 
 
 def _close_kanban_db(instance: KanbanDB, key: str) -> None:
@@ -296,7 +314,7 @@ async def _refresh_kanban_db(user_id: int, cache_key: str, instance: KanbanDB | 
         work = _get_kanban_executor().submit(_create_kanban_db, user_id)
         try:
             db_instance = await asyncio.wait_for(asyncio.wrap_future(work), timeout=_KANBAN_INIT_TIMEOUT_SECS)
-        except (asyncio.TimeoutError, asyncio.CancelledError):
+        except asyncio.TimeoutError:
             # A running constructor cannot be cancelled by the executor.
             def dispose_late_result(done: Future[KanbanDB]) -> None:
                 if not done.cancelled() and done.exception() is None:
@@ -304,7 +322,22 @@ async def _refresh_kanban_db(user_id: int, cache_key: str, instance: KanbanDB | 
 
             work.add_done_callback(dispose_late_result)
             raise
+        except asyncio.CancelledError:
+            def dispose_late_result(done: Future[KanbanDB]) -> None:
+                if not done.cancelled() and done.exception() is None:
+                    _close_kanban_db(done.result(), cache_key)
+
+            work.add_done_callback(dispose_late_result)
+            current_task = asyncio.current_task()
+            if work.cancelled() and (current_task is None or current_task.cancelling() == 0):
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Kanban database cache closed",
+                ) from None
+            raise
         duration_ms = (time.perf_counter() - start) * 1000
+    except HTTPException:
+        raise
     except asyncio.TimeoutError as e:
         _record_init(_KANBAN_INIT_TIMEOUT_SECS * 1000, False, e)
         logger.error(f"Kanban DB initialization timed out for user {user_id}")
