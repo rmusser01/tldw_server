@@ -2599,6 +2599,32 @@ def test_revocation_finishes_a_purge_behind_a_long_publication_history(
     assert purge.fence_released()
 
 
+def test_revocation_finishes_a_purge_when_each_relay_step_is_slow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On an overloaded host a 100 ms pass ends before its first row, so repeating it never progresses."""
+
+    purge = _SignedPurge(tmp_path, monkeypatch)
+    runtime = purge.runtime
+    now = 0
+
+    def slow_clock() -> int:
+        nonlocal now
+        now += 60_000_000  # Every look at the clock costs 60 ms.
+        return now
+
+    monkeypatch.setattr(sync_service_module, "monotonic_ns", slow_clock)
+    monkeypatch.setattr(sync_service_module, "_SIGNED_PURGE_RESUME_SECONDS", 60)
+    assert purge.submit().state == "barrier_pending"
+    runtime.service.revoke_device(user_id="user-a", device_id="second")
+    assert purge.history_is_readable()
+
+    runtime.service.revoke_device(user_id="user-a", device_id="signer")
+
+    assert not purge.history_is_readable()
+    assert purge.fence_released()
+
+
 @pytest.mark.parametrize("trigger", ["acknowledgment", "replay", "confirmation"])
 def test_sync_writer_makes_signed_purge_cleanup_retryable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trigger: str,

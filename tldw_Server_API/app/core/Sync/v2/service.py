@@ -243,6 +243,7 @@ SYNC_KEY_RECOVERY_MAX_WRAPPED_KEY_BYTES = 64 * 1024
 _SERVER_ORIGIN_DEVICE_ID = "server-origin"
 # Longest an owner request keeps relaying old history so a signed purge can reach its barrier.
 _SIGNED_PURGE_RESUME_SECONDS = 5
+_RECOVERY_PASS_NS = 100_000_000
 _AUTHORITY_ENVELOPE_TAG_KEY = "authority_envelope_tag"
 # Recorded on a conflict the service settles itself, so that it can be told apart from a
 # reviewer's decision.
@@ -4535,9 +4536,10 @@ class SyncV2Service:
                 user_id=user_id, dataset_id=dataset_id, integrity_key_id=integrity_key_id, barrier=barrier,
             )
             deadline = monotonic_ns() + int(relay_seconds * 1_000_000_000)
+            pass_ns = _RECOVERY_PASS_NS
             while True:
                 recovery = self._coordinate_personal_context_recovery(
-                    dataset=dataset, user_id=user_id, after_server_cursor=None, enabled=True,
+                    dataset=dataset, user_id=user_id, after_server_cursor=None, enabled=True, wall_time_ns=pass_ns,
                 )
                 relayed = canonical.current_signed_purge_barrier(
                     barrier.profile_id, purge_generation=barrier.purge_generation,
@@ -4556,6 +4558,8 @@ class SyncV2Service:
                     )
                     raise SyncStoreError("personal_context_purge_retention_pending")
                 sleep(0.01)  # Another request may briefly own the relay lease.
+                # On a slow host a short pass can end before its first row, and repeating it never progresses.
+                pass_ns = max(deadline - monotonic_ns(), _RECOVERY_PASS_NS)
             # An attempt that cannot succeed must not hold the claim a concurrent one needs.
             if not self.store.db._signed_personal_context_purge_ready(
                 user_id=user_id, dataset_id=dataset_id, barrier=relayed,
@@ -11437,6 +11441,7 @@ class SyncV2Service:
         user_id: str,
         after_server_cursor: int | None,
         enabled: bool,
+        wall_time_ns: int = _RECOVERY_PASS_NS,
     ) -> _PersonalContextRecoveryBudget:
         """Run every PC pull mode under one absolute deadline and row budget."""
 
@@ -11447,7 +11452,7 @@ class SyncV2Service:
                 clock_ns=self._recovery_now_ns,
             )
         budget = _PersonalContextRecoveryBudget(
-            deadline_ns=self._recovery_now_ns() + 100_000_000,
+            deadline_ns=self._recovery_now_ns() + wall_time_ns,
             remaining_rows=100,
             clock_ns=self._recovery_now_ns,
         )
