@@ -491,6 +491,8 @@ describe('MonitoringPage', () => {
     await user.click(screen.getByRole('button', { name: 'Create Watchlist' }));
 
     expect(await screen.findByText('Create failed')).toBeTruthy();
+    expect(screen.getByText(/No active alerts reported at/i)).toBeTruthy();
+    expect(screen.queryByText('Alert status unavailable — refresh to retry.')).toBeNull();
     consoleError.mockRestore();
   });
 

@@ -101,7 +101,11 @@ describe('UserBulkActions', () => {
 
     expect(destructiveGroup.className).toContain('border-l');
     expect(within(destructiveGroup).getByRole('button', { name: 'Deactivate' })).toBeInTheDocument();
-    expect(within(destructiveGroup).getByRole('button', { name: 'Clear MFA' })).toBeInTheDocument();
+    const clearMfaButton = within(destructiveGroup).getByRole('button', { name: 'Clear MFA' });
+    expect(clearMfaButton).toBeInTheDocument();
+    expect(clearMfaButton.className).toContain('text-red-700');
+    expect(clearMfaButton.className).toContain('dark:text-red-300');
+    expect(clearMfaButton.className).not.toContain('text-destructive');
     const deleteButton = within(destructiveGroup).getByRole('button', { name: 'Delete' });
     expect(deleteButton).toBeInTheDocument();
     expect(deleteButton.className).toContain('bg-destructive');

@@ -119,7 +119,7 @@ export function UserBulkActions({
           <Button
             variant="outline"
             size="sm"
-            className="border-destructive/50 text-destructive hover:bg-destructive/10 hover:text-destructive dark:border-red-500/60 dark:text-red-300 dark:hover:bg-red-950/50 dark:hover:text-red-200"
+            className="border-red-600/50 text-red-700 hover:bg-red-50 hover:text-red-800 dark:border-red-500/60 dark:text-red-300 dark:hover:bg-red-950/50 dark:hover:text-red-200"
             onClick={onClearMfa}
             loading={bulkAction === 'mfa-clear'}
             loadingText="Clearing..."

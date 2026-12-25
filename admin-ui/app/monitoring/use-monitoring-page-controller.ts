@@ -303,7 +303,6 @@ export const useMonitoringPageController = (): MonitoringPageController => {
   });
 
   const lastCheckedAt = lastUpdated ? lastUpdated.toISOString() : null;
-  const effectiveAlertsReadError = alertsReadError ?? (error || null);
 
   const managementPanelsProps = useMonitoringManagementPanelsProps({
     alertRules,
@@ -320,7 +319,7 @@ export const useMonitoringPageController = (): MonitoringPageController => {
     assignableUsers,
     loading,
     lastCheckedAt,
-    alertsReadError: effectiveAlertsReadError,
+    alertsReadError,
     handleAcknowledgeAlert,
     handleDismissAlert,
     handleAssignAlert,
