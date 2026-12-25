@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useId, useMemo, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { Search } from 'lucide-react';
 import {
@@ -31,10 +31,14 @@ export function CommandPalette({ open, onOpenChange, items }: CommandPaletteProp
   const listboxId = useId();
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
+  const optionRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const lastSelectionSourceRef = useRef<'keyboard' | 'pointer'>('keyboard');
 
   const handleOpenChange = useCallback(
     (nextOpen: boolean) => {
-      if (!nextOpen) {
+      if (nextOpen) {
+        lastSelectionSourceRef.current = 'keyboard';
+      } else {
         setQuery('');
         setActiveIndex(0);
       }
@@ -68,6 +72,14 @@ export function CommandPalette({ open, onOpenChange, items }: CommandPaletteProp
     ? `${listboxId}-option-${clampedActiveIndex}`
     : undefined;
 
+  useEffect(() => {
+    if (!open || !activeOptionId || lastSelectionSourceRef.current !== 'keyboard') {
+      return;
+    }
+    const optionEl = optionRefs.current.get(activeOptionId);
+    optionEl?.scrollIntoView?.({ block: 'nearest' });
+  }, [open, activeOptionId]);
+
   const selectItem = useCallback(
     (item: CommandPaletteItem) => {
       handleOpenChange(false);
@@ -82,6 +94,7 @@ export function CommandPalette({ open, onOpenChange, items }: CommandPaletteProp
     if (event.key === 'ArrowDown') {
       event.preventDefault();
       if (filteredItems.length > 0) {
+        lastSelectionSourceRef.current = 'keyboard';
         const current = clampedActiveIndex >= 0 ? clampedActiveIndex : 0;
         setActiveIndex((current + 1) % filteredItems.length);
       }
@@ -91,6 +104,7 @@ export function CommandPalette({ open, onOpenChange, items }: CommandPaletteProp
     if (event.key === 'ArrowUp') {
       event.preventDefault();
       if (filteredItems.length > 0) {
+        lastSelectionSourceRef.current = 'keyboard';
         const current = clampedActiveIndex >= 0 ? clampedActiveIndex : 0;
         setActiveIndex((current - 1 + filteredItems.length) % filteredItems.length);
       }
@@ -131,6 +145,7 @@ export function CommandPalette({ open, onOpenChange, items }: CommandPaletteProp
             aria-label="Search pages"
             value={query}
             onChange={(event) => {
+              lastSelectionSourceRef.current = 'keyboard';
               setQuery(event.target.value);
               setActiveIndex(0);
             }}
@@ -162,12 +177,23 @@ export function CommandPalette({ open, onOpenChange, items }: CommandPaletteProp
                 return (
                   <button
                     key={item.href}
+                    ref={(el) => {
+                      if (el) {
+                        optionRefs.current.set(optionId, el);
+                      } else {
+                        optionRefs.current.delete(optionId);
+                      }
+                    }}
                     id={optionId}
                     type="button"
                     role="option"
+                    tabIndex={-1}
                     aria-selected={isSelected}
                     onClick={() => selectItem(item)}
-                    onMouseEnter={() => setActiveIndex(index)}
+                    onMouseEnter={() => {
+                      lastSelectionSourceRef.current = 'pointer';
+                      setActiveIndex(index);
+                    }}
                     className={cn(
                       'flex w-full items-center justify-between gap-3 rounded-md px-3 py-2 text-left text-sm transition-colors',
                       isSelected

@@ -9,6 +9,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   ReactNode,
 } from 'react';
 import Link from 'next/link';
@@ -63,11 +64,15 @@ const DEFAULT_EXPANDED_NAV_SECTIONS = new Set([
   'Operations',
 ]);
 
-function readCollapsedNavSections(): Record<string, boolean> {
-  if (typeof window === 'undefined') return {};
+const EMPTY_COLLAPSED_SECTIONS: Record<string, boolean> = Object.freeze({});
+const navCollapsedListeners = new Set<() => void>();
+let cachedNavCollapsedRaw: string | null = null;
+let cachedNavCollapsedSnapshot: Record<string, boolean> = EMPTY_COLLAPSED_SECTIONS;
+let inMemoryNavCollapsedFallback: Record<string, boolean> | null = null;
+
+function parseCollapsedNavSections(raw: string | null): Record<string, boolean> {
+  if (!raw) return EMPTY_COLLAPSED_SECTIONS;
   try {
-    const raw = window.localStorage.getItem(NAV_COLLAPSED_STORAGE_KEY);
-    if (!raw) return {};
     const parsed: unknown = JSON.parse(raw);
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       const result: Record<string, boolean> = {};
@@ -81,16 +86,61 @@ function readCollapsedNavSections(): Record<string, boolean> {
   } catch {
     // Fall back to default expanded sections when localStorage is unavailable or invalid.
   }
-  return {};
+  return EMPTY_COLLAPSED_SECTIONS;
+}
+
+function getCollapsedNavSectionsSnapshot(): Record<string, boolean> {
+  if (typeof window === 'undefined') return EMPTY_COLLAPSED_SECTIONS;
+  try {
+    const raw = window.localStorage.getItem(NAV_COLLAPSED_STORAGE_KEY);
+    if (raw === cachedNavCollapsedRaw) {
+      return cachedNavCollapsedSnapshot;
+    }
+    cachedNavCollapsedRaw = raw;
+    cachedNavCollapsedSnapshot = parseCollapsedNavSections(raw);
+    inMemoryNavCollapsedFallback = null;
+    return cachedNavCollapsedSnapshot;
+  } catch {
+    return inMemoryNavCollapsedFallback ?? EMPTY_COLLAPSED_SECTIONS;
+  }
+}
+
+function getCollapsedNavSectionsServerSnapshot(): Record<string, boolean> {
+  return EMPTY_COLLAPSED_SECTIONS;
+}
+
+function subscribeCollapsedNavSections(listener: () => void): () => void {
+  navCollapsedListeners.add(listener);
+  if (typeof window === 'undefined') {
+    return () => {
+      navCollapsedListeners.delete(listener);
+    };
+  }
+  const handleStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key === NAV_COLLAPSED_STORAGE_KEY) {
+      listener();
+    }
+  };
+  window.addEventListener('storage', handleStorage);
+  return () => {
+    navCollapsedListeners.delete(listener);
+    window.removeEventListener('storage', handleStorage);
+  };
 }
 
 function writeCollapsedNavSections(state: Record<string, boolean>): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(NAV_COLLAPSED_STORAGE_KEY, JSON.stringify(state));
+    const serialized = JSON.stringify(state);
+    window.localStorage.setItem(NAV_COLLAPSED_STORAGE_KEY, serialized);
+    cachedNavCollapsedRaw = serialized;
+    cachedNavCollapsedSnapshot = state;
+    inMemoryNavCollapsedFallback = null;
   } catch {
-    // Best-effort persistence.
+    // Best-effort persistence: preserve toggle state in memory for current session.
+    inMemoryNavCollapsedFallback = state;
   }
+  navCollapsedListeners.forEach((listener) => listener());
 }
 
 function isSectionCollapsedByDefaultOrUser(
@@ -135,7 +185,8 @@ interface SidebarContentProps {
   accessibleSections: NavigationSection[];
   activeHref: string | null;
   collapsedSections: Record<string, boolean>;
-  onToggleSection: (title: string) => void;
+  collapsedActiveSectionTitle: string | null;
+  onToggleSection: (title: string, currentlyExpanded: boolean) => void;
   onOpenCommandPalette: () => void;
 }
 
@@ -144,6 +195,7 @@ function SidebarContent({
   accessibleSections,
   activeHref,
   collapsedSections,
+  collapsedActiveSectionTitle,
   onToggleSection,
   onOpenCommandPalette,
 }: SidebarContentProps) {
@@ -243,7 +295,7 @@ function SidebarContent({
           visibleSections.map((section, sectionIndex) => {
             const ownsActiveRoute = activeHref !== null && section.items.some((item) => item.href === activeHref);
             const isExpanded = hasSearchQuery
-              || ownsActiveRoute
+              || (ownsActiveRoute && collapsedActiveSectionTitle !== section.title)
               || !isSectionCollapsedByDefaultOrUser(section.title, collapsedSections);
             const sectionPanelId = `${sectionIdPrefix}-section-${sectionIndex}`;
 
@@ -251,10 +303,18 @@ function SidebarContent({
               <div key={section.title} className={sectionIndex > 0 ? 'mt-4' : ''}>
                 <button
                   type="button"
-                  onClick={() => onToggleSection(section.title)}
+                  onClick={() => {
+                    if (!hasSearchQuery) {
+                      onToggleSection(section.title, isExpanded);
+                    }
+                  }}
                   aria-expanded={isExpanded}
                   aria-controls={sectionPanelId}
-                  className="flex w-full items-center justify-between rounded-md px-3 py-1.5 mb-1 text-xs font-semibold text-muted-foreground uppercase tracking-wider hover:bg-muted/60 hover:text-foreground transition-colors"
+                  aria-disabled={hasSearchQuery || undefined}
+                  className={cn(
+                    'flex w-full items-center justify-between rounded-md px-3 py-1.5 mb-1 text-xs font-semibold text-muted-foreground uppercase tracking-wider transition-colors',
+                    hasSearchQuery ? 'cursor-default' : 'hover:bg-muted/60 hover:text-foreground'
+                  )}
                 >
                   <span className="truncate">{section.title}</span>
                   {isExpanded ? (
@@ -447,8 +507,10 @@ interface ResponsiveLayoutProps {
 export function ResponsiveLayout({ children }: ResponsiveLayoutProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
-  const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>(() =>
-    readCollapsedNavSections()
+  const collapsedSections = useSyncExternalStore(
+    subscribeCollapsedNavSections,
+    getCollapsedNavSectionsSnapshot,
+    getCollapsedNavSectionsServerSnapshot
   );
   const pathname = usePathname();
   const { user, hasRole, loading: permissionsLoading } = usePermissions();
@@ -462,15 +524,6 @@ export function ResponsiveLayout({ children }: ResponsiveLayoutProps) {
   const closeMenu = useCallback(() => setIsOpen(false), []);
   const toggleMenu = useCallback(() => setIsOpen((prev) => !prev), []);
   const openCommandPalette = useCallback(() => setCommandPaletteOpen(true), []);
-
-  const toggleSection = useCallback((title: string) => {
-    setCollapsedSections((prev) => {
-      const currentlyCollapsed = isSectionCollapsedByDefaultOrUser(title, prev);
-      const next = { ...prev, [title]: !currentlyCollapsed };
-      writeCollapsedNavSections(next);
-      return next;
-    });
-  }, []);
 
   // Filter items based on permissions and billing
   const isItemVisible = useCallback((item: NavigationItem) => {
@@ -508,6 +561,32 @@ export function ResponsiveLayout({ children }: ResponsiveLayoutProps) {
   const activeHref = useMemo(
     () => findActiveNavigationHref(pathname || '/', commandPaletteItems),
     [pathname, commandPaletteItems]
+  );
+
+  const activeSectionTitle = useMemo(
+    () =>
+      activeHref === null
+        ? null
+        : accessibleSections.find((section) => section.items.some((item) => item.href === activeHref))?.title ?? null,
+    [accessibleSections, activeHref]
+  );
+
+  const [prevActiveHref, setPrevActiveHref] = useState<string | null>(activeHref);
+  const [collapsedActiveSectionTitle, setCollapsedActiveSectionTitle] = useState<string | null>(null);
+  if (prevActiveHref !== activeHref) {
+    setPrevActiveHref(activeHref);
+    setCollapsedActiveSectionTitle(null);
+  }
+
+  const toggleSection = useCallback(
+    (title: string, currentlyExpanded: boolean) => {
+      const nextCollapsed = currentlyExpanded;
+      writeCollapsedNavSections({ ...collapsedSections, [title]: nextCollapsed });
+      if (title === activeSectionTitle) {
+        setCollapsedActiveSectionTitle(nextCollapsed ? title : null);
+      }
+    },
+    [activeSectionTitle, collapsedSections]
   );
 
   const breadcrumbs = useMemo(() => buildBreadcrumbs(pathname || '/'), [pathname]);
@@ -611,6 +690,7 @@ export function ResponsiveLayout({ children }: ResponsiveLayoutProps) {
           accessibleSections={accessibleSections}
           activeHref={activeHref}
           collapsedSections={collapsedSections}
+          collapsedActiveSectionTitle={collapsedActiveSectionTitle}
           onToggleSection={toggleSection}
           onOpenCommandPalette={openCommandPalette}
         />
@@ -620,6 +700,7 @@ export function ResponsiveLayout({ children }: ResponsiveLayoutProps) {
           accessibleSections={accessibleSections}
           activeHref={activeHref}
           collapsedSections={collapsedSections}
+          collapsedActiveSectionTitle={collapsedActiveSectionTitle}
           onToggleSection={toggleSection}
           onOpenCommandPalette={openCommandPalette}
         />

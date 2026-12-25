@@ -1,7 +1,9 @@
 /* @vitest-environment jsdom */
 import type { ReactNode } from 'react';
+import { renderToString } from 'react-dom/server';
+import { hydrateRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { ResponsiveLayout } from './ResponsiveLayout';
 
 let mockPathname = '/';
@@ -315,6 +317,111 @@ describe('ResponsiveLayout mobile navigation', () => {
 
     expect(screen.getByRole('button', { name: 'Integrations' }).getAttribute('aria-expanded')).toBe('true');
     expect(screen.getByRole('link', { name: 'Webhooks' })).toBeInTheDocument();
+  });
+
+  it('hydrates SSR markup cleanly without mismatch and then applies persisted collapse state without writing back', () => {
+    localStorage.setItem(
+      'admin_nav_collapsed_v1',
+      JSON.stringify({ Integrations: false, Operations: true })
+    );
+
+    const serverHtml = renderToString(
+      <ResponsiveLayout>
+        <div>Page content</div>
+      </ResponsiveLayout>
+    );
+
+    const container = document.createElement('div');
+    container.innerHTML = serverHtml;
+    document.body.appendChild(container);
+
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem');
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    let root: ReturnType<typeof hydrateRoot> | null = null;
+    try {
+      act(() => {
+        root = hydrateRoot(
+          container,
+          <ResponsiveLayout>
+            <div>Page content</div>
+          </ResponsiveLayout>
+        );
+      });
+
+      expect(errorSpy).not.toHaveBeenCalled();
+      expect(within(container).getByRole('button', { name: 'Integrations' }).getAttribute('aria-expanded')).toBe('true');
+      expect(within(container).getByRole('button', { name: 'Operations' }).getAttribute('aria-expanded')).toBe('false');
+      expect(setItemSpy).not.toHaveBeenCalled();
+    } finally {
+      if (root) {
+        act(() => {
+          root?.unmount();
+        });
+      }
+      setItemSpy.mockRestore();
+      errorSpy.mockRestore();
+      container.remove();
+    }
+  });
+
+  it('auto-expands a collapsed section on route navigation and lets users manually toggle the active section visually and in localStorage', () => {
+    mockPathname = '/';
+    const { rerender } = render(
+      <ResponsiveLayout>
+        <div>Dashboard content</div>
+      </ResponsiveLayout>
+    );
+
+    expect(screen.getByRole('button', { name: 'Security & Compliance' }).getAttribute('aria-expanded')).toBe('false');
+
+    // (a) Navigating to a route inside a collapsed section auto-expands it
+    mockPathname = '/security';
+    rerender(
+      <ResponsiveLayout>
+        <div>Security content</div>
+      </ResponsiveLayout>
+    );
+
+    const securityToggle = screen.getByRole('button', { name: 'Security & Compliance' });
+    expect(securityToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('link', { name: 'Security Posture' }).getAttribute('aria-current')).toBe('page');
+
+    // (c) Clicking the active route's section header toggles visually and matches localStorage
+    fireEvent.click(securityToggle);
+    expect(securityToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('link', { name: 'Security Posture' })).toBeNull();
+    expect(JSON.parse(localStorage.getItem('admin_nav_collapsed_v1') || '{}')).toMatchObject({
+      'Security & Compliance': true,
+    });
+
+    fireEvent.click(securityToggle);
+    expect(securityToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('link', { name: 'Security Posture' })).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem('admin_nav_collapsed_v1') || '{}')).toMatchObject({
+      'Security & Compliance': false,
+    });
+  });
+
+  it('does not mutate localStorage when clicking section headers during active sidebar search', () => {
+    render(
+      <ResponsiveLayout>
+        <div>Page content</div>
+      </ResponsiveLayout>
+    );
+
+    expect(localStorage.getItem('admin_nav_collapsed_v1')).toBeNull();
+
+    fireEvent.change(screen.getByLabelText('Find navigation page'), {
+      target: { value: 'hooks' },
+    });
+
+    const integrationsToggle = screen.getByRole('button', { name: 'Integrations' });
+    expect(integrationsToggle.getAttribute('aria-expanded')).toBe('true');
+
+    fireEvent.click(integrationsToggle);
+    expect(integrationsToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(localStorage.getItem('admin_nav_collapsed_v1')).toBeNull();
   });
 
   it('wires Quick jump Cmd+K trigger, KeyboardShortcutsButton, and updated ? tip banner', () => {

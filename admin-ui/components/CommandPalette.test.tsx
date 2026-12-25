@@ -96,11 +96,18 @@ describe('CommandPalette', () => {
     expect(screen.getByText('No matching pages found.')).toBeInTheDocument();
   });
 
-  it('navigates via ArrowDown, ArrowUp, and Enter while tracking aria-activedescendant', () => {
+  it('navigates via ArrowDown, ArrowUp, and Enter while tracking aria-activedescendant, tabIndex=-1, and scrollIntoView', () => {
     render(<ControlledPalette initialOpen />);
 
     const input = screen.getByRole('combobox', { name: 'Search pages' });
     const options = screen.getAllByRole('option');
+
+    for (const option of options) {
+      expect(option.getAttribute('tabindex')).toBe('-1');
+    }
+
+    const secondOptionScrollIntoView = vi.fn();
+    options[1].scrollIntoView = secondOptionScrollIntoView;
 
     expect(input.getAttribute('aria-activedescendant')).toBe(options[0].id);
     expect(options[0].getAttribute('aria-selected')).toBe('true');
@@ -108,6 +115,7 @@ describe('CommandPalette', () => {
     fireEvent.keyDown(input, { key: 'ArrowDown' });
     expect(input.getAttribute('aria-activedescendant')).toBe(options[1].id);
     expect(options[1].getAttribute('aria-selected')).toBe('true');
+    expect(secondOptionScrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
 
     fireEvent.keyDown(input, { key: 'ArrowDown' });
     expect(input.getAttribute('aria-activedescendant')).toBe(options[2].id);
