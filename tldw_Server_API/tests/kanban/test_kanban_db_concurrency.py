@@ -2,8 +2,10 @@
 
 import asyncio
 import threading
+import weakref
+from collections import deque
 from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 
 import pytest
 from cachetools import LRUCache
@@ -30,6 +32,22 @@ def cache(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Isolate the dependency and allow two owners to progress in parallel."""
     monkeypatch.setattr(deps, "_kanban_db_instances", LRUCache(maxsize=2))
     monkeypatch.setattr(deps, "_kanban_db_health_checks", {})
+    monkeypatch.setattr(deps, "_kanban_db_pending", {})
+    monkeypatch.setattr(deps, "_kanban_db_pending_loops", weakref.WeakKeyDictionary())
+    monkeypatch.setattr(
+        deps,
+        "_KANBAN_HEALTH",
+        {
+            "init_attempts": 0,
+            "init_failures": 0,
+            "last_init_ms": None,
+            "last_error": None,
+            "last_success_ts": None,
+            "last_failure_ts": None,
+            "cached_instances": 0,
+        },
+    )
+    monkeypatch.setattr(deps, "_KANBAN_RECENT_INIT_FAILURES", deque(maxlen=deps._KANBAN_HEALTH_MAX_RECENT_FAILURES))
     monkeypatch.setattr(deps, "_KANBAN_INIT_TIMEOUT_SECS", 5)
     monkeypatch.setattr(deps, "_KANBAN_INSTANCE_HEALTHCHECK_TTL_SECS", 60)
     with ThreadPoolExecutor(max_workers=4) as executor:
@@ -228,3 +246,110 @@ async def test_shutdown_before_scheduled_work_prevents_reopening(monkeypatch: py
         await task
     assert error.value.status_code == 503
     assert calls == []
+
+
+async def test_plain_dict_and_zero_maxsize_cache_do_not_crash_or_leak(monkeypatch: pytest.MonkeyPatch) -> None:
+    created = [Database(), Database()]
+    monkeypatch.setattr(deps, "_create_kanban_db", lambda owner: created[owner - 1])
+
+    monkeypatch.setattr(deps, "_kanban_db_instances", {})
+    first = await get_db(1)
+    assert first is created[0]
+    assert deps._kanban_db_instances["kanban::1"] is first
+    assert deps._KANBAN_HEALTH["cached_instances"] == 1
+
+    monkeypatch.setattr(deps, "_kanban_db_instances", LRUCache(maxsize=0))
+    monkeypatch.setattr(deps, "_kanban_db_health_checks", {})
+    second = await get_db(2)
+    assert second is created[1]
+    assert not second.closed.is_set()
+    assert len(deps._kanban_db_instances) == 0
+
+
+async def test_stale_done_failed_future_is_not_reused(monkeypatch: pytest.MonkeyPatch) -> None:
+    failed: Future[Database] = Future()
+    failed.set_exception(HTTPException(status_code=500, detail="stale"))
+    deps._kanban_db_pending["kanban::1"] = failed
+    fresh = Database()
+    monkeypatch.setattr(deps, "_create_kanban_db", lambda owner: fresh)
+
+    assert await get_db(1) is fresh
+
+
+async def test_already_completed_future_callback_does_not_deadlock(monkeypatch: pytest.MonkeyPatch) -> None:
+    fresh = Database()
+
+    def immediate_future(coro, loop):
+        coro.close()
+        done: Future[Database] = Future()
+        done.set_result(fresh)
+        return done
+
+    monkeypatch.setattr(asyncio, "run_coroutine_threadsafe", immediate_future)
+    assert await asyncio.wait_for(get_db(1), timeout=2) is fresh
+    assert "kanban::1" not in deps._kanban_db_pending
+
+
+async def test_stale_generation_with_newer_cached_instance_raises_503(monkeypatch: pytest.MonkeyPatch) -> None:
+    old, replacement = Database(), Database()
+    started, release = threading.Event(), threading.Event()
+
+    def create(owner: int) -> Database:
+        started.set()
+        release.wait(5)
+        return old
+
+    monkeypatch.setattr(deps, "_create_kanban_db", create)
+    task = asyncio.create_task(get_db(1))
+    await wait_for_gate(started)
+    deps.close_all_kanban_db_instances()
+    deps._kanban_db_instances["kanban::1"] = replacement
+    release.set()
+    with pytest.raises(HTTPException) as error:
+        await task
+    assert error.value.status_code == 503
+    assert old.closed.is_set()
+    assert deps._kanban_db_instances["kanban::1"] is replacement
+    assert deps._KANBAN_HEALTH["init_attempts"] == 0
+
+
+async def test_cancelled_initiating_loop_retries_on_surviving_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    started, release, joined = threading.Event(), threading.Event(), threading.Event()
+    created: list[Database] = []
+
+    def create(owner: int) -> Database:
+        db = Database()
+        created.append(db)
+        if len(created) == 1:
+            started.set()
+            release.wait(5)
+        return db
+
+    async def initiator() -> None:
+        task = asyncio.create_task(get_db(1))
+        await wait_for_gate(started)
+        await wait_for_gate(joined)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        # Exiting asyncio.run cancels the background _refresh_kanban_db task on this loop.
+
+    monkeypatch.setattr(deps, "_create_kanban_db", create)
+    other_loop = asyncio.create_task(asyncio.to_thread(asyncio.run, initiator()))
+    try:
+        await wait_for_gate(started)
+        survivor = asyncio.create_task(get_db(1))
+        await asyncio.sleep(0)
+        joined.set()
+        await other_loop
+        result = await asyncio.wait_for(survivor, timeout=3)
+    finally:
+        release.set()
+    assert result in created
+    assert not result.closed.is_set()
+    if len(created) > 1:
+        await wait_for_gate(created[0].closed)
+
+
+def test_close_kanban_db_ignores_object_without_close() -> None:
+    deps._close_kanban_db(object(), "kanban::99")  # type: ignore[arg-type]  # test non-closable stub
