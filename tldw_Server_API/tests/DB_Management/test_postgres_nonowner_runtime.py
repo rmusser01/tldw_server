@@ -224,8 +224,9 @@ def test_missing_chat_metadata_requires_owner_repair(migrated_runtime):
         "db_schema_version",
         "note_semantic_index_configs, note_semantic_generations, note_semantic_note_state, note_semantic_chunks, "
         "note_semantic_work, note_semantic_obsolete_vectors, note_semantic_operation_receipts",
+        "generation_jobs, user_prompts, user_prompt_configs, generated_documents",
     ],
-    ids=["receipts", "version", "semantic"],
+    ids=["receipts", "version", "semantic", "documents"],
 )
 def test_hidden_tables_refusal_names_the_missing_grant(migrated_runtime, tables):
     """PostgreSQL hides a table the role cannot use, which must not be reported as absent."""
@@ -233,9 +234,9 @@ def test_hidden_tables_refusal_names_the_missing_grant(migrated_runtime, tables)
     role = sql.Identifier(f.role)
     with f.admin.transaction() as conn:
         conn.execute(sql.SQL("REVOKE ALL ON " + tables + " FROM {}").format(role))
-    with pytest.raises(CharactersRAGDBError, match=f"GRANT SELECT ON {tables} for that role") as refused:
+    with pytest.raises(CharactersRAGDBError, match=f"GRANT SELECT ON {tables} (TO {f.role}|for that role)") as refused:
         CharactersRAGDB(":memory:", client_id="101", backend=f.backend)
-    assert not re.search("missing|incomplete|later fork", str(refused.value))  # nosec B101
+    assert not re.search("missing|incomplete|unsafe|later fork", str(refused.value))  # nosec B101
 
     # The advice in the message must be enough to open.
     with f.admin.transaction() as conn:
@@ -263,6 +264,21 @@ def test_absent_tables_refusal_is_not_a_grant_message(migrated_runtime, table, m
     assert not f.admin.table_exists(table)  # nosec B101
 
 
+def test_hidden_and_absent_semantic_tables_are_reported_separately(migrated_runtime):
+    """The advised GRANT must not include an absent table, or the operator's SQL would fail."""
+    f = migrated_runtime
+    role = sql.Identifier(f.role)
+    with f.admin.transaction() as conn:
+        conn.execute("DROP TABLE note_semantic_work CASCADE")
+        conn.execute(sql.SQL("REVOKE ALL ON note_semantic_chunks FROM {}").format(role))
+    with pytest.raises(CharactersRAGDBError, match=f"GRANT SELECT ON note_semantic_chunks TO {f.role}"):
+        CharactersRAGDB(":memory:", client_id="101", backend=f.backend)
+    with f.admin.transaction() as conn:
+        conn.execute(sql.SQL("GRANT SELECT ON note_semantic_chunks TO {}").format(role))
+    with pytest.raises(CharactersRAGDBError, match=r"schema is incomplete: \['note_semantic_work'\]"):
+        CharactersRAGDB(":memory:", client_id="101", backend=f.backend)
+
+
 def _guide_grants(role):
     """Return the guide's read-only and writer grants exactly as printed, for this role."""
     guide = Path(__file__).parents[3] / "Docs/Deployment/Postgres_Migration_Guide.md"
@@ -280,6 +296,8 @@ def test_migration_guide_read_grants_are_enough_to_open(migrated_runtime):
             conn.execute(
                 sql.SQL("REVOKE ALL ON ALL " + kind + " IN SCHEMA public FROM {}").format(sql.Identifier(f.role))
             )
+        # A hardened database does not let every role into the schema.
+        conn.execute(sql.SQL("REVOKE ALL ON SCHEMA public FROM PUBLIC, {}").format(sql.Identifier(f.role)))
         conn.execute(reads)
     CharactersRAGDB(":memory:", client_id="101", backend=f.backend).close_all_connections()
 

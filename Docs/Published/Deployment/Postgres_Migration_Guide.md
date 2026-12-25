@@ -55,6 +55,7 @@ contains the ChaChaNotes tables, replacing `content_runtime` with the deployment
 runtime role. Repeating a grant the role already has is harmless:
 
 ```sql
+GRANT USAGE ON SCHEMA public TO content_runtime;
 GRANT SELECT ON db_schema_version, conversations, message_metadata, ingestion_sink_receipts TO content_runtime;
 GRANT SELECT (id, client_id) ON messages TO content_runtime;
 GRANT SELECT ON message_insertion_order TO content_runtime;

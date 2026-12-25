@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseError
+from tldw_Server_API.app.core.DB_Management.backends.base import AuthorizationDeniedError, BackendType, DatabaseError
 
 if TYPE_CHECKING:
     import sqlite3
@@ -100,6 +100,12 @@ def verify_postgres_document_schema(backend: Any, conn: Any, normalize: Callable
             "LOCK TABLE generation_jobs, user_prompts, user_prompt_configs, generated_documents IN ACCESS SHARE MODE",
             connection=conn,
         )
+    except AuthorizationDeniedError as exc:
+        # The denied lock aborted this transaction, so nothing more can be looked up here.
+        raise SchemaError(
+            "The runtime role cannot read the document generator tables; ask their owner to run "
+            f"GRANT SELECT ON {', '.join(_TABLES)} for that role."
+        ) from exc
     except DatabaseError as exc:
         raise SchemaError("Document generator PostgreSQL tenant schema is missing or unsafe.") from exc
 

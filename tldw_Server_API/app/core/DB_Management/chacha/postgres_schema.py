@@ -6563,10 +6563,11 @@ def _refuse_hidden_tables_postgres(ctx, conn: Any, tables: Sequence[str]) -> Non
         ).scalar
     ]
     if hidden:
+        role = ctx.backend.execute("SELECT quote_ident(current_user)", connection=conn).scalar
         raise SchemaError(
-            "The runtime role has no access to tables that exist; ask their owner to run "
-            f"GRANT SELECT ON {', '.join(hidden)} for that role. "
-            "The PostgreSQL migration guide lists the runtime grants."
+            f"PostgreSQL role {role} has no access to tables that exist; ask their owner to run "
+            f"GRANT SELECT ON {', '.join(hidden)} TO {role}, or connect as the owner to upgrade the schema. "
+            "The PostgreSQL migration guide lists the runtime grants, including those for writing."
         )
 
 
