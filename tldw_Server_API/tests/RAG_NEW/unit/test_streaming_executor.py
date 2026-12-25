@@ -1285,3 +1285,147 @@ async def test_hard_citations_suppress_stream_claims_verification() -> None:
     assert seen_enable_claims == [False]
     assert any(event["type"] == "hard_citations" for event in events)
     assert events[-1]["type"] == "complete"
+
+
+@pytest.mark.asyncio
+async def test_production_env_preserves_incremental_streaming_for_paraphrased_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.delenv("RAG_GUARDRAILS_STRICT", raising=False)
+    monkeypatch.delenv("RAG_REQUIRE_HARD_CITATIONS", raising=False)
+    monkeypatch.delenv("RAG_LOW_CONFIDENCE_BEHAVIOR", raising=False)
+
+    async def retrieve(**kwargs: Any) -> UnifiedSearchResult:
+        return UnifiedSearchResult(
+            query=kwargs["query"],
+            documents=[Document(id="doc-1", content="Project Juniper launches in October.", metadata={})],
+        )
+
+    async def generate(context: Any, **kwargs: Any) -> None:
+        async def chunks():
+            yield "Based on the notes, "
+            yield "Juniper ships this autumn."
+
+        context.stream_generator = chunks()
+
+    events = [
+        event
+        async for event in stream_rag_events(
+            resolved_request=_resolved_request(),
+            retrieval_plan=_retrieval_plan(),
+            standard_pipeline=retrieve,
+            extra_context={"generate_streaming_response": generate},
+        )
+    ]
+    assert [e["text"] for e in events if e["type"] == "delta"] == [
+        "Based on the notes, ",
+        "Juniper ships this autumn.",
+    ]
+    citations = [e for e in events if e["type"] == "hard_citations"]
+    assert len(citations) == 1
+    assert events[-1]["type"] == "complete" and events[-1]["output_emitted"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "profile,behavior,expect_note,expect_decline",
+    [
+        ("production", "ask", True, False),
+        ("accuracy", "continue", False, False),
+        ("production", "decline", False, True),
+    ],
+)
+async def test_profile_and_low_confidence_behavior_control_hard_citation_gating(
+    monkeypatch: pytest.MonkeyPatch,
+    profile: str,
+    behavior: str,
+    expect_note: bool,
+    expect_decline: bool,
+) -> None:
+    monkeypatch.delenv("RAG_GUARDRAILS_STRICT", raising=False)
+    request = _resolved_request()
+    request.rag_profile = profile
+    request.payload["require_hard_citations"] = True
+    request.payload["low_confidence_behavior"] = behavior
+    request.payload["enable_claims"] = profile == "accuracy"
+    if behavior == "decline":
+        request.explicit_fields = frozenset({"low_confidence_behavior"})
+    seen_enable_claims: list[bool] = []
+
+    async def retrieve(**kwargs: Any) -> UnifiedSearchResult:
+        return UnifiedSearchResult(
+            query=kwargs["query"],
+            documents=[Document(id="doc-1", content="Project Juniper launches in October.", metadata={})],
+        )
+
+    async def generate(context: Any, **kwargs: Any) -> None:
+        seen_enable_claims.append(bool(kwargs.get("enable_claims")))
+
+        async def chunks():
+            yield "Juniper ships this fall."
+
+        context.stream_generator = chunks()
+
+    events = [
+        event
+        async for event in stream_rag_events(
+            resolved_request=request,
+            retrieval_plan=_retrieval_plan(),
+            standard_pipeline=retrieve,
+            extra_context={"generate_streaming_response": generate},
+        )
+    ]
+    deltas = [e["text"] for e in events if e["type"] == "delta"]
+    if expect_decline:
+        assert deltas == []
+        assert events[-1]["type"] == "error" and events[-1]["code"] == "insufficient_evidence"
+    else:
+        assert deltas[0] == "Juniper ships this fall."
+        assert any(e["type"] == "hard_citations" for e in events)
+        assert events[-1]["type"] == "complete"
+        if expect_note:
+            assert any("lack supporting citations" in d for d in deltas)
+        else:
+            assert len(deltas) == 1
+        if profile == "accuracy":
+            assert seen_enable_claims == [True]
+
+
+@pytest.mark.asyncio
+async def test_strict_extractive_hard_citations_handle_unpunctuated_multidoc_and_empty_leading_docs() -> None:
+    request = _resolved_request()
+    request.payload["strict_extractive"] = True
+    request.payload["require_hard_citations"] = True
+    request.payload["top_k"] = 10
+
+    async def retrieve(**kwargs: Any) -> UnifiedSearchResult:
+        docs = [
+            Document(id=f"empty-{i}", content="   ", metadata={}) for i in range(5)
+        ] + [
+            Document(id="doc-1", content="Observatory Director: Rowan", metadata={}),
+            Document(id="doc-2", content="The observatory opened in 2024.", metadata={}),
+        ]
+        return UnifiedSearchResult(query=kwargs["query"], documents=docs)
+
+    async def should_not_call(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("strict_extractive must not invoke LLM provider")
+
+    events = [
+        event
+        async for event in stream_rag_events(
+            resolved_request=request,
+            retrieval_plan=_retrieval_plan(),
+            standard_pipeline=retrieve,
+            extra_context={"generate_streaming_response": should_not_call},
+        )
+    ]
+    citations = [e for e in events if e["type"] == "hard_citations"]
+    assert len(citations) == 1
+    assert citations[0]["coverage"] == 1.0
+    assert {c["doc_id"] for s in citations[0]["sentences"] for c in s["citations"]} == {"doc-1", "doc-2"}
+    assert [e["text"] for e in events if e["type"] == "delta"] == [
+        "Observatory Director: Rowan The observatory opened in 2024."
+    ]
+    assert events[-1]["type"] == "complete" and events[-1]["output_emitted"] is True
+
