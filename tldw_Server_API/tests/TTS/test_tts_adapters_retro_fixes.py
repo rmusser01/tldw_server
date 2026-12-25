@@ -75,7 +75,9 @@ async def test_override_adapter_disables_verify_api_key_on_init_when_credentials
         async def close(self) -> None:
             return None
 
-    registry = TTSAdapterRegistry(config={"tts_config": {"openai": {"api_key": "base-key"}}})
+    registry = TTSAdapterRegistry(
+        config={"tts_config": {"openai": {"api_key": "base-key", "verify_api_key_on_init": True}}}
+    )
     monkeypatch.setattr(registry, "_resolve_adapter_class", lambda _spec: DummyAdapter)
 
     adapter = await registry.create_adapter_with_overrides(
@@ -277,6 +279,35 @@ async def test_supertonic_cleanup_offloads_clear_styles_off_event_loop():
         assert clear_threads[0] != loop_thread
 
 
+async def test_eviction_marks_uninitialized_before_offloop_style_clear_finishes():
+    """#4917: _release_evicted_model transitions state before awaiting contended off-loop clear()."""
+    adapter = SupertonicOnnxAdapter({})
+    adapter._initialized = True
+    adapter._status = ProviderStatus.AVAILABLE
+    adapter._engine = object()
+    entered_clear = threading.Event()
+    release_clear = threading.Event()
+
+    class ContendedCache:
+        def clear(self):
+            entered_clear.set()
+            release_clear.wait(timeout=5.0)
+
+    adapter._load_voice_style = ContendedCache()
+    evict_task = asyncio.create_task(adapter._release_evicted_model())
+    await asyncio.to_thread(entered_clear.wait, 5.0)
+    try:
+        # While off-loop cache.clear() is blocked on a worker thread, the adapter must
+        # already be marked EVICTED & uninitialized so concurrent callers trigger reload.
+        assert adapter._initialized is False
+        assert adapter._status == ProviderStatus.EVICTED
+        assert adapter._engine is None
+        assert adapter._load_voice_style is None
+    finally:
+        release_clear.set()
+        await evict_task
+
+
 def test_phoneme_overrides_dedup_and_claimed_skip():
     """#4919: Duplicate case/lang subtag entries do not rescan claimed text and preserve output."""
     entries = [
@@ -296,16 +327,26 @@ def test_phoneme_overrides_dedup_and_claimed_skip():
 async def test_pocket_tts_cpp_supervise_cli_bounds_hanging_pipe_and_reaps_child(monkeypatch):
     """#4996: supervise_cli reaps child first and bounds stdout/stderr drain on inherited pipe hang."""
     events: list[str] = []
+    stderr_cancelled = False
 
     class HangingStream:
+        def __init__(self, name: str):
+            self.name = name
+
         async def read(self, n: int = -1) -> bytes:
-            await asyncio.sleep(60)
-            return b""
+            nonlocal stderr_cancelled
+            try:
+                await asyncio.sleep(60)
+                return b""
+            except asyncio.CancelledError:
+                if self.name == "stderr":
+                    stderr_cancelled = True
+                raise
 
     class FakeProcess:
         returncode = None
-        stdout = HangingStream()
-        stderr = HangingStream()
+        stdout = HangingStream("stdout")
+        stderr = HangingStream("stderr")
 
         def kill(self):
             events.append("kill")
@@ -327,6 +368,7 @@ async def test_pocket_tts_cpp_supervise_cli_bounds_hanging_pipe_and_reaps_child(
         assert proc.returncode is None
 
     assert events == ["kill", "wait"]
+    assert stderr_cancelled is True
 
 
 async def test_pocket_tts_cpp_cached_custom_voice_handles_dual_active_leases(tmp_path, monkeypatch):

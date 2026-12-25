@@ -370,6 +370,8 @@ async def supervise_cli(command: list[str]) -> AsyncIterator[tuple[asyncio.subpr
                         if diagnostics is not None:
                             await diagnostics
                 except TimeoutError:
+                    pass
+                finally:
                     if diagnostics is not None and not diagnostics.done():
                         diagnostics.cancel()
                         with contextlib.suppress(asyncio.CancelledError):

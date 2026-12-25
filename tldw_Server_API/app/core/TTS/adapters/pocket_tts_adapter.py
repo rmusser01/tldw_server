@@ -532,6 +532,8 @@ class PocketTTSOnnxAdapter(TTSAdapter):
 
                 async for final_bytes in stream_audio_chunks(writer, finalize=True):
                     yield final_bytes
+            except TTSInvalidVoiceReferenceError:
+                raise
             except Exception as exc:
                 logger.error(
                     "PocketTTS streaming failed; exception_type={}",

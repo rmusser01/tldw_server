@@ -20,14 +20,15 @@ Remediate live retroactive Important findings across 7 merged TTS PRs (#4996, #4
 - [x] #1 Fix supervise_cli cancellation/drain hang and cached_custom_voice dual-lease TTL expiry in pocket_tts_cpp_runtime.py (#4996)
 - [x] #2 Fix EVICTED adapter health/initializing snapshot reporting (#4990) and disable verify_api_key_on_init probe on per-request override adapters (#4944) in adapter_registry.py
 - [x] #3 Fix PocketTTS streaming voice_path premature unlink before deferred stream iteration in pocket_tts_adapter.py (#4923)
-- [ ] #4 Wrap inner encode() generator with contextlib.aclosing in echo_tts_adapter.py (#4921)
-- [ ] #5 Add claimed-run skipping, full-coverage exit, and effective-rule deduplication in phoneme_overrides.py (#4919)
-- [ ] #6 Offload VoiceStyleCache.clear() off the asyncio event loop in supertonic_adapter.py and supertonic2_adapter.py (#4917)
+- [x] #4 Wrap inner encode() generator with contextlib.aclosing in echo_tts_adapter.py (#4921)
+- [x] #5 Add claimed-run skipping, full-coverage exit, and effective-rule deduplication in phoneme_overrides.py (#4919)
+- [x] #6 Offload VoiceStyleCache.clear() off the asyncio event loop in supertonic_adapter.py and supertonic2_adapter.py (#4917)
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Pre-push review 21d75648 fixes applied: set _initialized=False/_status before _cleanup_resources in base.py _release_evicted_model/close, guaranteed diagnostics cancel in supervise_cli finally, preserved TTSInvalidVoiceReferenceError in pocket_tts_adapter stream(), expanded regression tests.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
