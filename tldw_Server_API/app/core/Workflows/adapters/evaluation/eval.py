@@ -60,8 +60,15 @@ async def run_evaluations_adapter(config: dict[str, Any], context: dict[str, Any
     except (TypeError, ValueError):
         return {"error": "missing_user_id"}
 
-    action = str(config.get("action", config.get("eval_type", "geval")) or "").strip().lower()
-    if not config or not action:
+    if not config:
+        return {"error": "missing_action"}
+    raw_action = config.get("action")
+    if raw_action is None:
+        raw_action = config.get("eval_type")
+    if raw_action is None:
+        raw_action = "geval"
+    action = str(raw_action).strip().lower()
+    if not action:
         return {"error": "missing_action"}
     try:
         options = EvaluationsConfig.model_validate({**config, "action": action})
@@ -170,12 +177,45 @@ async def run_evaluations_adapter(config: dict[str, Any], context: dict[str, Any
                 user_id=identity.user_scope,
             )
 
+            from tldw_Server_API.app.core.Evaluations.scoring import (
+                normalize_geval_metric,
+                normalize_judge_score,
+            )
+
             results = result.get("results") or {}
-            avg_score = results.get("average_score", 0.0)
+            raw_metrics = results.get("metrics") or results.get("scores")
+            if isinstance(raw_metrics, dict) and raw_metrics:
+                normalized_metrics: dict[str, Any] = {}
+                numeric_scores: list[float] = []
+                for metric_name, metric_val in raw_metrics.items():
+                    if isinstance(metric_val, (int, float)) and not isinstance(metric_val, bool):
+                        norm = normalize_geval_metric(str(metric_name), float(metric_val))
+                        normalized_metrics[str(metric_name)] = norm
+                        numeric_scores.append(norm)
+                    else:
+                        normalized_metrics[str(metric_name)] = metric_val
+                if numeric_scores:
+                    avg_score = sum(numeric_scores) / len(numeric_scores)
+                else:
+                    raw_avg = results.get("average_score")
+                    avg_score = (
+                        normalize_judge_score(float(raw_avg))
+                        if isinstance(raw_avg, (int, float)) and not isinstance(raw_avg, bool)
+                        else 0.0
+                    )
+                metrics_out: dict[str, Any] = normalized_metrics
+            else:
+                raw_avg = results.get("average_score")
+                avg_score = (
+                    normalize_judge_score(float(raw_avg))
+                    if isinstance(raw_avg, (int, float)) and not isinstance(raw_avg, bool)
+                    else 0.0
+                )
+                metrics_out = results
             return {
                 "evaluation_id": result.get("evaluation_id"),
                 "score": avg_score,
-                "metrics": results.get("scores") or results,
+                "metrics": metrics_out,
                 "passed": avg_score >= options.threshold,
                 "evaluation_time": result.get("evaluation_time"),
                 "details": results,
@@ -473,8 +513,9 @@ def _count_context_tokens(text: str, model: str, encoding_name: str | None) -> t
     try:
         import tiktoken
 
-        if encoding_name is not None:
-            encoding = tiktoken.get_encoding(encoding_name.strip())
+        cleaned_encoding = encoding_name.strip() if isinstance(encoding_name, str) else ""
+        if cleaned_encoding:
+            encoding = tiktoken.get_encoding(cleaned_encoding)
         else:
             encoding = resolve_tiktoken_encoding_or_default(model)
         # A workflow document can contain literal special-token strings.
@@ -520,7 +561,7 @@ async def run_context_window_check_adapter(config: dict[str, Any], context: dict
 
     try:
         options = ContextWindowCheckConfig.model_validate(
-            {**config, "text": text, "model": str(config.get("model") or "gpt-4").strip()}
+            {**config, "text": text, "model": str(config.get("model") or "").strip() or "gpt-4"}
         )
     except ValidationError:
         return {"error": "invalid_context_window_config", "fits": False}

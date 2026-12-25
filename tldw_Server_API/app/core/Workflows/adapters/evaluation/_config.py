@@ -123,6 +123,14 @@ class EvalReadabilityConfig(BaseAdapterConfig):
         None, ge=1, le=20, description="Maximum Flesch-Kincaid grade level (inclusive)"
     )
 
+    @model_validator(mode="before")
+    @classmethod
+    def _omit_null_defaults(cls, data: Any) -> Any:
+        """Omit explicit null fields emitted by catalog editors so defaults apply."""
+        if isinstance(data, dict):
+            return {key: value for key, value in data.items() if value is not None}
+        return data
+
 
 class ContextWindowCheckConfig(BaseAdapterConfig):
     """Config for context window check adapter."""
@@ -134,3 +142,19 @@ class ContextWindowCheckConfig(BaseAdapterConfig):
     )
     reserve_tokens: int = Field(0, ge=0, description="Minimum tokens to reserve for the response")
     encoding: str | None = Field(None, description="Specific tiktoken encoding to use")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _omit_null_defaults(cls, data: Any) -> Any:
+        """Omit explicit null fields and normalize blank editor encoding strings."""
+        if isinstance(data, dict):
+            cleaned = {key: value for key, value in data.items() if value is not None}
+            enc = cleaned.get("encoding")
+            if isinstance(enc, str):
+                stripped = enc.strip()
+                if not stripped:
+                    cleaned.pop("encoding", None)
+                else:
+                    cleaned["encoding"] = stripped
+            return cleaned
+        return data
