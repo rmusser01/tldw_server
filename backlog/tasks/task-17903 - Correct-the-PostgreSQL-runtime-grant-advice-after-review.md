@@ -1,7 +1,7 @@
 ---
 id: TASK-17903
 title: Correct the PostgreSQL runtime grant advice after review
-status: To Do
+status: In Progress
 labels:
 - postgres
 - docs
@@ -19,8 +19,8 @@ The review of TASK-17902 (PR #6001) left five minor points: the refusal says the
 - [ ] #1 A role without access to schema public is refused with the grant to run, with or without table grants
 - [ ] #2 The refusal no longer says the guide lists every grant for writing
 - [ ] #3 The guide says the schema access grant needs the schema or database owner, and the published copy matches
-- [ ] #4 A data table job that cannot open ChaChaNotes stores a fixed error code, logs the detail and stays retryable
-- [ ] #5 The TASK-17902 record states the document generator limit
+- [ ] #4 The TASK-17902 record states the document generator limit
+- [ ] #5 A data table job that cannot open ChaChaNotes or read its chat messages stores a fixed error code, logs the detail and stays retryable
 <!-- AC:END -->
 
 ## Implementation Notes

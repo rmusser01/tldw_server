@@ -54,7 +54,8 @@ so open Chat as the runtime role to confirm. As the owner, run these grants in t
 contains the ChaChaNotes tables, replacing `content_runtime` with the deployment's existing
 runtime role. The first line needs the owner of the schema: by default the database owner if
 the database was created on PostgreSQL 15 or later, and usually a superuser otherwise. Anyone
-else may get only a warning, and the grant is not made. Repeating a grant the role already has is harmless:
+else may get only a warning, and the grant is not made. Repeating a grant the role already has
+is harmless:
 
 ```sql
 GRANT USAGE ON SCHEMA public TO content_runtime;
