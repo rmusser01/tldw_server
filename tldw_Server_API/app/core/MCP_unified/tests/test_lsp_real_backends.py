@@ -80,14 +80,17 @@ def test_resolver_discovers_project_virtualenv_executable(tmp_path: Path):
 def test_resolver_discovers_path_executable(tmp_path: Path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    ruff = _write_executable(bin_dir / "ruff")
+    # Windows only finds names on PATH that have an executable extension.
+    ruff = _write_executable(bin_dir / ("ruff.exe" if os.name == "nt" else "ruff"))
     resolver = LspExecutableResolver(workspace_root=tmp_path, path_env=str(bin_dir))
 
     resolved = resolver.resolve("ruff")
 
     assert resolved.available is True
     assert resolved.source == "path"
-    assert resolved.argv == (str(ruff), "server")
+    # As paths, because Windows returns the extension in the case PATHEXT uses.
+    assert Path(resolved.argv[0]) == ruff
+    assert resolved.argv[1:] == ("server",)
 
 
 def test_resolver_reports_missing_backend_without_raising(tmp_path: Path):
@@ -120,7 +123,8 @@ def test_resolver_rejects_shell_strings_and_wrappers(tmp_path: Path, command: ob
 
 def test_resolver_rejects_non_executable_paths(tmp_path: Path):
     ruff = tmp_path / "ruff"
-    ruff.write_text("#!/bin/sh\n", encoding="utf-8")
+    if os.name != "nt":  # Windows has no execute bit, so there only a missing file is not executable.
+        ruff.write_text("#!/bin/sh\n", encoding="utf-8")
     resolver = LspExecutableResolver(workspace_root=tmp_path, explicit_commands={"ruff": [str(ruff), "server"]})
 
     with pytest.raises(LspToolError) as exc:
