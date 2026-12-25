@@ -228,8 +228,7 @@ def cluster_conversations_for_user(
         projection=["id", "topic_label", "cluster_id"],
     )
     cluster_titles: dict[str, str] = {}
-    cluster_expected_labels: dict[str, str] = {}
-    changed_by_cluster: dict[str, list[str]] = {}
+    changed_by_cluster_and_label: dict[tuple[str, str | None], list[str]] = {}
     expected_cluster_by_conv: dict[str, str | None] = {}
     updated = 0
 
@@ -241,35 +240,33 @@ def cluster_conversations_for_user(
         if allow_opt_out and current_cluster_id == CLUSTER_ID_OPT_OUT:
             continue
 
-        label = conversation.get("topic_label")
-        if isinstance(label, str) and label.strip():
-            normalized_label = label.strip()
+        raw_label = conversation.get("topic_label")
+        if isinstance(raw_label, str) and raw_label.strip():
+            normalized_label = raw_label.strip()
             cluster_id = _cluster_id_for_label(normalized_label)
             cluster_title = normalized_label
-            expected_label = normalized_label
         else:
             cluster_id = CLUSTER_ID_UNCLUSTERED
             cluster_title = "Unclustered"
-            expected_label = ""
 
         cluster_titles.setdefault(cluster_id, cluster_title)
-        cluster_expected_labels.setdefault(cluster_id, expected_label)
+        expected_raw_label = raw_label if isinstance(raw_label, str) else None
 
         # A forced pass must also catch a late opt-out from the target cluster.
         if not allow_opt_out or current_cluster_id != cluster_id:
-            changed_by_cluster.setdefault(cluster_id, []).append(conv_id)
+            changed_by_cluster_and_label.setdefault((cluster_id, expected_raw_label), []).append(conv_id)
             expected_cluster_by_conv[conv_id] = current_cluster_id
 
     # Execute assignment, membership counting, empty-cluster retirement, and
     # metadata upserts atomically on one transaction connection.
     with db.transaction() as conn:
-        for cluster_id, conv_ids in changed_by_cluster.items():
+        for (cluster_id, expected_raw_label), conv_ids in changed_by_cluster_and_label.items():
             updated += db.conversation_store.assign_cluster_to_conversations(
                 conv_ids,
                 cluster_id,
                 client_id=owner,
                 scope_type="global",
-                expected_topic_label=cluster_expected_labels[cluster_id],
+                expected_topic_label=expected_raw_label,
                 expected_cluster_ids=expected_cluster_by_conv if allow_opt_out else None,
                 allow_opt_out=allow_opt_out,
                 opt_out_value=CLUSTER_ID_OPT_OUT,

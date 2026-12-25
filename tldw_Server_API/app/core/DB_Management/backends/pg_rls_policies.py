@@ -664,14 +664,27 @@ def build_core_chat_rls_sql() -> list[str]:
         """
     )
 
-    add("ALTER TABLE IF EXISTS conversation_clusters ENABLE ROW LEVEL SECURITY;")
-    add("ALTER TABLE IF EXISTS conversation_clusters FORCE ROW LEVEL SECURITY;")
-    add("DROP POLICY IF EXISTS conversation_clusters_tenant_isolation ON conversation_clusters;")
     add(
         f"""
-        CREATE POLICY conversation_clusters_tenant_isolation ON conversation_clusters
-          USING ({tenant})
-          WITH CHECK ({tenant});
+        DO $conversation_clusters_rls$
+        BEGIN
+          IF to_regclass('conversation_clusters') IS NULL THEN RETURN; END IF;
+          IF NOT EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = current_schema()
+              AND table_name = 'conversation_clusters'
+              AND column_name = 'client_id'
+          ) THEN RETURN; END IF;
+          EXECUTE 'ALTER TABLE conversation_clusters ENABLE ROW LEVEL SECURITY';
+          EXECUTE 'ALTER TABLE conversation_clusters FORCE ROW LEVEL SECURITY';
+          EXECUTE 'DROP POLICY IF EXISTS conversation_clusters_tenant_isolation ON conversation_clusters';
+          EXECUTE $policy$
+            CREATE POLICY conversation_clusters_tenant_isolation ON conversation_clusters
+              USING ({tenant})
+              WITH CHECK ({tenant})
+          $policy$;
+        END
+        $conversation_clusters_rls$;
         """
     )
 

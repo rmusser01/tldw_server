@@ -36,6 +36,8 @@ from tldw_Server_API.app.core.DB_Management.chacha.schema_sql import (
     RETIRED_SYNC_PLACEHOLDER_ASSISTANT_ID,
     RETIRED_SYNC_PLACEHOLDER_ASSISTANT_KIND,
 )
+
+_UNSET_TOPIC_LABEL: Any = object()
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     _CHACHA_NONCRITICAL_EXCEPTIONS,
     BackendType,
@@ -1734,7 +1736,7 @@ class ConversationStore:
         *,
         client_id: str | None = None,
         scope_type: str | None = None,
-        expected_topic_label: str | None = None,
+        expected_topic_label: Any = _UNSET_TOPIC_LABEL,
         expected_cluster_ids: Mapping[str, str | None] | None = None,
         allow_opt_out: bool = False,
         opt_out_value: str = "opt-out",
@@ -1755,9 +1757,10 @@ class ConversationStore:
         normalized_cluster_id = self._ctx.normalize_nullable_text(cluster_id)
         deleted_false = "FALSE" if self._ctx.backend_type == BackendType.POSTGRESQL else "0"
         now = self._ctx.utc_now_iso()
+        chunk_size = 200 if expected_cluster_ids is not None else 500
         updated = 0
-        for chunk_start in range(0, len(unique_ids), 500):
-            chunk = unique_ids[chunk_start:chunk_start + 500]
+        for chunk_start in range(0, len(unique_ids), chunk_size):
+            chunk = unique_ids[chunk_start:chunk_start + chunk_size]
             placeholders = ",".join("?" * len(chunk))
             sql = (
                 "UPDATE conversations "
@@ -1771,25 +1774,41 @@ class ConversationStore:
             if scope_type is not None:
                 sql += " AND scope_type = ?"
                 params.append(scope_type)
-            if expected_topic_label is not None:
-                normalized_expected_label = expected_topic_label.strip().lower()
-                if normalized_expected_label:
-                    sql += " AND LOWER(TRIM(COALESCE(topic_label, ''))) = ?"
-                    params.append(normalized_expected_label)
+            if expected_topic_label is not _UNSET_TOPIC_LABEL:
+                if expected_topic_label is None:
+                    sql += " AND topic_label IS NULL"
                 else:
-                    sql += " AND TRIM(COALESCE(topic_label, '')) = ''"
+                    sql += " AND topic_label = ?"
+                    params.append(expected_topic_label)
             if expected_cluster_ids is not None:
-                case_parts: list[str] = []
+                ids_expecting_none: list[str] = []
+                ids_by_expected_cid: dict[str, list[str]] = {}
+                unconstrained_ids: list[str] = []
                 for cid in chunk:
-                    exp_cid = expected_cluster_ids.get(cid)
-                    if exp_cid is None:
-                        case_parts.append("(id = ? AND cluster_id IS NULL)")
-                        params.append(cid)
+                    if cid not in expected_cluster_ids:
+                        unconstrained_ids.append(cid)
                     else:
-                        case_parts.append("(id = ? AND cluster_id = ?)")
-                        params.extend([cid, exp_cid])
-                if case_parts:
-                    sql += " AND (" + " OR ".join(case_parts) + ")"
+                        exp_cid = expected_cluster_ids[cid]
+                        if exp_cid is None:
+                            ids_expecting_none.append(cid)
+                        else:
+                            ids_by_expected_cid.setdefault(exp_cid, []).append(cid)
+                group_clauses: list[str] = []
+                if ids_expecting_none:
+                    ph = ",".join("?" * len(ids_expecting_none))
+                    group_clauses.append(f"(cluster_id IS NULL AND id IN ({ph}))")
+                    params.extend(ids_expecting_none)
+                for exp_cid, group_ids in ids_by_expected_cid.items():
+                    ph = ",".join("?" * len(group_ids))
+                    group_clauses.append(f"(cluster_id = ? AND id IN ({ph}))")
+                    params.append(exp_cid)
+                    params.extend(group_ids)
+                if unconstrained_ids:
+                    ph = ",".join("?" * len(unconstrained_ids))
+                    group_clauses.append(f"id IN ({ph})")
+                    params.extend(unconstrained_ids)
+                if group_clauses:
+                    sql += " AND (" + " OR ".join(group_clauses) + ")"
             # Forced passes include rows already in this cluster at discovery.
             # Avoid incrementing their versions if they still match at write time.
             if normalized_cluster_id is not None:

@@ -2881,72 +2881,51 @@ def _migrate_from_v110_to_v111_postgres(ctx, conn: Any) -> None:
             if conv_state and conv_state["relforcerowsecurity"] and conv_state["is_owner"]:
                 ctx.backend.execute("ALTER TABLE conversations NO FORCE ROW LEVEL SECURITY", connection=conn)
                 unforced_conversations = True
-            try:
-                ctx.backend.execute("DROP TABLE IF EXISTS conversation_clusters_v111", connection=conn)
-                ctx.backend.execute(
-                    """
-                    CREATE TABLE conversation_clusters_v111(
-                      client_id TEXT NOT NULL,
-                      cluster_id TEXT NOT NULL,
-                      title TEXT,
-                      centroid TEXT,
-                      size INTEGER NOT NULL DEFAULT 0,
-                      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
-                      updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
-                      PRIMARY KEY (client_id, cluster_id)
-                    )
-                    """,
-                    connection=conn,
+            ctx.backend.execute("DROP TABLE IF EXISTS conversation_clusters_legacy_v110", connection=conn)
+            ctx.backend.execute(
+                "ALTER TABLE conversation_clusters RENAME TO conversation_clusters_legacy_v110",
+                connection=conn,
+            )
+            ctx.backend.execute(
+                """
+                CREATE TABLE conversation_clusters(
+                  client_id TEXT NOT NULL,
+                  cluster_id TEXT NOT NULL,
+                  title TEXT,
+                  centroid TEXT,
+                  size INTEGER NOT NULL DEFAULT 0,
+                  created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+                  updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
+                  PRIMARY KEY (client_id, cluster_id)
                 )
-                ctx.backend.execute(
-                    """
-                    INSERT INTO conversation_clusters_v111
-                      (client_id, cluster_id, title, centroid, size, created_at, updated_at)
-                    SELECT
-                      c.client_id,
-                      cc.cluster_id,
-                      cc.title,
-                      cc.centroid,
-                      SUM(CASE WHEN c.deleted = FALSE AND c.scope_type = 'global' THEN 1 ELSE 0 END)::INTEGER,
-                      cc.created_at,
-                      cc.updated_at
-                    FROM conversation_clusters cc
-                    JOIN conversations c ON c.cluster_id = cc.cluster_id
-                    WHERE c.client_id IS NOT NULL AND c.client_id <> ''
-                    GROUP BY c.client_id, cc.cluster_id, cc.title, cc.centroid, cc.created_at, cc.updated_at
-                    ON CONFLICT (client_id, cluster_id) DO NOTHING
-                    """,
-                    connection=conn,
-                )
-                fallback_owner = str(ctx.client_id or "").strip()
-                if fallback_owner:
-                    ctx.backend.execute(
-                        """
-                        INSERT INTO conversation_clusters_v111
-                          (client_id, cluster_id, title, centroid, size, created_at, updated_at)
-                        SELECT %s, cc.cluster_id, cc.title, cc.centroid, cc.size, cc.created_at, cc.updated_at
-                        FROM conversation_clusters cc
-                        WHERE NOT EXISTS (
-                          SELECT 1 FROM conversation_clusters_v111 m WHERE m.cluster_id = cc.cluster_id
-                        )
-                        ON CONFLICT (client_id, cluster_id) DO NOTHING
-                        """,
-                        (fallback_owner,),
-                        connection=conn,
-                    )
-                ctx.backend.execute("DROP TABLE conversation_clusters", connection=conn)
-                ctx.backend.execute(
-                    "ALTER TABLE conversation_clusters_v111 RENAME TO conversation_clusters",
-                    connection=conn,
-                )
-            finally:
-                if unforced_conversations:
-                    ctx.backend.execute("ALTER TABLE conversations FORCE ROW LEVEL SECURITY", connection=conn)
+                """,
+                connection=conn,
+            )
+            # Backfill only provably owned clusters on shared multi-tenant PostgreSQL.
+            ctx.backend.execute(
+                """
+                INSERT INTO conversation_clusters
+                  (client_id, cluster_id, title, centroid, size, created_at, updated_at)
+                SELECT
+                  c.client_id,
+                  cc.cluster_id,
+                  cc.title,
+                  cc.centroid,
+                  SUM(CASE WHEN c.deleted = FALSE AND c.scope_type = 'global' THEN 1 ELSE 0 END)::INTEGER,
+                  cc.created_at,
+                  cc.updated_at
+                FROM conversation_clusters_legacy_v110 cc
+                JOIN conversations c ON c.cluster_id = cc.cluster_id
+                WHERE c.client_id IS NOT NULL AND c.client_id <> ''
+                GROUP BY c.client_id, cc.cluster_id, cc.title, cc.centroid, cc.created_at, cc.updated_at
+                ON CONFLICT (client_id, cluster_id) DO NOTHING
+                """,
+                connection=conn,
+            )
+            ctx.backend.execute("DROP TABLE conversation_clusters_legacy_v110", connection=conn)
+            if unforced_conversations:
+                ctx.backend.execute("ALTER TABLE conversations FORCE ROW LEVEL SECURITY", connection=conn)
 
-    ctx.backend.execute(
-        "CREATE INDEX IF NOT EXISTS idx_conversation_clusters_client ON conversation_clusters(client_id)",
-        connection=conn,
-    )
     ctx.backend.execute("ALTER TABLE conversation_clusters ENABLE ROW LEVEL SECURITY", connection=conn)
     ctx.backend.execute("ALTER TABLE conversation_clusters FORCE ROW LEVEL SECURITY", connection=conn)
     ctx.backend.execute(
