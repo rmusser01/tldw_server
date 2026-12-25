@@ -146,6 +146,11 @@ def attempt_evidence_cursor(
         # Older SQLite versions can sort fully projected rows even when an
         # inner query sorted positions. Use a matching window to sort just the
         # positions before the correlated subqueries extract snapshot JSON.
+        # No caller reads snapshot_rank. SQLite drops the outer ORDER BY when it
+        # matches the window's, so this column keeps the sort on compact position
+        # rows. LIMIT -1 stops the extraction being flattened into each reference.
+        # Removing either still passes on newer SQLite; only older versions such
+        # as CI's 3.45.3 fail the bounded-read test.
         selection = "selected AS (SELECT p.qpos, p.apos FROM attempt t LEFT JOIN page p ON TRUE)"
         rank = ", ROW_NUMBER() OVER (ORDER BY p.qpos) AS snapshot_rank"
         snapshot = """

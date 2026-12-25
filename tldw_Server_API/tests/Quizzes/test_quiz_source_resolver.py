@@ -379,7 +379,7 @@ def test_snapshot_pages_keep_original_questions_and_duplicate_answer_selection(r
         # Only historical snapshots can contain duplicates. Preserve grading on
         # the valid answers and inject the earlier incorrect response on disk.
         graded = db.submit_attempt(attempt, answers=valid)["answers"]
-        legacy = [{**duplicate, "is_correct": False}, *graded]
+        legacy = [{**graded[0], "user_answer": False, "is_correct": False}, *graded]
         db.execute_query("UPDATE quiz_attempts SET answers = ? WHERE id = ?",
                          (json.dumps(legacy), attempt), commit=True)
         db.update_question(ids[3], {"question_text": "Revised", "expected_version": 1})
@@ -459,6 +459,29 @@ def test_budget_matches_formatted_prefix_including_headers_and_separators(quizze
     if budget == len(header) + 1:
         assert rendered == header + all_items[0]["text"][0]
 
+def test_bounded_sources_match_the_eager_render_at_every_budget(quizzes_db, media_db, monkeypatch):
+    """Every budget, so separators and later headers are boundaries too, not just the first header."""
+    from tldw_Server_API.app.services.quiz_generator import _build_content_from_evidence
+
+    deck = quizzes_db.flashcard_store.add_deck(name="  🐦  ")
+    for front in ("a", " b c ", "a\nb"):
+        quizzes_db.flashcard_store.add_flashcard({"deck_id": deck, "front": front, "back": "Beta"})
+    source = [{"source_type": "flashcard_deck", "source_id": str(deck)}]
+    all_items = resolve_quiz_sources(source, db=quizzes_db, media_db=media_db)
+    full = _build_content_from_evidence(all_items)
+    for budget in range(1, len(full) + 2):
+        bounded = resolve_quiz_sources(source, db=quizzes_db, media_db=media_db, max_content_chars=budget)
+        monkeypatch.setattr("tldw_Server_API.app.services.quiz_generator.MAX_CONTENT_CHARS", budget)
+        try:
+            eager = _build_content_from_evidence(all_items)
+        except ValueError as exc:
+            assert "no usable content" in str(exc), budget
+            with pytest.raises(ValueError, match="no usable content"):
+                _build_content_from_evidence(bounded)
+            continue
+        rendered = _build_content_from_evidence(bounded)
+        assert rendered == eager, budget
+        assert len(rendered) <= budget, budget
 
 @pytest.mark.asyncio
 async def test_osce_checks_chunkless_quote_against_cards_beyond_prompt(quizzes_db, media_db, monkeypatch):
