@@ -236,7 +236,7 @@ def create_or_attach_source_non_clobbering(
     if not was_created:
         if clean_tags:
             merged_tags = list(dict.fromkeys([*(row.tags or []), *clean_tags]))
-            row.tags = db.set_source_tags(row.id, merged_tags)  # type: ignore[attr-defined]
+            row.tags = db.set_source_tags(row.id, merged_tags)
         if clean_group_ids:
             existing_groups = db.get_source_group_ids(row.id)
             merged_groups = list(dict.fromkeys([*existing_groups, *clean_group_ids]))

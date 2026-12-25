@@ -166,6 +166,24 @@ result = await runner.run_single_test(
 print(f"Score: {result['scores']['aggregate_score']}")
 ```
 
+#### Grading named outputs
+
+`run_single_test` uses the expected fields saved with each generated or
+signature-based case. Return a JSON object with those names. Each matching
+field contributes an equal share of the score. For example, matching only
+`sentiment` in `{"sentiment": "positive", "confidence": 0.85}` earns 0.5.
+Extra top-level fields are ignored. Missing fields score zero, even when the
+reference is null. Object key order is immaterial, array order matters, and
+booleans are distinct from numbers.
+
+A single named field also accepts its value directly, including plain text for
+a translation. A malformed multi-field answer records `invalid_structured_output`.
+An empty reference or blank field name records `unsupported_expected_output`
+as a sample error. The stored run retains the original answer.
+
+Scalar `response` cases retain the text-overlap grader. Reviewed cases and
+explicit Python program evaluations keep their separate grading rules.
+
 ### 6. Optimize Prompt
 ```python
 from prompt_studio.optimization_engine import OptimizationEngine
@@ -413,7 +431,7 @@ When the environment flag `PROMPT_STUDIO_ENABLE_CODE_EVAL=true` is set, the Test
 #### Evaluations
 - `POST /evaluations/create` - Create evaluation
 - `GET /evaluations/{id}` - Get results
-- `GET /evaluations/{id}/report` - Get report
+- Generate reports using the Python `ReportManager` helper below. There is no mounted evaluation report route.
 - `POST /evaluations/compare` - Compare prompts
 
 #### Optimizations
@@ -421,6 +439,12 @@ When the environment flag `PROMPT_STUDIO_ENABLE_CODE_EVAL=true` is set, the Test
 - `GET /optimizations/{id}` - Get status
 - `POST /optimizations/cancel/{id}` - Cancel
 - `GET /optimizations/strategies` - List strategies
+
+Cancellation is cooperative. A provider request already in flight may finish. MIPRO and
+standard Bootstrap stop before the next request and retain the observed baseline or best
+completed comparison in `final_metrics.score`. A partially evaluated candidate cannot
+replace the baseline. Held-out Bootstrap keeps its checkpoint report. Cancelled MCTS
+runs do not publish an `optimization_completed` event.
 
 ### Authentication
 
@@ -509,23 +533,42 @@ async def optimize_customer_support_prompt():
     print(f"Final score: {final.overall_score:.2f}")
     print(f"Improvement: {(final.overall_score - baseline.overall_score)*100:.1f}%")
 
-    # Generate report
-    report = await studio.generate_report(
-        evaluation_id=final.id,
-        format="pdf"
-    )
-
-    print(f"Report saved to: {report.path}")
-
 # Run
 asyncio.run(optimize_customer_support_prompt())
 ```
 
+### Reports for stored evaluations
+
+Use the Prompt Studio database containing the evaluation. Report success refers to execution, so a completed run with a zero grade is still a successful execution.
+
+```python
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.evaluation_reports import ReportManager
+
+reports = ReportManager(db)
+text = reports.generate_report(evaluation_id)  # Also accepts "csv" and "json".
+pdf_path = reports.generate_report(evaluation_id, "pdf", output_dir=".")
+```
+
+PDF generation requires Matplotlib and an existing destination directory. Each invocation returns a unique path after the file closes. Missing dependencies and rendering errors raise exceptions. The caller owns the resulting file and its cleanup.
+
 ### WebSocket Real-time Updates
 
+Connect to `/api/v1/prompt-studio/ws` with the same identity used for Prompt Studio.
+API keys require read access. A browser with a valid same-origin single-user session can
+use the session cookie. Both `/ws/{project_id}` and `/ws?project_id={project_id}` check
+project access before accepting the socket.
+
+The base socket receives updates for the caller's own projects. Sending a
+`subscribe` message replaces that subscription with one authorized project.
+Sending `{"type":"subscribe","project_id":null}` returns to the owner's general stream.
+The server acknowledges successful changes with `subscribed`.
+
 ```javascript
-// JavaScript client example
-const ws = new WebSocket('ws://localhost:8000/ws/prompt_studio?client_id=my_client');
+// Example for a signed-in, same-origin browser
+const url = new URL('/api/v1/prompt-studio/ws', location.href);
+url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+const ws = new WebSocket(url);
+ws.onopen = () => ws.send(JSON.stringify({type: 'subscribe', project_id: 123}));
 
 ws.onmessage = (event) => {
     const data = JSON.parse(event.data);
@@ -542,14 +585,12 @@ ws.onmessage = (event) => {
             break;
     }
 };
-
-// Subscribe to specific optimization
-ws.send(JSON.stringify({
-    type: 'subscribe',
-    entity_type: 'optimization',
-    entity_id: 123
-}));
 ```
+
+Private events require a database owner and a verified project. Missing projects,
+ownership mismatches and empty recipient lists produce no messages. System notices
+from `EventBroadcaster` remain owner-scoped. Use the connection manager's explicit
+`broadcast_to_all` only for public notices such as planned maintenance.
 
 ## Best Practices
 

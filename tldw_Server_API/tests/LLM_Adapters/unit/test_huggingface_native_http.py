@@ -151,8 +151,19 @@ def test_huggingface_key_only_default_route_is_correct_for_chat_and_stream(
     assert sum("[DONE]" in chunk for chunk in chunks) == 1
 
 
-def test_huggingface_trusted_v1_override_does_not_duplicate_path_for_chat_or_stream(monkeypatch):
-    """A trusted internal base ending in /v1 receives one /chat/completions suffix."""
+@pytest.mark.parametrize(
+    ("config", "override", "expected_path"),
+    [
+        ({}, "/v1", "/v1/chat/completions"),
+        ({"api_base_url": "https://configured.example"}, "/v1/", "/v1/chat/completions"),
+        ({"api_base_url": "https://configured.example/v1"}, "", "/v1/chat/completions"),
+        ({"api_chat_path": "/custom/chat"}, "/v1", "/v1/custom/chat"),
+    ],
+)
+def test_huggingface_trusted_override_uses_effective_base_for_chat_and_stream(
+    monkeypatch: pytest.MonkeyPatch, config: dict[str, str], override: str, expected_path: str
+) -> None:
+    """The selected base determines the default suffix unless a path is explicit."""
     import tldw_Server_API.app.core.LLM_Calls.providers.huggingface_adapter as hf_mod
     from tldw_Server_API.app.core.LLM_Calls.providers.huggingface_adapter import HuggingFaceAdapter
 
@@ -173,14 +184,15 @@ def test_huggingface_trusted_v1_override_does_not_duplicate_path_for_chat_or_str
         "messages": [{"role": "user", "content": "hi"}],
         "model": "org/runtime-model",
         "api_key": "stored-runtime-key",
-        "base_url": "https://gateway.example/v1",
+        "base_url": "https://gateway.example" + override,
+        "app_config": {"huggingface_api": config},
     }
     adapter = HuggingFaceAdapter()
 
     assert adapter.chat(dict(request))["object"] == "chat.completion"
     chunks = list(adapter.stream(dict(request)))
 
-    expected_url = "https://gateway.example/v1/chat/completions"
+    expected_url = "https://gateway.example" + expected_path
     assert calls == [("post", expected_url), ("stream", expected_url)]
     assert sum("[DONE]" in chunk for chunk in chunks) == 1
 
@@ -1292,7 +1304,7 @@ def test_huggingface_debug_logs_never_include_header_values(
         "trusted-api-key-sentinel",
         "provider-header-sentinel",
     ):
-        assert header_value not in header_logs
+        assert all(header_value not in record for record in records)
 
 
 @pytest.mark.concurrent
@@ -1394,4 +1406,4 @@ def test_concurrent_huggingface_debug_logs_never_cross_or_expose_header_values(
         "secret-extension-alpha",
         "secret-extension-beta",
     ):
-        assert header_value not in header_logs
+        assert all(header_value not in record for record in records)

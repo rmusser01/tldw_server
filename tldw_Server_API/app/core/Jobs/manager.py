@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from loguru import logger
 
-from tldw_Server_API.app.core import recovery_fence
+from tldw_Server_API.app.core.config_sections.jobs import jobs_events_outbox_enabled, jobs_lease_max_seconds
 from tldw_Server_API.app.core.DB_Management.jobs_failed_requeue import (
     EmbeddingsDLQRecovery,
 )
@@ -39,7 +39,7 @@ from tldw_Server_API.app.core.DB_Management.jobs_transaction_helpers import (
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
     configure_sqlite_connection,
 )
-from tldw_Server_API.app.core.exceptions import BadRequestError
+from tldw_Server_API.app.core.exceptions import BadRequestError, DailyJobQuotaExceeded
 from tldw_Server_API.app.core.Security.crypto import (
     decrypt_json_blob,
     decrypt_json_blob_with_key,
@@ -53,6 +53,7 @@ from tldw_Server_API.app.core.testing import (
 from tldw_Server_API.app.core.testing import (
     is_truthy as _shared_is_truthy,
 )
+from tldw_Server_API.app.core.Utils import recovery_fence
 from tldw_Server_API.app.core.Utils.jobs_errors import JobPayloadDecryptionError
 
 from .audio_stages import AudioStageSuccessor
@@ -200,7 +201,8 @@ _LEASE_EXPIRED_ERROR_MESSAGE = "Job lease expired; retry budget exhausted"
 _DEFAULT_MAX_RETRIES = 3
 _EXPIRED_RECOVERY_BATCH_DEFAULT = 100
 _EXPIRED_RECOVERY_BATCH_MAX = 1000
-_PRUNE_BATCH_SIZE = 1000
+# Bound both lifecycle row snapshots and compressed archive RETURNING payloads.
+_PRUNE_BATCH_SIZE = 100
 OWNER_SCOPE_ACTIVE_LIMIT_EXCEEDED = "jobs_owner_scope_active_limit_exceeded"
 OWNER_SCOPE_ADMISSION_LIMIT_EXCEEDED = "jobs_owner_scope_admission_limit_exceeded"
 
@@ -1803,7 +1805,7 @@ class JobManager:
                         "AND job_type='presentation.generate' AND owner_user_id=? "
                         "AND idempotency_key=? ORDER BY archived_at DESC, uuid LIMIT 1"
                     )
-                    archived_params = (owner_user_id, idempotency_key)
+                    archived_params: tuple[str, ...] = (owner_user_id, idempotency_key)
                 else:
                     archived_query = (
                         "SELECT * FROM jobs_archive WHERE domain='slides' AND queue='default' "
@@ -2944,7 +2946,7 @@ class JobManager:
             with contextlib.closing(cursor):
                 self._persist_sla_breach(
                     cursor, job=job, kind=kind, value=value, threshold=threshold,
-                    outbox_enabled=self._is_truthy(os.getenv("JOBS_EVENTS_OUTBOX", "")),
+                    outbox_enabled=jobs_events_outbox_enabled(),
                     side_effects=side_effects,
                 )
         _run_post_commit_side_effects(side_effects)
@@ -3263,6 +3265,8 @@ class JobManager:
         """Map an admission result to the public create_job return row."""
 
         if result.outcome is OperationOutcome.ADMISSION_REJECTED:
+            if result.admission_rejection_reason is AdmissionRejectionReason.DAILY_QUOTA_EXCEEDED:
+                raise DailyJobQuotaExceeded(result.message)
             if result.admission_rejection_reason is AdmissionRejectionReason.QUOTA_EXCEEDED:
                 raise ValueError(result.message or "Quota exceeded")  # noqa: TRY003
             raise ValueError(result.message or "Admission rejected")  # noqa: TRY003
@@ -3527,7 +3531,7 @@ class JobManager:
                     raise IdempotentOperationPayloadRejectedError("Jobs secret policy rejected the exact payload")
                 if reject_secrets:
                     suffix = "..." if len(where) > 3 else ""
-                    raise ValueError(  # noqa: TRY003
+                    raise ValueError(
                         f"Payload appears to contain secrets at: {where[:3]}{suffix}"
                     )
                 payload = cleaned
@@ -3893,10 +3897,10 @@ class JobManager:
                 if prepared.outcome is OperationOutcome.ADMISSION_REJECTED:
                     return prepared
                 raise RuntimeError("unexpected resource preparation replay")
-            prepared, _ = prepared
-            if not prepared.trace_id:
-                prepared = replace(prepared, trace_id=str(_uuid.uuid4()))
-            return prepared
+            ready, _ = prepared
+            if not ready.trace_id:
+                ready = replace(ready, trace_id=str(_uuid.uuid4()))
+            return ready
 
         conn = self._connect()
         try:
@@ -4022,6 +4026,7 @@ class JobManager:
         request_id: str | None = None,
         trace_id: str | None = None,
         owner_scope_admission: OwnerScopeAdmissionPolicy | None = None,
+        submits_per_day_quota: int = 0,
         expired_lease_policy: ExpiredLeasePolicy = ExpiredLeasePolicy.CONSUME_RETRY,
         quarantine_threshold: int | None = None,
         fair_share_exempt: bool = False,
@@ -4044,6 +4049,7 @@ class JobManager:
             idempotency_key: If provided, duplicate creates return the same row.
             job_uuid: Server-generated identity for a producer that stages input before admission.
             owner_scope_admission: Optional transactional owner/job-scope limits.
+            submits_per_day_quota: Positive per-owner/domain creation limit for the UTC day (zero disables).
             expired_lease_policy: Behavior when a processing lease expires.
             quarantine_threshold: Optional consecutive-failure quarantine limit.
             fair_share_exempt: Skip the per-user fair-share limit (not the priority adjustment,
@@ -4139,8 +4145,8 @@ class JobManager:
         )
         if isinstance(prepared, AdmissionResult):
             return prepared
-        prepared, replay_only_error = prepared
-        payload, priority = prepared.payload, prepared.priority
+        ready, replay_only_error = prepared
+        payload, priority = ready.payload, ready.priority
         conn = self._connect()
         try:
             try:
@@ -4196,12 +4202,14 @@ class JobManager:
                     quarantine_threshold=quarantine_threshold,
                 )
                 advisory_xact_lock_key = None
-                pre_admission_lookup = None
+                pre_admission_lookup: Callable[[Any], dict[str, Any] | None] | None = None
                 if cancellable_upload:
                     advisory_xact_lock_key = self._media_upload_lock_key(str(owner_user_id), str(batch_group))
 
-                    def pre_admission_lookup(cur: Any) -> None:
+                    def check_pg_upload(cur: Any) -> None:
                         self._check_media_upload_admission(cur, command)
+
+                    pre_admission_lookup = check_pg_upload
 
                 elif owner_scope_admission is not None:
                     advisory_xact_lock_key = self._pg_advisory_key(
@@ -4212,19 +4220,21 @@ class JobManager:
                         job_type,
                     )
 
-                    def pre_admission_lookup(cur: Any) -> dict[str, Any] | None:
+                    def lookup_pg_owner(cur: Any) -> dict[str, Any] | None:
                         return self._owner_scope_admission_lookup(
                             cur,
                             command=command,
                             policy=owner_scope_admission,
                         )
 
+                    pre_admission_lookup = lookup_pg_owner
+
                 elif slides_generation:
                     advisory_xact_lock_key = self._pg_advisory_key(
                         *_SLIDES_GENERATION_CORRELATION_LOCK_PARTS
                     )
 
-                    def pre_admission_lookup(cur: Any) -> dict[str, Any] | None:
+                    def lookup_pg_slides(cur: Any) -> dict[str, Any] | None:
                         return self._lookup_ready_slides_generation_job_in_connection(
                             conn,
                             owner_user_id=str(owner_user_id),
@@ -4234,6 +4244,8 @@ class JobManager:
                             cursor=cur,
                         )
 
+                    pre_admission_lookup = lookup_pg_slides
+
                 result = _postgres_create_job_admission(
                     conn,
                     self._pg_cursor,
@@ -4242,11 +4254,14 @@ class JobManager:
                     now=_now_dt,
                     max_queued_quota=max_queued_quota,
                     submits_per_minute_quota=submits_per_minute_quota,
+                    submits_per_day_quota=submits_per_day_quota,
                     counters_enabled=JobManager._is_truthy(os.getenv("JOBS_COUNTERS_ENABLED", "")),
                     advisory_xact_lock_key=advisory_xact_lock_key,
                     replay_only_error=replay_only_error,
                     pre_admission_lookup=pre_admission_lookup,
                 )
+                if not isinstance(result, AdmissionResult):
+                    raise RuntimeError("Unexpected resource admission for an ordinary job")
                 if result.outcome not in {
                     OperationOutcome.APPLIED,
                     OperationOutcome.NO_TRANSITION,
@@ -4288,19 +4303,23 @@ class JobManager:
                 )
                 pre_admission_lookup = None
                 if cancellable_upload:
-                    def pre_admission_lookup(active_conn: Any) -> None:
+                    def check_sqlite_upload(active_conn: Any) -> None:
                         self._check_media_upload_admission(active_conn, command)
 
+                    pre_admission_lookup = check_sqlite_upload
+
                 elif owner_scope_admission is not None:
-                    def pre_admission_lookup(active_conn: Any) -> dict[str, Any] | None:
+                    def lookup_sqlite_owner(active_conn: Any) -> dict[str, Any] | None:
                         return self._owner_scope_admission_lookup(
                             active_conn,
                             command=command,
                             policy=owner_scope_admission,
                         )
 
+                    pre_admission_lookup = lookup_sqlite_owner
+
                 elif slides_generation:
-                    def pre_admission_lookup(active_conn: Any) -> dict[str, Any] | None:
+                    def lookup_sqlite_slides(active_conn: Any) -> dict[str, Any] | None:
                         return self._lookup_ready_slides_generation_job_in_connection(
                             active_conn,
                             owner_user_id=str(owner_user_id),
@@ -4308,6 +4327,8 @@ class JobManager:
                             expired_lease_policy=expired_lease_policy,
                             quarantine_threshold=quarantine_threshold,
                         )
+
+                    pre_admission_lookup = lookup_sqlite_slides
 
                 for attempt in range(2):
                     try:
@@ -4318,6 +4339,7 @@ class JobManager:
                             now=_now_dt,
                             max_queued_quota=max_queued_quota,
                             submits_per_minute_quota=submits_per_minute_quota,
+                            submits_per_day_quota=submits_per_day_quota,
                             counters_enabled=JobManager._is_truthy(os.getenv("JOBS_COUNTERS_ENABLED", "")),
                             replay_only_error=replay_only_error,
                             begin_immediate=(
@@ -4325,6 +4347,8 @@ class JobManager:
                             ),
                             pre_admission_lookup=pre_admission_lookup,
                         )
+                        if not isinstance(result, AdmissionResult):
+                            raise RuntimeError("Unexpected resource admission for an ordinary job")
                         if result.outcome not in {
                             OperationOutcome.APPLIED,
                             OperationOutcome.NO_TRANSITION,
@@ -4373,6 +4397,7 @@ class JobManager:
         request_id: str | None = None,
         trace_id: str | None = None,
         owner_scope_admission: OwnerScopeAdmissionPolicy | None = None,
+        submits_per_day_quota: int = 0,
         expired_lease_policy: ExpiredLeasePolicy = ExpiredLeasePolicy.CONSUME_RETRY,
         quarantine_threshold: int | None = None,
         fair_share_exempt: bool = False,
@@ -4396,6 +4421,7 @@ class JobManager:
             request_id=request_id,
             trace_id=trace_id,
             owner_scope_admission=owner_scope_admission,
+            submits_per_day_quota=submits_per_day_quota,
             expired_lease_policy=expired_lease_policy,
             quarantine_threshold=quarantine_threshold,
             fair_share_exempt=fair_share_exempt,
@@ -4529,7 +4555,7 @@ class JobManager:
         )
         max_seconds = max(
             1,
-            int(os.getenv("JOBS_LEASE_MAX_SECONDS", "3600") or "3600"),
+            jobs_lease_max_seconds(),
         )
         capped_command = replace(
             command,
@@ -6192,7 +6218,7 @@ class JobManager:
         if after_id is not None and (
             created_after is None or sort_col != "created_at" or sort_ord != "ASC"
         ):
-            raise BadRequestError("after_id requires created_after with created_at ASC ordering")  # noqa: TRY003
+            raise BadRequestError("after_id requires created_after with created_at ASC ordering")
         if before_id is not None and (
             created_before is None or sort_col != "created_at" or sort_ord != "DESC"
         ):
@@ -7231,7 +7257,7 @@ class JobManager:
                 self._reconcile_terminal_dependents(**reconciliation_scope, conn=tick_conn)
         finally:
             _close_connection_nonfatal(tick_conn, operation="acquire tick")
-        max_lease = int(os.getenv("JOBS_LEASE_MAX_SECONDS", "3600") or "3600")
+        max_lease = jobs_lease_max_seconds()
         # Adaptive default when seconds <= 0 and enabled
         try:
             req = int(lease_seconds)
@@ -7414,7 +7440,7 @@ class JobManager:
         progress_message: str | None = None,
         require_unexpired: bool = False,
     ) -> LifecycleResult:
-        max_lease = int(os.getenv("JOBS_LEASE_MAX_SECONDS", "3600") or "3600")
+        max_lease = jobs_lease_max_seconds()
         seconds = max(1, min(max_lease, int(seconds)))
         if enforce is None:
             enforce = self._should_enforce_ack()
@@ -7475,7 +7501,7 @@ class JobManager:
         """Extend only an unexpired, uncancelled delivery, atomically on database time."""
         if not lease_id:
             return False
-        seconds = max(1, min(int(seconds), int(os.getenv("JOBS_LEASE_MAX_SECONDS", "3600") or "3600")))
+        seconds = max(1, min(int(seconds), jobs_lease_max_seconds()))
         postgres = self.backend == "postgres"
         p = "%s" if postgres else "?"
         deadline = ("GREATEST(leased_until, clock_timestamp() + %s * INTERVAL '1 second')" if postgres
@@ -7486,9 +7512,9 @@ class JobManager:
             if postgres:
                 with self._pg_transaction(conn), self._pg_cursor(conn) as cur:
                     cur.execute(query, (seconds, int(job_id), lease_id))
-                    return cur.rowcount == 1
+                    return int(cur.rowcount) == 1
             with conn:
-                return conn.execute(query, (seconds, int(job_id), lease_id)).rowcount == 1
+                return int(conn.execute(query, (seconds, int(job_id), lease_id)).rowcount) == 1
         finally:
             conn.close()
 
@@ -7502,7 +7528,7 @@ class JobManager:
         """
         placeholder = "%s" if self.backend == "postgres" else "?"
         condition = self._live_lease_condition(placeholder, cancel_requested=cancel_requested)
-        params = (int(job_id), lease_id)
+        params: tuple[int | str, ...] = (int(job_id), lease_id)
         if cancelled_uuid is not None:
             if not cancel_requested:
                 raise ValueError("Terminal cancellation requires a cancellation guard")
@@ -7618,11 +7644,11 @@ class JobManager:
                         # Evaluate expiration only after competing row writers release their lock.
                         cur.execute("SELECT id FROM jobs WHERE id = %s AND lease_id = %s FOR UPDATE", (job_id, lease_id))
                     cur.execute(statement, tuple(params))
-                    return cur.rowcount > 0
+                    return int(cur.rowcount) > 0
             with conn:
                 if lease_id is not None:
                     conn.execute("BEGIN IMMEDIATE")
-                return conn.execute(statement, tuple(params)).rowcount > 0
+                return int(conn.execute(statement, tuple(params)).rowcount) > 0
         finally:
             conn.close()
 
@@ -7673,7 +7699,7 @@ class JobManager:
                         "AND (NOT %s OR (status IN ('queued', 'processing') AND (completion_token IS NULL OR completion_token = %s)))",
                         (json.dumps(res_obj) if res_obj is not None else None, int(job_id), active_only, delivery_token),
                     )
-                    return cur.rowcount > 0
+                    return int(cur.rowcount) > 0
             else:
                 with conn:
                     cur = conn.execute(
@@ -9003,7 +9029,7 @@ class JobManager:
         headroom = float(os.getenv("JOBS_ADAPTIVE_LEASE_HEADROOM", "1.3") or "1.3")
         window_h = int(os.getenv("JOBS_ADAPTIVE_LEASE_WINDOW_HOURS", "6") or "6")
         min_s = int(os.getenv("JOBS_ADAPTIVE_LEASE_MIN_SECONDS", "15") or "15")
-        max_s = int(os.getenv("JOBS_LEASE_MAX_SECONDS", "3600") or "3600")
+        max_s = jobs_lease_max_seconds()
         value: float | None = None
         conn = self._connect()
         try:
@@ -9059,7 +9085,7 @@ class JobManager:
                         seconds=max(
                             1,
                             min(
-                                int(os.getenv("JOBS_LEASE_MAX_SECONDS", "3600") or "3600"),
+                                jobs_lease_max_seconds(),
                                 int(item.get("seconds") or 0),
                             ),
                         ),
@@ -9877,21 +9903,14 @@ class JobManager:
         self,
         conn: Any,
         *,
-        where_clause: str,
-        params: tuple[Any, ...],
+        candidate_ids: list[int],
         cursor: Any | None = None,
     ) -> dict[int, str]:
-        """Return strictly validated terminal canonical rows in a prune set."""
+        """Validate terminal canonical rows from the locked prune page."""
 
-        placeholder = "%s" if self.backend == "postgres" else "?"
-        query = (
-            f"SELECT * FROM jobs{where_clause} "
-            f"AND domain={placeholder} AND queue={placeholder} "
-            f"AND job_type={placeholder} AND status IN "
-            "('completed','failed','cancelled','quarantined') ORDER BY id"
-        )
-        query_params = (
-            *params,
+        if not candidate_ids:
+            return {}
+        identity = (
             ADMIN_WEBHOOK_DELIVERY_DOMAIN,
             ADMIN_WEBHOOK_DELIVERY_QUEUE,
             ADMIN_WEBHOOK_DELIVERY_JOB_TYPE,
@@ -9899,10 +9918,19 @@ class JobManager:
         if self.backend == "postgres":
             if cursor is None:
                 raise RuntimeError("PostgreSQL canonical pruning requires a cursor")
-            cursor.execute(query, query_params)
+            cursor.execute(
+                "SELECT * FROM jobs WHERE id = ANY(%s) AND domain=%s AND queue=%s AND job_type=%s "
+                "AND status IN ('completed','failed','cancelled','quarantined') ORDER BY id",
+                (candidate_ids, *identity),
+            )
             rows = list(cursor.fetchall() or [])
         else:
-            rows = list(conn.execute(query, query_params).fetchall() or [])
+            rows = conn.execute(
+                "SELECT * FROM jobs WHERE id IN (SELECT value FROM json_each(?)) "
+                "AND domain=? AND queue=? AND job_type=? "
+                "AND status IN ('completed','failed','cancelled','quarantined') ORDER BY id",
+                (json.dumps(candidate_ids), *identity),
+            ).fetchall()
 
         candidates: dict[int, str] = {}
         for raw_row in rows:
@@ -10047,6 +10075,7 @@ class JobManager:
     def _retain_archive_failure_diagnostics(self, executor: Any, exact_uuids: set[str]) -> None:
         """Fill missing diagnostics on verified archive copies before removing their live rows."""
         ids = sorted(exact_uuids)
+        params: tuple[list[str]] | tuple[str, ...]
         if self.backend == "postgres":
             predicate = "live.uuid = ANY(%s)"
             params = (ids,)
@@ -10094,8 +10123,7 @@ class JobManager:
         }
         canonical_candidates = self._canonical_admin_webhook_prune_candidates(
             None,
-            where_clause=candidate_where_clause,
-            params=candidate_params,
+            candidate_ids=candidate_ids,
             cursor=cur,
         )
         archive_candidate_ids = (
@@ -10352,7 +10380,12 @@ class JobManager:
         dry_run: bool = False,
         detail_top_k: int = 0,
     ) -> int:
-        """Delete or count jobs in selected statuses older than the cutoff."""
+        """Count matching jobs or prune them in independently committed pages.
+
+        Fix the cutoff and maximum ID once. Revalidate each page under the
+        resource locks and commit archive, counters and deletion together.
+        A retry after interruption only sees rows still in the live table.
+        """
 
         statuses = statuses or ["completed", "failed", "cancelled"]
         if not statuses:
@@ -10372,15 +10405,22 @@ class JobManager:
             and job_type in (None, _SLIDES_GENERATION_JOB_TYPE)
         )
         archive_projection, archive_select_projection = _job_archive_projections()
-        conn = self._connect()
         _test_mode = _is_test_mode()
         deleted = 0
-        try:
+        after_id: int | None = None
+        last_id: int | None = None
+        while True:
             if self.backend == "postgres":
-                with self._prune_transaction(  # noqa: SIM117
-                    conn, dry_run=dry_run, slides_archive_fence=slides_archive_fence
+                with (
+                    contextlib.closing(self._connect()) as conn,
+                    self._prune_transaction(conn, dry_run=dry_run, slides_archive_fence=slides_archive_fence),
                 ):
                     with self._pg_cursor(conn) as cur, contextlib.ExitStack() as lifecycle:
+                        if last_id is None:
+                            cur.execute("SELECT COALESCE(MAX(id), 0) AS last_id, NOW() AS started_at FROM jobs")
+                            bounds = cur.fetchone()
+                            last_id = int(bounds["last_id"])
+                            prune_ref = bounds["started_at"]
                         where_parts: list[str] = []
                         params: list[Any] = []
                         placeholders = ",".join(["%s"] * len(statuses))
@@ -10388,18 +10428,16 @@ class JobManager:
                         params.extend(statuses)
                         where_parts.append(
                             "COALESCE(completed_at, created_at) <= "
-                            "NOW() - (%s || ' days')::interval"
+                            "%s::timestamptz - (%s || ' days')::interval"
                         )
-                        params.append(int(older_than_days))
+                        params.extend([prune_ref, int(older_than_days)])
                         where_parts.append(
                             "(NOT (domain=%s AND queue=%s AND job_type=%s AND status IN "
                             "('completed','failed','cancelled','quarantined')) OR "
                             "COALESCE(completed_at, created_at) <= "
-                            "NOW() - INTERVAL '31 days')"
+                            "%s::timestamptz - INTERVAL '31 days')"
                         )
-                        params.extend(
-                            ["notes", "graph-suggestions", "note_graph_suggestions"]
-                        )
+                        params.extend(["notes", "graph-suggestions", "note_graph_suggestions", prune_ref])
                         for column, value in (
                             ("domain", domain),
                             ("queue", queue),
@@ -10440,6 +10478,11 @@ class JobManager:
                                 )
                             return count
 
+                        where_parts.append("jobs.id <= %s")
+                        params.append(last_id)
+                        if after_id is not None:
+                            where_parts.append("jobs.id > %s")
+                            params.append(after_id)
                         mutation = lifecycle.enter_context(
                             self._resource_mutation(
                                 cur,
@@ -10447,13 +10490,11 @@ class JobManager:
                                 where=" AND ".join(where_parts),
                                 params=tuple(params),
                                 pruning=True,
+                                limit=_PRUNE_BATCH_SIZE,
                             )
                         )
                         where_clause, params = " WHERE " + mutation.where, list(mutation.params)
-                        # Freeze the exact prune population under row locks before
-                        # any archive, counter, or delete mutation. Process that
-                        # immutable ID set in bounded batches using the current
-                        # archive-before-delete helper.
+                        # Use the same revalidated IDs for every write in this page.
                         cur.execute(
                             f"SELECT id FROM jobs{where_clause} "  # nosec B608
                             "ORDER BY id FOR UPDATE",
@@ -10463,18 +10504,15 @@ class JobManager:
                             int(row["id"] if isinstance(row, dict) else row[0])
                             for row in (cur.fetchall() or [])
                         ]
-                        for offset in range(0, len(locked_ids), _PRUNE_BATCH_SIZE):
-                            candidate_ids = locked_ids[
-                                offset : offset + _PRUNE_BATCH_SIZE
-                            ]
-                            deleted += self._prune_postgres_batch(
-                                cur,
-                                candidate_ids,
-                                archive_enabled=archive_enabled,
-                                test_mode=_test_mode,
-                            )
+                        deleted += self._prune_postgres_batch(
+                            cur,
+                            locked_ids,
+                            archive_enabled=archive_enabled,
+                            test_mode=_test_mode,
+                        )
             else:
                 with (
+                    contextlib.closing(self._connect()) as conn,
                     self._prune_transaction(conn, dry_run=dry_run, slides_archive_fence=slides_archive_fence),
                     contextlib.ExitStack() as lifecycle,
                 ):
@@ -10521,32 +10559,21 @@ class JobManager:
                         where_parts.append("job_type = ?")
                         params.append(job_type)
                     where_clause = " WHERE " + " AND ".join(where_parts)
-                    # Diagnostics in TEST_MODE: show which rows match the prune filter (SQLite)
-                    try:
-                        if _is_test_mode():
-                            dbg_rows = conn.execute(
-                                f"SELECT id, status, completed_at, created_at FROM jobs{where_clause}",  # nosec B608
-                                tuple(params),
-                            ).fetchall()
-                            all_rows = conn.execute(
-                                "SELECT id, status, completed_at, created_at FROM jobs", ()
-                            ).fetchall()
-                            logger.debug(
-                                f"SQLite prune debug: total={len(all_rows)} sample={[tuple(r) for r in all_rows]}"
-                            )
-                            logger.debug(
-                                f"SQLite prune debug: matches={len(dbg_rows)} statuses={statuses} older_than_days={older_than_days} ids={[int(r[0]) for r in dbg_rows]}"
-                            )
-                    except _JOB_NONCRITICAL_EXCEPTIONS:
-                        pass
-
                     if not dry_run:
+                        if last_id is None:
+                            last_id = int(conn.execute("SELECT COALESCE(MAX(id), 0) FROM jobs").fetchone()[0])
+                        where_parts.append("jobs.id <= ?")
+                        params.append(last_id)
+                        if after_id is not None:
+                            where_parts.append("jobs.id > ?")
+                            params.append(after_id)
                         mutation = lifecycle.enter_context(
                             self._resource_mutation(
                                 conn,
                                 where=" AND ".join(where_parts),
                                 params=tuple(params),
                                 pruning=True,
+                                limit=_PRUNE_BATCH_SIZE,
                             )
                         )
                         where_clause, params = " WHERE " + mutation.where, list(mutation.params)
@@ -10590,12 +10617,8 @@ class JobManager:
                         int(row["id"] if isinstance(row, dict) else row[0])
                         for row in notes_graph_candidates
                     }
-                    canonical_candidates = (
-                        self._canonical_admin_webhook_prune_candidates(
-                            conn,
-                            where_clause=where_clause,
-                            params=tuple(params),
-                        )
+                    canonical_candidates = self._canonical_admin_webhook_prune_candidates(
+                        conn, candidate_ids=list(mutation.rows)
                     )
                     conn.execute(
                         (
@@ -10875,7 +10898,7 @@ class JobManager:
                         except _JOB_NONCRITICAL_EXCEPTIONS:
                             _before2 = None
                     conn.execute(f"DELETE FROM jobs{where_clause}", tuple(params))  # nosec B608
-                    deleted = int(count)
+                    deleted += int(count)
                     if _test_mode:
                         try:
                             _after2 = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
@@ -10884,24 +10907,27 @@ class JobManager:
                             )
                         except _JOB_NONCRITICAL_EXCEPTIONS:
                             pass
-            with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
-                emit_job_event(
-                    "jobs.pruned",
-                    job=None,
-                    attrs={
-                        "deleted": int(deleted),
-                        "dry_run": False,
-                        "statuses": ",".join(statuses),
-                        "older_than_days": int(older_than_days),
-                        "domain": domain,
-                        "queue": queue,
-                        "job_type": job_type,
-                    },
-                )
-            return int(deleted)
+            # A page may contain only retained or concurrently changed jobs.
+            # Advance by the last discovered ID even when nothing was deleted.
+            after_id = mutation.next_after_id
+            if after_id is None or after_id == last_id:
+                break
 
-        finally:
-            conn.close()
+        with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
+            emit_job_event(
+                "jobs.pruned",
+                job=None,
+                attrs={
+                    "deleted": int(deleted),
+                    "dry_run": False,
+                    "statuses": ",".join(statuses),
+                    "older_than_days": int(older_than_days),
+                    "domain": domain,
+                    "queue": queue,
+                    "job_type": job_type,
+                },
+            )
+        return int(deleted)
 
     def prune_idempotency_receipts(
         self,

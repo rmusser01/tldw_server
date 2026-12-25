@@ -12,7 +12,6 @@ Design goals:
 - Bounded scanning and dedup window to avoid alert spam
 """
 
-import asyncio
 import hashlib
 import json
 import os
@@ -22,8 +21,10 @@ import threading
 import time
 import uuid
 from collections import deque
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable
+from concurrent.futures import Executor, Future, ThreadPoolExecutor
+from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,7 @@ from tldw_Server_API.app.core.DB_Management.TopicMonitoring_DB import (
 from tldw_Server_API.app.core.Monitoring.monitoring_schemas import Watchlist, WatchlistRule
 from tldw_Server_API.app.core.Monitoring.notification_service import get_notification_service
 from tldw_Server_API.app.core.testing import is_truthy
+from tldw_Server_API.app.core.Utils.executor_registry import register_executor
 
 
 @dataclass
@@ -119,6 +121,112 @@ _TOPIC_MONITOR_NONCRITICAL_EXCEPTIONS = (
 )
 
 
+_EVALUATOR_NAME = "topic_monitor_evaluations"
+
+
+@dataclass
+class _EvaluationStats:
+    """Process-local counts. Pending includes the evaluation currently running."""
+
+    pending: int = 0
+    pending_chars: int = 0
+    accepted: int = 0
+    dropped: int = 0
+    completed: int = 0
+    failed: int = 0
+    cancelled: int = 0
+
+
+class _EvaluationQueue(Executor):
+    """One FIFO for all producers, with admission before any background work is allocated."""
+
+    def __init__(self, *, max_pending: int = 128, max_chars: int = 16 * 1024 * 1024) -> None:
+        self._max_pending = max_pending
+        self._max_chars = max_chars
+        self._lock = threading.RLock()
+        self._pool: ThreadPoolExecutor | None = None
+        self._counts = _EvaluationStats()
+        self._closing = False
+
+    def stats(self) -> _EvaluationStats:
+        """Snapshot admission, outstanding work and terminal outcomes under one lock."""
+        with self._lock:
+            return replace(self._counts)
+
+    def submit(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Future[Any]:
+        """Accept a whole evaluation or drop the newest signal without delaying its caller."""
+        chars = len(kwargs["text"])
+        with self._lock:
+            counts = self._counts
+            # A non-waiting shutdown may still have an active evaluation. Don't
+            # start another worker until its callback has released the last slot.
+            if (
+                self._closing
+                or counts.pending >= self._max_pending
+                or counts.pending_chars + chars > self._max_chars
+                or (self._pool is None and counts.pending)
+            ):
+                return self._drop()
+            if self._pool is None:
+                self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="topic-monitor")
+                register_executor(_EVALUATOR_NAME, self)
+            try:
+                future = self._pool.submit(fn, *args, **kwargs)
+            except (OSError, RuntimeError):
+                # ThreadPoolExecutor can enqueue before the first thread starts.
+                # Never deliver a rejected item when a later submit succeeds.
+                self._pool.shutdown(wait=False, cancel_futures=True)
+                self._pool = None
+                return self._drop()
+            counts.accepted += 1
+            counts.pending += 1
+            counts.pending_chars += chars
+            # add_done_callback may run synchronously for a fast evaluation.
+            future.add_done_callback(partial(self._finished, chars))
+            return future
+
+    def _drop(self) -> Future[Any]:
+        """Count the rejected signal under the admission lock, with logarithmic warning volume."""
+        self._counts.dropped += 1
+        dropped = self._counts.dropped
+        if dropped & (dropped - 1) == 0:
+            logger.warning("Topic monitoring dropped {} background evaluations", dropped)
+        rejected: Future[Any] = Future()
+        rejected.cancel()
+        return rejected
+
+    def _finished(self, chars: int, future: Future[Any]) -> None:
+        """Return capacity for every outcome, including cancellation before execution."""
+        with self._lock:
+            counts = self._counts
+            counts.pending -= 1
+            counts.pending_chars -= chars
+            if future.cancelled():
+                counts.cancelled += 1
+            elif (exc := future.exception()) is not None:
+                counts.failed += 1
+                logger.debug("Topic monitoring background evaluation failed after {}", type(exc).__name__)
+            else:
+                counts.completed += 1
+
+    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+        """Detach before shutdown so completion callbacks can always acquire the lock."""
+        with self._lock:
+            if self._pool is None:
+                return
+            self._closing = True
+            pool, self._pool = self._pool, None
+        try:
+            pool.shutdown(wait=wait, cancel_futures=cancel_futures)
+        finally:
+            with self._lock:
+                self._closing = False
+                logger.info("Topic monitoring background evaluations {}", self._counts)
+
+
+_evaluations = _EvaluationQueue()
+
+
 class TopicMonitoringService:
     _ALLOWED_SEVERITIES = {"info", "warning", "critical"}
     _ALLOWED_SCOPE_TYPES = {"global", "all", "user", "team", "org"}
@@ -181,7 +289,14 @@ class TopicMonitoringService:
             raw = os.getenv("TOPIC_MONITOR_MAX_SCAN_CHARS", str(default))
         return self._coerce_int(raw, default)
 
-    def _resolve_paths(self, monitoring_cfg: dict[str, Any]) -> tuple[str, str]:
+    @staticmethod
+    def open_alerts_db() -> TopicMonitoringDB:
+        """Open monitoring storage without starting watchlist evaluation."""
+        _, db_path = TopicMonitoringService._resolve_paths({})
+        return TopicMonitoringDB(db_path=db_path)
+
+    @staticmethod
+    def _resolve_paths(monitoring_cfg: dict[str, Any]) -> tuple[str, str]:
         configured_watchlists = monitoring_cfg.get("watchlists_file") if isinstance(monitoring_cfg, dict) else None
         if configured_watchlists:
             raw_watchlists = configured_watchlists
@@ -671,10 +786,9 @@ class TopicMonitoringService:
         *,
         stream_id: str,
         rule_id: str,
-        text: str,
+        simhash: int,
     ) -> tuple[bool, dict[str, Any]]:
         now = time.monotonic()
-        simhash = self._simhash(text)
         simhash_hex = f"{simhash:016x}"
         with self._lock:
             self._dedupe_stream_last_seen[stream_id] = now
@@ -733,6 +847,7 @@ class TopicMonitoringService:
                 return 0
             compiled_map = {wid: list(self._compiled.get(wid) or []) for wid, _ in applicable}
         streaming_mode = bool(source_id and (chunk_id is not None or chunk_seq is not None))
+        simhash = None
         alert_user_id = str(user_id) if user_id is not None else None
         for wid, wl in applicable:
             compiled = compiled_map.get(wid, [])
@@ -741,12 +856,14 @@ class TopicMonitoringService:
                 if not match_span:
                     continue
                 if streaming_mode:
+                    if simhash is None:
+                        simhash = self._simhash(text)
                     # Dedupe per watchlist to avoid suppressing alerts across distinct watchlists
                     rule_key = f"{wid}:{cr.rule_id}"
                     skip, dedupe_meta = self._dedupe_should_skip(
                         stream_id=str(source_id),
                         rule_id=rule_key,
-                        text=text,
+                        simhash=simhash,
                     )
                     if skip:
                         logger.debug(
@@ -833,43 +950,20 @@ class TopicMonitoringService:
         if not self._applicable_watchlists(user_id, team_ids=team_ids, org_ids=org_ids):
             return
 
-        def _run_sync() -> None:
-            try:
-                self.evaluate_and_alert(
-                    user_id=user_id,
-                    text=text,
-                    source=source,
-                    scope_type=scope_type,
-                    scope_id=scope_id,
-                    team_ids=team_ids,
-                    org_ids=org_ids,
-                    source_id=source_id,
-                    chunk_id=chunk_id,
-                    chunk_seq=chunk_seq,
-                    metadata=metadata,
-                )
-            except _TOPIC_MONITOR_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug(
-                    "Topic monitoring background evaluation failed after {}",
-                    type(exc).__name__,
-                )
-
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            threading.Thread(target=_run_sync, daemon=True).start()
-            return
-
-        async def _runner() -> None:
-            try:
-                await asyncio.to_thread(_run_sync)
-            except _TOPIC_MONITOR_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug(
-                    "Topic monitoring background evaluation failed after {}",
-                    type(exc).__name__,
-                )
-
-        loop.create_task(_runner())
+        _evaluations.submit(
+            self.evaluate_and_alert,
+            user_id=user_id,
+            text=text,
+            source=source,
+            scope_type=scope_type,
+            scope_id=scope_id,
+            team_ids=team_ids,
+            org_ids=org_ids,
+            source_id=source_id,
+            chunk_id=chunk_id,
+            chunk_seq=chunk_seq,
+            metadata=metadata,
+        )
 
 
 _service_singleton: TopicMonitoringService | None = None

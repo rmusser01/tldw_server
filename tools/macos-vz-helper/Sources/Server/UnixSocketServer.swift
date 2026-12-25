@@ -69,26 +69,37 @@ final class UnixSocketServer {
         }
     }
 
-    func run() throws {
+    /// Darwin stream operations for a single server loop.
+    struct SocketIO {
+        var accept: (Int32) -> Int32 = { Darwin.accept($0, nil, nil) }
+        var read: (Int32, UnsafeMutableRawBufferPointer) -> Int = { Darwin.recv($0, $1.baseAddress, $1.count, 0) }
+        var write: (Int32, UnsafeRawBufferPointer) -> Int = { Darwin.write($0, $1.baseAddress, $1.count) }
+    }
+
+    func run(io: SocketIO = SocketIO()) throws {
         try start()
         while isRunning {
-            let clientFD = accept(serverSocketFD, nil, nil)
+            let clientFD = io.accept(serverSocketFD)
             if clientFD < 0 {
-                if !isRunning, errno == EBADF {
+                if !isRunning {
                     break
                 }
-                if errno == EINTR {
+                if errno == EINTR || errno == ECONNABORTED {
                     continue
                 }
                 throw UnixSocketServerError.acceptFailed(errno)
             }
+            defer { close(clientFD) }
+            // An active-listener probe connects and closes without a request.
+            // Client transport failures must leave the listener and VMs intact.
             do {
-                try handleConnection(clientFD: clientFD)
-            } catch {
-                close(clientFD)
-                throw error
+                try handleConnection(clientFD: clientFD, io: io)
+            } catch UnixSocketServerError.readFailed(let code), UnixSocketServerError.writeFailed(let code) {
+                if code != EPIPE && code != ECONNRESET {
+                    NSLog("macos-vz-helper dropped a client after socket error %d", code)
+                }
+                continue
             }
-            close(clientFD)
         }
     }
 
@@ -497,27 +508,36 @@ final class UnixSocketServer {
         unlink(socketPath)
     }
 
-    private func handleConnection(clientFD: Int32) throws {
-        let requestData = try readRequest(clientFD: clientFD)
+    private func handleConnection(clientFD: Int32, io: SocketIO) throws {
+        // Prevent one peer from terminating the whole helper with SIGPIPE.
+        var enabled: Int32 = 1
+        while setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout<Int32>.size)) < 0 {
+            if errno != EINTR {
+                throw UnixSocketServerError.writeFailed(errno)
+            }
+        }
+        guard let requestData = try readRequest(clientFD: clientFD, io: io) else { return }
         let responseData: Data
         do {
             responseData = try handleRequestData(requestData)
         } catch {
             responseData = encodeErrorResponse(for: error)
         }
-        try writeResponse(clientFD: clientFD, responseData: responseData + Data([0x0A]))
+        try writeResponse(clientFD: clientFD, responseData: responseData + Data([0x0A]), io: io)
     }
 
-    private func readRequest(clientFD: Int32) throws -> Data {
+    private func readRequest(clientFD: Int32, io: SocketIO) throws -> Data? {
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
 
         while true {
-            let readCount = recv(clientFD, &buffer, buffer.count, 0)
+            let readCount = buffer.withUnsafeMutableBytes { io.read(clientFD, $0) }
             if readCount < 0 {
+                if errno == EINTR { continue }
                 throw UnixSocketServerError.readFailed(errno)
             }
             if readCount == 0 {
+                if data.isEmpty { return nil }
                 break
             }
             data.append(buffer, count: readCount)
@@ -526,24 +546,19 @@ final class UnixSocketServer {
             }
         }
 
-        let trimmed = data.trimmingTrailingNewlines()
-        guard !trimmed.isEmpty else {
-            throw UnixSocketServerError.invalidRequest
-        }
-        return trimmed
+        return data.trimmingTrailingNewlines()
     }
 
-    private func writeResponse(clientFD: Int32, responseData: Data) throws {
+    private func writeResponse(clientFD: Int32, responseData: Data, io: SocketIO) throws {
         var remaining = responseData[...]
         while !remaining.isEmpty {
-            let bytesWritten = remaining.withUnsafeBytes { rawBuffer in
-                guard let baseAddress = rawBuffer.baseAddress else {
-                    return 0
-                }
-                return Darwin.write(clientFD, baseAddress, rawBuffer.count)
-            }
+            let bytesWritten = remaining.withUnsafeBytes { io.write(clientFD, $0) }
             if bytesWritten < 0 {
+                if errno == EINTR { continue }
                 throw UnixSocketServerError.writeFailed(errno)
+            }
+            guard bytesWritten > 0 else {
+                throw UnixSocketServerError.writeFailed(EPIPE)
             }
             remaining = remaining.dropFirst(bytesWritten)
         }
@@ -687,6 +702,10 @@ final class UnixSocketServer {
             return "exec_timeout_invalid"
         case HelperServiceError.invalidExecOutputLimit:
             return "exec_output_limit_invalid"
+        case VZLinuxVMManagerError.idConflict:
+            return "vm_id_conflict"
+        case VZLinuxVMManagerError.stopUnconfirmed:
+            return "vm_stop_unconfirmed"
         case VZLinuxVMManagerError.bootNotImplemented:
             return "boot_not_implemented"
         case GuestBridgeError.guestReadinessNotImplemented:

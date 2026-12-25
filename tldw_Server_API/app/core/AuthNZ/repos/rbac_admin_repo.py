@@ -331,6 +331,7 @@ async def get_subject_role_names(conn: Any, *, is_postgres: bool, user_id: int) 
     rows = await fetch_all(
         conn, is_postgres,
         "SELECT r.name FROM users u LEFT JOIN user_roles ur ON ur.user_id = u.id "
+        "AND (ur.expires_at IS NULL OR ur.expires_at > CURRENT_TIMESTAMP) "
         "LEFT JOIN roles r ON r.id = ur.role_id WHERE u.id = ? ORDER BY r.name",
         (user_id,), ("name",),
     )

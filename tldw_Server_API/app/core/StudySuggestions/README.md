@@ -36,6 +36,12 @@ Unicode topic slugs use lowercase NFC text. Letters, numbers, and attached combi
 
 A saved follow-up opens using its frozen snapshot key and normalization version. On refresh, the service reuses an older follow-up when its recorded labels identify one current topic. If several current topics share the old ASCII key, each gets its own follow-up. Saved topic selections and label edits carry over to matching topic IDs. Ambiguous selections drop out and manual labels carry over.
 
+## Review session follow-ups
+
+A follow-up quiz or flashcard deck uses up to 25 distinct live cards in first-review order. A repeated review contributes once. Quizzes reference card UUIDs and keep the original deck’s workspace. The flashcard prompt includes the current fronts and backs within its 8,000-character limit. Deck sessions exclude cards moved to another deck. Global sessions use personal cards only.
+
+If all recorded reviews were undone or their cards are unavailable, both actions return HTTP 404. Fallback applies only when a legacy session has no review links and its recorded review count is zero or absent. Flashcards use the first 25 cards in deck order, applying the session tag when present. Quizzes use the tagged page when available and otherwise the deck. Without a deck or linked cards, a quiz requires another source and returns HTTP 400.
+
 ## Interrupted follow-up actions
 
 Each quiz or deck action holds its selection for ten minutes. While the attempt is live, another request for the same selection receives HTTP 409, including requests with `force_regenerate`. A retry after expiry can reclaim the selection. A slow generator can finish while its attempt still owns the link. Older pending links use their UTC modification time for the same interval.
