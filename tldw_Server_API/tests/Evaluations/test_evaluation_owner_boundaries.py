@@ -71,7 +71,7 @@ def test_result_cannot_shadow_another_creator(tmp_path, monkeypatch, layout):
 
     with monkeypatch.context() as setup:
         if layout != "current":
-            setup.setattr(EvaluationsDatabase, "_apply_migrations", lambda self: None)
+            setup.setattr(EvaluationsDatabase, "_apply_migrations", lambda self, **_kwargs: None)
         shared = EvaluationsDatabase(str(tmp_path / "migration.db"))
     key = shared.create_evaluation(name="existing", eval_type="geval", eval_spec={}, created_by="7")
     if layout == "migrated":

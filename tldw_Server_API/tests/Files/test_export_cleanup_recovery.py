@@ -189,7 +189,7 @@ async def test_stale_job_cannot_publish_or_reset_a_newer_export(stores, monkeypa
             raise OSError("stale writer")
 
     monkeypatch.setattr(FileArtifactsService, "_register_generated_file_export", publish_during_registration)
-    job = {"id": 1, "payload": {"user_id": USER_ID, "file_id": row.id, "export_format": "csv"}}
+    job = {"id": 1, "owner_user_id": USER_ID, "payload": {"user_id": USER_ID, "file_id": row.id, "export_format": "csv"}}
     if writer_fails:
         with pytest.raises(FileArtifactsJobError):
             await _handle_export_job(job)

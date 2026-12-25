@@ -44,11 +44,11 @@ def pg_owners(pg_database_config, tmp_path, monkeypatch):
 
     monkeypatch.setattr(pool, "get_connection", get_connection)
     monkeypatch.setattr(pool, "return_connection", return_connection)
-    # A new user: concurrent first sessions race to create the default character. Every handle is
-    # bound to the session user (1), as production binds it: on PostgreSQL the message store locks
-    # a conversation to the handle's owner (TASK-13950.23).
+    # A new user: concurrent first sessions race to create the default character. Each handle is
+    # bound to its own user, as production binds it: on PostgreSQL the message store and the row
+    # policies lock records to the handle's owner (TASK-13950.23, TASK-16933).
     owners = {
-        handle: CharactersRAGDB(tmp_path / f"handle{handle}.db", client_id="1", backend=backend)
+        handle: CharactersRAGDB(tmp_path / f"handle{handle}.db", client_id=str(handle), backend=backend)
         for handle in (1, 2, 3)
     }
     for db in owners.values():

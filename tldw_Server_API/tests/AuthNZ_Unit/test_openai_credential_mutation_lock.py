@@ -230,7 +230,7 @@ async def test_bound_postgres_repo_cas_query_has_one_active_blob_predicate(monke
             return [{"provider": "openai", "revoked_at": None}]
 
         async def execute(self, query: str, *_args):
-            if "pg_advisory_xact_lock" in query:
+            if "pg_advisory_xact_lock" in query or "set_config('app.provider_scope'" in query:
                 return "SELECT 1"
             assert "DELETE FROM user_provider_secrets" in query
             return "DELETE 0"
