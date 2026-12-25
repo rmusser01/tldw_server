@@ -3,6 +3,7 @@
 import configparser
 import re
 import uuid
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,7 +11,9 @@ from types import SimpleNamespace
 import pytest
 from psycopg import sql
 
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseError
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.chacha import schema_bootstrap
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.DB_Management.ingestion_sink_receipts import IngestionSinkReceipts
 from tldw_Server_API.app.core.DB_Management.media_db.api import get_distinct_media_types, get_media_by_id, search_media
@@ -298,6 +301,37 @@ def test_no_schema_access_refusal_names_the_schema_grant(migrated_runtime, table
     else:
         with pytest.raises(CharactersRAGDBError, match="GRANT SELECT ON db_schema_version"):
             CharactersRAGDB(":memory:", client_id="101", backend=f.backend)
+
+
+@pytest.mark.parametrize("server_reachable", [True, False], ids=["access-is-fine", "server-is-down"])
+def test_schema_access_check_never_replaces_the_original_error(monkeypatch, server_reachable):
+    """The check only explains a failure, so an outage must surface as it did, and without a long wait."""
+    checkout_limits = []
+
+    @contextmanager
+    def connection(timeout=None):
+        checkout_limits.append(timeout)
+        if not server_reachable:
+            raise DatabaseError("PostgreSQL checkout unavailable")
+        yield object()
+
+    def fail(_ctx):
+        raise DatabaseError("original failure")
+
+    db = CharactersRAGDB.__new__(CharactersRAGDB)
+    db._backend = SimpleNamespace(
+        backend_type=BackendType.POSTGRESQL,
+        get_pool=lambda: SimpleNamespace(connection=connection),
+        execute=lambda *_args, **_kwargs: SimpleNamespace(scalar=True),
+    )
+    db._uses_shared_content_backend = False
+    db._backend_refresh_suspended = False
+    db._local = SimpleNamespace()
+    monkeypatch.setattr(schema_bootstrap, "_initialize_schema_postgres", fail)
+
+    with pytest.raises(DatabaseError, match="original failure"):
+        db._initialize_schema_postgres()
+    assert checkout_limits == [1.0]
 
 
 def _guide_grants(role):
