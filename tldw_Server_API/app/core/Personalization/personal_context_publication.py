@@ -643,8 +643,8 @@ class PersonalContextPublicationRelayStore:
     def renew_lease(self, lease: PublicationRelayLease) -> bool:
         """CAS-renew the current owner before an external stage transition."""
 
-        now = time.time_ns()
         with self._database.transaction(immediate=True) as connection:
+            now = time.time_ns()  # Read after the wait for the write lock, which may outlast the lease.
             return connection.execute(
                 """
                 UPDATE personal_context_publication_relay_leases
@@ -1408,8 +1408,8 @@ class PersonalContextPublicationRelayStore:
         Retiring also renews the lease, so a long run of old rows cannot outlast it.
         """
 
-        now = time.time_ns()
         with self._database.transaction(immediate=True) as connection:
+            now = time.time_ns()  # Read after the wait for the write lock, which may outlast the lease.
             renewed = connection.execute(
                 """UPDATE personal_context_publication_relay_leases
                    SET expires_at_ns = ?

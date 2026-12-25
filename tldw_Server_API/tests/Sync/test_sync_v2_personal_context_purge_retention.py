@@ -2772,8 +2772,9 @@ def test_signed_purge_behind_an_earlier_sync_writer_is_retryable(
 
 
 @pytest.mark.parametrize("continuation", ["personal_context_relay_pending", "relay_poisoned"])
+@pytest.mark.parametrize("trigger", ["resume", "replay"])
 def test_resume_reports_an_unrelayed_barrier_only_when_no_device_blocks_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, continuation: str,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, continuation: str, trigger: str,
 ) -> None:
     purge = _SignedPurge(tmp_path, monkeypatch, devices=("signer",))
     service = purge.runtime.service
@@ -2783,20 +2784,25 @@ def test_resume_reports_an_unrelayed_barrier_only_when_no_device_blocks_it(
         passes.append(None)
         return SimpleNamespace(relay=SimpleNamespace(continuation=continuation))
 
+    def finished() -> bool:
+        if trigger == "replay":
+            return purge.submit().state == "acknowledged"
+        return service.resume_signed_personal_context_purge(user_id="user-a")
+
     with monkeypatch.context() as scoped:
         scoped.setattr(service, "_coordinate_personal_context_recovery", relay_nothing)
         purge.submit()
         passes.clear()
-        assert service.resume_signed_personal_context_purge(user_id="user-a") is False
+        assert finished() is False
         assert len(passes) == 1
 
         scoped.setattr(sync_service_module, "_SIGNED_PURGE_RESUME_SECONDS", 0.05)
         assert service.revoke_device(user_id="user-a", device_id="signer").status == "revoked"
         with pytest.raises(SyncStoreError, match="^personal_context_purge_retention_pending$"):
-            service.resume_signed_personal_context_purge(user_id="user-a")
+            finished()
     assert purge.history_is_readable()
 
-    assert service.resume_signed_personal_context_purge(user_id="user-a") is True
+    assert finished() is True
     assert not purge.history_is_readable()
 
 

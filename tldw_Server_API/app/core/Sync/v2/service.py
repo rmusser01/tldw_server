@@ -4522,9 +4522,9 @@ class SyncV2Service:
     ) -> bool:
         """Move one committed signed purge as far as its acknowledgments allow.
 
-        One relay pass is bounded, and old rows precede the barrier. A caller nobody
-        will retry sets ``relay_seconds`` to keep relaying until the barrier is out,
-        and learns by error when only more relaying, not a device, is missing.
+        One relay pass is bounded, and old rows precede the barrier. Every attempt to
+        resume a purge sets ``relay_seconds`` to keep relaying until the barrier is
+        applied, and learns by error when only more relaying, not a device, is missing.
         """
 
         dataset_id = dataset.dataset_id
@@ -4564,7 +4564,7 @@ class SyncV2Service:
                 continuation = recovery.relay.continuation if recovery.relay is not None else "unavailable"
                 if continuation in {"unavailable", "relay_poisoned"} or monotonic_ns() >= deadline:
                     logger.bind(relay=continuation).warning(
-                        "Signed Personal Context purge barrier is not relayed yet"
+                        "Signed Personal Context purge barrier is not applied yet"
                     )
                     raise SyncStoreError("personal_context_purge_retention_pending")
                 sleep(0.1)  # Another request may own the relay lease; do not compete with it.

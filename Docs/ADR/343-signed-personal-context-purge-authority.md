@@ -52,10 +52,12 @@ old encrypted Sync history on the server indefinitely; there is no timeout.
 Revoking the last device that still owes an acknowledgment finishes the
 cleanup. If that attempt is interrupted, the owner's typed confirmation on the
 confirmed deletion endpoint, or an exact retry of the signed request, resumes
-it. Each attempt relays for up to five seconds, so after a very long history or
-on an overloaded host either may be needed more than once; it then reports
-`personal_context_purge_retention_pending`. The revocation response itself does
-not say that cleanup is still pending; only the server log does. Neither can bypass an active device's missing acknowledgment.
+it. Neither can bypass an active device's missing acknowledgment. Once no
+active device owes one, each attempt relays for up to five seconds, so after a
+very long history or on an overloaded host either may be needed more than once;
+it then reports `personal_context_purge_retention_pending`. The revocation
+response itself does not say that cleanup is still pending; only the server log
+does.
 
 Ordinary ongoing Personal Context Sync remains v0.
 
