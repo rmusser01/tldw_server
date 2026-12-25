@@ -30,11 +30,13 @@ from tldw_Server_API.app.core.Workflows.adapters.control._config import (
     RetryConfig,
 )
 
-_ChromaError: type[BaseException] | None
+_ChromaError: type[BaseException] | None = None
 try:
-    from chromadb.errors import ChromaError as _ChromaError
+    from chromadb.errors import ChromaError as _ImportedChromaError
 except ImportError:
-    _ChromaError = None
+    pass
+else:
+    _ChromaError = _ImportedChromaError
 
 _STATE_ADAPTER_EXCEPTIONS: tuple[type[BaseException], ...] = (
     AttributeError,

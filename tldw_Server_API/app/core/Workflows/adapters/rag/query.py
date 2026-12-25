@@ -45,11 +45,13 @@ _QUERY_STRATEGY_EXCEPTIONS = (
     TypeError,
     ValueError,
 )
-_ChromaError: type[BaseException] | None
+_ChromaError: type[BaseException] | None = None
 try:
-    from chromadb.errors import ChromaError as _ChromaError
+    from chromadb.errors import ChromaError as _ImportedChromaError
 except ImportError:
-    _ChromaError = None
+    pass
+else:
+    _ChromaError = _ImportedChromaError
 
 _QUERY_ADAPTER_EXCEPTIONS: tuple[type[BaseException], ...] = (
     AttributeError,
