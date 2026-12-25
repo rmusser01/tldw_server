@@ -1101,6 +1101,7 @@ def test_postgres_clone_replays_and_confirms_in_a_non_utc_session(
         backend.get_pool().close_all()
 
 
+@pytest.mark.integration
 @pytest.mark.postgres
 def test_postgres_clone_promotion_reuses_a_lower_only_fold(pg_database_config: DatabaseConfig) -> None:
     """Postgres LOWER('İstanbul') is 'istanbul'; the lowercase pending keyword must reuse that row."""

@@ -4,7 +4,7 @@ import json
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
-from datetime import timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
@@ -186,6 +186,9 @@ def test_postgres_note_times_stay_utc_in_a_non_utc_session(pg_non_utc_database_c
         store.upsert_workspace(WORKSPACE, "Workspace Notes")
         added = store.add_workspace_note(WORKSPACE, {"title": "Plain", "content": "Body"})
         assert store.get_workspace_note(WORKSPACE, added["id"]) == added
+        assert abs(datetime.now(timezone.utc) - added["last_modified"]) < timedelta(hours=1)
+        edited = store.update_workspace_note(WORKSPACE, added["id"], {"title": "Changed"}, expected_version=1)
+        assert store.get_workspace_note(WORKSPACE, added["id"]) == edited
 
         canonical = db.add_note("Canonical", "Body")
         linked = store.link_canonical_quick_note(WORKSPACE, canonical, owner_id="user-1")
@@ -193,7 +196,7 @@ def test_postgres_note_times_stay_utc_in_a_non_utc_session(pg_non_utc_database_c
         edited_at = db.get_note_by_id(canonical)["last_modified"]
         shown = store.get_workspace_note(WORKSPACE, linked["id"])
         assert shown["content"] == "Edited later"
-        assert shown["last_modified"] == edited_at.astimezone(timezone.utc).replace(tzinfo=None)
+        assert shown["last_modified"] == edited_at
     finally:
         db.close_all_connections()
         backend.get_pool().close_all()

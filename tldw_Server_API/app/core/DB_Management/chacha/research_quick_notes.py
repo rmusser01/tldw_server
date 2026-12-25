@@ -37,8 +37,8 @@ class ResearchQuickNoteCheckpointPending(CharactersRAGDBError):
 def project_sql(ctx):
     if ctx.backend_type == BackendType.POSTGRESQL:
         # notes.last_modified is TIMESTAMPTZ but workspace_notes keeps UTC in a plain TIMESTAMP.
-        # Mixing them would read the UTC value in the session's zone and return a shifted time.
-        project = PROJECT.replace("n.last_modified", "(n.last_modified AT TIME ZONE 'UTC')")
+        # Mixing them bare would read the UTC value in the session's zone and shift the time.
+        project = PROJECT.replace("w.last_modified", "(w.last_modified AT TIME ZONE 'UTC')")
         return project + " AND (l.note_id IS NULL OR n.client_id=l.owner_id)"
     return PROJECT
 

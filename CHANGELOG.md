@@ -46,6 +46,7 @@ and this project adheres to Some kind of Versioning
 
 ### Fixed
 
+- **PostgreSQL servers whose timezone is not UTC compare timestamps correctly in shared-workspace clones and workspace notes.** A Media clone could fail with "Operation-owned clone Media state conflicts with the requested snapshot" when the snapshot and the stored copy were read in different zones. The notes list showed `last_modified` shifted by the server's UTC offset, and could hide a newer edit of a linked Note. On every PostgreSQL server, creating or editing a workspace note now returns `last_modified` with its zone, as reading it does. **Before upgrading a PostgreSQL server outside UTC:** let running workspace clones finish, because one staged but not yet published before the upgrade stays unpublished (TASK-17866).
 - **Windows server startup with workspace terminals.** Registering workspace routes no longer requires Unix-only PTY modules. Host terminals remain POSIX-only and report an unsupported-platform error on Windows, even when enabled (TASK-16146).
 - **Admin configuration edits reject bare carriage returns.** Import and section update reject those values without changing the INI file or its rollback snapshot; normal multiline values still work (TASK-16182).
 - **On PostgreSQL two administrators who change each other's role, reset each other's password, require MFA of each other or deactivate each other at the same moment no longer deadlock (one request answered 500)** (TASK-16076).
