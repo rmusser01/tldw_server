@@ -64,6 +64,7 @@ class CanonicalWorkspaceBridgeConflictError(ValueError):
 
 _SCHEMA_VERSION = 6
 DISPATCH_LEASE_SECONDS = 90
+DISPATCH_HEARTBEAT_SECONDS = DISPATCH_LEASE_SECONDS / 3
 _DISPATCH_RECOVERY_PAGE_SIZE = 64
 CANONICAL_WORKSPACE_ID_METADATA_KEY = "canonical_workspace_id"
 CANONICAL_WORKSPACE_SOURCE_METADATA_KEY = "canonical_workspace_source"
@@ -1501,10 +1502,12 @@ class OrchestrationDB:
         self._ensure_schema()
         conn = self._get_conn()
         with conn:
+            conn.execute("BEGIN IMMEDIATE")
             removed = conn.execute(
                 "DELETE FROM runs WHERE id = ? AND task_id = ? AND status = ? AND session_id IS NULL "
+                "AND (dispatch_expires_at IS NULL OR dispatch_expires_at > ?) "
                 "AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = runs.task_id AND t.user_id = ?)",
-                (run_id, previous.id, RunStatus.RUNNING.value, self._user_id),
+                (run_id, previous.id, RunStatus.RUNNING.value, _dispatch_now(), self._user_id),
             )
             if removed.rowcount:
                 # Never rewind a concurrent review or triage decision.

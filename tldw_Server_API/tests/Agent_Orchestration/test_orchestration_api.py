@@ -2623,13 +2623,11 @@ async def test_interrupted_prompt_releases_only_its_attempt(mounted_orchestratio
 
 async def test_live_dispatch_renews_while_waiting_for_acp(mounted_orchestration, monkeypatch):
     """While the runner is busy, another worker still sees one active claim."""
-    from tldw_Server_API.app.api.v1.endpoints import agent_orchestration as endpoint
-
     db, http = mounted_orchestration
     task = db.create_task(db.create_project("Project").id, "Task")
     now = 100
     monkeypatch.setattr(Orchestration_DB, "_dispatch_now", lambda: now)
-    monkeypatch.setattr(endpoint, "DISPATCH_LEASE_SECONDS", 0.03)
+    monkeypatch.setattr(Orchestration_DB, "DISPATCH_HEARTBEAT_SECONDS", 0.01)
     loop = asyncio.get_running_loop()
     renewed = asyncio.Event()
     original = db.renew_dispatch
@@ -2714,7 +2712,6 @@ async def test_cancel_during_handoff_settles_already_reserved_reviewer(mounted_o
 @pytest.mark.parametrize("close_fails", [False, True])
 async def test_late_reviewer_retires_its_session(mounted_orchestration, monkeypatch, tmp_path, outcome, close_fails):
     """A late vote releases only the old reviewer quota after the runner confirms closure."""
-    from tldw_Server_API.app.api.v1.endpoints import agent_client_protocol as acp_mod
     from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
     from tldw_Server_API.app.services.admin_acp_sessions_service import ACPSessionStore
 
@@ -2747,7 +2744,6 @@ async def test_late_reviewer_retires_its_session(mounted_orchestration, monkeypa
         async def get_store():
             return store
 
-        monkeypatch.setattr(acp_mod, "get_acp_session_store", get_store)
         monkeypatch.setattr("tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store", get_store)
         monkeypatch.setattr(
             "tldw_Server_API.app.core.Agent_Client_Protocol.runner_client.get_runner_client", get_client

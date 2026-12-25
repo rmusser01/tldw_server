@@ -573,3 +573,19 @@ def test_dispatch_refusal_preserves_revision_and_nonmatching_task_state(db):
     db.release_dispatch_claim(retry.id, revision)
     assert db.get_task(task.id).status == TaskStatus.TRIAGE
     assert not db.has_running_run(task.id)
+
+
+def test_release_dispatch_claim_ignores_expired_lease(db, monkeypatch):
+    """An expired admission claim must not rewind a task after its lease lapses."""
+    from tldw_Server_API.app.core.DB_Management import Orchestration_DB as orch_mod
+
+    now = 100
+    monkeypatch.setattr(orch_mod, "_dispatch_now", lambda: now)
+    original = db.create_task(db.create_project("Project").id, "Task")
+    _, claim = db.begin_dispatch(original.id)
+    now += orch_mod.DISPATCH_LEASE_SECONDS + 1
+    db.release_dispatch_claim(claim.id, original)
+    # The expired row was not deleted/rewound to READY; recovery marks it expired and triages the task.
+    assert db.get_task(original.id).status == TaskStatus.TRIAGE
+    runs = db.list_runs(original.id)
+    assert len(runs) == 1 and runs[0].id == claim.id and runs[0].error == "dispatch_lease_expired"
