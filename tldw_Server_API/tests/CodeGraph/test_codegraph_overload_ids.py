@@ -135,7 +135,10 @@ def test_python_js_and_ts_same_line_collisions_index_without_integrity_error(tmp
     indexer = CodeGraphIndexer(settings=CodeGraphSettings.from_mapping({}), registry=CodeGraphLanguageRegistry())
     result = indexer.index_workspace(workspace, "ws", repo, force=True, languages=None, max_files=10)
     assert result.status == "complete"
-    assert {item.path for item in repo.list_files(limit=10)} == expected_files
+    assert result.counters["errors"] == 0
+    files = repo.list_files(limit=10)
+    assert {item.path for item in files} == expected_files
+    assert all(item.status == "indexed" and item.node_count > 1 for item in files)
 
 
 def test_allocate_node_identity_handles_column_zero_and_same_column_duplicates() -> None:

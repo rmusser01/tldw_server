@@ -31,7 +31,7 @@ class PythonAstExtractor:
     """Extract conservative Python symbols and same-file calls with stdlib ast."""
 
     language_id = "python"
-    extraction_version = 3  # Refresh import and export metadata in existing workspaces.
+    extraction_version = 4  # Refresh per-alias import spans and same-line identities.
 
     def extract(self, *, workspace_key: str, file_path: str, source: bytes) -> ExtractionResult:
         """Parse one Python file and return symbols, calls, unresolved refs, and errors."""

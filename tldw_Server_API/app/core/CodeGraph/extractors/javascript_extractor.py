@@ -32,7 +32,7 @@ class JavaScriptTreeSitterExtractor:
     """Extract conservative JavaScript and JSX symbols with Tree-sitter."""
 
     language_id = "javascript"
-    extraction_version = 3  # Refresh import and export metadata in existing workspaces.
+    extraction_version = 4  # Refresh top-level default exports and same-line identities.
 
     def __init__(self, *, workspace_root: Path | None = None) -> None:
         self.workspace_root = workspace_root
@@ -168,7 +168,7 @@ class JavaScriptGraphBuilder:
 
     def _visit_export_statement(self, node: Any, *, top_level: bool = False) -> None:
         declaration = node.child_by_field_name("declaration")
-        if any(child.type == "default" for child in node.children):
+        if top_level and any(child.type == "default" for child in node.children):
             if declaration is not None:
                 if declaration.type != "function_signature":
                     self._default_exports.append(node_text(self.source, declaration.child_by_field_name("name")))
@@ -183,7 +183,7 @@ class JavaScriptGraphBuilder:
         source_node = node.child_by_field_name("source")
         source_specifier = _string_literal_value(self.source, source_node)
         export_clause = first_named_child_of_type(node, "export_clause")
-        if not source_specifier and export_clause is not None:
+        if top_level and not source_specifier and export_clause is not None:
             for specifier in _named_descendants_of_type(export_clause, "export_specifier"):
                 if node_text(self.source, specifier.child_by_field_name("alias")) == "default":
                     self._default_exports.append(node_text(self.source, specifier.child_by_field_name("name")))

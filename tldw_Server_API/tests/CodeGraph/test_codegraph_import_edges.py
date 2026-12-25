@@ -269,3 +269,41 @@ def test_python_dotted_import_shadowing_evicts_stale_bindings_in_both_directions
     )
     assert _calls(repo, "shadow_dotted.py") == [(5, "other.py", "helper")]
     assert _calls(repo, "shadow_alias.py") == [(5, "pkg/a.py", "act")]
+
+
+def test_typescript_ambient_declare_module_default_export_does_not_hijack_file_default(graph):
+    pytest.importorskip("tree_sitter_typescript")
+    repo, index = graph
+    index(
+        {
+            "ambient.ts": (
+                "function run() {}\n"
+                'declare module "ext" { export default run; }\n'
+            ),
+            "main.ts": (
+                "export default function main() {}\n"
+                'declare module "ext" { export default main; }\n'
+            ),
+            "app.ts": (
+                'import a from "./ambient";\n'
+                'import m from "./main";\n'
+                "function run() { a(); m(); }\n"
+            ),
+        }
+    )
+    assert _calls(repo, "app.ts") == [(3, "main.ts", "main")]
+
+
+def test_coexisting_python_package_and_submodule_imports_preserve_both_bindings(graph):
+    repo, index = graph
+    index(
+        {
+            "pkg/__init__.py": "def pkg_fn(): pass\n",
+            "pkg/a.py": "def act(): pass\n",
+            "pkg/b.py": "def work(): pass\n",
+            "both_a.py": "import pkg\nimport pkg.a\ndef run():\n    pkg.pkg_fn()\n    pkg.a.act()\n",
+            "both_b.py": "import pkg.a\nimport pkg\ndef run():\n    pkg.pkg_fn()\n    pkg.a.act()\n",
+        }
+    )
+    assert _calls(repo, "both_a.py") == [(4, "pkg/__init__.py", "pkg_fn"), (5, "pkg/a.py", "act")]
+    assert _calls(repo, "both_b.py") == [(4, "pkg/__init__.py", "pkg_fn"), (5, "pkg/a.py", "act")]

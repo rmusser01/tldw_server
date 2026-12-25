@@ -27,6 +27,8 @@ def make_node_id(
     collision_ordinal: int | None = None,
 ) -> str:
     """Keep the original six fields unless a same-line declaration needs a tie-breaker."""
+    if collision_ordinal is not None and collision_column is None:
+        raise ValueError("collision_ordinal requires collision_column")
     parts = [workspace_key, language, file_path, kind, qualified_name, int(start_line)]
     if collision_column is not None:
         parts.append(int(collision_column))

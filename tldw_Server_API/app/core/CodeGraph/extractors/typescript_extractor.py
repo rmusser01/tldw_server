@@ -19,7 +19,7 @@ class TypeScriptTreeSitterExtractor:
     """Extract conservative TypeScript and TSX symbols with Tree-sitter."""
 
     language_id = "typescript"
-    extraction_version = 3  # Refresh import and export metadata in existing workspaces.
+    extraction_version = 4  # Refresh top-level default exports and same-line identities.
 
     def __init__(self, *, workspace_root: Path | None = None) -> None:
         self.workspace_root = workspace_root
