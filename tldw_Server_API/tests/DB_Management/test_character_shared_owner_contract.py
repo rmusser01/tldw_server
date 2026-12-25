@@ -1,5 +1,7 @@
 """Character visibility and creation agree across two actual database owners."""
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from types import SimpleNamespace
 
 import pytest
@@ -9,7 +11,7 @@ from fastapi.testclient import TestClient
 from tldw_Server_API.app.api.v1.API_Deps import ChaCha_Notes_DB_Deps as deps
 from tldw_Server_API.app.api.v1.endpoints import character_chat_sessions as chats
 from tldw_Server_API.app.api.v1.endpoints import characters_endpoint as characters
-from tldw_Server_API.app.core.Character_Chat import chacha_db_provider
+from tldw_Server_API.app.core.Character_Chat import chacha_db_provider, character_rate_limiter
 from tldw_Server_API.app.core.Character_Chat.character_rate_limiter import CharacterRateLimiter
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
@@ -423,3 +425,106 @@ async def test_real_cold_dependency_bootstrap_list_and_factory_share_owner(reque
         cache.clear()
         if backend is not None:
             backend.get_pool().close_all()
+
+
+@pytest.fixture
+def character_upload():
+    """A valid V1 card for the import route."""
+    card = b'{"name":"Imported","description":"D","personality":"P","scenario":"S","first_mes":"F","mes_example":"M"}'
+    return {"character_file": ("card.json", card, "application/json")}
+
+
+def test_create_and_import_compete_for_one_active_slot(owners, monkeypatch, character_upload):
+    """The two requests reach the same owner's insert together on separate connections."""
+    db = owners.second
+    owners.first.add_character_card({"name": "Other owner"})
+    owners.first.close_connection()
+    deleted = db.add_character_card({"name": "Old card"})
+    assert db.soft_delete_character_card(deleted, expected_version=1)
+    existing = len(db.list_character_cards())
+    db.close_connection()
+    limiter = CharacterRateLimiter(enabled=False, max_characters=existing + 1)
+    monkeypatch.setattr(character_rate_limiter, "get_character_rate_limiter", lambda: limiter)
+    ready = Barrier(2, timeout=10)
+    add = db.add_character_card
+    add_calls = 0
+
+    def simultaneous_add(*args, **kwargs):
+        nonlocal add_calls
+        add_calls += 1
+        ready.wait()
+        return add(*args, **kwargs)
+
+    monkeypatch.setattr(db, "add_character_card", simultaneous_add)
+    with _client(db, monkeypatch) as creator, _client(db, monkeypatch) as importer, ThreadPoolExecutor(2) as pool:
+        create = pool.submit(creator.post, "/api/v1/characters/", json={"name": "Created"})
+        upload = pool.submit(importer.post, "/api/v1/characters/import", files=character_upload)
+        responses = [create.result(), upload.result()]
+
+    assert add_calls == 2
+    assert sorted(r.status_code for r in responses) == [201, 403], [r.text for r in responses]
+    assert len(db.list_character_cards()) == existing + 1
+
+
+@pytest.mark.parametrize("route", ["create", "import"])
+def test_character_limit_above_ten_thousand_counts_without_loading_cards(
+    tmp_path, monkeypatch, character_upload, route
+):
+    """All sync devices in a SQLite file count, even above the old list ceiling."""
+    db = CharactersRAGDB(tmp_path / "large.db", client_id="2")
+    try:
+        with db.transaction() as conn:
+            existing = conn.execute("SELECT COUNT(*) FROM character_cards WHERE deleted = 0").fetchone()[0]
+            conn.executemany(
+                "INSERT INTO character_cards(name, client_id) VALUES (?, 'another-device')",
+                ((f"Card {i}",) for i in range(10001 - existing)),
+            )
+        db.close_connection()
+        limiter = CharacterRateLimiter(enabled=False, max_characters=10001)
+        monkeypatch.setattr(character_rate_limiter, "get_character_rate_limiter", lambda: limiter)
+        queries = []
+        connect = db.get_connection
+
+        def trace_connection():
+            connection = connect()
+            connection.set_trace_callback(queries.append)
+            return connection
+
+        monkeypatch.setattr(db, "get_connection", trace_connection)
+        with _client(db, monkeypatch) as client:
+            if route == "import":
+                response = client.post("/api/v1/characters/import", files=character_upload)
+            else:
+                response = client.post("/api/v1/characters/", json={"name": "Over quota"})
+        assert response.status_code == 403, response.text
+        assert response.json()["detail"] == "Character limit exceeded. Maximum 10001 characters allowed."
+        reads = [q.lower() for q in queries if "from character_cards" in q.lower() and "name =" not in q.lower()]
+        assert len(reads) == 1 and reads[0].startswith("select count(*)"), reads
+    finally:
+        db.close_all_connections()
+
+
+def test_restore_requires_a_free_active_slot_after_import(owners, monkeypatch, character_upload):
+    """A refused restore keeps its deleted version until the owner frees capacity."""
+    db = owners.second
+    deleted = db.add_character_card({"name": "Original"})
+    assert db.soft_delete_character_card(deleted, expected_version=1)
+    maximum = len(db.list_character_cards()) + 1
+    db.close_connection()
+    limiter = CharacterRateLimiter(enabled=False, max_characters=maximum)
+    monkeypatch.setattr(character_rate_limiter, "get_character_rate_limiter", lambda: limiter)
+    restore = f"/api/v1/characters/{deleted}/restore"
+    with _client(db, monkeypatch) as client:
+        imported = client.post("/api/v1/characters/import", files=character_upload)
+        assert imported.status_code == 201, imported.text
+        stale = client.post(restore, params={"expected_version": 1})
+        assert stale.status_code == 409, stale.text
+        denied = client.post(restore, params={"expected_version": 2})
+        assert denied.status_code == 403, denied.text
+        assert denied.json()["detail"] == f"Character limit exceeded. Maximum {maximum} characters allowed."
+        removed = client.delete(f"/api/v1/characters/{imported.json()['id']}", params={"expected_version": 1})
+        assert removed.status_code == 200, removed.text
+        restored = client.post(restore, params={"expected_version": 2})
+        assert restored.status_code == 200, restored.text
+        assert restored.json()["version"] == 3
+    assert len(db.list_character_cards()) == maximum

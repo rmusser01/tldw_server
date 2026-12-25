@@ -2526,3 +2526,12 @@ def test_load_chat_history_respects_message_limit(db, monkeypatch):
 #
 # End of test_character_chat_lib.py
 ########################################################################################################################
+
+
+@pytest.mark.unit
+def test_create_new_character_without_admission_uses_original_store_contract():
+    """Library callers that do not request quota enforcement still use the one-argument facade."""
+    db = mock.Mock(spec=["get_character_card_by_name", "add_character_card"])
+    db.get_character_card_by_name.return_value = None
+    db.add_character_card.side_effect = lambda card: 42 if card["name"] == "Library" else None
+    assert create_new_character_from_data(db, {"name": "Library"}) == 42

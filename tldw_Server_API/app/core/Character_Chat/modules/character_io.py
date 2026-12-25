@@ -33,7 +33,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
 from . import character_validation as _character_validation
 
 # Import database functions from character_db module
-from .character_db import create_new_character_from_data
+from .character_db import CharacterCountValidator, create_new_character_from_data
 
 _CHARACTER_IO_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -952,7 +952,9 @@ def import_and_save_character_from_file(
     file_content: Optional[Union[str, bytes]] = None,
     file_type: Optional[str] = None,
     file_name: Optional[str] = None,
-    allow_image_only: bool = False
+    allow_image_only: bool = False,
+    *,
+    validate_character_count: CharacterCountValidator | None = None,
 ) -> tuple[bool, str, Optional[int]]:
     """Import and save a character from a file.
 
@@ -963,6 +965,7 @@ def import_and_save_character_from_file(
         file_type: File type hint ('json', 'png', 'yaml', etc.)
         file_name: Optional file name hint (used for image-only fallbacks)
         allow_image_only: Whether to allow image-only imports when metadata is missing
+        validate_character_count: Optional active-card check applied at insertion.
 
     Returns:
         Tuple of (success, message, character_id)
@@ -1050,7 +1053,9 @@ def import_and_save_character_from_file(
             sanitization_error = _sanitize_and_validate_parsed_card(parsed_card)
             if sanitization_error:
                 return False, sanitization_error, None
-            character_id = create_new_character_from_data(db, parsed_card)
+            character_id = create_new_character_from_data(
+                db, parsed_card, validate_character_count=validate_character_count
+            )
             if character_id:
                 character_name = parsed_card.get('name', 'Unknown')
                 return True, import_message or f"Successfully imported character '{character_name}'", character_id

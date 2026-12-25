@@ -838,11 +838,6 @@ async def import_character_endpoint(
         await rate_limiter.check_rate_limit(current_user.id, "character_import")
         rate_limiter.check_import_size(len(file_content_bytes))
 
-        # Check character count limit. The helper expects the current count
-        # (before this import) and rejects when current_count >= max_characters.
-        existing_chars = db.list_character_cards(limit=10000)
-        await rate_limiter.check_character_limit(current_user.id, len(existing_chars))
-
         logger.info(f"API: Importing character from file: {character_file.filename}")
 
         # Use the detected type from validation
@@ -853,7 +848,8 @@ async def import_character_endpoint(
             file_content=file_content_bytes,
             file_type=file_type_validated,
             file_name=character_file.filename,
-            allow_image_only=allow_image_only
+            allow_image_only=allow_image_only,
+            validate_character_count=lambda count: rate_limiter.validate_character_limit(current_user.id, count),
         )
 
         if not success or not char_id:
@@ -1040,11 +1036,6 @@ async def create_new_character_endpoint(
         rate_limiter = _character_rate_limiter.get_character_rate_limiter()
         await rate_limiter.check_rate_limit(current_user.id, "character_create")
 
-        # Check character count limit. The helper expects the current count
-        # (before this create) and rejects when current_count >= max_characters.
-        existing_chars = db.list_character_cards(limit=10000)
-        await rate_limiter.check_character_limit(current_user.id, len(existing_chars))
-
         # The Pydantic model CharacterCreate ensures 'name' is present.
         # The interop function create_new_character_from_data handles image_base64 etc.
         # and calls db.add_character_card.
@@ -1053,7 +1044,11 @@ async def create_new_character_endpoint(
         # Convert Pydantic model to dict for the interop library function
         payload_dict = character_data.model_dump(exclude_unset=False)  # include all fields
 
-        char_id = create_new_character_from_data(db, payload_dict)
+        char_id = create_new_character_from_data(
+            db,
+            payload_dict,
+            validate_character_count=lambda count: rate_limiter.validate_character_limit(current_user.id, count),
+        )
 
         if not char_id:  # Should be caught by exceptions in lib layer
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -1879,7 +1874,8 @@ async def restore_character_endpoint(
         character_id: int = FastAPIPath(..., description="ID of the character to restore.", gt=0),
         expected_version: int = Query(...,
                                       description="Expected current version of the character for optimistic locking."),
-        db: CharactersRAGDB = Depends(get_chacha_db_for_user)
+        db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+        current_user: User = Depends(get_request_user),
 ):
     """
     Restore a soft-deleted character.
@@ -1887,14 +1883,17 @@ async def restore_character_endpoint(
     This endpoint undoes a soft delete, making the character visible and usable again.
     The expected_version must match the current version of the soft-deleted character.
     Restore eligibility is enforced by `CHARACTERS_RESTORE_RETENTION_DAYS` (default: 30).
+    A restore requires a free active character slot under `MAX_CHARACTERS_PER_USER`.
     """
     try:
         retention_days = _get_characters_restore_retention_days()
+        rate_limiter = _character_rate_limiter.get_character_rate_limiter()
         success = restore_character_from_db(
             db,
             character_id,
             expected_version,
             retention_days=retention_days,
+            validate_character_count=lambda count: rate_limiter.validate_character_limit(current_user.id, count),
         )
 
         if not success:

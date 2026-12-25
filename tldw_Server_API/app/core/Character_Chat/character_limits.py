@@ -86,7 +86,7 @@ def get_character_limits() -> CharacterLimits:
     return _limits
 
 
-def check_character_limit(user_id: int, current_count: int, limits: CharacterLimits | None = None) -> bool:
+def check_character_limit(user_id: int | str, current_count: int, limits: CharacterLimits | None = None) -> bool:
     limits = limits or get_character_limits()
     if current_count >= limits.max_characters:
         logger.warning(

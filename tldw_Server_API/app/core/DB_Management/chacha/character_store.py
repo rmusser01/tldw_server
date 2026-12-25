@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Callable
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
@@ -100,7 +101,28 @@ class CharacterStore:
     # Character card creation
     # ------------------------------------------------------------------
 
-    def add_character_card(self, card_data: dict[str, Any]) -> int | None:
+    def _active_count_for_admission(self, conn: Any) -> int:
+        """Count active cards while holding the owner's write lock until commit."""
+        # SQLite already holds BEGIN IMMEDIATE. Serialize PostgreSQL
+        # admissions even when the owner has no rows to lock yet.
+        if self._db.backend_type == BackendType.POSTGRESQL:
+            conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
+                (f"character-admission:{self._db.client_id}",),
+            ).fetchone()
+            row = conn.execute(
+                "SELECT COUNT(*) AS active_count FROM character_cards WHERE deleted = FALSE AND client_id = ?",
+                (self._db.client_id,),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT COUNT(*) AS active_count FROM character_cards WHERE deleted = 0"
+            ).fetchone()
+        return int(row["active_count"])
+
+    def add_character_card(
+        self, card_data: dict[str, Any], *, validate_character_count: Callable[[int], object] | None = None
+    ) -> int | None:
         """
         Adds a new character card to the database.
 
@@ -122,6 +144,7 @@ class CharacterStore:
                        'system_prompt', 'alternate_greetings' (list/set/JSON str),
                        'tags' (list/set/JSON str), 'creator', 'character_version',
                        'extensions' (dict/JSON str).
+            validate_character_count: Raise to deny insertion at the current active count.
 
         Returns:
             The integer ID of the newly created character card.
@@ -188,6 +211,9 @@ class CharacterStore:
         )
         try:
             with self._db.transaction() as conn:
+                if validate_character_count is not None:
+                    validate_character_count(self._active_count_for_admission(conn))
+
                 cursor = conn.cursor()
                 if self._db.backend_type == BackendType.POSTGRESQL:
                     query = base_query + " RETURNING id"
@@ -1299,6 +1325,7 @@ class CharacterStore:
         expected_version: int,
         *,
         retention_days: int | None = None,
+        validate_character_count: Callable[[int], object] | None = None,
     ) -> bool | None:
         """
         Restores a soft-deleted character card using optimistic locking.
@@ -1317,6 +1344,7 @@ class CharacterStore:
                               to have.
             retention_days: If provided, the restore will be rejected when the
                             soft-delete timestamp is older than this many days.
+            validate_character_count: Raise to deny reactivation at the current active count.
 
         Returns:
             True if the restore was successful.
@@ -1432,6 +1460,9 @@ class CharacterStore:
                             deleted_at_iso=deleted_at_iso,
                             restore_expires_at_iso=restore_expires_at_iso,
                         )
+
+                if validate_character_count is not None:
+                    validate_character_count(self._active_count_for_admission(conn))
 
                 cursor = conn.execute(query, params)
 

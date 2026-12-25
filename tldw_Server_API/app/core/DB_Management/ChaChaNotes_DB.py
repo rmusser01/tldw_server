@@ -1021,7 +1021,21 @@ class CharactersRAGDB:
         upsert_persona_buddy_preferences = _store_signature(PersonaStateStore.upsert_persona_buddy_preferences)
         upsert_persona_live_voice_session_summary = _store_signature(PersonaStateStore.upsert_persona_live_voice_session_summary)
 
-        def add_character_card(self, card_data: dict[str, Any]) -> int | None: ...
+        def add_character_card(
+            self,
+            card_data: dict[str, Any],
+            *,
+            validate_character_count: Callable[[int], object] | None = None,
+        ) -> int | None: ...
+
+        def restore_character_card(
+            self,
+            character_id: int,
+            expected_version: int,
+            *,
+            retention_days: int | None = None,
+            validate_character_count: Callable[[int], object] | None = None,
+        ) -> bool | None: ...
 
         def get_character_card_by_name(self, name: str, *, include_deleted: bool = False) -> dict[str, Any] | None: ...
 
