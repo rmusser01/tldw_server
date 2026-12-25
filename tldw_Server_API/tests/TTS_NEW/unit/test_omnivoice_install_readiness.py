@@ -12,11 +12,18 @@ pytestmark = pytest.mark.unit
 _CONFIG = "providers:\n  omnivoice:\n    enabled: false\n"
 
 
-def _stage(venv_dir: Path) -> Path:
+def _stage(venv_dir: Path, *, with_pip_stub: bool = True) -> Path:
     """Build an isolated interpreter and stand-ins for the sidecar dependencies."""
     venv.EnvBuilder(with_pip=False, symlinks=os.name != "nt").create(venv_dir)
     packages = next(venv_dir.glob("[Ll]ib/**/site-packages"))
-    for name in ("fastapi", "uvicorn", "httpx", "pydantic", "loguru"):
+    deps = ("fastapi", "uvicorn", "httpx", "pydantic", "loguru", "pip") if with_pip_stub else (
+        "fastapi",
+        "uvicorn",
+        "httpx",
+        "pydantic",
+        "loguru",
+    )
+    for name in deps:
         (packages / f"{name}.py").touch()
     module = packages / "omnivoice.py"
     module.write_text("class OmniVoice:\n    def from_pretrained(self): raise AssertionError('model load')\n")
@@ -99,26 +106,81 @@ def test_incomplete_runtime_never_enables_provider(runtime, fault, monkeypatch):
 
 
 def test_explicit_recreation_keeps_previous_files_and_restores_on_failure(runtime, monkeypatch):
-    layout, config, _, module, args = runtime
+    layout, config, source, module, args = runtime
+    args.remove("--skip-install")
+    (source / "omnivoice").mkdir(parents=True)
+    (source / "omnivoice/__init__.py").touch()
+    (source / "pyproject.toml").touch()
     marker = layout.venv_dir / "old"
     marker.touch()
-    args.extend(["--skip-clone", "--recreate-venv"])
+    args.append("--recreate-venv")
     original_create = venv.EnvBuilder.create
 
     def rebuild(builder, target):
-        original_create(venv.EnvBuilder(with_pip=False), target)
+        original_create(venv.EnvBuilder(with_pip=False, symlinks=os.name != "nt"), target)
 
     with monkeypatch.context() as m:
         m.setattr(venv.EnvBuilder, "create", rebuild)
-        with pytest.raises(SystemExit):
+        m.setattr(installer, "install_sidecar_runtime", lambda **kwargs: (_ for _ in ()).throw(RuntimeError("pip fail")))
+        with pytest.raises(RuntimeError, match="pip fail"):
             installer.main(args)
     assert marker.exists() and module.exists()
     assert config.read_text() == _CONFIG
 
-    monkeypatch.setattr(installer, "create_virtualenv", _stage)
+    def stub_install(*, interpreter_path, repo_root, source_checkout):
+        packages = next(layout.venv_dir.glob("[Ll]ib/**/site-packages"))
+        for name in ("fastapi", "uvicorn", "httpx", "pydantic", "loguru", "pip"):
+            (packages / f"{name}.py").touch()
+        (packages / "omnivoice.py").write_text("class OmniVoice:\n    from_pretrained = int\n")
+
+    monkeypatch.setattr(venv.EnvBuilder, "create", rebuild)
+    monkeypatch.setattr(installer, "install_sidecar_runtime", stub_install)
     assert installer.main(args) == 0
     assert not marker.exists()
     assert len(list(layout.runtime_base.rglob("old"))) == 1
+    assert yaml.safe_load(config.read_text())["providers"]["omnivoice"]["enabled"]
+
+
+def test_recreate_with_skip_install_fails_fast_without_moving_venv(runtime):
+    layout, config, _, module, args = runtime
+    with pytest.raises(SystemExit, match="cannot be combined with --skip-install"):
+        installer.main([*args, "--skip-clone", "--recreate-venv"])
+    assert module.exists()
+    assert not list(layout.runtime_base.glob(".omnivoice-backup-*"))
+    assert config.read_text() == _CONFIG
+
+
+def test_recreate_handles_corrupted_non_utf8_pyvenv_cfg(runtime):
+    layout, config, _, _, args = runtime
+    (layout.venv_dir / "pyvenv.cfg").write_bytes(b"\xff\xfe\x00invalid")
+    with pytest.raises(SystemExit, match="unrecognized"):
+        installer.main([*args, "--skip-clone", "--recreate-venv"])
+    assert config.read_text() == _CONFIG
+
+
+def test_install_rejects_existing_venv_missing_pip(runtime):
+    layout, config, source, module, args = runtime
+    args.remove("--skip-install")
+    (source / "omnivoice").mkdir(parents=True)
+    (source / "omnivoice/__init__.py").touch()
+    (source / "pyproject.toml").touch()
+    (module.parent / "pip.py").unlink()
+    with pytest.raises(SystemExit, match="--recreate-venv"):
+        installer.main(args)
+    assert config.read_text() == _CONFIG
+
+
+def test_supervisor_normalizes_out_of_repo_relative_python_path(runtime, tmp_path):
+    from tldw_Server_API.app.core.TTS.adapters.omnivoice_sidecar_supervisor import OmniVoiceSidecarSupervisor
+
+    layout, config, _, _, args = runtime
+    nested_repo = tmp_path / "repo"
+    nested_repo.mkdir()
+    rel = os.path.relpath(layout.interpreter_path, nested_repo)
+    supervisor = OmniVoiceSidecarSupervisor(provider_config={"extra_params": {"python_path": rel}}, repo_root=nested_repo)
+    resolved = supervisor._resolve_interpreter()
+    assert ".." not in Path(resolved).parts
+    assert Path(resolved) == layout.interpreter_path
 
 
 @pytest.mark.parametrize("linked", [False, True])
