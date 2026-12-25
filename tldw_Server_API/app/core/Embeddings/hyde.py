@@ -125,12 +125,22 @@ def generate_questions(
         )
         if not isinstance(out, str) or out.lstrip().lower().startswith("error:"):
             return []
-        # Keep the existing allowance around the 6–20 word target. Filter before
-        # deduplication so an invalid line cannot hide a usable question.
+        # Keep the existing allowance around the 6–20 word target for space-delimited
+        # scripts while accepting non-whitespace scripts (e.g. CJK/Thai) that end with
+        # a question mark. Filter before deduplication so invalid lines never hide valid ones.
+        def _valid_question_length(question: str) -> bool:
+            words = question.split()
+            if len(words) > 1:
+                return 3 <= len(words) <= 24
+            # Non-whitespace scripts (CJK, Thai, Japanese, etc.): require >= 4 non-punct chars
+            # and at least one non-ASCII character so single Latin tokens ("Why?") stay rejected.
+            body = question.rstrip("?？؟").strip()
+            return len(body) >= 4 and any(ord(ch) > 127 for ch in body)
+
         bounded = [
             question for question in _split_lines(out)
             if len(question) <= 160
-            and 3 <= len(question.split()) <= 24
+            and _valid_question_length(question)
             and question.endswith(("?", "？", "؟"))
             and not question.lower().startswith("error:")
         ]

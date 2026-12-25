@@ -141,7 +141,8 @@ class EvidenceAccumulator:
             retrieval_fn: Async function to call for additional retrieval
                          Signature: async (query: str, exclude_ids: Set[str]) -> List[Document]
             time_budget_sec: Shared budget in seconds, including the first assessment.
-                None means unlimited. A nonpositive value admits no evidence.
+                None means unlimited. A nonpositive value preserves initial results (up
+                to max_docs_total) without starting assessment or additional retrieval.
 
         Returns:
             Unique documents in retrieval order. When a limit stops accumulation,
@@ -157,17 +158,18 @@ class EvidenceAccumulator:
         is_sufficient = False
         reason = ""
         gap_queries: list[str] = []
+        stop_reason: Optional[str] = None
 
-        def limit_reached() -> Optional[str]:
+        def limit_reached(*, check_time: bool = True) -> Optional[str]:
             if len(documents) >= self.max_docs_total:
                 return "max_docs_total"
-            if deadline is not None and clock() >= deadline:
+            if check_time and deadline is not None and clock() >= deadline:
                 return "time_budget"
             return None
 
-        def admit(candidates: list[Document]) -> None:
+        def admit(candidates: list[Document], *, check_time: bool = True) -> None:
             for doc in candidates:
-                if limit_reached():
+                if limit_reached(check_time=check_time):
                     break
                 key = _compute_document_hash(doc)
                 if key not in seen:
@@ -175,15 +177,25 @@ class EvidenceAccumulator:
                     documents.append(doc)
                     rounds[-1].documents.append(doc)
 
-        admit(initial_results)
+        # Always retain already-retrieved initial results up to max_docs_total even
+        # when the accumulation time budget is zero or immediately exhausted.
+        admit(initial_results, check_time=False)
         # A single cancellation scope also covers partial rounds. Explicit checks
         # guard synchronous work and coroutines which finish without suspending.
         budget = asyncio.timeout_at(deadline)
         try:
             async with budget:
-                while not limit_reached():
+                while True:
+                    reached = limit_reached()
+                    if reached:
+                        stop_reason = reached
+                        break
                     is_sufficient, reason, gap_queries = await self._assess_evidence(query, documents)
-                    if is_sufficient or len(rounds) >= self.max_rounds or limit_reached():
+                    if is_sufficient or len(rounds) >= self.max_rounds:
+                        break
+                    reached = limit_reached()
+                    if reached:
+                        stop_reason = reached
                         break
 
                     number = len(rounds) + 1
@@ -193,7 +205,9 @@ class EvidenceAccumulator:
                     started = clock()
                     try:
                         for gap_query in queries[:3]:
-                            if limit_reached():
+                            reached = limit_reached()
+                            if reached:
+                                stop_reason = reached
                                 break
                             try:
                                 admit(await retrieval_fn(gap_query, {doc.id for doc in documents}))
@@ -201,13 +215,17 @@ class EvidenceAccumulator:
                                 logger.warning("Retrieval error during evidence accumulation round")
                     finally:
                         current.duration_sec = clock() - started
+                    if stop_reason:
+                        break
                     if len(current.documents) < self.min_docs_per_round:
                         break
         except TimeoutError:
             if not budget.expired():
                 raise
+            stop_reason = "time_budget"
 
-        stop_reason = limit_reached() or ("time_budget" if budget.expired() else None)
+        if stop_reason is None and budget.expired():
+            stop_reason = "time_budget"
         if stop_reason:
             is_sufficient = False
             reason = (

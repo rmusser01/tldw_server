@@ -1125,6 +1125,8 @@ async def requeue_dlq_item(
             raise HTTPException(status_code=404, detail="DLQ entry not found")
         if outcome.status == "conflict":
             raise HTTPException(status_code=409, detail="DLQ entry already requeued with different options")
+        if outcome.status == "invalid_override":
+            raise HTTPException(status_code=400, detail="Admin recovery must preserve the failed root and owner")
         if outcome.status.startswith("blocked:"):
             state = outcome.status.partition(":")[2]
             raise HTTPException(status_code=400, detail=f"DLQ entry in state '{state}', not approved for requeue")
