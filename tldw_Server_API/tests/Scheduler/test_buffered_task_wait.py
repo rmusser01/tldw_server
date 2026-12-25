@@ -165,6 +165,7 @@ async def test_wait_for_task_wakes_when_write_buffer_abandons_after_failed_close
         await scheduler.wait_for_task("unstarted")
 
     await scheduler.start(start_workers=False)
+    waiter: asyncio.Task | None = None
     try:
         tid = await submit(scheduler)
         waiter = asyncio.create_task(scheduler.wait_for_task(tid, timeout=None))
@@ -190,4 +191,8 @@ async def test_wait_for_task_wakes_when_write_buffer_abandons_after_failed_close
         # Subsequent wait_for_task on the abandoned buffer must also return None immediately
         assert await asyncio.wait_for(scheduler.wait_for_task(tid, timeout=None), timeout=1.0) is None
     finally:
-        await scheduler.backend.disconnect()
+        if waiter is not None and not waiter.done():
+            waiter.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiter
+        await scheduler.stop()

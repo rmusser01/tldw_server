@@ -405,8 +405,8 @@ class ACPTriggerManager:
         2. Check enabled flag
         3. Decrypt webhook secret
         4. Verify HMAC signature (provider-specific) and owner
-        5. Build acp_run payload from agent_config + prompt_template
-        6. Reserve a shared delivery and rate slot
+        5. Reserve a shared delivery and rate slot
+        6. Build acp_run payload from agent_config + prompt_template
         7. Submit acp_run task and record the handoff
         8. Return ``{task_id, status}``
         """

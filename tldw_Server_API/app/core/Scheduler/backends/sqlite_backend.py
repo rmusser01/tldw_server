@@ -51,7 +51,8 @@ class SQLiteBackend(QueueBackend):
 
         # Connection pool for read operations
         self._read_pool: list[aiosqlite.Connection] = []
-        self._read_pool_size = max(0, int(getattr(config, 'sqlite_pool_size', 5)))
+        raw_pool_size = getattr(config, 'sqlite_pool_size', 5)
+        self._read_pool_size = max(0, int(5 if raw_pool_size is None else raw_pool_size))
         self._pool_changed = asyncio.Condition()
         self._active_reads = 0
         self._accepting_reads = False

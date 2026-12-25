@@ -166,14 +166,17 @@ class SafeWriteBuffer:
         Useful before shutdown or for testing.
         """
         async with self.lock:
-            if self.buffer:
-                await self._flush_internal()
+            if self._abandoned or not self.buffer:
+                return
+            await self._flush_internal()
 
     async def close(self):
         """
         Graceful shutdown - flush remaining tasks.
         MUST be called before application shutdown to avoid data loss.
         """
+        if self._abandoned:
+            return
         logger.info("Closing SafeWriteBuffer...")
         self._closing = True
 
@@ -189,10 +192,12 @@ class SafeWriteBuffer:
                 break
             except BufferFlushError:
                 if attempt == 2:
-                    await self._emergency_backup()
-                    self._abandoned = True
-                    self._batch_persisted.set()
-                    self._batch_persisted = asyncio.Event()
+                    async with self.lock:
+                        await self._emergency_backup()
+                        self._abandoned = True
+                        self.buffer.clear()
+                        self._batch_persisted.set()
+                        self._batch_persisted = asyncio.Event()
                     raise
                 logger.warning("Final flush attempt {} failed, retrying", attempt + 1)
                 await asyncio.sleep(1)

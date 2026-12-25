@@ -212,9 +212,11 @@ def test_acp_audit_db_hot_cache_lock_prevents_concurrent_purge_mutation(tmp_path
     audit_db = ACPAuditDB(db_path=str(tmp_path / "audit.db"))
     errors: list[Exception] = []
     stop = threading.Event()
+    start_barrier = threading.Barrier(2)
 
     def writer():
         try:
+            start_barrier.wait(timeout=5)
             for idx in range(200):
                 audit_db.record_event(
                     action="prompt",
@@ -229,6 +231,7 @@ def test_acp_audit_db_hot_cache_lock_prevents_concurrent_purge_mutation(tmp_path
 
     def purger():
         try:
+            start_barrier.wait(timeout=5)
             while not stop.is_set():
                 audit_db.purge_old_events()
                 audit_db.get_hot_cache(session_id="s-1")
@@ -242,6 +245,7 @@ def test_acp_audit_db_hot_cache_lock_prevents_concurrent_purge_mutation(tmp_path
         t2.start()
         t1.join(timeout=10)
         t2.join(timeout=10)
+        assert not t1.is_alive() and not t2.is_alive()
         assert errors == []
     finally:
         audit_db.close()
@@ -254,12 +258,18 @@ async def test_finish_cancelled_preserves_cancelled_error_when_close_session_fai
 
     db = ACPSessionsDB(db_path=str(tmp_path / "cancel_close.db"))
     store = ACPSessionStore(db=db)
+    closed_ids: list[str] = []
 
-    async def failing_close_session(_session_id: str):
+    async def failing_close_session(session_id: str):
+        closed_ids.append(session_id)
         raise sqlite3.OperationalError("database is locked")
 
     monkeypatch.setattr(store, "close_session", failing_close_session)
-    worker = asyncio.create_task(asyncio.sleep(0, result=SimpleNamespace(session_id="orphan-1")))
-    await worker
-    # Must swallow close_session OperationalError cleanly without raising out of _finish_cancelled
-    await store._finish_cancelled(worker, creates_session=True)
+    try:
+        worker = asyncio.create_task(asyncio.sleep(0, result=SimpleNamespace(session_id="orphan-1")))
+        await worker
+        # Must swallow close_session OperationalError cleanly without raising out of _finish_cancelled
+        await store._finish_cancelled(worker, creates_session=True)
+        assert closed_ids == ["orphan-1"]
+    finally:
+        db.close()

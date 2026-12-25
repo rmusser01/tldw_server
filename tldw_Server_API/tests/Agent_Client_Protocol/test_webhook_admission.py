@@ -264,6 +264,36 @@ async def test_webhook_handles_concurrent_trigger_delete_and_sqlite_errors(trigg
     with closing(ACPSessionsDB(str(trigger_store))) as db:
         assert db.claim_webhook_delivery("deleted-trigger", h_missing, max_per_minute=5).status == "missing"
 
+    monkeypatch.setenv("ACP_WEBHOOK_MAX_PER_MINUTE", "10")
+
+    # End-to-end handle_webhook path: concurrent delete (claim.status == "missing") -> trigger_not_found
+    real_claim = mgr._db.claim_webhook_delivery
+    monkeypatch.setattr(
+        mgr._db,
+        "claim_webhook_delivery",
+        lambda tid, dhash, **kw: real_claim("deleted-trigger", dhash, **kw),
+    )
+    res_missing = await mgr.handle_webhook(
+        trigger_id,
+        body,
+        {"X-Hub-Signature-256": sig, "X-GitHub-Delivery": "deliv-missing"},
+    )
+    assert res_missing == {"error": "trigger_not_found", "status": "rejected"}
+
+    # End-to-end handle_webhook path: claim sqlite3.OperationalError -> submission_pending
+    def locked_claim(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(mgr._db, "claim_webhook_delivery", locked_claim)
+    res_claim_locked = await mgr.handle_webhook(
+        trigger_id,
+        body,
+        {"X-Hub-Signature-256": sig, "X-GitHub-Delivery": "deliv-claim-locked"},
+    )
+    assert res_claim_locked == {"error": "submission_pending", "status": "error"}
+
+    monkeypatch.setattr(mgr._db, "claim_webhook_delivery", real_claim)
+
     # finish_webhook_delivery sqlite3.OperationalError in finally must not mask submission_failed
     async def fail_submit(*args, **kwargs):
         raise RuntimeError("scheduler down")
@@ -271,11 +301,6 @@ async def test_webhook_handles_concurrent_trigger_delete_and_sqlite_errors(trigg
     def locked_finish(*args, **kwargs):
         raise sqlite3.OperationalError("database is locked")
 
-    monkeypatch.setenv("ACP_WEBHOOK_MAX_PER_MINUTE", "10")
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.AuthNZ.account_lock.is_user_security_locked",
-        lambda _uid: asyncio.sleep(0, result=False),
-    )
     monkeypatch.setattr(mgr, "_submit_acp_run", fail_submit)
     monkeypatch.setattr(mgr._db, "finish_webhook_delivery", locked_finish)
     res_fail = await mgr.handle_webhook(

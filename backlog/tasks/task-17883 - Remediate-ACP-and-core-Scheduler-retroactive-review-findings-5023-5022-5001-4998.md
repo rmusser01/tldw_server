@@ -28,6 +28,7 @@ Remediate Important retroactive code review findings across ACP sessions/webhook
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Pre-push review (3526ec98) fixes: made SafeWriteBuffer._abandoned idempotent across repeated close()/flush() and performed backup+clear+signal under self.lock; updated test_buffered_task_wait to cancel waiter and call scheduler.stop() in finally; updated triggers.py docstring, added end-to-end missing/locked claim webhook tests, barrier-synchronized audit hot-cache test + close_session assertion/db.close(), and handled sqlite_pool_size=None in SQLiteBackend.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
