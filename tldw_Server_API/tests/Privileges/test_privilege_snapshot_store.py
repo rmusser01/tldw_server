@@ -102,6 +102,46 @@ async def test_snapshot_store_transactions_normalize_postgres_placeholders() -> 
     assert any("$1" in query for query, _args in pool.connection.executed)
 
 
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_list_snapshots_passes_datetime_objects_when_timestamp_header_enabled() -> None:
+    """When PG generated_at is TIMESTAMPTZ, date_from/date_to must be passed as UTC datetime objects."""
+    captured_params: list[tuple[Any, ...]] = []
+
+    class FakePGPool:
+        pool = object()
+
+        async def fetchone(self, sql: str, params: tuple[Any, ...] = ()):
+            captured_params.append(params)
+            return {"total": 0}
+
+        async def fetchall(self, sql: str, params: tuple[Any, ...] = ()):
+            captured_params.append(params)
+            return []
+
+    store = PrivilegeSnapshotStore(pool=FakePGPool())  # type: ignore[arg-type]  # unit test double
+    store._initialized = True
+    store._timestamp_header = True
+    naive_start = datetime(2026, 2, 1, 12, 0, 0)
+    aware_end = datetime(2026, 2, 2, 12, 0, 0, tzinfo=timezone.utc)
+    await store.list_snapshots(
+        page=1,
+        page_size=10,
+        date_from=naive_start,
+        date_to=aware_end,
+        generated_by=None,
+        org_id=None,
+        team_id=None,
+        catalog_version=None,
+        scope=None,
+        include_counts=False,
+    )
+    assert len(captured_params) == 2
+    for params in captured_params:
+        assert isinstance(params[0], datetime) and params[0].tzinfo == timezone.utc
+        assert isinstance(params[1], datetime) and params[1].tzinfo == timezone.utc
+
+
 def _observe_batches(pool: DatabasePool, monkeypatch: pytest.MonkeyPatch, *, fail_second: bool = False) -> list[int]:
     """Count detail batches at the real driver boundary and reject single-row calls."""
     batches: list[int] = []

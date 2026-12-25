@@ -4,6 +4,8 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
+from loguru import logger
+
 
 async def _sqlite_column_names(db, table_name: str) -> set[str]:
     cur = await db.execute(f"PRAGMA table_info({table_name})")
@@ -178,10 +180,14 @@ async def _connector_write(db: Any, *, is_postgres: bool) -> AsyncIterator[None]
             await db.execute("BEGIN IMMEDIATE")
             try:
                 yield
-                await db.commit()
             except BaseException:
-                await db.rollback()
+                try:
+                    await db.rollback()
+                except Exception as cleanup_exc:  # noqa: BLE001 -- preserve primary exception during rollback cleanup
+                    logger.warning("SQLite rollback cleanup failed ({})", type(cleanup_exc).__name__)
                 raise
+            else:
+                await db.commit()
         return
 
     # Use the managed savepoint API where the AuthNZ SQL guard requires it.
@@ -193,12 +199,22 @@ async def _connector_write(db: Any, *, is_postgres: bool) -> AsyncIterator[None]
     try:
         yield
     except BaseException:
-        if managed:
-            await db.rollback_savepoint("connector_write")
-        else:
-            await db.execute("ROLLBACK TO connector_write")
+        try:
+            if managed:
+                await db.rollback_savepoint("connector_write")
+            else:
+                await db.execute("ROLLBACK TO connector_write")
+        except Exception as cleanup_exc:  # noqa: BLE001 -- preserve primary exception during savepoint rollback
+            logger.warning("SQLite savepoint rollback failed ({})", type(cleanup_exc).__name__)
+        try:
+            if managed:
+                await db.release_savepoint("connector_write")
+            else:
+                await db.execute("RELEASE connector_write")
+        except Exception as cleanup_exc:  # noqa: BLE001 -- preserve primary exception during savepoint release
+            logger.warning("SQLite savepoint release failed ({})", type(cleanup_exc).__name__)
         raise
-    finally:
+    else:
         if managed:
             await db.release_savepoint("connector_write")
         else:
@@ -232,14 +248,14 @@ async def execute_binding_upsert(
     unbound_key: tuple[int, str, str] | None,
 ) -> None:
     """Flag only the changed item if it still lacks media after the upsert."""
-    if unbound_key is None and (is_postgres or getattr(db, "in_transaction", False)):
-        await db.execute(statement, *args)
-        return
     if hasattr(db, "acquire"):
         async with db.acquire() as connection:
             await execute_binding_upsert(
                 connection, statement, *args, is_postgres=is_postgres, unbound_key=unbound_key
             )
+        return
+    if unbound_key is None and (is_postgres or getattr(db, "in_transaction", False)):
+        await db.execute(statement, *args)
         return
     sql = """
         INSERT INTO external_source_sync_state (source_id, sync_mode, needs_full_rescan)

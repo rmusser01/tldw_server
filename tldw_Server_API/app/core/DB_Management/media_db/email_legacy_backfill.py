@@ -49,8 +49,20 @@ def _media_owners(path: Path) -> set[str | None]:
         user = "owner_user_id" if "owner_user_id" in columns else "NULL"
         org = "org_id" if "org_id" in columns else "NULL"
         where = ["lower(type) = 'email'"]
+        has_email_messages = (
+            conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'email_messages'"
+            ).fetchone()
+            is not None
+        )
         if "deleted" in columns:
-            where.append("deleted = 0")
+            if has_email_messages:
+                where.append(
+                    "(deleted = 0 OR EXISTS (SELECT 1 FROM email_messages em "
+                    "WHERE em.media_id = Media.id AND em.tenant_id = 'legacy_backfill_worker'))"
+                )
+            else:
+                where.append("deleted = 0")
         if "system_operation_id" in columns:
             where.append("system_operation_id IS NULL")
         # Only compile fixed column expressions and predicates, never input values.
@@ -63,6 +75,7 @@ def _media_owners(path: Path) -> set[str | None]:
 
 def resolve_legacy_email_target(path: Path, requested: str | None) -> LegacyEmailTarget:
     """Resolve one API namespace. An operator can select among known owners."""
+    path = path.resolve()
     if build_media_runtime_config().postgres_content_mode:
         raise ValueError("The legacy email runner requires a SQLite content backend.")
     if not path.is_file():
@@ -154,7 +167,7 @@ def _worker_messages(conn: sqlite3.Connection, target: LegacyEmailTarget) -> Ite
             "em.from_text, em.to_text, em.cc_text, em.bcc_text "
             "FROM email_messages em JOIN Media m ON m.id = em.media_id "
             "JOIN email_sources s ON s.id = em.source_id "
-            "WHERE em.tenant_id = ? AND m.deleted = 0 AND m.system_operation_id IS NULL "
+            "WHERE em.tenant_id = ? AND m.system_operation_id IS NULL "
             "AND lower(m.type) = 'email' AND CASE "
             "WHEN m.org_id IS NOT NULL THEN 'org:' || m.org_id "
             "WHEN m.owner_user_id IS NOT NULL THEN 'user:' || m.owner_user_id ELSE ? END = ? "

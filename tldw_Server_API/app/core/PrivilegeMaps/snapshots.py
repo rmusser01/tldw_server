@@ -86,10 +86,10 @@ class PrivilegeSnapshotStore:
             params.append(catalog_version)
         if date_from:
             filters.append("generated_at >= ?")
-            params.append(self._to_iso(date_from))
+            params.append(self._to_header_timestamp(date_from))
         if date_to:
             filters.append("generated_at <= ?")
-            params.append(self._to_iso(date_to))
+            params.append(self._to_header_timestamp(date_to))
         if scope:
             filters.append("scope_index LIKE ?")
             params.append(f"%|{scope}|%")
@@ -652,16 +652,29 @@ class PrivilegeSnapshotStore:
             return dict(row)  # sqlite3.Row exposes its column names through the mapping protocol.
         return None
 
+    def _to_header_timestamp(self, value: Any) -> datetime | str:
+        """Format a timestamp parameter for generated_at (TIMESTAMPTZ on PG, ISO TEXT otherwise)."""
+        if self._timestamp_header:
+            parsed = self._parse_datetime(value)
+            if parsed is None:
+                raise ValueError("Invalid timestamp value for privilege snapshot filter")
+            return parsed
+        return self._to_iso(value)
+
     @staticmethod
     def _parse_datetime(value: Any) -> datetime | None:
         if value is None:
             return None
         if isinstance(value, datetime):
-            return value
-        try:
-            return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-        except (TypeError, ValueError):
-            return None
+            dt = value
+        else:
+            try:
+                dt = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+            except (TypeError, ValueError):
+                return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
 
     @staticmethod
     def _to_iso(value: Any) -> str:
