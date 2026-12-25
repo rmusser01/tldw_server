@@ -69,7 +69,7 @@ def _get_workflow_cache_collection(collection_name: str, user_id: str) -> tuple[
         return None, None
     try:
         collection = manager.get_or_create_collection(collection_name=collection_name)
-    except Exception:
+    except BaseException:
         _close_chroma_manager(manager)
         raise
     return manager, collection
@@ -134,12 +134,14 @@ async def run_cache_result_adapter(config: dict[str, Any], context: dict[str, An
     if callable(context.get("is_cancelled")) and context["is_cancelled"]():
         return {"__status__": "cancelled"}
 
+    action = config.get("action", "get_or_set")  # get, set, get_or_set, invalidate
     cache_key = config.get("key")
     if not cache_key:
+        if action == "invalidate":
+            return {"invalidated": False, "key": cache_key, "error": "missing_cache_key"}
         return {"error": "missing_cache_key", "cached": False}
 
     ttl_seconds = int(config.get("ttl_seconds", 3600))
-    action = config.get("action", "get_or_set")  # get, set, get_or_set, invalidate
 
     # Get data to cache (for set operations)
     data = config.get("data")

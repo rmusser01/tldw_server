@@ -31,7 +31,7 @@ Retroactive code review of PR #5153 found Critical use-after-close in Workflows/
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Fixed workflow cache ChromaDBManager/GuardedClient lifecycle leak across control/state.py and rag/query.py, added ChromaError sanitization, normalized invalidate pre-delete errors, and handled cache_collection=None fallback. Verified 91 passed in test_workflow_cache_owners.py + test_control_adapters.py, 0 new ruff/mypy/guard/bandit findings. ADR required: no (bugfix within existing Workflows adapter architecture).
+Fixed workflow cache ChromaDBManager/GuardedClient lifecycle leak across control/state.py and rag/query.py (including BaseException cleanup on get_or_create_collection failure), added ChromaError sanitization, normalized all invalidate pre-delete errors (including missing_cache_key), and handled cache_collection=None/empty fallback. Verified 179 passed across test_workflow_cache_owners.py, test_control_adapters.py, test_rag_adapters.py, test_semantic_cache_admin_denial.py, test_semantic_cache_embeds_via_batch_function.py, and test_workflow_adapters_user_scope.py, plus 0 new ruff/mypy/guard/bandit findings. ADR required: no.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done

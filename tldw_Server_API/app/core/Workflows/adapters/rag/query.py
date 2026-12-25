@@ -76,12 +76,23 @@ def _get_workflow_chroma_manager(user_id: str):
     return workflow_chroma_manager(user_id)
 
 
+def _close_chroma_manager(manager: Any) -> None:
+    close = getattr(manager, "close", None)
+    if callable(close):
+        with contextlib.suppress(*_QUERY_ADAPTER_EXCEPTIONS):
+            close()
+
+
 def _get_semantic_cache_collection(collection_name: str, user_id: str) -> tuple[Any, Any]:
     """Resolve semantic-cache collection and return (manager, collection)."""
     manager = _get_workflow_chroma_manager(user_id)
     if not manager:
         return None, None
-    collection = manager.get_or_create_collection(collection_name=collection_name)
+    try:
+        collection = manager.get_or_create_collection(collection_name=collection_name)
+    except BaseException:
+        _close_chroma_manager(manager)
+        raise
     return manager, collection
 
 
