@@ -896,3 +896,67 @@ async def test_real_queue_concurrent_policy_codes_and_breaker_health_are_isolate
     assert provider_manager.health_status["openai"].failure_count == 0
     assert provider_manager.health_status["openai"].consecutive_failures == 0
     assert provider_manager.circuit_breakers["openai"].state == "CLOSED"
+
+
+@pytest.mark.asyncio
+async def test_fallback_refresh_bad_request_propagates_without_recording_fallback_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Client ChatBadRequestError during fallback param refresh must not poison circuit breakers or become 502."""
+    from tldw_Server_API.app.core.exceptions import ChatBadRequestError
+
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
+
+    def bad_refresh(_provider: str) -> None:
+        raise ChatBadRequestError(provider="openai", message="Saved grammar could not be resolved")
+
+    nonstream_pm = _ProviderManager()
+    with pytest.raises(ChatBadRequestError, match="Saved grammar could not be resolved"):
+        await execute_non_stream_call(
+            **_common_call_kwargs(
+                client_id="nonstream-bad-refresh",
+                metrics=_Metrics(),
+                provider_manager=nonstream_pm,
+                refresh_provider_params=bad_refresh,
+                streaming=False,
+            )
+        )
+    assert all(
+        failed_provider != "openai"
+        for failed_provider, _err in nonstream_pm.failure_records
+    )
+
+    direct_stream_pm = _ProviderManager()
+    direct_kwargs = _common_call_kwargs(
+        client_id="direct-stream-bad-refresh",
+        metrics=_Metrics(),
+        provider_manager=direct_stream_pm,
+        refresh_provider_params=bad_refresh,
+        streaming=True,
+    )
+    direct_kwargs["queue_execution_enabled"] = False
+    with pytest.raises(ChatBadRequestError, match="Saved grammar could not be resolved"):
+        await execute_streaming_call(**direct_kwargs)
+    assert all(
+        failed_provider != "openai"
+        for failed_provider, _err in direct_stream_pm.failure_records
+    )
+
+    queued_pm = _ProviderManager()
+    queue = _InlineThreadQueue()
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: queue)
+    queued_response = await execute_streaming_call(
+        **_common_call_kwargs(
+            client_id="queued-stream-bad-refresh",
+            metrics=_Metrics(),
+            provider_manager=queued_pm,
+            refresh_provider_params=bad_refresh,
+            streaming=True,
+        )
+    )
+    queued_wire = await _response_wire(queued_response)
+    assert queued_wire
+    assert all(
+        failed_provider != "openai"
+        for failed_provider, _err in queued_pm.failure_records
+    )

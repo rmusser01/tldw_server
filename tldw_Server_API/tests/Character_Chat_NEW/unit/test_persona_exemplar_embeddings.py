@@ -1,6 +1,9 @@
 """Unit tests for persona exemplar embedding scorer."""
 
+import asyncio
+
 import pytest
+from anyio.to_thread import current_default_thread_limiter
 
 from tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_embeddings import (
     build_character_exemplar_collection_name,
@@ -19,9 +22,45 @@ from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import (
 
 @pytest.mark.unit
 async def test_exemplar_worker_owns_an_operation_without_middleware() -> None:
+    def capture_operation():
+        with chacha_operation() as operation:
+            assert current_operation_is_open()
+            return operation
+
     with outside_chacha_operation():
-        assert await run_exemplar_worker(current_operation_is_open)
+        owned_operation = await run_exemplar_worker(capture_operation)
+        assert owned_operation._closed is True
         assert not current_operation_is_open()
+
+
+@pytest.mark.unit
+async def test_exemplar_worker_queued_cancellation_aborts_without_running() -> None:
+    limiter = current_default_thread_limiter()
+    tokens = [object() for _ in range(int(limiter.total_tokens))]
+    for token in tokens:
+        await limiter.acquire_on_behalf_of(token)
+
+    ran = False
+
+    def queued_work() -> str:
+        nonlocal ran
+        ran = True
+        return "done"
+
+    try:
+        task = asyncio.create_task(run_exemplar_worker(queued_work))
+        await asyncio.sleep(0)
+        assert not task.done()
+
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=1.0)
+        assert ran is False
+    finally:
+        for token in tokens:
+            limiter.release_on_behalf_of(token)
+    await asyncio.sleep(0.05)
+    assert ran is False
 
 
 @pytest.mark.unit

@@ -459,6 +459,13 @@ async def run_non_stream_call(cst: NonStreamCall) -> dict[str, Any]:
             else:
                 refreshed_args, refreshed_model = refreshed
             _prepare_chat_fallback_request(cst, cst.fallback_provider, refreshed_args)
+        except _exceptions.ChatBadRequestError:
+            _emit_chat_run_first_completion_metric(
+                cst.metrics,
+                context=cst.run_first_metric_context,
+                outcome="error",
+            )
+            raise
         except _CHAT_PROVIDER_REFRESH_EXCEPTIONS as refresh_error:
             if not isinstance(refresh_error, _byok_runtime.ByokResolutionError):
                 cst.provider_manager.record_failure(

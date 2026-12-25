@@ -408,6 +408,7 @@ def _build_conflict_import_response(
     db: CharactersRAGDB,
 ) -> Optional[CharacterImportResponse]:
     existing_id: Optional[int] = None
+    existing_char_db: Optional[dict[str, Any]] = None
     try:
         entity_id = getattr(error, "entity_id", None)
         if isinstance(entity_id, int):
@@ -417,26 +418,28 @@ def _build_conflict_import_response(
             if existing_char_obj:
                 try:
                     existing_id = int(existing_char_obj.get("id"))
+                    existing_char_db = existing_char_obj
                 except (TypeError, ValueError) as exc:
                     logger.debug(f"Invalid conflict character id from name lookup: {exc}")
-    except (CharactersRAGDBError, ValueError, TypeError) as exc:
-        logger.debug(f"Failed to resolve conflict character id: {exc}")
+        if not existing_id:
+            return None
+        if existing_char_db is None:
+            existing_char_db = db.get_character_card_by_id(existing_id)
+        if not existing_char_db:
+            return None
+        existing_name = existing_char_db.get("name", "Unknown")
+        return CharacterImportResponse(
+            id=existing_id,
+            name=existing_name,
+            message=(
+                f"Character '{existing_name}' already exists (ID: {existing_id}). "
+                "Details provided."
+            ),
+            character=_convert_db_char_to_response_model(existing_char_db, backend_type=db.backend_type),
+        )
+    except _CHARACTERS_NONCRITICAL_EXCEPTIONS as exc:
+        logger.debug(f"Failed to build conflict character import response: {exc}")
         return None
-    if not existing_id:
-        return None
-    existing_char_db = db.get_character_card_by_id(existing_id)
-    if not existing_char_db:
-        return None
-    existing_name = existing_char_db.get("name", "Unknown")
-    return CharacterImportResponse(
-        id=existing_id,
-        name=existing_name,
-        message=(
-            f"Character '{existing_name}' already exists (ID: {existing_id}). "
-            "Details provided."
-        ),
-        character=_convert_db_char_to_response_model(existing_char_db, backend_type=db.backend_type),
-    )
 
 
 def _coerce_string_list(value: Any) -> list[str]:

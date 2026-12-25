@@ -859,6 +859,8 @@ def _queued_processor(cst: StreamCall):
                 try:
                     refreshed_args, refreshed_model = _refresh_params_sync(cst, fallback_provider)
                     _prepare_chat_fallback_request(cst, fallback_provider, refreshed_args)
+                except _exceptions.ChatBadRequestError:
+                    raise
                 except _CHAT_PROVIDER_REFRESH_EXCEPTIONS as refresh_error:
                     if not isinstance(refresh_error, _byok_runtime.ByokResolutionError):
                         cst.provider_manager.record_failure(
@@ -1253,6 +1255,8 @@ async def run_streaming_call(cst: StreamCall) -> _responses.StreamingResponse:
                         functools.partial(_remaining_provider_factory_timeout, cst),
                     )
                     _prepare_chat_fallback_request(cst, cst.fallback_provider, cst.refreshed_args)
+                except _exceptions.ChatBadRequestError:
+                    raise
                 except _CHAT_NONCRITICAL_EXCEPTIONS as refresh_error:
                     cst.provider_manager.record_failure(
                         cst.fallback_provider,
