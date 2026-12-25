@@ -50,7 +50,7 @@ def startup(monkeypatch):
     return run
 
 
-@pytest.mark.parametrize("blocked", ["content", "pool", "webhook"])
+@pytest.mark.parametrize("blocked", ["content", "webhook"])
 async def test_database_setup_yields_until_ready(startup, monkeypatch, blocked):
     """A heartbeat can run during each blocking call without advancing startup."""
     from tldw_Server_API.app.services import startup_evaluations_warmup as warm
@@ -72,7 +72,6 @@ async def test_database_setup_yields_until_ready(startup, monkeypatch, blocked):
             finished.set()
 
     monkeypatch.setattr(pre, "_validate_startup_content_backend", lambda **kw: initialize("content"))
-    monkeypatch.setattr(warm, "_warm_evaluations_connection_manager", lambda: initialize("pool"))
     monkeypatch.setattr(warm, "_warm_evaluations_webhook_manager", lambda: initialize("webhook"))
     task = asyncio.create_task(startup())
     try:
@@ -83,7 +82,7 @@ async def test_database_setup_yields_until_ready(startup, monkeypatch, blocked):
     finally:
         resume.set()
         await task
-    assert calls == ["content", "pool", "webhook"]  # nosec B101 # Preserve validation order.
+    assert calls == ["content", "webhook"]  # nosec B101 # Preserve validation order.
     pre._initialize_startup_telemetry.assert_called_once()
 
 
@@ -102,8 +101,8 @@ async def test_failed_content_validation_aborts_before_warmup(startup, monkeypat
 
 
 async def test_cancellation_drains_webhook_before_rollback(startup, monkeypatch):
-    """A late webhook construction must register cleanup before the pool closes."""
-    from tldw_Server_API.app.core.Evaluations import connection_pool, webhook_manager
+    """A late webhook construction must register cleanup before rollback runs."""
+    from tldw_Server_API.app.core.Evaluations import webhook_manager
     from tldw_Server_API.app.services.startup_rollback import rollback_failed_startup
 
     loop = asyncio.get_running_loop()
@@ -120,9 +119,7 @@ async def test_cancellation_drains_webhook_before_rollback(startup, monkeypatch)
         events.append("opened")
         return object()
 
-    monkeypatch.setattr(connection_pool, "get_connection_manager", lru_cache(maxsize=1)(object))
     monkeypatch.setattr(webhook_manager, "get_webhook_manager", open_webhook)
-    monkeypatch.setattr(connection_pool, "shutdown_evaluations_pool_if_initialized", lambda: events.append("pool"))
     monkeypatch.setattr(webhook_manager, "shutdown_webhook_manager_if_initialized", lambda: events.append("webhook"))
 
     async def start():
@@ -138,7 +135,7 @@ async def test_cancellation_drains_webhook_before_rollback(startup, monkeypatch)
         resume.set()
         with pytest.raises(asyncio.CancelledError):
             await task
-        assert events == ["opened", "drain", "webhook", "pool"]  # nosec B101 # Reverse acquisition order.
+        assert events == ["opened", "drain", "webhook"]  # nosec B101 # Clean up what was opened.
     finally:
         resume.set()
         await asyncio.gather(task, return_exceptions=True)
