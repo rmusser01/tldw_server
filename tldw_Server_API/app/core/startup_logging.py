@@ -9,30 +9,14 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from .config_paths import candidate_env_paths, resolve_config_file
-from .config_sections.logging import load_logging_config
-from .config_sections.types import ConfigParserLike
+from .config_sections.logging import (
+    configured_log_level as configured_log_level,
+)
+from .config_sections.logging import (
+    normalize_startup_log_level as normalize_startup_log_level,
+)
 
 _SHOW_KEY_TRUE_VALUES = {"true", "1", "yes"}
-_LOGURU_LEVELS = {
-    "TRACE",
-    "DEBUG",
-    "INFO",
-    "SUCCESS",
-    "WARNING",
-    "ERROR",
-    "CRITICAL",
-}
-
-
-def normalize_startup_log_level(value: str | None) -> str:
-    """Return a valid Loguru startup level, defaulting to INFO."""
-    normalized = (value or "INFO").strip().upper()
-    return normalized if normalized in _LOGURU_LEVELS else "INFO"
-
-
-def configured_log_level(parser: ConfigParserLike) -> str:
-    """Use the shared logging precedence and validate the selected Loguru threshold."""
-    return normalize_startup_log_level(load_logging_config(parser).log_level)
 
 
 def startup_log_level() -> str:

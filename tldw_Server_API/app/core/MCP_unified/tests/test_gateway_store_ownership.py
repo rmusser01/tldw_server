@@ -125,7 +125,8 @@ async def test_constructor_failure_disposes_partial_engine(monkeypatch, stores, 
 
     def fail_after_schema(self, bind, *args, **kwargs):
         create(self, bind, *args, **kwargs)
-        if Path(bind.url.database).name == database:
+        bind_engine = getattr(bind, "engine", bind)
+        if Path(bind_engine.url.database).name == database:
             raise RuntimeError("schema failed")
 
     monkeypatch.setattr(MetaData, "create_all", fail_after_schema)

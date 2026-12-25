@@ -32,9 +32,10 @@ async def resolve_accessible_audio_refs(
         return {}
 
     if files_repo is None:
-        from tldw_Server_API.app.services.storage_quota_service import get_storage_service
+        from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+        from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import AuthnzGeneratedFilesRepo
 
-        files_repo = await (await get_storage_service()).get_generated_files_repo()
+        files_repo = AuthnzGeneratedFilesRepo(db_pool=await get_db_pool())
     records = await files_repo.get_files_by_ids(list(set(media_ref_ids.values())))
     records_by_id = {int(record["id"]): record for record in records if record.get("id") is not None}
     resolved: dict[str, dict[str, Any]] = {}

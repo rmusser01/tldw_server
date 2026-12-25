@@ -243,3 +243,8 @@ def jobs_payload_read_keys() -> tuple[str, str]:
 def persona_visual_portability_worker_enabled() -> bool:
     raw = resolve(("PERSONA_VISUAL_PORTABILITY_WORKER_ENABLED",)).value
     return (raw or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def prototype_workspace_jobs_queue() -> str | None:
+    """Return the configured Jobs queue override for prototype workspace work."""
+    return resolve(("PROTOTYPE_WORKSPACE_JOBS_QUEUE",), blank_env=True).value

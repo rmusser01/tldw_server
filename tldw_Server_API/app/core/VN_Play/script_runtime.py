@@ -101,8 +101,9 @@ def _execute_script_program(
         if op in SCRIPT_CUE_OPS:
             cue: dict[str, Any] = {"op": op, "dialogue_index": len(dialogue)}
             for key in ("slot_key", "media_ref"):
-                if isinstance(opcode.get(key), str):
-                    cue[key] = opcode[key]
+                val = opcode.get(key)
+                if isinstance(val, str) and val.strip():
+                    cue[key] = val.strip()
             cues.append(cue)
         elif op == "narrate":
             text = str(opcode.get("text") or "")
