@@ -317,6 +317,7 @@ async def merge_hyde_and_variants(rcfg: RagRunConfig, state: "PipelineState") ->
                     alpha=state.hybrid_alpha,
                     index_namespace=state.retrieval_index_namespace,
                     query_vector=state.hyde_vector,
+                    allowed_media_ids=rcfg.scope.include_media_ids,
                 )
                 by_id: dict[str, up.Document] = {d.id: d for d in state.documents}
                 for d in hyde_docs:

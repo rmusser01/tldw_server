@@ -2122,7 +2122,8 @@
             0.1,
             0.2,
             0.3
-          ]
+          ],
+          "allowed_media_ids": null
         }
       },
       {
@@ -6415,7 +6416,8 @@
             0.1,
             0.2,
             0.3
-          ]
+          ],
+          "allowed_media_ids": null
         }
       },
       {
@@ -6694,7 +6696,9 @@
               "media_db": "user_0_media_embeddings",
               "notes": "user_0_notes_embeddings"
             }
-          }
+          },
+          "allowed_media_ids": null,
+          "allowed_note_ids": null
         }
       },
       {
@@ -6821,7 +6825,9 @@
               "media_db": "user_0_media_embeddings",
               "notes": "user_0_notes_embeddings"
             }
-          }
+          },
+          "allowed_media_ids": null,
+          "allowed_note_ids": null
         }
       },
       {

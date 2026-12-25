@@ -175,7 +175,13 @@ async def run_numeric_fidelity(rcfg: RagRunConfig, state: "PipelineState") -> No
                                             )
                                             break
                                         try:
-                                            numeric_added.extend(await mdr.retrieve(query=f"{state.query} {tok}", sources=[up.DataSource.MEDIA_DB], config=conf, index_namespace=rcfg.retrieval.index_namespace))
+                                            numeric_added.extend(await mdr.retrieve(
+                                                query=f"{state.query} {tok}",
+                                                sources=[up.DataSource.MEDIA_DB],
+                                                config=conf,
+                                                index_namespace=rcfg.retrieval.index_namespace,
+                                                allowed_media_ids=rcfg.scope.include_media_ids,
+                                            ))
                                         except up._RAG_PROVIDER_FAILURES as exc:
                                             if rcfg.runtime.credential_runtime is None:
                                                 raise
