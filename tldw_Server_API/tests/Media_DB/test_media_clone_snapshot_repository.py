@@ -11,7 +11,7 @@ import time
 import uuid
 from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -293,6 +293,26 @@ def test_operation_owned_snapshot_hash_is_canonical_bounded_and_type_safe() -> N
     assert media_db_api.hash_media_clone_snapshot(reordered_sequence) == digest
     assert media_db_api.hash_media_clone_snapshot(mutated_nested_value) != digest
     assert media_db_api.hash_media_clone_snapshot(string_typed_value) != digest
+
+
+@pytest.mark.unit
+def test_operation_owned_snapshot_hash_ignores_the_zone_an_instant_is_read_in() -> None:
+    snapshot = _operation_snapshot()
+    instant = datetime(2026, 8, 25, 10, 0, tzinfo=timezone.utc)
+
+    def digest(ingestion_date: datetime) -> str:
+        return media_db_api.hash_media_clone_snapshot(
+            MediaCloneSnapshot.from_rows(
+                media={**dict(snapshot.media), "ingestion_date": ingestion_date},
+                chunks=snapshot.chunks,
+                transcripts=snapshot.transcripts,
+            )
+        )
+
+    # The snapshot holds the UTC text, so UTC servers keep the hashes they already stored.
+    assert digest(instant) == media_db_api.hash_media_clone_snapshot(snapshot)
+    assert digest(instant.astimezone(timezone(timedelta(hours=-7)))) == digest(instant)
+    assert digest(instant + timedelta(hours=7)) != digest(instant)
 
 
 @pytest.mark.unit
@@ -1049,6 +1069,38 @@ def test_operation_owned_clone_promotion_reuses_display_cased_keywords(
 
 
 @pytest.mark.integration
+@pytest.mark.postgres
+def test_postgres_clone_replays_and_confirms_in_a_non_utc_session(
+    pg_non_utc_database_config: DatabaseConfig,
+) -> None:
+    """TIMESTAMPTZ values come back in the session's zone, which must not change the copy's hash."""
+    backend = DatabaseBackendFactory.create_backend(pg_non_utc_database_config)
+    db: Any = MediaDatabase(db_path=":memory:", client_id="901", backend=backend)
+    snapshot = _operation_snapshot()
+    clone = {
+        "operation_id": "clone-operation-non-utc",
+        "source_identity": "workspace-source-non-utc",
+        "expected_content_hash": media_db_api.hash_media_clone_snapshot(snapshot),
+    }
+    try:
+        with scoped_context(user_id=901, org_ids=[], team_ids=[], is_admin=True):
+            zone = db.execute_query("SELECT current_setting('timezone') AS zone").fetchone()["zone"]
+            assert zone == "America/Los_Angeles"
+
+            created = db.insert_operation_owned_clone_media(snapshot=snapshot, **clone)
+            replayed = db.insert_operation_owned_clone_media(snapshot=snapshot, **clone)
+            assert (replayed.media_id, replayed.replayed) == (created.media_id, True)
+            assert db.confirm_operation_owned_clone_media(**clone) == 1
+
+            stored = db.execute_query(
+                "SELECT ingestion_date FROM Media WHERE id = ?", (created.media_id,)
+            ).fetchone()
+            assert stored["ingestion_date"] == datetime(2026, 8, 25, 10, 0, tzinfo=timezone.utc)
+    finally:
+        db.close_connection()
+        backend.get_pool().close_all()
+
+
 @pytest.mark.postgres
 def test_postgres_clone_promotion_reuses_a_lower_only_fold(pg_database_config: DatabaseConfig) -> None:
     """Postgres LOWER('İstanbul') is 'istanbul'; the lowercase pending keyword must reuse that row."""

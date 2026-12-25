@@ -4,6 +4,7 @@ import json
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
+from datetime import timezone
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
@@ -173,3 +174,26 @@ def test_stale_edit_keeps_conflict_response_and_original_row(client, stores, not
         assert response.status_code == 409, response.text
         assert "version mismatch" in response.json()["detail"]
     assert stores[1].workspace_store.get_workspace_note(WORKSPACE, note["id"]) == note
+
+
+@pytest.mark.postgres
+def test_postgres_note_times_stay_utc_in_a_non_utc_session(pg_non_utc_database_config):
+    """The projection compares a zoned Note time with a zoneless workspace time that holds UTC."""
+    backend = DatabaseBackendFactory.create_backend(pg_non_utc_database_config)
+    db = CharactersRAGDB(":memory:", client_id="user-1", backend=backend)
+    store = db.workspace_store
+    try:
+        store.upsert_workspace(WORKSPACE, "Workspace Notes")
+        added = store.add_workspace_note(WORKSPACE, {"title": "Plain", "content": "Body"})
+        assert store.get_workspace_note(WORKSPACE, added["id"]) == added
+
+        canonical = db.add_note("Canonical", "Body")
+        linked = store.link_canonical_quick_note(WORKSPACE, canonical, owner_id="user-1")
+        assert db.update_note(canonical, {"content": "Edited later"}, expected_version=1)
+        edited_at = db.get_note_by_id(canonical)["last_modified"]
+        shown = store.get_workspace_note(WORKSPACE, linked["id"])
+        assert shown["content"] == "Edited later"
+        assert shown["last_modified"] == edited_at.astimezone(timezone.utc).replace(tzinfo=None)
+    finally:
+        db.close_all_connections()
+        backend.get_pool().close_all()
