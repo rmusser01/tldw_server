@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager
 from datetime import datetime, timezone
@@ -14,9 +15,17 @@ from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.AuthNZ.blocked_owners import PAUSE_EXEMPT_JOB_DOMAINS
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.operations.contracts import (
+    ADMIN_WEBHOOK_DELIVERY_DOMAIN,
+    ADMIN_WEBHOOK_DELIVERY_JOB_TYPE,
+    ADMIN_WEBHOOK_DELIVERY_MAX_RETRIES,
+    ADMIN_WEBHOOK_DELIVERY_PRIORITY,
+    ADMIN_WEBHOOK_DELIVERY_QUARANTINE_THRESHOLD,
+    ADMIN_WEBHOOK_DELIVERY_QUEUE,
     AcquireJobCommand,
+    ExpiredLeasePolicy,
     NoTransitionReason,
     OperationOutcome,
+    canonical_admin_webhook_idempotency_key,
 )
 from tldw_Server_API.app.core.Jobs.operations.postgres import lifecycle
 from tldw_Server_API.app.core.Jobs.operations.postgres.lifecycle import acquire_job
@@ -481,11 +490,26 @@ def test_acquire_skip_holds_in_single_update_mode_pg(manager: JobManager) -> Non
 
 
 def _work(manager: JobManager, owner: Any, domain: str = "acquire") -> dict[str, Any]:
+    if domain == ADMIN_WEBHOOK_DELIVERY_DOMAIN:
+        delivery_id = str(uuid.uuid4())
+        return manager.create_job(
+            domain=ADMIN_WEBHOOK_DELIVERY_DOMAIN,
+            queue=ADMIN_WEBHOOK_DELIVERY_QUEUE,
+            job_type=ADMIN_WEBHOOK_DELIVERY_JOB_TYPE,
+            payload={"delivery_id": delivery_id},
+            owner_user_id=None,
+            priority=ADMIN_WEBHOOK_DELIVERY_PRIORITY,
+            max_retries=ADMIN_WEBHOOK_DELIVERY_MAX_RETRIES,
+            expired_lease_policy=ExpiredLeasePolicy.REQUEUE_NO_ATTEMPT,
+            quarantine_threshold=ADMIN_WEBHOOK_DELIVERY_QUARANTINE_THRESHOLD,
+            idempotency_key=canonical_admin_webhook_idempotency_key(delivery_id),
+        )
     return manager.create_job(domain=domain, queue="default", job_type="work", payload={}, owner_user_id=owner)
 
 
 def _claim(manager: JobManager, domain: str = "acquire") -> dict[str, Any] | None:
-    return manager.acquire_next_job(domain=domain, queue="default", lease_seconds=30, worker_id="w")
+    queue = manager.DOMAIN_ALLOWED_QUEUES.get(domain, ("default",))[0]
+    return manager.acquire_next_job(domain=domain, queue=queue, lease_seconds=30, worker_id="w")
 
 
 def test_blocked_owners_older_job_does_not_hold_back_a_newer_one_pg(manager, monkeypatch) -> None:
@@ -510,6 +534,13 @@ def test_administrator_domains_of_a_blocked_owner_still_run_pg(manager, monkeypa
     job = _work(manager, "7", domain)
     monkeypatch.setattr(blocked_owners, "blocked_owner_keys", lambda: ("7",))
     assert _claim(manager, domain)["id"] == job["id"]
+
+
+def test_admin_webhooks_domain_claims_while_first_read_is_pending_pg(manager, monkeypatch) -> None:
+    assert "admin_webhooks" in PAUSE_EXEMPT_JOB_DOMAINS
+    job = _work(manager, None, "admin_webhooks")
+    monkeypatch.setattr(blocked_owners, "blocked_owner_keys", lambda: None)
+    assert _claim(manager, "admin_webhooks")["id"] == job["id"]
 
 
 def test_claim_claims_nothing_while_the_first_read_is_pending_pg(manager, monkeypatch) -> None:
