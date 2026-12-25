@@ -21,6 +21,7 @@ from mcp_unified.interfaces.path_scope import PathScopeCandidate
 from ..execution_outcomes import (
     BreakerAction,
     ExpectedToolFailure,
+    ModuleAdmissionDenied,
     get_expected_tool_failure_reason,
 )
 from ..tool_observability import ensure_tool_definition_eval_metadata
@@ -580,6 +581,8 @@ class BaseModule(ABC):
                         if type(operation) is AdmittedModuleOperation:
                             return await operation.invoke(*args, **kwargs)
                         return await operation(*args, **kwargs)
+                    except ModuleAdmissionDenied as exc:
+                        raise _IgnoredModuleOutcome(exc) from None
                     except ExpectedToolFailure as exc:
                         reason = get_expected_tool_failure_reason(exc)
                         if reason is not None and reason.breaker_action is BreakerAction.IGNORE:

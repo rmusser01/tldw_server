@@ -5,6 +5,10 @@ from __future__ import annotations
 from enum import Enum
 
 
+class ModuleAdmissionDenied(PermissionError):
+    """A caller-specific permission denial that does not indicate a module fault."""
+
+
 class BreakerAction(str, Enum):
     """Server-defined circuit-breaker accounting for an expected failure."""
 

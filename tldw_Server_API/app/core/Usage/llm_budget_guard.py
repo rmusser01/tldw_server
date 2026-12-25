@@ -13,6 +13,11 @@ from tldw_Server_API.app.core.Usage.llm_budget_admission import budget_already_a
 
 
 async def enforce_llm_budget(request: Request) -> None:
+    """FastAPI dependency for a single LLM request already checked by middleware."""
+    await enforce_llm_call_budget(request, reuse_request_admission=True)
+
+
+async def enforce_llm_call_budget(request: Request, *, reuse_request_admission: bool) -> None:
     """
     Enforces LLM budgets for virtual API keys on incoming requests.
 
@@ -77,11 +82,19 @@ async def enforce_llm_budget(request: Request) -> None:
         return
 
     principal = budget_principal(request, key_id)
-    if budget_already_admitted(request, principal, key_id):
+    # A middleware decision covers one HTTP request, not each generation in an RPC batch.
+    if reuse_request_admission and budget_already_admitted(request, principal, key_id):
         return
 
     auth_gov = await get_auth_governor()
     result = await auth_gov.check_llm_budget_for_api_key(principal, key_id)
+
+    # A failed inspection has no limits. Honor the governor's denial before the non-virtual shortcut.
+    if result.get("over") and result.get("error") == "budget_check_failed":
+        raise HTTPException(
+            status_code=503,
+            detail={"error": "budget_check_failed", "message": "LLM budget check unavailable"},
+        )
 
     limits = result.get("limits") or {}
     if not limits or not limits.get("is_virtual"):
