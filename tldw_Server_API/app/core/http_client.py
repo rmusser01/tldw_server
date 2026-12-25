@@ -15,8 +15,9 @@ Implements:
 
 import asyncio  # noqa: E402
 import contextvars  # noqa: E402
-import hashlib  # noqa: E402
-import inspect  # noqa: E402
+import hashlib  # noqa: E402 -- module docstring follows future import
+import http.cookiejar  # noqa: E402 -- module docstring follows future import
+import inspect  # noqa: E402 -- module docstring follows future import
 import json  # noqa: E402
 import logging  # noqa: E402
 import math  # noqa: E402
@@ -2617,6 +2618,28 @@ def _httpx_cache_key(
     )
 
 
+class _RejectAllCookiePolicy(http.cookiejar.DefaultCookiePolicy):
+    """Cookie policy preventing pooled httpx clients from persisting Set-Cookie headers across callers."""
+
+    def set_ok(self, cookie: http.cookiejar.Cookie, request: Any) -> bool:
+        return False
+
+    def return_ok(self, cookie: http.cookiejar.Cookie, request: Any) -> bool:
+        return False
+
+
+_REJECT_ALL_COOKIE_POLICY = _RejectAllCookiePolicy()
+
+
+def _disable_pooled_client_cookies(client: Any) -> None:
+    """Ensure pooled httpx clients never store or replay ambient cookies across requests/tenants."""
+    cookies = getattr(client, "cookies", None)
+    jar = getattr(cookies, "jar", None)
+    set_policy = getattr(jar, "set_policy", None)
+    if callable(set_policy):
+        set_policy(_REJECT_ALL_COOKIE_POLICY)
+
+
 def _get_httpx_async_client(
     *,
     proxies: str | dict[str, str] | None = None,
@@ -2631,6 +2654,7 @@ def _get_httpx_async_client(
         if client is not None and not getattr(client, "is_closed", False):
             return client
         client = create_async_client(proxies=proxies, verify=verify)
+        _disable_pooled_client_cookies(client)
         _HTTPX_ASYNC_CLIENT_CACHE[key] = client
         return client
 
@@ -2648,6 +2672,7 @@ def _get_httpx_client(
         if client is not None and not getattr(client, "is_closed", False):
             return client
         client = create_client(proxies=proxies, verify=verify)
+        _disable_pooled_client_cookies(client)
         _HTTPX_CLIENT_CACHE[key] = client
         return client
 

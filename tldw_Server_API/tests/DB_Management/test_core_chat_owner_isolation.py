@@ -279,3 +279,46 @@ async def test_message_search_does_not_guess_a_total_on_count_failure(chats, mon
         )
     assert failure.value.status_code == 500
     assert "count unavailable" not in failure.value.detail
+
+
+@pytest.mark.asyncio
+async def test_message_search_handles_everyday_punctuation_and_propagates_page_db_errors(
+    chats,
+    monkeypatch,
+) -> None:
+    """Everyday URLs/colons/punctuation must not 500, while real page DB errors must return 500 (#5241 C1/I1)."""
+    from fastapi import HTTPException
+
+    from tldw_Server_API.app.api.v1.endpoints import character_messages
+
+    for query in ("https://example.com", "foo:bar", "-foo:bar", "*", "hello!", "don't", "12:30", "(foo"):
+        resp = await character_messages.search_messages(
+            chat_id=chats.conversation,
+            query=query,
+            limit=5,
+            offset=0,
+            scope_type=None,
+            workspace_id=None,
+            db=chats.alice,
+            current_user=SimpleNamespace(id=int(ALICE)),
+        )
+        assert resp.total == 0
+        assert resp.messages == []
+
+    def fail_search(*_args, **_kwargs):
+        raise character_messages.CharactersRAGDBError("search unavailable")
+
+    monkeypatch.setattr(chats.alice, "search_messages_by_content", fail_search)
+    with pytest.raises(HTTPException) as failure:
+        await character_messages.search_messages(
+            chat_id=chats.conversation,
+            query="private",
+            limit=2,
+            offset=0,
+            scope_type=None,
+            workspace_id=None,
+            db=chats.alice,
+            current_user=SimpleNamespace(id=int(ALICE)),
+        )
+    assert failure.value.status_code == 500
+    assert "search unavailable" not in failure.value.detail
