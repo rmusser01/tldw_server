@@ -322,3 +322,116 @@ def test_failed_connection_setup_never_publishes_a_handle(tmp_path, monkeypatch)
     assert published is None
     with pytest.raises(sqlite3.ProgrammingError):
         connection.execute("SELECT 1")
+
+
+@pytest.mark.unit
+def test_exited_worker_thread_closes_and_untracks_connection(tmp_path) -> None:
+    """Exiting worker threads must release their SQLite handles instead of pinning FDs (#5254 C1)."""
+    import gc
+
+    database = PromptsDatabase(str(tmp_path / "thread-exit.db"), "client")
+    database.close_connection()
+    handles: list[sqlite3.Connection] = []
+
+    def worker() -> None:
+        conn = database.get_connection()
+        assert conn.execute("SELECT 1").fetchone()[0] == 1
+        handles.append(conn)
+
+    threads = [threading.Thread(target=worker) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5)
+        assert not t.is_alive()
+
+    gc.collect()
+    assert len(database._open_connections) == 0
+    for handle in handles:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            handle.execute("SELECT 1")
+
+
+@pytest.mark.integration
+async def test_eviction_does_not_head_of_line_block_behind_long_lived_request(prompt_cache) -> None:
+    """An evicted DB with zero borrowers must close even while another evicted DB has an active request (#5254 C2)."""
+    app = FastAPI()
+    u1_ready = asyncio.Event()
+    u1_release = asyncio.Event()
+    u1_handles: list[sqlite3.Connection] = []
+
+    @app.get("/hold-u1")
+    async def hold_u1(request: Request):
+        db1 = await _database(1, request)
+        handle = db1.get_connection()
+        u1_handles.append(handle)
+        u1_ready.set()
+        await u1_release.wait()
+        return handle.execute("SELECT 1").fetchone()[0]
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        holder = asyncio.create_task(client.get("/hold-u1"))
+        try:
+            await asyncio.wait_for(u1_ready.wait(), timeout=10)
+            # Evict user 1 (still borrowed by /hold-u1), then evict user 2 (no active readers).
+            db2 = await _database(2)
+            u2_handle = db2.get_connection()
+            await _database(3)
+
+            # User 2 must close promptly without waiting on /hold-u1.
+            await asyncio.wait_for(prompt_cache._pending_close_queue.join(), timeout=5)
+            with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+                u2_handle.execute("SELECT 1")
+            # Meanwhile user 1's active request handle is still alive.
+            assert u1_handles[0].execute("SELECT 1").fetchone()[0] == 1
+        finally:
+            u1_release.set()
+            resp = await holder
+
+    assert resp.json() == 1
+    await asyncio.wait_for(prompt_cache._pending_close_queue.join(), timeout=5)
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        u1_handles[0].execute("SELECT 1")
+
+
+@pytest.mark.unit
+async def test_concurrent_close_all_and_in_flight_init_during_shutdown(prompt_cache, monkeypatch) -> None:
+    """Concurrent shutdowns must not KeyError and in-flight inits must not publish after closing starts (#5254 I4/I5)."""
+    deps = prompt_cache
+    db1 = await _database(1)
+    h1 = db1.get_connection()
+    await asyncio.gather(
+        deps.close_all_cached_prompts_db_instances(),
+        deps.close_all_cached_prompts_db_instances(),
+    )
+    assert deps._user_db_instances.closing is False
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        h1.execute("SELECT 1")
+
+    started = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+    created: list[PromptsDatabase] = []
+    orig_create = deps._create_prompts_db_instance
+
+    def gated_create(uid: int, salt: str | None, client_id: str):
+        db, path = orig_create(uid, salt, client_id)
+        db.get_connection()
+        created.append(db)
+        loop.call_soon_threadsafe(started.set)
+        release.wait(10)
+        return db, path
+
+    monkeypatch.setattr(deps, "_create_prompts_db_instance", gated_create)
+    init_task = asyncio.create_task(deps._initialize_database((99, "")))
+    await asyncio.wait_for(started.wait(), timeout=5)
+    deps._user_db_instances.closing = True
+    try:
+        release.set()
+        with pytest.raises(Exception):
+            await init_task
+    finally:
+        deps._user_db_instances.closing = False
+    assert (99, "") not in deps._user_db_instances
+    assert len(created) == 1
+    assert len(created[0]._open_connections) == 0
