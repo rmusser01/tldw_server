@@ -1442,41 +1442,29 @@ class SkillsService:
         *,
         replacing_skill_md: bool,
     ) -> None:
-        """Fail closed before mutating disk or DB if any untouched bundle file is non-UTF-8."""
-        if not replacing_skill_md:
-            skill_file = self._skill_main_file(skill_dir)
-            try:
-                _read_regular_file_bytes_no_follow(skill_file).decode("utf-8")
-            except UnicodeDecodeError as exc:
-                raise SkillValidationError("SKILL.md is not valid UTF-8", field="content") from exc
-            except OSError as exc:
-                raise SkillStorageError(f"Failed to read SKILL.md before update: {exc}", path=str(skill_file)) from exc
+        """Fail closed before mutating disk or DB if any untouched bundle file is non-UTF-8 or unsafe."""
+        try:
+            file_map = self._read_skill_file_map(skill_dir)
+        except OSError as exc:
+            raise SkillStorageError(f"Failed to read skill bundle before update: {exc}", path=str(skill_dir)) from exc
 
-        for path in skill_dir.iterdir():
-            if path.name.lower() == "skill.md" or path.name in updates:
+        for relative_path, raw_bytes in file_map.items():
+            if relative_path == "SKILL.md":
+                if replacing_skill_md:
+                    continue
+                try:
+                    raw_bytes.decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    raise SkillValidationError("SKILL.md is not valid UTF-8", field="content") from exc
                 continue
-            if not SUPPORTING_FILE_NAME_PATTERN.fullmatch(path.name):
-                continue
-            try:
-                entry = path.lstat()
-            except OSError as exc:
-                raise SkillStorageError(
-                    f"Failed to inspect supporting file '{path.name}' before update: {exc}",
-                    path=str(path),
-                ) from exc
-            if stat.S_ISLNK(entry.st_mode) or not stat.S_ISREG(entry.st_mode):
+            if relative_path in updates:
                 continue
             try:
-                _read_regular_file_bytes_no_follow(path).decode("utf-8")
+                raw_bytes.decode("utf-8")
             except UnicodeDecodeError as exc:
                 raise SkillValidationError(
-                    f"Supporting file '{path.name}' is not valid UTF-8",
+                    f"Supporting file '{relative_path}' is not valid UTF-8",
                     field="supporting_files",
-                ) from exc
-            except OSError as exc:
-                raise SkillStorageError(
-                    f"Failed to read supporting file '{path.name}' before update: {exc}",
-                    path=str(path),
                 ) from exc
 
     def _parse_skill_file(self, skill_dir: Path) -> Optional[Any]:

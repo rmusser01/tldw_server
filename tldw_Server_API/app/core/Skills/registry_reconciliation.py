@@ -91,5 +91,5 @@ def shared_scan(key: _Key, scan: Callable[..., None], force: bool) -> asyncio.Ta
             )
             if len(_pending) < _CAPACITY:
                 _pending[flight] = task
-                task.add_done_callback(discard)
+            task.add_done_callback(discard)
         return task

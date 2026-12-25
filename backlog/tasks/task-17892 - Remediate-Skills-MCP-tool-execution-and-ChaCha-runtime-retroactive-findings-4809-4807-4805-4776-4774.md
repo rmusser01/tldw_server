@@ -20,15 +20,16 @@ Fix 9 Important retroactive review findings across Skills reconciliation/updates
 <!-- AC:BEGIN -->
 - [x] #1 Fix Skills shared_scan caller ChaChaOperation inheritance / cancellation trap and invalid SKILL.md debounce poison (#4809)
 - [x] #2 Fix Skills _update_skill_locked non-UTF-8 pre-validation before disk/DB mutation and execute_skill SkillValidationError->400 mapping (#4776)
-- [ ] #3 Fix /skills _list_invocable_skills to include user-only disable_model_invocation=True skills (#4774)
-- [ ] #4 Fix MCP dry-run authz-before-sanitization oracle, validate_only idempotency_key forwarding, and indexed_only external tool discovery (#4807)
-- [ ] #5 Fix ChaCha runtime _start_init.finish() releasing _cache_lock before calling _dispose() (#4805)
-- [ ] #6 Targeted pytest suites and ruff/mypy/guard/bandit checks pass with zero new findings
+- [x] #3 Fix /skills _list_invocable_skills to include user-only disable_model_invocation=True skills (#4774)
+- [x] #4 Fix MCP dry-run authz-before-sanitization oracle, validate_only idempotency_key forwarding, and indexed_only external tool discovery (#4807)
+- [x] #5 Fix ChaCha runtime _start_init.finish() releasing _cache_lock before calling _dispose() (#4805)
+- [x] #6 Targeted pytest suites and ruff/mypy/guard/bandit checks pass with zero new findings
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Addressed all pre-push review findings: resolved registered module_id by instance identity in external_federation_module.py, switched dry_run pre-sanitization gate in security.py to is_write=False so argument-dependent read calls pass while unauthorized callers still get 403 before sanitization, reused _read_skill_file_map in _validate_remaining_bundle_utf8, attached shared_scan discard callback unconditionally, and upgraded tests to exercise real production wiring. Verified 27/27 targeted pytest, ruff, mypy, guard, and Bandit 0.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -39,10 +40,10 @@ Remediated 9 Important findings across PRs #4809, #4807, #4805, #4776, #4774 wit
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
