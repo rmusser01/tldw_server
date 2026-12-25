@@ -169,26 +169,23 @@ class SelfMonitoringService:
                 return self._compiled_cache[cache_key]
 
         rules = self._db.list_self_monitoring_rules(uid, enabled_only=True)
+        groups = self._db.get_governance_policies_by_id(
+            rule.governance_policy_id for rule in rules
+        )
         compiled: list[tuple[SelfMonitoringRule, list[re.Pattern], list[re.Pattern], GovernancePolicy | None]] = []
 
         for rule in rules:
-            # Governance policy filtering
-            gp: GovernancePolicy | None = None
-            if rule.governance_policy_id:
-                try:
-                    gp = self._db.get_governance_policy(rule.governance_policy_id)
-                except _SELFMON_NONCRITICAL_EXCEPTIONS:
-                    gp = None
-                if gp:
-                    if not gp.enabled:
-                        continue
-                    if not is_schedule_active(
-                        gp.schedule_start, gp.schedule_end,
-                        gp.schedule_days, gp.schedule_timezone,
-                    ):
-                        continue
-                    if not chat_type_matches(gp.scope_chat_types, chat_type):
-                        continue
+            gp = groups.get(rule.governance_policy_id) if rule.governance_policy_id else None
+            if gp:
+                if not gp.enabled:
+                    continue
+                if not is_schedule_active(
+                    gp.schedule_start, gp.schedule_end,
+                    gp.schedule_days, gp.schedule_timezone,
+                ):
+                    continue
+                if not chat_type_matches(gp.scope_chat_types, chat_type):
+                    continue
 
             include_pats: list[re.Pattern] = []
             exclude_pats: list[re.Pattern] = []

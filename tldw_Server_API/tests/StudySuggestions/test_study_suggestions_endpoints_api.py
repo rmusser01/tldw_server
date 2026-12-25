@@ -1157,6 +1157,151 @@ def test_action_failure_logs_reservation_release_failures(
     assert f"snapshot_id={snapshot_id}" in warning_text  # nosec B101
 
 
+def _review_action(client: TestClient, snapshot_id: int, service: str):
+    return client.post(
+        f"/api/v1/study-suggestions/snapshots/{snapshot_id}/actions",
+        json={
+            "target_service": service,
+            "target_type": "deck" if service == "flashcards" else "quiz",
+            "action_kind": f"follow_up_{service}",
+            "selected_topic_ids": ["topic-1"],
+            "generator_version": "v1",
+        },
+    )
+
+
+def _finish_review_snapshot(db: CharactersRAGDB, session_id: int) -> int:
+    db.flashcard_store.mark_flashcard_review_session_completed(session_id)
+    return int(db.flashcard_store.create_suggestion_snapshot(
+        service="flashcards",
+        activity_type="flashcard_review_session",
+        anchor_type="flashcard_review_session",
+        anchor_id=session_id,
+        suggestion_type="study_suggestions",
+        payload_json={"topics": [{"id": "topic-1", "display_label": "Renal Basics", "selected": True}]},
+    ))
+
+
+@pytest.mark.parametrize("db", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize("tag", [None, "renal"])
+def test_session_follow_ups_use_first_25_distinct_reviewed_cards_off_page(
+    client: TestClient, db: CharactersRAGDB, monkeypatch: pytest.MonkeyPatch, tag: str | None,
+) -> None:
+    endpoints, *_ = _load_modules()
+    db.workspace_store.upsert_workspace("study-workspace", "Study workspace")
+    store = db.flashcard_store
+    deck_id = store.add_deck("Session Deck", workspace_id="study-workspace")
+    cards = store.add_flashcards_bulk([
+        {
+            "deck_id": deck_id, "front": f"Question {i}", "back": f"Answer {i}",
+            "tags": ["renal"], "due_at": "2020-01-01T00:00:00Z",
+        }
+        for i in range(51)
+    ])
+    session_id: int | None = None
+    for index in [50, 50, *range(49, 24, -1)]:
+        review = store.review_flashcard(
+            cards[index], rating=4, review_mode="due", review_deck_id=deck_id,
+            review_tag_filter=tag, review_session_id=session_id,
+        )
+        session_id = review["review_session_id"]
+    assert session_id is not None  # nosec B101 -- fixture created a linked review
+    snapshot_id = _finish_review_snapshot(db, session_id)
+    page = store.list_flashcards(deck_id=deck_id, tag=tag, limit=25)
+    assert {c["uuid"] for c in page} == set(cards[:25])  # nosec B101 -- verify fixture order
+
+    prompts: list[str] = []
+    quizzes: list[tuple[str, list[dict[str, str]]]] = []
+
+    async def generate_cards(payload, context):
+        prompts.append(payload["text"])
+        return {"flashcards": [{"front": "Kidney", "back": "Filters blood"}]}
+
+    async def generate_quiz(**kwargs):
+        quizzes.append((kwargs["workspace_id"], kwargs["sources"]))
+        return kwargs["publish_questions"](lambda: {"quiz": {"id": 88}})
+
+    monkeypatch.setattr(endpoints, "run_flashcard_generate_adapter", generate_cards)
+    monkeypatch.setattr(endpoints, "generate_quiz_from_sources", generate_quiz)
+    for service in ("flashcards", "quiz"):
+        response = _review_action(client, snapshot_id, service)
+        assert response.status_code == 200, response.text  # nosec B101 -- API contract
+    expected = range(50, 25, -1)
+    sources = [{"source_type": "flashcard_card", "source_id": cards[i]} for i in expected]
+    lines = [line for line in prompts[0].splitlines() if line.startswith(("Front:", "Back:"))]
+    evidence = [line for i in expected for line in (f"Front: Question {i}", f"Back: Answer {i}")]
+    assert (lines, quizzes) == (evidence, [("study-workspace", sources)])  # nosec B101 -- generated evidence
+
+
+@pytest.mark.parametrize("db", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize("stale", ["deleted", "moved", "undone", "purged"])
+def test_session_follow_ups_never_replace_stale_reviews_with_deck_cards(
+    client: TestClient, db: CharactersRAGDB, monkeypatch: pytest.MonkeyPatch, stale: str,
+) -> None:
+    endpoints, *_ = _load_modules()
+    store = db.flashcard_store
+    deck_id = store.add_deck("Session Deck")
+    card = store.add_flashcard({"deck_id": deck_id, "front": "Reviewed", "back": "Answer"})
+    store.add_flashcard({"deck_id": deck_id, "front": "Unrelated", "back": "Another answer"})
+    review = store.review_flashcard(card, rating=4)
+    snapshot_id = _finish_review_snapshot(db, review["review_session_id"])
+    if stale == "deleted":
+        store.soft_delete_flashcard(card, expected_version=store.get_flashcard(card)["version"])
+    elif stale == "purged":
+        # A hard delete cascades the review link but leaves the session count.
+        with db.transaction() as conn:
+            conn.execute("DELETE FROM flashcards WHERE uuid = ?", (card,))
+    elif stale == "moved":
+        store.update_flashcard(card, {"deck_id": store.add_deck("Other Deck")})
+    else:
+        store.undo_last_flashcard_review(card)
+
+    async def unexpected_generation(*args, **kwargs):
+        raise AssertionError("Stale evidence reached a generator")
+
+    monkeypatch.setattr(endpoints, "run_flashcard_generate_adapter", unexpected_generation)
+    monkeypatch.setattr(endpoints, "generate_quiz_from_sources", unexpected_generation)
+    for service in ("flashcards", "quiz"):
+        response = _review_action(client, snapshot_id, service)
+        assert response.status_code == 404  # nosec B101 -- unavailable evidence
+        assert response.json() == {"detail": "Study suggestion resource not found"}  # nosec B101 -- generic error
+
+
+def test_global_session_follow_ups_stay_in_personal_scope(db: CharactersRAGDB) -> None:
+    endpoints, *_, actions = _load_modules()
+    db.workspace_store.upsert_workspace("study-workspace", "Study workspace")
+    store = db.flashcard_store
+    deck = store.add_deck("Scoped", workspace_id="study-workspace")
+    scoped = store.add_flashcard({"deck_id": deck, "front": "Workspace", "back": "Private"})
+    personal = store.add_flashcard({"front": "Kidney", "back": "A" * 9000})
+    review = store.review_flashcard(scoped, rating=4, review_mode="due", review_deck_id=None)
+    session_id = review["review_session_id"]
+    store.review_flashcard(personal, rating=4, review_mode="due", review_deck_id=None, review_session_id=session_id)
+    snapshot = {"anchor_type": "flashcard_review_session", "anchor_id": session_id}
+    sources, workspace, _ = endpoints._resolve_quiz_sources(db, snapshot)
+    prompt = actions.build_follow_up_flashcard_source_text(db, snapshot_row=snapshot, selected_topics=[])
+    assert workspace is None  # nosec B101 -- global session
+    assert sources == [{"source_type": "flashcard_card", "source_id": personal}]  # nosec B101 -- scope
+    assert "Kidney" in prompt and "Workspace" not in prompt  # nosec B101 -- scope
+    assert len(prompt) == 8000  # nosec B101 -- prompt budget
+
+
+def test_legacy_tagged_review_uses_only_matching_cards(db: CharactersRAGDB) -> None:
+    endpoints, *_, actions = _load_modules()
+    store = db.flashcard_store
+    deck = store.add_deck("Legacy")
+    store.add_flashcard({"deck_id": deck, "front": "Unrelated", "back": "Other"})
+    card = store.add_flashcard({"deck_id": deck, "front": "Kidney", "back": "Filters blood", "tags": ["renal"]})
+    session = store.get_or_create_flashcard_review_session(
+        deck_id=deck, review_mode="due", tag_filter="renal", scope_key=f"due:deck:{deck}:tag:renal",
+    )
+    snapshot = {"anchor_type": "flashcard_review_session", "anchor_id": session["id"]}
+    sources, _, _ = endpoints._resolve_quiz_sources(db, snapshot)
+    prompt = actions.build_follow_up_flashcard_source_text(db, snapshot_row=snapshot, selected_topics=[])
+    assert sources == [{"source_type": "flashcard_card", "source_id": card}]  # nosec B101 -- legacy quiz scope
+    assert "Kidney" in prompt and "Unrelated" not in prompt  # nosec B101 -- legacy prompt scope
+
+
 def test_flashcard_session_snapshot_can_generate_follow_up_quiz(
     client: TestClient,
     db: CharactersRAGDB,
@@ -1178,15 +1323,7 @@ def test_flashcard_session_snapshot_can_generate_follow_up_quiz(
         tag_filter=None,
         scope_key=f"due:deck:{deck_id}",
     )
-    db.flashcard_store.mark_flashcard_review_session_completed(int(session["id"]))
-    snapshot_id = db.flashcard_store.create_suggestion_snapshot(
-        service="flashcards",
-        activity_type="flashcard_review_session",
-        anchor_type="flashcard_review_session",
-        anchor_id=int(session["id"]),
-        suggestion_type="study_suggestions",
-        payload_json={"topics": [{"id": "topic-1", "display_label": "Renal Basics", "selected": True}]},
-    )
+    snapshot_id = _finish_review_snapshot(db, int(session["id"]))
 
     async def fake_generate_quiz_from_sources(**kwargs):
         assert kwargs["sources"] == [{"source_type": "flashcard_deck", "source_id": str(deck_id)}]  # nosec B101
