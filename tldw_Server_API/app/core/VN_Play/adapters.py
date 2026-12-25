@@ -121,8 +121,8 @@ class ChatVNPlayTurnAdapter:
         temperature: float = 0.7,
         max_tokens: int | None = None,
     ) -> None:
-        self.provider = provider
-        self.model = model
+        self.provider = provider.strip() or None if isinstance(provider, str) else provider
+        self.model = model.strip() or None if isinstance(model, str) else model
         self.temperature = temperature
         self.max_tokens = max_tokens
 

@@ -83,6 +83,7 @@ from tldw_Server_API.app.core.VN_Play.constants import (
     TURN_STATUS_PARSE_FAILED,
     TURN_STATUS_POLICY_REFUSED,
     TURN_STATUS_PENDING,
+    TURN_STATUS_QUOTA_EXCEEDED,
 )
 from tldw_Server_API.app.core.VN_Play.errors import (
     VNPlayConflictError,
@@ -693,8 +694,8 @@ class VNPlayService:
             self._mark_turn_failed(
                 session_id=session_id,
                 turn_request_id=int(turn_request["id"]),
-                error_code="quota_exceeded",
-                error_message="quota_exceeded",
+                error_code=TURN_STATUS_QUOTA_EXCEEDED,
+                error_message=TURN_STATUS_QUOTA_EXCEEDED,
                 client_scene_version=client_scene_version,
             )
             raise
@@ -816,8 +817,8 @@ class VNPlayService:
             self._mark_turn_failed(
                 session_id=session_id,
                 turn_request_id=int(turn_request["id"]),
-                error_code="quota_exceeded",
-                error_message="quota_exceeded",
+                error_code=TURN_STATUS_QUOTA_EXCEEDED,
+                error_message=TURN_STATUS_QUOTA_EXCEEDED,
                 client_scene_version=client_scene_version,
             )
             raise
@@ -1907,6 +1908,15 @@ class VNPlayService:
                     error_code=str(exc),
                 )
             raise
+        except LLMQuotaExceededError as exc:
+            if lock_acquired:
+                self._mark_session_action_failed(
+                    session_id=session_id,
+                    action_id=int(action["id"]),
+                    error_code=TURN_STATUS_QUOTA_EXCEEDED,
+                    error_type=exc.__class__.__name__,
+                )
+            raise
         except Exception as exc:
             if lock_acquired:
                 self._mark_session_action_failed(
@@ -2012,6 +2022,15 @@ class VNPlayService:
                     session_id=session_id,
                     action_id=int(action["id"]),
                     error_code=str(exc),
+                )
+            raise
+        except LLMQuotaExceededError as exc:
+            if lock_acquired:
+                self._mark_session_action_failed(
+                    session_id=session_id,
+                    action_id=int(action["id"]),
+                    error_code=TURN_STATUS_QUOTA_EXCEEDED,
+                    error_type=exc.__class__.__name__,
                 )
             raise
         except Exception as exc:
@@ -2664,7 +2683,7 @@ class VNPlayService:
                 session_id=session_id,
                 request_id=int(request["id"]),
                 action_id=int(action["id"]),
-                error_code="quota_exceeded",
+                error_code=TURN_STATUS_QUOTA_EXCEEDED,
                 debug_metadata={},
                 output_schema=output_schema,
             )
@@ -3304,13 +3323,23 @@ class VNPlayService:
                     error_type=exc.__class__.__name__,
                 )
             raise
+        except LLMQuotaExceededError as exc:
+            if lock_acquired:
+                self._mark_session_action_failed(
+                    session_id=session_id,
+                    action_id=int(action["id"]),
+                    error_code=TURN_STATUS_QUOTA_EXCEEDED,
+                    error_type=exc.__class__.__name__,
+                )
+            raise
         except Exception as exc:
-            self._mark_session_action_failed(
-                session_id=session_id,
-                action_id=int(action["id"]),
-                error_code=ERROR_INTERNAL_ERROR,
-                error_type=exc.__class__.__name__,
-            )
+            if lock_acquired:
+                self._mark_session_action_failed(
+                    session_id=session_id,
+                    action_id=int(action["id"]),
+                    error_code=ERROR_INTERNAL_ERROR,
+                    error_type=exc.__class__.__name__,
+                )
             raise
         return response
 
