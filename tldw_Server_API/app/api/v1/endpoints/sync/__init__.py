@@ -303,6 +303,41 @@ def _personal_context_http_error(exc: PersonalContextBootstrapError) -> HTTPExce
     return HTTPException(status_code=status_code, detail=detail)
 
 
+def _signed_purge_http_error(lowered: str) -> HTTPException | None:
+    """Map one fixed purge or activation refusal to its public error, or None for any other failure."""
+
+    if lowered in {
+        "personal_context_purge_ack_signature_invalid",
+        "personal_context_purge_ack_signature_malformed",
+        "personal_context_purge_ack_signature_required",
+    }:
+        return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail={"code": lowered})
+    if lowered in {
+        "personal_context_purge_barrier_unavailable",
+        "personal_context_purge_relay_active",
+        "personal_context_purge_retention_pending",
+    }:
+        return HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"code": lowered, "retryable": True},
+        )
+    purge_refusals = {
+        "personal context purge acknowledgment does not match a barrier": (409, "personal_context_purge_ack_mismatch"),
+        "personal context purge acknowledgment identity changed": (409, "personal_context_purge_ack_identity_changed"),
+        "personal context purge requires an isolated acknowledgment": (400, "personal_context_purge_ack_not_isolated"),
+        "personal_context_purge_backend_unsupported": (409, "personal_context_purge_backend_unsupported"),
+    }
+    if lowered in purge_refusals:
+        status_code, code = purge_refusals[lowered]
+        return HTTPException(status_code=status_code, detail={"code": code})
+    if lowered in {
+        "personal_context_ongoing_sync_unavailable",
+        "personal_context_purge_acknowledgment_required",
+    }:
+        return HTTPException(status_code=status.HTTP_409_CONFLICT, detail={"code": lowered})
+    return None
+
+
 def _safe_sync_v2_http_error(exc: Exception, **context: object) -> HTTPException:
     safe_context = {
         key: value
@@ -347,38 +382,8 @@ def _safe_sync_v2_http_error(exc: Exception, **context: object) -> HTTPException
             return HTTPException(status_code=409, detail={"error_code": "notes_first_link_source_changed"})
         if lowered in {"notes_inventory_unavailable", "notes_first_link_unavailable"}:
             return HTTPException(status_code=503, detail={"error_code": lowered})
-        if lowered in {
-            "personal_context_purge_ack_signature_invalid",
-            "personal_context_purge_ack_signature_malformed",
-            "personal_context_purge_ack_signature_required",
-        }:
-            return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail={"code": lowered})
-        if lowered in {
-            "personal_context_purge_barrier_unavailable",
-            "personal_context_purge_relay_active",
-            "personal_context_purge_retention_pending",
-        }:
-            return HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail={"code": lowered, "retryable": True},
-            )
-        purge_refusals = {
-            "personal context purge acknowledgment does not match a barrier": (409, "personal_context_purge_ack_mismatch"),
-            "personal context purge acknowledgment identity changed": (409, "personal_context_purge_ack_identity_changed"),
-            "personal context purge requires an isolated acknowledgment": (400, "personal_context_purge_ack_not_isolated"),
-            "personal_context_purge_backend_unsupported": (409, "personal_context_purge_backend_unsupported"),
-        }
-        if lowered in purge_refusals:
-            status_code, code = purge_refusals[lowered]
-            return HTTPException(status_code=status_code, detail={"code": code})
-        if lowered in {
-            "personal_context_ongoing_sync_unavailable",
-            "personal_context_purge_acknowledgment_required",
-        }:
-            return HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail={"code": lowered},
-            )
+        if (purge_error := _signed_purge_http_error(lowered)) is not None:
+            return purge_error
         if "personal_context_activation_required" in lowered:
             return HTTPException(
                 status_code=status.HTTP_409_CONFLICT,

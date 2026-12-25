@@ -2066,6 +2066,51 @@ class SyncV2Service:
                         return dataset
         return self._require_dataset_access(user_id=user_id, dataset_id=dataset_id)
 
+    def _evaluate_home_authority_envelope(
+        self, dataset: SyncDataset, envelope: SyncEnvelopeCreate, *,
+        canonical_service: PersonalContextService, payload: Mapping[str, Any],
+        profile_id: str, purge_generation: int, is_purge_barrier: bool, has_current_head: bool,
+    ) -> AdapterAccepted | AdapterRejected | AdapterConflict | AdapterDeferred:
+        """Accept an exact already-authorized purge barrier; evaluate everything else normally."""
+
+        from tldw_Server_API.app.core.exceptions import PersonalContextAuthoritySourceError
+
+        signed_matches = direct_matches = False
+        if envelope.domain == "personal_context.purge" and is_purge_barrier:
+            signed = canonical_service.current_signed_purge_barrier(
+                profile_id, purge_generation=purge_generation
+            )
+            signed_matches = (
+                signed is not None
+                and signed.initiating_dataset_id == dataset.dataset_id
+                and signed.envelope_id == envelope.client_envelope_id
+            )
+            direct_matches = (
+                signed is None
+                and not has_current_head
+                and canonical_service._repository.completed_direct_purge_cleanup(
+                    profile_id, purge_generation=purge_generation
+                ) is not None
+            )
+        if signed_matches or direct_matches:
+            # Explicit purge has already fenced the destination generation.
+            if (
+                envelope.operation != "tombstone"
+                or dataset.encryption_policy != "server_trusted_v1"
+                or type(payload.get("schema_version")) is not int
+                or type(payload.get("purge_generation")) is not int
+                or payload != {
+                    "schema_version": 1,
+                    "profile_id": profile_id,
+                    "purge_generation": purge_generation,
+                }
+            ):
+                raise PersonalContextAuthoritySourceError(
+                    "Personal Context purge authority source is invalid"
+                )
+            return AdapterAccepted(client_envelope_id=envelope.client_envelope_id)
+        return self._evaluate_envelope(dataset, envelope)
+
     def stage_personal_context_authority(
         self,
         row: object,
@@ -2266,43 +2311,12 @@ class SyncV2Service:
                             "purge_generation": purge_generation,
                         },
                     )
-                    signed_matches = direct_matches = False
-                    if domain == "personal_context.purge" and getattr(row, "role", None) == "purge_barrier":
-                        signed = canonical_service.current_signed_purge_barrier(
-                            profile_id, purge_generation=purge_generation
-                        )
-                        signed_matches = (
-                            signed is not None
-                            and signed.initiating_dataset_id == dataset_id
-                            and signed.envelope_id == deterministic_id
-                        )
-                        direct_matches = (
-                            signed is None
-                            and current_head is None
-                            and canonical_service._repository.completed_direct_purge_cleanup(
-                                profile_id, purge_generation=purge_generation
-                            ) is not None
-                        )
-                    outcome: AdapterAccepted | AdapterRejected | AdapterConflict | AdapterDeferred
-                    if signed_matches or direct_matches:
-                        # Explicit purge has already fenced the destination generation.
-                        if (
-                            envelope.operation != "tombstone"
-                            or dataset.encryption_policy != "server_trusted_v1"
-                            or type(payload.get("schema_version")) is not int
-                            or type(payload.get("purge_generation")) is not int
-                            or payload != {
-                                "schema_version": 1,
-                                "profile_id": profile_id,
-                                "purge_generation": purge_generation,
-                            }
-                        ):
-                            raise PersonalContextAuthoritySourceError(
-                                "Personal Context purge authority source is invalid"
-                            )
-                        outcome = AdapterAccepted(client_envelope_id=deterministic_id)
-                    else:
-                        outcome = self._evaluate_envelope(dataset, envelope)
+                    outcome = self._evaluate_home_authority_envelope(
+                        dataset, envelope, canonical_service=canonical_service, payload=payload,
+                        profile_id=profile_id, purge_generation=purge_generation,
+                        is_purge_barrier=getattr(row, "role", None) == "purge_barrier",
+                        has_current_head=current_head is not None,
+                    )
                     (
                         receipt_ingress_cursor,
                         canonical_receipt,
@@ -5944,6 +5958,45 @@ class SyncV2Service:
             personal_context_exchange=verified_exchange,
         )
 
+    def _pull_personal_context_purge(
+        self, *, user_id: str, dataset_id: str, device_id: str, cursor: str | int | None,
+    ) -> SyncPullResult | None:
+        """Return the page holding a purge barrier this device still owes, or None without one."""
+
+        control = self._personal_context_purge_control(
+            user_id=user_id, dataset_id=dataset_id, device_id=device_id
+        )
+        if control is None:
+            return None
+        dataset, device, barrier = control
+        if isinstance(cursor, str) and "." in cursor:
+            self._decode_pull_token(
+                cursor,
+                dataset_id=dataset_id,
+                device_id=device_id,
+                version_set=self._pull_version_set(device),
+                streams=(("personal_context.purge", 1),),
+            )
+        elif cursor is not None:
+            self._parse_cursor(cursor)
+        ack = self.store.list_device_acknowledgments(
+            dataset_id, device_id
+        ).domain_acks.get("personal_context.purge")
+        envelopes = []
+        if ack is None or ack.through_server_sequence != barrier.server_cursor:
+            envelopes.append(self._restore_personal_context_from_storage(dataset, barrier))
+            self._update_cursors(
+                dataset_id, device_id, ("personal_context.purge",),
+                barrier.server_cursor, delivered=envelopes,
+            )
+        return SyncPullResult(
+            dataset_id=dataset_id,
+            encryption_policy=dataset.encryption_policy,
+            envelopes=envelopes,
+            next_cursor=None if cursor is None else str(cursor),
+            has_more=False,
+        )
+
     def pull(
         self,
         *,
@@ -5959,38 +6012,11 @@ class SyncV2Service:
         if page_size is not None and page_size < 1:
             raise SyncStoreError("Sync pull page_size must be greater than zero")
         if tuple(domains or ()) == ("personal_context.purge",):
-            control = self._personal_context_purge_control(
-                user_id=user_id, dataset_id=dataset_id, device_id=device_id
+            purge_page = self._pull_personal_context_purge(
+                user_id=user_id, dataset_id=dataset_id, device_id=device_id, cursor=cursor,
             )
-            if control is not None:
-                dataset, device, barrier = control
-                if isinstance(cursor, str) and "." in cursor:
-                    self._decode_pull_token(
-                        cursor,
-                        dataset_id=dataset_id,
-                        device_id=device_id,
-                        version_set=self._pull_version_set(device),
-                        streams=(("personal_context.purge", 1),),
-                    )
-                elif cursor is not None:
-                    self._parse_cursor(cursor)
-                ack = self.store.list_device_acknowledgments(
-                    dataset_id, device_id
-                ).domain_acks.get("personal_context.purge")
-                envelopes = []
-                if ack is None or ack.through_server_sequence != barrier.server_cursor:
-                    envelopes.append(self._restore_personal_context_from_storage(dataset, barrier))
-                    self._update_cursors(
-                        dataset_id, device_id, ("personal_context.purge",),
-                        barrier.server_cursor, delivered=envelopes,
-                    )
-                return SyncPullResult(
-                    dataset_id=dataset_id,
-                    encryption_policy=dataset.encryption_policy,
-                    envelopes=envelopes,
-                    next_cursor=None if cursor is None else str(cursor),
-                    has_more=False,
-                )
+            if purge_page is not None:
+                return purge_page
         dataset = self._require_dataset_access(user_id=user_id, dataset_id=dataset_id, explicit_pull_domains=domains)
 
         candidate_device = self.store.get_device(user_id, device_id)

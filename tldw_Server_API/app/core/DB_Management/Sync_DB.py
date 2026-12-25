@@ -10316,6 +10316,16 @@ class SyncDatabase:
             dataset_id=dataset_id, user_id=user_id, key_id=key_id, barrier=barrier, connection=connection,
         )
 
+    def _signed_purge_cleanup_allowed(
+        self, barrier: SignedPurgeBarrierState | None, dataset_id: str, user_id: str,
+        state: Mapping[str, Any], connection: Any,
+    ) -> bool:
+        """Gate a signed purge's erasure on every ACK; a direct purge has no barrier to wait for."""
+
+        return barrier is None or self._signed_personal_context_purge_acknowledged(
+            dataset_id=dataset_id, user_id=user_id, state=state, barrier=barrier, connection=connection,
+        )
+
     def _signed_personal_context_purge_ack_missing(
         self, *, dataset_id: str, user_id: str, key_id: str,
         barrier: SignedPurgeBarrierState, connection: Any,
@@ -10452,11 +10462,7 @@ class SyncDatabase:
                 or current_generation < old_generation_through
             ):
                 raise SyncStoreError("Personal Context cleanup generation is invalid")
-
-            if execution.signed_barrier is not None and not self._signed_personal_context_purge_acknowledged(
-                dataset_id=dataset_id, user_id=user_id, state=state,
-                barrier=execution.signed_barrier, connection=transaction,
-            ):
+            if not self._signed_purge_cleanup_allowed(execution.signed_barrier, dataset_id, user_id, state, transaction):
                 return False
 
             self.execute(
