@@ -192,8 +192,7 @@ def test_citations_ignore_string_valued_documents_heal_dropped_table_and_close_c
     assert [doc["id"] for doc in docs] == ["real-doc"]
     assert closed == [True]
 
-    # Dropping message_metadata post-init must heal transparently on SQLite
-    if citation_db.backend_type == BackendType.SQLITE:
-        with citation_db.transaction():
-            citation_db.execute_query("DROP TABLE message_metadata")
-        assert citation_db.get_conversation_citations(conversation) == []
+    # Dropping message_metadata post-init must heal transparently across backends
+    with citation_db.transaction():
+        citation_db.execute_query("DROP TABLE message_metadata")
+    assert citation_db.get_conversation_citations(conversation) == []

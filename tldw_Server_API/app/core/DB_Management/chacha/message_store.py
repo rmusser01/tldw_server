@@ -4283,7 +4283,10 @@ class MessageStore:
             finally:
                 close_cursor = getattr(cursor, "close", None)
                 if callable(close_cursor):
-                    close_cursor()
+                    try:
+                        close_cursor()
+                    except _CHACHA_NONCRITICAL_EXCEPTIONS as close_exc:
+                        logger.debug("Cursor cleanup failed while reading citations: {}", type(close_exc).__name__)
         except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
             raise CharactersRAGDBError("Conversation citations could not be read completely.") from exc
         return list(citations.values())

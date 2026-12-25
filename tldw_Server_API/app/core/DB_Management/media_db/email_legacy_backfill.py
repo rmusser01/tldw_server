@@ -55,18 +55,23 @@ def _media_owners(path: Path) -> set[str | None]:
             ).fetchone()
             is not None
         )
+        params: list[Any] = []
         if "deleted" in columns:
             if has_email_messages:
                 where.append(
                     "(deleted = 0 OR EXISTS (SELECT 1 FROM email_messages em "
-                    "WHERE em.media_id = Media.id AND em.tenant_id = 'legacy_backfill_worker'))"
+                    "WHERE em.media_id = Media.id AND em.tenant_id = ?))"
                 )
+                params.append(_WORKER)
             else:
                 where.append("deleted = 0")
         if "system_operation_id" in columns:
             where.append("system_operation_id IS NULL")
         # Only compile fixed column expressions and predicates, never input values.
-        rows = conn.execute(f"SELECT DISTINCT {org}, {user} FROM Media WHERE " + " AND ".join(where))  # nosec B608
+        rows = conn.execute(
+            f"SELECT DISTINCT {org}, {user} FROM Media WHERE " + " AND ".join(where),  # nosec B608
+            tuple(params),
+        )
         return {
             f"org:{org_id}" if org_id is not None else f"user:{user_id}" if user_id is not None else None
             for org_id, user_id in rows

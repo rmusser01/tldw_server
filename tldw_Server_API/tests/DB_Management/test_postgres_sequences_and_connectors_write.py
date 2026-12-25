@@ -77,6 +77,39 @@ async def test_connector_write_preserves_primary_exception_when_savepoint_cleanu
 
 
 @pytest.mark.asyncio
+async def test_connector_write_rolls_back_on_commit_failure_and_raw_savepoint_cleanup() -> None:
+    rolled_back: list[str] = []
+
+    class RawBeginCommitFailsConn:
+        in_transaction = False
+
+        async def execute(self, sql: str) -> None:
+            return None
+
+        async def commit(self) -> None:
+            raise OSError("SQLITE_BUSY on commit")
+
+        async def rollback(self) -> None:
+            rolled_back.append("commit_rollback")
+
+    with pytest.raises(OSError, match="SQLITE_BUSY on commit"):
+        async with _connector_write(RawBeginCommitFailsConn(), is_postgres=False):
+            pass
+    assert rolled_back == ["commit_rollback"]
+
+    class RawSavepointFailsConn:
+        in_transaction = True
+
+        async def execute(self, sql: str) -> None:
+            if sql.startswith(("ROLLBACK TO", "RELEASE")):
+                raise RuntimeError(f"failed {sql}")
+
+    with pytest.raises(ValueError, match="raw primary"):
+        async with _connector_write(RawSavepointFailsConn(), is_postgres=False):
+            raise ValueError("raw primary")
+
+
+@pytest.mark.asyncio
 async def test_execute_binding_upsert_unwraps_acquire_before_unbound_key_short_circuit() -> None:
     acquired: list[bool] = []
     executed_on_conn: list[tuple[str, tuple[Any, ...]]] = []

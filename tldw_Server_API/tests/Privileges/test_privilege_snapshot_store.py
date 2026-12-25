@@ -141,6 +141,88 @@ async def test_list_snapshots_passes_datetime_objects_when_timestamp_header_enab
         assert isinstance(params[0], datetime) and params[0].tzinfo == timezone.utc
         assert isinstance(params[1], datetime) and params[1].tzinfo == timezone.utc
 
+    # ISO string inputs (including Z suffix) must succeed without AttributeError and return normalized filters
+    captured_params.clear()
+    res = await store.list_snapshots(
+        page=1,
+        page_size=10,
+        date_from="2026-02-01T12:00:00Z",
+        date_to="2026-02-02T12:00:00Z",
+        generated_by=None,
+        org_id=None,
+        team_id=None,
+        catalog_version=None,
+        scope=None,
+        include_counts=False,
+    )
+    assert res["filters"]["date_from"] == "2026-02-01T12:00:00+00:00"
+    assert res["filters"]["date_to"] == "2026-02-02T12:00:00+00:00"
+    assert isinstance(captured_params[0][0], datetime) and captured_params[0][0].tzinfo == timezone.utc
+
+    # Text-header mode normalizes Z -> +00:00 for SQLite lexical comparisons and rejects invalid timestamps
+    store._timestamp_header = False
+    captured_params.clear()
+    await store.list_snapshots(
+        page=1,
+        page_size=10,
+        date_from="2026-02-01T12:00:00Z",
+        date_to=None,
+        generated_by=None,
+        org_id=None,
+        team_id=None,
+        catalog_version=None,
+        scope=None,
+        include_counts=False,
+    )
+    assert captured_params[0][0] == "2026-02-01T12:00:00+00:00"
+    with pytest.raises(ValueError, match="Invalid timestamp"):
+        await store.list_snapshots(
+            page=1,
+            page_size=10,
+            date_from="not-a-timestamp",
+            date_to=None,
+            generated_by=None,
+            org_id=None,
+            team_id=None,
+            catalog_version=None,
+            scope=None,
+            include_counts=False,
+        )
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_list_snapshots_date_filter_roundtrip_on_real_pool(snapshot_pool: DatabasePool) -> None:
+    store = PrivilegeSnapshotStore(pool=snapshot_pool)
+    ts = datetime(2026, 2, 1, 12, 0, 0, tzinfo=timezone.utc)
+    await store.add_snapshot(
+        {
+            "snapshot_id": "snap-ts-filter",
+            "generated_at": ts.isoformat(),
+            "generated_by": "audit",
+            "target_scope": "global",
+            "org_id": None,
+            "team_id": None,
+            "catalog_version": "v1",
+            "summary": {"total_users": 1},
+        },
+        detail_items=[],
+    )
+    res = await store.list_snapshots(
+        page=1,
+        page_size=10,
+        date_from="2026-02-01T12:00:00Z",
+        date_to="2026-02-01T12:00:00+00:00",
+        generated_by="audit",
+        org_id=None,
+        team_id=None,
+        catalog_version=None,
+        scope=None,
+        include_counts=False,
+    )
+    assert res["total_items"] == 1
+    assert res["items"][0]["snapshot_id"] == "snap-ts-filter"
+
 
 def _observe_batches(pool: DatabasePool, monkeypatch: pytest.MonkeyPatch, *, fail_second: bool = False) -> list[int]:
     """Count detail batches at the real driver boundary and reject single-row calls."""

@@ -180,14 +180,13 @@ async def _connector_write(db: Any, *, is_postgres: bool) -> AsyncIterator[None]
             await db.execute("BEGIN IMMEDIATE")
             try:
                 yield
+                await db.commit()
             except BaseException:
                 try:
                     await db.rollback()
                 except Exception as cleanup_exc:  # noqa: BLE001 -- preserve primary exception during rollback cleanup
                     logger.warning("SQLite rollback cleanup failed ({})", type(cleanup_exc).__name__)
                 raise
-            else:
-                await db.commit()
         return
 
     # Use the managed savepoint API where the AuthNZ SQL guard requires it.

@@ -304,3 +304,20 @@ def test_repair_includes_soft_deleted_legacy_worker_emails(tmp_path, run_cli):
         assert row is not None and row["tenant_id"] == "user:42"
     finally:
         db.close_connection()
+
+
+def test_resolve_legacy_email_target_canonicalizes_relative_path(tmp_path, monkeypatch):
+    from pathlib import Path
+    from tldw_Server_API.app.core.DB_Management.media_db.email_legacy_backfill import (
+        resolve_legacy_email_target,
+    )
+
+    path = tmp_path / "relative_mail.db"
+    db = MediaDatabase(client_id="legacy_backfill_worker", db_path=str(path))
+    try:
+        _seed(db, "rel", 42)
+    finally:
+        db.close_connection()
+    monkeypatch.chdir(tmp_path)
+    target = resolve_legacy_email_target(Path("relative_mail.db"), None)
+    assert target.tenant_id == "user:42"
