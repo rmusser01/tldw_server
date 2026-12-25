@@ -416,4 +416,3 @@ def test_convert_audio_uppercase_wav_applies_mono_pcm_flags(offline, monkeypatch
         seen_cmd[i] for i in range(seen_cmd.index("-ac"), seen_cmd.index("-ac") + 4)
     ]
     assert not list(offline.iterdir())
-
