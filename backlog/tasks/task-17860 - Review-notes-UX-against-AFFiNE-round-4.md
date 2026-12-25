@@ -33,6 +33,7 @@ Verification (2026-12-24): live run of /notes, 7 of 7 Playwright tests passed (f
 Bandit: skipped, docs only, no code touched.
 Renumbered from TASK-17846 before the first push: that id is used by a scheduled-question task on another branch.
 Independent review (2026-12-24, Opus): no critical issues, 9 important and 10 minor, all accepted and fixed in the report. AF-NAV-03 (Timeline description) was withdrawn because PR #5896 already fixes it, so the report has 14 findings (1 P1, 8 P2, 5 P3). Row density and remembered pane widths moved to the already-claimed table (#3132, #3116, #3114, #3131). The descriptions of all open Notes PRs were then read for further overlaps.
+Second independent review (2026-12-24, Opus, on 062493f7aa4): no critical issues, 3 important and 5 minor, all accepted and fixed. The claim that AFFiNE has nothing like cited answers was wrong and is removed; open PR #3226 (structured source notes) is now counted; AF-VIS-03 and decision 3 say that Write stays the Markdown editor. The live-run specs record measurements and contain no assertions, so 7 of 7 passed means the run completed; the findings were checked by reading the records and screenshots.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
