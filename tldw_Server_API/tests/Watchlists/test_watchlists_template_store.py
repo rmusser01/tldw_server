@@ -506,13 +506,17 @@ def test_operator_can_copy_one_complete_legacy_history_to_a_verified_owner(tmp_p
 
 
 def test_published_templates_render_with_grouped_context():
-    from jinja2 import Environment
+    from jinja2.sandbox import SandboxedEnvironment
 
-    env = Environment(autoescape=False)
+    env = SandboxedEnvironment(autoescape=True, enable_async=False)
     context = {
         "title": "Daily Digest",
         "generated_at": "2026-12-25T00:00:00Z",
         "job_name": "AI News",
+        "run_id": 1,
+        "item_count": 1,
+        "group_count": 1,
+        "has_briefing_summary": True,
         "briefing_summary": "Top updates",
         "has_groups": True,
         "groups": [
@@ -546,6 +550,9 @@ def test_published_templates_render_with_grouped_context():
     for record in template_store.published_templates():
         rendered = env.from_string(record.content).render(**context)
         assert "Paper One" in rendered
+        if record.name == "grouped_briefing_markdown":
+            assert "Research" in rendered
+            assert "Key papers" in rendered
         rendered_names.add(record.name)
     assert "grouped_briefing_markdown" in rendered_names
 
@@ -573,6 +580,7 @@ def test_multi_user_read_and_delete_work_on_readonly_template_dir_and_owners_mod
             template_store.list_template_versions("missing_custom", owner_id=42)
         with pytest.raises(template_store.TemplateNotFoundError):
             template_store.delete_template("missing_custom", owner_id=42)
+        assert not (ro_dir / ".owners").exists()
     finally:
         ro_dir.chmod(0o700)
 

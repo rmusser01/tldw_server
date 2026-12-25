@@ -27,6 +27,7 @@ Remediate retroactive code review findings from PR #5067: fix stale group.items 
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Pre-push review (3c0e5807) follow-up: added HTTP endpoint tests in test_outputs_templates_api.py and test_templates_rendering.py, switched test_watchlists_template_store.py to SandboxedEnvironment(autoescape=True) with grouped assertions and post-delete .owners check, added mixed-case/whitespace JSON check in test_output_templates_seeding.py. Verified 45/45 targeted tests + ruff diff-ratchet 0 new + guard PASS.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -37,10 +38,10 @@ Remediated retroactive code review findings from PR #5067. Fixed critical stale 
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

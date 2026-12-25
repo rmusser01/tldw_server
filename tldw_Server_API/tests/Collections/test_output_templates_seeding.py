@@ -233,4 +233,9 @@ def test_multi_user_rejects_reserved_watchlist_quarantine_metadata_before_writin
             created.id,
             {"body": "v2", "metadata_json": json.dumps({"nested": {"seeded_from": "watchlists_templates"}})},
         )
+    with pytest.raises(ValueError, match="reserved_template_metadata"):
+        db.update_output_template(
+            created.id,
+            {"body": "v3", "metadata_json": '{\n\t"SEEDED_FROM" : "WATCHLISTS_TEMPLATES"\r\n}'},
+        )
     assert db.get_output_template(created.id).body == "v1"
