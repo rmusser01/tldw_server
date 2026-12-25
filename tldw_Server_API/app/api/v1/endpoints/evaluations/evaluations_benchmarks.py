@@ -15,6 +15,7 @@ from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import enforce_llm_quo
 from tldw_Server_API.app.core.AuthNZ.permissions import EVALS_MANAGE, EVALS_READ
 from tldw_Server_API.app.core.Evaluations.evaluation_manager import EvaluationManager
 from tldw_Server_API.app.core.Evaluations.identity import EvaluationIdentity
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import DaemonCapacityError
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
 
 from .evaluations_auth import (
@@ -131,6 +132,11 @@ async def run_benchmark(
             benchmark_name, config=config, limit=request.limit, filter_categories=request.filter_categories
         )
         if not dataset:
+            if request.filter_categories:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"No samples matched filter_categories for benchmark '{benchmark_name}'",
+                )
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Failed to load dataset for benchmark '{benchmark_name}'",
@@ -220,6 +226,16 @@ async def run_benchmark(
         )
     except HTTPException:
         raise
+    except DaemonCapacityError as e:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Benchmark loader is currently at capacity; please retry",
+        ) from e
+    except TimeoutError as e:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="Benchmark dataset load timed out",
+        ) from e
     except Exception as e:
         logger.error("Failed to run benchmark")
         raise HTTPException(

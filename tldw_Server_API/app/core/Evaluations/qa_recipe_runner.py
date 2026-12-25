@@ -40,6 +40,8 @@ def select_questions(rows: Iterable[dict], recipe: QARecipe | SimpleQARecipe, li
         rows = shuffled
     limits = [v for v in (sampling.max_questions, limit) if v is not None]
     count = min(limits) if limits else None
+    if count is not None and count <= 0:
+        return []
     selected = []
     counts: Counter[str | None] = Counter()
     groups: defaultdict[str | None, deque[dict]] = defaultdict(deque)

@@ -1706,7 +1706,17 @@ class EvaluationsDatabase:
                 return None
             if dimensions is not None and dimensions != donor["dimensions"]:
                 return None
-            if any(self._json_maybe(donor[key]) != self._json_maybe(candidate[key]) for key in ("metadata_json", "stats_json")):
+            # Compare immutable evidence/stats while ignoring mutable sharing bookkeeping keys
+            # updated by concurrent borrowers claiming the same donor arm.
+            mutable_sharing_keys = frozenset({"shared_collection", "shared_with", "shared_origin_test_id"})
+            donor_meta = self._json_maybe(donor["metadata_json"])
+            cand_meta = self._json_maybe(candidate["metadata_json"])
+            if isinstance(donor_meta, dict) and isinstance(cand_meta, dict):
+                donor_meta = {k: v for k, v in donor_meta.items() if k not in mutable_sharing_keys}
+                cand_meta = {k: v for k, v in cand_meta.items() if k not in mutable_sharing_keys}
+            if donor_meta != cand_meta or self._json_maybe(donor["stats_json"]) != self._json_maybe(
+                candidate["stats_json"]
+            ):
                 return None
             if not collection_exists(donor["collection_name"]):
                 return None
@@ -2129,6 +2139,38 @@ class EvaluationsDatabase:
             else:
                 cursor.execute("SELECT * FROM embedding_abtest_queries WHERE test_id = ?", (test_id,))
             return [dict(r) for r in cursor.fetchall()]
+
+    def preflight_abtest_score_inputs(
+        self,
+        test_id: str,
+        run_key: str,
+        arm_hashes: list[tuple[str, str]],
+        owner: str,
+    ) -> bool:
+        """Fail fast before rebuilding arms if partial scores already bound a different snapshot."""
+        with self._abtest_collection_transaction(owner) as conn:
+            row = conn.execute(
+                "SELECT identity_json FROM embedding_abtest_score_inputs WHERE test_id = ? AND run_key = ?",
+                (test_id, run_key),
+            ).fetchone()
+            if row is not None:
+                try:
+                    pinned = json.loads(row["identity_json"])
+                except (TypeError, ValueError):
+                    return False
+                if not isinstance(pinned, list):
+                    return False
+                pinned_hashes = [
+                    (entry[0], entry[1])
+                    for entry in pinned
+                    if isinstance(entry, list) and len(entry) >= 2
+                ]
+                return pinned_hashes == arm_hashes
+            partial = conn.execute(
+                "SELECT 1 FROM embedding_abtest_results WHERE test_id = ? AND substr(result_id, 1, ?) = ? LIMIT 1",
+                (test_id, len(run_key), run_key),
+            ).fetchone()
+            return partial is None
 
     def bind_abtest_score_inputs(self, test_id: str, run_key: str, identity: str, owner: str) -> bool:
         """Pin arm identities before scoring. Legacy partial scores have no provable input identity."""
