@@ -27,6 +27,7 @@ Remediate critical runtime bugs, test regressions, and CI layering/env-read ratc
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Verified: 99/99 targeted pytest tests (VNPlay, Skills MCP, TTS buffered frames, DB_Management enrichment) + new VNPlay BGM checkpoint/blank hide_sprite test + 11/11 test_gateway_store_ownership (with app provider init); ruff diff-ratchet 0 new; mypy diff-ratchet 0 new; bandit 0 findings; core.VN_Scripts->services and core.config->startup_logging layering violations eliminated; core/config_paths.py and core/Prototype_Workspaces/jobs.py env-read violations eliminated; TLDW_ENV_FILE and TLDW_ENV_FILE_EXCLUSIVE documented in Env_Vars.md.
+Pre-push review fix: extracted VN_Scripts.audio._default_generated_files_repo and updated test_published_script_cues_survive_replay_and_restore (2/2 passed, ruff diff-ratchet 17 files 0 new).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

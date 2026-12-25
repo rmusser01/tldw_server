@@ -1626,7 +1626,7 @@ def test_published_script_cues_survive_replay_and_restore(
     revoked: bool,
 ) -> None:
     from tldw_Server_API.app.core.VN_Play.state import derive_scene_state
-    from tldw_Server_API.app.services import storage_quota_service
+    from tldw_Server_API.app.core.VN_Scripts import audio as vn_scripts_audio
 
     character, pack, background, sprite = _create_visual_pack(chacha_db)
     repo = VNAssetPacksRepository.initialized(chacha_db)
@@ -1698,17 +1698,14 @@ def test_published_script_cues_survive_replay_and_restore(
     reads: list[list[int]] = []
 
     class Files:
-        async def get_generated_files_repo(self) -> "Files":
-            return self
-
         async def get_files_by_ids(self, ids: list[int]) -> list[dict[str, Any]]:
             reads.append(ids)
             return [{"id": 705, "user_id": 99 if revoked else 42, "mime_type": "audio/ogg"}]
 
-    async def storage() -> Files:
+    async def default_repo() -> Files:
         return Files()
 
-    monkeypatch.setattr(storage_quota_service, "get_storage_service", storage)
+    monkeypatch.setattr(vn_scripts_audio, "_default_generated_files_repo", default_repo)
     if revoked:
         VNAssetPackService(chacha_db, owner_user_id=42).review_item(
             background, VNAssetReviewRequest(review_status="rejected")
