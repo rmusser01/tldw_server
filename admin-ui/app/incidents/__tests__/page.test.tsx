@@ -1081,4 +1081,125 @@ describe('IncidentsPage Stage 3 workflows', () => {
     expect(screen.getByTestId('notify-send-button')).toBeInTheDocument();
     expect(screen.getByText('Notify Stakeholders')).toBeInTheDocument();
   });
+
+  it('shows a pending Saving… indicator on the updating incident card while status update is in-flight and clears once settled', async () => {
+    usePagedResourceMock.mockReturnValue({
+      items: [
+        {
+          id: 'inc-pending',
+          version: 1,
+          title: 'API latency spike',
+          status: 'open',
+          severity: 'high',
+          summary: 'Elevated p99 latency',
+          tags: ['api'],
+          created_at: '2026-03-27T08:00:00Z',
+          updated_at: '2026-03-27T08:00:00Z',
+          resolved_at: null,
+          assigned_to_user_id: null,
+          assigned_to_label: null,
+          root_cause: null,
+          impact: null,
+          action_items: [],
+          timeline: [],
+        },
+        {
+          id: 'inc-other',
+          version: 1,
+          title: 'Disk pressure alert',
+          status: 'investigating',
+          severity: 'medium',
+          summary: 'High disk usage on worker-3',
+          tags: ['disk'],
+          created_at: '2026-03-27T08:10:00Z',
+          updated_at: '2026-03-27T08:10:00Z',
+          resolved_at: null,
+          assigned_to_user_id: null,
+          assigned_to_label: null,
+          root_cause: null,
+          impact: null,
+          action_items: [],
+          timeline: [],
+        },
+      ],
+      total: 2,
+      loading: false,
+      error: '',
+      reload: reloadMock,
+    });
+
+    let resolveUpdate: (value: unknown) => void;
+    apiMock.updateIncident.mockImplementation(
+      () => new Promise((resolve) => {
+        resolveUpdate = resolve;
+      }),
+    );
+
+    const user = userEvent.setup();
+    render(<IncidentsPage />);
+
+    await screen.findByText('API latency spike');
+    const statusSelect = document.getElementById('status-inc-pending') as HTMLSelectElement;
+    expect(statusSelect).toBeInTheDocument();
+
+    await user.selectOptions(statusSelect, 'mitigating');
+
+    expect(apiMock.updateIncident).toHaveBeenCalledWith('inc-pending', {
+      status: 'mitigating',
+      update_message: 'Status changed to mitigating',
+    });
+
+    const pendingIndicator = await screen.findByText('Saving…');
+    expect(pendingIndicator).toBeInTheDocument();
+    expect(pendingIndicator.closest('.rounded-lg, .border')?.textContent).toContain('API latency spike');
+    expect(screen.getAllByText('Saving…')).toHaveLength(1);
+
+    await act(async () => {
+      resolveUpdate!({});
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByText('Saving…')).not.toBeInTheDocument();
+    });
+    expect(reloadMock).toHaveBeenCalled();
+  });
+
+  it('distinguishes unknown delivery outcomes from failed deliveries inside notify-results', async () => {
+    showWebhookIncident();
+    apiMock.notifyIncidentStakeholders.mockResolvedValue({
+      incident_id: WEBHOOK_INCIDENT.id,
+      command_id: `sha256:${'2'.repeat(64)}`,
+      replayed: false,
+      notifications: [
+        { email: 'sent@example.com', status: 'sent', error: null },
+        { email: 'unknown@example.com', status: 'unknown', error: null },
+        { email: 'failed@example.com', status: 'failed', error: 'SMTP 550' },
+      ],
+    });
+
+    const user = userEvent.setup();
+    render(<IncidentsPage />);
+
+    await user.click(await screen.findByTestId('incident-notify-inc-webhook'));
+    await user.type(
+      screen.getByTestId('notify-recipients-input'),
+      'sent@example.com, unknown@example.com, failed@example.com',
+    );
+    await user.click(screen.getByTestId('notify-send-button'));
+
+    const results = await screen.findByTestId('notify-results');
+    expect(within(results).getByText('Sent')).toBeInTheDocument();
+
+    const uncertainOutcome = results.querySelector('[data-delivery-outcome="uncertain"]');
+    expect(uncertainOutcome).toBeInTheDocument();
+    expect(uncertainOutcome?.textContent).toContain('Unknown (verify before resending)');
+    expect(uncertainOutcome?.innerHTML).toContain('text-amber-');
+    expect(uncertainOutcome?.innerHTML).not.toContain('destructive');
+    expect(uncertainOutcome?.innerHTML).not.toContain('text-red-');
+
+    const failedOutcome = results.querySelector('[data-delivery-outcome="failed"]');
+    expect(failedOutcome).toBeInTheDocument();
+    expect(failedOutcome?.textContent).toContain('Failed');
+    expect(failedOutcome?.innerHTML).toContain('text-red-');
+  });
 });

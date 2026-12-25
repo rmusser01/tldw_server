@@ -12,6 +12,7 @@ import { Label } from '@/components/ui/label';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
+import { StatusIndicator } from '@/components/ui/status-indicator';
 import {
   Dialog,
   DialogContent,
@@ -1024,7 +1025,7 @@ function IncidentsPageContent() {
                   <Card key={incident.id}>
                   <CardHeader className="flex flex-col gap-2 md:flex-row md:items-start md:justify-between">
                     <div>
-                      <CardTitle className="flex items-center gap-2">
+                      <CardTitle className="flex flex-wrap items-center gap-2">
                         {incident.title}
                         {workflowState.runbookUrl && (
                           <a href={workflowState.runbookUrl} target="_blank" rel="noopener noreferrer"
@@ -1035,6 +1036,9 @@ function IncidentsPageContent() {
                         <Badge variant={displayStatus === 'resolved' ? 'secondary' : 'outline'}>
                           {displayStatus}
                         </Badge>
+                        {isUpdating && (
+                          <StatusIndicator status="pending" label="Saving…" size="sm" announce />
+                        )}
                         <Badge variant={incident.severity === 'critical' ? 'destructive' : 'outline'}>
                           {incident.severity}
                         </Badge>
@@ -1469,11 +1473,25 @@ function IncidentsPageContent() {
                   <div className="space-y-2 rounded-md border p-3" data-testid="notify-results">
                     <div className="text-sm font-medium">Delivery Results</div>
                     {notifyResults.notifications.map((result, idx) => (
-                      <div key={idx} className="flex items-center justify-between text-sm">
+                      <div key={idx} className="flex items-center justify-between gap-2 text-sm">
                         <span className="truncate mr-2">{result.email}</span>
-                        <Badge variant={result.status === 'sent' ? 'secondary' : 'destructive'}>
-                          {result.status}
-                        </Badge>
+                        {result.status === 'sent' ? (
+                          <StatusIndicator status="confirmed" label="Sent" size="sm" />
+                        ) : result.status === 'unknown' ? (
+                          <StatusIndicator
+                            status="uncertain"
+                            label="Unknown (verify before resending)"
+                            size="sm"
+                            data-delivery-outcome="uncertain"
+                          />
+                        ) : (
+                          <StatusIndicator
+                            status="failed"
+                            label="Failed"
+                            size="sm"
+                            data-delivery-outcome="failed"
+                          />
+                        )}
                       </div>
                     ))}
                   </div>
