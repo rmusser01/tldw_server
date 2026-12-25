@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any
 
 from fastapi import Depends
+from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import (
     get_chacha_db_for_user,
@@ -108,6 +109,7 @@ def personal_context_service_for_user(
             # Tell a busy store (retry) apart from a device that still owes its ACK.
             if str(exc) == "personal_context_purge_retention_pending":
                 raise ProfileUnsupportedOperationError(str(exc)) from exc
+            logger.bind(reason=str(exc)).warning("Signed Personal Context purge could not resume")
             raise ProfileUnsupportedOperationError("profile_purge_pending") from exc
 
     service.set_after_commit_purge_cleanup(purge_cleanup_after_commit)

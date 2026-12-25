@@ -24,6 +24,7 @@ from tldw_profile_core.canonical import canonical_json_bytes
 
 from tldw_Server_API.app.core.Collections.reading_bookmark_exchange import available as reading_available
 from tldw_Server_API.app.core.Collections.reading_content_exchange import enabled as reading_content_enabled
+from tldw_Server_API.app.core.DB_Management.backends.base import ConstraintViolationError as BackendConstraintError
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.notes_deletion_home import NotesDeletionHome
 from tldw_Server_API.app.core.Notes.attachment_policy import (
@@ -267,6 +268,8 @@ def _retryable_signed_purge_storage() -> Iterator[None]:
 
     try:
         yield
+    except BackendConstraintError:
+        raise  # A violated constraint is a defect; retrying cannot clear it.
     except (BackendDatabaseError, sqlite3.OperationalError) as exc:
         logger.bind(error_type=type(exc).__name__).warning(
             "Signed Personal Context purge storage is unavailable"
@@ -3346,9 +3349,10 @@ class SyncV2Service:
         try:
             self.resume_signed_personal_context_purge(user_id=user_id)
         except Exception as exc:  # noqa: BLE001 - revocation is committed; the purge stays resumable.
-            logger.bind(error_type=type(exc).__name__).warning(
-                "Signed Personal Context purge could not resume after device revocation"
-            )
+            # Sync store messages are fixed codes; other errors may quote data, so log only their type.
+            logger.bind(
+                error_type=type(exc).__name__, reason=str(exc) if isinstance(exc, SyncStoreError) else None,
+            ).warning("Signed Personal Context purge could not resume after device revocation")
         return device
 
     def pause_device(self, *, user_id: str, device_id: str) -> SyncDevice:
@@ -3433,10 +3437,11 @@ class SyncV2Service:
                 public_key, fingerprint = self._require_signed_purge_ack(
                     dataset=dataset, device=device, envelope=envelope, ack=ack, signature=purge_signature,
                 )
-                persisted = self.store.db._record_signed_personal_context_purge_ack(
-                    user_id=user_id, barrier=signed, acknowledgment=ack,
-                    public_key=public_key, fingerprint=fingerprint,
-                )
+                with _retryable_signed_purge_storage():
+                    persisted = self.store.db._record_signed_personal_context_purge_ack(
+                        user_id=user_id, barrier=signed, acknowledgment=ack,
+                        public_key=public_key, fingerprint=fingerprint,
+                    )
             else:
                 persisted = self.store.list_device_acknowledgments(
                     dataset_id, device_id,
@@ -3450,15 +3455,18 @@ class SyncV2Service:
                     ).domain_acks["personal_context.purge"]
             if persisted is None:
                 raise SyncStoreError("Personal Context purge acknowledgment is missing")
+            ready = False
             if (
                 signed is not None
                 and signed.initiating_dataset_id == dataset_id
                 and signed.envelope_id == envelope.client_envelope_id
                 and signed.server_cursor == envelope.server_cursor
-                and self.store.db._signed_personal_context_purge_ready(
-                    user_id=user_id, dataset_id=dataset_id, barrier=signed,
-                )
             ):
+                with _retryable_signed_purge_storage():
+                    ready = self.store.db._signed_personal_context_purge_ready(
+                        user_id=user_id, dataset_id=dataset_id, barrier=signed,
+                    )
+            if signed is not None and ready:
                 result = self._finish_signed_personal_context_purge(
                     canonical=canonical, user_id=user_id, dataset_id=dataset_id, barrier=signed,
                 )
@@ -4443,7 +4451,7 @@ class SyncV2Service:
             except ValueError:
                 raise SyncStoreError("personal_context_purge_signature_invalid") from None
             try:
-                with self.store.db._authorize_fresh_signed_personal_context_purge(
+                with _retryable_signed_purge_storage(), self.store.db._authorize_fresh_signed_personal_context_purge(
                     user_id=user_id, dataset_id=dataset.dataset_id, device_id=device.device_id,
                     profile_id=profile_id, integrity_key_id=state["integrity_key_id"],
                     purge_generation=identity.expected_purge_generation, public_key=public_key,
@@ -4462,9 +4470,10 @@ class SyncV2Service:
                     raise SyncStoreError(str(exc)) from exc
                 raise SyncStoreError("personal_context_purge_generation_stale") from exc
         else:
-            self.store.db._check_signed_personal_context_purge_binding(
-                user_id=user_id, dataset_id=dataset.dataset_id, profile_id=profile_id,
-            )
+            with _retryable_signed_purge_storage():
+                self.store.db._check_signed_personal_context_purge_binding(
+                    user_id=user_id, dataset_id=dataset.dataset_id, profile_id=profile_id,
+                )
         signed = canonical.current_signed_purge_barrier(
             profile_id, purge_generation=receipt.purge_generation
         )
@@ -4499,7 +4508,8 @@ class SyncV2Service:
         """Move one committed signed purge as far as its acknowledgments allow.
 
         One relay pass is bounded, and old rows precede the barrier. A caller nobody
-        will retry sets ``relay_seconds`` to keep relaying until the barrier is out.
+        will retry sets ``relay_seconds`` to keep relaying until the barrier is out,
+        and learns by error when only more relaying, not a device, is missing.
         """
 
         dataset_id = dataset.dataset_id
@@ -4522,8 +4532,17 @@ class SyncV2Service:
                 )
                 if relayed is not None and relayed.server_cursor is not None:
                     break
-                if recovery.relay is None or recovery.relay.continuation == "relay_poisoned" or monotonic_ns() >= deadline:
+                # No device can acknowledge a barrier that is not out yet, so stop for any active one.
+                if not relay_seconds or self.store.db._signed_personal_context_purge_waits_for_device(
+                    user_id=user_id, dataset_id=dataset_id, barrier=barrier,
+                ):
                     return False
+                continuation = recovery.relay.continuation if recovery.relay is not None else "unavailable"
+                if continuation in {"unavailable", "relay_poisoned"} or monotonic_ns() >= deadline:
+                    logger.bind(relay=continuation).warning(
+                        "Signed Personal Context purge barrier is not relayed yet"
+                    )
+                    raise SyncStoreError("personal_context_purge_retention_pending")
                 sleep(0.01)  # Another request may briefly own the relay lease.
             # An attempt that cannot succeed must not hold the claim a concurrent one needs.
             if not self.store.db._signed_personal_context_purge_ready(
@@ -4577,7 +4596,7 @@ class SyncV2Service:
             or it must stay pending.
 
         Raises:
-            SyncStoreError: If storage refused the cleanup; it stays pending and resumable.
+            SyncStoreError: If storage or the relay needs another attempt; it stays pending and resumable.
         """
 
         for dataset in self.store.list_datasets_for_user(user_id, include_archived=True):
@@ -11271,10 +11290,11 @@ class SyncV2Service:
             # Canonical authorization is already durable; the original signer is not needed.
             if signed.initiating_dataset_id != dataset_id:
                 return None
-            self.store.db._fence_signed_personal_context_purge(
-                user_id=user_id, dataset_id=dataset_id,
-                integrity_key_id=integrity_key_id, barrier=signed,
-            )
+            with _retryable_signed_purge_storage():
+                self.store.db._fence_signed_personal_context_purge(
+                    user_id=user_id, dataset_id=dataset_id,
+                    integrity_key_id=integrity_key_id, barrier=signed,
+                )
             dataset = self.store.get_dataset(dataset_id, owner_user_id=user_id)
             if dataset is None:
                 return None

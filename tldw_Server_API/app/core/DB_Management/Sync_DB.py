@@ -10312,6 +10312,16 @@ class SyncDatabase:
             or route.get("integrity_key_id") != key_id
         ):
             return False
+        return not self._signed_personal_context_purge_ack_missing(
+            dataset_id=dataset_id, user_id=user_id, key_id=key_id, barrier=barrier, connection=connection,
+        )
+
+    def _signed_personal_context_purge_ack_missing(
+        self, *, dataset_id: str, user_id: str, key_id: str,
+        barrier: SignedPurgeBarrierState, connection: Any,
+    ) -> bool:
+        """Say whether an active old-binding replica has not acknowledged this barrier."""
+
         unacknowledged = self.execute(
             """SELECT 1
                FROM sync_personal_context_link_receipts AS receipt
@@ -10331,7 +10341,20 @@ class SyncDatabase:
              barrier.purge_generation - 1),
             connection=connection,
         )
-        return not unacknowledged.rows
+        return bool(unacknowledged.rows)
+
+    def _signed_personal_context_purge_waits_for_device(
+        self, *, user_id: str, dataset_id: str, barrier: SignedPurgeBarrierState,
+    ) -> bool:
+        """Tell a purge an active device still blocks from one that only needs more relaying."""
+
+        with self.backend.transaction() as connection:
+            row = self._require_dataset_owner_for_update(dataset_id, user_id, connection=connection)
+            state = self._personal_context_binding_from_row(row)
+            key_id = state.get("integrity_key_id") if state is not None else None
+            return not isinstance(key_id, str) or self._signed_personal_context_purge_ack_missing(
+                dataset_id=dataset_id, user_id=user_id, key_id=key_id, barrier=barrier, connection=connection,
+            )
 
     def _signed_personal_context_purge_ready(
         self, *, user_id: str, dataset_id: str, barrier: SignedPurgeBarrierState,
