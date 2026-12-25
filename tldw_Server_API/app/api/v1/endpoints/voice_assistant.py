@@ -990,6 +990,7 @@ class _VoiceSocket:
         self.subscription: asyncio.Task[None] | None = None
         self.run_id: str | None = None
         self.completed_run: str | None = None
+        self.session_id: str | None = None
         self.pending_config: dict[str, Any] | None = None
 
     def __getattr__(self, name: str) -> Any:
@@ -1094,6 +1095,10 @@ async def _serve_voice_socket(websocket: _VoiceSocket) -> None:
             await websocket.close(code=4400 if refused.reason == "expected_auth_frame" else 4401)
             return
 
+        from tldw_Server_API.app.core.Usage.llm_call_context import bind_llm_call_user
+
+        bind_llm_call_user(user_id)
+
         # Create session
         session_manager = _VoiceAssistant.get_voice_session_manager()
         await session_manager.start()
@@ -1109,6 +1114,8 @@ async def _serve_voice_socket(websocket: _VoiceSocket) -> None:
         async def ensure_session(requested: str | None = None) -> str:
             """Resolve CONFIG or lazily start a session for a command without CONFIG."""
             nonlocal session_id, db, session_persisted
+            if websocket.session_id:
+                session_id = websocket.session_id
             if session_id and (not requested or db is None):
                 return session_id
             session, created = await session_manager.get_or_create_session(
@@ -1116,6 +1123,7 @@ async def _serve_voice_socket(websocket: _VoiceSocket) -> None:
                 reserved_id=reserved_id if session_id is None else None,
             )
             session_id = session.session_id
+            websocket.session_id = session_id
             if created and db is not None:
                 try:
                     await asyncio.to_thread(
@@ -1298,9 +1306,11 @@ async def _serve_voice_socket(websocket: _VoiceSocket) -> None:
                     websocket.command = None
                     audio_buffer.clear()
                     discard_until_boundary = False
-                    if session_id:
+                    active_session_id = websocket.session_id or session_id
+                    if active_session_id:
+                        session_id = active_session_id
                         try:
-                            cancelled = await session_manager.cancel_pending(session_id, user_id, db)
+                            cancelled = await session_manager.cancel_pending(active_session_id, user_id, db)
                         except Exception as exc:  # noqa: BLE001 - keep WebSocket session responsive on storage errors
                             logger.warning("Voice cancellation failed ({})", type(exc).__name__)
                             await websocket.send_json(
@@ -1345,7 +1355,10 @@ async def _serve_voice_socket(websocket: _VoiceSocket) -> None:
                         )
                         if cancelled:
                             if websocket.run_id == workflow_run_id:
-                                await websocket.stop(websocket.subscription)
+                                try:
+                                    await websocket.stop(websocket.subscription)
+                                except Exception as exc:  # noqa: BLE001 -- preserve cancelled ack when racing stream error
+                                    logger.warning("Workflow subscription ended during cancel ({})", type(exc).__name__)
                                 websocket.subscription = None
                                 already_completed = websocket.completed_run == workflow_run_id
                                 websocket.run_id = None
@@ -1499,10 +1512,26 @@ async def _process_audio_command(
     )
 
 
+_STT_CONCURRENCY_LIMIT = 4
+_STT_SEMAPHORES: dict[int, asyncio.Semaphore] = {}
+
+
+def _get_stt_semaphore() -> asyncio.Semaphore:
+    loop_id = id(asyncio.get_running_loop())
+    sem = _STT_SEMAPHORES.get(loop_id)
+    if sem is None:
+        sem = asyncio.Semaphore(_STT_CONCURRENCY_LIMIT)
+        if len(_STT_SEMAPHORES) > 16:
+            _STT_SEMAPHORES.clear()
+        _STT_SEMAPHORES[loop_id] = sem
+    return sem
+
+
 async def _transcribe_audio(audio_bytes: bytes | bytearray, config: dict[str, Any]) -> str:
-    """Transcribe a complete float32 utterance on a worker thread."""
+    """Transcribe a complete float32 utterance on a bounded worker slot."""
     try:
-        return await asyncio.to_thread(_transcribe_voice_pcm, audio_bytes, config)
+        async with _get_stt_semaphore():
+            return await asyncio.to_thread(_transcribe_voice_pcm, audio_bytes, config)
     except Exception:
         logger.error("Audio transcription failed")
         raise
@@ -1565,12 +1594,14 @@ async def _process_text_command(
     """Process text through Intent -> Action -> TTS pipeline."""
     # No operation around the command: the router runs each of its ChaCha call groups off
     # the event loop in its own, so no checkout spans the LLM call, MCP action or workflow.
-    result, _ = await router_instance.process_command(
+    result, active_session_id = await router_instance.process_command(
         text=text,
         user_id=user_id,
         session_id=session_id,
         db=db,
     )
+    if active_session_id:
+        websocket.session_id = active_session_id
 
     # Send intent
     await websocket.send_json(
@@ -1789,6 +1820,7 @@ async def voice_command_dry_run(
     """
     try:
         from tldw_Server_API.app.core.VoiceAssistant.intent_parser import IntentParser
+        from tldw_Server_API.app.core.VoiceAssistant.llm import VoiceProviderError
 
         registry = _VoiceAssistant.get_voice_command_registry()
         registry.load_defaults()
@@ -1830,6 +1862,12 @@ async def voice_command_dry_run(
         raise HTTPException(
             status_code=501,
             detail="Voice assistant module not available",
+        ) from exc
+    except VoiceProviderError as exc:
+        status_code = 429 if exc.code in {"provider_rate_limited", "quota_exceeded"} else 502
+        raise HTTPException(
+            status_code=status_code,
+            detail={"error_code": exc.code, "message": str(exc)},
         ) from exc
     except Exception as exc:
         logger.error("Voice command dry-run failed")

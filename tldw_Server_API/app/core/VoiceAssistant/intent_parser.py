@@ -271,7 +271,8 @@ class IntentParser:
     ) -> dict[str, Any]:
         """Extract entities from text based on command configuration."""
         text = text.strip()
-        match = VoiceCommandRegistry.phrase_pattern(matched_phrase).match(text)
+        compiled = VoiceCommandRegistry.phrase_pattern(matched_phrase)
+        match = compiled.match(text) if compiled is not None else None
         if not match:
             return {}
         if match.re.groups:
@@ -366,7 +367,9 @@ Only respond with valid JSON, no other text."""
             messages = chat_messages(
                 (context or {}).get("conversation_history") or [], text, persona_id=persona_id, exchanges=1
             )
-            response = await request_reply(messages, system_prompt, temperature=0.1, max_tokens=200)
+            response = await request_reply(
+                messages, system_prompt, temperature=0.1, max_tokens=200, user_id=user_id
+            )
 
             if not response:
                 return None

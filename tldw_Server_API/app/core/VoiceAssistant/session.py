@@ -219,15 +219,33 @@ class VoiceSessionManager:
             # The cache may contain a partial user turn. Restore the durable history on next use.
             await self.end_session(session_id)
 
+    def _clear_cached_pending(self, session_id: str, user_id: int) -> bool:
+        """Clear pending confirmation on a cached session only when owned and not PROCESSING."""
+        cached = self._sessions.get(session_id)
+        if cached is None:
+            return False
+        if cached.user_id != user_id or cached.state == VoiceSessionState.PROCESSING:
+            return False
+        cached.pending_intent = None
+        if cached.state == VoiceSessionState.AWAITING_CONFIRMATION:
+            cached.state = VoiceSessionState.IDLE
+        return True
+
     async def cancel_pending(self, session_id: str, user_id: int, db: Any) -> bool:
         """Cancel only a live owned confirmation, including one created on another worker."""
         if db is not None:
             session = await asyncio.to_thread(chacha_operation()(get_voice_session), db, session_id)
-            if not session or session.user_id != user_id or not session.pending_intent:
-                await self.set_pending_intent(session_id, None)
+            if not session:
+                self._clear_cached_pending(session_id, user_id)
+                return True
+            if session.user_id != user_id:
+                return True
+            if not session.pending_intent:
+                if session.state != VoiceSessionState.PROCESSING:
+                    self._clear_cached_pending(session_id, user_id)
                 return True
             if session.last_activity < datetime.utcnow() - timedelta(seconds=self.SESSION_TIMEOUT):
-                await self.set_pending_intent(session_id, None)
+                self._clear_cached_pending(session_id, user_id)
                 return True
             if not await asyncio.to_thread(
                 chacha_operation()(db.transition_voice_session),
@@ -235,9 +253,14 @@ class VoiceSessionManager:
                 previous=VoiceSessionState.AWAITING_CONFIRMATION.value, target=VoiceSessionState.IDLE.value,
             ):
                 return False
-            await self.set_pending_intent(session_id, None)
+            self._clear_cached_pending(session_id, user_id)
             return True
-        return await self.set_pending_intent(session_id, None)
+        cached = self._sessions.get(session_id)
+        if cached is None or cached.user_id != user_id:
+            return False
+        if cached.state == VoiceSessionState.PROCESSING:
+            return False
+        return self._clear_cached_pending(session_id, user_id)
 
     async def end_session(self, session_id: str) -> bool:
         """

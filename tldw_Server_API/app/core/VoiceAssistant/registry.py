@@ -46,15 +46,26 @@ class VoiceCommandRegistry:
             normalized_persona_id = None
         return user_id, normalized_persona_id
 
-    @staticmethod
+    _MAX_TEMPLATE_SLOTS = 4
+    _MAX_TEMPLATE_TEXT_CHARS = 512
+
+    @classmethod
     @lru_cache(maxsize=512)
-    def phrase_pattern(phrase: str) -> re.Pattern[str]:
-        """Compile a literal prefix or a complete template. Repeated slots echo the first value."""
+    def phrase_pattern(cls, phrase: str) -> re.Pattern[str] | None:
+        """Compile a literal prefix or a bounded template. Repeated slots echo the first value."""
         parts = re.split(r"\{([A-Za-z_][A-Za-z0-9_]*)\}", phrase.strip())
         if len(parts) == 1:
             # Punctuation can delimit arguments, but "stopwatch" is not "stop".
             boundary = r"(?!\w)" if re.search(r"\w$", parts[0]) else ""
             return re.compile(re.escape(parts[0]) + boundary, re.IGNORECASE)
+
+        slot_count = (len(parts) - 1) // 2
+        if slot_count > cls._MAX_TEMPLATE_SLOTS:
+            return None
+        # Adjacent slots with empty/whitespace-only literal separators cause exponential backtracking.
+        for sep_idx in range(2, len(parts) - 1, 2):
+            if not parts[sep_idx].strip():
+                return None
 
         seen = set()
         pattern = []
@@ -73,10 +84,17 @@ class VoiceCommandRegistry:
         """Use the same match and original text spans as entity extraction."""
         if not phrase or not phrase.strip():
             return 0.0
-        match = cls.phrase_pattern(phrase).match(text)
+        compiled = cls.phrase_pattern(phrase)
+        if compiled is None:
+            return 0.0
+        if compiled.groups and len(text) > cls._MAX_TEMPLATE_TEXT_CHARS:
+            return 0.0
+        match = compiled.match(text)
         if match is None:
             return 0.0
         if match.re.groups:
+            if any(not value or not value.strip() for value in match.groupdict().values()):
+                return 0.0
             return 0.97
         if match.end() == len(text):
             return 1.0
