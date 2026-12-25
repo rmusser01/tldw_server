@@ -12,7 +12,7 @@ labels:
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-services/quality_eval_scheduler.py runs its questions without a user or database, so it searches nothing. A question without a verification result also counts as fully faithful (1.0), so the published faithfulness gauge looks perfect when nothing was checked. Found in TASK-17831. The evaluation is off by default. Whose library it should search is a product decision: for example a named evaluation user, or a small corpus shipped with the dataset.
+services/quality_eval_scheduler.py runs its questions without a user or database, so it searches nothing. A question without a verification result also counts as fully faithful (1.0), so the published faithfulness gauge looks perfect when nothing was checked. Found in TASK-17848. The evaluation is off by default. Whose library it should search is a product decision: for example a named evaluation user, or a small corpus shipped with the dataset.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

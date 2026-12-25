@@ -12,7 +12,7 @@ labels:
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-A Recurring Question reports a finding for any source the search returns, because min_score defaults to 0 and scores are not comparable between sources. Seen in the review of TASK-17831: "What is the latest heron count?" reported a shopping note with medium confidence, since notes match on any one word such as "what"; an exact document match scored 0.005 and was labelled low; min_score 0.6 hid that exact match; the high_confidence_only preset changed nothing. With the default scope, a daily question can produce a false finding every day. The search changes in PR 3480 affect the same ranking, so start from the version of dev that has them.
+A Recurring Question reports a finding for any source the search returns, because min_score defaults to 0 and scores are not comparable between sources. Seen in the review of TASK-17848: "What is the latest heron count?" reported a shopping note with medium confidence, since notes match on any one word such as "what"; an exact document match scored 0.005 and was labelled low; min_score 0.6 hid that exact match; the high_confidence_only preset changed nothing. With the default scope, a daily question can produce a false finding every day. The search changes in PR 3480 affect the same ranking, so start from the version of dev that has them.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

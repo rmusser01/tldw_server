@@ -1,7 +1,7 @@
 ---
-id: TASK-17831
+id: TASK-17848
 title: Scheduled questions never search the owner's library
-status: In Progress
+status: Done
 labels:
 - scheduled-tasks
 - rag
@@ -16,11 +16,11 @@ A scheduled Recurring Question always answers "No matching sources found", even 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A scheduled question finds a matching document, note and chat in its owner's library through the default executor
-- [ ] #2 A question never returns another owner's documents, and a run without a valid owner fails instead of using another user or a shared database
-- [ ] #3 The search uses the owner's databases on SQLite and on shared PostgreSQL storage
-- [ ] #4 The nightly RAG quality evaluation is checked for the same defect and the decision is recorded
-- [ ] #5 A scheduled question run on a live local server finds a document
+- [x] #1 A scheduled question finds a matching document, note and chat in its owner's library through the default executor
+- [x] #2 A question never returns another owner's documents, and a run without a valid owner fails instead of using another user or a shared database
+- [x] #3 The search uses the owner's databases on SQLite and on shared PostgreSQL storage
+- [x] #4 The nightly RAG quality evaluation is checked for the same defect and the decision is recorded
+- [x] #5 A scheduled question run on a live local server finds a document
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -44,19 +44,24 @@ Known limits: answers use the server's provider keys, not the owner's own. A def
 Tests that fail with and without this change on dev a42e04542c8: 3 in test_scheduled_task_automation_service.py, 2 in test_scheduled_task_execution_certification.py, 1 in test_scheduled_task_recurring_question_scheduler.py, and 2 in test_function_size_ratchet.py for functions not touched here.
 Second Opus pass on c2669291d25: 2 important and 3 minor findings, all fixed. The passage picker now weighs words by length and rarity, handles plurals, Turkish and Chinese, and takes 0.25 s instead of 20 s in the worst case measured (5 MB text, 300-word question). The guide names the scheduler setting. A stored limit is named in the failure text. TASK-16398.4 notes that workspace scope is not searchable yet.
 Older bug fixed on the way: editing an all_searchable_library question always failed, because the editor sends back the stored resolved_sources field and the server refused it.
+Renumbered from TASK-17831 on 2026-12-24, because the workspace vector indexing branch already uses that number.
+Final checks on the last code commit: the owner-library, scope, adapter and worker files 71 passed, including PostgreSQL; other scheduled suites and startup pollers 332 passed with the 6 failures listed above; pre-commit, ruff and mypy ratchets and Bandit exit 0; static suite 117 passed; the layering test has 3 failures from dev code.
+Live check on a local server (SQLite, scratch data): an empty library gave no finding; after adding a document a manual run found it and gave llm_unavailable as the reason for no answer, since no model was set up; a question limited to a collection was refused; the stored question passed the edit preview; the scheduler started a run by itself and it found the document.
+Commit ids in these notes are from before the commit messages were changed to the new task number; the contents are the same.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Scheduled questions now search the library of the person who owns them: their documents, notes and chats, on SQLite and on shared PostgreSQL. A run without a valid owner fails and never uses another user's or a shared database. A failed model call is no longer stored as an answer, scope limits the search cannot apply are refused, findings show the matching passage, and an all-library question can be edited again. Open: any matching text still counts as evidence (TASK-17846), and the nightly RAG quality evaluation searches nothing (TASK-17847).
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
