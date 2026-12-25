@@ -156,23 +156,46 @@ class _ChoiceTransform:
         self.state = cst
         self.alternatives: dict[int, str] = {}
 
+    def is_blocked(self) -> bool:
+        mod_state = getattr(self.state, "stream_mod_state", None)
+        return isinstance(mod_state, dict) and mod_state.get("pending_stop_error") is not None
+
     async def __call__(self, text: str) -> str:
-        return await _moderation_pipeline._out_transform(self.state, text)
+        result = await _moderation_pipeline._out_transform(self.state, text)
+        if self.is_blocked():
+            self.alternatives.clear()
+            self.state.stream_holdback = ""
+            return ""
+        return result
 
     async def alternative(self, index: int, text: str) -> str:
         # The stream invokes transforms serially. Only the primary tail can
         # participate in partial settlement on interruption.
+        if self.is_blocked():
+            self.alternatives.clear()
+            self.state.stream_holdback = ""
+            return ""
         primary = self.state.stream_holdback
         self.state.stream_holdback = self.alternatives.pop(index, "")
+        blocked = False
         try:
             result = await self(text)
-            if self.state.stream_holdback:
+            blocked = self.is_blocked()
+            if not blocked and self.state.stream_holdback:
                 self.alternatives[index] = self.state.stream_holdback
-            return result
+            return "" if blocked else result
         finally:
-            self.state.stream_holdback = primary
+            if blocked or self.is_blocked():
+                self.alternatives.clear()
+                self.state.stream_holdback = ""
+            else:
+                self.state.stream_holdback = primary
 
     def flush(self) -> str:
+        if self.is_blocked():
+            self.alternatives.clear()
+            self.state.stream_holdback = ""
+            return ""
         return _flush_holdback(self.state)
 
 
