@@ -168,7 +168,9 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
     const menu = actionMenuRef.current
     if (!open || !menu) return
     scheduleFocusFirstVisibleElement("button:not(:disabled)", menu, () =>
-      actionMenuOpenRef.current && actionMenuRef.current === menu && menu.isConnected)
+      actionMenuOpenRef.current && actionMenuRef.current === menu && menu.isConnected &&
+      // Keep an action the reader already reached while the menu was opening.
+      !menu.contains(document.activeElement))
   }
   const showInlineActions = !props.isProcessing && !editMode
   React.useEffect(() => {

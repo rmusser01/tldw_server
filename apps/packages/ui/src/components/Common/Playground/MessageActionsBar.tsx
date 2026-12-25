@@ -295,7 +295,9 @@ export function MessageActionsBar({
     const menu = actionMenuRef.current
     if (!open || !menu) return
     scheduleFocusFirstVisibleElement(MENU_ITEMS, menu, () =>
-      actionMenuOpenRef.current && actionMenuRef.current === menu && menu.isConnected)
+      actionMenuOpenRef.current && actionMenuRef.current === menu && menu.isConnected &&
+      // Keep an action the reader already reached while the menu was opening.
+      !menu.contains(document.activeElement))
   }
   const showLeftFeedback = !editMode && showFeedbackControls
   const copyFailedHint = useCopyFailedHint()
