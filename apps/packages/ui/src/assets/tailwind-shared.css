@@ -499,6 +499,7 @@ body {
 .ant-modal-confirm-title,
 .ant-modal-confirm-content,
 .ant-message-notice,
+.ant-message-notice-title,
 .ant-notification-notice-title,
 .ant-notification-notice-message,
 .ant-notification-notice-description,
@@ -662,11 +663,12 @@ body {
   overflow: hidden;
 }
 
+/* While searching, Ant Design hides the old value behind the typed text. */
 .ant-input input,
 .ant-input-affix-wrapper input,
 .ant-input-number-input,
 .ant-picker-input > input,
-.ant-select-content-has-value,
+.ant-select-content-has-value:not(.ant-select-content-has-search-value),
 .ant-select-input,
 .ant-select-selection-item,
 .ant-select-selection-search-input {

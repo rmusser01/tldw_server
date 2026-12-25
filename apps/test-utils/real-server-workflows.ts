@@ -1502,7 +1502,7 @@ const clickQuickIngestRun = async (modal: Locator) => {
       )
       .catch(() => [])
     const notices = await page
-      .locator(".ant-message-notice-content")
+      .locator(".ant-message-notice")
       .allTextContents()
       .catch(() => [])
     const warnings = await modal.locator(".text-warn").allTextContents().catch(() => [])

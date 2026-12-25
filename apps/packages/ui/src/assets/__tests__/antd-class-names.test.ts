@@ -21,4 +21,12 @@ describe("Ant Design class names our layouts depend on", () => {
     expect(used.length).toBeGreaterThan(0)
     expect(used.filter((name) => !known.has(name))).toEqual([])
   })
+
+  it("text colours in the shared styles", () => {
+    const styles = readFileSync(resolve(src, "assets/tailwind-shared.css"), "utf8")
+    for (const name of ["ant-message-notice-title", "ant-select-content-has-value", "ant-select-content-has-search-value"]) {
+      expect(styles).toContain(name)
+      expect(known).toContain(name)
+    }
+  })
 })
