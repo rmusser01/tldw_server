@@ -475,9 +475,11 @@ function OrganizationsPageContent() {
             )}
 
             {deleteFailures.length > 0 && (
-              <div role="alert" className="mb-4 text-destructive">
-                {deleteFailures.map(message => <p key={message}>{message}</p>)}
-              </div>
+              <Alert variant="destructive" className="mb-4">
+                <AlertDescription>
+                  {deleteFailures.map(message => <p key={message}>{message}</p>)}
+                </AlertDescription>
+              </Alert>
             )}
             {loadError && (
               <Alert variant="destructive" className="mb-6">
@@ -507,6 +509,7 @@ function OrganizationsPageContent() {
                       value={activeViewId}
                       onChange={(event) => handleApplySavedView(event.target.value)}
                       className="min-w-[200px]"
+                      aria-label="Saved views"
                       disabled={savedViews.length === 0}
                     >
                       <option value="">Saved views</option>
@@ -708,6 +711,7 @@ function OrganizationsPageContent() {
                                   variant="outline"
                                   size="sm"
                                   onClick={() => deleteOrganizations([org])}
+                                  loading={deletion.deletingIds.has(org.id)}
                                   disabled={deletion.busy}
                                   loadingText="Deleting..."
                                 >

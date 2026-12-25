@@ -8,6 +8,7 @@ import { api } from '@/lib/api-client';
 
 const toast = vi.hoisted(() => ({ success: vi.fn(), warning: vi.fn(), error: vi.fn() }));
 const orgContext = vi.hoisted(() => ({ selectedOrg: null as { id: number } | null, loading: false }));
+const confirmMock = vi.hoisted(() => vi.fn());
 
 const createDeferred = <T,>() => {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -53,7 +54,7 @@ vi.mock('@/components/OrgContextSwitcher', () => ({
 }));
 
 vi.mock('@/components/ui/confirm-dialog', () => ({
-  useConfirm: () => vi.fn().mockResolvedValue(true),
+  useConfirm: () => confirmMock,
 }));
 
 vi.mock('@/components/ui/toast', () => ({
@@ -169,6 +170,7 @@ const apiMock = api as unknown as ApiMock;
 beforeEach(() => {
   orgContext.selectedOrg = null;
   orgContext.loading = false;
+  confirmMock.mockResolvedValue(true);
   apiMock.getDashboardStats.mockResolvedValue({});
   apiMock.getUsers.mockResolvedValue([]);
   apiMock.getOrganizations.mockResolvedValue([]);
@@ -350,8 +352,9 @@ describe('Dashboard bulk acknowledgment', () => {
       button.click();
       button.click();
     });
-    expect(acknowledge.mock.calls).toEqual([['1']]);
+    expect(confirmMock).toHaveBeenCalledTimes(1);
     expect(button).toBeDisabled();
+    await waitFor(() => expect(acknowledge.mock.calls).toEqual([['1']]));
 
     await act(async () => pending.resolve(receipt(1, stamp)));
     expect(screen.queryByRole('button', { name: 'Acknowledge All' })).toBeNull();

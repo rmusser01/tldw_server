@@ -142,4 +142,60 @@ describe('AlertsPanel', () => {
 
     expect(screen.getByRole('button', { name: 'Create Alert Rule for common patterns' })).toBeDisabled();
   });
+
+  it('never claims system is healthy and distinguishes unavailable vs timestamped empty states', () => {
+    const commonProps = {
+      alerts: [],
+      history: [],
+      showSnoozed: false,
+      assignableUsers: [],
+      loading: false,
+      onToggleShowSnoozed: vi.fn(),
+      onAcknowledge: vi.fn(),
+      onDismiss: vi.fn(),
+      onAssign: vi.fn(),
+      onSnooze: vi.fn(),
+      onEscalate: vi.fn(),
+      localActionsEnabled: true,
+    };
+
+    const { rerender } = render(<AlertsPanel {...commonProps} readError="503 Service Unavailable" />);
+    expect(screen.getByText('Alert status unavailable — refresh to retry.')).toBeInTheDocument();
+    expect(screen.queryByText(/system is healthy/i)).toBeNull();
+
+    rerender(<AlertsPanel {...commonProps} lastCheckedAt="2026-02-17T12:00:00.000Z" />);
+    expect(screen.getByText(/No active alerts reported at/i)).toBeInTheDocument();
+    expect(screen.queryByText(/system is healthy/i)).toBeNull();
+
+    rerender(<AlertsPanel {...commonProps} />);
+    expect(screen.getByText('No active alerts reported.')).toBeInTheDocument();
+    expect(screen.queryByText(/system is healthy/i)).toBeNull();
+  });
+
+  it('renders labeled Acknowledge and destructive Dismiss buttons visually separated', () => {
+    render(
+      <AlertsPanel
+        alerts={[baseAlert]}
+        history={[]}
+        showSnoozed={false}
+        assignableUsers={[]}
+        loading={false}
+        onToggleShowSnoozed={vi.fn()}
+        onAcknowledge={vi.fn()}
+        onDismiss={vi.fn()}
+        onAssign={vi.fn()}
+        onSnooze={vi.fn()}
+        onEscalate={vi.fn()}
+        localActionsEnabled
+      />
+    );
+
+    const ackButton = screen.getByRole('button', { name: 'Acknowledge' });
+    const dismissButton = screen.getByRole('button', { name: 'Dismiss' });
+
+    expect(ackButton.textContent).toContain('Acknowledge');
+    expect(dismissButton.textContent).toContain('Dismiss');
+    expect(dismissButton.className).toContain('bg-destructive');
+    expect(dismissButton.parentElement?.className).toContain('border-l');
+  });
 });

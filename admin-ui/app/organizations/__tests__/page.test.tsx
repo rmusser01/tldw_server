@@ -131,7 +131,7 @@ describe('OrganizationsPage critical CRUD controls', () => {
     expect(apiMock.updateOrganization).not.toHaveBeenCalled();
   });
 
-  it('names the organization and uses its owner-authorized DELETE', async () => {
+  it('prompts privileged dialog with exact org slug and uses owner-authorized DELETE', async () => {
     const user = userEvent.setup();
     render(<OrganizationsPage />);
 
@@ -142,24 +142,91 @@ describe('OrganizationsPage critical CRUD controls', () => {
     await user.click(within(row as HTMLElement).getByRole('button', { name: 'Delete' }));
 
     await waitFor(() => {
-      expect(confirmMock).toHaveBeenCalledWith(
+      expect(privilegedActionMock).toHaveBeenCalledWith(
         expect.objectContaining({
           title: 'Delete organization',
           message: expect.stringContaining('Acme Inc (#1)'),
+          confirmText: 'Delete',
+          confirmVariant: 'destructive',
+          requirePassword: false,
+          requiredConfirmationText: 'acme-inc',
         })
       );
     });
+    expect(confirmMock).not.toHaveBeenCalled();
 
     await waitFor(() => {
       expect(apiMock.deleteOrganization).toHaveBeenCalledWith('1');
     });
   });
+
+  it('shows per-row Deleting... loading indicator only on the target row while deleting', async () => {
+    const user = userEvent.setup();
+    let resolveDelete!: () => void;
+    apiMock.getOrganizationsPage.mockResolvedValue({
+      items: [
+        { id: 1, name: 'Acme Inc', slug: 'acme-inc', created_at: '2026-01-10T00:00:00Z' },
+        { id: 2, name: 'Beta Corp', slug: 'beta-corp', created_at: '2026-01-11T00:00:00Z' },
+      ],
+      total: 2,
+    });
+    apiMock.deleteOrganization.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        resolveDelete = resolve;
+      })
+    );
+
+    render(<OrganizationsPage />);
+
+    const acmeRow = (await screen.findByText('Acme Inc')).closest('tr') as HTMLElement;
+    const betaRow = screen.getByText('Beta Corp').closest('tr') as HTMLElement;
+
+    await user.click(within(acmeRow).getByRole('button', { name: 'Delete' }));
+
+    await waitFor(() => {
+      expect(within(acmeRow).getByText('Deleting...')).toBeInTheDocument();
+    });
+    expect(within(betaRow).queryByText('Deleting...')).toBeNull();
+    expect(within(betaRow).getByRole('button', { name: 'Delete' })).toBeDisabled();
+
+    resolveDelete();
+    await waitFor(() => {
+      expect(within(acmeRow).queryByText('Deleting...')).toBeNull();
+    });
+  });
+
+  it('renders Saved views select with accessible label and deleteFailures inside destructive Alert', async () => {
+    const user = userEvent.setup();
+    apiMock.deleteOrganization.mockRejectedValueOnce(new Error('Org has active billing'));
+
+    render(<OrganizationsPage />);
+
+    await screen.findByText('Acme Inc');
+    expect(screen.getByRole('combobox', { name: 'Saved views' })).toBeInTheDocument();
+
+    const row = screen.getByText('Acme Inc').closest('tr') as HTMLElement;
+    await user.click(within(row).getByRole('button', { name: 'Delete' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toMatch(/Acme Inc \(#1\): Org has active billing/);
+    expect(alert.className).toContain('border-destructive');
+  });
+
   it('cancels and retries only the named failures after overlapping bulk activation', async () => {
     const user = userEvent.setup();
-    const rows = [{ id: 1, name: 'Acme', slug: 'acme' }, { id: 2, name: 'Beta', slug: 'beta' }];
+    const rows = [
+      { id: 1, name: 'Acme', slug: 'acme', created_at: '2026-01-10T00:00:00Z' },
+      { id: 2, name: 'Beta', slug: 'beta', created_at: '2026-01-11T00:00:00Z' },
+    ];
     apiMock.getOrganizationsPage.mockImplementation(async () => ({ items: rows.slice(), total: rows.length }));
-    let approve!: (value: boolean) => void;
-    confirmMock.mockResolvedValueOnce(false).mockReturnValueOnce(new Promise<boolean>(resolve => { approve = resolve; }));
+    let approve!: (value: { reason: string; adminPassword: string } | null) => void;
+    privilegedActionMock
+      .mockResolvedValueOnce(null)
+      .mockReturnValueOnce(
+        new Promise<{ reason: string; adminPassword: string } | null>((resolve) => {
+          approve = resolve;
+        })
+      );
     apiMock.deleteOrganization.mockImplementation(async (id: string) => {
       if (id === '2') throw new Error('Cancel billing before deletion');
       rows.splice(0, 1);
@@ -172,13 +239,20 @@ describe('OrganizationsPage critical CRUD controls', () => {
     expect(apiMock.deleteOrganization).not.toHaveBeenCalled();
     const pending = button();
     fireEvent.click(pending); fireEvent.click(pending);
-    expect(confirmMock).toHaveBeenCalledTimes(2);
-    expect(confirmMock.mock.calls[1][0].message).toMatch(/Acme \(#1\).*Beta \(#2\)/);
-    approve(true);
+    expect(privilegedActionMock).toHaveBeenCalledTimes(2);
+    expect(privilegedActionMock.mock.calls[1][0]).toEqual(
+      expect.objectContaining({
+        confirmVariant: 'destructive',
+        requirePassword: false,
+        requiredConfirmationText: 'DELETE 2 ORGANIZATIONS',
+      })
+    );
+    expect(privilegedActionMock.mock.calls[1][0].message).toMatch(/Acme \(#1\).*Beta \(#2\)/);
+    approve({ reason: 'cleanup unused orgs', adminPassword: '' });
     expect(await screen.findByText(/Beta \(#2\).*Cancel billing before deletion/)).toBeInTheDocument();
     expect(apiMock.deleteOrganization.mock.calls).toEqual([['1'], ['2']]);
     await user.click(button());
     await waitFor(() => expect(apiMock.deleteOrganization.mock.calls).toEqual([['1'], ['2'], ['2']]));
-    expect(privilegedActionMock).not.toHaveBeenCalled();
+    expect(confirmMock).not.toHaveBeenCalled();
   });
 });

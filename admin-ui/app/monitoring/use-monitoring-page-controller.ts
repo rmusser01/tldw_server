@@ -87,6 +87,8 @@ export const useMonitoringPageController = (): MonitoringPageController => {
   const {
     alerts,
     setAlerts,
+    alertsReadError = null,
+    setAlertsReadError,
     alertsRef,
     assignableUsers,
     setAssignableUsers,
@@ -140,6 +142,7 @@ export const useMonitoringPageController = (): MonitoringPageController => {
     setMetrics,
     setWatchlists,
     setAlerts,
+    setAlertsReadError,
     setAlertHistory,
     setAssignableUsers,
     setSystemStatus,
@@ -299,6 +302,9 @@ export const useMonitoringPageController = (): MonitoringPageController => {
     loading,
   });
 
+  const lastCheckedAt = lastUpdated ? lastUpdated.toISOString() : null;
+  const effectiveAlertsReadError = alertsReadError ?? (error || null);
+
   const managementPanelsProps = useMonitoringManagementPanelsProps({
     alertRules,
     alertRuleDraft,
@@ -313,6 +319,8 @@ export const useMonitoringPageController = (): MonitoringPageController => {
     setShowSnoozedAlerts,
     assignableUsers,
     loading,
+    lastCheckedAt,
+    alertsReadError: effectiveAlertsReadError,
     handleAcknowledgeAlert,
     handleDismissAlert,
     handleAssignAlert,

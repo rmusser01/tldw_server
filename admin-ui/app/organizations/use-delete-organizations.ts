@@ -1,18 +1,19 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { useConfirm } from '@/components/ui/confirm-dialog';
+import { usePrivilegedActionDialog } from '@/components/ui/privileged-action-dialog';
 import { api } from '@/lib/api-client';
 import type { Organization } from '@/types';
 
-type Target = Pick<Organization, 'id' | 'name'>;
+type Target = Pick<Organization, 'id' | 'name' | 'slug'>;
 const label = (target: Target) => `${target.name} (#${target.id})`;
 
 export function useDeleteOrganizations() {
-  const confirm = useConfirm();
+  const promptPrivilegedAction = usePrivilegedActionDialog();
   const locked = useRef(false);
   const mounted = useRef(false);
   const [busy, setBusy] = useState(false);
+  const [deletingIds, setDeletingIds] = useState<ReadonlySet<number>>(() => new Set());
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
@@ -23,12 +24,17 @@ export function useDeleteOrganizations() {
     locked.current = true;
     setBusy(true);
     try {
-      const approved = await confirm({
+      const approved = await promptPrivilegedAction({
         title: targets.length === 1 ? 'Delete organization' : 'Delete organizations',
         message: `Permanently delete ${targets.map(label).join(', ')}? Members will lose access.`,
-        confirmText: 'Delete', variant: 'danger', icon: 'delete',
+        confirmText: 'Delete',
+        confirmVariant: 'destructive',
+        requirePassword: false,
+        requiredConfirmationText:
+          targets.length === 1 ? targets[0].slug : `DELETE ${targets.length} ORGANIZATIONS`,
       });
       if (!approved || !mounted.current || !valid()) return;
+      setDeletingIds(new Set(targets.map((target) => target.id)));
       const outcomes = await Promise.allSettled(targets.map(target => api.deleteOrganization(String(target.id))));
       if (!mounted.current || !valid()) return;
       const removed: Target[] = [];
@@ -41,8 +47,11 @@ export function useDeleteOrganizations() {
       return { removed, failed };
     } finally {
       locked.current = false;
-      if (mounted.current) setBusy(false);
+      if (mounted.current) {
+        setBusy(false);
+        setDeletingIds(new Set());
+      }
     }
   }
-  return { remove, busy };
+  return { remove, busy, deletingIds };
 }

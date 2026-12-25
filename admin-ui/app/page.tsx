@@ -8,9 +8,10 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { useConfirm } from '@/components/ui/confirm-dialog';
 import { useToast } from '@/components/ui/toast';
 import { useOrgContext } from '@/components/OrgContextSwitcher';
-import { AlertsBanner } from '@/components/dashboard/AlertsBanner';
+import { AlertsBanner, summarizeAlertSeverities } from '@/components/dashboard/AlertsBanner';
 import { CreateOrganizationDialog } from '@/components/dashboard/CreateOrganizationDialog';
 import { CreateUserDialog } from '@/components/dashboard/CreateUserDialog';
 import { DashboardHeader } from '@/components/dashboard/DashboardHeader';
@@ -160,6 +161,7 @@ function OrganizationDashboard({
   setActivityRange: (range: DashboardActivityRange) => void;
 }) {
   const router = useRouter();
+  const confirm = useConfirm();
   const { success, warning, error: showError } = useToast();
   const [stats, setStats] = useState<DashboardUIStats>({
     users: 0,
@@ -660,11 +662,22 @@ function OrganizationDashboard({
   };
 
   const handleAcknowledgeAlerts = useCallback(async () => {
-    if (acknowledgingAlertsRef.current) return;
+    if (acknowledgingAlertsRef.current || alerts.length === 0) return;
 
     acknowledgingAlertsRef.current = true;
     setAcknowledgingAlerts(true);
     try {
+      const severitySummary = summarizeAlertSeverities(alerts);
+      const total = alerts.length;
+      const approved = await confirm({
+        title: 'Acknowledge all active alerts?',
+        message: `Acknowledge ${total} active alert(s) (${severitySummary.critical} critical, ${severitySummary.warning} warning, ${severitySummary.info} info)?`,
+        confirmText: 'Acknowledge All',
+        variant: 'warning',
+        icon: 'warning',
+      });
+      if (!approved) return;
+
       const confirmedIds = new Set<string>();
       await Promise.allSettled(alerts.map(async ({ id }) => {
         if (/^[1-9]\d*$/.test(id) && confirmsAlertAcknowledgment(await api.acknowledgeAlert(id), id)) {
@@ -693,7 +706,7 @@ function OrganizationDashboard({
       acknowledgingAlertsRef.current = false;
       setAcknowledgingAlerts(false);
     }
-  }, [alerts, loadDashboardData, success, warning, showError]);
+  }, [alerts, confirm, loadDashboardData, success, warning, showError]);
 
   const activityChartData = useMemo(
     () => mergeOverlayData(

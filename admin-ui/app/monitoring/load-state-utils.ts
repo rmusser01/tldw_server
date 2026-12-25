@@ -148,6 +148,7 @@ export type MonitoringLoadResolution = {
   metrics: Metric[] | null;
   watchlists: Watchlist[] | null;
   alerts: SystemAlert[] | null;
+  alertsReadError: string | null;
   alertHistory: AlertHistoryEntry[] | null;
   assignableUsers: AlertAssignableUser[];
   systemStatus: SystemStatusItem[];
@@ -188,6 +189,11 @@ export const resolveMonitoringLoadState = ({
     : null;
 
   const alertsResult = settledResults.alertsData;
+  const alertsReadError = alertsResult.status === 'rejected'
+    ? (alertsResult.reason instanceof Error && alertsResult.reason.message
+      ? alertsResult.reason.message
+      : 'Failed to load alerts')
+    : null;
   const normalizedAlerts = alertsResult.status === 'fulfilled'
     ? normalizeMonitoringAlertsPayload(alertsResult.value)
     : null;
@@ -225,6 +231,7 @@ export const resolveMonitoringLoadState = ({
     metrics,
     watchlists,
     alerts,
+    alertsReadError,
     alertHistory,
     assignableUsers,
     systemStatus,

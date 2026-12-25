@@ -136,14 +136,14 @@ export const AlertsBanner = ({ alerts, acknowledging, onAcknowledgeAll }: Alerts
             <Button
               type="button"
               size="sm"
-              variant="ghost"
-              className="h-7 px-2 text-xs"
+              variant="outline"
+              className="h-7 border-border bg-background px-2.5 text-xs text-foreground hover:bg-accent hover:text-accent-foreground"
               disabled={acknowledging}
               onClick={onAcknowledgeAll}
               title="Acknowledge all alerts"
               data-testid="acknowledge-alerts-btn"
             >
-              <CheckCheck className="h-3.5 w-3.5 mr-1" />
+              <CheckCheck className="h-3.5 w-3.5 mr-1" aria-hidden="true" />
               Acknowledge All
             </Button>
           )}

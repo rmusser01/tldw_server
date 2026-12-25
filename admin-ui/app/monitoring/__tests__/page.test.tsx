@@ -258,7 +258,8 @@ describe('MonitoringPage', () => {
     expect(statusRegion.getAttribute('role')).toBe('status');
     expect(statusRegion.getAttribute('aria-live')).toBe('polite');
     expect(screen.getByText('No watchlists configured')).toBeTruthy();
-    expect(screen.getByText('No alerts - system is healthy')).toBeTruthy();
+    expect(screen.getByText(/No active alerts reported at/i)).toBeTruthy();
+    expect(screen.queryByText(/system is healthy/i)).toBeNull();
 
     expectLoadDataCalls();
   });
@@ -455,11 +456,26 @@ describe('MonitoringPage', () => {
     await user.click(screen.getByTitle('Dismiss'));
 
     await waitFor(() => {
+      expect(confirmMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'Dismiss Alert',
+          message: expect.stringMatching(/critical.*Service unavailable/i),
+        })
+      );
       expect(apiMock.dismissAlert).toHaveBeenCalledWith('alert-3');
       expect(apiMock.getAlerts).toHaveBeenCalledTimes(2);
     });
 
-    expect(screen.getByText('No alerts - system is healthy')).toBeTruthy();
+    expect(screen.getByText(/No active alerts reported at/i)).toBeTruthy();
+  });
+
+  it('shows unavailable alert empty state instead of healthy copy when getAlerts fails', async () => {
+    apiMock.getAlerts.mockRejectedValue(new Error('Alerts backend down'));
+
+    render(<MonitoringPage />);
+
+    expect(await screen.findByText('Alert status unavailable — refresh to retry.')).toBeTruthy();
+    expect(screen.queryByText(/system is healthy/i)).toBeNull();
   });
 
   it('shows error alert when watchlist creation fails', async () => {

@@ -81,11 +81,12 @@ export const useAlertActions = ({
   }, [apiClient, onReloadRequested, setAlerts, setError, setSuccess]);
 
   const handleDismissAlert = useCallback(async (alert: SystemAlert) => {
+    const severityLabel = alert.severity || 'info';
     const confirmed = await confirm({
       title: 'Dismiss Alert',
-      message: 'Dismiss this alert?',
+      message: `Dismiss ${severityLabel} alert: "${alert.message}"? This removes it from the active alerts list.`,
       confirmText: 'Dismiss',
-      variant: 'warning',
+      variant: 'danger',
       icon: 'warning',
     });
     if (!confirmed) return;

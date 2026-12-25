@@ -107,6 +107,7 @@ describe('AlertsBanner', () => {
 
     const btn = screen.getByRole('button', { name: 'Acknowledge All' });
     expect(btn).toBeInTheDocument();
+    expect(btn.className).toContain('border');
     fireEvent.click(btn);
     expect(handleAck).toHaveBeenCalledTimes(1);
   });
