@@ -8,7 +8,16 @@ import { formatServerRequestErrorToast } from "@/utils/server-error-message"
 type Props = { target: RewriteTarget; onClose: () => void }
 type Draft = Awaited<ReturnType<RewriteTarget["preview"]>>
 
-type Failure = "preview" | "request" | "save" | "follow" | "changed" | "sync" | "limit" | "stale"
+type Failure =
+  | "preview"
+  | "request"
+  | "save"
+  | "unsure"
+  | "follow"
+  | "changed"
+  | "sync"
+  | "limit"
+  | "stale"
 
 export function GuidedRewriteDialog({ target, onClose }: Props) {
   const { t } = useTranslation(["playground", "common"])
@@ -19,6 +28,7 @@ export function GuidedRewriteDialog({ target, onClose }: Props) {
   const [opener] = React.useState(() => document.activeElement)
   React.useEffect(
     () => () => {
+      if (document.activeElement && document.activeElement !== document.body) return
       const trigger =
         opener instanceof HTMLElement && opener !== document.body && opener.isConnected
           ? opener
@@ -53,8 +63,10 @@ export function GuidedRewriteDialog({ target, onClose }: Props) {
   }
   const run = async (kind: "preview" | "save") => {
     if (operation.current) return
-    if (!target.active()) {
-      setFailure("changed")
+    // After an unanswered save the text may already be stored, whatever happens next.
+    const retrying = kind === "save" && failure === "save"
+    if (retrying ? !target.stillHere() : !target.active()) {
+      setFailure(retrying ? "unsure" : "changed")
       return
     }
     const request = new AbortController()
@@ -75,8 +87,11 @@ export function GuidedRewriteDialog({ target, onClose }: Props) {
     } catch (error) {
       if (request.signal.aborted) return
       setRequestError(error)
-      if (kind === "save") setFailure(saveRefusal(error) ?? (target.active() ? "save" : "changed"))
-      else if (!target.active()) setFailure("changed")
+      if (kind === "save") {
+        const refusal = saveRefusal(error)
+        if (retrying && refusal) setFailure("unsure")
+        else setFailure(refusal ?? (target.stillHere() ? "save" : "unsure"))
+      } else if (!target.active()) setFailure("changed")
       else
         setFailure(
           error instanceof Error && error.message === "rewrite_incomplete" ? "preview" : "request"
@@ -106,10 +121,23 @@ export function GuidedRewriteDialog({ target, onClose }: Props) {
           ),
           t
         )
-      case "save":
+      case "save": {
+        const status = (requestError as { status?: unknown } | null)?.status
+        return status === 401 || status === 429
+          ? formatServerRequestErrorToast(
+              requestError,
+              t("guidedRewrite.saveNotAccepted", "Could not confirm the save."),
+              t
+            )
+          : t(
+              "guidedRewrite.saveUnconfirmed",
+              "Could not confirm the save. Retry to check the same alternative, or reopen the chat before starting another rewrite."
+            )
+      }
+      case "unsure":
         return t(
-          "guidedRewrite.saveUnconfirmed",
-          "Could not confirm the save. Retry to check the same alternative, or reopen the chat before starting another rewrite."
+          "guidedRewrite.saveUnknown",
+          "Could not confirm whether the alternative was saved. Copy the text if you want to keep it, then reopen the chat and check the response arrows before trying again."
         )
       case "follow":
         return t(
@@ -124,7 +152,7 @@ export function GuidedRewriteDialog({ target, onClose }: Props) {
       case "sync":
         return t(
           "guidedRewrite.syncUnsupported",
-          "The alternative was not saved. Rewrites are unavailable while Sync is active for your chats. Copy the text if you want to keep it."
+          "The alternative was not saved. Rewrites are unavailable while Sync is active for your account. Copy the text if you want to keep it."
         )
       case "limit":
         return t(
@@ -150,7 +178,15 @@ export function GuidedRewriteDialog({ target, onClose }: Props) {
       maskClosable={false}
       footer={null}
     >
-      <div className="space-y-4">
+      <div
+        className="space-y-4"
+        onKeyDown={(event) => {
+          // The menu that opened this dialog counts as topmost until it has faded, and would take the Escape.
+          if (event.key !== "Escape" || event.nativeEvent.isComposing || event.keyCode === 229) return
+          event.stopPropagation()
+          cancel()
+        }}
+      >
         <p className="text-sm text-text-muted">
           {target.model.model ? (
             <>
@@ -239,7 +275,7 @@ export function GuidedRewriteDialog({ target, onClose }: Props) {
           <p className="text-sm text-text-muted">
             {t(
               "guidedRewrite.continueNotice",
-              "After you save, this chat continues from the alternative. The original stays available from the response arrows. To continue the original instead, open its latest message and choose New Branch."
+              "After you save, this chat continues from the alternative. The original stays available from the response arrows. To continue the original instead, open its latest character reply and choose New Branch."
             )}
           </p>
         )}

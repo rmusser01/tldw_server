@@ -5860,7 +5860,7 @@
     "message": "The active chat changed. Reopen the message to start a new review."
   },
   "guidedRewrite_syncUnsupported": {
-    "message": "The alternative was not saved. Rewrites are unavailable while Sync is active for your chats. Copy the text if you want to keep it."
+    "message": "The alternative was not saved. Rewrites are unavailable while Sync is active for your account. Copy the text if you want to keep it."
   },
   "guidedRewrite_saveNotAllowed": {
     "message": "The alternative was not saved. This chat has reached its message limit, or your account cannot change it. Copy the text if you want to keep it."
@@ -5899,7 +5899,7 @@
     "message": "Preparing preview…"
   },
   "guidedRewrite_continueNotice": {
-    "message": "After you save, this chat continues from the alternative. The original stays available from the response arrows. To continue the original instead, open its latest message and choose New Branch."
+    "message": "After you save, this chat continues from the alternative. The original stays available from the response arrows. To continue the original instead, open its latest character reply and choose New Branch."
   },
   "guidedRewrite_tryAgain": {
     "message": "Try again"
@@ -5918,5 +5918,11 @@
   },
   "guidedRewrite_replyChanged": {
     "message": "The selected reply changed. Open it again to start a rewrite."
+  },
+  "guidedRewrite_saveNotAccepted": {
+    "message": "Could not confirm the save."
+  },
+  "guidedRewrite_saveUnknown": {
+    "message": "Could not confirm whether the alternative was saved. Copy the text if you want to keep it, then reopen the chat and check the response arrows before trying again."
   }
 }

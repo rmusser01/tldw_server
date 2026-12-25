@@ -14,6 +14,12 @@ type History = Pick<
   "status" | "settingsQualified" | "owner" | "capture" | "view"
 >
 
+/** Some models omit the opening tag when their template already added it. Restore it before stripping. */
+function dialogue(text: string): string {
+  const tag = text.match(/<(\/?)(think|reasoning|reason|thought)>/i)
+  return removeReasoning(tag?.[1] ? `<${tag[2]}>${text}` : text)
+}
+
 /** A rendered row alone is never authority to branch. */
 export function rewriteTargets(history: History | null | undefined): Set<string> {
   const eligible = new Set<string>()
@@ -42,7 +48,7 @@ export function rewriteTargets(history: History | null | undefined): Set<string>
       !node.assets?.length &&
       source?.id === node.id &&
       source.revision === node.revision &&
-      removeReasoning(source.message) &&
+      dialogue(source.message) &&
       !source.images.length &&
       !source.tool_calls?.length &&
       (meta.sender_role === undefined || meta.sender_role === "assistant") &&
@@ -68,7 +74,7 @@ export function captureRewrite(
   )
     throw new Error("rewrite_target_changed")
   // Hidden reasoning is never dialogue: keep it out of the request and the saved text.
-  const original = removeReasoning(capture.selected_content.find((row) => row.id === id)!.message)
+  const original = dialogue(capture.selected_content.find((row) => row.id === id)!.message)
   const parent = capture.rows.find((row) => row.id === id)!.parent_id
   const fence = controller.fence()
   const stillHere = () => {
@@ -81,9 +87,10 @@ export function captureRewrite(
     )
   }
   const active = () => fence() && stillHere() && controller.getCurrent().status === "ready"
-  const check = (signal: AbortSignal) => {
-    if (signal.aborted || !active()) throw new Error("rewrite_target_changed")
+  const check = (signal: AbortSignal, current = active) => {
+    if (signal.aborted || !current()) throw new Error("rewrite_target_changed")
   }
+  let sent: { id: string; content: string; selection: unknown } | undefined
   return {
     original,
     parent,
@@ -115,7 +122,7 @@ export function captureRewrite(
       check(signal)
       const choice = data?.choices?.[0]
       const raw = choice?.message?.content
-      const text = typeof raw === "string" ? removeReasoning(raw) : ""
+      const text = typeof raw === "string" ? dialogue(raw) : ""
       if (
         !text ||
         text === original ||
@@ -128,21 +135,28 @@ export function captureRewrite(
       return { id: crypto.randomUUID(), content: text }
     },
     async accept(candidate: { id: string; content: string }, signal: AbortSignal) {
-      check(signal)
-      const context = prepareHistoryContext({ alternative_for: id, ...candidate }, active)
-      const selection = finalizeHistorySelection(owner, capture, context, view)
+      if (sent?.id === candidate.id) {
+        // The first attempt may have been saved, which marks this view stale. Resend it unchanged.
+        check(signal, stillHere)
+      } else {
+        check(signal)
+        const context = prepareHistoryContext({ alternative_for: id, ...candidate }, active)
+        sent = { ...candidate, selection: finalizeHistorySelection(owner, capture, context, view) }
+      }
       const scope = requestScopeFields(owner.request_scope)
       const receipt = await bgRequest<{ id: string; parent_message_id: string | null }>({
         path: `/api/v1/chats/${encodeURIComponent(owner.conversation_id)}/messages/${encodeURIComponent(id)}/alternatives`,
         method: "POST",
         ...scope,
         headers: { "Content-Type": "application/json", ...scope.headers },
-        body: { ...candidate, selection },
+        body: sent,
         abortSignal: signal
       })
-      check(signal)
+      check(signal, stillHere)
       if (receipt?.id !== candidate.id || receipt.parent_message_id !== parent)
         throw new Error("rewrite_unconfirmed")
+      // Saved, but a freshness check already noticed the new message. The chat has to be reopened.
+      if (!active()) return false
       // followResult intentionally advances the selection epoch while loading.
       // Guard its install with the actual owner and original view instead.
       return controller.followResult(view, receipt.id, () => !signal.aborted && stillHere())

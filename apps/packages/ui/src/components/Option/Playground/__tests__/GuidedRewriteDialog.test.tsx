@@ -57,7 +57,7 @@ function example(parent: string | null = null) {
   return { controller, current, owner }
 }
 const mount = (parent: string | null = null) => {
-  const { controller, owner } = example(parent)
+  const { controller, current, owner } = example(parent)
   const close = vi.fn()
   const target = captureRewrite(controller, "a", { model: "local-test", provider: "local-llm" })
   render(<GuidedRewriteDialog target={target} onClose={close} />)
@@ -65,7 +65,7 @@ const mount = (parent: string | null = null) => {
     target: { value: "Make it quieter" }
   })
   fireEvent.click(screen.getByRole("button", { name: "Preview rewrite" }))
-  return { close, owner }
+  return { close, current, owner }
 }
 const candidate = "Come in quietly, {{user}}."
 const complete = () => ({
@@ -214,6 +214,7 @@ it("keeps hidden reasoning out of the request, the preview and the saved text", 
 it.each([
   ["only reasoning", "<think>Nothing else</think>"],
   ["unfinished reasoning", "<think>Still going"],
+  ["reasoning closed without an opening tag", "Plan: be quiet.</think>"],
   ["the original after reasoning", "<think>Hm</think>Welcome {{user}}"]
 ])("refuses a rewrite that is %s", async (_name, content) => {
   api.generate.mockResolvedValue(reply(content))
@@ -297,4 +298,87 @@ it("moves focus to the newest reply when the opener is gone", async () => {
   )
   rerender(<div data-testid="chat-message" tabIndex={0}>Alternative</div>)
   await waitFor(() => expect(screen.getByTestId("chat-message")).toHaveFocus())
+})
+it("drops reasoning whose opening tag the model left out", async () => {
+  const { controller, current } = example()
+  current.capture.selected_content[0].message = "Old secret.</thought>Welcome {{user}}"
+  api.generate.mockResolvedValue(reply("New secret.</think>\n\n" + candidate))
+  const target = captureRewrite(controller, "a", { model: "local-test", provider: "local-llm" })
+  expect(target.original).toBe("Welcome {{user}}")
+  const draft = await target.preview("Make it quieter", new AbortController().signal)
+  expect(draft.content).toBe(candidate)
+})
+it("still retries the same save after the chat is marked stale by it", async () => {
+  api.save.mockRejectedValueOnce(refusal(0))
+  const { current } = mount()
+  fireEvent.click(await screen.findByRole("button", { name: "Save and use alternative" }))
+  const retry = await screen.findByRole("button", { name: "Retry save" })
+  current.status = "stale_selection"
+  fireEvent.click(retry)
+  expect(await screen.findByText(/The alternative was saved/)).toBeInTheDocument()
+  expect(api.save.mock.calls[1][0].body).toEqual(api.save.mock.calls[0][0].body)
+  expect(api.follow).not.toHaveBeenCalled()
+})
+it("reports a confirmed save when the chat went stale before the answer", async () => {
+  const { current, close } = mount()
+  api.save.mockImplementationOnce(async ({ body }) => {
+    current.status = "stale_selection"
+    return { id: body.id, parent_message_id: null }
+  })
+  fireEvent.click(await screen.findByRole("button", { name: "Save and use alternative" }))
+  expect(await screen.findByText(/The alternative was saved/)).toBeInTheDocument()
+  expect(close).not.toHaveBeenCalled()
+})
+it("says the alternative was saved when it cannot be opened", async () => {
+  api.follow.mockResolvedValue(false)
+  mount()
+  fireEvent.click(await screen.findByRole("button", { name: "Save and use alternative" }))
+  expect(await screen.findByText(/The alternative was saved/)).toBeInTheDocument()
+  expect(screen.queryByRole("button", { name: "Retry save" })).toBeNull()
+})
+it("does not claim the text was not saved when a retry is refused", async () => {
+  api.save.mockRejectedValueOnce(refusal(0))
+  api.save.mockRejectedValueOnce(refusal(409, "sync_v2_alternatives_unsupported"))
+  mount()
+  fireEvent.click(await screen.findByRole("button", { name: "Save and use alternative" }))
+  fireEvent.click(await screen.findByRole("button", { name: "Retry save" }))
+  const alert = await screen.findByText(/Could not confirm whether the alternative was saved/)
+  expect(alert).not.toHaveTextContent("was not saved")
+  expect(screen.queryByRole("button", { name: "Retry save" })).toBeNull()
+})
+it.each([
+  [401, "Sign in again"],
+  [429, "Wait a moment"]
+])("says what to do before retrying a save after status %s", async (status, hint) => {
+  api.save.mockRejectedValueOnce(refusal(status))
+  mount()
+  fireEvent.click(await screen.findByRole("button", { name: "Save and use alternative" }))
+  expect(await screen.findByRole("alert")).toHaveTextContent(hint)
+})
+it("handles Escape itself while the menu that opened it is still closing", async () => {
+  // The library gives Escape to the last popup it tracks, on window. Keep that listener out of it.
+  const block = (event: Event) => event.stopPropagation()
+  document.addEventListener("keydown", block)
+  try {
+    const { close } = mount()
+    await screen.findByText(candidate)
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Escape", isComposing: true })
+    expect(close).not.toHaveBeenCalled()
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Escape" })
+    expect(close).toHaveBeenCalledOnce()
+  } finally {
+    document.removeEventListener("keydown", block)
+  }
+})
+it("leaves focus alone when the player has already moved on", () => {
+  const { controller } = example()
+  const target = captureRewrite(controller, "a", { model: "local-test", provider: "local-llm" })
+  const composer = <input key="composer" aria-label="Composer" />
+  const opener = <button key="opener">More actions</button>
+  const { rerender } = render(<>{opener}{composer}</>)
+  screen.getByRole("button", { name: "More actions" }).focus()
+  rerender(<>{opener}{composer}<GuidedRewriteDialog target={target} onClose={vi.fn()} /></>)
+  screen.getByRole("textbox", { name: "Composer", hidden: true }).focus()
+  rerender(<>{opener}{composer}</>)
+  expect(screen.getByRole("textbox", { name: "Composer" })).toHaveFocus()
 })

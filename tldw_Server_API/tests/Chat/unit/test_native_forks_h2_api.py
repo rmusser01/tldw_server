@@ -641,7 +641,7 @@ def test_character_fork_projects_history_context_and_supports_second_fork(tmp_pa
     assert g_ctx["assistant_binding_mode"] == "snapshot_v1"
 
 
-@pytest.mark.parametrize("state", ["off", "active", "unavailable"])
+@pytest.mark.parametrize("state", ["off", "active", "unavailable", "broken"])
 def test_capabilities_hide_character_alternatives_while_sync_refuses_them(tmp_path, monkeypatch, state) -> None:
     from tldw_Server_API.app.api.v1.endpoints import native_forks
     from tldw_Server_API.app.core.DB_Management.notes_deletion_ledger import LedgerUnavailable
@@ -649,6 +649,8 @@ def test_capabilities_hide_character_alternatives_while_sync_refuses_them(tmp_pa
     def sync_service(_user_id: str) -> object | None:
         if state == "unavailable":
             raise LedgerUnavailable("missing")
+        if state == "broken":
+            raise ValueError("bad Sync setting")
         return object() if state == "active" else None
 
     monkeypatch.setattr(native_forks, "get_active_server_origin_sync_service_for_user", sync_service)

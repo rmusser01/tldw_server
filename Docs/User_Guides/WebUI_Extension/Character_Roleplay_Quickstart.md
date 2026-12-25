@@ -82,9 +82,9 @@ If yes, send.
 2. Check the model and the original text. Enter a direction like “Keep the warning, but make the captain sound reluctant.” Choose **Preview rewrite**. The model receives the selected text and your direction with an editing instruction. The rest of the conversation stays out of that request.
 3. Compare both versions. Check any `{{user}}` or `{{char}}` placeholders. **Try again** requests another draft. Changing the direction clears the preview. **Cancel** leaves the chat as it was.
 4. Choose **Save and use alternative** to continue from the new version. Use the response arrows to return to the original and its later turns, including after reopening. Rewriting a greeting leaves the character card unchanged.
-5. After saving, this chat continues from the alternative. To continue the original instead, use the response arrows to return to it, open **More → New Branch** on its latest message, and carry on in the new chat.
+5. After saving, this chat continues from the alternative. To continue the original instead, use the response arrows to return to it, open **More → New Branch** on its latest character reply, and carry on in the new chat.
 
-Reasoning that a model adds before its answer is left out of the request, the preview and the saved text.
+Any reasoning a model adds to its answer is left out of the request, the preview and the saved text.
 
 If the server doesn’t confirm the save, **Retry save** checks the same alternative without adding a duplicate. If the server refuses the save, the dialog says why and keeps the text so you can copy it. If the alternative was saved but could not open, reopen the chat and use the response arrows. Guided rewrites are available on the full chat page, not in the extension’s side panel, and require a tracked message history. Temporary chats, workspaces, Sync v2, document chats, comparison responses, messages with attachments or tool calls, and imported messages stored with a character’s name as the sender are unsupported.
 

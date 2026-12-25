@@ -93,6 +93,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     InputError,
 )
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
+from tldw_Server_API.app.core.DB_Management.notes_deletion_ledger import LedgerUnavailable
 from tldw_Server_API.app.core.Sync.v2 import chat_files as sync_files
 from tldw_Server_API.app.core.Sync.v2.chat_first_link import message_payload
 from tldw_Server_API.app.core.Sync.v2.chat_payloads import message_tombstone_payload
@@ -566,7 +567,11 @@ async def save_character_alternative(
     _verify_conversation_access(db, chat_id, user.id, scope)
     if chat_request.document:
         raise HTTPException(409, detail={"code": "document_alternatives_unsupported"})
-    if _active_message_sync_service(user, scope) is not None:
+    try:
+        sync_active = _active_message_sync_service(user, scope) is not None
+    except LedgerUnavailable:
+        sync_active = True
+    if sync_active:
         raise HTTPException(409, detail={"code": "sync_v2_alternatives_unsupported"})
     try:
         receipt: dict[str, Any] = await run_in_threadpool(

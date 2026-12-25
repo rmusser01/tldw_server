@@ -306,8 +306,11 @@ describe("PlaygroundChat role-play steering scope", () => {
     forkCapabilities.current = { character_alternatives: false }
     const view = render(<PlaygroundChat />)
     expect(screen.queryByRole("button", { name: "Rewrite" })).toBeNull()
-    forkCapabilities.current = { character_alternatives: true }
-    view.rerender(<PlaygroundChat />)
+    for (const capabilities of [null, {}, { character_alternatives: true }]) {
+      forkCapabilities.current = capabilities
+      view.rerender(<PlaygroundChat />)
+      expect(screen.getByRole("button", { name: "Rewrite" })).toBeInTheDocument()
+    }
     fireEvent.click(screen.getByRole("button", { name: "Rewrite" }))
     expect(await screen.findByRole("dialog")).toHaveTextContent("Beep, hello.")
     expect(screen.getByRole("dialog")).toHaveTextContent("gpt-4o (openai)")
