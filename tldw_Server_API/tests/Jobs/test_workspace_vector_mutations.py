@@ -198,3 +198,23 @@ def test_prune_cannot_discard_evidence_for_a_mismatched_pointer(vector_manager: 
     sql(jm, "UPDATE workspace_vector_attempts SET media_generation=101 WHERE job_uuid=?", (job["uuid"],))
     assert jm.prune_jobs(domain=DOMAIN, older_than_days=0) == 1
     assert _state(jm, job["uuid"]) == ("cancelled", "settled")
+
+
+def test_prune_passes_kept_vector_jobs_on_every_page(
+    vector_manager: JobManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page that holds only a kept Job must neither end the sweep nor lose that Job."""
+    jm = vector_manager
+    monkeypatch.setattr("tldw_Server_API.app.core.Jobs.manager._PRUNE_BATCH_SIZE", 1)
+    jobs = [admit(jm, owner_user_id=str(owner)).job for owner in range(1, 6)]
+    active, receipted = jobs[0], jobs[2]
+    for job in jobs[1:]:
+        assert jm.cancel_job(job["id"], expected_uuid=job["uuid"])
+    sql(
+        jm, "UPDATE job_resource_request_receipts SET expires_at='2000-01-01 00:00:00' WHERE job_uuid<>?",
+        (receipted["uuid"],),
+    )
+    assert jm.prune_jobs(domain=DOMAIN, older_than_days=0) == 3
+    kept = {row["uuid"] for row in sql(jm, "SELECT uuid FROM jobs WHERE domain=?", (DOMAIN,), rows=True)}
+    assert kept == {active["uuid"], receipted["uuid"]}
+    assert jm.prune_jobs(domain=DOMAIN, older_than_days=0) == 0

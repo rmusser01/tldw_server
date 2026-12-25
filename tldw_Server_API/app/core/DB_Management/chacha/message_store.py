@@ -2376,6 +2376,7 @@ class MessageStore:
             SELECT id, conversation_id, parent_id FROM ancestry
             """,
             (anchor_id, conversation_id, conversation_id),
+            read_only=True,
         )
         links = {
             self._row_value(row, "id"): (
@@ -2393,6 +2394,7 @@ class MessageStore:
                 ORDER BY timestamp DESC, last_modified DESC, id DESC LIMIT 1
                 """,
                 (conversation_id,),
+                read_only=True,
             ).fetchone()
             if not tip or self._row_value(tip, "id") != anchor_id:
                 raise ConflictError(
@@ -2430,6 +2432,7 @@ class MessageStore:
                 "WHERE m.conversation_id = ? AND m.deleted = FALSE AND c.deleted = FALSE "
                 f"AND m.id IN ({placeholders})",  # nosec B608 - placeholders only
                 (conversation_id, *page),
+                read_only=True,
             )
             columns = [column[0] for column in cursor.description]
             for row in cursor.fetchall():
