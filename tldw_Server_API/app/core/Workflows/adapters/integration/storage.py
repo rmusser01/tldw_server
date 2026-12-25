@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import contextvars
 import io
+import math
 import os
 import stat
 import threading
@@ -27,7 +29,7 @@ from tldw_Server_API.app.core.Workflows.adapters.integration._config import S3Do
 
 _S3_EXECUTOR_MAX_WORKERS = 8
 _S3_EXECUTOR = ThreadPoolExecutor(max_workers=_S3_EXECUTOR_MAX_WORKERS, thread_name_prefix="workflows-s3")
-atexit.register(_S3_EXECUTOR.shutdown, wait=False)
+atexit.register(_S3_EXECUTOR.shutdown, wait=False, cancel_futures=True)
 
 _DEFAULT_S3_MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024  # 50 MiB
 _S3_READ_CHUNK_BYTES = 64 * 1024
@@ -39,10 +41,32 @@ class _S3PolicyError(Exception):
         self.code = code
 
 
+def _parse_positive_float_env(name: str, default: float) -> float:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return default
+    return value if math.isfinite(value) and value > 0 else default
+
+
+def _parse_positive_int_env(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return default
+    return value if value >= 1 else default
+
+
 def _validate_s3_endpoint_and_credentials(
     config: dict[str, Any],
     tenant_id: str,
-) -> tuple[str | None, str | None, str | None]:
+) -> tuple[str | None, str | None, str | None, bool]:
     """Validate explicit endpoint_url against egress policy and block ambient credential fallback on custom endpoints."""
     explicit_endpoint = config.get("endpoint_url")
     if explicit_endpoint is not None:
@@ -50,7 +74,7 @@ def _validate_s3_endpoint_and_credentials(
         if not endpoint_str:
             explicit_endpoint = None
         else:
-            if not (endpoint_str.startswith("http://") or endpoint_str.startswith("https://")):
+            if not endpoint_str.lower().startswith(("http://", "https://")):
                 raise _S3PolicyError("blocked_egress")
             try:
                 allowed = is_url_allowed_for_tenant(endpoint_str, tenant_id)
@@ -58,23 +82,25 @@ def _validate_s3_endpoint_and_credentials(
                 allowed = is_url_allowed(endpoint_str)
             if not allowed:
                 raise _S3PolicyError("blocked_egress")
-            access_key = config.get("access_key")
-            secret_key = config.get("secret_key")
+            access_key = str(config.get("access_key") or "").strip()
+            secret_key = str(config.get("secret_key") or "").strip()
             if not access_key or not secret_key:
                 raise _S3PolicyError("missing_credentials")
-            return endpoint_str, str(access_key), str(secret_key)
+            return endpoint_str, access_key, secret_key, True
 
     endpoint_url = os.getenv("S3_ENDPOINT_URL")
     access_key = config.get("access_key") or os.getenv("AWS_ACCESS_KEY_ID")
     secret_key = config.get("secret_key") or os.getenv("AWS_SECRET_ACCESS_KEY")
-    return endpoint_url, access_key, secret_key
+    return endpoint_url, access_key, secret_key, False
 
 
 def _s3_client(config: dict[str, Any], *, tenant_id: str = "default") -> Any:
     """Construct the optional SDK client in the transfer worker with bounded timeouts and safe egress."""
     import boto3
 
-    endpoint_url, access_key, secret_key = _validate_s3_endpoint_and_credentials(config, tenant_id)
+    endpoint_url, access_key, secret_key, is_custom_endpoint = _validate_s3_endpoint_and_credentials(
+        config, tenant_id
+    )
     region = config.get("region") or os.getenv("AWS_REGION", "us-east-1")
 
     client_kwargs: dict[str, Any] = {"region_name": region}
@@ -86,17 +112,22 @@ def _s3_client(config: dict[str, Any], *, tenant_id: str = "default") -> Any:
 
     try:
         from botocore.config import Config as BotocoreConfig
+    except ImportError:
+        BotocoreConfig = None
 
-        connect_timeout = float(os.getenv("WORKFLOWS_S3_CONNECT_TIMEOUT", "10"))
-        read_timeout = float(os.getenv("WORKFLOWS_S3_READ_TIMEOUT", "30"))
-        max_attempts = int(os.getenv("WORKFLOWS_S3_MAX_ATTEMPTS", "3"))
-        client_kwargs["config"] = BotocoreConfig(
-            connect_timeout=connect_timeout,
-            read_timeout=read_timeout,
-            retries={"max_attempts": max_attempts},
-        )
-    except (ImportError, ValueError, TypeError):
-        pass
+    if BotocoreConfig is not None:
+        connect_timeout = _parse_positive_float_env("WORKFLOWS_S3_CONNECT_TIMEOUT", 10.0)
+        read_timeout = _parse_positive_float_env("WORKFLOWS_S3_READ_TIMEOUT", 30.0)
+        max_attempts = _parse_positive_int_env("WORKFLOWS_S3_MAX_ATTEMPTS", 3)
+        cfg_kwargs: dict[str, Any] = {
+            "connect_timeout": connect_timeout,
+            "read_timeout": read_timeout,
+            "retries": {"max_attempts": max_attempts},
+        }
+        if is_custom_endpoint:
+            # Prevent virtual-hosted-style `<bucket>.<endpoint>` host rewriting from bypassing endpoint egress validation.
+            cfg_kwargs["s3"] = {"addressing_style": "path"}
+        client_kwargs["config"] = BotocoreConfig(**cfg_kwargs)
 
     return boto3.client("s3", **client_kwargs)
 
@@ -121,8 +152,14 @@ def _resolve_s3_max_download_bytes(config: dict[str, Any]) -> int:
 
 def _read_s3_body_bounded(body: Any, max_bytes: int, cancel_event: threading.Event) -> bytes:
     """Read an S3 StreamingBody or file-like body in bounded chunks without unbounded RAM growth."""
-    is_streamable = isinstance(body, io.IOBase) or type(body).__name__ == "StreamingBody"
+    is_streamable = (
+        isinstance(body, io.IOBase)
+        or any(cls.__name__ == "StreamingBody" for cls in type(body).__mro__)
+        or hasattr(type(body), "iter_chunks")
+    )
     if not is_streamable:
+        if cancel_event.is_set():
+            raise _S3PolicyError("cancelled")
         raw = body.read()
         if raw is None:
             return b""
@@ -174,8 +211,8 @@ async def run_s3_upload_adapter(config: dict[str, Any], context: dict[str, Any])
     if source:
         if isinstance(source, str):
             resolved_source = apply_template_to_string(source, context) or source
-            if not is_file_path:
-                resolved_source = unquote(resolved_source)
+            if not is_file_path and resolved_source.startswith("file://"):
+                resolved_source = "file://" + unquote(resolved_source[len("file://"):])
     else:
         inline_content = config.get("content")
         if inline_content is None:
@@ -187,8 +224,10 @@ async def run_s3_upload_adapter(config: dict[str, Any], context: dict[str, Any])
         "tenant_id": str(context.get("tenant_id") or "default") if isinstance(context, dict) else "default",
     }
     loop = asyncio.get_running_loop()
+    ctx_vars = contextvars.copy_context()
     return await loop.run_in_executor(
         _S3_EXECUTOR,
+        ctx_vars.run,
         _upload,
         dict(config),
         ctx_snapshot,
@@ -266,9 +305,11 @@ async def run_s3_download_adapter(config: dict[str, Any], context: dict[str, Any
     tenant_id = str(context.get("tenant_id") or "default") if isinstance(context, dict) else "default"
     cancel_event = threading.Event()
     loop = asyncio.get_running_loop()
+    ctx_vars = contextvars.copy_context()
     try:
         return await loop.run_in_executor(
             _S3_EXECUTOR,
+            ctx_vars.run,
             _download,
             dict(config),
             bucket,
@@ -290,10 +331,15 @@ def _download(
 ) -> dict[str, Any]:
     """Consume the object up to max_bytes and release its connection."""
     try:
+        if cancel_event.is_set():
+            raise _S3PolicyError("cancelled")
         max_bytes = _resolve_s3_max_download_bytes(config)
         with closing(_s3_client(config, tenant_id=tenant_id)) as client:
             response = client.get_object(Bucket=bucket, Key=key)
             with closing(response["Body"]) as body:
+                content_length = response.get("ContentLength")
+                if isinstance(content_length, int) and not isinstance(content_length, bool) and content_length > max_bytes:
+                    raise _S3PolicyError("response_too_large")
                 raw = _read_s3_body_bounded(body, max_bytes, cancel_event)
         content = raw.decode("utf-8", errors="ignore") if config.get("as_text", True) else raw
         return {"content": content, "bucket": bucket, "key": key, "size_bytes": len(raw)}

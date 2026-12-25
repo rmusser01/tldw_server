@@ -158,14 +158,22 @@ def _decompress_stream_bounded(
     encoding: str,
     max_bytes: int,
 ) -> bytes | None:
-    """Incrementally decompress gzip/deflate wire chunks with strict output byte cap."""
+    """Incrementally decompress gzip/deflate wire chunks with strict output and wire byte caps."""
     wbits = (zlib.MAX_WBITS | 16) if "gzip" in encoding else zlib.MAX_WBITS
     decompressor = zlib.decompressobj(wbits)
     tried_raw_deflate = False
+    max_raw_bytes = max_bytes + max(65536, max_bytes // 10)
+    raw_bytes_read = 0
     body = bytearray()
     for raw_chunk in response.iter_raw():
         if not raw_chunk:
             continue
+        raw_bytes_read += len(raw_chunk)
+        if raw_bytes_read > max_raw_bytes:
+            return None
+        if decompressor.eof:
+            # Reject post-EOF trailing bytes instead of accumulating unbounded unused_data.
+            return None
         remaining = max_bytes - len(body)
         try:
             out = decompressor.decompress(raw_chunk, remaining + 1)
@@ -178,9 +186,11 @@ def _decompress_stream_bounded(
                 raise
         if len(out) > remaining or decompressor.unconsumed_tail:
             return None
+        if decompressor.eof and decompressor.unused_data:
+            return None
         body.extend(out)
     remaining = max_bytes - len(body)
-    flushed = decompressor.flush(remaining + 1)
+    flushed = decompressor.flush(min(remaining + 1, 16384))
     if len(flushed) > remaining or decompressor.unconsumed_tail:
         return None
     body.extend(flushed)
@@ -624,14 +634,24 @@ async def run_webhook_adapter(config: dict[str, Any], context: dict[str, Any]) -
                         headers_cur = {
                             k: v for k, v in headers_cur.items() if k.lower() not in _SENSITIVE_REDIRECT_HEADERS
                         }
+                        req_kwargs_cur.pop("params", None)
+                    elif urlparse(cur_url).query:
+                        req_kwargs_cur.pop("params", None)
                     if resp.status_code in (301, 302, 303) and method_cur not in ("GET", "HEAD"):
                         method_cur = "GET"
                         req_kwargs_cur = {k: v for k, v in req_kwargs_cur.items() if k == "params"}
                         headers_cur = {
                             k: v for k, v in headers_cur.items() if k.lower() not in _BODY_REDIRECT_HEADERS
                         }
+                    elif (
+                        resp.status_code in (307, 308)
+                        and prev_origin != next_origin
+                        and (method_cur not in ("GET", "HEAD", "OPTIONS") or "content" in req_kwargs_cur)
+                    ):
+                        return {"dispatched": False, "error": "redirect_cross_origin_replay"}
 
                 ok = 200 <= resp.status_code < 300
+                delivered = ok and body_bytes is not None
                 # Metrics for success/failure
                 try:
                     host = urlparse(cur_url).hostname or ""
@@ -639,7 +659,7 @@ async def run_webhook_adapter(config: dict[str, Any], context: dict[str, Any]) -
 
                     _inc(
                         "workflows_webhook_deliveries_total",
-                        labels={"status": ("delivered" if ok else "failed"), "host": host},
+                        labels={"status": ("delivered" if delivered else "failed"), "host": host},
                     )
                 except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
                     pass
