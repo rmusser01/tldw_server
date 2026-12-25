@@ -85,6 +85,13 @@ def _markers(documents: list[Any]) -> set[str]:
     return {marker for marker in MARKERS if any(marker in content for content in contents)}
 
 
+def _media_in_scope(include: dict[str, Any]) -> bool:
+    """HyDE and the numeric retries search Media only: they must run exactly when this is true."""
+    if include.get("include_media_ids"):
+        return True
+    return not include.get("include_note_ids") and "media_db" in include.get("sources", ["media_db"])
+
+
 async def _run(library: SimpleNamespace, **kwargs: Any) -> Any:
     defaults: dict[str, Any] = {
         "query": QUERY,
@@ -122,9 +129,7 @@ async def _hyde(library: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, inclu
     monkeypatch.setattr(up, "generate_hypothetical_answer", lambda *a, **k: "It opened long ago.")
     monkeypatch.setattr(up, "hyde_embed_text", _embed)
     result = await _run(library, enable_hyde=True, **include)
-    # The merge searches Media only, so it must run whenever Media is in scope and never otherwise.
-    media_in_scope = bool(include.get("include_media_ids")) or not include.get("include_note_ids")
-    assert ("hyde_merged_count" in result.metadata) is media_in_scope
+    assert ("hyde_merged_count" in result.metadata) is _media_in_scope(include)
     return _markers(result.documents)
 
 
@@ -155,9 +160,7 @@ async def _numeric(library: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, in
     result = await _run(
         library, enable_generation=True, enable_numeric_fidelity=True, numeric_fidelity_behavior="retry", **include
     )
-    # The retry searches Media only.
-    media_in_scope = bool(include.get("include_media_ids")) or not include.get("include_note_ids")
-    assert ("retry_docs_added" in result.metadata["numeric_fidelity"]) is media_in_scope
+    assert ("retry_docs_added" in result.metadata["numeric_fidelity"]) is _media_in_scope(include)
     return _markers(result.documents)
 
 
@@ -202,6 +205,8 @@ async def _agentic(library: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, in
         numeric_fidelity_behavior="retry",
         **library.databases,
     )
+    # The answer rests on one synthetic document; anything beside it came from the numeric retry.
+    assert (len(result.documents) > 1) is _media_in_scope(include)
     return _markers(result.documents)
 
 
@@ -236,3 +241,10 @@ async def test_pass_still_searches_everything_when_no_source_is_named(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     assert await run_pass(library, monkeypatch, include) == set(MARKERS)
+
+
+async def test_agentic_retry_stays_out_of_media_when_only_notes_are_searched(
+    library: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No item is named here, but the request still leaves Media out of its sources."""
+    assert await _agentic(library, monkeypatch, {"sources": ["notes"]}) == {KEPT_NOTE, OTHER_NOTE}
