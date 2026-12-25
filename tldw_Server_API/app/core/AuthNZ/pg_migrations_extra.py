@@ -3935,6 +3935,9 @@ async def ensure_authnz_core_tables_pg(pool: DatabasePool | None = None) -> bool
                     "WHERE times_used IS NULL OR times_used = 0"
                 )
             await ensure_postgres_profile_version_on_connection(conn)
+            from tldw_Server_API.app.core.DB_Management.authnz_account_indexes import ensure_postgres_account_indexes
+
+            await ensure_postgres_account_indexes(conn)
             await _ensure_users_previous_email_index(conn)
             await repair_postgres_profile_candidate_timestamps(conn)
             await validate_postgres_profile_candidate_schema(conn)

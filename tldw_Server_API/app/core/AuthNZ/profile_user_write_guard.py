@@ -98,6 +98,10 @@ _CANONICAL_USERS_BOOTSTRAP_CREATE_ARGUMENTS = frozenset(
         "clustered",
     }
 )
+_ACCOUNT_TEXT_COLUMNS = ("password_hash", "two_factor_secret", "totp_secret", "backup_codes")
+_ACCOUNT_TIME_COLUMNS = (
+    "locked_until", "created_at", "updated_at", "last_login", "email_verified_at", "password_changed_at",
+)
 _POSTGRES_USERS_BOOTSTRAP_TYPE_SIGNATURES = frozenset(
     {
         frozenset(
@@ -106,7 +110,7 @@ _POSTGRES_USERS_BOOTSTRAP_TYPE_SIGNATURES = frozenset(
                 "uuid": "UUID",
                 "username": username_type,
                 "email": "VARCHAR(255)",
-                "password_hash": "TEXT",
+                **dict.fromkeys(_ACCOUNT_TEXT_COLUMNS, "TEXT"),
                 "metadata": "JSONB",
                 "role": "VARCHAR(50)",
                 "is_active": "BOOLEAN",
@@ -115,19 +119,11 @@ _POSTGRES_USERS_BOOTSTRAP_TYPE_SIGNATURES = frozenset(
                 "email_verified": "BOOLEAN",
                 "two_factor_enabled": "BOOLEAN",
                 "failed_login_attempts": "INT",
-                "locked_until": "TIMESTAMPTZ",
+                **dict.fromkeys(_ACCOUNT_TIME_COLUMNS, "TIMESTAMPTZ"),
                 "storage_quota_mb": "INT",
                 "storage_used_mb": storage_used_type,
-                "created_at": "TIMESTAMPTZ",
-                "updated_at": "TIMESTAMPTZ",
                 "profile_version": "TIMESTAMPTZ",
-                "last_login": "TIMESTAMPTZ",
-                "email_verified_at": "TIMESTAMPTZ",
-                "two_factor_secret": "TEXT",
-                "totp_secret": "TEXT",
-                "backup_codes": "TEXT",
                 "created_by": "INT",
-                "password_changed_at": "TIMESTAMPTZ",
             }.items()
         )
         for username_type, storage_used_type in (
@@ -142,7 +138,7 @@ _SQLITE_USERS_BOOTSTRAP_TYPE_SIGNATURE = frozenset(
         "uuid": "TEXT",
         "username": "TEXT",
         "email": "TEXT",
-        "password_hash": "TEXT",
+        **dict.fromkeys(_ACCOUNT_TEXT_COLUMNS, "TEXT"),
         "metadata": "TEXT",
         "role": "TEXT",
         "is_active": "INTEGER",
@@ -151,19 +147,11 @@ _SQLITE_USERS_BOOTSTRAP_TYPE_SIGNATURE = frozenset(
         "email_verified": "INTEGER",
         "two_factor_enabled": "INTEGER",
         "failed_login_attempts": "INTEGER",
-        "locked_until": "TIMESTAMP",
+        **dict.fromkeys(_ACCOUNT_TIME_COLUMNS, "TIMESTAMP"),
         "storage_quota_mb": "INTEGER",
         "storage_used_mb": "INTEGER",
-        "created_at": "TIMESTAMP",
-        "updated_at": "TIMESTAMP",
         "profile_version": "TEXT",
-        "last_login": "TIMESTAMP",
-        "email_verified_at": "TIMESTAMP",
-        "two_factor_secret": "TEXT",
-        "totp_secret": "TEXT",
-        "backup_codes": "TEXT",
         "created_by": "INTEGER",
-        "password_changed_at": "TIMESTAMP",
     }.items()
 )
 _SQLITE_SCHEMA_CATALOGS = frozenset(
@@ -395,7 +383,7 @@ def _mint_profile_user_sql(
         or type(execution_mode) is not str
         or not execution_mode
         or type(columns) is not tuple
-        or (not columns and operation not in {"alter", "create"})
+        or (not columns and operation not in {"alter", "create", "drop_account_index"})
         or any(type(column) is not str or not column for column in columns)
     ):
         raise ProfileUserWriteRejected()
@@ -686,6 +674,12 @@ def _classify_sql(query: str, backend: str) -> _SqlClassification:
         raise ProfileUserWriteRejected()
     if isinstance(statement, exp.Create) and _create_derives_from_users(statement):
         return _SqlClassification(True, "create", (), _PROFILE_USER_DOMAIN)
+    if backend == "postgres" and query in {
+        "DROP INDEX public.idx_users_username",
+        "DROP INDEX public.idx_users_email",
+        "DROP INDEX public.idx_users_uuid",
+    }:
+        return _SqlClassification(True, "drop_account_index", (), _PROFILE_USER_DOMAIN)
     if isinstance(statement, (exp.Drop, exp.TruncateTable)):
         return _SqlClassification(True, statement.key.lower(), (), "global_ddl")
     if isinstance(statement, exp.Create) and _targets_users(statement.this):
@@ -1200,6 +1194,29 @@ def _create_derives_from_users(statement: exp.Create) -> bool:
         if any(_targets_users(table) for table in property_expression.find_all(exp.Table)):
             return True
     return False
+
+
+async def _execute_account_index_drop(connection: Any, statement: str) -> None:
+    """Authorize exactly one owner migration drop. Raw DROP remains protected."""
+    if _classify_sql(statement, "postgres").operation != "drop_account_index":
+        raise ProfileUserWriteRejected()
+    backend = _profile_user_backend(connection)
+    if backend is None:
+        await connection.execute(statement)
+        return
+    if backend != "postgres":
+        raise ProfileUserWriteRejected()
+    capability = _mint_profile_user_sql(
+        statement,
+        backend=backend,
+        connection_identity=_profile_user_connection_identity(connection),
+        operation="drop_account_index",
+        columns=(),
+    )
+    try:
+        await connection.execute(capability)
+    finally:
+        _revoke_profile_user_sql(capability)
 
 
 async def _execute_profile_users_bootstrap(

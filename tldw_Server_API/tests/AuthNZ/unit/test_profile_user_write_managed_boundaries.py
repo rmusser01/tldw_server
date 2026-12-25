@@ -962,6 +962,9 @@ async def test_postgres_bootstrap_executes_static_ddl_as_guarded_single_statemen
                 return None
             if query == POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL:
                 return True
+            if "to_regclass" in query:
+                assert str(args[0]).startswith("public.idx_users_")
+                return str(args[0]).endswith("_lower")
             assert "table_schema = 'public'" in query
             return False
 
@@ -1042,6 +1045,9 @@ async def test_postgres_bootstrap_propagates_sanitized_readiness_failure(
                 return None
             if query == POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL:
                 return True
+            if "to_regclass" in query:
+                assert str(args[0]).startswith("public.idx_users_")
+                return str(args[0]).endswith("_lower")
             assert "table_schema = 'public'" in query
             return True
 
