@@ -272,3 +272,29 @@ def test_cyclic_symlinks_do_not_abort_directory_scan_or_leak_paths(tmp_path, mon
     assert result.scan_limited is False
     assert any("could not be resolved" in warning for warning in result.warnings)
     assert all(str(tmp_path) not in warning and "loop" not in warning for warning in result.warnings)
+
+
+def test_unclassifiable_gguf_is_skipped_without_dropping_siblings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise an entry error independently of how Path.resolve handles loops."""
+    broken = Mock(path=str(tmp_path / "broken.gguf"))
+    broken.name = "broken.gguf"
+    broken.is_dir.side_effect = OSError("cannot follow private path")
+    sibling = Mock(path=str(tmp_path / "valid.gguf"))
+    sibling.name = "valid.gguf"
+    sibling.is_dir.return_value = False
+
+    @contextmanager
+    def scan(_root):
+        yield iter((broken, sibling, broken))
+
+    monkeypatch.setattr(inventory.os, "scandir", scan)
+    warnings: list[str] = []
+    walk = inventory._InventoryWalk(1, warnings, "Model")
+    assert list(walk.files(tmp_path)) == [Path(sibling.path)]
+    assert walk.remaining == 997
+    assert not walk.limited
+    assert len(warnings) == 1
+    assert "could not be resolved" in warnings[0]
+    assert "private" not in warnings[0]

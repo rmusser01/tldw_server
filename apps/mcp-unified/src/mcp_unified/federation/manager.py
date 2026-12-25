@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from collections.abc import Callable, Iterable
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -147,13 +148,14 @@ class ExternalFederationManager:
     async def list_servers(self) -> list[dict[str, Any]]:
         """Return summarized health for loaded external server definitions."""
         async with self._lock:
+            tool_counts = Counter(tool.server_id for tool in self._virtual_tools.values())
             snapshots = [
                 (
                     server_id,
                     server.model_copy(deep=True),
                     self._transports.get(server_id),
                     self._last_errors.get(server_id),
-                    self._count_tools_for_server(server_id),
+                    tool_counts[server_id],
                 )
                 for server_id, server in sorted(self._servers.items())
             ]
@@ -515,9 +517,6 @@ class ExternalFederationManager:
             for name, tool in self._virtual_tools.items()
             if tool.server_id != server_id
         }
-
-    def _count_tools_for_server(self, server_id: str) -> int:
-        return sum(1 for tool in self._virtual_tools.values() if tool.server_id == server_id)
 
     @staticmethod
     def _federated_result(

@@ -1006,5 +1006,12 @@
     "failed": "Wir konnten die fortgesetzte Antwort nicht bestätigen. Ihr ursprünglicher Austausch und Ihr Entwurf bleiben erhalten. Laden Sie diesen Chat neu und prüfen Sie, ob die Antwort gespeichert wurde, bevor Sie es erneut versuchen."
   },
   "saveToNotesUnavailable": "Notizen sind auf diesem Server nicht verfügbar.",
-  "openNote": "Notiz öffnen"
+  "openNote": "Notiz öffnen",
+  "active": "Active",
+  "all": "All",
+  "archived": "Archived",
+  "filter": "Filter",
+  "paused": "Paused",
+  "remove": "Remove",
+  "resume": "Resume"
 }

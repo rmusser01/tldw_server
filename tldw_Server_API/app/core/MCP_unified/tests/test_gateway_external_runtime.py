@@ -2058,3 +2058,81 @@ def test_runtime_signature_detects_header_changes() -> None:
     rotated = base.model_copy(update={"headers": {"Authorization": "Bearer new"}})
     assert GatewayExternalRuntimeManager._definition_changed(base, rotated)
     assert not GatewayExternalRuntimeManager._definition_changed(base, base.model_copy(deep=True))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gateway", [True, False], ids=["gateway", "federation"])
+async def test_server_listing_counts_each_tool_once_per_snapshot(gateway: bool) -> None:
+    """Read a catalog once, then allow refresh while the snapshot checks health."""
+
+    class CountingCatalog(dict):
+        visits = 0
+
+        def values(self):
+            for tool in super().values():
+                self.visits += 1
+                yield tool
+
+    checking = asyncio.Event()
+    resume = asyncio.Event()
+
+    class PausedHealth(RecordingExternalTransport):
+        async def health_check(self) -> dict[str, bool]:
+            checking.set()
+            await resume.wait()
+            return await super().health_check()
+
+    expected = {f"server{i:02d}": 20 if i % 2 else 0 for i in reversed(range(100))}
+    store = InMemoryExternalRegistryStore([_server(id=key) for key in expected])
+    transports = {
+        key: PausedHealth(
+            server_id=key,
+            tools=[ExternalToolDefinition(name=f"tool{i}") for i in range(count)],
+        )
+        for key, count in expected.items()
+    }
+
+    def factory(server: ExternalServerDefinition) -> RecordingExternalTransport:
+        return transports[server.id]
+
+    if gateway:
+        manager = GatewayExternalRuntimeManager(external_registry_store=store, transport_factory=factory)
+        for key in expected:
+            await manager.start_server(key)
+        refresh = manager.refresh_server
+    else:
+        manager = ExternalFederationManager(registry_store=store, transport_factory=factory)
+        await manager.start()
+        refresh = manager.refresh
+
+    async def rows() -> list[dict[str, Any]]:
+        if gateway:
+            return (await manager.list_runtime_servers())["servers"]
+        return await manager.list_servers()
+
+    catalog = CountingCatalog(manager._virtual_tools)
+    manager._virtual_tools = catalog
+    listing = asyncio.create_task(rows())
+    try:
+        await asyncio.wait_for(checking.wait(), timeout=5)
+        transports["server01"].tools = [ExternalToolDefinition(name="only")]
+        await asyncio.wait_for(refresh("server01"), timeout=5)
+    finally:
+        resume.set()
+    snapshot = await listing
+    assert [(r["id"], r["tool_count"], r["status"]) for r in snapshot] == [
+        (key, expected[key], "healthy") for key in sorted(expected)
+    ]
+    assert catalog.visits == 1000
+    assert (await rows())[1]["tool_count"] == 1
+
+    transports["server01"].fail_list = True
+    await refresh("server01")
+    failed = (await rows())[1]
+    assert (failed["tool_count"], failed["status"]) == (0, "degraded")
+    if gateway:
+        await manager.stop_all()
+        assert all(row["tool_count"] == 0 and row["status"] == "stopped" for row in await rows())
+    else:
+        await manager.stop()
+        assert await rows() == []

@@ -9,8 +9,10 @@ import os
 import subprocess  # nosec B404
 import sys
 from collections.abc import Mapping
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import mcp_unified.gateway.snapshots as snapshot_module
 import pytest
@@ -21,7 +23,10 @@ from mcp_unified.gateway.snapshots import (
     GatewayConfigSnapshotManagementError,
     GatewayConfigSnapshotManager,
 )
-from mcp_unified.profiles.defaults import GATEWAY_DEFAULT_ASSIGNMENT_ID
+from mcp_unified.profiles.defaults import (
+    GATEWAY_DEFAULT_ASSIGNMENT_ID,
+    load_gateway_default_assignment,
+)
 from mcp_unified.profiles.models import MCPProfile
 from mcp_unified.profiles.store import InMemoryProfileAssignmentStore, InMemoryProfileStore
 from mcp_unified.storage.models import (
@@ -107,6 +112,161 @@ async def test_export_snapshot_includes_expected_sections(tmp_path: Path) -> Non
             "grant-search"
         ]
         assert "workspace-assignment" not in json.dumps(payload)
+    finally:
+        await store.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("document", ["empty", "complete", "partial"])
+async def test_snapshot_reads_only_distinct_unresolved_references(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, document: str
+) -> None:
+    """Dry runs query only profiles and servers absent from the incoming document."""
+
+    store = SQLiteMCPStore(tmp_path / "gateway.db")
+    try:
+        for profile_id in ("reviewer", "unrelated"):
+            await store.upsert_profile(MCPProfile(id=profile_id, name=profile_id))
+        await store.upsert_server(_server())
+        await store.upsert_server(_server().model_copy(update={"id": "unrelated"}))
+        payload = {} if document == "empty" else _snapshot_payload()
+        if document == "partial":
+            payload["profiles"] = []
+            payload["external_servers"] = []
+            payload["credential_grants"].append({**payload["credential_grants"][0], "id": "another-grant"})
+
+        reads = {}
+        for method in ("list_profiles", "list_server_definitions", "get_profile", "get_server"):
+            reads[method] = AsyncMock(wraps=getattr(store, method))
+            monkeypatch.setattr(store, method, reads[method])
+
+        result = await _sqlite_snapshot_manager(store).import_snapshot(payload, dry_run=True)
+
+        assert result["ok"] is True
+        reads["list_profiles"].assert_not_awaited()
+        reads["list_server_definitions"].assert_not_awaited()
+        if document == "partial":
+            reads["get_profile"].assert_awaited_once_with("reviewer")
+            reads["get_server"].assert_awaited_once_with("search")
+        else:
+            reads["get_profile"].assert_not_awaited()
+            reads["get_server"].assert_not_awaited()
+    finally:
+        await store.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("missing", "message"),
+    [
+        ("profile", "Profile not found: reviewer"),
+        ("server", "External server not found: search"),
+        ("slot", "Credential grant references a missing external server slot"),
+    ],
+)
+async def test_partial_snapshot_reference_errors_precede_writes(tmp_path: Path, missing: str, message: str) -> None:
+    """A stored server cannot supply a missing slot on its incoming replacement."""
+
+    store = SQLiteMCPStore(tmp_path / "gateway.db")
+    try:
+        payload = _snapshot_payload()
+        payload["profiles"] = [{"id": "unrelated", "name": "Unrelated"}]
+        if missing != "profile":
+            await store.upsert_profile(MCPProfile(id="reviewer", name="Reviewer"))
+        if missing == "slot":
+            await store.upsert_server(_server())
+            payload["external_servers"][0]["credential_slots"] = []
+        else:
+            payload["external_servers"] = []
+
+        with pytest.raises(GatewayConfigSnapshotManagementError, match=message) as exc:
+            await _sqlite_snapshot_manager(store).import_snapshot(payload)
+
+        assert exc.value.reason_code == "config_snapshot_invalid_reference"
+        assert await store.get_profile("unrelated") is None
+        assert await store.list_assignments() == []
+        assert await store.list_grants() == []
+        if missing == "slot":
+            stored = await store.get_server("search")
+            assert stored is not None and stored.credential_slots == ["api_key"]
+    finally:
+        await store.aclose()
+
+
+@pytest.mark.asyncio
+async def test_legacy_default_round_trip_preserves_running_profile(tmp_path: Path) -> None:
+    """Only the exported copy of a historical assignment gets the canonical id."""
+
+    source = SQLiteMCPStore(tmp_path / "source.db")
+    target = SQLiteMCPStore(tmp_path / "target.db")
+    try:
+        await source.upsert_profile(MCPProfile(id="reviewer", name="Reviewer"))
+        legacy = ProfileAssignment(id="historical", profile_id="reviewer", is_default=True, binding={"mode": "review"})
+        await source.upsert_assignment(legacy)
+
+        exported = await _sqlite_snapshot_manager(source).export_snapshot()
+
+        expected = legacy.model_copy(update={"id": GATEWAY_DEFAULT_ASSIGNMENT_ID})
+        assert exported.default_assignment == expected
+        assert await source.list_assignments() == [legacy]
+        await _sqlite_snapshot_manager(target).import_snapshot(exported.model_dump(mode="json"))
+        assert await load_gateway_default_assignment(target) == expected
+    finally:
+        await source.aclose()
+        await target.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("legacy_id", "age", "expected_profile"),
+    [
+        ("older", -1, "canonical"),
+        ("newer", 1, "legacy"),
+        ("a-first", 0, "legacy"),
+        ("z-last", 0, "canonical"),
+    ],
+)
+async def test_export_uses_newest_then_lowest_global_default(legacy_id: str, age: int, expected_profile: str) -> None:
+    """The canonical id does not have priority over a runtime-selected assignment."""
+
+    assignments = InMemoryProfileAssignmentStore()
+    canonical = ProfileAssignment(id=GATEWAY_DEFAULT_ASSIGNMENT_ID, profile_id="canonical", is_default=True)
+    await assignments.upsert_assignment(canonical)
+    await assignments.upsert_assignment(
+        canonical.model_copy(
+            update={
+                "id": legacy_id,
+                "profile_id": "legacy",
+                "updated_at": canonical.updated_at + timedelta(seconds=age),
+            }
+        )
+    )
+    manager = GatewayConfigSnapshotManager(
+        profile_store=InMemoryProfileStore(),
+        assignment_store=assignments,
+        external_registry_store=_InMemoryExternalRegistryStore(),
+        credential_grant_store=_InMemoryCredentialGrantStore(),
+    )
+
+    exported = await manager.export_snapshot()
+
+    assert exported.default_assignment is not None
+    assert exported.default_assignment.profile_id == expected_profile
+    assert exported.default_assignment.id == GATEWAY_DEFAULT_ASSIGNMENT_ID
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("override", [{"enabled": False}, {"workspace_id": "team"}, {"principal_id": "user"}])
+async def test_export_omits_inactive_or_scoped_default(tmp_path: Path, override: dict[str, Any]) -> None:
+    """The canonical id alone does not make an assignment a global default."""
+
+    store = SQLiteMCPStore(tmp_path / "gateway.db")
+    try:
+        await store.upsert_profile(MCPProfile(id="reviewer", name="Reviewer"))
+        await store.upsert_assignment(
+            ProfileAssignment(id=GATEWAY_DEFAULT_ASSIGNMENT_ID, profile_id="reviewer", is_default=True, **override)
+        )
+        assert (await _sqlite_snapshot_manager(store).export_snapshot()).default_assignment is None
     finally:
         await store.aclose()
 

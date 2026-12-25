@@ -125,7 +125,7 @@ class DocumentGenerationStore:
 
     def document_count(self, conversation_id: str | None = None, kind: str | None = None) -> int:
         query = self._document_query("SELECT COUNT(*) AS total FROM generated_documents", conversation_id, kind)
-        return self._read(*query).fetchone()["total"]
+        return int(self._read(*query).fetchone()["total"])
 
     def document(self, document_id: int | str) -> dict | None:
         row = self._read(*self._scoped(_DOCUMENT_SELECT, id=document_id)).fetchone()
@@ -134,7 +134,7 @@ class DocumentGenerationStore:
     def delete(self, document_id: int | str) -> bool:
         with self.db.transaction(preserve_existing=True):
             query, params = self._scoped("DELETE FROM generated_documents", id=document_id)
-            return self.db.execute_query(query, params, log_params=False).rowcount > 0
+            return int(self.db.execute_query(query, params, log_params=False).rowcount) > 0
 
     def create_job(
         self, job_id: str, conversation_id: str | None, kind: str, provider: str, model: str, config: dict
@@ -156,6 +156,7 @@ class DocumentGenerationStore:
         return dict(row) if row else None
 
     def update_job(self, job_id: str, status: str, content: str | None, error: str | None) -> bool:
+        """Update only active jobs so the first terminal transition keeps its result."""
         updates, values = ["status = ?"], [status]
         if status == "in_progress":
             updates.append("started_at = CURRENT_TIMESTAMP")
@@ -169,18 +170,13 @@ class DocumentGenerationStore:
             values.append(error)
         # Assignment fragments are fixed above. Result values and the job identity remain parameters.
         statement = "UPDATE generation_jobs SET " + ", ".join(updates)  # nosec B608
-        query, params = self._scoped(statement, job_id=job_id)
+        query, params = self._scoped(statement, " AND status IN ('pending','in_progress')", job_id=job_id)
         with self.db.transaction(preserve_existing=True) as conn:
             return conn.execute(query, (*values, *params)).rowcount > 0
 
     def cancel_job(self, job_id: str) -> bool:
-        query = self._scoped(
-            "UPDATE generation_jobs SET status='cancelled', completed_at=CURRENT_TIMESTAMP",
-            " AND status IN ('pending','in_progress')",
-            job_id=job_id,
-        )
-        with self.db.transaction(preserve_existing=True) as conn:
-            return conn.execute(*query).rowcount > 0
+        """Compete with worker updates under the same active-state predicate."""
+        return self.update_job(job_id, "cancelled", None, None)
 
     def save_prompt_config(self, user: str, prompts: dict[str, str]) -> None:
         key = (

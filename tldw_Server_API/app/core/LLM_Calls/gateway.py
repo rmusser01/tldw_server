@@ -32,6 +32,7 @@ from tldw_Server_API.app.core.exceptions import (
     raise_detached_error,
 )
 from tldw_Server_API.app.core.LLM_Calls import adapter_registry as _adapter_registry
+from tldw_Server_API.app.core.LLM_Calls import bounded_daemon
 from tldw_Server_API.app.core.LLM_Calls.anthropic_model_ids import canonical_anthropic_model_id
 from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import (
     SYNC_ADAPTER_CALL_POOL,
@@ -93,6 +94,22 @@ _INLINE_MODEL_PROVIDER_NAMES = frozenset(
     for provider_name in _adapter_registry.ChatProviderRegistry.DEFAULT_ADAPTERS
 )
 _NAMESPACED_MODEL_PROVIDERS = {"openrouter", "huggingface", "novita", "poe", "together"}
+# Same budget as the Chat stream cleanup timeout; aclose() waits at most this long on an unstarted close.
+_EAGER_STREAM_CLOSE_TIMEOUT_SECONDS = 0.05
+# Mirrors the Chat module's non-critical stream exceptions without importing Chat.
+_EAGER_STREAM_CLOSE_NONCRITICAL_EXCEPTIONS = (
+    ChatAPIError,
+    OSError,
+    ValueError,
+    TypeError,
+    KeyError,
+    RuntimeError,
+    AttributeError,
+    ConnectionError,
+    TimeoutError,
+    asyncio.TimeoutError,
+    _json.JSONDecodeError,
+)
 
 
 def resolve_provider_api_key(
@@ -103,10 +120,10 @@ def resolve_provider_api_key(
 ) -> tuple[str | None, dict[str, Any]]:
     """
     Resolve a provider's API key: the LLM provider override store first, then env and config through
-    `config_llm_providers.get_api_keys()`. Returns `(normalized_key, debug_info)`.
+    `config_llm_providers.get_api_keys(provider=...)`. Returns `(normalized_key, debug_info)`.
     """
     # prefer_module_keys_in_tests is accepted for its existing callers and has no effect.
-    provider_key = (provider or "").strip().lower()
+    provider_key = canonical_provider_name(provider)
     debug_info: dict[str, Any] = {
         "provider": provider_key or provider,
         "selected_source": "missing",
@@ -117,7 +134,7 @@ def resolve_provider_api_key(
     }
 
     try:
-        dynamic_keys = config_llm_providers.get_api_keys() or {}
+        dynamic_keys = config_llm_providers.get_api_keys(provider=provider_key) or {}
     except _GATEWAY_NONCRITICAL_EXCEPTIONS as _err:
         # API key loading errors should be visible in production
         logger.warning("resolve_provider_api_key failed to load dynamic keys: {}", exception_summary(_err))
@@ -150,12 +167,8 @@ def resolve_provider_api_key(
         raw_value = override_value
         debug_info["selected_source"] = "override"
     elif raw_value is not None:
-        env_var = (
-            f"{provider_key.upper().replace('.', '_').replace('-', '_')}_API_KEY"
-            if provider_key
-            else None
-        )
-        debug_info["selected_source"] = "env" if env_var and os.getenv(env_var) is not None else "config"
+        env_names = config_llm_providers.PROVIDER_KEY_ENV_NAMES.get(provider_key, ())
+        debug_info["selected_source"] = "env" if any(name in os.environ for name in env_names) else "config"
 
     debug_info["raw_value_provided"] = raw_value is not None
     debug_info["raw_value_was_empty"] = isinstance(raw_value, str) and raw_value.strip() == ""
@@ -1054,15 +1067,47 @@ async def _map_async_stream_egress_errors(
                 await close()
 
 
+async def _close_unstarted_source_bounded(source: Any) -> None:
+    """Close an unstarted sync provider stream off-loop, waiting at most the bounded timeout."""
+    close_fn = getattr(source, "close", None)
+    if not callable(close_fn):
+        return
+    deadline = time.monotonic() + _EAGER_STREAM_CLOSE_TIMEOUT_SECONDS
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            logger.warning("Unstarted sync stream close skipped: daemon capacity remained exhausted")
+            return
+        try:
+            await bounded_daemon.await_bounded_daemon_with_timeout(
+                close_fn,
+                pool=bounded_daemon.STREAM_CLEANUP_DAEMON_POOL,
+                name="llm-gateway-eager-stream-admission-close",
+                timeout_seconds=remaining,
+                timeout_message="Unstarted sync stream close exceeded bounded timeout",
+            )
+            return
+        except DaemonCapacityError:
+            await asyncio.sleep(0)
+        except TimeoutError:
+            logger.debug("Unstarted sync stream close exceeded bounded timeout")
+            return
+        except _EAGER_STREAM_CLOSE_NONCRITICAL_EXCEPTIONS as close_error:
+            logger.debug(
+                "Unstarted sync stream close failed stream_type={} error_type={}",
+                type(source).__name__,
+                type(close_error).__name__,
+            )
+            return
+
+
 async def _bridge_eager_sync_stream(provider: str, source: Iterable[Any]) -> AsyncIterator[Any]:
     """Give the async caller ownership of an already-open synchronous provider stream."""
-    from tldw_Server_API.app.core.Chat.streaming_utils import close_unstarted_sync_stream_bounded
-
     async def owned() -> AsyncIterator[Any]:
         try:
             yield None
         except BaseException:
-            await close_unstarted_sync_stream_bounded(source)
+            await _close_unstarted_source_bounded(source)
             raise
         bridge = wrap_sync_stream(source)
         try:
