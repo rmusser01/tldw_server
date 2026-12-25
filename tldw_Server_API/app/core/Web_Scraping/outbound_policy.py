@@ -191,7 +191,10 @@ async def decide_web_outbound_policy(
     if not respect_robots:
         return _decision(True, mode=mode, reason="robots_skipped", stage=stage, source=source)
 
-    robots_filter = robots_filter or RobotsFilter(user_agent=user_agent or "*", credential_free=credential_free)
+    robots_filter = robots_filter or (
+        RobotsFilter(user_agent=user_agent or "*", credential_free=True)
+        if credential_free else RobotsFilter(user_agent=user_agent or "*")
+    )
     try:
         resolved_ips = getattr(raw, "resolved_ips", ())
         overrides: dict[str, Any] = {}

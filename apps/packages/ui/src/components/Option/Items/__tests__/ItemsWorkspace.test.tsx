@@ -385,6 +385,43 @@ describe("ItemsWorkspace", () => {
     expect(apiMock.getItems).toHaveBeenLastCalledWith(expect.objectContaining({ q: "shared" }))
   }, 15000)
 
+  it("refreshes confirmed restores when another status group cannot be restored", async () => {
+    apiMock.getItems.mockResolvedValue({
+      items: [
+        { id: "101", title: "First item", status: "reading", tags: [] },
+        { id: "202", title: "Second item", status: "saved", tags: [] }
+      ],
+      total: 2
+    })
+    apiMock.bulkUpdateItems
+      .mockResolvedValueOnce({
+        total: 2, succeeded: 2, failed: 0,
+        results: [{ item_id: "101", success: true }, { item_id: "202", success: true }]
+      })
+      .mockResolvedValueOnce({ total: 1, succeeded: 1, failed: 0, results: [{ item_id: "101", success: true }] })
+      .mockRejectedValueOnce(Object.assign(new Error("Private item failure"), { status: 429 }))
+    render(<ItemsWorkspace />)
+    expect(await screen.findByText("First item")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: /Select/i }))
+    fireEvent.click(screen.getByLabelText("Toggle selection for First item"))
+    fireEvent.click(screen.getByLabelText("Toggle selection for Second item"))
+    fireEvent.click(screen.getAllByRole("button", { name: /^Delete$/i })[0])
+    const deleteBody = await screen.findByText(/Selected items will be moved to archived/)
+    fireEvent.click(within(deleteBody.closest('[role="dialog"]') as HTMLElement).getByRole("button", { name: /^Delete$/i }))
+    await waitFor(() => expect(undoNotificationMock.showUndoNotification).toHaveBeenCalledOnce())
+    const { onUndo } = undoNotificationMock.showUndoNotification.mock.calls[0][0]
+    const loadsBeforeUndo = apiMock.getItems.mock.calls.length
+
+    await act(async () => {
+      await expect(onUndo()).rejects.toMatchObject({
+        partiallyRestored: true,
+        message: "Some items were restored. Could not confirm the rest. Wait a moment and try again."
+      })
+    })
+    expect(apiMock.getItems).toHaveBeenCalledTimes(loadsBeforeUndo + 1)
+  })
+
   it("supports deliberate hard delete as a secondary action", async () => {
     apiMock.bulkUpdateItems.mockResolvedValueOnce({
       total: 1,

@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Literal, Protocol
 
 from loguru import logger
 
-from ..runtime.controls import ParentControls, observe_physical
+from ..runtime.controls import Counter, ParentControls, observe_physical
 from ..runtime.controls import ParentStop as ParentStop
 from ..runtime.policy import OutboundPolicyChecker
 from ..runtime.requests import RuntimeRequestContext
@@ -134,12 +134,10 @@ class PreflightRuntimeControls:
             if limit is not None and current + amount > limit:
                 raise ProbeBudgetExhausted()
             if self.parent is not None:
-                reservation = self.parent.reserve(
-                    {"request": "network_requests", "browser": "browser_attempts", "active_probe": "active_probes"}[
-                        kind
-                    ],
-                    amount,
-                )
+                counters: dict[BudgetKind, Counter] = {
+                    "request": "network_requests", "browser": "browser_attempts", "active_probe": "active_probes"
+                }
+                reservation = self.parent.reserve(counters[kind], amount)
                 try:
                     reservation.commit()
                 finally:

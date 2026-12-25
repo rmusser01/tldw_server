@@ -17,6 +17,31 @@ ServiceStarter = Callable[[], Awaitable[Any]]
 ServiceStopper = Callable[[], Awaitable[None]]
 
 
+async def wait_for_started_task_or_stop(task: Any, stop_event: asyncio.Event) -> None:
+    """Surface child exits while preserving event-only ownership of opaque handles."""
+
+    if not asyncio.isfuture(task):
+        await stop_event.wait()
+        return
+
+    # Do not give a newly scheduled child a turn when shutdown was already requested.
+    if stop_event.is_set() and not task.done():
+        return
+
+    stop_waiter = asyncio.create_task(stop_event.wait())
+    try:
+        done, _ = await asyncio.wait((task, stop_waiter), return_when=asyncio.FIRST_COMPLETED)
+        # When both are ready, observe the child before shutdown cleanup can hide its failure.
+        if task in done:
+            task.result()
+        else:
+            stop_waiter.result()
+    finally:
+        if not stop_waiter.done():
+            stop_waiter.cancel()
+            await asyncio.gather(stop_waiter, return_exceptions=True)
+
+
 async def run_started_task_until_stop(
     stop_event: Any,
     *,
@@ -30,19 +55,18 @@ async def run_started_task_until_stop(
     if task is None:
         return
     try:
-        await stop_event.wait()
+        await wait_for_started_task_or_stop(task, stop_event)
     finally:
         if stopper is not None:
             try:
                 await asyncio.wait_for(stopper(task), timeout=timeout_sec)
             except (asyncio.TimeoutError,) + LIFECYCLE_GUARD_EXCEPTIONS as exc:
                 logger.debug(
-                    "Lifecycle startup adapter stopper cleanup fell back to task "
-                    "cancellation after {}",
+                    "Lifecycle startup adapter stopper cleanup fell back to task cancellation after {}",
                     type(exc).__name__,
                 )
                 await cancel_started_task(task, timeout_sec=timeout_sec)
-        else:
+        elif not asyncio.isfuture(task) or not task.done():
             await cancel_started_task(task, timeout_sec=timeout_sec)
 
 

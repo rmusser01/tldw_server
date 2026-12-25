@@ -35,7 +35,7 @@ def test_resolve_slide_asset_reads_output_artifact_bytes(tmp_path, monkeypatch):
         resolve_output_storage_path=lambda path_value: str(path_value),
     )
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.Slides.slides_assets._resolve_output_path_for_user",
+        "tldw_Server_API.app.services.outputs_service._resolve_output_path_for_user",
         lambda user_id, path_value: file_path,
     )
 
@@ -69,7 +69,7 @@ def test_resolve_slide_asset_rejects_oversized_files_before_read(tmp_path, monke
         resolve_output_storage_path=lambda path_value: str(path_value),
     )
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.Slides.slides_assets._resolve_output_path_for_user",
+        "tldw_Server_API.app.services.outputs_service._resolve_output_path_for_user",
         lambda user_id, path_value: file_path,
     )
     monkeypatch.setattr(
@@ -105,7 +105,7 @@ def test_resolve_slide_asset_enforces_default_size_limit_before_read(tmp_path, m
         resolve_output_storage_path=lambda path_value: str(path_value),
     )
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.Slides.slides_assets._resolve_output_path_for_user",
+        "tldw_Server_API.app.services.outputs_service._resolve_output_path_for_user",
         lambda user_id, path_value: file_path,
     )
     monkeypatch.setattr(

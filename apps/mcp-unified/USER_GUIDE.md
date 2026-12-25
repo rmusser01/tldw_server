@@ -106,6 +106,17 @@ mcp-unified-smoke --help
 mcp-unified-smoke inprocess --json-report -
 ```
 
+The HTTP smoke client checks the decoded response size as chunks arrive.
+The default limit is 1 MiB. An oversized JSON-RPC response fails with
+`response_too_large`. The client closes HTTP error responses before retrying
+eligible requests.
+
+The optional real LLM step in `--scenario real-world` expects a nonblank
+string in `choices[0].message.content`. Invalid JSON or an unusable first
+choice fails the step and the report with `real_llm_invalid_response`.
+A successful step reports completion metadata only. Without provider
+configuration the step is skipped, including in strict mode.
+
 ### Embed The Strict Stdio Server
 
 The public `mcp_unified.gateway` API supports these exact protocol profiles:
@@ -199,6 +210,12 @@ Example `gateway.json`:
 }
 ```
 
+On first startup the gateway creates an editable copy of the preset in SQLite.
+Later starts reuse that copy and preserve your edits, even after a bundled
+preset update. If an unrelated profile already uses the same ID, startup
+reports a conflict. To select an existing profile directly, use
+`default_profile_id` and remove `default_preset_id`.
+
 Validate it:
 
 ```bash
@@ -210,6 +227,24 @@ You can also set a default config path:
 ```bash
 export MCP_UNIFIED_GATEWAY_CONFIG=./gateway.json
 ```
+
+### Gateway store lifetime
+
+For an embedded gateway, create one bootstrap per application. Pass it to
+`create_gateway_app` and enable ASGI lifespan handling so the gateway can close
+its SQLite stores after external transports stop.
+
+```python
+bootstrap = await bootstrap_profile_gateway_from_config(backend, config)
+app = create_gateway_app(bootstrap.runtime, profile_bootstrap=bootstrap)
+```
+
+The bootstrap owns the profile, policy grant and reporting stores it creates.
+A profile store shared with the external registry closes once. You retain
+ownership of any stores you supply. If you use the bootstrap directly or mount
+`create_gateway_router` in another app, call `await bootstrap.aclose()` in
+your own shutdown or `finally` block. Synchronous callers can use
+`bootstrap.close()`. Both methods are safe to call again.
 
 ## 3. Work With Profiles
 
@@ -250,6 +285,11 @@ Show the current default:
 mcp-unified-gateway get-default-profile \
   --config ./gateway.json
 ```
+
+An explicit profile takes precedence. Otherwise, the gateway uses the most
+recently updated enabled default with no principal or workspace. When two
+updates represent the same instant, the lower assignment ID in alphabetical
+order wins. If no assignment qualifies, the configured fallback applies.
 
 ### Know Which Tools Are Available
 
@@ -365,6 +405,21 @@ recommended, then check `policy_document.allowed_tools`, path grants, external
 server registration, credential grants, and approval/session state. Use
 `patch-profile` for small policy updates after creation.
 
+### Concurrent gateway edits
+
+A PATCH to a profile, credential grant, or external server applies only to the
+document the gateway read and validated. If another edit wins, HTTP 409 with
+`profile_patch_conflict`, `credential_grant_patch_conflict`, or
+`external_server_patch_conflict` means the gateway did not apply your change.
+Reload the resource and review the current values before retrying your patch.
+A retry runs validation and any applicable governance checks again. A deleted
+resource stays deleted.
+
+Injected management stores must accept the keyword-only `expected` document
+on `upsert_profile`, `upsert_grant`, and `update_server` where implemented.
+When supplied, compare and update atomically and raise `GatewayPatchConflictError`
+if the expected revision has changed. Never insert a missing row in this mode.
+
 ### Profile Tooling Discovery
 
 `list-presets` includes compact tooling discovery metadata for role presets.
@@ -411,6 +466,18 @@ Use `fs.read` as the canonical file-inspection tool. It returns bounded UTF-8
 content plus file size, newline style, SHA-256 when available, truncation state,
 and a short-lived read receipt for complete hashed reads when the filesystem
 module has a stable `read_receipt_secret` configured.
+
+`start_line` is one-based. The `max_bytes` budget starts at that line and
+counts UTF-8 source bytes, including line endings. Optional line numbers
+are display labels and do not count toward `bytes_read`. The module setting
+`read_scan_max_bytes` limits how many bytes the reader can skip (10,000,000
+by default). If the scan reaches that limit before finding the requested
+line, the result is empty with `truncated: true` and
+`truncation_reason: "read_scan_max_bytes"`.
+
+A window starting after line 1 can reach EOF with `truncated: false`. Its
+SHA-256, when available, still identifies the whole file. Only reads from
+line 1 through EOF qualify for a read receipt.
 
 For Jupyter notebooks, use `notebook.read` instead of `fs.read` when the caller
 needs notebook structure rather than raw JSON. It returns notebook metadata,
@@ -828,6 +895,12 @@ Create `search-server.json`:
 }
 ```
 
+For stdio, the first entry in `command` names the executable and must be
+nonblank after trimming. Each later entry is one argument. The registry,
+snapshot export, and launcher preserve empty strings and surrounding spaces.
+For example, `["search-server", "--label", "", "--query", " two words "]`
+passes an empty label and a query with a space on each end.
+
 Add it to the registry:
 
 ```bash
@@ -936,6 +1009,14 @@ mcp-unified-gateway export-config \
   --config ./gateway.json
 ```
 
+Both `export-config` and `tool-events export` write to stdout when you omit
+`--output`. For a file export, choose a writable destination directory with
+space for a complete second copy. The CLI stages the output privately in this
+directory, flushes it and atomically replaces the destination. A failed write
+or replacement leaves the previous file intact. New files use the process
+umask. Replacing an existing file preserves its permission bits and, on POSIX,
+its owner and group. A symbolic link continues to point to its updated target.
+
 Validate an import without writing:
 
 ```bash
@@ -953,8 +1034,18 @@ mcp-unified-gateway import-config \
   --config ./gateway.json
 ```
 
-Snapshots preserve profile, assignment, external server, and credential grant
-metadata. They do not store secret values.
+Snapshots preserve profiles, the effective global default, external servers,
+and credential grant metadata. They do not store secret values.
+
+Export uses the same enabled global default as the running gateway. The most
+recently updated assignment wins, with the lowest ID breaking ties. Export
+writes a copy under the required snapshot ID `gateway-default` and leaves the
+stored ID unchanged. If no global default is active, the exported
+`default_assignment` is null.
+
+Import checks references before writing. A profile or server in the snapshot
+takes precedence over the stored version. Both dry runs and imports look up
+only referenced profiles and servers missing from the snapshot, once per ID.
 
 ## 7. Use Remote Runtime Commands
 
@@ -1010,6 +1101,12 @@ does not accept the secret value as a command-line argument.
 Tool-use reporting is an optional metadata-only event stream for understanding
 how profiles, modes, models, and tool prompt ids are used. It is intended for
 operational review, prompt iteration, and later evaluator-labeled task outcomes.
+
+A returned MCP tool result with `isError: true` counts as an executed error
+with reason `tool_result_error`. For example, one success and one returned
+tool error give a success rate of 0.5. The caller receives the original result.
+The event omits the response body. Baseline and artifact smoke checks also fail
+the affected step with `tool_result_error`.
 
 Reporting is disabled by default. Enable it in the gateway config with a
 persistent SQLite event store:

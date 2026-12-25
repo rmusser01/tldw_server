@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 from loguru import logger
 
 from tldw_Server_API.app.core.exceptions import EgressPolicyError
+from tldw_Server_API.app.core.Web_Scraping.url_utils import url_path_extension, without_default_port
 
 from .robots import RobotsCache, RobotsDocument, RobotsKey, RobotsPage, current_robots_page, robots_url
 
@@ -67,7 +68,8 @@ class DomainFilter(URLFilter):
 
     def _host(self, url: str) -> str:
         try:
-            return urlparse(url).netloc.lower()
+            parsed = urlparse(url)
+            return without_default_port(parsed.scheme, parsed.netloc.lower())
         except (TypeError, ValueError):
             return ""
 
@@ -114,28 +116,8 @@ class ContentTypeFilter(URLFilter):
     # Extensions commonly used for HTML-like dynamic pages that we allow
     _ALLOW_EXT = {"", "html", "htm", "xhtml", "php", "asp", "aspx", "phtml"}
 
-    @staticmethod
-    def _ext(url: str) -> str:
-        try:
-            path = urlparse(url).path
-            if not path:
-                return ""
-            dot = path.rfind(".")
-            if dot == -1:
-                return ""
-            # stop at non-alnum chars
-            end = len(path)
-            for i in range(dot + 1, len(path)):
-                c = path[i]
-                if not c.isalnum():
-                    end = i
-                    break
-            return path[dot + 1:end].lower()
-        except (TypeError, ValueError):
-            return ""
-
     def apply(self, url: str) -> bool:
-        ext = self._ext(url)
+        ext = url_path_extension(url)
         if ext in self._REJECT_EXT:
             return False
         # Allow empty/no extension and known HTML-like extensions

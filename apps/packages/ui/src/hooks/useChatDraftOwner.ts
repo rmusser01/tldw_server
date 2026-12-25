@@ -13,6 +13,7 @@ import { safeStorageSerde } from "@/utils/safe-storage"
 type DraftOwner = { key: string; serverScopeKey: string; requestScope: ServicePromptScope }
 
 type OwnerOptions = {
+  enabled?: boolean
   clearComposer?: (source?: Event) => void
   onAccountChange?: (invalidated: boolean, source?: Event) => void
   onInitialOwner?: () => void
@@ -21,7 +22,7 @@ type OwnerOptions = {
 
 /** Keep a mounted view and its pending storage work bound to a verified account. */
 export const useVerifiedChatOwner = ({
-  clearComposer, onAccountChange, onInitialOwner, verifyBrowserPrincipal = false
+  clearComposer, onAccountChange, onInitialOwner, verifyBrowserPrincipal = false, enabled = true
 }: OwnerOptions) => {
   const [owner, setOwner] = React.useState<DraftOwner | null>(null)
   const currentOwner = React.useRef<DraftOwner | null>(null)
@@ -38,6 +39,7 @@ export const useVerifiedChatOwner = ({
   React.useLayoutEffect(() => { clearRef.current = clearComposer }, [clearComposer])
 
   React.useEffect(() => {
+    if (!enabled) return
     let generation = 0
     let mounted = true
     const clear = (source?: Event) => {
@@ -103,7 +105,7 @@ export const useVerifiedChatOwner = ({
       window.removeEventListener("focus", revalidate)
       window.removeEventListener("pageshow", revalidate)
     }
-  }, [verifyBrowserPrincipal])
+  }, [enabled, verifyBrowserPrincipal])
 
   const isCurrent = React.useCallback(
     () => owner !== null && currentOwner.current === owner,

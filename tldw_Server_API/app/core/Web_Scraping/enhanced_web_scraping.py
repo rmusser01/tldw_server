@@ -116,7 +116,12 @@ from tldw_Server_API.app.core.Web_Scraping.scoring import (
 from tldw_Server_API.app.core.Web_Scraping.scoring import (
     PathDepthScorer as PathDepthScorer,
 )
-from tldw_Server_API.app.core.Web_Scraping.scraper_router import DEFAULT_HANDLER, ScraperRouter
+from tldw_Server_API.app.core.Web_Scraping.scraper_router import (
+    DEFAULT_HANDLER,
+    ScrapePlan,
+    ScraperRouter,
+    resolve_yaml_plan,
+)
 from tldw_Server_API.app.core.Web_Scraping.summary_execution import record_web_summary, run_web_summary
 from tldw_Server_API.app.core.Web_Scraping.ua_profiles import build_browser_headers, profile_to_impersonate
 from tldw_Server_API.app.core.Web_Scraping.url_utils import normalize_for_crawl as normalize_for_crawl
@@ -259,7 +264,7 @@ from .jobs.models import JobPriority, ScrapingJob
 from .jobs.models import JobStatus as JobStatus
 from .jobs.queue import ProcessLocalJobQueue
 from .orchestration.crawl import execute_crawl
-from .runtime.controls import PhysicalWork, WorkHandle, owned_to_thread, physical_work
+from .runtime.controls import PhysicalWork, WorkHandle, observe_physical, owned_to_thread, physical_work
 
 _WEB_SCRAPING_DEPRECATION_WARNED = False
 
@@ -695,7 +700,7 @@ class ScrapingJobQueue(ProcessLocalJobQueue):
                 await limiter.acquire()
                 parent.check()
                 handle = execute(payload, parent)
-                physical_work.get().observe(handle.drained)
+                observe_physical(handle.drained)
                 try:
                     return await asyncio.shield(handle.result)
                 except BaseException:
@@ -919,16 +924,20 @@ class EnhancedWebScraper:
 
     def _resolve_scrape_plan(
         self, url: str, *, configuration: Mapping[str, Any] | None = None
-    ) -> tuple[dict[str, Any], str, str]:
+    ) -> tuple[ScrapePlan, str, str]:
         ws_cfg = (self.config if configuration is None else configuration) or {}
         rules_path = ws_cfg.get("custom_scrapers_yaml_path", _default_rules_path())
-        rules = ScraperRouter.load_rules_from_yaml(rules_path)
         ua_mode = str(ws_cfg.get("web_scraper_ua_mode", "fixed") or "fixed")
         respect_robots_default = ws_cfg.get("web_scraper_respect_robots", True)
         if isinstance(respect_robots_default, str):
             respect_robots_default = is_truthy(respect_robots_default)
-        router = ScraperRouter(rules, ua_mode=ua_mode, default_respect_robots=bool(respect_robots_default))
-        plan = router.resolve(url)
+        plan = resolve_yaml_plan(
+            ScraperRouter,
+            url,
+            rules_path,
+            ua_mode=ua_mode,
+            default_respect_robots=bool(respect_robots_default),
+        )
 
         backend_choice = str(getattr(plan, "backend", "auto") or "auto").lower().strip()
         if backend_choice not in {"auto", "curl", "httpx", "playwright"}:
@@ -1218,14 +1227,15 @@ class EnhancedWebScraper:
             options = preflight_facade.PreflightOptions.from_mapping(self.config or {})
             with robots_page():
                 try:
-                    target = await preflight_facade.evaluate_target(
-                        url,
-                        respect_robots=bool(getattr(plan, "respect_robots", True)),
-                        user_agent=headers.get("User-Agent", DEFAULT_USER_AGENT),
-                        request_context=RuntimeRequestContext(source="enhanced_scrape", stage="pre_fetch"),
-                        config={"web_scraper": self.config or {}},
-                        policy_checker=_ENHANCED_POLICY_CHECKER,
-                    )
+                    async with preflight_facade.policy_deadline(options) as deadline:
+                        target = await preflight_facade.evaluate_target(
+                            url,
+                            respect_robots=bool(getattr(plan, "respect_robots", True)),
+                            user_agent=headers.get("User-Agent", DEFAULT_USER_AGENT),
+                            request_context=RuntimeRequestContext(source="enhanced_scrape", stage="pre_fetch"),
+                            config={"web_scraper": self.config or {}},
+                            policy_checker=_ENHANCED_POLICY_CHECKER,
+                        )
                 except asyncio.CancelledError:
                     raise
                 except _WEBSCRAPE_NONCRITICAL_EXCEPTIONS:
@@ -1247,6 +1257,7 @@ class EnhancedWebScraper:
                         target,
                         options,
                         policy_checker=_ENHANCED_POLICY_CHECKER,
+                        deadline=deadline,
                     )
                     preflight_result = await preflight_facade.run_preflight(target, options, context)
             backend_setting = str(getattr(plan, "backend", "auto") or "auto").lower().strip()
@@ -1887,7 +1898,7 @@ class EnhancedWebScraper:
                 transform=self._apply_dedup,
                 method_intent=method,
             )
-            physical_work.get().observe(handle.drained)
+            observe_physical(handle.drained)
             handle.result.add_done_callback(lambda done: None if done.cancelled() else done.exception())
             try:
                 await asyncio.wait({handle.result})
@@ -1982,7 +1993,9 @@ class EnhancedWebScraper:
             )
         finally:
             # Only admitted handles retain private capabilities through actual drain.
-            self = urls = options = metadata = stored = job = None
+            metadata = {}
+            stored = {}
+            del self, urls, options, job
 
     async def scrape_multiple(
         self,
@@ -2107,8 +2120,8 @@ class EnhancedWebScraper:
                 page_dependencies=self._controlled_dependencies,
             )
         except asyncio.CancelledError as error:
-            report = getattr(error, "report", None)
-            updates = {"crawl_outcome": public_crawl_outcome(report.outcome)} if report is not None else {}
+            cancelled_report = getattr(error, "report", None)
+            updates = {"crawl_outcome": public_crawl_outcome(cancelled_report.outcome)} if cancelled_report is not None else {}
             self._set_progress(task_id, status="cancelled", **updates)
             raise
         self._set_progress(task_id, status=report.outcome.state, crawl_outcome=public_crawl_outcome(report.outcome))

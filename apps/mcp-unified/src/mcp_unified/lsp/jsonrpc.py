@@ -357,7 +357,7 @@ async def _read_lsp_payload(
     reader: asyncio.StreamReader,
     *,
     max_content_length: int = _MAX_CONTENT_LENGTH_BYTES,
-) -> JsonRpcPayload | None:
+) -> object:
     try:
         header_bytes = await reader.readuntil(b"\r\n\r\n")
     except asyncio.LimitOverrunError as exc:
