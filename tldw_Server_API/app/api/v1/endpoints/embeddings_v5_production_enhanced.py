@@ -1216,7 +1216,14 @@ async def requeue_dlq_bulk(
                 endpoint="/api/v1/embeddings/dlq/requeue/bulk",
                 method="POST",
             )
-            counts = {"success": 0, "not_found": 0, "blocked": 0, "error": 0, "conflict": 0}
+            counts = {
+                "success": 0,
+                "not_found": 0,
+                "blocked": 0,
+                "error": 0,
+                "conflict": 0,
+                "invalid_override": 0,
+            }
             for r in results:
                 st = str(r.get("status", "success"))
                 if st.startswith("blocked"):

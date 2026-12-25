@@ -91,7 +91,7 @@ async def _orchestrator_depth_and_age(client: aioredis.Redis) -> tuple[int, floa
             if items:
                 raw_id = items[0][0]
                 first_id = (
-                    raw_id.decode("utf-8", errors="ignore")
+                    raw_id.decode("ascii")
                     if isinstance(raw_id, (bytes, bytearray))
                     else str(raw_id)
                 )

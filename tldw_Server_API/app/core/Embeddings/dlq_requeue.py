@@ -272,8 +272,8 @@ async def requeue(
                 ),
                 notify_stream=live,
             )
-        except ValueError:
-            if invalid_override:
+        except ValueError as exc:
+            if invalid_override and "Missing live fields" in str(exc):
                 return Outcome("invalid_override")
             raise
     else:

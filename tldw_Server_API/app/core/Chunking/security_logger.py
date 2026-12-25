@@ -77,6 +77,7 @@ class _FallbackRotatingSink:
     """Fallback isolated file sink used if private loguru._logger internals are unavailable."""
 
     def __init__(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
         self._handler = logging.handlers.RotatingFileHandler(
             path, maxBytes=100 * 1024 * 1024, backupCount=5, encoding="utf-8"
         )
@@ -99,7 +100,7 @@ class _FallbackRotatingSink:
             exc_info=None,
         )
         record.event_type = getattr(self, "_fields", {}).get("event_type", "unknown")
-        self._handler.emit(record)
+        self._handler.handle(record)
 
     def remove(self) -> None:
         self._handler.close()

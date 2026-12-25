@@ -22,7 +22,10 @@ from typing import Any, Callable, Optional, overload
 from loguru import logger
 
 from tldw_Server_API.app.core.Embeddings.metrics_integration import get_metrics
-from tldw_Server_API.app.core.Infrastructure.redis_factory import create_sync_redis_client
+from tldw_Server_API.app.core.Infrastructure.redis_factory import (
+    InMemorySyncRedis,
+    create_sync_redis_client,
+)
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
 
 _REDIS_ERRORS: tuple[type[Exception], ...]
@@ -716,11 +719,11 @@ class L3RemoteCache:
         full_key = f"{self.key_prefix}{key}"
 
         try:
-            payload = pickle.dumps(value)
             now = time.time()
             lifetime = _lifetime(now, self.default_ttl if ttl is None else ttl, expires_at)
             if lifetime <= 0:
                 return False
+            payload = pickle.dumps(value)
             data = f"emb1:{now + lifetime}:".encode("ascii") + payload
             encoded = base64.b64encode(data).decode("ascii") if getattr(self.redis_client, "_tldw_is_stub", False) else data
             with self._write_lock:
@@ -770,7 +773,11 @@ return order
             return
         index = f"{self.key_prefix}__writes"
         sequence = f"{self.key_prefix}__sequence"
-        if hasattr(client, "eval") and not getattr(client, "_tldw_is_stub", False):
+        if (
+            hasattr(client, "eval")
+            and not getattr(client, "_tldw_is_stub", False)
+            and not isinstance(client, InMemorySyncRedis)
+        ):
             client.eval(self._TRIM_LUA, 2, index, sequence, full_key, limit, self.default_ttl)
             return
         order = client.incr(sequence)
@@ -1000,9 +1007,10 @@ class MultiTierCache:
         if self.l3.enabled and self.l3.redis_client is not None:
             full_key = f"{self.l3.key_prefix}{key}"
             try:
-                self.l3.redis_client.delete(full_key)
-                if hasattr(self.l3.redis_client, "zrem"):
-                    self.l3.redis_client.zrem(f"{self.l3.key_prefix}__writes", full_key)
+                with self.l3._write_lock:
+                    self.l3.redis_client.delete(full_key)
+                    if self.l3.max_entries is not None and hasattr(self.l3.redis_client, "zrem"):
+                        self.l3.redis_client.zrem(f"{self.l3.key_prefix}__writes", full_key)
             except _CACHE_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Failed to delete L3 cache key: key={full_key}, error={e}")
                 try:

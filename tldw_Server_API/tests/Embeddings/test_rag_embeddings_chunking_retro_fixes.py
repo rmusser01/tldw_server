@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
-import asyncio
+import base64
+import builtins
+import concurrent.futures
 import gc
+import pickle
 import re
 import time
 from pathlib import Path
@@ -11,19 +14,23 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import HTTPException
 
 from tldw_Server_API.app.api.v1.API_Deps import backpressure
+from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as emb_ep
 from tldw_Server_API.app.core.Chunking.regex_safety import SearchRule
 from tldw_Server_API.app.core.Chunking.security_logger import SecurityEventType, SecurityLogger
-from tldw_Server_API.app.core.Embeddings import dlq_requeue, hyde
+from tldw_Server_API.app.core.Embeddings import dlq_requeue, hyde, multi_tier_cache
 from tldw_Server_API.app.core.Embeddings.multi_tier_cache import (
     L1MemoryCache,
     L2DiskCache,
-    L3RemoteCache,
     MultiTierCache,
     get_multi_tier_cache,
 )
-from tldw_Server_API.app.core.Infrastructure.redis_factory import InMemoryAsyncRedis
+from tldw_Server_API.app.core.Infrastructure.redis_factory import (
+    InMemoryAsyncRedis,
+    InMemorySyncRedis,
+)
 from tldw_Server_API.app.core.RAG.rag_service.evidence_accumulator import EvidenceAccumulator
 from tldw_Server_API.app.core.RAG.rag_service.types import Document
 
@@ -31,8 +38,10 @@ pytestmark = pytest.mark.unit
 
 
 @pytest.mark.asyncio
-async def test_evidence_accumulator_preserves_initial_docs_on_zero_budget_and_keeps_sufficient() -> None:
-    """#4927: Zero budget keeps initial_results up to max_docs_total, and sufficient result is not clobbered."""
+async def test_evidence_accumulator_preserves_initial_docs_and_stop_reason_deterministically(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#4927: Zero budget keeps initial_results; sufficient result survives clock expiry; mid-round cap records stop_reason."""
     doc_a = Document(id="a", content="alpha", metadata={})
     doc_b = Document(id="b", content="beta", metadata={})
     acc = EvidenceAccumulator(max_docs_total=5)
@@ -43,23 +52,49 @@ async def test_evidence_accumulator_preserves_initial_docs_on_zero_budget_and_ke
     assert res_zero.metadata["stop_reason"] == "time_budget"
     acc._assess_evidence.assert_not_awaited()
 
-    # Assessment completes with is_sufficient=True right as deadline expires -> must stay sufficient.
-    async def slow_sufficient(_query: str, _docs: list[Document]) -> tuple[bool, str, list[str]]:
-        await asyncio.sleep(0.03)
-        return True, "complete", []
+    # Deterministic clock that expires right as _assess_evidence returns is_sufficient=True.
+    now = [100.0]
 
-    acc2 = EvidenceAccumulator(max_docs_total=5)
-    acc2._assess_evidence = slow_sufficient
-    res_ok = await acc2.accumulate("q", [doc_a], AsyncMock(), time_budget_sec=0.05)
-    assert res_ok.is_sufficient is True
-    assert res_ok.sufficiency_reason == "complete"
-    assert "stop_reason" not in res_ok.metadata
+    class FakeLoop:
+        def time(self) -> float:
+            return now[0]
+
+    fake_loop = FakeLoop()
+    import asyncio
+
+    real_get_loop = asyncio.get_running_loop
+    monkeypatch.setattr(asyncio, "get_running_loop", lambda: fake_loop)
+    try:
+        async def expire_during_assess(_query: str, _docs: list[Document]) -> tuple[bool, str, list[str]]:
+            now[0] = 105.0  # past deadline (100.0 + 1.0)
+            return True, "complete", []
+
+        acc2 = EvidenceAccumulator(max_docs_total=5)
+        acc2._assess_evidence = expire_during_assess
+        res_ok = await acc2.accumulate("q", [doc_a], AsyncMock(), time_budget_sec=1.0)
+        assert res_ok.is_sufficient is True
+        assert res_ok.sufficiency_reason == "complete"
+        assert "stop_reason" not in res_ok.metadata
+    finally:
+        monkeypatch.setattr(asyncio, "get_running_loop", real_get_loop)
+
+    # Mid-round max_docs_total hit with min_docs_per_round=3 and 1 gap query must still record stop_reason.
+    doc_c = Document(id="c", content="gamma", metadata={})
+    acc3 = EvidenceAccumulator(max_rounds=2, max_docs_total=2, min_docs_per_round=3)
+    acc3._assess_evidence = AsyncMock(return_value=(False, "need more", ["gap 1"]))
+    res_capped = await acc3.accumulate(
+        "q",
+        [doc_a],
+        AsyncMock(return_value=[doc_b, doc_c]),
+        time_budget_sec=10.0,
+    )
+    assert [d.id for d in res_capped.documents] == ["a", "b"]
+    assert res_capped.metadata["stop_reason"] == "max_docs_total"
+    assert res_capped.sufficiency_reason == "Document limit reached"
 
 
 @pytest.mark.asyncio
-async def test_run_evidence_accumulation_pipeline_preserves_documents_and_propagates_stop_reason(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_run_evidence_accumulation_pipeline_preserves_documents_and_propagates_stop_reason() -> None:
     """#4927: Pipeline-level run_evidence_accumulation preserves initial documents & propagates stop_reason."""
     from tldw_Server_API.app.core.RAG.rag_service.pipeline import processing
 
@@ -90,8 +125,10 @@ async def test_run_evidence_accumulation_pipeline_preserves_documents_and_propag
 
 
 @pytest.mark.asyncio
-async def test_dlq_requeue_invalid_override_returns_clean_outcome_not_500() -> None:
-    """#4915: Altered root_job_uuid/user_id overrides return conflict/blocked/invalid_override instead of ValueError."""
+async def test_dlq_requeue_invalid_override_and_endpoint_and_non_stub_redis(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#4915: Altered overrides map cleanly across stub Redis, real Redis eval errors, and HTTP/bulk endpoints."""
     client = InMemoryAsyncRedis()
     source = "embeddings:chunking:dlq"
     live = "embeddings:chunking"
@@ -108,7 +145,6 @@ async def test_dlq_requeue_invalid_override_returns_clean_outcome_not_500() -> N
             "media_id": "1",
         },
     )
-    # Quarantined entry with altered user_id should return blocked:quarantined rather than raising ValueError.
     blocked = await dlq_requeue.requeue(
         client,
         source=source,
@@ -122,7 +158,22 @@ async def test_dlq_requeue_invalid_override_returns_clean_outcome_not_500() -> N
     )
     assert blocked.status == "blocked:quarantined"
 
-    # Approved entry with altered user_id returns invalid_override (mapped to 400 by endpoint).
+    # Corrupt sidecar (hash missing "state") on InMemoryAsyncRedis must still raise ValueError.
+    await client.hset(f"dlqstate:{source}:{entry_id}", mapping={"other": "corrupt"})
+    with pytest.raises(ValueError, match="Invalid quarantine state"):
+        await dlq_requeue.requeue(
+            client,
+            source=source,
+            live=live,
+            sidecar=f"dlqstate:{source}:{entry_id}",
+            entry_id=entry_id,
+            stage="chunking",
+            remove=False,
+            overrides={"user_id": "999"},
+            bulk=False,
+        )
+
+    # Approved entry with altered user_id returns invalid_override.
     await client.hset(f"dlqstate:{source}:{entry_id}", mapping={"state": "approved_for_requeue"})
     invalid = await dlq_requeue.requeue(
         client,
@@ -138,12 +189,86 @@ async def test_dlq_requeue_invalid_override_returns_clean_outcome_not_500() -> N
     assert invalid.status == "invalid_override"
     assert "redis.acl_check_cmd" in dlq_requeue._PUBLISH.split("local function cleanup()", 1)[1].split("end", 1)[0]
 
+    # Non-stub Redis raising ResponseError("Missing live fields") maps to invalid_override.
+    class FakeNonStubRedis:
+        async def xrange(self, _source: str, min: str, max: str, count: int = 1):
+            return [
+                (
+                    entry_id,
+                    {
+                        "job_id": "j1",
+                        "user_id": "10",
+                        "root_job_uuid": "root-1",
+                        "failed_stage": "chunking",
+                        "error": "boom",
+                        "embedding_failure_token": "tok-1",
+                        "media_id": "1",
+                    },
+                )
+            ]
+
+        async def eval(self, *_args, **_kwargs):
+            raise RuntimeError("Missing live fields")
+
+    non_stub_out = await dlq_requeue.requeue(
+        FakeNonStubRedis(),
+        source=source,
+        live=live,
+        sidecar=f"dlqstate:{source}:{entry_id}",
+        entry_id=entry_id,
+        stage="chunking",
+        remove=False,
+        overrides={"user_id": "999"},
+        bulk=False,
+    )
+    assert non_stub_out.status == "invalid_override"
+
+    # Endpoint mapping: invalid_override -> HTTP 400, conflict -> HTTP 409, bulk audit counts invalid_override.
+    monkeypatch.setattr(emb_ep._requests, "_get_redis_client", AsyncMock(return_value=client))
+    admin_user = SimpleNamespace(id="1", is_admin=True, role="admin")
+
+    monkeypatch.setattr(dlq_requeue, "requeue", AsyncMock(return_value=dlq_requeue.Outcome("invalid_override")))
+    with pytest.raises(HTTPException) as exc_400:
+        await emb_ep.requeue_dlq_item(
+            emb_ep.DLQRequeueRequest(stage="chunking", entry_id=entry_id, override_fields={"user_id": "999"}),
+            current_user=admin_user,
+        )
+    assert exc_400.value.status_code == 400
+
+    monkeypatch.setattr(dlq_requeue, "requeue", AsyncMock(return_value=dlq_requeue.Outcome("conflict")))
+    with pytest.raises(HTTPException) as exc_409:
+        await emb_ep.requeue_dlq_item(
+            emb_ep.DLQRequeueRequest(stage="chunking", entry_id=entry_id),
+            current_user=admin_user,
+        )
+    assert exc_409.value.status_code == 409
+
+    # Bulk endpoint audit summary includes invalid_override count.
+    audit_calls: list[dict[str, object]] = []
+
+    class FakeAuditSvc:
+        async def log_event(self, **kwargs: object) -> None:
+            audit_calls.append(kwargs)
+
+    monkeypatch.setattr(dlq_requeue, "requeue", AsyncMock(return_value=dlq_requeue.Outcome("invalid_override")))
+    monkeypatch.setattr(
+        emb_ep._Audit_DB_Deps,
+        "get_audit_service_for_user",
+        AsyncMock(return_value=FakeAuditSvc()),
+    )
+    bulk_res = await emb_ep.requeue_dlq_bulk(
+        emb_ep.DLQRequeueBulkRequest(stage="chunking", entry_ids=[entry_id], override_fields={"user_id": "999"}),
+        current_user=admin_user,
+    )
+    assert bulk_res["results"][0]["status"] == "invalid_override"
+    assert audit_calls and audit_calls[0]["metadata"]["invalid_override"] == 1
+
 
 @pytest.mark.asyncio
-async def test_backpressure_uses_configured_stream_names_and_decodes_bytes_ids(
+async def test_backpressure_uses_configured_stream_names_and_decodes_ascii_bytes_ids(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """#4914: _orchestrator_depth_and_age reads load_queues().streams and handles bytes stream IDs."""
+    """#4914: _orchestrator_depth_and_age reads load_queues().streams and strictly ASCII-decodes bytes IDs."""
     monkeypatch.setenv("EMBEDDINGS_REDIS_STREAM_CHUNKING", "custom:chunking")
     seen_streams: list[str] = []
     old_ms = int((time.time() - 42.0) * 1000)
@@ -156,62 +281,111 @@ async def test_backpressure_uses_configured_stream_names_and_decodes_bytes_ids(
         async def xrange(self, name: str, *_args, **_kwargs):
             if name == "custom:chunking":
                 return [(f"{old_ms}-0".encode("ascii"), {})]
+            if name == "embeddings:embedding":
+                return [(b"\xff\xfe-0", {})]  # invalid ASCII must safely fall back to 0.0
             return []
 
     depth, age = await backpressure._orchestrator_depth_and_age(FakeRedis())
     assert "custom:chunking" in seen_streams
     assert depth == 7
-    assert age >= 40.0
+    assert 40.0 <= age < 120.0
 
 
 @pytest.mark.asyncio
-async def test_multi_tier_cache_preflights_max_entries_skips_legacy_promotion_and_validates_policy(
+async def test_multi_tier_cache_preflight_legacy_skip_l3_trim_invalidate_and_registry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#4906: Non-positive max_entries does not evict; legacy expires_at=0 skips L2/L1 promotion; bool policy rejected."""
+    """#4906: Non-positive max_entries, isolated L3 legacy skip (L1+L2), Lua trim, invalidate zrem, and registry lock."""
     l1 = L1MemoryCache(max_entries=0)
     assert l1.set("k1", [1.0]) is False
 
     l2 = L2DiskCache(cache_dir=tmp_path / "l2", max_entries=0)
     assert l2.set("k1", [1.0]) is False
 
-    # Legacy Redis hit (expires_at=0.0) must not trigger L2 disk write or L1 pickle work.
-    cache = MultiTierCache({"l2_dir": tmp_path / "mt", "l3_enabled": True})
+    stub_redis = InMemorySyncRedis()
+    stub_redis._tldw_is_stub = True
+    monkeypatch.setattr(multi_tier_cache, "create_sync_redis_client", lambda **_kw: stub_redis)
+
+    cache = MultiTierCache({"l2_dir": tmp_path / "mt", "max_entries": 2})
+    assert cache.l3.enabled is True
+
+    l1_writes = 0
     l2_writes = 0
+    real_l1_set = cache.l1.set
     real_l2_set = cache.l2.set
+
+    def counting_l1_set(*args, **kwargs):
+        nonlocal l1_writes
+        l1_writes += 1
+        return real_l1_set(*args, **kwargs)
 
     def counting_l2_set(*args, **kwargs):
         nonlocal l2_writes
         l2_writes += 1
         return real_l2_set(*args, **kwargs)
 
+    monkeypatch.setattr(cache.l1, "set", counting_l1_set)
     monkeypatch.setattr(cache.l2, "set", counting_l2_set)
-    import pickle
 
-    if cache.l3.enabled and cache.l3.redis_client is not None:
-        raw_legacy = pickle.dumps([0.5, 0.5])
-        key = f"{cache.l3.key_prefix}legacy_key"
-        import base64
+    raw_legacy = pickle.dumps([0.5, 0.5])
+    key = f"{cache.l3.key_prefix}legacy_key"
+    stub_redis.setex(key, 60, base64.b64encode(raw_legacy).decode("ascii"))
+    got = await cache.get_async("legacy_key")
+    assert got == [0.5, 0.5]
+    assert l2_writes == 0
+    assert l1_writes == 0
 
-        val = base64.b64encode(raw_legacy).decode("ascii") if getattr(cache.l3.redis_client, "_tldw_is_stub", False) else raw_legacy
-        cache.l3.redis_client.setex(key, 60, val)
-        got = await cache.get_async("legacy_key")
-        assert got == [0.5, 0.5]
-        assert l2_writes == 0
+    # L3 invalidate removes both value key and __writes index entry.
+    assert cache.l3.set("tracked", [1.0], ttl=60) is True
+    writes_index = f"{cache.l3.key_prefix}__writes"
+    full_tracked = f"{cache.l3.key_prefix}tracked"
+    assert full_tracked in stub_redis.zrange(writes_index, 0, -1)
+    cache.invalidate("tracked")
+    assert stub_redis.get(full_tracked) is None
+    assert full_tracked not in stub_redis.zrange(writes_index, 0, -1)
 
-    # Policy None/bool checks in get_multi_tier_cache.
+    # Non-stub Redis client uses atomic _TRIM_LUA.
+    eval_calls: list[tuple[object, ...]] = []
+
+    class FakeRealRedis:
+        def setex(self, *_args, **_kwargs) -> bool:
+            return True
+
+        def eval(self, *args) -> int:
+            eval_calls.append(args)
+            return 1
+
+    cache.l3.redis_client = FakeRealRedis()
+    assert cache.l3.set("k_lua", [2.0], ttl=60) is True
+    assert len(eval_calls) == 1
+    assert eval_calls[0][0] == cache.l3._TRIM_LUA
+
+    # Policy None/bool checks and thread-safe single instantiation in _ServiceCacheRegistry.
     assert get_multi_tier_cache(SimpleNamespace(enabled=True, ttl_seconds=True, max_size=10)) is None
     assert get_multi_tier_cache(SimpleNamespace(enabled=True, ttl_seconds=60, max_size=True)) is None
     assert get_multi_tier_cache(SimpleNamespace(enabled=True, ttl_seconds=None, max_size=10)) is None
 
+    multi_tier_cache._service_cache.cache_clear()
+    policy = SimpleNamespace(enabled=True, ttl_seconds=120, max_size=16)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        instances = list(pool.map(lambda _: get_multi_tier_cache(policy), range(8)))
+    assert all(inst is instances[0] and inst is not None for inst in instances)
+    multi_tier_cache._service_cache.cache_clear()
 
-def test_hyde_accepts_cjk_and_thai_questions_while_rejecting_single_english_word(
+
+def test_hyde_accepts_cjk_mixed_and_thai_while_rejecting_single_latin_and_punctuation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """#4905: HyDE accepts non-whitespace CJK/Thai questions while keeping single English tokens rejected."""
+    """#4905: HyDE accepts pure and mixed CJK/Japanese/Thai questions while rejecting single Latin tokens & punctuation."""
     fake_output = "\n".join([
         "Why?",
+        "Café?",
+        "¿Qué?",
+        "。。。。？",
+        "「」【】？",
         "什么是机器学习？",
+        "什么是 RAG？",
+        "Python の使い方は？",
         "วิธีใช้งานระบบนี้คืออะไร?",
         "How does vector indexing work?",
     ])
@@ -219,30 +393,53 @@ def test_hyde_accepts_cjk_and_thai_questions_while_rejecting_single_english_word
         "tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib.analyze",
         lambda *_a, **_kw: fake_output,
     )
-    questions = hyde.generate_questions("sample text", n=5, provider="openai", model="gpt-4o-mini")
-    assert "Why?" not in questions
-    assert "什么是机器学习？" in questions
-    assert "วิธีใช้งานระบบนี้คืออะไร?" in questions
-    assert "How does vector indexing work?" in questions
+    questions = hyde.generate_questions("sample text", n=10, provider="openai", model="gpt-4o-mini")
+    for rejected in ("Why?", "Café?", "¿Qué?", "。。。。？", "「」【】？"):
+        assert rejected not in questions
+    for accepted in (
+        "什么是机器学习？",
+        "什么是 RAG？",
+        "Python の使い方は？",
+        "วิธีใช้งานระบบนี้คืออะไร?",
+        "How does vector indexing work?",
+    ):
+        assert accepted in questions
 
 
 def test_regex_safety_search_rule_enforces_cumulative_document_deadline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """#4897: SearchRule enforces one cumulative deadline across lines rather than resetting per line."""
+    """#4897: SearchRule passes a strictly shrinking timeout and retires once cumulative deadline expires."""
     from tldw_Server_API.app.core.Chunking import regex_safety
 
-    monkeypatch.setattr(regex_safety, "_timeout_seconds", lambda: 0.05)
+    now = [1000.0]
+    seen_timeouts: list[float] = []
+
+    class FakeMatcher:
+        def search(self, text: str, timeout: float) -> object:
+            seen_timeouts.append(timeout)
+            return re.search(r"needle", text)
+
+    monkeypatch.setattr(regex_safety, "_timeout_seconds", lambda: 2.0)
+    monkeypatch.setattr(regex_safety.time, "monotonic", lambda: now[0])
     rule = SearchRule(re.compile(r"needle"))
+    rule.matcher = FakeMatcher()
+
     assert rule.search("contains needle here") is True
-    # Advance past cumulative deadline -> rule retires without calling matcher again.
-    rule._deadline = time.monotonic() - 0.01
+    now[0] = 1001.25
+    assert rule.search("contains needle here") is True
+    assert seen_timeouts == [pytest.approx(2.0), pytest.approx(0.75)]
+
+    now[0] = 1002.1
     assert rule.search("contains needle here") is False
     assert rule.matcher is None
+    assert len(seen_timeouts) == 2
 
 
-def test_security_logger_context_manager_and_finalizer_cleanup(tmp_path: Path) -> None:
-    """#4894: SecurityLogger cleans up rotating file sinks on context exit and GC finalization."""
+def test_security_logger_context_manager_finalizer_and_fallback_sink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4894: SecurityLogger cleans up on context exit/GC and _FallbackRotatingSink handles nested paths."""
     log_path = tmp_path / "sec.log"
     with SecurityLogger(log_file=log_path, enable_console=False) as sec:
         sec.log_event(SecurityEventType.INVALID_INPUT, "bad input")
@@ -258,3 +455,18 @@ def test_security_logger_context_manager_and_finalizer_cleanup(tmp_path: Path) -
     del sec2
     gc.collect()
     assert removed == [True]
+
+    # Guarded loguru._logger fallback creates missing parent dirs, writes events, and closes cleanly.
+    real_import = builtins.__import__
+
+    def fail_private_loguru(name: str, *args, **kwargs):
+        if name == "loguru._logger":
+            raise ImportError("simulated loguru internal removal")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fail_private_loguru)
+    nested_log = tmp_path / "nested" / "dir" / "fallback.log"
+    with SecurityLogger(log_file=nested_log, enable_console=False) as sec3:
+        sec3.log_event(SecurityEventType.INVALID_INPUT, "fallback test")
+    assert nested_log.is_file()
+    assert "fallback test" in nested_log.read_text(encoding="utf-8")

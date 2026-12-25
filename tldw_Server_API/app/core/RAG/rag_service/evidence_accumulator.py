@@ -215,6 +215,8 @@ class EvidenceAccumulator:
                                 logger.warning("Retrieval error during evidence accumulation round")
                     finally:
                         current.duration_sec = clock() - started
+                    if stop_reason is None:
+                        stop_reason = limit_reached()
                     if stop_reason:
                         break
                     if len(current.documents) < self.min_docs_per_round:
