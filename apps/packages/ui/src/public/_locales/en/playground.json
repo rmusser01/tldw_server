@@ -5860,7 +5860,7 @@
     "message": "The active chat changed. Reopen the message to start a new review."
   },
   "guidedRewrite_syncUnsupported": {
-    "message": "The alternative was not saved. Rewrites are unavailable while Sync is active for your account. Copy the text if you want to keep it."
+    "message": "The alternative was not saved. Rewrites are unavailable while Sync is active for your account or its state cannot be checked. Copy the text if you want to keep it."
   },
   "guidedRewrite_saveNotAllowed": {
     "message": "The alternative was not saved. This chat has reached its message limit, or your account cannot change it. Copy the text if you want to keep it."

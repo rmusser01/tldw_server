@@ -11,7 +11,8 @@ const api = vi.hoisted(() => ({
   save: vi.fn(),
   follow: vi.fn(),
   current: vi.fn(),
-  epoch: vi.fn()
+  epoch: vi.fn(),
+  prepare: vi.fn()
 }))
 vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: { createChatCompletion: api.generate }
@@ -21,7 +22,7 @@ vi.mock("@/services/tldw/domains/service-prompts", () => ({
   requestScopeFields: () => ({ headers: { "X-TLDW-Expected-User-ID": "7" } })
 }))
 vi.mock("@/services/chat-history-selection", () => ({
-  prepareHistoryContext: vi.fn(),
+  prepareHistoryContext: api.prepare,
   finalizeHistorySelection: () => ({ selection_digest: "selected", messages: [{ id: "a" }] })
 }))
 
@@ -381,4 +382,26 @@ it("leaves focus alone when the player has already moved on", () => {
   screen.getByRole("textbox", { name: "Composer", hidden: true }).focus()
   rerender(<>{opener}{composer}</>)
   expect(screen.getByRole("textbox", { name: "Composer" })).toHaveFocus()
+})
+it("reports a confirmed save even when the view changed before the answer", async () => {
+  const { controller, current } = example()
+  const target = captureRewrite(controller, "a", { model: "local-test" })
+  api.save.mockImplementationOnce(async ({ body }) => {
+    current.view = { ...current.view }
+    return { id: body.id, parent_message_id: null }
+  })
+  expect(await target.accept({ id: "b", content: candidate }, new AbortController().signal)).toBe(
+    false
+  )
+  expect(api.follow).not.toHaveBeenCalled()
+})
+it("offers no retry when the save could not even be prepared", async () => {
+  api.prepare.mockImplementation(() => {
+    throw new Error("stale_selection")
+  })
+  mount()
+  fireEvent.click(await screen.findByRole("button", { name: "Save and use alternative" }))
+  expect(await screen.findByRole("alert")).toHaveTextContent("The active chat changed")
+  expect(screen.queryByRole("button", { name: "Retry save" })).toBeNull()
+  expect(api.save).not.toHaveBeenCalled()
 })

@@ -90,6 +90,12 @@ export function GuidedRewriteDialog({ target, onClose }: Props) {
       if (kind === "save") {
         const refusal = saveRefusal(error)
         if (retrying && refusal) setFailure("unsure")
+        else if (
+          !retrying &&
+          error instanceof Error &&
+          error.message === "rewrite_target_changed"
+        )
+          setFailure("changed")
         else setFailure(refusal ?? (target.stillHere() ? "save" : "unsure"))
       } else if (!target.active()) setFailure("changed")
       else
@@ -152,7 +158,7 @@ export function GuidedRewriteDialog({ target, onClose }: Props) {
       case "sync":
         return t(
           "guidedRewrite.syncUnsupported",
-          "The alternative was not saved. Rewrites are unavailable while Sync is active for your account. Copy the text if you want to keep it."
+          "The alternative was not saved. Rewrites are unavailable while Sync is active for your account or its state cannot be checked. Copy the text if you want to keep it."
         )
       case "limit":
         return t(

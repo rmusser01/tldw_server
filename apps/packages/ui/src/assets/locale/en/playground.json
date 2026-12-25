@@ -2166,7 +2166,7 @@
     "saveUnknown": "Could not confirm whether the alternative was saved. Copy the text if you want to keep it, then reopen the chat and check the response arrows before trying again.",
     "savedNotOpened": "The alternative was saved. Reopen the chat to select it from the response arrows.",
     "chatChanged": "The active chat changed. Reopen the message to start a new review.",
-    "syncUnsupported": "The alternative was not saved. Rewrites are unavailable while Sync is active for your account. Copy the text if you want to keep it.",
+    "syncUnsupported": "The alternative was not saved. Rewrites are unavailable while Sync is active for your account or its state cannot be checked. Copy the text if you want to keep it.",
     "saveNotAllowed": "The alternative was not saved. This chat has reached its message limit, or your account cannot change it. Copy the text if you want to keep it.",
     "saveStale": "The alternative was not saved. This chat or message has changed. Copy the text if you want to keep it, then reopen the chat.",
     "model": "Model:",

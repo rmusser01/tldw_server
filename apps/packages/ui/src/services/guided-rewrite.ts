@@ -140,8 +140,13 @@ export function captureRewrite(
         check(signal, stillHere)
       } else {
         check(signal)
-        const context = prepareHistoryContext({ alternative_for: id, ...candidate }, active)
-        sent = { ...candidate, selection: finalizeHistorySelection(owner, capture, context, view) }
+        try {
+          const context = prepareHistoryContext({ alternative_for: id, ...candidate }, active)
+          sent = { ...candidate, selection: finalizeHistorySelection(owner, capture, context, view) }
+        } catch {
+          // Nothing was sent, so there is no save to confirm.
+          throw new Error("rewrite_target_changed")
+        }
       }
       const scope = requestScopeFields(owner.request_scope)
       const receipt = await bgRequest<{ id: string; parent_message_id: string | null }>({
@@ -152,10 +157,10 @@ export function captureRewrite(
         body: sent,
         abortSignal: signal
       })
-      check(signal, stillHere)
+      if (signal.aborted) throw new Error("rewrite_target_changed")
       if (receipt?.id !== candidate.id || receipt.parent_message_id !== parent)
         throw new Error("rewrite_unconfirmed")
-      // Saved, but a freshness check already noticed the new message. The chat has to be reopened.
+      // Saved, but the view is stale or gone by now. The chat has to be reopened.
       if (!active()) return false
       // followResult intentionally advances the selection epoch while loading.
       // Guard its install with the actual owner and original view instead.

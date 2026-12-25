@@ -46,7 +46,6 @@ from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
-from tldw_Server_API.app.core.DB_Management.notes_deletion_ledger import LedgerUnavailable
 
 pytestmark = pytest.mark.integration
 
@@ -1292,7 +1291,7 @@ def test_guided_rewrite_refuses_wrong_target_stale_history_or_invalid_text(
         assert refused.json()["detail"]["code"] == "sync_v2_alternatives_unsupported"
 
         def unavailable(*_args: object) -> None:
-            raise LedgerUnavailable("missing")
+            raise ValueError("bad Sync setting")
 
         patch.setattr(messages_api, "_active_message_sync_service", unavailable)
         refused = client.post(url, json=payload)
