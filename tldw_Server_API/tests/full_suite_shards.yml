@@ -969,6 +969,7 @@ shards:
       - tldw_Server_API/tests/Characters/test_characters_world_book_permissions_unit.py
       - tldw_Server_API/tests/Characters/test_character_card_interchange.py
       - tldw_Server_API/tests/Characters/test_character_history_projection.py
+      - tldw_Server_API/tests/Characters/test_character_io_parsing.py
   chat-character-db-api:
     paths:
       - tldw_Server_API/tests/Characters/test_characters_endpoint.py
