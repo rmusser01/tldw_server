@@ -105,10 +105,12 @@ async def test_fixed_store_ignores_ambiguous_history_but_reuses_new_results(stor
     assert set(stores) == {"19"}  # nosec B101
 
 
-async def test_fixed_store_semantic_lookup_skips_ambiguous_history(stores):
+@pytest.mark.parametrize("single", [True, False])
+async def test_fixed_store_semantic_lookup_skips_ambiguous_history(stores, monkeypatch, single):
+    monkeypatch.setattr(User_DB_Handling, "is_single_user_mode", lambda: single)
     seed_semantic(stores, "19", "unknown")
     seed_semantic(stores, "19", "other", owner_user_id="41")
-    context = {"user_id": "19"}
+    context = {"inputs": {"user_id": "41"}} if single else {"user_id": "19"}
     assert not (await query.run_semantic_cache_check_adapter(SEMANTIC, context))["cache_hit"]  # nosec B101
     seed_semantic(stores, "19", "mine", owner_user_id="19")
     response = await query.run_semantic_cache_check_adapter(SEMANTIC, context)
@@ -132,3 +134,95 @@ async def test_delete_failure_is_sanitized_and_retry_is_idempotent(stores, monke
     for _ in range(2):
         assert (await result(context, "invalidate")) == {"key": KEY, "invalidated": True}  # nosec B101
     assert not (await result(context, "get"))["cached"]  # nosec B101
+
+
+async def test_guarded_manager_stays_open_during_cache_ops_and_closes_deterministically(monkeypatch):
+    """Manager __del__/close must not close GuardedClient before cache ops run, and close() runs on exit (#5153 C1)."""
+    closed_events: list[str] = []
+    backing: dict[str, Collection] = {}
+
+    class _GuardedCollection:
+        def __init__(self, manager: "_GuardedManager", inner: Collection) -> None:
+            self._manager = manager
+            self._inner = inner
+
+        def _check_open(self) -> None:
+            if self._manager.closed:
+                raise RuntimeError("vector_closed")
+
+        def get(self, **kwargs):
+            self._check_open()
+            return self._inner.get(**kwargs)
+
+        def upsert(self, **kwargs):
+            self._check_open()
+            return self._inner.upsert(**kwargs)
+
+        def delete(self, **kwargs):
+            self._check_open()
+            return self._inner.delete(**kwargs)
+
+        def query(self, **kwargs):
+            self._check_open()
+            return self._inner.query(**kwargs)
+
+    class _GuardedManager:
+        def __init__(self, *, user_id, user_embedding_config):
+            self.user_id = user_id
+            self.closed = False
+
+        def get_or_create_collection(self, *, collection_name):
+            inner = backing.setdefault(collection_name, Collection(collection_name))
+            return _GuardedCollection(self, inner)
+
+        def close(self) -> None:
+            if not self.closed:
+                self.closed = True
+                closed_events.append(self.user_id)
+
+        def __del__(self) -> None:
+            self.close()
+
+    monkeypatch.setattr(User_DB_Handling, "is_single_user_mode", lambda: False)
+    monkeypatch.setattr(DatabasePaths, "get_single_user_id", lambda: 19)
+    monkeypatch.setattr(chroma, "ChromaDBManager", _GuardedManager)
+    monkeypatch.setattr(query, "_build_semantic_cache_query_embedding", AsyncMock(return_value=[1.0, 0.0]))
+
+    ctx = {"user_id": "77"}
+    assert (await result(ctx, "set", {"v": 1}))["stored"] is True  # nosec B101
+    assert (await result(ctx, "get"))["data"] == {"v": 1}  # nosec B101
+    assert (await result(ctx, "invalidate")) == {"key": KEY, "invalidated": True}  # nosec B101
+    assert len(closed_events) == 3  # nosec B101
+
+    # Explicit None/empty cache_collection falls back to "semantic_cache" and closes manager deterministically.
+    sem = await query.run_semantic_cache_check_adapter({"query": "hello", "cache_collection": None}, ctx)
+    assert sem == {"cache_hit": False, "query": "hello"}  # nosec B101
+    assert "semantic_cache" in backing  # nosec B101
+    assert len(closed_events) == 4  # nosec B101
+
+
+async def test_chroma_error_is_sanitized_on_get_upsert_and_query(stores, monkeypatch):
+    """ChromaError subclasses must never leak out of get/upsert/query (#5153 I1)."""
+    ctx = {"user_id": "41"}
+    await result(ctx, "set", "seed")
+    collection = stores["41"]["workflow_cache"]
+
+    def _boom(**_kwargs):
+        raise InternalError("internal chroma path")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(collection, "get", _boom)
+        get_res = await result(ctx, "get")
+    assert get_res["cached"] is False  # nosec B101
+
+    with monkeypatch.context() as patch:
+        patch.setattr(collection, "upsert", _boom)
+        set_res = await result(ctx, "set", "v2")
+    assert set_res["error"] == "cache_store_error"  # nosec B101
+
+    seed_semantic(stores, "41", "ans")
+    sem_col = stores["41"][SEMANTIC["cache_collection"]]
+    with monkeypatch.context() as patch:
+        patch.setattr(sem_col, "query", _boom)
+        q_res = await query.run_semantic_cache_check_adapter(SEMANTIC, ctx)
+    assert q_res == {"cache_hit": False, "query": SEMANTIC["query"], "error": "semantic_cache_error"}  # nosec B101
