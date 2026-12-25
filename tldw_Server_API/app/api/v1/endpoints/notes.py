@@ -3729,6 +3729,10 @@ async def search_notes_endpoint(  # Renamed to avoid conflict with imported sear
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                                 detail="query or tokens is required")
         search_sort_by, search_sort_order = _normalize_note_search_sort(sort_by, sort_order)
+        # Leave the query text out: it is the user's private search.
+        logger.debug(
+            f"User (DB client_id: {db.client_id}) searching notes: limit={limit}, offset={offset}, "
+            f"tokens={token_list}, required_tokens={required_list}")
         total = None
         if token_list or required_list:
             notes_data = db.search_notes_with_keywords(
