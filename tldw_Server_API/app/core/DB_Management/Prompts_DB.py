@@ -438,9 +438,11 @@ class PromptsDatabase:
                     self._unicode_contains,
                     deterministic=True,
                 )
+                previous_guard: Any = None
                 with self._connections_lock:
                     live_local = self._local
                     open_connections = self._open_connections
+                    previous_guard = getattr(live_local, "_conn_guard", None)
                     guard = _ThreadConnectionGuard()
                     fin = weakref.finalize(
                         guard,
@@ -453,6 +455,7 @@ class PromptsDatabase:
                     live_local.conn = conn
                     live_local._conn_guard = guard
                     published = True
+                del previous_guard
                 logging.debug(
                     f"Opened/Reopened SQLite connection to {self.db_path_str} [Client: {self.client_id}, Thread: {threading.current_thread().name}]")
             except sqlite3.Error as e:
@@ -493,9 +496,10 @@ class PromptsDatabase:
     def close_all_connections(self) -> None:
         """Release every thread's handle once the last borrower has finished."""
         with self._connections_lock:
-            connections = self._open_connections
-            for fin in connections.values():
+            connections = list(self._open_connections)
+            for fin in self._open_connections.values():
                 fin.detach()
+            self._open_connections.clear()
             self._open_connections = {}
             self._local = threading.local()
         for conn in connections:
@@ -647,10 +651,6 @@ class PromptsDatabase:
                         conn.close()
                     except Exception as close_err:  # noqa: BLE001
                         logging.error(f"Connection retirement FAILED: {type(close_err).__name__}", exc_info=False)
-                    finally:
-                        if getattr(self._local, "conn", None) is conn:
-                            self._local.conn = None
-                            self._local._conn_guard = None
             raise
 
     def get_service_prompt_override(

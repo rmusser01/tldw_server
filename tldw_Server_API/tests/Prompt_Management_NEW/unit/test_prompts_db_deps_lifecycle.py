@@ -427,11 +427,64 @@ async def test_concurrent_close_all_and_in_flight_init_during_shutdown(prompt_ca
     await asyncio.wait_for(started.wait(), timeout=5)
     deps._user_db_instances.closing = True
     try:
+        from fastapi import HTTPException
+
         release.set()
-        with pytest.raises(Exception):
+        with pytest.raises(HTTPException) as exc_info:
             await init_task
+        assert exc_info.value.status_code == 503
     finally:
         deps._user_db_instances.closing = False
     assert (99, "") not in deps._user_db_instances
     assert len(created) == 1
     assert len(created[0]._open_connections) == 0
+
+
+@pytest.mark.unit
+async def test_queue_full_fallback_closes_off_loop_and_drains_on_stop(prompt_cache, monkeypatch) -> None:
+    """When put_nowait raises QueueFull on an active loop, DB still closes off-loop and stop drains it."""
+    deps = prompt_cache
+    closed: list[bool] = []
+    db = SimpleNamespace(close_connection=lambda: closed.append(True))
+
+    class _FullQueue:
+        def put_nowait(self, _item) -> None:
+            raise asyncio.QueueFull("full")
+
+    monkeypatch.setattr(deps, "_ensure_pending_close_worker", lambda: True)
+    monkeypatch.setattr(deps, "_pending_close_queue", _FullQueue())
+    deps._enqueue_prompts_db_close((77, ""), db, reason="evicted")
+    assert closed == []
+    await deps.stop_prompts_pending_close_worker()
+    assert closed == [True]
+
+
+@pytest.mark.unit
+def test_close_all_connections_racing_thread_exit_does_not_double_close(tmp_path) -> None:
+    """Concurrent close_all_connections and exiting worker threads close each handle at most once."""
+    database = PromptsDatabase(str(tmp_path / "race.db"), "client")
+    database.close_connection()
+    errors: list[BaseException] = []
+
+    for _ in range(10):
+        barrier = threading.Barrier(5)
+
+        def churn(ready: threading.Barrier = barrier) -> None:
+            try:
+                conn = database.get_connection()
+                conn.execute("SELECT 1")
+                ready.wait(timeout=5)
+            except (sqlite3.Error, RuntimeError):
+                pass
+            except BaseException as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=churn) for _ in range(4)]
+        for t in threads:
+            t.start()
+        barrier.wait(timeout=5)
+        database.close_all_connections()
+        for t in threads:
+            t.join(timeout=5)
+    assert errors == []
+    assert len(database._open_connections) == 0
