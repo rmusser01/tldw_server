@@ -1233,7 +1233,7 @@ function UsersPageContent() {
                         </TableCell>
                         <TableCell>
                           {user.mfa_enabled ? (
-                            <span className="inline-flex items-center gap-1.5 text-sm text-emerald-600 dark:text-emerald-400">
+                            <span className="inline-flex items-center gap-1.5 text-sm text-emerald-700 dark:text-emerald-400">
                               <Check className="h-4 w-4" aria-hidden="true" />
                               <span>Enabled</span>
                             </span>
@@ -1347,7 +1347,7 @@ function UsersPageContent() {
         className="mt-6 rounded-lg border bg-card text-card-foreground shadow-sm group"
         data-testid="pending-invitations-panel"
       >
-        <summary className="flex cursor-pointer list-none items-center justify-between gap-4 p-6">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-4 p-6 [&::-webkit-details-marker]:hidden">
           <span className="flex flex-col space-y-1.5">
             <span className="text-2xl font-semibold leading-none tracking-tight">
               Pending Invitations
@@ -1356,7 +1356,12 @@ function UsersPageContent() {
               Direct email invitations sent to prospective users.
             </span>
           </span>
-          <span className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
+            {directInvitesError && (
+              <Badge variant="destructive" data-testid="pending-invitations-error-badge">
+                Error loading
+              </Badge>
+            )}
             <Badge variant="secondary" data-testid="pending-invitations-count">
               {pendingDirectInviteCount} pending
             </Badge>
@@ -1369,7 +1374,7 @@ function UsersPageContent() {
               className="h-4 w-4 text-muted-foreground transition-transform group-open:rotate-180"
               aria-hidden="true"
             />
-          </span>
+          </div>
         </summary>
         <div className="space-y-4 px-6 pb-6">
           {directInvitesError && (
@@ -1469,7 +1474,7 @@ function UsersPageContent() {
         className="mt-6 rounded-lg border bg-card text-card-foreground shadow-sm group"
         data-testid="org-invitations-panel"
       >
-        <summary className="flex cursor-pointer list-none items-center justify-between gap-4 p-6">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-4 p-6 [&::-webkit-details-marker]:hidden">
           <span className="flex flex-col space-y-1.5">
             <span className="text-2xl font-semibold leading-none tracking-tight">
               Organization Invitations
@@ -1478,7 +1483,12 @@ function UsersPageContent() {
               Onboarding invitation visibility across organizations.
             </span>
           </span>
-          <span className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
+            {invitesError && (
+              <Badge variant="destructive" data-testid="org-invitations-error-badge">
+                Error loading
+              </Badge>
+            )}
             <Badge variant="secondary" data-testid="org-invitations-count">
               {invitationFunnel.totalSent} total
             </Badge>
@@ -1496,7 +1506,7 @@ function UsersPageContent() {
               className="h-4 w-4 text-muted-foreground transition-transform group-open:rotate-180"
               aria-hidden="true"
             />
-          </span>
+          </div>
         </summary>
         <div className="space-y-4 px-6 pb-6">
           {invitesError && (

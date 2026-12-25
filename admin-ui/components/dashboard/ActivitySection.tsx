@@ -260,7 +260,7 @@ export const ActivitySection = ({
                   <Line
                     type="monotone"
                     dataKey="errorRate"
-                    stroke="hsl(var(--destructive))"
+                    stroke="hsl(var(--chart-5, 0 84.2% 60.2%))"
                     strokeWidth={2}
                     dot={false}
                     name="Error Rate (%)"
@@ -272,7 +272,7 @@ export const ActivitySection = ({
                   <Line
                     type="monotone"
                     dataKey="latencyP95"
-                    stroke="hsl(var(--chart-3, 38 92% 50%))"
+                    stroke="hsl(var(--chart-3, 25 90% 42%))"
                     strokeWidth={2}
                     dot={false}
                     name="Latency p95 (ms)"

@@ -329,6 +329,36 @@ describe('UsersPage', () => {
     expect(screen.getByTestId('pending-invitations-count').textContent).toMatch(/1/);
     expect(screen.getByTestId('org-invitations-count').textContent).toMatch(/3/);
     expect(screen.getByTestId('org-invitations-expired-count').textContent).toMatch(/1/);
+
+    const pendingSummary = pendingDetails?.querySelector('summary') as HTMLElement;
+    const orgSummary = orgDetails?.querySelector('summary') as HTMLElement;
+    for (const summary of [pendingSummary, orgSummary]) {
+      expect(summary.className).toContain('[&::-webkit-details-marker]:hidden');
+      expect(summary.querySelector('span div')).toBeNull();
+    }
+  });
+
+  it('surfaces Error loading badges inside collapsed invitation summaries when API loads fail', async () => {
+    apiMock.getInvitations.mockRejectedValue(new Error('Direct invites unavailable'));
+    apiMock.getOrgInvites.mockRejectedValue(new Error('Org invites unavailable'));
+
+    render(<UsersPage />);
+
+    const pendingPanel = await screen.findByTestId('pending-invitations-panel') as HTMLDetailsElement;
+    const orgPanel = await screen.findByTestId('org-invitations-panel') as HTMLDetailsElement;
+    expect(pendingPanel.open).toBe(false);
+    expect(orgPanel.open).toBe(false);
+
+    const pendingSummary = pendingPanel.querySelector('summary') as HTMLElement;
+    const orgSummary = orgPanel.querySelector('summary') as HTMLElement;
+
+    const pendingErrorBadge = await within(pendingSummary).findByTestId('pending-invitations-error-badge');
+    expect(pendingErrorBadge.textContent).toBe('Error loading');
+    expect(pendingErrorBadge.className).toContain('bg-destructive');
+
+    const orgErrorBadge = await within(orgSummary).findByTestId('org-invitations-error-badge');
+    expect(orgErrorBadge.textContent).toBe('Error loading');
+    expect(orgErrorBadge.className).toContain('bg-destructive');
   });
 
   it('renders accessible MFA icons with text, secondary text-xs Dormant badge, and dark-safe bg-muted storage track', async () => {
@@ -350,6 +380,8 @@ describe('UsersPage', () => {
 
     const mfaEnabled = within(aliceRow).getByText('Enabled');
     expect(mfaEnabled).toBeInTheDocument();
+    expect(mfaEnabled.parentElement?.className).toContain('text-emerald-700');
+    expect(mfaEnabled.parentElement?.className).not.toContain('text-emerald-600');
     expect(mfaEnabled.parentElement?.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
     expect(aliceRow.textContent).not.toContain('\u2713');
 

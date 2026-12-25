@@ -209,11 +209,12 @@ describe('ActivitySection', () => {
     expect(requestsArea.dataset.fill).toBe('hsl(var(--chart-1))');
     expect(usersArea.dataset.stroke).toBe('hsl(var(--chart-2))');
     expect(usersArea.dataset.fill).toBe('hsl(var(--chart-2))');
-    expect(errorLine.dataset.stroke).toBe('hsl(var(--destructive))');
-    expect(latencyLine.dataset.stroke).toMatch(/^hsl\(var\(--chart-3/);
-    expect(costLine.dataset.stroke).toMatch(/^hsl\(var\(--chart-4/);
+    expect(errorLine.dataset.stroke).toBe('hsl(var(--chart-5, 0 84.2% 60.2%))');
+    expect(latencyLine.dataset.stroke).toBe('hsl(var(--chart-3, 25 90% 42%))');
+    expect(costLine.dataset.stroke).toBe('hsl(var(--chart-4, 280 65% 60%))');
 
     for (const el of [requestsArea, usersArea, errorLine, latencyLine, costLine]) {
+      expect(el.dataset.stroke).toMatch(/^hsl\(var\(--chart-/);
       expect(el.dataset.stroke).not.toContain('#');
       expect(el.dataset.fill ?? '').not.toContain('#');
     }
