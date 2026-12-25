@@ -587,3 +587,50 @@ async def test_scheduled_virtual_key_postgres_authority(pg_temp_db, owned_db, vi
         assert virtual_key.issued[0][1]["schedule_id"] == sid
     finally:
         service._db.backend.get_pool().close_all()
+
+
+def test_lookup_for_worker_missing_sqlite_does_not_create_files_or_registry_entries(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.backends import factory as backend_factory
+
+    missing_dir = tmp_path / "deleted-user-dir"
+    missing_db = missing_dir / "workflows_scheduler.db"
+    monkeypatch.setenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", str(missing_db))
+    monkeypatch.delenv("WORKFLOWS_SCHEDULER_DATABASE_URL", raising=False)
+    before_registry = len(backend_factory._sqlite_backend_registry)
+
+    assert recurring.WorkflowsSchedulerDB.lookup_for_worker(999999, "sched-missing") is None
+    assert not missing_dir.exists()
+    assert not missing_db.exists()
+    assert len(backend_factory._sqlite_backend_registry) == before_registry
+
+
+def test_lookup_for_worker_pg_pool_init_failure_does_not_double_init_in_finally(monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
+
+    pool_calls = 0
+
+    class FailingPGBackend:
+        def __init__(self, cfg: DatabaseConfig):
+            self.config = cfg
+            self._pool = None
+
+        def get_pool(self):
+            nonlocal pool_calls
+            pool_calls += 1
+            raise RuntimeError("pool init failed")
+
+        def transaction(self):
+            self.get_pool()
+            raise AssertionError("unreachable")
+
+    monkeypatch.delenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", raising=False)
+    monkeypatch.setenv("WORKFLOWS_SCHEDULER_DATABASE_URL", "postgresql://user:pass@localhost:5432/nonexistent")
+    monkeypatch.setattr(recurring.WorkflowsSchedulerDB, "_shared_postgres_db_for_worker", classmethod(lambda cls, cfg: None))
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB.DatabaseBackendFactory.create_backend",
+        lambda cfg: FailingPGBackend(cfg),
+    )
+
+    with pytest.raises(RuntimeError, match="pool init failed"):
+        recurring.WorkflowsSchedulerDB.lookup_for_worker(1, "sched-pg")
+    assert pool_calls == 1

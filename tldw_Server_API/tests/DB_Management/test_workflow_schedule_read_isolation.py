@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
-from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend
 from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import WorkflowsSchedulerDB
 
 pytestmark = pytest.mark.integration
@@ -16,7 +16,7 @@ pytestmark = pytest.mark.integration
 @pytest.fixture
 def sqlite_store(tmp_path: Path):
     config = DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(tmp_path / "schedules.db"))
-    backend = DatabaseBackendFactory.create_backend(config)
+    backend = SQLiteBackend(config)
     try:
         yield WorkflowsSchedulerDB(backend=backend)
     finally:
@@ -37,10 +37,12 @@ def _seed(db: WorkflowsSchedulerDB, sid: str, owner: str = "1", tenant: str = "t
     )
 
 
-@pytest.mark.parametrize("operation", ["get", "list", "all"])
+@pytest.mark.parametrize("operation", ["get", "list", "all", "dispatch_confirmed"])
 def test_wal_reader_sees_committed_schedule_while_writer_is_open(sqlite_store, operation):
     db = sqlite_store
     _seed(db, "one")
+    schedule = db.get_schedule("one")
+    assert schedule is not None
     conn = db.backend.get_pool().get_connection()
     assert conn.execute("PRAGMA journal_mode=WAL").fetchone()[0].lower() == "wal"
     # Fail immediately on writer contention without a wall-clock timing assertion.
@@ -48,13 +50,16 @@ def test_wal_reader_sees_committed_schedule_while_writer_is_open(sqlite_store, o
     with closing(sqlite3.connect(db.backend.config.sqlite_path)) as writer:
         writer.execute("BEGIN IMMEDIATE")
         writer.execute("UPDATE workflow_schedules SET name = 'pending' WHERE id = 'one'")
-        if operation == "get":
-            rows = [db.get_schedule("one")]
-        elif operation == "list":
-            rows = db.list_schedules(tenant_id="team", user_id="1")
+        if operation == "dispatch_confirmed":
+            assert db.dispatch_already_confirmed(schedule, "2026-01-01T09:00:00+00:00") is False
         else:
-            rows = db.list_all_schedules(user_id="1")
-        assert [(row.id, row.name) for row in rows] == [("one", "committed")]
+            if operation == "get":
+                rows = [db.get_schedule("one")]
+            elif operation == "list":
+                rows = db.list_schedules(tenant_id="team", user_id="1")
+            else:
+                rows = db.list_all_schedules(user_id="1")
+            assert [(row.id, row.name) for row in rows] == [("one", "committed")]
         assert not conn.in_transaction
         writer.commit()
     assert db.get_schedule("one").name == "pending"

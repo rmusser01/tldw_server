@@ -25,10 +25,10 @@ def _schedule_matches(schedule_id: str, run: WorkflowRun, mode: str, inputs: dic
         and schedule.workflow_id == run.workflow_id
         and run.workflow_id is not None
         and not schedule.acp_config_json
-        and schedule.run_mode == mode
+        and (schedule.run_mode or "").lower() == (mode or "").lower()
         and schedule.validation_mode == run.validation_mode
         and not inputs.get("watchlist_job_id")
-        and json.loads(schedule.inputs_json) == inputs
+        and json.loads(schedule.inputs_json or "{}") == inputs
     )
 
 

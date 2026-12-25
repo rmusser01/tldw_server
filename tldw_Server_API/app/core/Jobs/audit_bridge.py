@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import os
 import threading
+import time
 from queue import Empty, Full, Queue
 from sqlite3 import Error as SQLiteError
 from typing import Any
@@ -89,6 +90,12 @@ def _parse_float_env(name: str, default: float, *, min_value: float | None = Non
 
 _WORKER_THREAD: _AuditWorker | None = None
 _WORKER_LOCK = threading.Lock()
+_CONSECUTIVE_INIT_FAILURES: int = 0
+_NEXT_START_AT: float = 0.0
+_COOLDOWN_DROPPED: int = 0
+_INIT_BACKOFF_BASE_SECONDS: float = 0.5
+_INIT_BACKOFF_MAX_SECONDS: float = 30.0
+_MAX_SNAPSHOT_STR_LEN: int = 2048
 
 _JOB_FIELDS = (
     "id", "uuid", "owner_user_id", "request_id", "trace_id", "domain", "queue", "job_type",
@@ -96,7 +103,8 @@ _JOB_FIELDS = (
 )
 _ATTR_FIELDS = (
     "request_id", "trace_id", "worker_id", "owner_user_id", "retry_count", "seconds", "kind",
-    "value", "threshold", "origin", "reason_code", "error_code", "reason", "terminal", "idempotency_key",
+    "value", "threshold", "origin", "reason_code", "error_code", "reason", "terminal",
+    "idempotent", "idempotency_key",
 )
 
 _AUDIT_EVENT_MAP: dict[str, tuple[AuditEventType, AuditEventCategory, AuditSeverity, str]] = {}
@@ -117,10 +125,37 @@ def _snapshot(source: dict[str, Any] | None, fields: tuple[str, ...]) -> dict[st
     """Copy only scalar lifecycle metadata, never nested payloads or results."""
     if not source:
         return {}
-    return {
-        key: source[key] for key in fields
-        if key in source and isinstance(source[key], (str, int, float, bool, type(None)))
-    }
+    result: dict[str, Any] = {}
+    for key in fields:
+        if key not in source:
+            continue
+        val = source[key]
+        if isinstance(val, str):
+            result[key] = val[:_MAX_SNAPSHOT_STR_LEN] if len(val) > _MAX_SNAPSHOT_STR_LEN else val
+        elif isinstance(val, (int, float, bool, type(None))):
+            result[key] = val
+    return result
+
+
+def _record_init_failure_locked() -> None:
+    """Advance bounded exponential restart backoff after consecutive sink init/start failures."""
+    global _CONSECUTIVE_INIT_FAILURES, _NEXT_START_AT
+    _CONSECUTIVE_INIT_FAILURES += 1
+    if _CONSECUTIVE_INIT_FAILURES < 2:
+        # Allow one immediate retry for a single transient startup error;
+        # throttle persistent sink failures to avoid thread-spawn storms.
+        _NEXT_START_AT = 0.0
+        return
+    exponent = min(_CONSECUTIVE_INIT_FAILURES - 2, 10)
+    delay = min(_INIT_BACKOFF_MAX_SECONDS, _INIT_BACKOFF_BASE_SECONDS * (2 ** exponent))
+    _NEXT_START_AT = time.monotonic() + delay
+
+
+def _reset_init_backoff_locked() -> None:
+    global _CONSECUTIVE_INIT_FAILURES, _NEXT_START_AT, _COOLDOWN_DROPPED
+    _CONSECUTIVE_INIT_FAILURES = 0
+    _NEXT_START_AT = 0.0
+    _COOLDOWN_DROPPED = 0
 
 
 class _AuditWorker(threading.Thread):
@@ -129,8 +164,12 @@ class _AuditWorker(threading.Thread):
     def __init__(self) -> None:
         super().__init__(name="jobs-audit-worker", daemon=True)
         capacity = _parse_int_env("JOBS_AUDIT_BUFFER_SIZE", 100, min_value=1, max_value=100000)
+        self.db_path = os.getenv("JOBS_AUDIT_DB_PATH", "Databases/jobs_audit.db")
+        self.retention_days = _parse_int_env("JOBS_AUDIT_RETENTION_DAYS", 30, min_value=1, max_value=3650)
+        self.flush_interval = _parse_float_env("JOBS_AUDIT_FLUSH_SECONDS", 10.0, min_value=0.1, max_value=3600.0)
         self.events: Queue[tuple[str, dict[str, Any], dict[str, Any]]] = Queue(maxsize=capacity)
         self.stopping = threading.Event()
+        self.initialized = False
         self.dropped = 0
 
     def run(self) -> None:
@@ -144,6 +183,8 @@ class _AuditWorker(threading.Thread):
                 self.stopping.set()
                 abandoned = self.events.qsize()
                 self.dropped += abandoned
+                if not self.initialized:
+                    _record_init_failure_locked()
             # No producer can enqueue after admission closes. Release queued
             # snapshots even if initialization failed before the first read.
             for _ in range(abandoned):
@@ -154,15 +195,18 @@ class _AuditWorker(threading.Thread):
     async def _consume(self) -> None:
         """Initialize the sink off the producer path and flush accepted events in order."""
         service = UnifiedAuditService(
-            db_path=os.getenv("JOBS_AUDIT_DB_PATH", "Databases/jobs_audit.db"),
-            retention_days=_parse_int_env("JOBS_AUDIT_RETENTION_DAYS", 30, min_value=1, max_value=3650),
+            db_path=self.db_path,
+            retention_days=self.retention_days,
             enable_pii_detection=False,
             enable_risk_scoring=False,
             buffer_size=self.events.maxsize,
-            flush_interval=_parse_float_env("JOBS_AUDIT_FLUSH_SECONDS", 10.0, min_value=0.1, max_value=3600.0),
+            flush_interval=self.flush_interval,
         )
         try:
             await service.initialize()
+            self.initialized = True
+            with _WORKER_LOCK:
+                _reset_init_backoff_locked()
             while not self.stopping.is_set() or not self.events.empty():
                 try:
                     event, job, attrs = await asyncio.to_thread(self.events.get, timeout=0.1)
@@ -181,30 +225,42 @@ class _AuditWorker(threading.Thread):
 
 def submit_job_audit_event(event: str, *, job: dict[str, Any] | None, attrs: dict[str, Any] | None) -> None:
     """Offer one small snapshot without waiting for sink startup, space or shutdown."""
-    global _WORKER_THREAD
+    global _WORKER_THREAD, _COOLDOWN_DROPPED
     if event not in _AUDIT_EVENT_MAP or not _audit_enabled():
         return
     item = (event, _snapshot(job, _JOB_FIELDS), _snapshot(attrs, _ATTR_FIELDS))
+    cooldown_dropped = 0
+    dropped = 0
     with _WORKER_LOCK:
         worker = _WORKER_THREAD
         if worker is None or not worker.is_alive():
-            worker = _AuditWorker()
-            worker.events.put_nowait(item)
-            try:
-                worker.start()
-            except _AUDIT_BRIDGE_NONCRITICAL_EXCEPTIONS as exc:
-                logger.warning("Jobs audit startup failed (error_type={})", type(exc).__name__)
-                return
-            _WORKER_THREAD = worker
-            return
-        if not worker.stopping.is_set():
-            try:
+            if time.monotonic() < _NEXT_START_AT:
+                _COOLDOWN_DROPPED += 1
+                cooldown_dropped = _COOLDOWN_DROPPED
+            else:
+                worker = _AuditWorker()
                 worker.events.put_nowait(item)
+                try:
+                    worker.start()
+                except _AUDIT_BRIDGE_NONCRITICAL_EXCEPTIONS as exc:
+                    _record_init_failure_locked()
+                    logger.warning("Jobs audit startup failed (error_type={})", type(exc).__name__)
+                    return
+                _WORKER_THREAD = worker
                 return
-            except Full:
-                pass
-        worker.dropped += 1
-        dropped = worker.dropped
+        if cooldown_dropped == 0 and worker is not None:
+            if not worker.stopping.is_set():
+                try:
+                    worker.events.put_nowait(item)
+                    return
+                except Full:
+                    pass
+            worker.dropped += 1
+            dropped = worker.dropped
+    if cooldown_dropped:
+        if cooldown_dropped & (cooldown_dropped - 1) == 0:
+            logger.warning("Jobs audit sink unavailable during restart cooldown, dropped={}", cooldown_dropped)
+        return
     # Log powers of two so sustained overload does not create a second backlog.
     if dropped & (dropped - 1) == 0:
         logger.warning("Jobs audit queue unavailable, dropped={}", dropped)
@@ -215,6 +271,7 @@ def shutdown_jobs_audit_bridge() -> None:
     global _WORKER_THREAD
     with _WORKER_LOCK:
         worker = _WORKER_THREAD
+        _reset_init_backoff_locked()
         if worker is None:
             return
         worker.stopping.set()
