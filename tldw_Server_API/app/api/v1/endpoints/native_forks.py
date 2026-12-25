@@ -124,10 +124,11 @@ async def get_native_fork_capabilities(
 ) -> dict[str, Any]:
     """Advertise ADR-050 H2 public native-fork protocol capabilities for the authenticated owner."""
     try:
-        sync_active = await run_in_threadpool(get_active_server_origin_sync_service_for_user, str(current_user.id))
+        sync_service = await run_in_threadpool(get_active_server_origin_sync_service_for_user, str(current_user.id))
+        character_alternatives = sync_service is None
     except Exception as exc:  # noqa: BLE001 - forking does not depend on Sync, so broken Sync must not stop it.
         logger.warning("Sync state is unavailable for fork capabilities ({})", type(exc).__name__)
-        sync_active = True
+        character_alternatives = False
     return {
         "protocol": "native_atomic_v1",
         "projection_version": "native-fork-v1",
@@ -137,7 +138,7 @@ async def get_native_fork_capabilities(
         "fork_of_fork": True,
         "temporary_fork_promotion": True,
         "supported_fidelities": ["strict", "allow_unavailable"],
-        "character_alternatives": not sync_active,
+        "character_alternatives": character_alternatives,
     }
 
 
