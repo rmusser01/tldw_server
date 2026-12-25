@@ -1056,7 +1056,10 @@ class OptimizationEngine:
                     "cancelled",
                     "Cancelled by Jobs runtime",
                 ) or self._get_optimization(optimization_id) or {}
-            if str(latest.get("status") or "").lower() not in {"completed", "failed", "cancelled"}:
+            latest_status = str(latest.get("status") or "").lower()
+            if latest_status in {"completed", "failed"}:
+                return self._terminal_optimization_result(optimization_id, latest)
+            if latest_status != "cancelled":
                 if before_completion is not None:
                     await before_completion(results)
                 if isinstance(holdout_state, dict) and validate_holdout_access is not None:
@@ -1090,7 +1093,7 @@ class OptimizationEngine:
                         expected_optimization_uuid=optimization_uuid,
                     )
 
-            if latest.get("status") == "cancelled":
+            if str(latest.get("status") or "").lower() == "cancelled":
                 if measured:
                     return self._terminal_optimization_result(optimization_id, latest)
                 self._update_cancelled_optimization_results(optimization_id, results, optimization_uuid)

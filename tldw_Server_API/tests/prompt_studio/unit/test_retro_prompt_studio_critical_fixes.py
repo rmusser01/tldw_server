@@ -211,3 +211,239 @@ async def test_run_test_cases_simple_maps_prompt_length_limit_to_400(
         )
     assert exc_info.value.status_code == 400
     assert exc_info.value.detail["error_code"] == "prompt_length_limit"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error_code",
+    [
+        "single_text_recipe_requires_render_apply",
+        "invalid_prompt_definition",
+        "unknown_variable_reference",
+        "prompt_assembly_failed",
+    ],
+)
+async def test_run_test_cases_simple_maps_all_assembly_errors_to_400(
+    monkeypatch: pytest.MonkeyPatch,
+    error_code: str,
+) -> None:
+    """POST /test-cases/run maps all StructuredPromptAssemblyError codes to HTTP 400."""
+    from tldw_Server_API.app.api.v1.endpoints.prompt_studio import prompt_studio_test_cases as ep
+
+    class _FakeRuntime:
+        def __init__(self, **_kwargs: Any) -> None:
+            pass
+
+        async def resolve(self, *_args: Any, **_kwargs: Any) -> Any:
+            return SimpleNamespace(
+                api_key="k",
+                provider="openai",
+                app_config={},
+                credentials_resolved=True,
+            )
+
+        async def close(self) -> None:
+            return None
+
+    class _FakeManager:
+        def __init__(self, _db: Any) -> None:
+            pass
+
+        async def run_batch_tests(self, **_kwargs: Any) -> Any:
+            raise StructuredPromptAssemblyError(error_code, "assembly error")
+
+    async def _allow_access(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(ep._test_case_manager, "TestCaseManager", _FakeManager)
+    monkeypatch.setattr(ep._provider_credential_runtime, "ProviderCredentialRuntime", _FakeRuntime)
+    monkeypatch.setattr(ep._byok_helpers, "derive_trusted_credential_scope", lambda *_a, **_kw: (1, [], [], None))
+    monkeypatch.setattr(ep._prompt_studio_deps, "require_project_access", _allow_access)
+    monkeypatch.setattr(ep, "authoritative_prompt_project", lambda *_a, **_kw: ({"id": 1, "project_id": 1}, 1))
+    monkeypatch.setattr(ep, "require_test_cases_in_project", lambda *_a, **_kw: [1])
+
+    payload = SimpleNamespace(
+        prompt_id=1,
+        project_id=1,
+        test_case_ids=[1],
+        model="gpt-4o-mini",
+        provider="openai",
+    )
+    with pytest.raises(HTTPException) as exc_info:
+        await ep.run_test_cases_simple(
+            payload=payload,
+            request=SimpleNamespace(),
+            db=SimpleNamespace(),
+            user_context={"user_id": 1},
+        )
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail["error_code"] == error_code
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error_code", "expected_status"),
+    [
+        ("single_text_recipe_requires_render_apply", 400),
+        ("invalid_prompt_definition", 400),
+        ("unknown_variable_reference", 400),
+        ("prompt_assembly_failed", 400),
+        ("provider_upstream_error", 502),
+    ],
+)
+async def test_execute_prompt_simple_maps_local_assembly_errors_to_400_and_upstream_to_502(
+    monkeypatch: pytest.MonkeyPatch,
+    error_code: str,
+    expected_status: int,
+) -> None:
+    """POST /prompts/execute maps local assembly codes to 400 and upstream failures to 502 (#5201 I4)."""
+    from tldw_Server_API.app.api.v1.endpoints.prompt_studio import prompt_studio_prompts as ep
+    from tldw_Server_API.app.core.Prompt_Management.prompt_studio import prompt_executor as pe
+
+    class _FakeRuntime:
+        def __init__(self, **_kwargs: Any) -> None:
+            pass
+
+        async def resolve(self, *_args: Any, **_kwargs: Any) -> Any:
+            return SimpleNamespace(
+                api_key="k",
+                provider="openai",
+                app_config={},
+                credentials_resolved=True,
+            )
+
+        async def close(self) -> None:
+            return None
+
+    class _FakeExecutor:
+        def __init__(self, _db: Any) -> None:
+            pass
+
+        async def execute(self, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
+            return {"success": False, "error_code": error_code, "error": "boom"}
+
+    async def _allow_access(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(pe, "PromptExecutor", _FakeExecutor)
+    monkeypatch.setattr(ep, "ProviderCredentialRuntime", _FakeRuntime)
+    monkeypatch.setattr(ep, "derive_trusted_credential_scope", lambda *_a, **_kw: (1, [], [], None))
+    monkeypatch.setattr(ep._prompt_studio_resource_binding, "authoritative_prompt_project", lambda *_a, **_kw: ({"id": 1, "project_id": 1}, 1))
+    monkeypatch.setattr(ep._prompt_studio_deps, "require_project_access", _allow_access)
+    monkeypatch.setattr(ep, "provider_requires_api_key", lambda *_a, **_kw: False)
+
+    payload = ep.ExecutePromptSimpleRequest(
+        prompt_id=1,
+        inputs={},
+        provider="openai",
+        model="gpt-4o-mini",
+    )
+    with pytest.raises(HTTPException) as exc_info:
+        await ep.execute_prompt_simple(
+            payload=payload,
+            request=SimpleNamespace(),
+            db=SimpleNamespace(),
+            user_context={"user_id": 1},
+        )
+    assert exc_info.value.status_code == expected_status
+    if expected_status == 400:
+        assert exc_info.value.detail["error_code"] == error_code
+
+
+@pytest.mark.unit
+def test_update_optimization_rejects_conflicting_timestamp_flags(tmp_path) -> None:
+    """OptimizationsRepository.update rejects mutually exclusive set/clear timestamp flags."""
+    db = PromptStudioDatabase(str(tmp_path / "ps_conflict.db"), "client")
+    try:
+        project = db.create_project(name="P1", description="d")
+        prompt = db.create_prompt(
+            project_id=project["id"],
+            name="Pr1",
+            system_prompt="sys",
+            user_prompt="usr",
+        )
+        opt = db.create_optimization(
+            project_id=project["id"],
+            name="Opt1",
+            initial_prompt_id=prompt["id"],
+            optimizer_type="iterative",
+            optimization_config={"max_iterations": 1},
+        )
+        with pytest.raises(ValueError):
+            db.update_optimization(opt["id"], {"status": "pending"}, set_started_at=True, clear_started_at=True)
+        with pytest.raises(ValueError):
+            db.update_optimization(opt["id"], {"status": "pending"}, set_completed_at=True, clear_completed_at=True)
+    finally:
+        db.close()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("terminal_status", ["completed", "failed"])
+async def test_optimize_skips_before_completion_and_returns_terminal_result(
+    tmp_path,
+    terminal_status: str,
+) -> None:
+    """OptimizationEngine.optimize skips before_completion and returns terminal DB state when concurrently completed/failed (#5230 I2)."""
+    from tldw_Server_API.app.core.Prompt_Management.prompt_studio.optimization_engine import (
+        OptimizationEngine,
+    )
+
+    db = PromptStudioDatabase(str(tmp_path / f"ps_{terminal_status}.db"), "client")
+    try:
+        project = db.create_project(name="P1", description="d")
+        prompt = db.create_prompt(
+            project_id=project["id"],
+            name="Pr1",
+            system_prompt="sys",
+            user_prompt="usr",
+        )
+        opt = db.create_optimization(
+            project_id=project["id"],
+            name="Opt1",
+            initial_prompt_id=prompt["id"],
+            optimizer_type="iterative",
+            optimization_config={
+                "max_iterations": 1,
+                "test_case_ids": [1],
+                "model_config": {"provider": "openai", "model": "gpt-4o-mini"},
+            },
+        )
+
+        engine = OptimizationEngine(db)
+        called_before_completion = False
+
+        async def _before_completion(_results: dict[str, Any]) -> None:
+            nonlocal called_before_completion
+            called_before_completion = True
+
+        async def _fake_iterative(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+            # Simulate a concurrent worker transitioning this optimization to a terminal state.
+            db.update_optimization(
+                opt["id"],
+                {"status": terminal_status, "optimized_prompt_id": prompt["id"]},
+                set_completed_at=True,
+            )
+            return {
+                "optimized_prompt_id": 999999,
+                "initial_score": 0.1,
+                "final_score": 0.9,
+                "improvement": 0.8,
+                "iterations": 1,
+                "total_tokens": 10,
+                "total_cost": 0.01,
+            }
+
+        engine.iterative.optimize = _fake_iterative  # type: ignore[method-assign]  # stub optimizer to simulate concurrent terminal status
+        res = await engine.optimize(
+            optimization_id=opt["id"],
+            before_completion=_before_completion,
+            manage_failure_status=False,
+        )
+        assert called_before_completion is False
+        assert res["status"] == terminal_status
+        assert res["optimized_prompt_id"] == prompt["id"]
+    finally:
+        db.close()

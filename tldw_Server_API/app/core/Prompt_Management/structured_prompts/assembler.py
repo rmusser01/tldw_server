@@ -65,6 +65,7 @@ def assemble_prompt_definition(
     )
     if max_total_length is not None:
         remaining = max_total_length
+        rendered_lengths: dict[str, int] = {}
         for block in prompt_definition.blocks:
             if not block.enabled:
                 continue
@@ -78,9 +79,12 @@ def assemble_prompt_definition(
                             f"Unknown variable reference: {var_name}",
                             variable_name=var_name,
                         )
-                    val = resolved_variables[var_name]
-                    rendered_val = "" if val is None else str(val)
-                    remaining -= len(rendered_val) - len(match.group(0))
+                    rendered_len = rendered_lengths.get(var_name)
+                    if rendered_len is None:
+                        val = resolved_variables[var_name]
+                        rendered_len = len("" if val is None else str(val))
+                        rendered_lengths[var_name] = rendered_len
+                    remaining -= rendered_len - len(match.group(0))
             if remaining < 0:
                 raise StructuredPromptAssemblyError(
                     "prompt_length_limit",

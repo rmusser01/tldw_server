@@ -360,7 +360,7 @@ class EvaluationReportGenerator:
                 ha='center', size=20, weight='bold')
 
         # Summary stats
-        overall = results.get("aggregated_metrics", {}).get("overall_score")
+        overall = (results.get("aggregated_metrics") or {}).get("overall_score")
         summary_text = [
             f"Evaluation ID: {results.get('evaluation_id', 'N/A')}",
             f"Status: {results.get('status', 'Unknown')}",
@@ -677,7 +677,7 @@ class ReportManager:
         raw_ids = _stored_json(evaluation.get("test_run_ids"), [])
         parsed_ids: list[int] = []
         for item in raw_ids:
-            if isinstance(item, bool):
+            if isinstance(item, (bool, float)):
                 continue
             try:
                 parsed_ids.append(int(item))

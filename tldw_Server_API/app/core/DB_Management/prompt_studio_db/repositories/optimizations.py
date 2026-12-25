@@ -328,8 +328,12 @@ class OptimizationsRepository:
             log_payload["final_metrics"] = summary_metrics(log_payload["final_metrics"])
         if set_started_at:
             log_payload["started_at"] = "CURRENT_TIMESTAMP"
+        elif clear_started_at:
+            log_payload["started_at"] = None
         if set_completed_at:
             log_payload["completed_at"] = "CURRENT_TIMESTAMP"
+        elif clear_completed_at:
+            log_payload["completed_at"] = None
         db._log_sync_event("prompt_studio_optimization", updated.get("uuid", ""), "update", log_payload)
         return _result(updated, True)
 
