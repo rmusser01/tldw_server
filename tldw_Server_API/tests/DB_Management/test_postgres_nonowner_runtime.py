@@ -10,9 +10,11 @@ from types import SimpleNamespace
 
 import pytest
 from psycopg import sql
+from psycopg_pool import PoolTimeout
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseError
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.backends.postgresql_backend import PostgreSQLConnectionPool
 from tldw_Server_API.app.core.DB_Management.chacha import schema_bootstrap
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.DB_Management.ingestion_sink_receipts import IngestionSinkReceipts
@@ -332,6 +334,18 @@ def test_schema_access_check_never_replaces_the_original_error(monkeypatch, serv
     with pytest.raises(DatabaseError, match="original failure"):
         db._initialize_schema_postgres()
     assert checkout_limits == [1.0]
+
+
+def test_limited_checkout_reports_an_exhausted_pool_as_a_database_error():
+    """The schema access check relies on this to ignore an outage."""
+    def exhausted(timeout):
+        raise PoolTimeout(f"couldn't get a connection after {timeout:.2f} sec")
+
+    pool = PostgreSQLConnectionPool.__new__(PostgreSQLConnectionPool)
+    pool._closed = False
+    pool._pool = SimpleNamespace(getconn=exhausted)
+    with pytest.raises(DatabaseError, match="PostgreSQL checkout unavailable"):
+        pool.get_connection(timeout=1.0)
 
 
 def _guide_grants(role):
