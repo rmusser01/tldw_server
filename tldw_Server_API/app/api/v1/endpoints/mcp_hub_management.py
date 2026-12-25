@@ -2879,14 +2879,10 @@ async def list_shared_workspaces(
             )
         )
     rows = _dedupe_rows(rows)
-    rows_with_readiness: list[dict[str, Any]] = []
-    for row in rows:
-        enriched = dict(row)
-        enriched["readiness_summary"] = await svc.get_shared_workspace_readiness_summary(
-            shared_workspace_id=int(row.get("id") or 0)
-        )
-        rows_with_readiness.append(enriched)
-    return [_shared_workspace_row_to_response(row) for row in rows_with_readiness]
+    summaries = await svc.get_shared_workspace_readiness_summaries(
+        rows, includes_global=any(scope in (None, "global") for scope, _ in filters)
+    )
+    return [_shared_workspace_row_to_response({**row, "readiness_summary": summaries[int(row["id"])]}) for row in rows]
 
 
 @router.get("/audit/findings", response_model=GovernanceAuditFindingListResponse)
@@ -3005,7 +3001,7 @@ async def stream_mcp_hub_events(
         queue = None
         handoff_ids: set[str] = set()
         recent: OrderedDict[str, None] = OrderedDict()
-        buffered = deque()
+        buffered: deque[dict[str, Any] | None] = deque()
 
         def already_sent(event_id: str) -> bool:
             duplicate = event_id in handoff_ids or event_id in recent
@@ -3057,14 +3053,15 @@ async def stream_mcp_hub_events(
 
                 del durable, ring, pending_ids, retained
 
+            live_event: dict[str, Any] | None
             while True:
                 if await request.is_disconnected():
                     break
                 if buffered:
-                    event = buffered.popleft()
+                    live_event = buffered.popleft()
                 else:
                     try:
-                        event = await asyncio.wait_for(queue.get(), timeout=15.0)
+                        live_event = await asyncio.wait_for(queue.get(), timeout=15.0)
                     except asyncio.TimeoutError:
                         yield ": heartbeat\n\n"
                         continue
@@ -3074,8 +3071,9 @@ async def stream_mcp_hub_events(
                             return
                         buffered.extend(retained)
                         continue
-                if event is None:
+                if live_event is None:
                     break
+                event = live_event
                 if event_types and str(event.get("event_type") or "") not in event_types:
                     continue
                 if not visible(event) or already_sent(event["event_id"]):

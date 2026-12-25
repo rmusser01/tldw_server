@@ -19,6 +19,9 @@ from tldw_Server_API.app.services.lifecycle_worker_specs import (
     WorkerSpec,
     stop_event_worker_spec,
 )
+from tldw_Server_API.app.services.lifecycle_worker_startup_adapters import (
+    wait_for_started_task_or_stop,
+)
 from tldw_Server_API.app.services.lifecycle_workers import (
     ManagedWorker,
     ShutdownPhase,
@@ -126,9 +129,10 @@ async def _run_jobs_notifications_bridge_worker_service(stop_event: Any) -> None
     if task is None:
         return
     try:
-        await stop_event.wait()
+        await wait_for_started_task_or_stop(task, stop_event)
     finally:
-        await _cancel_and_wait_for_started_task(task, timeout=5.0)
+        if not asyncio.isfuture(task) or not task.done():
+            await _cancel_and_wait_for_started_task(task, timeout=5.0)
 
 
 async def _cancel_and_wait_for_started_task(task: Any, *, timeout: float) -> None:
