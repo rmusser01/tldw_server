@@ -28,6 +28,7 @@ Remediate Important retroactive code review findings across Jobs and Workflows S
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Pre-push review (3ef3bbbd) fixes: switched _shared_postgres_db_for_worker lookup to workflows_scheduler._INSTANCE with closed-pool guard; guarded _AuditWorker.run() backoff recording on _WORKER_THREAD is self and reset backoff post-join in shutdown_jobs_audit_bridge(); isolated env vars in test_jobs_secret_hygiene.py; added PG shared-pool reuse/closed/mismatch tests and audit backoff recovery + snapshot truncation tests. Re-verified 81/81 tests + ruff diff-ratchet 0 new + guard PASS.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

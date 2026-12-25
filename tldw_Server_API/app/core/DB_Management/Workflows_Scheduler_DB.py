@@ -174,10 +174,13 @@ class WorkflowsSchedulerDB:
             from tldw_Server_API.app.services import workflows_scheduler as wf_sched_mod
         except ImportError:
             return None
-        svc = getattr(wf_sched_mod, "_scheduler_singleton", None)
+        svc = getattr(wf_sched_mod, "_INSTANCE", None)
         shared_db = getattr(svc, "_db", None)
         shared_cfg = getattr(getattr(shared_db, "backend", None), "config", None)
         if isinstance(shared_db, cls) and shared_cfg is not None and cls._pg_target_key(shared_cfg) == cls._pg_target_key(cfg):
+            pool = getattr(shared_db.backend, "_pool", None)
+            if pool is not None and (getattr(pool, "closed", False) or getattr(pool, "_closed", False)):
+                return None
             return shared_db
         return None
 

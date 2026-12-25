@@ -183,7 +183,7 @@ class _AuditWorker(threading.Thread):
                 self.stopping.set()
                 abandoned = self.events.qsize()
                 self.dropped += abandoned
-                if not self.initialized:
+                if not self.initialized and _WORKER_THREAD is self:
                     _record_init_failure_locked()
             # No producer can enqueue after admission closes. Release queued
             # snapshots even if initialization failed before the first read.
@@ -280,6 +280,7 @@ def shutdown_jobs_audit_bridge() -> None:
     with _WORKER_LOCK:
         if _WORKER_THREAD is worker and not worker.is_alive():
             _WORKER_THREAD = None
+        _reset_init_backoff_locked()
 
 
 async def _log_audit_event(

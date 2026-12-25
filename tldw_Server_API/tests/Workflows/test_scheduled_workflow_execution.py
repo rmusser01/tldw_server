@@ -605,7 +605,7 @@ def test_lookup_for_worker_missing_sqlite_does_not_create_files_or_registry_entr
 
 
 def test_lookup_for_worker_pg_pool_init_failure_does_not_double_init_in_finally(monkeypatch):
-    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
+    from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseConfig
 
     pool_calls = 0
 
@@ -634,3 +634,51 @@ def test_lookup_for_worker_pg_pool_init_failure_does_not_double_init_in_finally(
     with pytest.raises(RuntimeError, match="pool init failed"):
         recurring.WorkflowsSchedulerDB.lookup_for_worker(1, "sched-pg")
     assert pool_calls == 1
+
+
+def test_lookup_for_worker_reuses_shared_pg_scheduler_pool_when_matching_and_open(monkeypatch):
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
+    from tldw_Server_API.app.services import workflows_scheduler as wf_sched_mod
+
+    dsn = "postgresql://user:pass@localhost:5432/shared_sched"
+    monkeypatch.delenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", raising=False)
+    monkeypatch.setenv("WORKFLOWS_SCHEDULER_DATABASE_URL", dsn)
+    cfg = recurring.WorkflowsSchedulerDB.resolve_config(1)
+    assert cfg.backend_type == BackendType.POSTGRESQL
+
+    fake_pool = SimpleNamespace(closed=False)
+    shared_db = recurring.WorkflowsSchedulerDB.__new__(recurring.WorkflowsSchedulerDB)
+    shared_db.backend = SimpleNamespace(config=cfg, _pool=fake_pool)
+    sentinel = SimpleNamespace(id="sched-shared")
+    shared_lookups: list[str] = []
+    shared_db.get_schedule = lambda sid: (shared_lookups.append(sid) or sentinel)  # type: ignore[method-assign]  # unit test double
+
+    monkeypatch.setattr(wf_sched_mod, "_INSTANCE", SimpleNamespace(_db=shared_db))
+    created: list[DatabaseConfig] = []
+
+    def fail_create(c: DatabaseConfig):
+        created.append(c)
+        raise RuntimeError("should not create backend when shared PG pool is open and matching")
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB.DatabaseBackendFactory.create_backend",
+        fail_create,
+    )
+    assert recurring.WorkflowsSchedulerDB.lookup_for_worker(1, "sched-shared") is sentinel
+    assert shared_lookups == ["sched-shared"]
+    assert created == []
+
+    # Closed shared pool must fall back to creating a fresh backend instead of reusing closed pool
+    fake_pool.closed = True
+    with pytest.raises(RuntimeError, match="should not create backend"):
+        recurring.WorkflowsSchedulerDB.lookup_for_worker(1, "sched-shared")
+    assert len(created) == 1
+
+    # Mismatched target DSN must not reuse the shared pool either
+    fake_pool.closed = False
+    monkeypatch.setenv("WORKFLOWS_SCHEDULER_DATABASE_URL", "postgresql://user:pass@localhost:5432/other_db")
+    with pytest.raises(RuntimeError, match="should not create backend"):
+        recurring.WorkflowsSchedulerDB.lookup_for_worker(1, "sched-shared")
+    assert len(created) == 2

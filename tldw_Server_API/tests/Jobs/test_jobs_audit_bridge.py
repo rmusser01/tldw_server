@@ -98,5 +98,42 @@ def test_audit_bridge_applies_restart_cooldown_on_init_failure(monkeypatch):
         time.sleep(0.05)
         assert init_calls == 2
         assert audit_bridge._COOLDOWN_DROPPED == 10
+
+        # Once cooldown expires and sink recovers, backoff counters reset cleanly
+        class RecoveringAuditService:
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+
+            async def initialize(self):
+                nonlocal init_calls
+                init_calls += 1
+
+            async def log_event(self, **kwargs):
+                return None
+
+            async def flush(self):
+                return None
+
+            async def stop(self):
+                return None
+
+        monkeypatch.setattr(audit_bridge, "UnifiedAuditService", RecoveringAuditService)
+        monkeypatch.setattr(audit_bridge, "_NEXT_START_AT", 0.0)
+        audit_bridge.submit_job_audit_event(
+            "job.created",
+            job={"id": 99, "domain": "d", "queue": "q", "job_type": "t"},
+            attrs={"idempotent": True, "reason": "x" * (audit_bridge._MAX_SNAPSHOT_STR_LEN + 100)},
+        )
+        shutdown()
+        assert init_calls == 3
+        assert audit_bridge._CONSECUTIVE_INIT_FAILURES == 0
+        assert audit_bridge._COOLDOWN_DROPPED == 0
+
+        snap = audit_bridge._snapshot(
+            {"reason": "a" * (audit_bridge._MAX_SNAPSHOT_STR_LEN + 50), "idempotent": True},
+            audit_bridge._ATTR_FIELDS,
+        )
+        assert len(snap["reason"]) == audit_bridge._MAX_SNAPSHOT_STR_LEN
+        assert snap["idempotent"] is True
     finally:
         shutdown()

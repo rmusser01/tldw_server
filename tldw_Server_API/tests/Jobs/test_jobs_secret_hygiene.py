@@ -56,6 +56,9 @@ def test_accepted_payload_and_creation_event(
 
 
 def test_secret_scan_failure_preserves_original_payload(tmp_path, monkeypatch):
+    monkeypatch.setenv("JOBS_EVENTS_OUTBOX", "0")
+    monkeypatch.setenv("JOBS_EVENTS_ENABLED", "0")
+    monkeypatch.setenv("JOBS_AUDIT_ENABLED", "0")
     manager = JobManager(tmp_path / "jobs.db", backend="sqlite")
     payload = {"value": "original"}
 
