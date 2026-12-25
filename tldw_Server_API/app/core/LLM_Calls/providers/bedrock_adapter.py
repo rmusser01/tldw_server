@@ -1,20 +1,20 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import hmac
 import ipaddress
-import json
 import os
 from collections.abc import AsyncIterator, Iterable
-from dataclasses import dataclass
-from datetime import datetime, timezone
 from typing import Any
-from urllib.parse import parse_qsl, quote, urlparse
+from urllib.parse import urlparse
 
 from tldw_Server_API.app.core.exceptions import ChatConfigurationError
 from tldw_Server_API.app.core.http_client import (
     create_client as _hc_create_client,
+)
+from tldw_Server_API.app.core.LLM_Calls.bedrock_signing import (
+    BedrockSigV4Credentials,
+    build_sigv4_headers,
+    encode_bedrock_json,
 )
 from tldw_Server_API.app.core.LLM_Calls.capability_registry import validate_payload
 from tldw_Server_API.app.core.LLM_Calls.payload_utils import merge_extra_body, merge_extra_headers
@@ -32,13 +32,6 @@ _BEDROCK_OPENAI_MODEL_MAP = {
     "gpt-oss-20b-1": "openai.gpt-oss-20b-1:0",
 }
 _OPENAI_STYLE_PREFIXES = ("gpt-", "gpt_", "o1", "o3", "text-", "chatgpt")
-
-
-@dataclass(frozen=True)
-class _BedrockAWSCredentials:
-    access_key_id: str
-    secret_access_key: str
-    session_token: str | None = None
 
 
 def _first_nonempty(*values: Any) -> str | None:
@@ -160,100 +153,16 @@ def _build_chat_completions_url(base_url: str) -> str:
     return f"{normalized}/v1/chat/completions"
 
 
-def _canonical_query(raw_query: str) -> str:
-    if not raw_query:
-        return ""
-    pairs = parse_qsl(raw_query, keep_blank_values=True)
-    encoded = [
-        (
-            quote(str(key), safe="-_.~"),
-            quote(str(value), safe="-_.~"),
-        )
-        for key, value in pairs
-    ]
-    encoded.sort()
-    return "&".join(f"{key}={value}" for key, value in encoded)
-
-
-def _canonical_header_value(value: Any) -> str:
-    return " ".join(str(value or "").strip().split())
-
-
-def _hmac_sha256(key: bytes, value: str) -> bytes:
-    return hmac.new(key, value.encode("utf-8"), hashlib.sha256).digest()
-
-
 def _build_sigv4_headers(
-    *,
-    url: str,
-    payload: dict[str, Any],
-    region: str,
-    credentials: _BedrockAWSCredentials,
+    *, url: str, payload: bytes, region: str, credentials: BedrockSigV4Credentials
 ) -> dict[str, str]:
-    parsed = urlparse(str(url or "").strip())
-    host = str(parsed.netloc or "").strip()
-    if not host:
-        raise ChatConfigurationError(provider="bedrock", message="Bedrock URL must be absolute for SigV4 signing")
-
-    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    date_stamp = timestamp[:8]
-    payload_json = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
-    payload_hash = hashlib.sha256(payload_json.encode("utf-8")).hexdigest()
-
-    canonical_headers_map = {
-        "content-type": "application/json",
-        "host": host,
-        "x-amz-content-sha256": payload_hash,
-        "x-amz-date": timestamp,
-    }
-    if credentials.session_token:
-        canonical_headers_map["x-amz-security-token"] = credentials.session_token
-
-    signed_header_keys = sorted(canonical_headers_map.keys())
-    canonical_headers = "".join(
-        f"{key}:{_canonical_header_value(canonical_headers_map[key])}\n"
-        for key in signed_header_keys
-    )
-    signed_headers = ";".join(signed_header_keys)
-    canonical_request = "\n".join(
-        (
-            "POST",
-            quote(str(parsed.path or "/"), safe="/-_.~%"),
-            _canonical_query(str(parsed.query or "")),
-            canonical_headers,
-            signed_headers,
-            payload_hash,
-        )
-    )
-    scope = f"{date_stamp}/{region}/bedrock/aws4_request"
-    string_to_sign = "\n".join(
-        (
-            "AWS4-HMAC-SHA256",
-            timestamp,
-            scope,
-            hashlib.sha256(canonical_request.encode("utf-8")).hexdigest(),
-        )
-    )
-    signing_key = _hmac_sha256(("AWS4" + credentials.secret_access_key).encode("utf-8"), date_stamp)
-    signing_key = _hmac_sha256(signing_key, region)
-    signing_key = _hmac_sha256(signing_key, "bedrock")
-    signing_key = _hmac_sha256(signing_key, "aws4_request")
-    signature = hmac.new(signing_key, string_to_sign.encode("utf-8"), hashlib.sha256).hexdigest()
-
-    headers = {
-        "Content-Type": "application/json",
-        "X-Amz-Date": timestamp,
-        "X-Amz-Content-Sha256": payload_hash,
-        "Authorization": (
-            "AWS4-HMAC-SHA256 "
-            f"Credential={credentials.access_key_id}/{scope}, "
-            f"SignedHeaders={signed_headers}, "
-            f"Signature={signature}"
-        ),
-    }
-    if credentials.session_token:
-        headers["X-Amz-Security-Token"] = credentials.session_token
-    return headers
+    """Translate signing configuration failures at the chat boundary."""
+    try:
+        return build_sigv4_headers(url=url, payload=payload, region=region, credentials=credentials)
+    except ValueError as exc:
+        raise ChatConfigurationError(
+            provider="bedrock", message="Bedrock URL must be absolute for SigV4 signing"
+        ) from exc
 
 
 class BedrockAdapter(ChatProvider):
@@ -326,7 +235,7 @@ class BedrockAdapter(ChatProvider):
         region = os.getenv("BEDROCK_REGION") or "us-west-2"
         return _normalize_bedrock_base_url(f"https://bedrock-runtime.{region}.amazonaws.com", runtime_endpoint=True)
 
-    def _resolve_sigv4_credentials(self, request: dict[str, Any]) -> _BedrockAWSCredentials | None:
+    def _resolve_sigv4_credentials(self, request: dict[str, Any]) -> BedrockSigV4Credentials | None:
         access_key_id = _first_nonempty(
             request.get("aws_access_key_id"),
             request.get("bedrock_aws_access_key_id"),
@@ -346,7 +255,7 @@ class BedrockAdapter(ChatProvider):
             os.getenv("AWS_SECURITY_TOKEN"),
         )
         if access_key_id and secret_access_key:
-            return _BedrockAWSCredentials(
+            return BedrockSigV4Credentials(
                 access_key_id=access_key_id,
                 secret_access_key=secret_access_key,
                 session_token=session_token,
@@ -367,7 +276,7 @@ class BedrockAdapter(ChatProvider):
             if not access or not secret:
                 return None
             token = str(getattr(frozen, "token", "") or "").strip() or None
-            return _BedrockAWSCredentials(
+            return BedrockSigV4Credentials(
                 access_key_id=access,
                 secret_access_key=secret,
                 session_token=token,
@@ -406,7 +315,7 @@ class BedrockAdapter(ChatProvider):
             or "us-west-2"
         )
 
-    def _build_headers(self, *, request: dict[str, Any], url: str, payload: dict[str, Any]) -> dict[str, str]:
+    def _build_headers(self, *, request: dict[str, Any], url: str, payload: bytes) -> dict[str, str]:
         from tldw_Server_API.app.core.LLM_Calls.adapter_utils import provider_auth_is_resolved
 
         headers = merge_extra_headers({"Content-Type": "application/json"}, request)
@@ -586,20 +495,31 @@ class BedrockAdapter(ChatProvider):
         apply_tool_choice(payload, tools, request.get("tool_choice"))
         return payload
 
+    def _prepare_request(
+        self, request: dict[str, Any], *, stream: bool
+    ) -> tuple[str, dict[str, str], bytes]:
+        """Finalize chat options before encoding the body shared by SigV4 and HTTP."""
+        url = _build_chat_completions_url(self._base_url(request))
+        payload = self._build_payload(request)
+        payload["stream"] = stream
+        payload = merge_extra_body(payload, request)
+        try:
+            body = encode_bedrock_json(payload)
+        except (TypeError, ValueError, OverflowError, RecursionError) as exc:
+            self._raise_sanitized_provider_failure(exc, phase="stream" if stream else "chat")
+        headers = self._build_headers(request=request, url=url, payload=body)
+        return url, headers, body
+
     def chat(self, request: dict[str, Any], *, timeout: float | None = None) -> dict[str, Any]:
         request = self._bind_request_credentials(request)
         request = validate_payload(self.name, request or {})
         if not self._use_native_http():
             raise RuntimeError("BedrockAdapter native HTTP disabled by configuration")
 
-        url = _build_chat_completions_url(self._base_url(request))
-        payload = self._build_payload(request)
-        payload["stream"] = False
-        payload = merge_extra_body(payload, request)
-        headers = self._build_headers(request=request, url=url, payload=payload)
+        url, headers, body = self._prepare_request(request, stream=False)
         try:
             with http_client_factory(timeout=timeout or 90.0) as client:
-                resp = client.post(url, headers=headers, json=payload)
+                resp = client.post(url, headers=headers, content=body)
                 resp.raise_for_status()
                 data = resp.json()
                 self._raise_if_in_band_provider_error(data, phase="chat_response")
@@ -613,14 +533,10 @@ class BedrockAdapter(ChatProvider):
         if not self._use_native_http():
             raise RuntimeError("BedrockAdapter native HTTP disabled by configuration")
 
-        url = _build_chat_completions_url(self._base_url(request))
-        payload = self._build_payload(request)
-        payload["stream"] = True
-        payload = merge_extra_body(payload, request)
-        headers = self._build_headers(request=request, url=url, payload=payload)
+        url, headers, body = self._prepare_request(request, stream=True)
         try:
             with http_client_factory(timeout=timeout or 90.0) as client:
-                with client.stream("POST", url, headers=headers, json=payload) as resp:
+                with client.stream("POST", url, headers=headers, content=body) as resp:
                     resp.raise_for_status()
                     yield from iter_sse_lines_raising(resp, provider=self.name)
             return
@@ -633,7 +549,3 @@ class BedrockAdapter(ChatProvider):
     async def astream(self, request: dict[str, Any], *, timeout: float | None = None) -> AsyncIterator[str]:
         async for item in wrap_sync_stream(self.stream(request, timeout=timeout)):
             yield item
-
-    def normalize_error(self, exc: Exception):  # type: ignore[override]
-        """Delegate to the shared bounded error policy."""
-        return super().normalize_error(exc)

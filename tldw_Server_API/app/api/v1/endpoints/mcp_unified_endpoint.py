@@ -1895,14 +1895,13 @@ async def health_check(
             detail="Server not initialized",
         )
 
-    server_status = await server.get_status()
+    status_value = getattr(server, "liveness_status", None)
+    if status_value is None:
+        # Older injected servers may report an independent top-level status.
+        server_status = await server.get_status()
+        status_value = server_status.get("status") if isinstance(server_status, dict) else None
 
-    status_value = "unhealthy"
-    if isinstance(server_status, dict):
-        raw_status = server_status.get("status", "unhealthy")
-        status_value = raw_status if isinstance(raw_status, str) else "unhealthy"
-
-    if status_value != "healthy":
+    if not isinstance(status_value, str) or status_value != "healthy":
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="MCP server is not healthy",

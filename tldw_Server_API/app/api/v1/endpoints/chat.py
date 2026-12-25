@@ -1687,15 +1687,16 @@ def _verify_message_ownership(
     message_id: str,
     current_user: User,
     scope: ConversationScopeParams | None = None,
+    *,
+    include_content: bool = True,
 ) -> dict[str, Any]:
-    message = db.get_message_by_id(message_id)
-    if not message:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Message {message_id} not found",
-        )
-    conversation_id = message.get("conversation_id")
-    if not conversation_id:
+    """Load snippet content only for callers that use the returned message."""
+    if include_content:
+        message = db.get_message_by_id(message_id)
+    else:
+        message = {"conversation_id": db.get_message_conversation_id(message_id)}
+    conversation_id = message.get("conversation_id") if message else None
+    if not message or not conversation_id:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Message {message_id} not found",
@@ -3201,7 +3202,7 @@ async def persist_rag_context(
     """Persist RAG context (citations, retrieved documents, settings) with a message."""
     try:
         scope = _resolve_conversation_scope(scope_type, workspace_id)
-        _verify_message_ownership(db, message_id, current_user, scope)
+        _verify_message_ownership(db, message_id, current_user, scope, include_content=False)
 
         if request_body.message_id != message_id:
             raise HTTPException(
@@ -3262,7 +3263,7 @@ async def get_rag_context(
     """Retrieve RAG context stored with a message."""
     try:
         scope = _resolve_conversation_scope(scope_type, workspace_id)
-        _verify_message_ownership(db, message_id, current_user, scope)
+        _verify_message_ownership(db, message_id, current_user, scope, include_content=False)
 
         rag_context = db.get_message_rag_context(message_id)
         if not rag_context:

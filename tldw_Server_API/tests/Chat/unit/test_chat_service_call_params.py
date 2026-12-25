@@ -1,5 +1,6 @@
 """Unit tests for chat_service call parameter construction."""
 
+import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
@@ -473,21 +474,21 @@ def test_public_bedrock_controls_fail_before_real_signer_while_safe_extensions_d
             del exc_type, exc, traceback
             return False
 
-        def post(self, url: str, *, headers: dict[str, str], json: dict[str, Any]):
-            http_calls.append({"url": url, "headers": dict(headers), "json": dict(json)})
+        def post(self, url: str, *, headers: dict[str, str], content: bytes):
+            http_calls.append({"url": url, "headers": dict(headers), "json": json.loads(content)})
             return _Response()
 
     def _capture_signer(
         *,
         url: str,
-        payload: dict[str, Any],
+        payload: bytes,
         region: str,
         credentials: Any,
     ) -> dict[str, str]:
         signer_calls.append(
             {
                 "url": url,
-                "payload": dict(payload),
+                "payload": json.loads(payload),
                 "region": region,
                 "access_key_id": credentials.access_key_id,
                 "secret_access_key": credentials.secret_access_key,
@@ -621,9 +622,9 @@ def test_concurrent_public_bedrock_control_cannot_reach_inflight_real_signer(
             del exc_type, exc, traceback
             return False
 
-        def post(self, url: str, *, headers: dict[str, str], json: dict[str, Any]):
+        def post(self, url: str, *, headers: dict[str, str], content: bytes):
             with lock:
-                http_calls.append((url, json["messages"][0]["content"]))
+                http_calls.append((url, json.loads(content)["messages"][0]["content"]))
                 legitimate_arrived.set()
             if not release.wait(10):
                 raise TimeoutError("legitimate Bedrock call was not released")
@@ -632,7 +633,7 @@ def test_concurrent_public_bedrock_control_cannot_reach_inflight_real_signer(
     def _capture_signer(
         *,
         url: str,
-        payload: dict[str, Any],
+        payload: bytes,
         region: str,
         credentials: Any,
     ) -> dict[str, str]:
@@ -772,6 +773,30 @@ def test_build_call_params_excludes_research_context() -> None:
     )
 
     assert "research_context" not in params
+
+
+@pytest.mark.parametrize(
+    ("resolved_model", "expected_mode"),
+    [(None, "json_schema"), ("gpt-3.5-turbo", "json_object")],
+)
+def test_structured_format_uses_resolved_model_before_snapshot_default(
+    resolved_model: str | None, expected_mode: str
+) -> None:
+    requested = {"type": "json_schema", "json_schema": {"name": "answer", "schema": {"type": "object"}}}
+    params = build_call_params_from_request(
+        request_data=ChatCompletionRequest(
+            messages=[{"role": "user", "content": "Return JSON"}], response_format=requested
+        ),
+        target_api_provider="openai",
+        provider_api_key=None,
+        templated_llm_payload=[],
+        final_system_message=None,
+        resolved_model=resolved_model,
+        app_config={"openai_api": {"model": "gpt-6-luna"}},
+    )
+
+    assert params["response_format"]["type"] == expected_mode
+    assert params["_structured_requested_response_format"] == requested
 
 
 @pytest.mark.unit

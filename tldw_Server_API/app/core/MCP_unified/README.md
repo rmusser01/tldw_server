@@ -532,6 +532,19 @@ export MCP_MODULES="example=tldw_Server_API.app.core.MCP_unified.modules.impleme
 export MCP_ENABLE_MEDIA_MODULE=true
 ```
 
+For `search_media` with `search_type="hybrid"`, the media module combines keyword and
+vector ranks before applying `offset` and `limit`. Each source contributes
+`1 / (60 + rank)` once per media ID, starting at rank 1. Ties follow keyword order
+first, then vector order. Overlapping hits retain the keyword fields and the best
+ranked chunk’s `semantic_score`, with `score_type="hybrid"`. Single-source hits
+use `fts` or `semantic`.
+
+The module setting `hybrid_fetch_ceiling` (default 200) bounds candidates per source.
+When there are keyword hits, each page uses that same window so a later overlap
+cannot reorder earlier pages. Without keyword hits, the vector query initially
+fetches through the requested page and can expand to the ceiling for duplicate
+chunks. The hybrid `total` counts distinct media IDs in the retrieved window.
+
 Tool results include the serving module:
 ```
 {"content": [...], "module": "Media", "tool": "search_media"}
@@ -829,7 +842,7 @@ Scrape MCP metrics at `GET /api/v1/mcp/metrics/prometheus` (text exposition form
 Security: The Prometheus endpoint is gated by `RequirePermission(SYSTEM_LOGS)` on `AuthPrincipal` (admin-style principals also pass). Unauthenticated scraping is not supported; use credentials or an auth proxy for Prometheus.
 
 ### Health Checks
-- `/api/v1/mcp/health` - Overall health
+- `/api/v1/mcp/health` - Load-balancer liveness. The built-in server returns 503 before initialization and 200 once initialized. Polling does not trigger module checks. Use `/api/v1/mcp/status` for a refreshed summary.
 - `/api/v1/mcp/modules/health` - Module-specific health
 
 ## ⚙️ Module Runtime Controls
