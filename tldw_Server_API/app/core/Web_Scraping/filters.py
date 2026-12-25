@@ -68,31 +68,48 @@ class DomainFilter(URLFilter):
     blocked: set[str] | None = None
     include_subdomains: bool = True
 
-    def _host(self, url: str) -> str:
+    def _host_and_hostname(self, url: str) -> tuple[str, str]:
         try:
             parsed = urlparse(url)
-            return without_default_port(parsed.scheme, parsed.netloc.lower())
+            _ = parsed.port  # fail closed on malformed port suffixes
+            _, _, hostport = parsed.netloc.lower().rpartition("@")
+            authority = without_default_port(parsed.scheme, hostport)
+            hostname = (parsed.hostname or "").lower()
+            if not authority or not hostname:
+                return "", ""
+            return authority, hostname
         except (TypeError, ValueError):
-            return ""
+            return "", ""
+
+    def _host(self, url: str) -> str:
+        return self._host_and_hostname(url)[0]
 
     def _is_sub(self, host: str, root: str) -> bool:
         if not host or not root:
             return False
         return host == root or host.endswith("." + root)
 
+    def _matches(self, authority: str, hostname: str, entry: str) -> bool:
+        _, _, target = (entry or "").strip().lower().rpartition("@")
+        if not target:
+            return False
+        has_port = (":" in target.split("]")[-1]) if target.startswith("[") else (":" in target)
+        candidate = authority if has_port else hostname
+        return self._is_sub(candidate, target) if self.include_subdomains else candidate == target
+
     def apply(self, url: str) -> bool:
-        host = self._host(url)
-        if not host:
+        authority, hostname = self._host_and_hostname(url)
+        if not authority:
             return False
         # Blocked wins
         if self.blocked:
             for d in self.blocked:
-                if (self._is_sub(host, d) if self.include_subdomains else host == d):
+                if self._matches(authority, hostname, d):
                     return False
         # If no allowed set, pass
         if not self.allowed:
             return True
-        return any(self._is_sub(host, d) if self.include_subdomains else host == d for d in self.allowed)
+        return any(self._matches(authority, hostname, d) for d in self.allowed)
 
 
 class ContentTypeFilter(URLFilter):

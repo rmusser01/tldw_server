@@ -129,3 +129,32 @@ async def test_report_preserves_citation_order_and_previews(
             assert answer["text"] == "Could not create the report due to an error."
         else:
             assert answer["text"] == "A" * 6100 + "\n\nB\n\nC"
+
+
+async def test_report_passes_remaining_deadline_timeout_and_avoids_to_thread_on_fallback(
+    monkeypatch: pytest.MonkeyPatch, report_pool: bounded_daemon.BoundedDaemonPool
+) -> None:
+    """Provider calls receive the remaining budget timeout, and zero-I/O fallback skips asyncio.to_thread."""
+    observed_timeouts: list[tuple[str, float | None]] = []
+
+    def provider(**kwargs: Any) -> str:
+        kind = "summary" if "input_data" in kwargs else "final"
+        observed_timeouts.append((kind, kwargs.get("timeout")))
+        return "digest" if kind == "summary" else "report[1][2]"
+
+    monkeypatch.setattr(workflow, "summarize", provider)
+    monkeypatch.setattr(workflow, "chat_api_call", provider)
+    monkeypatch.setattr(workflow, "_get_llm_timeouts", lambda: {"llm": 12.0})
+
+    answer = await _report(provider="fake")
+    assert answer["text"] == "report[1][2]"
+    assert len(observed_timeouts) == 3
+    for _, timeout_val in observed_timeouts:
+        assert timeout_val is not None and 0.1 <= timeout_val <= 12.0
+
+    async def fail_to_thread(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("zero-I/O fallback must not hop onto asyncio.to_thread")
+
+    monkeypatch.setattr(workflow.asyncio, "to_thread", fail_to_thread)
+    fallback = await _report(provider=None)
+    assert fallback["text"] == "A" * 6100 + "\n\nB\n\nC"

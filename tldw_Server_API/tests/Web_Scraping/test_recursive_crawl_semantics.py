@@ -207,3 +207,29 @@ async def test_dotted_parent_retains_extensionless_child_and_skips_binary(strate
     result = await harness.run(max_pages=3, max_depth=2, crawl_strategy=strategy)
     assert harness.attempted_urls == [base, guide]
     assert [row["url"] for row in result] == [base, guide]
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_crawl_filters_ignore_fragments_tracking_and_non_leaf_extensions():
+    base = "https://example.com/docs/start"
+    links = [
+        "/docs/guide#account",
+        "/docs/article?utm_campaign=register&ref=cart",
+        "/docs.pdf/overview",
+        "/docs/manual?download=book.pdf#login",
+        "/docs/file.pdf",
+    ]
+    expected = [
+        "https://example.com/docs/guide#account",
+        "https://example.com/docs/article?utm_campaign=register&ref=cart",
+        "https://example.com/docs.pdf/overview",
+        "https://example.com/docs/manual?download=book.pdf#login",
+    ]
+    harness = make_harness(
+        profile="enhanced_recursive",
+        outcomes=[{"url": base, "links": links}, *({"url": url} for url in expected)],
+    )
+    result = await harness.run(max_pages=10, max_depth=2, crawl_strategy="default")
+    assert sorted(harness.attempted_urls) == sorted([base, *expected])
+    assert sorted(row["url"] for row in result) == sorted([base, *expected])

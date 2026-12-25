@@ -264,6 +264,7 @@ def _summarize_via_adapter(
     provider_credentials: Optional[ProviderCallCredentials] = None,
     max_tokens: Optional[int] = None,
     llm_surface: str = DEFAULT_SUMMARY_SURFACE,
+    timeout: Optional[float] = None,
 ) -> Union[str, Generator[str, None, None], None]:
     provider = _adapter_provider_name(api_name)
     if not provider:
@@ -393,7 +394,24 @@ def _summarize_via_adapter(
         request["credentials_resolved"] = True
     if provider_credentials is not None:
         request[PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY] = provider_credentials
-    timeout = _resolve_adapter_timeout(provider, effective_app_config)
+    configured_timeout = _resolve_adapter_timeout(provider, effective_app_config)
+    effective_timeout = configured_timeout
+    if timeout is not None and timeout > 0:
+        effective_timeout = (
+            min(configured_timeout, timeout)
+            if configured_timeout is not None and configured_timeout > 0
+            else timeout
+        )
+        section = resolve_provider_section(provider)
+        if section and isinstance(effective_app_config, dict):
+            section_cfg = effective_app_config.get(section)
+            if isinstance(section_cfg, dict):
+                effective_app_config = dict(effective_app_config)
+                capped_section = dict(section_cfg)
+                capped_section["api_timeout"] = effective_timeout
+                effective_app_config[section] = capped_section
+                request["app_config"] = effective_app_config
+    timeout = effective_timeout
     # Direct by design (R6: the error taxonomy below depends on the raw adapter errors), so it is moderated
     # explicitly through the gateway's public hook runners; this module never imports Moderation (layering).
     from tldw_Server_API.app.core.LLM_Calls import gateway
@@ -605,6 +623,7 @@ def _dispatch_to_api(
     raise_on_error: bool = False,
     max_tokens: Optional[int] = None,
     llm_surface: str = DEFAULT_SUMMARY_SURFACE,
+    timeout: Optional[float] = None,
 ) -> Union[str, Generator[str, None, None], None]:
     """
     Internal function to call the appropriate API-specific summarization function.
@@ -632,6 +651,7 @@ def _dispatch_to_api(
             provider_credentials=provider_credentials,
             raise_on_error=raise_on_error,
             llm_surface=llm_surface,
+            timeout=timeout,
         )
         if adapter_result is None:
             error_msg = f"Error: LLM adapter unavailable for provider '{api_name}'"
@@ -673,6 +693,7 @@ def analyze(
     max_tokens: Optional[int] = None,
     llm_surface: str = DEFAULT_SUMMARY_SURFACE,
     cancel_event: Optional[threading.Event] = None,
+    timeout: Optional[float] = None,
 ) -> Union[str, Generator[str, None, None]]:
     """
     Performs analysis(summarization by default) using a specified API, with optional chunking strategies. Provide a system prompt to avoid summarization.
@@ -809,6 +830,7 @@ def analyze(
                     provider_credentials=provider_credentials,
                     raise_on_error=raise_on_error,
                     llm_surface=llm_surface,
+                    timeout=timeout,
                 )
                 # consume_generator handles both strings and generators, returning a string
                 processed_result = consume_generator(api_result)
@@ -853,6 +875,7 @@ def analyze(
                     provider_credentials=provider_credentials,
                     raise_on_error=raise_on_error,
                     llm_surface=llm_surface,
+                    timeout=timeout,
                 )
                 # Consume generator immediately
                 processed_chunk_summary = consume_generator(chunk_summary_result)
@@ -882,6 +905,7 @@ def analyze(
                  provider_credentials=provider_credentials,
                  raise_on_error=raise_on_error,
                  llm_surface=llm_surface,
+                 timeout=timeout,
             )
 
         # --- Post-processing and Return ---

@@ -958,7 +958,7 @@ async def _generate_report(
             if cancel_event is not None:
                 tasks.append(asyncio.create_task(cancel_event.wait()))
                 await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-            if cancel_event is None or not cancel_event.is_set():
+            if cancel_event is None or (worker.done() and not worker.cancelled()) or not cancel_event.is_set():
                 return await worker
         except (TimeoutError, bounded_daemon.DaemonCapacityError) as exc:
             logging.warning(f"Returning websearch evidence without a report: {exc}")
@@ -970,7 +970,7 @@ async def _generate_report(
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
-    return await asyncio.to_thread(aggregate_results, relevant_results, question, sub_questions, None)
+    return aggregate_results(relevant_results, question, sub_questions, None)
 
 
 def aggregate_results(
@@ -997,6 +997,11 @@ def _aggregate_results(
             raise asyncio.CancelledError
         if deadline is not None and time.monotonic() >= deadline:
             raise TimeoutError("Websearch report generation timed out")
+
+    def remaining_timeout() -> float | None:
+        if deadline is None:
+            return None
+        return max(0.1, deadline - time.monotonic())
 
     logging.info("Aggregating and summarizing relevant results")
     if not relevant_results:
@@ -1123,6 +1128,7 @@ def _aggregate_results(
                 temp=0.3,
                 system_message=None,
                 streaming=False,
+                timeout=remaining_timeout(),
             )
             generated = True
         except _WEBSEARCH_NONCRITICAL_EXCEPTIONS as chunk_error:
@@ -1248,6 +1254,7 @@ def _aggregate_results(
             llm_surface="web.search",
             messages_payload=messages_payload,
             temperature=0.7,
+            timeout=remaining_timeout(),
             app_config=get_loaded_config(),
         )
         logging.debug("Returned response from LLM for aggregation: %s", returned_response)

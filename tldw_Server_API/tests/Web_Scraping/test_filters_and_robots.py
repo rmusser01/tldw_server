@@ -175,3 +175,33 @@ async def test_public_robots_pins_every_redirect_and_preserves_logical_host(monk
     assert [request.headers["Host"] for request in requests] == ["example.com", "robots.example"]
     assert [request.extensions["sni_hostname"] for request in requests] == ["example.com", "robots.example"]
     assert all("Cookie" not in request.headers for request in requests)
+
+
+@pytest.mark.unit
+def test_domain_filter_blocks_userinfo_and_port_bypass_variants():
+    from tldw_Server_API.app.core.Web_Scraping.url_utils import without_default_port
+
+    assert without_default_port("HTTPS", "example.com:0443") == "example.com"
+    assert without_default_port("http", "example.com:080") == "example.com"
+    assert without_default_port("https", "example.com:") == "example.com"
+    assert without_default_port("https", "[::1]:443") == "[::1]"
+    assert without_default_port("https", "user@example.com:0443") == "user@example.com"
+
+    df_scoped = DomainFilter(allowed={"example.com"}, blocked={"admin.example.com"}, include_subdomains=True)
+    assert df_scoped.apply("https://x@admin.example.com/secret") is False
+    assert df_scoped.apply("https://admin.example.com:0443/secret") is False
+    assert df_scoped.apply("https://admin.example.com:/secret") is False
+    assert df_scoped.apply("https://admin.example.com:8080/secret") is False
+    assert df_scoped.apply("https://example.com:/docs") is True
+    assert df_scoped.apply("https://example.com:0443/docs") is True
+
+    df_external = DomainFilter(allowed=None, blocked={"evil.com"}, include_subdomains=True)
+    for blocked_url in (
+        "https://x@evil.com/secret",
+        "https://evil.com:/secret",
+        "https://evil.com:0443/secret",
+        "https://evil.com:8080/secret",
+        "https://sub.evil.com:8443/secret",
+    ):
+        assert df_external.apply(blocked_url) is False
+    assert df_external.apply("https://example.com:notaport/docs") is False
