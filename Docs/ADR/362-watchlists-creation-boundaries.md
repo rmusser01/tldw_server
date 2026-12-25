@@ -1,4 +1,4 @@
-# ADR-155: Watchlists draft ownership and report provenance
+# ADR-362: Watchlists draft ownership and report provenance
 
 **Status:** Proposed
 **Date:** 2026-12-11

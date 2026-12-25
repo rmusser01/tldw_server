@@ -23,7 +23,7 @@ Close repository checks for the Phase 10 watchlist alert entry, constrain destin
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
-ADR required: no. Enforce existing scoped access and monitoring delivery rules. ADR-155 is proposed Watchlists context only. Plan: IMPLEMENTATION_PLAN_phase11_notifications.md.
+ADR required: no. Enforce existing scoped access and monitoring delivery rules. ADR-362 is proposed Watchlists context only. Plan: IMPLEMENTATION_PLAN_phase11_notifications.md.
 Manual origin/dev and open-PR check returned 16937, below allocated ID 16942. Preserve account-scoped Watchlist evidence and shared operational monitoring. Test owner reconciliation, metadata minimization, JSONL history and delayed delivery.
 Confirmed with synthetic negative tests that private fields reached shared JSONL and webhook payloads, old digests survived settings changes, and retries used the replacement URL. Added file handling and historical read checks. 76 targeted monitoring, permissions and Guardian tests passed, including explicit null output and normal batched delivery.
 Reloaded the item from the account store, checked job or source membership and rejected inconsistent job, run or source links. All 49 Watchlists storage and pipeline cases plus a PostgreSQL isolation test passed. The 4 full API cases are rerunning separately after application-wide OpenAPI generation exceeded the default test timeout.

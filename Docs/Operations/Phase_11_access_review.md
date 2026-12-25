@@ -31,4 +31,4 @@ Compilation and whitespace checks passed. Bandit reported no non-assert findings
 
 Tests use temporary databases and files, mocked HTTP delivery and synthetic evidence. No production services, accounts, provider credentials or stored logs were changed. The file guard assumes operators protect the directory tree. The monitoring destination remains a shared operator channel. These controls do not turn it into a private per-user delivery service.
 
-ADR required: no. This change applies existing ownership and monitoring permissions. [ADR-155](../ADR/155-watchlists-creation-boundaries.md) is related proposed guidance on Watchlist ownership.
+ADR required: no. This change applies existing ownership and monitoring permissions. [ADR-362](../ADR/362-watchlists-creation-boundaries.md) is related proposed guidance on Watchlist ownership.
