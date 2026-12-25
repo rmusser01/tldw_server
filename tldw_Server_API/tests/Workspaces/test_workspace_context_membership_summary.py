@@ -585,10 +585,10 @@ def test_archived_project_mounted_writes_and_recovery(tmp_path: Path, monkeypatc
             workspaces_endpoint.try_get_watchlists_db_for_user,
         ):
             app.dependency_overrides[dep] = lambda: None
-        enqueue = Mock()
-        monkeypatch.setattr(workspaces_endpoint, "_enqueue_workspace_source_ingest_job", enqueue)
-        scan = Mock()
-        monkeypatch.setattr(workspaces_endpoint, "enqueue_workspace_file_inventory_scan_job", scan)
+        job_manager = Mock()
+        job_manager.list_jobs.return_value = []
+        job_manager.create_job.return_value = {"id": 1}
+        app.dependency_overrides[workspaces_endpoint.try_get_workspace_job_manager] = lambda: job_manager
         base = "/api/v1/workspaces/project"
         source = {"id": "second", "media_id": 2, "title": "Second", "source_type": "pdf"}
         with TestClient(app) as client:
@@ -611,8 +611,7 @@ def test_archived_project_mounted_writes_and_recovery(tmp_path: Path, monkeypatc
                 ):
                     assert response.status_code == 409
                     assert response.json()["detail"]["code"] == "workspace_archived"
-            enqueue.assert_not_called()
-            scan.assert_not_called()
+            job_manager.create_job.assert_not_called()
             assert [row["title"] for row in client.get(base + "/notes").json()] == ["Original"]
             assert [row["id"] for row in client.get(base + "/sources").json()] == ["first"]
             restored = client.put(base, json={"name": "Project", "archived": False})
@@ -621,7 +620,7 @@ def test_archived_project_mounted_writes_and_recovery(tmp_path: Path, monkeypatc
             assert all(actions[name]["allowed"] for name in ("write_files", "scan_files", "add_sources"))
             assert client.post(base + "/sources", json=source).status_code == 201
             assert client.post(base + "/notes", json={"title": "New"}).status_code == 201
-            enqueue.assert_called_once()
+            job_manager.create_job.assert_called_once()
     finally:
         db.close_all_connections()
 

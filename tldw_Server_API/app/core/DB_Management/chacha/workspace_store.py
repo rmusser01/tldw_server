@@ -56,6 +56,7 @@ from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 from tldw_Server_API.app.core.DB_Management.notes_deletion_home import require_existing_product_owner
 from tldw_Server_API.app.core.Flashcards.source_review import build_source_review_launch_metadata
 from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
+from tldw_Server_API.app.core.Utils.workspace_flags import workspace_is_archived
 from tldw_Server_API.app.core.Workspaces.file_inventory_models import (
     bounded_inventory_diagnostics,
     decode_inventory_cursor,
@@ -69,7 +70,6 @@ from tldw_Server_API.app.core.Workspaces.membership_models import (
     WORKSPACE_MEMBERSHIP_MAX_PROVENANCE_BYTES,
     dump_membership_json_object,
 )
-from tldw_Server_API.app.core.Workspaces.models import workspace_is_archived
 from tldw_Server_API.app.core.Workspaces.operations import (
     WORKSPACE_OPERATION_ACTIVE_STATUSES,
     WORKSPACE_OPERATION_STATUSES,
@@ -1696,7 +1696,7 @@ class WorkspaceStore:
         lock: bool = False,
     ) -> None:
         """Require an active workspace owned by the explicitly supplied principal."""
-        query = "SELECT id FROM workspaces WHERE id = ? AND client_id = ? AND deleted = ?"
+        query = "SELECT id, archived FROM workspaces WHERE id = ? AND client_id = ? AND deleted = ?"
         if lock and self._ctx.backend_type == BackendType.POSTGRESQL:
             query += " FOR UPDATE"
         row = conn.execute(
@@ -1705,6 +1705,8 @@ class WorkspaceStore:
         ).fetchone()
         if row is None:
             raise WorkspaceSourceSavedViewNotFoundError
+        if lock and workspace_is_archived(dict(row)):
+            raise ConflictError("Workspace is archived.", entity="workspaces", entity_id=workspace_id)
 
     @staticmethod
     def _workspace_source_saved_view_row(row: Any) -> dict[str, Any]:
@@ -4088,10 +4090,15 @@ class WorkspaceStore:
 
     def _lock_workspace_for_content_write(self, conn: Any, workspace_id: str) -> None:
         """Serialize source and note edits with archive and conditional Research exchange."""
-        query = "SELECT archived, system_operation_kind, system_operation_state FROM workspaces WHERE id=?"
+        query = (
+            "SELECT archived, system_operation_kind, system_operation_state "
+            "FROM workspaces WHERE id=? AND NOT deleted"
+        )
+        params: list[Any] = [workspace_id]
         if self._ctx.backend_type == BackendType.POSTGRESQL:
-            query += " FOR UPDATE"
-        row = conn.execute(query, (workspace_id,)).fetchone()
+            query += " AND client_id=? FOR UPDATE"
+            params.append(self._ctx.owner_user_id)
+        row = conn.execute(query, tuple(params)).fetchone()
         if row is None:
             raise ConflictError("Workspace unavailable.", entity="workspaces", entity_id=workspace_id)
         # Hidden clone targets are staged with archived=true until their contents are copied.
@@ -4100,6 +4107,8 @@ class WorkspaceStore:
             and row["system_operation_state"] == "staged"
         ):
             return
+        if row["system_operation_state"] is not None:
+            raise ConflictError("Workspace unavailable.", entity="workspaces", entity_id=workspace_id)
         if workspace_is_archived(dict(row)):
             raise ConflictError("Workspace is archived.", entity="workspaces", entity_id=workspace_id)
 

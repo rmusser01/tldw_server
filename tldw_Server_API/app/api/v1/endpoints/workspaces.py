@@ -2635,7 +2635,7 @@ async def submit_workspace_output(
     current_user: User = Depends(get_request_user),
 ) -> ResearchWorkspaceOutputSubmitResponse:
     try:
-        _require_workspace(db, workspace_id)
+        _require_writable_workspace(db, workspace_id)
         if jm is None:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="jobs_unavailable")
         return submit_research_workspace_output_job(
@@ -2717,7 +2717,7 @@ async def add_artifact(
     current_user: User = Depends(get_request_user),
 ) -> WorkspaceArtifactResponse:
     """Add an artifact to a workspace."""
-    _require_workspace(db, workspace_id)
+    _require_writable_workspace(db, workspace_id)
     if "studioFile" in body.version_metadata:
         raise HTTPException(status_code=422, detail="Attach the Studio original through the file endpoint")
     try:
@@ -2741,7 +2741,7 @@ async def update_artifact(
     current_user: User = Depends(get_request_user),
 ) -> WorkspaceArtifactResponse:
     """Update a workspace artifact with optimistic locking."""
-    _require_workspace(db, workspace_id)
+    _require_writable_workspace(db, workspace_id)
     updates = body.model_dump(exclude_unset=True, exclude={"version"})
     try:
         if "version_metadata" in updates:
@@ -2815,6 +2815,7 @@ def restore_studio_version(
 ) -> WorkspaceArtifactResponse:
     """Save a prior Studio snapshot as a new draft without losing intervening versions."""
     _require_artifact_owner(db, current_user)
+    _require_writable_workspace(db, workspace_id)
     try:
         restored = research_studio_history.restore_version(db, workspace_id, artifact_id, version, number)
     except BookmarkSelectionError:
@@ -2848,6 +2849,7 @@ async def put_artifact_file(
 ) -> WorkspaceArtifactResponse:
     """Create a JSON presentation at version zero or replace the current Studio draft file."""
     _require_artifact_owner(db, current_user)
+    _require_writable_workspace(db, workspace_id)
     body = bytearray()
     async for chunk in request.stream():
         if len(body) + len(chunk) > MAX_FILE_BYTES:
@@ -2962,7 +2964,7 @@ async def delete_artifact(
     current_user: User = Depends(get_request_user),
 ):
     """Remove an artifact from a workspace."""
-    _require_workspace(db, workspace_id)
+    _require_writable_workspace(db, workspace_id)
     try:
         db.workspace_store.delete_workspace_artifact(workspace_id, artifact_id)
     except (ConflictError, InputError, CharactersRAGDBError) as exc:

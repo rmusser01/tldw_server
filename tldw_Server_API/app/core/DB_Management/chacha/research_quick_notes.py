@@ -12,7 +12,7 @@ from tldw_Server_API.app.core.DB_Management.chacha import research_quick_note_ta
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError, ConflictError, InputError
 from tldw_Server_API.app.core.Sync_Contracts import active_note_journal, native_note_edits
 from tldw_Server_API.app.core.Utils.sync_wire.errors import SyncStoreError
-from tldw_Server_API.app.core.Workspaces.models import workspace_is_archived
+from tldw_Server_API.app.core.Utils.workspace_flags import workspace_is_archived
 
 # An associated integer row is an empty shell. A missing Notes target can never
 # expose a stale body from a clip, shared workspace, or previous incarnation.

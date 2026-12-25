@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import Any, Literal, TypedDict
+
+from tldw_Server_API.app.core.Utils.workspace_flags import workspace_is_archived as workspace_is_archived
 
 WorkspaceProfile = Literal["research", "project"]
 WorkspaceKind = Literal["research_workspace", "project_workspace"]
@@ -145,11 +146,6 @@ WORKSPACE_RUNTIME_BINDING_PORTABILITY = frozenset(
 class AllowedAction(TypedDict):
     allowed: bool
     reason_code: str | None
-
-
-def workspace_is_archived(workspace: Mapping[str, Any]) -> bool:
-    """Normalize archive flags from both database backends and serialized workspaces."""
-    return workspace.get("archived") in (True, 1, "1", "true", "True")
 
 
 def normalize_workspace_profile(value: Any) -> WorkspaceProfile:
