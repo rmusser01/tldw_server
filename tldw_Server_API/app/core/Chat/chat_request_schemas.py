@@ -64,6 +64,9 @@ _SERVER_MANAGED_CHAT_REQUEST_FIELDS = frozenset(
         "streaming",
         "system_message",
         "target_api_provider",
+        "tldw_visual_mode_v1",
+        "tldw_visual_state_v1",
+        "x_tldw_visual_offer",
         "trusted_base_url_override",
     }
 )
@@ -156,7 +159,7 @@ def _calculate_json_depth(obj: Any, current_depth: int = 0) -> int:
 def _validate_json_schema_structure(schema: dict[str, Any], path: str = "root") -> None:
     """
     Basic validation that the schema follows JSON Schema conventions.
-    Raises ValueError for invalid schema values and TypeError for type mismatches.
+    Raise ValueError so Pydantic reports malformed values at the parameters field.
     """
     if not isinstance(schema, dict):
         raise ValueError(f"JSON Schema at '{path}' must be an object, got {type(schema).__name__}")
@@ -169,9 +172,9 @@ def _validate_json_schema_structure(schema: dict[str, Any], path: str = "root") 
             if schema_type not in valid_types:
                 raise ValueError(f"Invalid JSON Schema type '{schema_type}' at '{path}'")
         elif isinstance(schema_type, list):
-            for t in schema_type:
-                if t not in valid_types:
-                    raise ValueError(f"Invalid JSON Schema type '{t}' in type array at '{path}'")
+            for index, item in enumerate(schema_type):
+                if not isinstance(item, str) or item not in valid_types:
+                    raise ValueError(f"Invalid JSON Schema type at '{path}.type[{index}]'")
         else:
             raise ValueError(f"JSON Schema 'type' must be string or array at '{path}'")
 
@@ -386,11 +389,17 @@ class ChatCompletionUserMessageParam(BaseMessage):
     @field_validator("content")
     @classmethod
     def validate_content_length(cls, v: Union[str, list]) -> Union[str, list]:
-        if isinstance(v, str) and len(v) > MAX_MESSAGE_CONTENT_LENGTH:
-            raise ValueError(
-                f"User message content exceeds maximum length ({MAX_MESSAGE_CONTENT_LENGTH} chars)"
-            )
-        # Note: List content parts are validated by ChatCompletionRequestMessageContentPartText
+        """Count all text in one message without concatenating the parts."""
+        texts = (
+            (v,)
+            if isinstance(v, str)
+            else (part.text for part in v if isinstance(part, ChatCompletionRequestMessageContentPartText))
+        )
+        remaining = MAX_MESSAGE_CONTENT_LENGTH
+        for text in texts:
+            remaining -= len(text)
+            if remaining < 0:
+                raise ValueError(f"User message content exceeds maximum length ({MAX_MESSAGE_CONTENT_LENGTH} chars)")
         return v
 
 
@@ -530,7 +539,10 @@ class ChatCompletionAssistantMessageParam(BaseMessage):
         return v
 
     @model_validator(mode="before")
-    def check_content_or_tool_call(cls, values):
+    @classmethod
+    def check_content_or_tool_call(cls, values: Any) -> Any:
+        if not isinstance(values, Mapping):
+            return values
         content = values.get("content")
         tool_calls = values.get("tool_calls")
         function_call = values.get("function_call")  # Include deprecated field check if necessary
@@ -735,12 +747,23 @@ class ChatCompletionRequest(BaseModel):
             if isinstance(field_name, str)
             and _is_server_managed_chat_request_field(field_name)
         )
+        extra_body = values.get("extra_body")
+        if isinstance(extra_body, Mapping):
+            from tldw_Server_API.app.core.Chat.visual_state_tool import HEADER, MODE_FIELD, STATE_FIELD, is_reserved
+
+            if any(key in extra_body for key in (HEADER, MODE_FIELD, STATE_FIELD)):
+                forbidden_fields.append("extra_body")
+            for field in ("tools", "functions"):
+                tools = extra_body.get(field)
+                if isinstance(tools, list) and any(is_reserved(item) for item in tools):
+                    forbidden_fields.append("extra_body")
+                    break
         extra_headers = values.get("extra_headers")
         forbidden_headers = sorted(
             header_name
             for header_name in extra_headers
             if isinstance(header_name, str)
-            and is_server_managed_extra_header(header_name)
+            and (header_name.casefold() == "x-tldw-visual-offer" or is_server_managed_extra_header(header_name))
         ) if isinstance(extra_headers, Mapping) else []
         invalid_header_values = sorted(
             header_name
@@ -1042,16 +1065,19 @@ class ChatCompletionRequest(BaseModel):
         return v
 
     @model_validator(mode="before")
-    def check_logprobs(cls, values):
-        if isinstance(values, dict):
-            tools = values.get("tools")
+    @classmethod
+    def check_logprobs(cls, values: Any) -> Any:
+        if not isinstance(values, Mapping):
+            return values
+        tools = values.get("tools")
+        if isinstance(tools, list) and not tools:
+            values = dict(values)
+            values["tools"] = None
             tool_choice = values.get("tool_choice")
-            if isinstance(tools, list) and len(tools) == 0:
-                values["tools"] = None
-                if isinstance(tool_choice, str) and tool_choice.strip().lower() == "auto":
-                    values["tool_choice"] = "none"
-            if values.get("tldw_continuation") and not values.get("conversation_id"):
-                raise ValueError("conversation_id is required when tldw_continuation is provided")
+            if isinstance(tool_choice, str) and tool_choice.strip().lower() == "auto":
+                values["tool_choice"] = "none"
+        if values.get("tldw_continuation") and not values.get("conversation_id"):
+            raise ValueError("conversation_id is required when tldw_continuation is provided")
         logprobs = values.get("logprobs")
         top_logprobs = values.get("top_logprobs")
         if top_logprobs is not None and not logprobs:

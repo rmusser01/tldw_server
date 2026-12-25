@@ -1,4 +1,4 @@
-"""Bounded foreground indexing orchestration for native CodeGraph."""
+"""Bounded foreground and background indexing orchestration for native CodeGraph."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Protocol
 
 from loguru import logger
 
@@ -22,7 +22,7 @@ from .extractors.javascript_extractor import JavaScriptTreeSitterExtractor
 from .extractors.js_ts_imports import cache_project_configs
 from .extractors.kotlin_extractor import KotlinTreeSitterExtractor
 from .extractors.python_extractor import PythonAstExtractor
-from .extractors.tree_sitter_loader import load_parser
+from .extractors.tree_sitter_loader import cache_parsers, load_parser
 from .extractors.typescript_extractor import TypeScriptTreeSitterExtractor
 from .incremental import extracted_imports, extraction_generation, imports_match
 from .language_registry import CodeGraphLanguageRegistry
@@ -35,12 +35,34 @@ _RACY_STAT_MARGIN_NS = 100_000_000
 
 
 @dataclass(frozen=True)
+class BackgroundBudget:
+    """Worker-local ceilings and a delivery-bound checkpoint for sorted extraction units."""
+
+    max_files: int
+    max_bytes: int
+    max_seconds: int
+    checkpoint: Callable[[int, int, str, float], None]
+    cancelled: Callable[[], bool]
+    inventory: str = ""
+    files_processed: int = 0
+
+
+_BACKGROUND_UNIT = 128
+
+
+@dataclass(frozen=True)
 class IndexingResult:
-    """Result returned by foreground index and sync operations."""
+    """Result returned by index and sync operations."""
 
     status: str
     counters: dict[str, int] = field(default_factory=dict)
     errors: tuple[str, ...] = ()
+
+
+class _Extractor(Protocol):
+    """Common extraction contract for all registered languages."""
+
+    def extract(self, *, workspace_key: str, file_path: str, source: bytes) -> ExtractionResult: ...
 
 
 @dataclass(frozen=True)
@@ -77,7 +99,7 @@ class _CandidateContent:
 
 
 class CodeGraphIndexer:
-    """Bounded foreground file-inventory indexer."""
+    """Bounded file-inventory indexer."""
 
     def __init__(
         self,
@@ -85,26 +107,27 @@ class CodeGraphIndexer:
         settings: CodeGraphSettings,
         registry: CodeGraphLanguageRegistry,
         monotonic: Callable[[], float] | None = None,
+        background: BackgroundBudget | None = None,
     ) -> None:
         """Create an indexer using settings, language metadata, and time source."""
         self._settings = settings
         self._registry = registry
+        self._background = background
+        self._max_bytes = background.max_bytes if background else settings.foreground_max_bytes
+        self._max_seconds = background.max_seconds if background else settings.max_index_seconds
+        self._too_large = "index_too_large_for_background" if background else "index_too_large_for_foreground"
+        self._timed_out = "index_timed_out_for_background" if background else "index_timed_out_for_foreground"
         self._monotonic = monotonic or time.monotonic
-        self._extractors = {"python": PythonAstExtractor()}
-        if load_parser("javascript").available:
-            self._extractors["javascript"] = JavaScriptTreeSitterExtractor()
-        if load_parser("typescript").available:
-            self._extractors["typescript"] = TypeScriptTreeSitterExtractor()
-        if load_parser("java").available:
-            self._extractors["java"] = JavaTreeSitterExtractor()
-        if load_parser("kotlin").available:
-            self._extractors["kotlin"] = KotlinTreeSitterExtractor()
-        if load_parser("csharp").available:
-            self._extractors["csharp"] = CSharpTreeSitterExtractor()
-        if load_parser("c").available:
-            self._extractors["c"] = CTreeSitterExtractor()
-        if load_parser("cpp").available:
-            self._extractors["cpp"] = CppTreeSitterExtractor()
+        self._extractors: dict[str, _Extractor] = {
+            "python": PythonAstExtractor(),
+            "javascript": JavaScriptTreeSitterExtractor(),
+            "typescript": TypeScriptTreeSitterExtractor(),
+            "java": JavaTreeSitterExtractor(),
+            "kotlin": KotlinTreeSitterExtractor(),
+            "csharp": CSharpTreeSitterExtractor(),
+            "c": CTreeSitterExtractor(),
+            "cpp": CppTreeSitterExtractor(),
+        }
 
     def index_workspace(
         self,
@@ -116,12 +139,12 @@ class CodeGraphIndexer:
         languages: list[str] | tuple[str, ...] | None,
         max_files: int | None,
     ) -> IndexingResult:
-        """Run a bounded foreground full workspace index."""
+        """Run a bounded full workspace index."""
         return self._run(
             workspace_root,
             workspace_key,
             repository,
-            mode="foreground_index",
+            mode="background_index" if self._background else "foreground_index",
             force=force,
             languages=languages,
             max_files=max_files,
@@ -136,18 +159,19 @@ class CodeGraphIndexer:
         languages: list[str] | tuple[str, ...] | None,
         max_files: int | None,
     ) -> IndexingResult:
-        """Run a bounded foreground sync for the current workspace state."""
+        """Run a bounded sync for the current workspace state."""
         return self._run(
             workspace_root,
             workspace_key,
             repository,
-            mode="foreground_sync",
+            mode="background_sync" if self._background else "foreground_sync",
             force=False,
             languages=languages,
             max_files=max_files,
         )
 
     @cache_project_configs()
+    @cache_parsers()
     def _run(
         self,
         workspace_root: Path,
@@ -160,11 +184,17 @@ class CodeGraphIndexer:
         max_files: int | None,
     ) -> IndexingResult:
         """Execute shared index or sync flow with size and wall-clock safeguards."""
+        budget = self._background
         repository.initialize()
         run_id = repository.record_index_run_start(workspace_key=workspace_key, mode=mode)
         counters = _empty_counters()
         errors: list[str] = []
-        limit = max(1, int(max_files or self._settings.foreground_max_files))
+        if budget:
+            limit = min(max_files or budget.max_files, budget.max_files)
+            started_at = self._monotonic()
+        else:
+            limit = max(1, int(max_files or self._settings.foreground_max_files))
+            started_at = None
 
         try:
             discovery = self._discover_candidates(
@@ -191,8 +221,8 @@ class CodeGraphIndexer:
             ]
             total_bytes = sum(candidate.size for candidate in foundation_candidates)
 
-            if len(foundation_candidates) > limit or total_bytes > self._settings.foreground_max_bytes:
-                status = "index_too_large_for_foreground"
+            if len(foundation_candidates) > limit or total_bytes > self._max_bytes:
+                status = self._too_large
                 repository.finish_index_run(
                     run_id,
                     status=status,
@@ -205,24 +235,46 @@ class CodeGraphIndexer:
                 candidate.relative_path for candidate in foundation_candidates
             }
             partial = bool(discovery.errors or discovery.unavailable_paths)
-            start = self._monotonic()
+            start = started_at if started_at is not None else self._monotonic()
             status = "complete"
-            cached = {} if force else repository.cached_extractions([c.relative_path for c in foundation_candidates])
+            paths = [c.relative_path for c in foundation_candidates]
+            inventory = ""
+            resumed = 0
+            if budget:
+                # Only a matching inventory can identify the already rebuilt prefix
+                # of a forced job. Every receipt still undergoes normal validation.
+                inventory = hashlib.sha256(json.dumps(paths).encode()).hexdigest()
+                if budget.inventory == inventory and 0 < budget.files_processed <= len(paths):
+                    resumed = budget.files_processed
+            unit = _BACKGROUND_UNIT if budget else max(1, len(paths))
+            cached: dict[str, CachedExtraction] = {}
             languages_present = {candidate.language_id for candidate in foundation_candidates}
             generations = {
                 lang: extraction_generation(workspace_key, lang, getattr(self._extractors[lang], "extraction_version", 1))
                 for lang in languages_present
             }
 
-            for candidate in foundation_candidates:
-                if self._monotonic() - start > self._settings.max_index_seconds:
-                    status = "index_timed_out_for_foreground"
+            for offset, candidate in enumerate(foundation_candidates):
+                if budget and budget.cancelled():
+                    status = "interrupted"
                     break
+                timed_out = self._monotonic() - start > self._max_seconds
+                if budget and (timed_out or offset % unit == 0):
+                    done = max(resumed, offset)
+                    budget.checkpoint(done, len(paths), inventory, 90 * done / len(paths))
+                if timed_out:
+                    status = self._timed_out
+                    break
+                if offset % unit == 0:
+                    if not force or offset < resumed:
+                        cached = repository.cached_extractions(paths[offset : offset + unit])
+                    else:
+                        cached = {}
                 extraction = ExtractionResult()
                 content_hash = ""
                 too_large = candidate.size > self._settings.max_file_size_bytes
                 generation = generations[candidate.language_id]
-                previous = cached.get(candidate.relative_path)
+                previous = cached.get(candidate.relative_path) if not force or offset < resumed else None
                 if previous and (
                     previous.generation != generation
                     or not imports_match(previous.imports, workspace_root, candidate.relative_path)
@@ -270,6 +322,9 @@ class CodeGraphIndexer:
                         continue
                 if file_status == "indexed":
                     extraction = self._extract(workspace_root, candidate, workspace_key, content.source or b"")
+                if budget and budget.cancelled():
+                    status = "interrupted"
+                    break
                 if extraction.errors:
                     counters["errors"] += len(extraction.errors)
                     file_status = "extraction_failed"
@@ -297,37 +352,43 @@ class CodeGraphIndexer:
                 else:
                     counters["files_indexed"] += 1
 
+            if budget and status == "complete":
+                budget.checkpoint(len(paths), len(paths), inventory, 90)
+                if budget.cancelled():
+                    status = "interrupted"
+                elif self._monotonic() - start > self._max_seconds:
+                    status = self._timed_out
             if status == "complete" and not languages and not discovery.errors:
                 repository.delete_missing_files(discovered_paths)
 
             if status == "complete":
-                resolution_limit = _resolution_item_limit(
-                    max_files=limit,
-                    foreground_max_bytes=self._settings.foreground_max_bytes,
-                )
                 scope = json.dumps([workspace_key, sorted(set(languages or ()))])
                 revision, resolved = repository.resolution_generation(scope)
-                resolution = ResolutionResult()
                 if not resolved or partial:
-                    # Include any caller published after discovery but before this revision.
-                    source_paths = repository.file_paths_for_languages(languages) if languages else None
-                    resolution = CodeGraphReferenceResolver(repository).resolve(
-                        source_file_paths=source_paths,
-                        max_import_nodes=resolution_limit,
-                        max_refs=resolution_limit,
-                        deadline_monotonic=start + self._settings.max_index_seconds,
-                        monotonic=self._monotonic,
+                    # Include callers published after discovery but before this revision.
+                    resolution = self._resolve(
+                        repository, languages, limit, start + self._max_seconds, len(paths), inventory,
                     )
-                    if not partial and not resolution.truncated:
-                        repository.finish_resolution(revision, scope)
+                else:
+                    resolution = ResolutionResult()
+                if budget and budget.cancelled():
+                    status = "interrupted"
+                elif budget and self._monotonic() >= start + self._max_seconds:
+                    status = self._timed_out
+                elif budget and resolution.truncated:
+                    status = "resolution_truncated"
+                elif partial:
+                    status = "partial"
+                elif not resolved and not resolution.truncated:
+                    repository.finish_resolution(revision, scope)
+                if budget and status == "complete":
+                    budget.checkpoint(len(paths), len(paths), inventory, 100)
                 counters["cross_file_calls_resolved"] = resolution.resolved_calls
                 counters["cross_file_imports_resolved"] = resolution.resolved_imports
                 counters["stale_reference_resolutions_cleared"] = resolution.stale_resolutions_cleared
                 counters["cross_file_resolution_truncated"] = int(resolution.truncated)
                 counters["cross_file_import_nodes_scanned"] = resolution.import_nodes_scanned
                 counters["cross_file_references_scanned"] = resolution.references_scanned
-                if partial:
-                    status = "partial"
 
             repository.finish_index_run(
                 run_id,
@@ -346,6 +407,44 @@ class CodeGraphIndexer:
                 error_summary=errors,
             )
             raise
+
+    def _resolve(
+        self, repository: CodeGraphRepository, languages: list[str] | tuple[str, ...] | None,
+        limit: int, deadline: float, total: int, inventory: str,
+    ) -> ResolutionResult:
+        """Wait for the full file pass, then resolve bounded caller sets against all targets."""
+        resolver = CodeGraphReferenceResolver(repository)
+        budget = self._background
+        cap = _resolution_item_limit(
+            max_files=min(limit, _BACKGROUND_UNIT) if budget else limit,
+            foreground_max_bytes=self._max_bytes,
+        )
+        if not budget:
+            return resolver.resolve(
+                source_file_paths=repository.file_paths_for_languages(languages) if languages else None,
+                max_import_nodes=cap, max_refs=cap, deadline_monotonic=deadline, monotonic=self._monotonic,
+            )
+        paths = sorted(repository.file_paths_for_languages(languages or sorted(self._registry.known_language_ids())))
+        result = ResolutionResult()
+        for offset in range(0, len(paths), _BACKGROUND_UNIT):
+            if budget.cancelled():
+                return ResolutionResult(truncated=True)
+            budget.checkpoint(total, total, inventory, 90 + 10 * offset / len(paths))
+            page = resolver.resolve(
+                source_file_paths=set(paths[offset : offset + _BACKGROUND_UNIT]),
+                max_import_nodes=cap, max_refs=cap, deadline_monotonic=deadline, monotonic=self._monotonic,
+            )
+            result = ResolutionResult(
+                resolved_calls=result.resolved_calls + page.resolved_calls,
+                resolved_imports=result.resolved_imports + page.resolved_imports,
+                stale_resolutions_cleared=result.stale_resolutions_cleared + page.stale_resolutions_cleared,
+                truncated=page.truncated,
+                import_nodes_scanned=result.import_nodes_scanned + page.import_nodes_scanned,
+                references_scanned=result.references_scanned + page.references_scanned,
+            )
+            if page.truncated:
+                break
+        return result
 
     def _discover_candidates(
         self,
@@ -372,6 +471,10 @@ class CodeGraphIndexer:
             record_error(Path(exc.filename or root), exc)
 
         for current_root, dir_names, file_names in os.walk(root, onerror=on_walk_error):
+            if self._background and self._background.cancelled():
+                return _DiscoveryResult(candidates=[], status="interrupted")
+            if self._background and self._monotonic() - started_at > self._max_seconds:
+                return _DiscoveryResult(candidates=[], status=self._timed_out)
             current_path = Path(current_root)
             dir_names[:] = [
                 dirname
@@ -380,8 +483,10 @@ class CodeGraphIndexer:
             ]
 
             for file_name in sorted(file_names):
-                if self._monotonic() - started_at > self._settings.max_index_seconds:
-                    return _DiscoveryResult(candidates=list(candidates.values()), errors=errors, status="index_timed_out_for_foreground")
+                if self._background and self._background.cancelled():
+                    return _DiscoveryResult(candidates=[], status="interrupted")
+                if self._monotonic() - started_at > self._max_seconds:
+                    return _DiscoveryResult(candidates=list(candidates.values()), errors=errors, status=self._timed_out)
 
                 file_path = current_path / file_name
                 language = self._registry.language_for_path(file_path)
@@ -409,8 +514,16 @@ class CodeGraphIndexer:
                     counters["files_skipped"] += 1
                     continue
 
-                has_extractor = language.language_id in self._extractors
-                if language.stage == "foundation" and (not language.symbol_extraction or not has_extractor):
+                # Check the selected grammar before charging foreground limits.
+                # Extraction reuses this parser through the run-scoped cache.
+                grammar = language.language_id
+                if grammar == "typescript" and relative_path.endswith(".tsx"):
+                    grammar = "tsx"
+                if language.stage == "foundation" and (
+                    not language.symbol_extraction
+                    or language.language_id not in self._extractors
+                    or (grammar != "python" and not load_parser(grammar).available)
+                ):
                     unavailable_paths.add(relative_path)
                     counters["dependency_missing_language_skipped"] += 1
                     counters["files_skipped"] += 1
@@ -434,9 +547,9 @@ class CodeGraphIndexer:
                 candidates[relative_path] = candidate
                 if candidate.stage == "foundation":
                     foundation_bytes += candidate.size - (previous.size if previous else 0)
-                    if len(candidates) > max_files or foundation_bytes > self._settings.foreground_max_bytes:
+                    if len(candidates) > max_files or foundation_bytes > self._max_bytes:
                         return _DiscoveryResult(
-                            candidates=list(candidates.values()), errors=errors, status="index_too_large_for_foreground"
+                            candidates=list(candidates.values()), errors=errors, status=self._too_large
                         )
         return _DiscoveryResult(
             candidates=list(candidates.values()), unavailable_paths=unavailable_paths, errors=errors
@@ -450,14 +563,14 @@ class CodeGraphIndexer:
         if extractor is None:
             return ExtractionResult()
         try:
-            kwargs = {
-                "workspace_key": workspace_key,
-                "file_path": candidate.relative_path,
-                "source": source,
-            }
-            if candidate.language_id in {"javascript", "typescript"}:
-                kwargs["workspace_root"] = workspace_root
-            return extractor.extract(**kwargs)
+            if isinstance(extractor, (JavaScriptTreeSitterExtractor, TypeScriptTreeSitterExtractor)):
+                return extractor.extract(
+                    workspace_key=workspace_key,
+                    file_path=candidate.relative_path,
+                    source=source,
+                    workspace_root=workspace_root,
+                )
+            return extractor.extract(workspace_key=workspace_key, file_path=candidate.relative_path, source=source)
         except (ValueError, OSError, ImportError, AttributeError, TypeError, RuntimeError) as exc:
             logger.opt(exception=exc).warning(f"CodeGraph extractor failed for {candidate.relative_path}: {exc}")
             return ExtractionResult(errors=(str(exc),))

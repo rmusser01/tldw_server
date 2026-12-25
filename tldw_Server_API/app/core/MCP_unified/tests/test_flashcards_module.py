@@ -60,7 +60,7 @@ class FakeFlashcardsDB:
         include_workspace_items=False,
         include_deleted=False,
     ):
-        clause, params, _ = FlashcardStore(ChaChaContext(self))._flashcard_visibility_filter(  # type: ignore[arg-type]
+        clause, params, _ = FlashcardStore(ChaChaContext(self))._flashcard_visibility_filter(  # type: ignore[arg-type]  # Fixture provides only the visibility query context.
             deck_id=deck_id,
             workspace_id=workspace_id,
             include_workspace_items=include_workspace_items,

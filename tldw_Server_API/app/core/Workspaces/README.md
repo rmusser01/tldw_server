@@ -71,6 +71,12 @@ supports explicit links for `workspace_note`, `media`, `workspace_source`,
 `workspace_artifact`, `chat`, `prompt`, `workflow`, `watchlist`,
 `acp_session`, and `sandbox_session`.
 
+Forward membership lists read only ChaCha by default. With `resolve=true`,
+the API opens each optional store needed by the returned page once. Reverse
+lookups always validate media, prompts, workflows, and watchlists through the
+owning domain, even when summaries are disabled. An unavailable store leaves
+forward summaries unresolved and prevents reverse access validation.
+
 `workspace_sources` remains the Research Workspace source-selection and
 readiness table. A `workspace_source` membership can associate that source row
 with the generic membership read model, but it does not replace source

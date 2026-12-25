@@ -765,6 +765,7 @@ async def build_context_and_messages(
     history_runtime = runtime_state or {}
     selected_content: tuple[dict[str, Any], ...] = ()
     history_snapshot = None
+    existing_conversation: dict[str, Any] | None
     admission = None
     if versioned:
         if not final_conversation_id or not history_runtime.get("history_owner_key"):
@@ -803,7 +804,7 @@ async def build_context_and_messages(
         )
 
     if character_card and character_db_id is not None:
-        with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_CHAT_NONCRITICAL_EXCEPTIONS):
             metrics.track_character_access(character_id=str(request_data.character_id or "default"), cache_hit=False)
 
     if not character_card:
@@ -875,6 +876,8 @@ async def build_context_and_messages(
         if reuse_existing_conversation:
             conversation_created = False
         else:
+            if character_db_id is None or client_id_from_db is None:
+                raise _fastapi.HTTPException(409, detail="Missing conversation identity.")
             conv_id, conversation_created = await _chat_helpers.get_or_create_conversation(
                 chat_db,
                 conv_id,
@@ -892,7 +895,7 @@ async def build_context_and_messages(
         conversation_created = False
 
     if conv_id:
-        with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_CHAT_NONCRITICAL_EXCEPTIONS):
             metrics.track_conversation(conv_id, conversation_created)
     if not conv_id:
         raise _fastapi.HTTPException(status_code=_fastapi.status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to establish conversation context.")
@@ -938,17 +941,15 @@ async def build_context_and_messages(
                 raise _fastapi.HTTPException(status_code=409, detail="User-turn identity conflicts with conversation history.") from exc
         elif continuation_spec:
             from_message_id, mode, assistant_prefill = continuation_spec
-            resolved_hist, continuation_metadata = await _resolve_tldw_continuation_history(
+            raw_hist, continuation_metadata = await _resolve_tldw_continuation_history(
                 chat_db=chat_db,
                 loop=loop,
                 conversation_id=conv_id,
                 from_message_id=from_message_id,
                 mode=mode,
-                history_limit=(history_limit if history_limit > 0 else _MAX_HISTORY_MESSAGES),
+                history_limit=history_limit,
                 history_order=history_order,
             )
-            if history_limit > 0:
-                raw_hist = resolved_hist
             continuation_metadata["anchor_message_id"] = from_message_id
         elif history_limit > 0:
             raw_hist = await asyncio.to_thread(partial(chat_db.get_messages_for_conversation,
@@ -964,7 +965,7 @@ async def build_context_and_messages(
                 _loguru.logger.debug("Metadata map lookup failed for conversation {}: {}", conv_id, meta_err)
         for db_msg in raw_hist:
             sender_val = str(db_msg.get("sender", "") or "")
-            metadata = metadata_map.get(db_msg.get("id")) if db_msg.get("id") else None
+            metadata = metadata_map.get(db_msg["id"]) if db_msg.get("id") else None
 
             tool_calls_meta = metadata.get("tool_calls") if metadata else None
             extra_meta = metadata.get("extra") if metadata else None
@@ -990,7 +991,7 @@ async def build_context_and_messages(
             preserve_durable_turn = turn_spec is not None and db_msg.get("id") == assistant_parent_message_id
             if text_content and role != "tool" and not preserve_literal_retry and not preserve_durable_turn:
                 text_content = _Character_Chat_Lib_facade.replace_placeholders(text_content, char_name_hist, "User")
-            msg_parts = []
+            msg_parts: list[dict[str, Any]] = []
             if text_content:
                 msg_parts.append({"type": "text", "text": text_content})
             raw_images = db_msg.get("images") or []
@@ -1268,7 +1269,7 @@ async def build_context_and_messages(
         overlap_cut, assistant_parent_message_id = _apply_versioned_history_to_request(
             request_data=request_data,
             request_messages=request_messages,
-            runtime_state=runtime_state,
+            runtime_state=history_runtime,
             history_snapshot=history_snapshot,
             selected_content=selected_content,
             character_card=character_card,
@@ -1423,10 +1424,9 @@ async def build_context_and_messages(
 
 
 # Import the helpers after defining the history entrypoint the public facade re-exports.
-from tldw_Server_API.app.core.Chat.chat_service import (  # noqa: E402
+from tldw_Server_API.app.core.Chat.chat_service import (
     _CHAT_NONCRITICAL_EXCEPTIONS,
     _DEFAULT_ASSISTANT_SYSTEM_PROMPT,
-    _MAX_HISTORY_MESSAGES,
     _attach_saved_moonshot_reasoning,
     _extract_system_messages,
     _extract_tldw_continuation_spec,

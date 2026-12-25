@@ -1,9 +1,11 @@
+import builtins
+import importlib.util
 import json
-from pathlib import Path
+import sys
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
-
 
 pytestmark = pytest.mark.unit
 
@@ -29,25 +31,62 @@ def test_missing_dependency_helpers_preserve_context_and_log(monkeypatch):
     assert "onnxruntime" in warnings[0]
 
 
+@pytest.fixture(params=["phonemizer", "phonemizer.backend.espeak.wrapper"])
+def missing_phonemizer(request, monkeypatch, failure):
+    """Load a private runtime so failing imports leave other adapters untouched."""
+    from tldw_Server_API.app.core.TTS.vendors import kittentts_compat
 
-def test_missing_phonemizer_wrapper_raises_import_error_not_name_error(monkeypatch):
-    """The fallback EspeakWrapper runs after its except block has unbound `exc`."""
-    import importlib
-    import sys
+    cause = failure("unavailable phonemizer dependency")
 
-    from tldw_Server_API.app.core.TTS.vendors import kittentts_compat as mod
+    def import_dependency(name, *args, **kwargs):
+        if name == request.param:
+            raise cause
+        if name == "phonemizer":
+            return SimpleNamespace()
+        return builtins.__import__(name, *args, **kwargs)
 
-    monkeypatch.setitem(sys.modules, "phonemizer", None)
-    monkeypatch.setitem(sys.modules, "phonemizer.backend.espeak.wrapper", None)
-    try:
-        fallback = importlib.reload(mod)
-        with pytest.raises(ImportError, match="phonemizer is required"):
-            fallback.EspeakWrapper.set_library("/nowhere")
-        with pytest.raises(ImportError, match="phonemizer is required"):
-            fallback.EspeakWrapper.set_data_path("/nowhere")
-    finally:
-        monkeypatch.undo()
-        importlib.reload(mod)
+    spec = importlib.util.spec_from_file_location("_kitten_missing_phonemizer", kittentts_compat.__file__)
+    assert spec is not None and spec.loader is not None
+    runtime = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, runtime)
+    runtime.__builtins__ = dict(vars(builtins), __import__=import_dependency)
+    spec.loader.exec_module(runtime)
+    runtime.espeakng_loader = SimpleNamespace(
+        get_library_path=lambda: "/fake/libespeak.so",
+        get_data_path=lambda: "/fake/espeak-data",
+    )
+    return runtime, cause
+
+
+@pytest.mark.parametrize("failure", [ImportError, OSError])
+@pytest.mark.parametrize("setter", ["set_library", "set_data_path"])
+def test_espeak_setter_preserves_import_cause(missing_phonemizer, setter):
+    """Exercise each lazy setter after Python clears the exception variable."""
+    runtime, cause = missing_phonemizer
+    with pytest.raises(ImportError, match="phonemizer is required") as caught:
+        getattr(runtime.EspeakWrapper, setter)("/unused")
+    assert caught.value.__cause__ is cause
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [ImportError, OSError])
+async def test_missing_phonemizer_reaches_kitten_provider_error(missing_phonemizer, monkeypatch):
+    """Real runtime setup with available loader paths reports the missing dependency."""
+    from tldw_Server_API.app.core.TTS.adapters import kitten_tts_adapter as adapter
+    from tldw_Server_API.app.core.TTS.tts_exceptions import TTSProviderInitializationError
+
+    runtime, cause = missing_phonemizer
+    monkeypatch.setattr(adapter, "KittenRuntime", runtime.KittenRuntime)
+    monkeypatch.setattr(adapter, "download_model_assets", lambda *args, **kwargs: object())
+    provider = adapter.KittenTTSAdapter({"auto_download": False})
+
+    with pytest.raises(TTSProviderInitializationError) as caught:
+        await provider._load_runtime_for_model(provider.model_name)
+
+    assert "phonemizer is required" in caught.value.details["error"]
+    assert isinstance(caught.value.__cause__, ImportError)
+    assert caught.value.__cause__.__cause__ is cause
+
 
 def test_initialize_espeak_paths_uses_espeakng_loader(monkeypatch):
     from tldw_Server_API.app.core.TTS.vendors import kittentts_compat as mod
@@ -64,14 +103,14 @@ def test_initialize_espeak_paths_uses_espeakng_loader(monkeypatch):
             calls.append(("data", path))
 
     monkeypatch.setattr(mod, "EspeakWrapper", FakeWrapper)
-    monkeypatch.setattr(mod.espeakng_loader, "get_library_path", lambda: "/tmp/libespeak.so")
-    monkeypatch.setattr(mod.espeakng_loader, "get_data_path", lambda: "/tmp/espeak-data")
+    monkeypatch.setattr(mod.espeakng_loader, "get_library_path", lambda: "/fake/libespeak.so")
+    monkeypatch.setattr(mod.espeakng_loader, "get_data_path", lambda: "/fake/espeak-data")
 
     mod.initialize_espeak_paths()
 
     assert calls == [
-        ("library", "/tmp/libespeak.so"),
-        ("data", "/tmp/espeak-data"),
+        ("library", "/fake/libespeak.so"),
+        ("data", "/fake/espeak-data"),
     ]
 
 
@@ -229,7 +268,7 @@ def test_kitten_runtime_resolves_display_names_case_insensitively(monkeypatch, t
         "EspeakBackend",
         lambda **_kwargs: FakeBackend(),
     )
-    monkeypatch.setattr(mod, "TextPreprocessor", lambda **_kwargs: (lambda text: text))
+    monkeypatch.setattr(mod, "TextPreprocessor", lambda **_kwargs: lambda text: text)
 
     runtime = mod.KittenRuntime(assets)
 

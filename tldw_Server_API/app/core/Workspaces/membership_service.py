@@ -210,6 +210,31 @@ class WorkspaceMembershipService:
             "summary": self._summary_from_rows(page_rows),
         }
 
+    def resolve_workspace_membership_summaries(
+        self,
+        workspace_id: str,
+        items: list[dict[str, Any]],
+        *,
+        user_id: str | None = None,
+        media_db: Any | None = None,
+        prompts_db: Any | None = None,
+        workflows_db: Any | None = None,
+        watchlists_db: Any | None = None,
+        request_metadata: Mapping[str, Any] | None = None,
+    ) -> None:
+        """Populate summaries in place after pagination without rereading memberships."""
+        context = self._context(
+            workspace_id,
+            user_id=user_id,
+            media_db=media_db,
+            prompts_db=prompts_db,
+            workflows_db=workflows_db,
+            watchlists_db=watchlists_db,
+            request_metadata=request_metadata,
+        )
+        for item in items:
+            item["summary"] = self._summary_to_dict(self._resolve_summary(item, context))
+
     def list_resource_memberships(
         self,
         resource_type: str,

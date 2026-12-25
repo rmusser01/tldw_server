@@ -9,7 +9,6 @@ tracking, tags, and export.
 import asyncio
 import base64
 import json
-import re
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from itertools import chain
@@ -872,7 +871,7 @@ class FlashcardsModule(BaseModule):
             mime_type = {"apkg": "application/apkg", "tsv": "text/tab-separated-values"}.get(fmt, "text/csv")
             result = {"format": fmt, "mime_type": mime_type, "content_base64": "", "size_bytes": 0, "success": True}
             default_limits = GatewayLimits()
-            limit = self.config.settings.get("max_export_result_bytes", default_limits.max_result_bytes)
+            limit: int = self.config.settings.get("max_export_result_bytes", default_limits.max_result_bytes)
             # Use the gateway's validated application-result budget, including base64
             # padding and the other JSON fields, before allocating an encoded payload.
             GatewayLimits(max_result_bytes=limit, max_output_line_bytes=max(default_limits.max_output_line_bytes, limit))

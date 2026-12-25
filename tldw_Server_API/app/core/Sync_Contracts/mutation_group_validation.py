@@ -13,6 +13,21 @@ from .models import SyncEnvelope, SyncEnvelopeCreate, normalize_sync_timestamp
 SYNC_MUTATION_GROUP_MAX_SIZE = 1_000
 
 
+RESEARCH_PLACEMENT_ROUTING_KEY = "_research_note_placement_v1"
+RESEARCH_MEMBERSHIP_CHANGED = "research_note_membership_changed"
+
+
+def unpublished_research_step(envelope: SyncEnvelope) -> bool:
+    """A native placement must pass its product fence before publishing any step."""
+    return (
+        envelope.apply_status not in {"applied", "superseded"}
+        and envelope.device_id == "server-origin"
+        and envelope.mutation_group_id is not None
+        and envelope.routing_metadata.get(RESEARCH_PLACEMENT_ROUTING_KEY) is True
+        and envelope.routing_metadata.get("source") in {"notes-api", "research-workspace-note-edit"}
+    )
+
+
 class StoredMutationGroupValidationError(SyncIdempotencyConflictError):
     """Safe persisted-group integrity failure."""
 

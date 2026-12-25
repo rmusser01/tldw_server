@@ -38,8 +38,8 @@ class SemanticChunkingStrategy(BaseChunkingStrategy):
         self._vectorizer = None
         self._sklearn_available = None
         self._nltk_available = None
-        self._tokenizer = None
-        self._tokenizer_name = None
+        self._tokenizer: TokenizerProtocol | None = None
+        self._tokenizer_name: str | None = None
         self._tokenizer_lock = threading.Lock()
 
         # Check dependencies
@@ -476,7 +476,7 @@ class SemanticChunkingStrategy(BaseChunkingStrategy):
             if options.get("unit") == "tokens":
                 name = options.get("tokenizer_name") or options.get("tokenizer_name_or_path") or "gpt2"
                 metadata.token_count, approximate = self._token_count(chunk_text, name)
-                if approximate:
+                if approximate and metadata.options is not None:
                     metadata.options["approximate"] = True
 
             results.append(ChunkResult(

@@ -3,6 +3,7 @@
 import asyncio
 from typing import Any
 
+_COLLECTION_ABSENT: tuple[type[Exception], ...]
 try:
     from chromadb.errors import NotFoundError
 except ImportError:  # PostgreSQL vector installations may omit Chroma.
