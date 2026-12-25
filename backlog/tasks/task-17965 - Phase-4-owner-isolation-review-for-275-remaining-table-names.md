@@ -1,5 +1,5 @@
 ---
-id: TASK-16935
+id: TASK-17965
 title: Phase 4 owner isolation review for 275 remaining table names
 status: Done
 labels:
@@ -10,7 +10,7 @@ labels:
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Review TASK-16933 residual stores with emphasis on credentials, shared media and background workers. Repair confirmed gaps and record the remaining scope.
+Review TASK-17964 residual stores with emphasis on credentials, shared media and background workers. Repair confirmed gaps and record the remaining scope.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

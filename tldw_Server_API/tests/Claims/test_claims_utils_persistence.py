@@ -120,7 +120,7 @@ async def test_persist_claims_if_applicable_uses_managed_media_database(monkeypa
 @pytest.mark.integration
 @pytest.mark.postgres
 async def test_ingestion_saves_claims_under_postgres_row_security(pg_restricted_backend, monkeypatch):
-    """The worker thread must act as the ingesting user, or the policy refuses the claims (TASK-16935)."""
+    """The worker thread must act as the ingesting user, or the policy refuses the claims (TASK-17965)."""
     with scoped_context(user_id=42, is_admin=False):
         db = MediaDatabase(db_path=":memory:", client_id="42", backend=pg_restricted_backend)
         media_id, _, _ = db.add_media_with_keywords(

@@ -1,6 +1,6 @@
 # Phase 4 storage isolation review
 
-TASK-16935 follows the [Phase 3 register](phase3_table_review.csv) at `db4e16e5816`. The [Phase 4 register](phase4_table_review.csv) covers the 217 open names and 58 names declared in SQLite modules. These are logical table names. Several share a file and some occur in more than one schema.
+TASK-17965 follows the [Phase 3 register](phase3_table_review.csv) at `db4e16e5816`. The [Phase 4 register](phase4_table_review.csv) covers the 217 open names and 58 names declared in SQLite modules. These are logical table names. Several share a file and some occur in more than one schema.
 
 | Starting group | Forced PostgreSQL policies | Application owner checks | Further verification |
 | --- | ---: | ---: | ---: |
@@ -32,6 +32,6 @@ The RLS guard went from 293 to 278 baseline names. They include the 252 follow-u
 1. Back up both database families. Drain old workers and pause traffic before migration. Old code does not set the new credential scope.
 2. Run `python -m tldw_Server_API.app.core.AuthNZ.initialize` with the configured PostgreSQL schema owner. Run the normal owner migration for each shared media database. Verify enabled and forced policies on the five provider and twelve content tables before resuming traffic. Review existing policy expressions and stop on unexpected policy definitions.
 3. Start the updated API and workers with a restricted serving role without superuser or RLS bypass privileges. Verify private and shared media with two accounts, OAuth refresh, organization removal and a sandbox retry on staging. Do not put administrative connection strings in the application environment.
-4. Run `python Helper_Scripts/ci/rls_coverage_ratchet.py` and the focused tests recorded in TASK-16935. The focused checks cover provider repositories, restricted PostgreSQL startup, shared media, connector writes, sandbox retries, permission revocation and both review registers. The repository tests use temporary databases. They do not inspect deployment privileges or repair old rows.
+4. Run `python Helper_Scripts/ci/rls_coverage_ratchet.py` and the focused tests recorded in TASK-17965. The focused checks cover provider repositories, restricted PostgreSQL startup, shared media, connector writes, sandbox retries, permission revocation and both review registers. The repository tests use temporary databases. They do not inspect deployment privileges or repair old rows.
 
 No new ADR is required. These changes enforce existing ownership rules, including [ADR-047](../ADR/047-per-user-audio-preset-ownership.md).

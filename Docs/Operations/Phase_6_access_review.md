@@ -1,6 +1,6 @@
 # Phase 6 storage isolation review
 
-TASK-16937 covers the 230 names left by the [Phase 5 register](phase5_table_review.csv) at `d875df233b9`. The [Phase 6 register](phase6_table_review.csv) includes 173 application table entries and 57 SQLite source entries. Names can occur in different stores. The register tracks the scope of each check.
+TASK-17967 covers the 230 names left by the [Phase 5 register](phase5_table_review.csv) at `d875df233b9`. The [Phase 6 register](phase6_table_review.csv) includes 173 application table entries and 57 SQLite source entries. Names can occur in different stores. The register tracks the scope of each check.
 
 ## Caller review
 

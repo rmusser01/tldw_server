@@ -6,7 +6,7 @@ labels:
 - testing
 - admin-ui
 dependencies:
-- TASK-16954
+- TASK-17975
 ---
 
 ## Description

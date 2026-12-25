@@ -1,6 +1,6 @@
 # Phase 3 access review
 
-TASK-16933 covers the 343 table names and 130 mounted method/path entries in the two CI baselines at `410fc93a8e3`. These counts describe the source inventory. They do not measure exposure in any particular installation.
+TASK-17964 covers the 343 table names and 130 mounted method/path entries in the two CI baselines at `410fc93a8e3`. These counts describe the source inventory. They do not measure exposure in any particular installation.
 
 * [Table register](phase3_table_review.csv) lists ownership fields, DDL locations, representative SQL references and the access decision or remaining verification for each name. Paths start at `tldw_Server_API/app/`. DDL coordinates refer to the pre-change working tree. SQL references point to the start of representative literal statements at the baseline commit. Blank examples mean no sample was identified. Dynamic SQL and storage adapters may use other paths.
 * [Route register](phase3_route_review.csv) lists the method, path, handler, source, dependencies and access decision. Paths start at the repository root. Handler names are the stable lookup if lines move. Dependencies are from the pre-change app with the route guard's feature flags.
@@ -65,4 +65,4 @@ python -m pytest -q tldw_Server_API/tests/CI/test_phase3_access_review.py \
   tldw_Server_API/tests/AuthNZ/test_websocket_route_auth_matrix.py
 ```
 
-ADR assessment for TASK-16933 found no new architecture decision. The changes apply the existing ChaCha owner model and [ADR-018](../ADR/018-resource-governance-endpoint-policy-and-route-map.md).
+ADR assessment for TASK-17964 found no new architecture decision. The changes apply the existing ChaCha owner model and [ADR-018](../ADR/018-resource-governance-endpoint-policy-and-route-map.md).

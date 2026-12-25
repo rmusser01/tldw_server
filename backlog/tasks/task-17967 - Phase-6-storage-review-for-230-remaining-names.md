@@ -1,5 +1,5 @@
 ---
-id: TASK-16937
+id: TASK-17967
 title: Phase 6 storage review for 230 remaining names
 status: Done
 labels:
@@ -10,7 +10,7 @@ labels:
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Follow TASK-16936 with caller review of 30 tables especially evaluation data, moderation, MCP approvals and feedback. Repair confirmed isolation gaps.
+Follow TASK-17966 with caller review of 30 tables especially evaluation data, moderation, MCP approvals and feedback. Repair confirmed isolation gaps.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

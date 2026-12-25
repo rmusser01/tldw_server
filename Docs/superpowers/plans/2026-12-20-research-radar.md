@@ -8,7 +8,7 @@
 
 **Tech stack:** FastAPI, Pydantic, DB Management (SQLite and PostgreSQL), APScheduler, Scheduler, Jobs, React/TypeScript, pytest, Hypothesis, Vitest and Playwright.
 
-Draft · 20 December 2026 · TASK-16928 covers these documents only · [Reviewed dev revision](https://github.com/rmusser01/tldw_server/tree/83b1c595280)
+Draft · 20 December 2026 · TASK-17961 covers these documents only · [Reviewed dev revision](https://github.com/rmusser01/tldw_server/tree/83b1c595280)
 
 ---
 

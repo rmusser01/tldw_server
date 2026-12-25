@@ -22,7 +22,7 @@ Found during the Phase 17 review. These paths open the media database without th
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Also check these paths, which the review found without the owner's scope on PostgreSQL (not confirmed by a test): paper_search.py ingest (run_in_executor without copy_context, then a Media insert), live audio transcript saving in audio_streaming.py, connectors_worker.py.
-Older gaps to repair here: (a) databases upgraded past media schema v23 by a restricted owner before TASK-16954 can have next_transcription_run_id below MAX(transcription_run_id)+1, so the next transcript fails on the unique index; (b) persist_claims_if_applicable deletes the old claims before saving the new ones, so a failed re-save loses the old set (the item now shows a warning). One transaction needs review notifications to be sent after commit first.
+Older gaps to repair here: (a) databases upgraded past media schema v23 by a restricted owner before TASK-17975 can have next_transcription_run_id below MAX(transcription_run_id)+1, so the next transcript fails on the unique index; (b) persist_claims_if_applicable deletes the old claims before saving the new ones, so a failed re-save loses the old set (the item now shows a warning). One transaction needs review notifications to be sent after commit first.
 (c) In rebuild_claims_for_media on PostgreSQL, a failed statement while store_claims records review notifications aborts the outer transaction, but store_claims still returns the count and the rebuild reports "ok" although nothing changed (the old claims survive).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 

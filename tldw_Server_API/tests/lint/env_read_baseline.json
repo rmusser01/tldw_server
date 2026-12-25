@@ -32,7 +32,7 @@
   "api/v1/API_Deps/setup_deps.py": {
     "reads": 3,
     "import_time": 0,
-    "reason": "TASK-16933 production setup writes need explicit proxy trust"
+    "reason": "TASK-17964 production setup writes need explicit proxy trust"
   },
   "api/v1/API_Deps/storage_quota_guard.py": {
     "reads": 1,

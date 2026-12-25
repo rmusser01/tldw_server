@@ -1,5 +1,5 @@
 ---
-id: TASK-16941
+id: TASK-17969
 title: Phase 10 storage isolation review of 55 entries
 status: Done
 labels:
@@ -10,7 +10,7 @@ labels:
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Continue TASK-16940. Review invitation redemption, password history, sync authorization, background workers and cross-store references.
+Continue TASK-17968. Review invitation redemption, password history, sync authorization, background workers and cross-store references.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

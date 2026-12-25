@@ -1,6 +1,6 @@
 # Phase 12 launch checklist
 
-TASK-16943 revisits the original 20 controls. The evidence covers this checkout, local fixtures and registry results. No production data, accounts, keys or provider settings were changed. The legal items depend on audience, jurisdiction and business model. Treat them as questions for the operator and counsel.
+TASK-17971 revisits the original 20 controls. The evidence covers this checkout, local fixtures and registry results. No production data, accounts, keys or provider settings were changed. The legal items depend on audience, jurisdiction and business model. Treat them as questions for the operator and counsel.
 
 ## What the repository establishes
 
@@ -46,7 +46,7 @@ These are fresh default resolutions from `pyproject.toml`. Installed images, opt
 
 ### Phase 13 deployment review of the ten advisories
 
-TASK-16944 used the Python 3.12 Linux x86-64 profiles in [Dockerfile.prod](../../Dockerfiles/Dockerfile.prod) with `TTS_kitten_tts` (297 dependencies) and [Dockerfile.worker](../../Dockerfiles/Dockerfile.worker) with `multiplayer` (286). The worker is a separate build. Both resolutions contained all ten IDs above. Neither audit listed fixed releases. The [reference Compose file](../../Dockerfiles/docker-compose.production.yml) takes an external `TLDW_APP_IMAGE`. A fresh resolution cannot establish the contents of a running image.
+TASK-17972 used the Python 3.12 Linux x86-64 profiles in [Dockerfile.prod](../../Dockerfiles/Dockerfile.prod) with `TTS_kitten_tts` (297 dependencies) and [Dockerfile.worker](../../Dockerfiles/Dockerfile.worker) with `multiplayer` (286). The worker is a separate build. Both resolutions contained all ten IDs above. Neither audit listed fixed releases. The [reference Compose file](../../Dockerfiles/docker-compose.production.yml) takes an external `TLDW_APP_IMAGE`. A fresh resolution cannot establish the contents of a running image.
 
 | PYSEC-2026 advisory | Applicability to these profiles |
 | --- | --- |
@@ -88,7 +88,7 @@ Record the date, environment, owner and result of each check. Use synthetic acco
 
 ### Credentials and logs (4, 8)
 
-- [ ] Confirm revocation for the two historical provider keys. No provider was contacted to validate either value. Treat uncertain status as exposed.
+- [x] Confirm revocation for the two historical provider keys. The owner confirmed on 2026-12-25 that both are revoked. This is the owner's statement. Neither key was tested.
 - [ ] Review historical provider keys and public build settings, especially [WebUI builds](../../apps/tldw-frontend/scripts/validate-networking-config.mjs), [Docker build inputs](../../Dockerfiles/Dockerfile.webui) and CI artifacts. Replace any exposed key in the server secret store, redeploy, verify service health and revoke the old key. Retire cached builds and inspect provider usage.
 - [ ] Send harmless markers through login, verification, media and sharing flows. Check API, worker, proxy, CDN, error reporting and retained logs for those markers. Restrict or purge old copies under your retention policy. Follow [OWASP secret lifecycle guidance](https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html).
 
@@ -137,4 +137,4 @@ The route-auth and RLS ratchets passed on an isolated export of the committed ba
 
 Compilation and diff checks passed. The touched Python files added no Bandit findings beyond test assertions and no new Ruff diagnostics compared with the Phase 11 revision. Five existing non-assertion Bandit results in test code and nine existing Ruff diagnostics remain in scope. Seven files differ from whole-file Ruff formatting. Unrelated formatting was preserved.
 
-ADR assessment for TASK-16943 follows [ADR-019](../ADR/019-security-request-edge-middleware.md), [ADR-056](../ADR/056-resource-governor-safety-net.md), [ADR-064](../ADR/064-usage-quotas-per-user-limits.md) and [ADR-083](../ADR/083-llm-quotas-skip-calls-on-the-users-own-key.md). The changes implement existing production and entitlement boundaries. No new architecture decision is required.
+ADR assessment for TASK-17971 follows [ADR-019](../ADR/019-security-request-edge-middleware.md), [ADR-056](../ADR/056-resource-governor-safety-net.md), [ADR-064](../ADR/064-usage-quotas-per-user-limits.md) and [ADR-083](../ADR/083-llm-quotas-skip-calls-on-the-users-own-key.md). The changes implement existing production and entitlement boundaries. No new architecture decision is required.

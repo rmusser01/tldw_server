@@ -55,7 +55,7 @@ def test_actual_reference_visibility_and_transferred_hidden_media(pg_source_db, 
         )
     with scoped_context(user_id=42, is_admin=False):
         assert db.execute_query("SELECT id FROM Media WHERE id = ?", (media,)).fetchone() is None
-        # Claims follow their Media, so the proof must find a reference this user cannot read (TASK-16935).
+        # Claims follow their Media, so the proof must find a reference this user cannot read (TASK-17965).
         assert db.execute_query("SELECT id FROM Claims WHERE id = ?", (claim,)).fetchone() is None
         if reference == "membership":
             assert db.execute_query(
@@ -335,7 +335,7 @@ def test_reparenting_during_proof_never_locks_now_foreign_claim(pg_source_db, mo
     def race(conn, query, params=None):
         nonlocal changed
         if "FROM Claims" in query and "FOR UPDATE" in query and not changed:
-            # Only an administrator can still move another owner's claim (TASK-16935).
+            # Only an administrator can still move another owner's claim (TASK-17965).
             with scoped_context(user_id=43, is_admin=True):
                 other.execute_query("UPDATE Claims SET media_id = ? WHERE id = ?", (foreign_media, claim), commit=True)
             changed = True

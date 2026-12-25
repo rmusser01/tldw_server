@@ -1,5 +1,5 @@
 ---
-id: TASK-16936
+id: TASK-17966
 title: Phase 5 storage review for 252 residual names
 status: Done
 labels:
@@ -10,7 +10,7 @@ labels:
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Trace managed references, MCP bindings and worker tenant ownership from TASK-16935. Fix confirmed isolation gaps and record residual scope.
+Trace managed references, MCP bindings and worker tenant ownership from TASK-17965. Fix confirmed isolation gaps and record residual scope.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

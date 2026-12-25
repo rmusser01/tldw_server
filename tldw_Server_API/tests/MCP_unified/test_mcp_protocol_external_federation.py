@@ -592,7 +592,7 @@ async def test_external_federation_module_brokers_managed_secret_ref_at_call_tim
         created_by=1,
         updated_by=1,
     )
-    # The grant is honoured only for an assignment that still covers this user (TASK-16936).
+    # The grant is honoured only for an assignment that still covers this user (TASK-17966).
     assignment = await repo.create_policy_assignment(
         target_type="default",
         target_id=None,

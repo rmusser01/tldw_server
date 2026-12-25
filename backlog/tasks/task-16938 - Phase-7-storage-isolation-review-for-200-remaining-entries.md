@@ -10,7 +10,7 @@ labels:
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Follow TASK-16937. Trace 73 write candidates with emphasis on MCP management, files, sync and Kanban. Repair confirmed owner isolation gaps.
+Follow TASK-17967. Trace 73 write candidates with emphasis on MCP management, files, sync and Kanban. Repair confirmed owner isolation gaps.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

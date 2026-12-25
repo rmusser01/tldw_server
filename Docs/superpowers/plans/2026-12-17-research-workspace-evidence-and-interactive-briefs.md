@@ -8,7 +8,7 @@
 
 **Tech stack:** FastAPI, Pydantic, existing DB Management adapters for SQLite and PostgreSQL, Jobs, React, TypeScript, pytest, Hypothesis, Vitest and Playwright.
 
-**Spec:** [Product requirements, reviewed modules and acceptance cases](../../Product/Research_Workspace_Evidence_and_Interactive_Briefs_PRD.md) · TASK-16534 · Draft, 17 December 2026. The planning task covers these documents only. All implementation stages are unstarted.
+**Spec:** [Product requirements, reviewed modules and acceptance cases](../../Product/Research_Workspace_Evidence_and_Interactive_Briefs_PRD.md) · TASK-17960 · Draft, 17 December 2026. The planning task covers these documents only. All implementation stages are unstarted.
 
 ## Global constraints
 

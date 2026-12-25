@@ -1,6 +1,6 @@
 # Phase 11 watchlist notification delivery
 
-TASK-16942 covers the one remaining entry in the [Phase 10 register](phase10_table_review.csv). The [Phase 11 register](phase11_table_review.csv) records the code changes and deployment checks separately. No further repository entries remain in this inventory. This is a review of Watchlist content alerts and their shared delivery path.
+TASK-17970 covers the one remaining entry in the [Phase 10 register](phase10_table_review.csv). The [Phase 11 register](phase11_table_review.csv) records the code changes and deployment checks separately. No further repository entries remain in this inventory. This is a review of Watchlist content alerts and their shared delivery path.
 
 ## What changed
 

@@ -1,6 +1,6 @@
 # Research Workspace PRD for the Claim Ledger, Disagreement Explorer and Interactive Briefs
 
-**Draft for product review · 17 December 2026 · TASK-16534**
+**Draft for product review · 17 December 2026 · TASK-17960**
 
 [Phased implementation plan](../superpowers/plans/2026-12-17-research-workspace-evidence-and-interactive-briefs.md) · [Literature Work Products PRD](Research_Workspace_Literature_Workproducts_PRD.md) · [Earlier verification design](../superpowers/specs/2026-07-04-research-workspace-artifact-claim-verification-design.md)
 

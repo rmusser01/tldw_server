@@ -224,7 +224,7 @@ async def test_shared_postgres_uses_database_owners_and_retains_all_registration
 async def test_shared_postgres_cleanup_works_for_the_restricted_runtime_role(
     roots, pg_restricted_backend, monkeypatch, drift
 ):
-    """Row security on file registrations must neither stop cleanup nor hide a registration (TASK-16935)."""
+    """Row security on file registrations must neither stop cleanup nor hide a registration (TASK-17965)."""
     from dataclasses import replace
 
     _, blobs = roots
