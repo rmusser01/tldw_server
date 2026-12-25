@@ -554,7 +554,9 @@ def mock_repo(repo, tmp_path):
     async def _owner_db(_owner_user_id):
         return _LiveWorkspaces
 
-    with patch("tldw_Server_API.app.api.v1.endpoints.sharing._get_repo", return_value=repo), \
+    # The cached writer owns a path. Keep its lifetime inside this test's tmp_path.
+    with patch.object(sharing_endpoints, "_cached_audit_service", None), \
+         patch("tldw_Server_API.app.api.v1.endpoints.sharing._get_repo", return_value=repo), \
          patch("tldw_Server_API.app.api.v1.endpoints.sharing.rbac_rate_limit", _no_rate_limit), \
          patch("tldw_Server_API.app.api.v1.endpoints.sharing._verify_workspace_ownership", _noop_verify), \
          patch("tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps.get_chacha_db_for_owner", _owner_db), \
@@ -564,7 +566,11 @@ def mock_repo(repo, tmp_path):
          patch("tldw_Server_API.app.core.DB_Management.db_path_utils.DatabasePaths.get_shared_audit_db_path", return_value=shared_audit_path):
         from tldw_Server_API.app.core.Sharing.share_token_service import ShareTokenService
         mock_ts.return_value = ShareTokenService(repo)
-        yield repo
+        try:
+            yield repo
+        finally:
+            if sharing_endpoints._cached_audit_service is not None:
+                asyncio.run(sharing_endpoints._cached_audit_service.stop())
 
 
 class TestWorkspaceSharing:
@@ -1171,3 +1177,68 @@ class TestAdmin:
             and str(event.get("event_type", "")).startswith("share.")
             for event in payload["events"]
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["create", "verify"])
+async def test_share_password_request_progress(test_app, mock_repo, monkeypatch, operation: str) -> None:
+    """A second HTTP request finishes while the password worker is still busy."""
+    import threading
+
+    import bcrypt
+    import httpx
+    from argon2 import PasswordHasher
+
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+    timed_out = threading.Event()
+
+    def delay(target, method):
+        original = getattr(target, method)
+
+        def slow(*args, **kwargs):
+            loop.call_soon_threadsafe(started.set)
+            if not release.wait(timeout=3):
+                timed_out.set()
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(target, method, slow)
+
+    route = "/api/v1/sharing/tokens"
+    body = {"resource_type": "workspace", "resource_id": "ws-1", "password": "界" * 4}
+    transport = httpx.ASGITransport(app=test_app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        first = await client.post(route, json=body)
+        preview = f"/api/v1/sharing/public/{first.json()['raw_token']}"
+        if operation == "verify":
+            route = f"{preview}/verify"
+            body = {"password": body["password"]}
+            delay(PasswordHasher, "verify")
+            delay(bcrypt, "checkpw")
+        else:
+            delay(PasswordHasher, "hash")
+            delay(bcrypt, "hashpw")
+        request = asyncio.create_task(client.post(route, json=body))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=5)
+            assert (await client.get(preview)).status_code == 200
+        finally:
+            release.set()
+        assert (await request).status_code == 200
+        assert not timed_out.is_set()
+
+
+def test_full_length_share_password_api(test_app, mock_repo) -> None:
+    """Protect a link using all 128 UTF-8 characters and reject a suffix mismatch."""
+    client = TestClient(test_app, client=("127.0.0.73", 8080))
+    value = "🌐" * 128
+    body = {"resource_type": "workspace", "resource_id": "ws-1", "password": value}
+    create = client.post("/api/v1/sharing/tokens", json=body)
+    assert create.status_code == 200
+    assert "password_hash" not in create.json()
+    url = f"/api/v1/sharing/public/{create.json()['raw_token']}/verify"
+    assert client.post(url, json={"password": value}).status_code == 200
+    assert client.post(url, json={"password": value[:-1] + "x"}).status_code == 403
+    body["password"] = value + "x"
+    assert client.post("/api/v1/sharing/tokens", json=body).status_code == 422
