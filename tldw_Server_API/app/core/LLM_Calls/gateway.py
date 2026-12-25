@@ -120,10 +120,10 @@ def resolve_provider_api_key(
 ) -> tuple[str | None, dict[str, Any]]:
     """
     Resolve a provider's API key: the LLM provider override store first, then env and config through
-    `config_llm_providers.get_api_keys()`. Returns `(normalized_key, debug_info)`.
+    `config_llm_providers.get_api_keys(provider=...)`. Returns `(normalized_key, debug_info)`.
     """
     # prefer_module_keys_in_tests is accepted for its existing callers and has no effect.
-    provider_key = (provider or "").strip().lower()
+    provider_key = canonical_provider_name(provider)
     debug_info: dict[str, Any] = {
         "provider": provider_key or provider,
         "selected_source": "missing",
@@ -134,7 +134,7 @@ def resolve_provider_api_key(
     }
 
     try:
-        dynamic_keys = config_llm_providers.get_api_keys() or {}
+        dynamic_keys = config_llm_providers.get_api_keys(provider=provider_key) or {}
     except _GATEWAY_NONCRITICAL_EXCEPTIONS as _err:
         # API key loading errors should be visible in production
         logger.warning("resolve_provider_api_key failed to load dynamic keys: {}", exception_summary(_err))
@@ -167,12 +167,8 @@ def resolve_provider_api_key(
         raw_value = override_value
         debug_info["selected_source"] = "override"
     elif raw_value is not None:
-        env_var = (
-            f"{provider_key.upper().replace('.', '_').replace('-', '_')}_API_KEY"
-            if provider_key
-            else None
-        )
-        debug_info["selected_source"] = "env" if env_var and os.getenv(env_var) is not None else "config"
+        env_names = config_llm_providers.PROVIDER_KEY_ENV_NAMES.get(provider_key, ())
+        debug_info["selected_source"] = "env" if any(name in os.environ for name in env_names) else "config"
 
     debug_info["raw_value_provided"] = raw_value is not None
     debug_info["raw_value_was_empty"] = isinstance(raw_value, str) and raw_value.strip() == ""

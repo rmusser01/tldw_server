@@ -100,6 +100,10 @@ from tldw_Server_API.app.api.v1.schemas.workspace_schemas import (
     WorkspaceUpsertRequest,
 )
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.workspace_memberships import (
+    membership_databases,
+    membership_service_error_to_http,
+)
 from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import (
     WORKSPACES_DELETE_RATE_LIMIT,
     WORKSPACES_READ_RATE_LIMIT,
@@ -170,7 +174,9 @@ from tldw_Server_API.app.core.Workspaces.runtime_bindings import (
     runtime_binding_response_payload,
 )
 from tldw_Server_API.app.core.Workspaces.sandbox_root_provisioning import (
+    WORKSPACE_SANDBOX_ROOT_COMMAND,
     provision_and_attach_sandbox_root,
+    reconcile_sandbox_root_operation,
 )
 from tldw_Server_API.app.core.Workspaces.source_jobs import (
     enqueue_workspace_source_ingest_job,
@@ -771,17 +777,6 @@ def _source_saved_view_error(exc: Exception, *, default_detail: str) -> HTTPExce
     )
 
 
-def _membership_service_error_to_http(exc: WorkspaceMembershipServiceError) -> HTTPException:
-    return HTTPException(
-        status_code=exc.status_code,
-        detail={
-            "code": exc.code,
-            "message": exc.message,
-            "details": exc.details,
-        },
-    )
-
-
 def _workspace_membership_not_found(resource_type: str, resource_id: str) -> HTTPException:
     return HTTPException(
         status_code=status.HTTP_404_NOT_FOUND,
@@ -850,12 +845,18 @@ def _list_workspace_runtime_bindings_sync(
     include_archived: bool,
     limit: int,
 ) -> list[dict[str, Any]]:
-    """List runtime bindings with synchronous DB work isolated for threadpool use."""
+    """Check workspace visibility before rejecting unsupported binding filters."""
     _require_workspace(db, workspace_id)
+    normalized_kind = _validate_runtime_binding_query_filter(
+        binding_kind, "binding_kind", WORKSPACE_RUNTIME_BINDING_KINDS
+    )
+    normalized_owner = _validate_runtime_binding_query_filter(
+        owner_domain, "owner_domain", WORKSPACE_RUNTIME_BINDING_OWNER_DOMAINS
+    )
     return db.workspace_store.list_workspace_runtime_bindings(
         workspace_id,
-        binding_kind=binding_kind,
-        owner_domain=owner_domain,
+        binding_kind=normalized_kind,
+        owner_domain=normalized_owner,
         include_deleted=include_archived,
         limit=limit,
     )
@@ -1304,7 +1305,7 @@ async def get_workspace_index(
             )
         )
     except WorkspaceMembershipServiceError as exc:
-        raise _membership_service_error_to_http(exc) from exc
+        raise membership_service_error_to_http(exc) from exc
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to fetch workspace index") from exc
     payload["workspace"] = _ws_to_response(payload["workspace"], db=db, current_user=current_user)
@@ -1318,6 +1319,7 @@ async def get_workspace_index(
     summary="List workspace resource memberships",
 )
 async def list_workspace_memberships(
+    request: Request,
     workspace_id: str,
     resource_type: str | None = Query(default=None),
     role: str | None = Query(default=None),
@@ -1326,31 +1328,34 @@ async def list_workspace_memberships(
     limit: int = Query(default=100, ge=1, le=1000),
     cursor: str | None = Query(default=None),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
-    media_db: Any | None = Depends(try_get_media_db_for_user),
-    prompts_db: Any | None = Depends(try_get_prompts_db_for_user),
-    workflows_db: WorkflowsDatabase | None = Depends(try_get_workflows_db_for_user),
-    watchlists_db: Any | None = Depends(try_get_watchlists_db_for_user),
     current_user: User = Depends(get_request_user),
 ) -> WorkspaceMembershipListResponse:
     """List memberships for one workspace."""
     try:
-        payload = _membership_service(db).list_workspace_memberships(
+        service = _membership_service(db)
+        user_id = _request_user_id(current_user)
+        payload = service.list_workspace_memberships(
             workspace_id,
             resource_type=resource_type,
             role=role,
             include_deleted=include_deleted,
-            resolve=resolve,
+            resolve=False,
+            user_id=user_id,
             limit=limit,
             cursor=cursor,
-            media_db=media_db,
-            prompts_db=prompts_db,
-            workflows_db=workflows_db,
-            watchlists_db=watchlists_db,
-            user_id=_request_user_id(current_user),
-            request_metadata=build_workspace_membership_request_metadata(current_user),
         )
+        if resolve and payload["items"]:
+            resource_types = {item["resource_type"] for item in payload["items"]}
+            async with membership_databases(request, current_user, resource_types) as handles:
+                service.resolve_workspace_membership_summaries(
+                    workspace_id,
+                    payload["items"],
+                    user_id=user_id,
+                    request_metadata=build_workspace_membership_request_metadata(current_user),
+                    **handles,
+                )
     except WorkspaceMembershipServiceError as exc:
-        raise _membership_service_error_to_http(exc) from exc
+        raise membership_service_error_to_http(exc) from exc
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to fetch workspace memberships") from exc
     return WorkspaceMembershipListResponse(**payload)
@@ -1387,7 +1392,7 @@ async def create_workspace_membership(
             resolve=True,
         )
     except WorkspaceMembershipServiceError as exc:
-        raise _membership_service_error_to_http(exc) from exc
+        raise membership_service_error_to_http(exc) from exc
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to create workspace membership") from exc
     return WorkspaceMembershipResponse(**payload)
@@ -1426,7 +1431,7 @@ async def get_workspace_membership(
             resolve=resolve,
         )
     except WorkspaceMembershipServiceError as exc:
-        raise _membership_service_error_to_http(exc) from exc
+        raise membership_service_error_to_http(exc) from exc
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to fetch workspace membership") from exc
     if payload is None:
@@ -1465,7 +1470,7 @@ async def delete_workspace_membership(
             request_metadata=build_workspace_membership_request_metadata(current_user),
         )
     except WorkspaceMembershipServiceError as exc:
-        raise _membership_service_error_to_http(exc) from exc
+        raise membership_service_error_to_http(exc) from exc
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to delete workspace membership") from exc
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -1491,23 +1496,12 @@ async def list_workspace_runtime_bindings(
     """List descriptor-only runtime bindings for a workspace."""
     _ = current_user
     try:
-        _require_workspace(db, workspace_id)
-        normalized_kind = _validate_runtime_binding_query_filter(
-            binding_kind,
-            "binding_kind",
-            WORKSPACE_RUNTIME_BINDING_KINDS,
-        )
-        normalized_owner = _validate_runtime_binding_query_filter(
-            owner_domain,
-            "owner_domain",
-            WORKSPACE_RUNTIME_BINDING_OWNER_DOMAINS,
-        )
         bindings = await run_in_threadpool(
             _list_workspace_runtime_bindings_sync,
             db,
             workspace_id,
-            binding_kind=normalized_kind,
-            owner_domain=normalized_owner,
+            binding_kind=binding_kind,
+            owner_domain=owner_domain,
             include_archived=include_archived,
             limit=limit,
         )
@@ -2217,13 +2211,20 @@ async def get_workspace_operation_status(
     workspace_id: str,
     operation_id: str,
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    sandbox_volume_service: SandboxWorkspaceVolumeService = Depends(get_workspace_sandbox_volume_service),
     current_user: User = Depends(get_request_user),
 ) -> WorkspaceOperationResponse:
     """Return a Workspace operation envelope for polling command progress."""
-    _ = current_user
     try:
         _require_workspace(db, workspace_id)
         operation = db.workspace_store.get_workspace_operation(workspace_id, operation_id)
+        if operation and operation["command"] == WORKSPACE_SANDBOX_ROOT_COMMAND:
+            if operation["user_id"] != _user_id_for_workspace_scope(current_user):
+                operation = None
+            else:
+                operation, _ = reconcile_sandbox_root_operation(
+                    db=db, sandbox_volume_service=sandbox_volume_service, operation=operation,
+                )
     except HTTPException:
         raise
     except (ConflictError, InputError, CharactersRAGDBError) as exc:

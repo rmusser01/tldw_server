@@ -204,7 +204,7 @@ async def test_dispatch_crosses_real_resolver_inventory_and_adapter_once(
     monkeypatch.setattr(
         config_llm_providers,
         "get_api_keys",
-        lambda: {"moonshot": "test-secret-boundary"},
+        lambda **_: {"moonshot": "test-secret-boundary"},
     )
     messages = [
         {"role": "system", "content": "private meta instruction"},

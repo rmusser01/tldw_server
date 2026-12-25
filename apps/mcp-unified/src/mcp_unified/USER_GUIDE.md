@@ -228,6 +228,24 @@ You can also set a default config path:
 export MCP_UNIFIED_GATEWAY_CONFIG=./gateway.json
 ```
 
+### Gateway store lifetime
+
+For an embedded gateway, create one bootstrap per application. Pass it to
+`create_gateway_app` and enable ASGI lifespan handling so the gateway can close
+its SQLite stores after external transports stop.
+
+```python
+bootstrap = await bootstrap_profile_gateway_from_config(backend, config)
+app = create_gateway_app(bootstrap.runtime, profile_bootstrap=bootstrap)
+```
+
+The bootstrap owns the profile, policy grant and reporting stores it creates.
+A profile store shared with the external registry closes once. You retain
+ownership of any stores you supply. If you use the bootstrap directly or mount
+`create_gateway_router` in another app, call `await bootstrap.aclose()` in
+your own shutdown or `finally` block. Synchronous callers can use
+`bootstrap.close()`. Both methods are safe to call again.
+
 ## 3. Work With Profiles
 
 Profiles define which tools, capabilities, external servers, credentials, and
@@ -387,6 +405,21 @@ recommended, then check `policy_document.allowed_tools`, path grants, external
 server registration, credential grants, and approval/session state. Use
 `patch-profile` for small policy updates after creation.
 
+### Concurrent gateway edits
+
+A PATCH to a profile, credential grant, or external server applies only to the
+document the gateway read and validated. If another edit wins, HTTP 409 with
+`profile_patch_conflict`, `credential_grant_patch_conflict`, or
+`external_server_patch_conflict` means the gateway did not apply your change.
+Reload the resource and review the current values before retrying your patch.
+A retry runs validation and any applicable governance checks again. A deleted
+resource stays deleted.
+
+Injected management stores must accept the keyword-only `expected` document
+on `upsert_profile`, `upsert_grant`, and `update_server` where implemented.
+When supplied, compare and update atomically and raise `GatewayPatchConflictError`
+if the expected revision has changed. Never insert a missing row in this mode.
+
 ### Profile Tooling Discovery
 
 `list-presets` includes compact tooling discovery metadata for role presets.
@@ -433,6 +466,18 @@ Use `fs.read` as the canonical file-inspection tool. It returns bounded UTF-8
 content plus file size, newline style, SHA-256 when available, truncation state,
 and a short-lived read receipt for complete hashed reads when the filesystem
 module has a stable `read_receipt_secret` configured.
+
+`start_line` is one-based. The `max_bytes` budget starts at that line and
+counts UTF-8 source bytes, including line endings. Optional line numbers
+are display labels and do not count toward `bytes_read`. The module setting
+`read_scan_max_bytes` limits how many bytes the reader can skip (10,000,000
+by default). If the scan reaches that limit before finding the requested
+line, the result is empty with `truncated: true` and
+`truncation_reason: "read_scan_max_bytes"`.
+
+A window starting after line 1 can reach EOF with `truncated: false`. Its
+SHA-256, when available, still identifies the whole file. Only reads from
+line 1 through EOF qualify for a read receipt.
 
 For Jupyter notebooks, use `notebook.read` instead of `fs.read` when the caller
 needs notebook structure rather than raw JSON. It returns notebook metadata,
@@ -921,6 +966,12 @@ An initial discovery must complete before the gateway publishes any tools.
 Credential grants are metadata that bind a profile, external server, credential
 slot, and broker reference. Do not put secret values in a grant file.
 
+When you specify `external_server_id`, register the server first and list
+the grant's `credential_slot` in the server's `credential_slots`. An empty
+list declares no slots. Creating a grant, editing either part of the binding,
+and restoring a snapshot all require a matching slot. A rejected edit leaves
+the stored grant unchanged. Omit `external_server_id` for an unbound grant.
+
 Create `researcher-search-grant.json`:
 
 ```json
@@ -963,6 +1014,14 @@ mcp-unified-gateway export-config \
   --output ./gateway-snapshot.json \
   --config ./gateway.json
 ```
+
+Both `export-config` and `tool-events export` write to stdout when you omit
+`--output`. For a file export, choose a writable destination directory with
+space for a complete second copy. The CLI stages the output privately in this
+directory, flushes it and atomically replaces the destination. A failed write
+or replacement leaves the previous file intact. New files use the process
+umask. Replacing an existing file preserves its permission bits and, on POSIX,
+its owner and group. A symbolic link continues to point to its updated target.
 
 Validate an import without writing:
 
@@ -1038,6 +1097,12 @@ does not accept the secret value as a command-line argument.
 Tool-use reporting is an optional metadata-only event stream for understanding
 how profiles, modes, models, and tool prompt ids are used. It is intended for
 operational review, prompt iteration, and later evaluator-labeled task outcomes.
+
+A returned MCP tool result with `isError: true` counts as an executed error
+with reason `tool_result_error`. For example, one success and one returned
+tool error give a success rate of 0.5. The caller receives the original result.
+The event omits the response body. Baseline and artifact smoke checks also fail
+the affected step with `tool_result_error`.
 
 Reporting is disabled by default. Enable it in the gateway config with a
 persistent SQLite event store:

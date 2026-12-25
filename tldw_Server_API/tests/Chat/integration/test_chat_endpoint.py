@@ -682,7 +682,7 @@ def test_keyless_provider_proceeds_without_key(  # Added default_chat_request_da
 
     with (
         bypass_api_limits(app),
-        patch.object(config_llm_providers, "get_api_keys", lambda: {}),
+        patch.object(config_llm_providers, "get_api_keys", lambda **_: {}),
         patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call') as mock_chat_api_call,
     ):
         mock_chat_api_call.return_value = {
