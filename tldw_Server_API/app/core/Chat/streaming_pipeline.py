@@ -161,6 +161,10 @@ class _ChoiceTransform:
         return isinstance(mod_state, dict) and mod_state.get("pending_stop_error") is not None
 
     async def __call__(self, text: str) -> str:
+        if self.is_blocked():
+            self.alternatives.clear()
+            self.state.stream_holdback = ""
+            return ""
         result = await _moderation_pipeline._out_transform(self.state, text)
         if self.is_blocked():
             self.alternatives.clear()

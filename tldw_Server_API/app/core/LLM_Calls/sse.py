@@ -70,9 +70,23 @@ class ProviderStreamDecoder:
                 return
         elif start.startswith(("\r", "\n")):
             stripped = start.lstrip("\r\n")
-            if stripped.startswith(("data:", "event:", ":")):
+            if not stripped:
+                if not final and len(text) <= self._max_pending:
+                    self._pending = text
+                    self._pending_from_bytes = is_bytes
+                    return
+            elif stripped.startswith(("data:", "event:", ":")):
                 start = stripped
-            elif stripped and not final and any(field.startswith(stripped) for field in ("data:", "event:")):
+            elif stripped.startswith(("id:", "retry:")):
+                if "\n" in stripped or "\r" in stripped:
+                    start = stripped
+                elif not final and len(text) <= self._max_pending:
+                    self._pending = text
+                    self._pending_from_bytes = is_bytes
+                    return
+            elif not final and len(text) <= self._max_pending and any(
+                field.startswith(stripped) for field in ("data:", *SSE_CONTROL_FIELD_PREFIXES)
+            ):
                 self._pending = text
                 self._pending_from_bytes = is_bytes
                 return

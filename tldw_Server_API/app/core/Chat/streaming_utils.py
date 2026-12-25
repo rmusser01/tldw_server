@@ -1592,7 +1592,7 @@ class StreamingResponseHandler:
             return position
         if type(raw_index) is int:
             return raw_index
-        return position if position != 0 else -1
+        return -(position + 1)
 
     def _transform_is_blocked(self) -> bool:
         blocked_fn = getattr(self.text_transform, "is_blocked", None)
@@ -1829,6 +1829,7 @@ class StreamingResponseHandler:
                 delta.get("reasoning_content"),
                 delta.get("thinking"),
                 delta.get("reasoning"),
+                delta.get("analysis"),
                 delta.get("refusal"),
             )
             and (not isinstance(legacy, dict) or self._charge_tool({"function": legacy}))
@@ -2663,25 +2664,13 @@ class StreamingResponseHandler:
                 # Save the full response/tool calls if callback provided (only when not cancelled)
                 extra_events: list[dict[str, Any]] = []
                 has_output = self.has_accumulated_output()
-                full_text = self._response_text()
-                aggregated_tool_calls = self.get_accumulated_tool_calls()
-                aggregated_function_call = self.get_accumulated_function_call()
-                has_primary_payload = bool(
-                    full_text
-                    or aggregated_tool_calls
-                    or aggregated_function_call
-                    or self.finish_reason == "content_filter"
-                )
-                if (
-                    not self.is_cancelled
-                    and save_callback
-                    and not self.error_occurred
-                    and has_output
-                    and has_primary_payload
-                ):
+                if not self.is_cancelled and save_callback and not self.error_occurred and has_output:
                     # The complete reply is being settled; a stop or timeout that
                     # arrives during the save must not also save it as a partial.
                     self._settlement_started = True
+                    full_text = self._response_text()
+                    aggregated_tool_calls = self.get_accumulated_tool_calls()
+                    aggregated_function_call = self.get_accumulated_function_call()
                     generation_kwargs = self._save_callback_kwargs(save_callback)
                     try:
                         # Support flexible callback signatures (text only or extended)
