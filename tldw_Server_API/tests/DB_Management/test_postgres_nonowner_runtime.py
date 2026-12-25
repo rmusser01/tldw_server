@@ -1,8 +1,10 @@
 """Owner-run migrations must leave PostgreSQL usable by a DML-only runtime."""
 
 import configparser
+import re
 import uuid
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +12,7 @@ from psycopg import sql
 
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
+from tldw_Server_API.app.core.DB_Management.ingestion_sink_receipts import IngestionSinkReceipts
 from tldw_Server_API.app.core.DB_Management.media_db.api import get_distinct_media_types, get_media_by_id, search_media
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.DB_Management.media_db.runtime import factory
@@ -212,6 +215,92 @@ def test_missing_chat_metadata_requires_owner_repair(migrated_runtime):
         assert reopened.get_message_metadata("missing") is None  # nosec B101
     finally:
         reopened.close_all_connections()
+
+
+def test_unreadable_receipts_refusal_names_the_missing_grant(migrated_runtime):
+    """PostgreSQL hides a table the role cannot use, which must not be reported as absent."""
+    f = migrated_runtime
+    role = sql.Identifier(f.role)
+    with f.admin.transaction() as conn:
+        conn.execute(sql.SQL("REVOKE ALL ON ingestion_sink_receipts FROM {}").format(role))
+    with pytest.raises(CharactersRAGDBError, match="GRANT SELECT ON ingestion_sink_receipts") as refused:
+        CharactersRAGDB(":memory:", client_id="101", backend=f.backend)
+    assert "missing" not in str(refused.value)  # nosec B101
+
+    # The advice in the message must be enough to start.
+    with f.admin.transaction() as conn:
+        conn.execute(sql.SQL("GRANT SELECT ON ingestion_sink_receipts TO {}").format(role))
+    CharactersRAGDB(":memory:", client_id="101", backend=f.backend).close_all_connections()
+
+
+def test_absent_receipts_refusal_asks_for_schema_owner(migrated_runtime):
+    """A table that really is absent still needs its owner, never runtime DDL."""
+    f = migrated_runtime
+    with f.admin.transaction() as conn:
+        conn.execute("DROP TABLE ingestion_sink_receipts")
+    with pytest.raises(CharactersRAGDBError, match="receipts table is missing; initialize ChaCha as its schema owner"):
+        CharactersRAGDB(":memory:", client_id="101", backend=f.backend)
+    assert not f.admin.table_exists("ingestion_sink_receipts")  # nosec B101
+
+
+def _guide_grants(role):
+    """Return the guide's read-only and writer grants exactly as printed, for this role."""
+    guide = Path(__file__).parents[3] / "Docs/Deployment/Postgres_Migration_Guide.md"
+    blocks = re.findall(r"```sql\n(GRANT .*?)```", guide.read_text(encoding="utf-8"), re.DOTALL)
+    reads, writes = (block.replace("content_runtime", role) for block in blocks)
+    return reads, writes
+
+
+def test_migration_guide_read_grants_are_enough_to_open(migrated_runtime):
+    """An operator who runs the guide's first list as written must get a role that opens."""
+    f = migrated_runtime
+    reads, _ = _guide_grants(f.role)
+    with f.admin.transaction() as conn:
+        for kind in ("TABLES", "SEQUENCES"):
+            conn.execute(
+                sql.SQL("REVOKE ALL ON ALL " + kind + " IN SCHEMA public FROM {}").format(sql.Identifier(f.role))
+            )
+        conn.execute(reads)
+    CharactersRAGDB(":memory:", client_id="101", backend=f.backend).close_all_connections()
+
+
+def test_migration_guide_writer_grants_support_chat_and_ingestion(migrated_runtime):
+    """An existing writer gets message order, metadata and receipt writes only from the guide."""
+    f = migrated_runtime
+    reads, writes = _guide_grants(f.role)
+    with f.admin.transaction() as conn:
+        for target in (
+            "message_insertion_order, message_metadata, ingestion_sink_receipts",
+            "SEQUENCE message_insertion_order_sequence_seq",
+        ):
+            conn.execute(sql.SQL("REVOKE ALL ON " + target + " FROM {}").format(sql.Identifier(f.role)))
+        conn.execute(reads)
+    # Reading alone must not let a message writer open.
+    with pytest.raises(CharactersRAGDBError, match="message insertion order"):
+        CharactersRAGDB(":memory:", client_id="101", backend=f.backend)
+
+    with f.admin.transaction() as conn:
+        conn.execute(writes)
+    db = CharactersRAGDB(":memory:", client_id="101", backend=f.backend)
+    try:
+        conversation = db.add_conversation({"title": "Guide grants"})
+        message = db.add_message({"conversation_id": conversation, "sender": "user", "content": "Saved question"})
+        for note in ("first", "second"):
+            assert db.add_message_metadata(message, extra={"note": note})  # nosec B101
+        assert db.get_message_metadata(message)["extra"]["note"] == "second"  # nosec B101
+
+        receipts = IngestionSinkReceipts(db, "notes", source_id=42)
+        first = {"path": "a.md", "receipt_id": "rec-1"}
+        second = {"path": "a.md", "receipt_id": "rec-2"}
+        for receipt in (first, second):
+            with db.transaction() as conn:
+                receipts.save(conn, receipt)
+        assert receipts.identities() == [("a.md", "rec-2")]  # nosec B101
+        with db.transaction() as conn:
+            receipts.discard_pending(conn, second)
+        assert receipts.identities() == []  # nosec B101
+    finally:
+        db.close_all_connections()
 
 
 def test_migrated_chacha_supports_nonowner_runtime_as_connected_control(migrated_runtime):

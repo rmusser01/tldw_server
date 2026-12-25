@@ -1113,6 +1113,15 @@ def _ingestion_receipt_table_ready_postgres(ctx, conn: Any, *, repair: bool) -> 
         else:
             return True
     elif not _postgres_has_receipt_owner_authority(ctx.backend, conn):
+        # information_schema, behind table_exists, hides tables this role has no privilege on.
+        if ctx.backend.execute(
+            "SELECT to_regclass('public.ingestion_sink_receipts') IS NOT NULL", connection=conn,
+        ).scalar:
+            raise SchemaError(
+                "The runtime role has no access to the ingestion sink receipts table; ask its owner to run "
+                "GRANT SELECT ON ingestion_sink_receipts for that role. "
+                "The PostgreSQL migration guide lists the grants ingestion also needs."
+            )
         raise SchemaError(
             "Ingestion sink receipts table is missing; initialize ChaCha as its schema owner."
         )
