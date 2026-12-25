@@ -591,8 +591,8 @@ class PersonalContextPublicationRelayStore:
             return
         try:
             owner_token = uuid.uuid4().hex
-            now = time.time_ns()
             with self._database.transaction(immediate=True) as connection:
+                now = time.time_ns()  # Read after the wait for the write lock.
                 connection.execute(
                     """
                     INSERT OR IGNORE INTO personal_context_publication_relay_leases(
@@ -644,7 +644,7 @@ class PersonalContextPublicationRelayStore:
         """CAS-renew the current owner before an external stage transition."""
 
         with self._database.transaction(immediate=True) as connection:
-            now = time.time_ns()  # Read after the wait for the write lock, which may outlast the lease.
+            now = time.time_ns()  # Read after the wait for the write lock.
             return connection.execute(
                 """
                 UPDATE personal_context_publication_relay_leases
@@ -1409,7 +1409,7 @@ class PersonalContextPublicationRelayStore:
         """
 
         with self._database.transaction(immediate=True) as connection:
-            now = time.time_ns()  # Read after the wait for the write lock, which may outlast the lease.
+            now = time.time_ns()  # Read after the wait for the write lock.
             renewed = connection.execute(
                 """UPDATE personal_context_publication_relay_leases
                    SET expires_at_ns = ?
