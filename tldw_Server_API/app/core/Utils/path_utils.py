@@ -14,7 +14,7 @@ def resolve_path(path: Path) -> Path:
 
 def _normalize_windows_extended_prefix(path: str) -> str:
     """Normalize Windows extended-length path prefixes so containment checks compare one spelling."""
-    if path.startswith("\\\\?\\UNC\\"):
+    if path[:8].upper() == "\\\\?\\UNC\\":
         return "\\\\" + path[8:]
     if path.startswith("\\\\?\\"):
         return path[4:]

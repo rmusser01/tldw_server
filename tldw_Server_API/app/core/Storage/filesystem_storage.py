@@ -25,17 +25,19 @@ from tldw_Server_API.app.core.Storage.storage_interface import (
     StorageBackend,
     StorageError,
 )
-from tldw_Server_API.app.core.Utils.path_utils import safe_join
+from tldw_Server_API.app.core.Utils.path_utils import (
+    _normalize_windows_extended_prefix,
+    safe_join,
+)
 
 
 def _ordinary_windows_path(path: PurePath) -> PurePath:
     """Use one Windows spelling when comparing resolved storage paths."""
     if isinstance(path, PureWindowsPath):
         raw = str(path)
-        if raw.startswith("\\\\?\\UNC\\"):
-            return type(path)("\\\\" + raw[8:])
-        if raw.startswith("\\\\?\\"):
-            return type(path)(raw[4:])
+        normalized = _normalize_windows_extended_prefix(raw)
+        if normalized != raw:
+            return type(path)(normalized)
     return path
 
 

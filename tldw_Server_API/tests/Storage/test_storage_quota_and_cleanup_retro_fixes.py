@@ -66,9 +66,11 @@ def test_original_file_reader_blocks_bypass_and_nonsequential_seeks(tmp_path: Pa
 def test_windows_extended_prefix_normalization() -> None:
     assert _normalize_windows_extended_prefix("\\\\?\\C:\\data\\file.txt") == "C:\\data\\file.txt"
     assert _normalize_windows_extended_prefix("\\\\?\\UNC\\server\\share\\file.txt") == "\\\\server\\share\\file.txt"
+    assert _normalize_windows_extended_prefix("\\\\?\\unc\\server\\share\\file.txt") == "\\\\server\\share\\file.txt"
     from pathlib import PureWindowsPath
 
     assert str(_ordinary_windows_path(PureWindowsPath("\\\\?\\C:\\data\\file.txt"))) == "C:\\data\\file.txt"
+    assert str(_ordinary_windows_path(PureWindowsPath("\\\\?\\unc\\server\\share\\file.txt"))) == "\\\\server\\share\\file.txt"
 
 
 @pytest.mark.asyncio
@@ -88,7 +90,10 @@ async def test_storage_quota_missing_user_and_retained_floor(tmp_path: Path) -> 
         await svc.initialize()
         with pytest.raises(UserNotFoundError):
             await svc.calculate_user_storage(999999, update_database=True)
-        assert "storage:999999" not in svc.storage_cache
+        assert "storage_calc:999999" not in svc.storage_cache
+        with pytest.raises(UserNotFoundError):
+            await svc.calculate_user_storage(999999, update_database=False)
+        assert "storage_calc:999999" not in svc.storage_cache
 
         # Removing 10MB must clamp to retained_media_bytes floor (2.0 MB), not 0.0
         res = await svc.update_usage(77, 10 * 1024 * 1024, operation="remove")
@@ -212,13 +217,34 @@ def test_backup_cache_bounds_high_offset_and_prevents_stale_republication(
         p = bdir / f"backup_{idx}.db"
         p.write_text(f"data-{idx}")
 
-    # High offset exceeding _MAX_BACKUP_CACHE_WINDOW must not pin all 5 rows in _backup_cache
+    # High offset exceeding _MAX_BACKUP_CACHE_WINDOW caches a bounded prefix + total (not all 5 rows)
     page, total = admin_ops.list_backup_items(dataset="authnz", user_id=None, limit=2, offset=3)
     assert total == 5 and len(page) == 2
-    assert ("authnz", None) not in admin_ops._backup_cache
+    cached = admin_ops._backup_cache.get(("authnz", None))
+    assert cached is not None
+    assert cached.total == 5
+    assert len(cached.rows) == 2
+
+    # Repeated out-of-range offset is served from cached total without rescanning
+    scan_calls = 0
+    real_scan = admin_ops._scan_backup_window
+
+    def counting_scan(dataset: str | None, user_id: int | None, size: int) -> Any:
+        nonlocal scan_calls
+        scan_calls += 1
+        return real_scan(dataset, user_id, size)
+
+    monkeypatch.setattr(admin_ops, "_scan_backup_window", counting_scan)
+    empty_page, empty_total = admin_ops.list_backup_items(dataset="authnz", user_id=None, limit=2, offset=50)
+    assert empty_page == [] and empty_total == 5 and scan_calls == 0
+
+    # Stale older scan of equal length must not overwrite a fresher cached snapshot
+    older = admin_ops._BackupWindow(scanned_at=cached.scanned_at - 1.0, rows=cached.rows, total=5)
+    admin_ops._publish_backup_window(("authnz", None), older, admin_ops._backup_cache_generation)
+    assert admin_ops._backup_cache[("authnz", None)].scanned_at == cached.scanned_at
 
     # Invalidation during an in-flight scan must block publishing the stale pre-invalidation snapshot
-    real_scan = admin_ops._scan_backup_window
+    admin_ops._reset_backup_cache_for_tests()
 
     def invalidating_scan(dataset: str | None, user_id: int | None, size: int) -> Any:
         win = real_scan(dataset, user_id, size)
@@ -229,3 +255,81 @@ def test_backup_cache_bounds_high_offset_and_prevents_stale_republication(
     page2, total2 = admin_ops.list_backup_items(dataset="authnz", user_id=None, limit=2, offset=0)
     assert total2 == 5 and len(page2) == 2
     assert ("authnz", None) not in admin_ops._backup_cache
+
+
+@pytest.mark.asyncio
+async def test_permanent_delete_and_empty_trash_reconcile_retained_media_bytes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#5026: Permanent media delete and empty-trash reconcile retained_media_bytes best-effort."""
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.api.v1.endpoints.media import item as media_item
+    from tldw_Server_API.app.api.v1.endpoints.media import listing as media_listing
+
+    reconcile_calls: list[tuple[int, Any]] = []
+    should_fail = False
+
+    class FakeQuotaService:
+        async def reconcile_media_originals(self, user_id: int, db: Any) -> int:
+            reconcile_calls.append((user_id, db))
+            if should_fail:
+                raise RuntimeError("reconcile boom")
+            return 0
+
+    async def fake_get_storage_service() -> Any:
+        return FakeQuotaService()
+
+    monkeypatch.setattr(quota_mod, "get_storage_service", fake_get_storage_service)
+    monkeypatch.setattr(media_item, "get_media_by_id", lambda *_a, **_kw: {"id": 42, "is_trash": True})
+    monkeypatch.setattr(media_item, "permanently_delete_item", lambda *_a, **_kw: True)
+    monkeypatch.setattr(media_item._rag_cache, "invalidate_rag_caches", lambda *_a, **_kw: None)
+
+    async def noop_delete_vectors(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(media_item._rag_cache, "delete_media_vectors", noop_delete_vectors)
+
+    db_obj = object()
+    user = SimpleNamespace(id=7)
+    resp = await media_item.permanently_delete_media_item(media_id=42, db=db_obj, current_user=user)
+    assert resp.status_code == 204
+    assert reconcile_calls == [(7, db_obj)]
+
+    # Best-effort: reconciliation error must not fail already-committed 204 response
+    should_fail = True
+    resp_err = await media_item.permanently_delete_media_item(media_id=42, db=db_obj, current_user=user)
+    assert resp_err.status_code == 204
+    assert len(reconcile_calls) == 2
+
+    # empty_media_trash_endpoint skips reconciliation when deleted_count == 0 and succeeds on error
+    from fastapi import Response
+
+    reconcile_calls.clear()
+    should_fail = True
+    monkeypatch.setattr(media_listing, "count_trashed_media", lambda _db: 0)
+    monkeypatch.setattr(media_listing, "list_trashed_media_ids", lambda _db: [])
+    monkeypatch.setattr(
+        media_listing._api,
+        "permanently_delete_items",
+        lambda _db, ids, deleted_ids_out=None, **_kw: (
+            deleted_ids_out.extend(ids) if deleted_ids_out is not None else None
+        )
+        or len(ids),
+    )
+    res_empty = await media_listing.empty_media_trash_endpoint(
+        response=Response(),
+        db=db_obj,
+        current_user=user,
+    )
+    assert res_empty["deleted_count"] == 0
+    assert reconcile_calls == []
+
+    monkeypatch.setattr(media_listing, "list_trashed_media_ids", lambda _db: [10])
+    res_deleted = await media_listing.empty_media_trash_endpoint(
+        response=Response(),
+        db=db_obj,
+        current_user=user,
+    )
+    assert res_deleted["deleted_count"] == 1
+    assert reconcile_calls == [(7, db_obj)]

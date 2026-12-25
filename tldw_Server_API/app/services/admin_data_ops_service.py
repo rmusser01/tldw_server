@@ -264,6 +264,36 @@ def _backup_file_from_row(row: _BackupScanRow) -> BackupFile | None:
     )
 
 
+def _publish_backup_window(
+    cache_key: tuple[str | None, int | None],
+    window: _BackupWindow,
+    start_gen: int,
+) -> None:
+    cached_window = (
+        window
+        if len(window.rows) <= _MAX_BACKUP_CACHE_WINDOW
+        else _BackupWindow(
+            window.scanned_at,
+            window.rows[:_MAX_BACKUP_CACHE_WINDOW],
+            window.total,
+        )
+    )
+    with _backup_cache_lock:
+        if _backup_cache_generation != start_gen:
+            return
+        existing = _backup_cache.get(cache_key)
+        if (
+            existing is None
+            or time.monotonic() - existing.scanned_at >= BACKUP_SCAN_CACHE_TTL_SEC
+            or len(cached_window.rows) > len(existing.rows)
+            or (
+                len(cached_window.rows) == len(existing.rows)
+                and cached_window.scanned_at > existing.scanned_at
+            )
+        ):
+            _backup_cache[cache_key] = cached_window
+
+
 def list_backup_items(
     *,
     dataset: str | None,
@@ -288,32 +318,22 @@ def list_backup_items(
         offset >= cached.total or len(cached.rows) >= min(end, cached.total)
     ):
         window = cached
-    else:
-        # Cap cached window size so high/out-of-range offsets cannot pin unbounded prefixes.
-        scan_size = end if end <= _MAX_BACKUP_CACHE_WINDOW else max(
-            min(end, _MAX_BACKUP_CACHE_WINDOW), limit
+    elif end > _MAX_BACKUP_CACHE_WINDOW:
+        # Bound cold-cache scans first so out-of-range offsets never build an unbounded heap,
+        # while still caching total + a bounded prefix for subsequent O(1) lookups.
+        bounded_window = _scan_backup_window(
+            validated_dataset, safe_user_id, _MAX_BACKUP_CACHE_WINDOW
         )
-        if end > _MAX_BACKUP_CACHE_WINDOW:
-            window = _scan_backup_window(validated_dataset, safe_user_id, end)
-            if len(window.rows) <= _MAX_BACKUP_CACHE_WINDOW:
-                with _backup_cache_lock:
-                    existing = _backup_cache.get(cache_key)
-                    if _backup_cache_generation == start_gen and (
-                        existing is None
-                        or time.monotonic() - existing.scanned_at >= BACKUP_SCAN_CACHE_TTL_SEC
-                        or len(window.rows) >= len(existing.rows)
-                    ):
-                        _backup_cache[cache_key] = window
+        _publish_backup_window(cache_key, bounded_window, start_gen)
+        if offset >= bounded_window.total:
+            window = bounded_window
         else:
-            window = _scan_backup_window(validated_dataset, safe_user_id, scan_size)
-            with _backup_cache_lock:
-                existing = _backup_cache.get(cache_key)
-                if _backup_cache_generation == start_gen and (
-                    existing is None
-                    or time.monotonic() - existing.scanned_at >= BACKUP_SCAN_CACHE_TTL_SEC
-                    or len(window.rows) >= len(existing.rows)
-                ):
-                    _backup_cache[cache_key] = window
+            window = _scan_backup_window(
+                validated_dataset, safe_user_id, min(end, bounded_window.total)
+            )
+    else:
+        window = _scan_backup_window(validated_dataset, safe_user_id, end)
+        _publish_backup_window(cache_key, window, start_gen)
 
     total = window.total
     page_rows = window.rows[offset:end]

@@ -28,6 +28,7 @@ Remediate live retroactive Important findings from PRs #5026, #5007, #4995, #499
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Verified: 107/107 pytest (test_storage_quota_and_cleanup_retro_fixes.py + test_filesystem_storage.py + test_generated_file_helpers.py + test_generated_file_preflight.py + test_storage_cleanup_service.py + test_admin_backups_cache.py); ruff diff-ratchet 12 files 0 new findings; guard_python_suppressions_and_todos.py PASS; bandit 0 findings; mypy diff-ratchet 11 files 0 new findings.
+Pre-push review 9c741924 fixes applied: resolve _with_native_usage before writing storage_cache, COALESCE(storage_used_mb, 0) null-safety, WeakKeyDictionary for loop locks, case-insensitive UNC extended-prefix normalization, deduplicated _publish_backup_window with cold-cache bounded scan + total caching + timestamp freshness tie-breaker, and expanded regression tests (154/154 pytest, ruff/mypy/guard/bandit 0).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

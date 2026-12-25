@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import copy
 import inspect
+import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -447,9 +448,10 @@ class StorageQuotaService:
             "calculated_at": datetime.utcnow().isoformat()
         }
 
-        # Update cache (usage figures only; quota is resolved fresh on every read)
+        # Resolve native usage before caching so missing users raise without polluting storage_cache
+        resolved = await self._with_native_usage(user_id, result)
         self.storage_cache[cache_key] = result
-        return await self._with_native_usage(user_id, result)
+        return resolved
 
     async def check_quota(
         self,
@@ -562,7 +564,7 @@ class StorageQuotaService:
                         statement=
                         """
                         UPDATE users
-                        SET storage_used_mb = GREATEST(COALESCE(retained_media_bytes, 0) / 1048576.0, storage_used_mb + $1)
+                        SET storage_used_mb = GREATEST(COALESCE(retained_media_bytes, 0) / 1048576.0, COALESCE(storage_used_mb, 0) + $1)
                         WHERE id = $2
                         """,
                         parameters=(mb_delta, user_id),
@@ -583,7 +585,7 @@ class StorageQuotaService:
                         statement=
                         """
                         UPDATE users
-                        SET storage_used_mb = MAX(COALESCE(retained_media_bytes, 0) / 1048576.0, storage_used_mb + ?)
+                        SET storage_used_mb = MAX(COALESCE(retained_media_bytes, 0) / 1048576.0, COALESCE(storage_used_mb, 0) + ?)
                         WHERE id = ?
                         """,
                         parameters=(mb_delta, user_id),
@@ -1815,16 +1817,17 @@ def get_storage_quota_service() -> StorageQuotaService:
 
 # Global instance
 _storage_service: Optional[StorageQuotaService] = None
-_storage_service_locks: dict[int, asyncio.Lock] = {}
+_storage_service_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
+    weakref.WeakKeyDictionary()
+)
 
 
 def _get_storage_service_lock() -> asyncio.Lock:
     loop = asyncio.get_running_loop()
-    key = id(loop)
-    lock = _storage_service_locks.get(key)
+    lock = _storage_service_locks.get(loop)
     if lock is None:
         lock = asyncio.Lock()
-        _storage_service_locks[key] = lock
+        _storage_service_locks[loop] = lock
     return lock
 
 
