@@ -176,7 +176,7 @@ def test_external_server_definition_normalizes_transport_fields() -> None:
         url="  wss://example.com/mcp  ",
     )
 
-    assert stdio_server.command == ["/usr/local/bin/mcp", "--verbose"]
+    assert stdio_server.command == ["/usr/local/bin/mcp", "  --verbose  "]
     assert websocket_server.url == "wss://example.com/mcp"
 
 

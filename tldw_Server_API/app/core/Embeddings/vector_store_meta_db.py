@@ -4,6 +4,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+from tldw_Server_API.app.core.DB_Management import vector_store_registry
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
     configure_sqlite_connection,
 )
@@ -89,6 +90,18 @@ def find_store_by_name(user_id: Optional[str], name: str) -> Optional[dict[str, 
             'created_at': row[3],
             'updated_at': row[4]
         }
+
+
+def get_store_by_id(user_id: Optional[str], store_id: str) -> dict[str, Any] | None:
+    """Read one store from the user's initialized metadata database."""
+    with contextlib.closing(_connect(user_id)) as conn:
+        return vector_store_registry.fetch_store_by_id(conn, store_id)
+
+
+def count_stores(user_id: Optional[str]) -> int:
+    """Return the number of registered stores in the user's initialized database."""
+    with contextlib.closing(_connect(user_id)) as conn:
+        return vector_store_registry.count_stores(conn)
 
 
 def list_stores(user_id: Optional[str]) -> list[dict[str, Any]]:

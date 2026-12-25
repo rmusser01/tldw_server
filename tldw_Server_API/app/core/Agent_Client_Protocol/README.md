@@ -40,6 +40,18 @@ Agent_Client_Protocol is the server-side integration layer for ACP-compatible co
 - `metrics.py`, `execution_health.py`, `health_monitor.py`: runtime health and metrics helpers.
 - `templates.py`, `prompt_utils.py`, `merge_utils.py`, `triggers.py`: prompt, merge, and trigger utilities.
 
+## Template inheritance
+
+When a template name is supplied, resolution walks system, persona and session
+scopes in that order. Each path contributes its parents before its own values.
+A shared template ID contributes once, at its first appearance. Later layers
+retain the existing list union and null-value rules.
+
+A path supports up to 20 parent links. A cycle, an overlong path or a malformed
+configuration raises a resolution error. A missing parent logs a warning and
+leaves the available portion of the chain intact. The runtime policy service
+logs database resolution errors before its existing flat-template fallback.
+
 ## How It Connects
 
 - FastAPI routes in `agent_client_protocol.py` use AuthNZ dependencies and scoped permission guards for agent, session, run, task, SSE, and WebSocket operations.
@@ -56,6 +68,8 @@ Agent_Client_Protocol is the server-side integration layer for ACP-compatible co
 
 - Profile and runner discovery starts in `agent_registry.py` and `config.py`; endpoint handlers resolve the profile, call `get_runner_client()`, then delegate session creation, prompt sending, cancellation, fork, reconcile, or diagnostics to `runner_client.py`.
 - Local sessions are stdio process sessions. Sandboxed sessions are selected by runner configuration and routed through `sandbox_runner_client.py`, which owns sandbox lifecycle, SSH metadata, and bridge setup.
+- Each sandbox manager admits up to four synchronous lifecycle operations at a time to the event loop’s thread pool. Stream handling, port reservations and session publication stay on the loop. A session becomes visible after its control record is stored.
+- Cancellation while queued skips the operation. Once a worker starts, cancellation waits for its result so the manager can unwind acquired resources. Shutdown waits for pending opens to finish cleanup. A stalled backend can delay these waits. Failed restores release the local transport and keep the existing run and control record available for retry.
 - Session output is normalized into ACP event objects in `events.py`, published through `SessionEventBus`, and consumed by audit, checkpoint, metrics, replay, SSE, and WebSocket consumers under `consumers/`.
 - Scheduled ACP runs use the core Scheduler handler `app/core/Scheduler/handlers/acp.py`; keep that payload contract aligned with the endpoint run creation path.
 
@@ -90,6 +104,28 @@ last reviewer disconnects, outstanding permission requests resolve as cancelled.
 - New runner transport: update `adapters/base.py` plus the concrete adapter, `runner_client.py` or `sandbox_runner_client.py`, endpoint schemas, and runner/session tests.
 - New event consumer: add the consumer under `consumers/`, wire it to the event bus path, and cover fanout plus redaction behavior in `tests/Agent_Client_Protocol/`.
 - New permission behavior: update `governance_filter.py`, `tool_gate.py`, `permission_decision_service.py`, ACP endpoint tests, and MCP runner tests if tools are surfaced through MCP.
+
+## Webhook delivery and retries
+
+The ACP webhook receiver verifies the provider signature and owner on every
+request, including retries. Each trigger admits up to 60 distinct deliveries
+in a sliding minute. Set `ACP_WEBHOOK_MAX_PER_MINUTE` to a positive integer
+to override that limit on all replicas. Excess new deliveries receive HTTP 429.
+
+Receipts in the shared ACP sessions database (schema 20) last five minutes.
+All replicas must use the same SQLite file (`ACP_SESSIONS_DB_PATH`) and the
+same Scheduler queue for this guarantee. Separate copies do not coordinate.
+Upgrade replicas together because older binaries refuse newer schemas.
+
+GitHub delivery IDs identify retries, with the verified signature as fallback.
+Slack and generic deliveries use the verified timestamp-bound signature, so
+re-signing a message with a different timestamp counts as a new delivery.
+The receipt stores a digest of this identity and an opaque Scheduler key.
+A completed retry returns the original task ID. An in-flight retry receives
+HTTP 503. Failed submissions can retry immediately in the original rate slot.
+After 60 seconds an abandoned claim can be retried with the same Scheduler key.
+The next admission prunes expired receipts across triggers. Deleting a trigger
+removes its receipts.
 
 ## Extension Points
 

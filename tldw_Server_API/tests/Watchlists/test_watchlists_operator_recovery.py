@@ -14,11 +14,34 @@ from fastapi.testclient import TestClient
 from tldw_Server_API.app.api.v1.endpoints.watchlists import router as watchlists_router
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.config import API_V1_PREFIX
+from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 from tldw_Server_API.app.core.Watchlists import pipeline
 from tldw_Server_API.app.core.Watchlists.pipeline import _safe_source_error_text, run_watchlist_job
 
 pytestmark = pytest.mark.unit
+
+
+def _target_store(monkeypatch, db, *, owner=945):
+    monkeypatch.setattr(
+        "tldw_Server_API.app.api.v1.endpoints.watchlists._resolve_target_watchlists_context",
+        AsyncMock(return_value=(owner, db)),
+    )
+
+
+def _request_actor(monkeypatch):
+    monkeypatch.setattr(
+        "tldw_Server_API.app.api.v1.endpoints.watchlists.resolve_user_id_for_request",
+        lambda *args, **kwargs: 945,
+    )
+
+
+def _output_renderer(monkeypatch, render):
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.endpoints.watchlists._row_to_output", render)
+
+
+def _notification_service(monkeypatch, service):
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.endpoints.watchlists.NotificationsService", service)
 
 
 @pytest.fixture(autouse=True)
@@ -104,14 +127,8 @@ async def test_retry_run_audio_reuses_job_audio_config_without_rerunning_ingesti
         "tldw_Server_API.app.core.Watchlists.audio_briefing_workflow.trigger_audio_briefing",
         trigger,
     )
-    monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.watchlists.resolve_user_id_for_request",
-        lambda *args, **kwargs: 945,
-    )
-    monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.watchlists._resolve_target_watchlists_context",
-        AsyncMock(return_value=(945, db)),
-    )
+    _request_actor(monkeypatch)
+    _target_store(monkeypatch, db)
     monkeypatch.setattr(
         "tldw_Server_API.app.api.v1.endpoints.watchlists._resolve_watchlist_workflow_tenant_id",
         AsyncMock(return_value="target-tenant"),
@@ -211,10 +228,7 @@ async def test_retry_run_audio_marks_output_audio_stale(monkeypatch):
         "tldw_Server_API.app.core.Watchlists.audio_briefing_workflow.trigger_audio_briefing",
         trigger,
     )
-    monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.watchlists._resolve_target_watchlists_context",
-        AsyncMock(return_value=(945, db)),
-    )
+    _target_store(monkeypatch, db)
 
     user = SimpleNamespace(id=945, role="admin")
     await watchlists.retry_run_audio(
@@ -261,10 +275,7 @@ async def test_retry_run_audio_does_not_mutate_state_when_queue_submit_fails(mon
         "tldw_Server_API.app.core.Watchlists.audio_briefing_workflow.trigger_audio_briefing",
         trigger,
     )
-    monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.watchlists._resolve_target_watchlists_context",
-        AsyncMock(return_value=(945, db)),
-    )
+    _target_store(monkeypatch, db)
 
     user = SimpleNamespace(id=945, role="admin")
     with pytest.raises(HTTPException) as exc_info:
@@ -339,14 +350,8 @@ async def test_retry_run_delivery_redelivers_latest_output_and_updates_metadata(
     collections_db.list_output_artifacts.return_value = ([output_row_audio, output_row, output_row_old], 3)
     collections_db.update_output_artifact_metadata.return_value = output_row
 
-    monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.watchlists._resolve_target_watchlists_context",
-        AsyncMock(return_value=(945, db)),
-    )
-    monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.watchlists.resolve_user_id_for_request",
-        lambda *args, **kwargs: 945,
-    )
+    _target_store(monkeypatch, db)
+    _request_actor(monkeypatch)
     row_to_output = AsyncMock(
         return_value=SimpleNamespace(
             id=55,
@@ -357,7 +362,7 @@ async def test_retry_run_delivery_redelivers_latest_output_and_updates_metadata(
             chatbook_path=None,
         )
     )
-    monkeypatch.setattr("tldw_Server_API.app.api.v1.endpoints.watchlists._row_to_output", row_to_output)
+    _output_renderer(monkeypatch, row_to_output)
     email_kwargs: list[dict[str, Any]] = []
 
     class FakeNotificationsService:
@@ -380,10 +385,7 @@ async def test_retry_run_delivery_redelivers_latest_output_and_updates_metadata(
         def deliver_chatbook(self, **kwargs):
             return SimpleNamespace(channel="chatbook", status="skipped", details={"reason": "disabled"})
 
-    monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.watchlists.NotificationsService",
-        FakeNotificationsService,
-    )
+    _notification_service(monkeypatch, FakeNotificationsService)
 
     user = SimpleNamespace(id=945, email="wl@example.com", role="admin")
     result = await retry_run_delivery(
@@ -444,13 +446,9 @@ async def test_retry_run_delivery_ignores_reports_only_plan(monkeypatch):
     )
     collections_db = MagicMock()
     collections_db.list_output_artifacts.return_value = ([output_row], 1)
-    monkeypatch.setattr(
-        watchlists,
-        "_resolve_target_watchlists_context",
-        AsyncMock(return_value=(945, db)),
-    )
+    _target_store(monkeypatch, db)
     row_to_output = AsyncMock()
-    monkeypatch.setattr(watchlists, "_row_to_output", row_to_output)
+    _output_renderer(monkeypatch, row_to_output)
 
     user = SimpleNamespace(id=945, email="wl@example.com", role="admin")
     with pytest.raises(HTTPException) as exc_info:
@@ -497,18 +495,13 @@ async def test_retry_run_delivery_uses_target_collections_db_and_does_not_fallba
     target_collections_db.list_output_artifacts.return_value = ([output_row], 1)
     target_collections_db.update_output_artifact_metadata.return_value = output_row
     monkeypatch.setattr(
-        watchlists.CollectionsDatabase,
+        CollectionsDatabase,
         "for_user",
         classmethod(lambda cls, user_id: target_collections_db),
     )
-    monkeypatch.setattr(
-        watchlists,
-        "_resolve_target_watchlists_context",
-        AsyncMock(return_value=(947, db)),
-    )
-    monkeypatch.setattr(
-        watchlists,
-        "_row_to_output",
+    _target_store(monkeypatch, db, owner=947)
+    _output_renderer(
+        monkeypatch,
         AsyncMock(
             return_value=SimpleNamespace(
                 id=55,
@@ -544,7 +537,7 @@ async def test_retry_run_delivery_uses_target_collections_db_and_does_not_fallba
                 details={"document_id": 222, "provider": "watchlists", "model": "watchlists"},
             )
 
-    monkeypatch.setattr(watchlists, "NotificationsService", FakeNotificationsService)
+    _notification_service(monkeypatch, FakeNotificationsService)
 
     user = SimpleNamespace(id=945, email="admin@example.com", roles=["admin"], permissions=[])
     result = await watchlists.retry_run_delivery(
@@ -625,10 +618,7 @@ async def test_run_diagnostics_bundle_includes_run_and_latest_output_metadata(mo
     )
     collections_db = MagicMock()
     collections_db.list_output_artifacts.return_value = ([output_row], 1)
-    monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.watchlists._resolve_target_watchlists_context",
-        AsyncMock(return_value=(945, db)),
-    )
+    _target_store(monkeypatch, db)
 
     user = SimpleNamespace(id=945, role="admin")
     result = await get_run_diagnostics(
@@ -688,11 +678,7 @@ async def test_run_diagnostics_does_not_advertise_reports_only_delivery_plan(mon
     )
     collections_db = MagicMock()
     collections_db.list_output_artifacts.return_value = ([output_row], 1)
-    monkeypatch.setattr(
-        watchlists,
-        "_resolve_target_watchlists_context",
-        AsyncMock(return_value=(945, db)),
-    )
+    _target_store(monkeypatch, db)
 
     result = await watchlists.get_run_diagnostics(
         run_id=10,
@@ -735,15 +721,11 @@ async def test_run_diagnostics_uses_target_collections_db_for_delegated_user(mon
     target_collections_db = MagicMock()
     target_collections_db.list_output_artifacts.return_value = ([output_row], 1)
     monkeypatch.setattr(
-        watchlists.CollectionsDatabase,
+        CollectionsDatabase,
         "for_user",
         classmethod(lambda cls, user_id: target_collections_db),
     )
-    monkeypatch.setattr(
-        watchlists,
-        "_resolve_target_watchlists_context",
-        AsyncMock(return_value=(947, db)),
-    )
+    _target_store(monkeypatch, db, owner=947)
 
     user = SimpleNamespace(id=945, roles=["admin"], permissions=[])
     result = await watchlists.get_run_diagnostics(

@@ -1,7 +1,7 @@
 ---
 id: TASK-12770
 title: Stabilize workflow media ingest chunking CI test
-status: In Progress
+status: Done
 assignee: []
 created_date: ''
 updated_date: 2026-06-22 11:40
@@ -112,6 +112,7 @@ Fresh CI run 27976896837 on head 7ce265225f later surfaced Windows py3.12 media-
 The same CI run later surfaced Ubuntu py3.13 product-workflows-engine job 82797419638. The failing test was test_run_saved_sync_waits_for_completion: run_saved returned a succeeded sync run, and logs showed the workflow run transitioned to succeeded, but scheduler stats still reported active_tenants=1 within the test helper's 3s idle wait. The helper now uses a 10s idle budget, matching the existing run-status wait budget, to cover delayed background scheduler slot finalization under loaded CI. Verification: focused test_run_saved_sync_waits_for_completion passed; full test_engine_scheduler.py passed 6 tests; product-workflows-engine shard command passed 88 tests with 7 skipped and no --maxfail; compileall on the touched test passed; git diff --check passed; Bandit on test_engine_scheduler.py with B101/B108 skipped wrote /tmp/bandit_ci2258_engine_scheduler.json with zero findings.
 The same CI run also cancelled Windows py3.12 product-workflows-step-adapters job 82797416512 after collecting 117 tests and making steady progress through test_new_step_adapters.py until the job was killed near the end, with no assertion failure and no JUnit artifact. Local full-file reproduction passed all 117 tests but took 192.31s; the durations report showed nearly every test paying about 0.94s in TestClient teardown because the function-scoped fixture used a context-managed TestClient and therefore ran the full app lifespan shutdown for every adapter case. The fixture now keeps per-test client and workflow DB isolation but uses the established non-context TestClient pattern plus explicit close, avoiding repeated app lifespan teardown in this broad integration sweep. Verification: the full test_new_step_adapters.py file exited 0 three times after the fixture change; the captured verification run completed with exit_code=0 in 24.58s; compileall on the three touched tests passed; git diff --check passed; Bandit on the touched tests with B101/B108 skipped wrote /tmp/bandit_ci2258_second_pass_tests.json and exited 0.
 After all other checks finished, the same CI run cancelled Ubuntu py3.13 product-notes-persona job 82797419601. It collected 1065 tests and was still making steady progress at 47% when the 35-minute job budget killed pytest. No test assertion failed and no JUnit artifact was uploaded. The root cause was timeout budget exhaustion: setup-python/deps took 21 minutes before pytest started, leaving about 13 minutes for a large shard that had passed on Ubuntu py3.12 in 16 minutes and Windows py3.12 in 31 minutes. The Linux py3.13 full-suite shard job timeout is now 50 minutes so transient slow dependency setup does not cancel otherwise-progressing shards.
+Closed 2026-12-17 in the Workflows backlog burn-down: PR #2258 (merge c16aada8dd, 2026-06-23) merged into dev, and every acceptance criterion was already checked. Only the status was stale.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

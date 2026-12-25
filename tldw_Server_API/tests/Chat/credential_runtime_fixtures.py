@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Generator
+from functools import partial
 from typing import Any
 
 import pytest
@@ -21,6 +22,7 @@ from tldw_Server_API.app.core.AuthNZ.provider_credential_runtime import (
 @pytest.fixture
 def execution_scoped_provider_credentials(
     monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
 ) -> Generator[None, None, None]:
     """Install a real, request-owned credential runtime at the endpoint boundary."""
 
@@ -76,10 +78,22 @@ def execution_scoped_provider_credentials(
     monkeypatch.setattr(chat_endpoint, "ProviderCredentialRuntime", Runtime)
     yield
 
-    assert len(Runtime.instances) == 1
-    assert Runtime.instances[0].handles
-    assert all(
-        isinstance(handle, ProviderCallCredentials)
-        for handle in Runtime.instances[0].handles
-    )
-    assert Runtime.instances[0].close_calls == 1
+    assert len(Runtime.instances) == getattr(request, "param", 1)
+    for runtime in Runtime.instances:
+        assert runtime.handles
+        assert all(isinstance(handle, ProviderCallCredentials) for handle in runtime.handles)
+        assert runtime.close_calls == 1
+
+
+@pytest.fixture
+def router_usage_rows(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Keep real operation naming and accounting, with an in-memory usage sink."""
+    from tldw_Server_API.app.core.LLM_Calls import routing
+
+    rows: list[dict[str, Any]] = []
+
+    async def record(**row: Any) -> None:
+        rows.append(row)
+
+    monkeypatch.setattr(routing, "log_model_router_usage", partial(routing.log_model_router_usage, usage_logger=record))
+    return rows

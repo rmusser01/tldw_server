@@ -288,7 +288,7 @@ def main() -> int:
     except ImportError:
         evidence.violations.append("fixture_dependency_missing")
     # Details from SDK errors can contain a complete request URL.
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 -- keep raw exception details out of the outbound report
         evidence.violations.append("fixture_error")
 
     return int(bool(attempts or evidence.violations))

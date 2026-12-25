@@ -176,7 +176,7 @@ async def test_lost_dispatch_concurrent_replay_and_access(prompt_studio_dual_bac
     async def deny(*args, **kwargs):
         raise HTTPException(403, "denied")
 
-    monkeypatch.setattr(api._prompt_studio_deps, "require_project_write_access", deny)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps.require_project_write_access", deny)
     with pytest.raises(HTTPException) as denied:
         await launch(db, data, p)
     assert denied.value.status_code == 403

@@ -34,7 +34,7 @@ def statements(postgres: bool) -> tuple[str, ...]:
             PRIMARY KEY(owner_id,dataset_id,device_id,mutation_id)
         )""",
     )
-    triggers = []
+    triggers: list[str] = []
     for event in ("insert", "update", "delete"):
         ref = "OLD" if event == "delete" else "NEW"
         mode = "" if event == "delete" else ",source_selection_explicit=(source_selection_explicit OR NOT NEW.selected)"
