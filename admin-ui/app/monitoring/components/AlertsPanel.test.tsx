@@ -122,10 +122,13 @@ describe('AlertsPanel', () => {
     expect(screen.getByRole('button', { name: 'Escalate' })).toBeDisabled();
   });
 
-  it('renders the common-patterns CTA in a disabled state until presets are wired', () => {
+  it('wraps long alert messages, labels the snooze duration select, and omits the dead common-patterns CTA', () => {
+    const longMessage =
+      'Worker queue saturated due to downstream embedding timeouts across multiple retries';
+
     render(
       <AlertsPanel
-        alerts={[baseAlert]}
+        alerts={[{ ...baseAlert, message: longMessage }]}
         history={[]}
         showSnoozed={false}
         assignableUsers={[]}
@@ -140,7 +143,16 @@ describe('AlertsPanel', () => {
       />
     );
 
-    expect(screen.getByRole('button', { name: 'Create Alert Rule for common patterns' })).toBeDisabled();
+    const messageEl = screen.getByText(longMessage);
+    expect(messageEl.className).not.toContain('truncate');
+    expect(messageEl.className).toContain('break-words');
+
+    expect(screen.getByLabelText('Snooze duration').getAttribute('data-testid')).toBe(
+      'alert-snooze-duration-alert-1'
+    );
+    expect(
+      screen.queryByRole('button', { name: 'Create Alert Rule for common patterns' })
+    ).toBeNull();
   });
 
   it('never claims system is healthy and distinguishes unavailable vs timestamped empty states', () => {

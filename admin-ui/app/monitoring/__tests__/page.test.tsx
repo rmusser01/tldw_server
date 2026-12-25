@@ -44,7 +44,9 @@ vi.mock('recharts', () => ({
       {children}
     </div>
   ),
-  Line: () => null,
+  Line: ({ dataKey, stroke }: { dataKey?: string; stroke?: string }) => (
+    <div data-testid={`chart-line-${dataKey ?? 'unknown'}`} data-stroke={stroke} />
+  ),
   XAxis: () => null,
   YAxis: ({ yAxisId }: { yAxisId?: string }) => (
     <div data-testid={`y-axis-${yAxisId || 'default'}`} />
@@ -649,5 +651,42 @@ describe('MonitoringPage', () => {
         }),
       );
     });
+  });
+
+  it('renders Alerts before Alert Rules, wraps alert diagnostics with snooze aria-label, omits dead CTA, and uses destructive token for Queue Depth', async () => {
+    const longDiagnosticMessage =
+      'Database connection pool exhausted while draining background ingestion workers on primary replica shard 04';
+    apiMock.getAlerts.mockResolvedValue([
+      {
+        id: 'alert-long-1',
+        severity: 'critical',
+        message: longDiagnosticMessage,
+        source: 'database',
+        timestamp: '2026-02-17T12:00:00.000Z',
+        acknowledged: false,
+      },
+    ]);
+
+    render(<MonitoringPage />);
+
+    const alertsToggle = await screen.findByTestId('alerts-show-snoozed-toggle');
+    const alertRulesCreate = screen.getByTestId('alert-rule-create');
+    expect(
+      Boolean(alertsToggle.compareDocumentPosition(alertRulesCreate) & Node.DOCUMENT_POSITION_FOLLOWING)
+    ).toBe(true);
+
+    const messageEl = screen.getByText(longDiagnosticMessage);
+    expect(messageEl.className).not.toContain('truncate');
+    expect(messageEl.className).toContain('break-words');
+
+    const snoozeSelect = screen.getByLabelText('Snooze duration');
+    expect(snoozeSelect.getAttribute('data-testid')).toBe('alert-snooze-duration-alert-long-1');
+
+    expect(
+      screen.queryByRole('button', { name: 'Create Alert Rule for common patterns' })
+    ).toBeNull();
+
+    const queueDepthLine = screen.getByTestId('chart-line-queueDepth');
+    expect(queueDepthLine.getAttribute('data-stroke')).toBe('hsl(var(--destructive))');
   });
 });

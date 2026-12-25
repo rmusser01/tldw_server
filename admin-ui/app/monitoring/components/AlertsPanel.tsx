@@ -189,7 +189,7 @@ export default function AlertsPanel({
                       </Badge>
                     )}
                   </div>
-                  <p className="text-sm font-medium truncate">{alert.message}</p>
+                  <p className="text-sm font-medium break-words">{alert.message}</p>
                   <p className="text-xs text-muted-foreground">
                     {alert.source && `${alert.source} • `}
                     {formatTimestamp(alert.timestamp)}
@@ -217,6 +217,7 @@ export default function AlertsPanel({
                 <div className="ml-2 flex flex-col gap-2">
                   <div className="flex items-center gap-1">
                     <Select
+                      aria-label="Snooze duration"
                       value={snoozeSelections[alert.id] ?? '15m'}
                       disabled={!localActionsEnabled}
                       onChange={(event) => {
@@ -329,18 +330,6 @@ export default function AlertsPanel({
             )}
           </div>
         </details>
-        <div className="mt-4 text-center">
-          <Button
-            type="button"
-            variant="link"
-            size="sm"
-            className="text-xs text-muted-foreground"
-            disabled
-            title="Preset alert rules are not available yet"
-          >
-            Create Alert Rule for common patterns
-          </Button>
-        </div>
       </CardContent>
     </Card>
   );

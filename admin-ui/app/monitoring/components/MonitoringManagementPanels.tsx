@@ -23,13 +23,13 @@ export default function MonitoringManagementPanels({
 }: MonitoringManagementPanelsProps) {
   return (
     <>
-      <div className="mb-6">
-        <AlertRulesPanel {...alertRulesPanelProps} />
-      </div>
-
       <div className="grid gap-6 lg:grid-cols-2">
         <AlertsPanel {...alertsPanelProps} />
         <WatchlistsPanel {...watchlistsPanelProps} />
+      </div>
+
+      <div className="mt-6">
+        <AlertRulesPanel {...alertRulesPanelProps} />
       </div>
 
       <div className="grid gap-6 lg:grid-cols-2 mt-6">
