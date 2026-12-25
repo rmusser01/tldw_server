@@ -4,6 +4,7 @@ import configparser
 import hashlib
 import json
 import os
+import re
 import time
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -1698,6 +1699,8 @@ _VIDEO_MODEL_HINTS = (
     "sora",
     "kling",
     "hunyuan-video",
+    "opensora",
+    "klingai",
 )
 _AUDIO_MODEL_HINTS = (
     "whisper",
@@ -1707,16 +1710,66 @@ _AUDIO_MODEL_HINTS = (
     "speech",
     "audio",
     "voice",
+    # Compounds the whole-word hints above no longer reach.
+    "xtts",
+    "chattts",
+    "melotts",
+    "outetts",
+    "styletts",
+    "indextts",
+    "funasr",
+    "fireredasr",
+    "cosyvoice",
+    "sensevoice",
+    "vibevoice",
+    "openvoice",
+    "voicecraft",
+    "voicebox",
+    "speecht5",
+    "fastspeech",
+    "speechbrain",
+    "openaudio",
+    "audiogen",
+    "audioldm",
+    "audiolm",
+    "audiocraft",
 )
 _NON_CHAT_MODEL_HINTS = (
     "rerank",
     "moderation",
     "safety",
 )
+# Hints that also occur inside ordinary words ("inkling", "influx", "invoice"), so
+# they only count as a whole name part. The other hints may match inside compounds
+# such as "cogvideox". TldwModels.ts repeats these lists; keep the two in step.
+_WHOLE_WORD_MODEL_HINTS = frozenset({
+    "flux",
+    "recraft",
+    "veo",
+    "sora",
+    "kling",
+    "asr",
+    "tts",
+    "speech",
+    "audio",
+    "voice",
+})
 
 
 def _contains_any_hint(value: str, hints: tuple[str, ...]) -> bool:
-    return any(hint in value for hint in hints)
+    """Return whether a lowercase model name contains any of the type hints.
+
+    Whole-word hints must not touch another letter; digits and version suffixes
+    ("veo3", "klingv2") still end the word.
+    """
+    return any(
+        hint in value
+        and (
+            hint not in _WHOLE_WORD_MODEL_HINTS
+            or re.search(rf"(?:^|[^a-z]){hint}(?:v\d|[^a-z]|$)", value) is not None
+        )
+        for hint in hints
+    )
 
 
 def _infer_model_type(model_info: dict[str, Any]) -> str:
@@ -1724,7 +1777,7 @@ def _infer_model_type(model_info: dict[str, Any]) -> str:
     if declared:
         return str(declared).strip().lower()
     name = str(model_info.get("name") or model_info.get("id") or "").lower()
-    if "embed" in name or "embedding" in name:
+    if "embed" in name.replace("embedded", ""):
         return "embedding"
     caps = model_info.get("capabilities")
     if isinstance(caps, dict) and caps.get("embedding"):

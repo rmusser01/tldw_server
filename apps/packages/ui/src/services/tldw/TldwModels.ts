@@ -29,7 +29,15 @@ const IMAGE_MODEL_HINTS = [
   "imagen"
 ]
 
-const VIDEO_MODEL_HINTS = ["video", "veo", "sora", "kling", "hunyuan-video"]
+const VIDEO_MODEL_HINTS = [
+  "video",
+  "veo",
+  "sora",
+  "kling",
+  "hunyuan-video",
+  "opensora",
+  "klingai"
+]
 
 const AUDIO_MODEL_HINTS = [
   "whisper",
@@ -38,10 +46,49 @@ const AUDIO_MODEL_HINTS = [
   "tts",
   "speech",
   "audio",
-  "voice"
+  "voice",
+  // Compounds the whole-word hints above no longer reach.
+  "xtts",
+  "chattts",
+  "melotts",
+  "outetts",
+  "styletts",
+  "indextts",
+  "funasr",
+  "fireredasr",
+  "cosyvoice",
+  "sensevoice",
+  "vibevoice",
+  "openvoice",
+  "voicecraft",
+  "voicebox",
+  "speecht5",
+  "fastspeech",
+  "speechbrain",
+  "openaudio",
+  "audiogen",
+  "audioldm",
+  "audiolm",
+  "audiocraft"
 ]
 
 const NON_CHAT_MODEL_HINTS = ["rerank", "moderation", "safety"]
+
+// Hints that also occur inside ordinary words ("inkling", "influx", "invoice"), so
+// they only count as a whole name part. The other hints may match inside compounds
+// such as "cogvideox". llm_providers.py repeats these lists; keep the two in step.
+const WHOLE_WORD_MODEL_HINTS = new Set([
+  "flux",
+  "recraft",
+  "veo",
+  "sora",
+  "kling",
+  "asr",
+  "tts",
+  "speech",
+  "audio",
+  "voice"
+])
 
 const UNSELECTABLE_CHAT_MODEL_AVAILABILITY = new Set([
   "disabled",
@@ -51,7 +98,13 @@ const UNSELECTABLE_CHAT_MODEL_AVAILABILITY = new Set([
 ])
 
 const hasAnyHint = (value: string, hints: string[]): boolean =>
-  hints.some((hint) => value.includes(hint))
+  hints.some(
+    (hint) =>
+      value.includes(hint) &&
+      (!WHOLE_WORD_MODEL_HINTS.has(hint) ||
+        // Digits and version suffixes ("veo3", "klingv2") still end the word.
+        new RegExp(`(?:^|[^a-z])${hint}(?:v\\d|[^a-z]|$)`).test(value))
+  )
 
 const normalizeAvailabilityStatus = (value: string | undefined): string | null => {
   if (typeof value !== "string") return null
@@ -685,7 +738,7 @@ export class TldwModelsService {
       hasAnyHint(tldwModel.id.toLowerCase(), IMAGE_MODEL_HINTS)
     ) {
       type = 'image'
-    } else if (nameLower.includes('embed') || nameLower.includes('embedding')) {
+    } else if (nameLower.replaceAll('embedded', '').includes('embed')) {
       type = 'embedding'
     } else if (
       hasAnyHint(nameLower, VIDEO_MODEL_HINTS) ||
