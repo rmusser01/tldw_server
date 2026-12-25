@@ -8,7 +8,7 @@
 
 The owner asked which further improvements, UX enhancements and redesign would let /notes compare favourably with AFFiNE, counting the PRs that already exist. This report answers in two parts: what is already claimed by a merged PR, an open PR or an open issue (section 3), and what is not covered yet (section 6).
 
-The findings were written from the branch's code and the round-3 acceptance run of 2026-12-21, then checked on a running /notes on 2026-12-24. The live run confirmed every finding it could test. A second review the same day corrected several statements and withdrew one finding (AF-NAV-03, Timeline's description), because #5896 already fixes it. Each finding says what it rests on.
+The findings were written from the branch's code and the round-3 acceptance run of 2026-12-21, then checked on a running /notes on 2026-12-24. The live run confirmed every finding it could test. Two further reviews the same day corrected several statements and withdrew one finding (AF-NAV-03, Timeline's description), because #5896 already fixes it. Each finding says what it rests on.
 
 ---
 
@@ -16,12 +16,12 @@ The findings were written from the branch's code and the round-3 acceptance run 
 
 | Area | How | Limits |
 |---|---|---|
-| AFFiNE | Used the web app at a 1024 px wide viewport: the docs list, the editor, the `/` and `@` menus, the selection toolbar, Journals, quick search and the right panel. Font sizes and widths were read from computed styles. | A local workspace with two sample docs. AI needs a sign-in and was not run. The whiteboard (Edgeless) was not used. The desktop app, which adds tabs and split view, was not used. |
+| AFFiNE | Used the web app at a 1024 px wide viewport: the docs list, the editor, the `/` and `@` menus, the selection toolbar, Journals, quick search and the right panel. Font sizes and widths were read from computed styles. | A local workspace with two sample docs. AI needs a sign-in and was not run; one statement about it, in section 5, comes from its public source. The whiteboard (Edgeless) was not used. The desktop app, which adds tabs and split view, was not used. |
 | /notes code | Read at 3b3951bd59f. | — |
 | /notes on screen, 2026-12-24 | Seven Playwright tests on the frontend at 3b3951bd59f: Chromium, light theme, 1440×900 and 390×844, a copy of the round-2 test database (636 to 641 notes during the run). Covers Edit, Preview, Split, Rich, the `/` menu, a text selection, the list, pins, templates, Assist and Timeline. | The backend ran from cad4e76a081, an earlier commit on the same branch; the Notes endpoints and schemas are the same at both. |
 | /notes on screen, 2026-12-21 | Screenshots from the round-3 acceptance run: Chromium, light theme, 1440×900. | Taken before the list-density change 22e09d039cd of the same day, so its list measurements are superseded. Used here only for the width of the `/` menu with the Inspector closed. |
 | Assist | The two functions behind Summarize and Expand outline, copied from the branch and run on a 350-character sample note; then the menu, the dialog, Apply and Undo, clicked in the live run on the same note. | — |
-| Counting what exists | 47 Notes PRs merged to dev since 2026-12-01, 22 open Notes PRs, TASK-16986, and the open issues #3131, #3116, #3130, #3114 and #3132. | The descriptions of the open PRs were read; most of their diffs were not. |
+| Counting what exists | 47 Notes PRs merged to dev since 2026-12-01, 22 open Notes PRs, TASK-16986, and the open issues #3131, #3116, #3130, #3114 and #3132. #3109, #3110 and #3127 were checked by their item lists only. | The descriptions of the open PRs were read; most of their diffs were not. |
 
 Evidence tags: `[Live 12-24]` and `[Live 12-21]` (seen in that day's run), `[Verified in code]` (paths under `apps/packages/ui/src/components/` unless they start with `tldw_Server_API/`), `[Ran the code]`, `[AFFiNE live]`. The cited screenshots and measurements, the output of the Assist functions, and the Playwright specs of the live run (`specs-r4/`) are in `ux-audit/notes-affine/` (gitignored). AFFiNE screenshots are third-party and were not kept.
 
@@ -29,7 +29,7 @@ Evidence tags: `[Live 12-24]` and `[Live 12-21]` (seen in that day's run), `[Ver
 
 ## 2. Executive summary
 
-AFFiNE is a block editor with a whiteboard attached. /notes is a Markdown notebook tied to sources. They should not converge: /notes is already ahead on sources and citations, Ask with citations, tasks across notes, the graph, study tools and open Markdown storage.
+AFFiNE is a block editor with a whiteboard attached. /notes is a Markdown notebook tied to sources. They should not converge: /notes is already ahead on links back to sources, tasks across notes, the graph, study tools and open Markdown storage.
 
 AFFiNE is nicer to write in for three reasons, and none of them needs its data model:
 
@@ -51,13 +51,13 @@ Most of AFFiNE's well-known features are already planned in #3131 (single block 
 
 ## 3. What is already claimed
 
-Shipped or in the merge queue, so not raised here: round 2's remediation (#4728 and #5479, merged), round 3's (#5954, armed: the `/` menu, Ask with citations, ⌘K over note text, the larger title, resume cues), and #5824 (armed: Rich mode keeps tables and code).
+Shipped or in the merge queue, so not raised here: round 2's remediation (#4728 and #5479, merged), round 3's (#5954, armed: the `/` menu, Ask with citations, ⌘K that leads with New note, the larger title, resume cues), and #5824 (armed: Rich mode keeps tables and code).
 
 Planned but not built is listed below and not filed again. Where a plan's premise looks wrong, the last column says so.
 
 | AFFiNE has | Claimed by | State on 2026-12-23 |
 |---|---|---|
-| One live editor with Markdown shortcuts | #3131 S5; ADR-142 keeps TipTap for Horizon 2 | No PR. See decision 1 in section 9. |
+| One live editor with Markdown shortcuts and a `/` menu that includes Table | #3131 S5; ADR-142 keeps TipTap for Horizon 2 | No PR. See decision 1 in section 9. |
 | Centred text column, focus mode, outline beside the text, remembered pane widths | #3131 N20; #3114 NO-03 (column); #5912, #5913 (outline) | Outline PRs open. Column and focus mode have no PR. At 1440 the text column is about 890 px wide and grows with the window `[Live 12-24]`; AFFiNE caps it at 752 px. |
 | Folders with drag and drop | #3131 N18; #3116 NL-10 | No PR. The server already has folders with a parent (`tldw_Server_API/app/api/v1/endpoints/notes.py:3409`, `schemas/notes_schemas.py:296`); /notes shows none. |
 | Favourites that follow you between devices | #3116 NL-10 ("pins are per-device") | No PR. The server has `/{note_id}/pin` and `pinned_first` (`notes.py:8331`, `:3125`); the page keeps pins in a client setting (`Notes/hooks/useNotesEditorState.tsx:462`, `:2822`) and only reorders the loaded page (`Notes/NotesManagerPage.tsx:558`). Starring a note sent no request `[Live 12-24]`. |
@@ -69,6 +69,7 @@ Planned but not built is listed below and not filed again. Where a plan's premis
 | Cards that use the main pane | #3116 NL-10, for the Collection view | No PR. AF-NAV-02 extends it to all notes. |
 | A graph that scales | #3131 N29; #5897, #5899, #5901, #5903, #5907 | PRs open. |
 | Search syntax and saved smart views | #3131 N17 | No PR. |
+| Notes in YAML, JSON or JSONL | #3226 (draft; ADR-287) | Adds a Language select above the toolbar on every note, and a Monaco source editor for those formats. If it lands, AF-VIS-01 has another row to deal with and AF-VIS-03 a third switch, and decisions 1 and 3 have to allow for notes that are not Markdown. |
 | Phone layout | #3114 NO-03; #3131 N20 (one "Aa" button for the toolbar) | No PR. At 390×844 the first line of text is 438 px down, 52% of the screen (`r4-phone.json`) `[Live 12-24]`. TASK-16986 (UAT F3) covers only the case with the Ask panel open. |
 | First-run checklist | #3130 Q11 | No PR. AFFiNE seeds a "Getting Started" doc whose checklist teaches the editor by use; that fits Q11. |
 
@@ -88,8 +89,8 @@ Planned but not built is listed below and not filed again. Where a plan's premis
 | **All docs:** full width; list, grid and masonry views; rows grouped "Today · 1"; a Display menu (grouping, ordering, which properties show) | 380 px column, 20 per page, flat | Gap (AF-NAV-01, AF-NAV-02); scale, density and a main-pane Collection are claimed |
 | **Sidebar:** Search, All docs, Journals, AI; Favorites; Organize (folders); Tags; Collections; Trash, Import, Template | Search, Notes / Inbox / Trash, a View menu, a Filter & sort panel, Recent notes | Folders and synced favourites claimed (N18, NL-10) |
 | **Links:** backlinks in a "Bi-Directional Links" section at the foot of the doc | Backlinks in the Inspector, which opens by itself on a wide screen when the note has links; a link cannot be previewed | Partial gap (AF-LNK-01) |
-| **Quick search:** "Search docs or paste link", recent docs first | ⌘K finds note text (round 3) | Parity |
-| **AI:** chat panel; actions on a selection (fix spelling, fix grammar, continue writing, summarize) | Ask panel with citations (round 3); Assist menu | Ask is ahead; Assist is a gap (AF-AI-01) |
+| **Quick search:** "Search docs or paste link", recent docs first | ⌘K finds note text | Parity |
+| **AI:** chat panel; actions on a selection (fix spelling, fix grammar, continue writing, summarize) | Ask panel with citations (round 3); Assist menu | Ask not compared, because AFFiNE's AI was not run; Assist is a gap (AF-AI-01) |
 | **Whiteboard**, database blocks (table, kanban, calendar), sharing | None; Tasks is a flat list | Not adopted (section 7), except AF-TSK-01 |
 | **History:** "View history version" in the doc menu | None | Claimed (N15) |
 
@@ -97,7 +98,7 @@ Planned but not built is listed below and not filed again. Where a plan's premis
 
 ## 5. Strengths worth protecting
 
-1. **Sources.** Quotes link back to their page, Knowledge QA notes keep provenance, and Ask answers cite what they used (round 3). AFFiNE has nothing like it.
+1. **Sources.** Quotes link back to their page, Knowledge QA notes keep provenance, and Ask answers cite what they used (round 3). AFFiNE's AI can also cite docs, files and web pages (seen in its source, not run). A link from a quote back to its PDF or EPUB page was not seen there.
 2. **Markdown you own.** Notes are Markdown, with export, import and Sync folder. AFFiNE stores blocks and exports on request.
 3. **Tasks across notes**, with due dates and priority.
 4. **Linking:** `[[wikilinks]]` with suggestions, backlinks and the graph.
@@ -115,7 +116,7 @@ Severity follows rounds 2 and 3: P0 blocks a task or loses data · P1 major fric
 ### Trust
 
 **AF-AI-01. Assist is labelled AI but runs fixed text rules, and Apply replaces the whole note.** P1 · M · `[Live 12-24]` `[Verified in code]` `[Ran the code]` (`r4-10b-summarize-confirm-1440.png`, `r4-assist.json`)
-The toolbar's Assist menu offers Summarize, Expand outline and Suggest tags (`Notes/NotesEditorPane.tsx:664-666`). Its region is named "Note formatting and AI assist" (`:1603`) and its undo button "Undo AI change" (`:1593`).
+The toolbar's Assist menu offers Summarize, Expand outline and Suggest tags (`Notes/NotesEditorPane.tsx:664-666`). Its region is named "Note formatting and AI assist" (`:1603`) and its undo button "Undo AI change" (`:1593`). After Apply the footer reads "Latest AI assist" (`Notes/hooks/useNotesEditorState.tsx:3415`), and Undo confirms with "Reverted AI change." (`:2795`).
 - Summarize returns the note's first three sentences (`Notes/notes-manager-utils.ts:2226-2238`). On the sample it returned 166 characters, and its first bullet kept the heading mark: `- # Gear retraction review First sentence about the hydraulic pumps.`
 - Expand outline takes up to three of the note's own lines as headings and puts "Key point / Supporting detail / Next action" under each (`:2240-2259`). On the sample, a whole paragraph became one heading, and the question under "Open questions" was dropped.
 - Neither calls a model; the text is built in the browser (`Notes/hooks/useNotesEditorState.tsx:2710-2713`). In the live run, no request went to the server between choosing Summarize and the replaced note.
@@ -137,7 +138,7 @@ The editor is 16 px / 28 px on the white card (`Notes/NotesEditorPane.tsx:1888`)
 
 **AF-VIS-03. Two mode switches before you write.** P2 · S · `[Live 12-24]` `[Verified in code]`
 Markdown / Rich is in the toolbar; Edit / Split / Preview is in the header (`r4-01-edit-1440.png`). Rich also refuses a note it cannot save back faithfully (`Notes/NotesManagerPage.tsx:2757`), so which states exist depends on the note. On this branch that means any note with a table, a code fence or a hard line break; #5824 narrows it. The reason is given in a toast that is gone within six seconds, and the switch simply stays on Markdown (`r4-probe-rich.json`). When Rich does open, it is a third look for the same note, with about 100 px from a heading to the paragraph under it, and nearly as much to the list after that (`r4-31-rich-plain-1440.png`). AFFiNE asks for no choice at all. The single editor is claimed by #3131 S5; this finding is the interim.
-**Fix:** one switch, **Write · Read**. Split and "Markdown source" move into ⋯, and the last choice is remembered. decision: section 9, item 3.
+**Fix:** one switch, **Write · Read**. Write stays the Markdown editor for now; Rich and Split move into ⋯, and the last choice is remembered. Making Rich the default waits for decision 1 and for a `/` menu in Rich (AF-WRI-01). If #3226 lands, its Language select belongs in ⋯ too. decision: section 9, item 3.
 
 ### Writing
 
@@ -147,7 +148,7 @@ Round 3 added it with ten commands (`Notes/slash-commands.ts:4-15`). It opens as
 
 **AF-WRI-02. Nothing appears on selected text.** P2 · M · `[Live 12-24]` `[Verified in code]` (`r4-05-selection-1440.png`)
 Selecting text opens no toolbar, menu or popover. The fixed toolbar and Notes Studio do act on a selection (`Notes/NotesManagerPage.tsx:2171`, `:2957`), but only once you go to them. AFFiNE shows a floating toolbar on the selection, which is why its page needs no fixed one.
-**Fix:** a small floating toolbar on a selection: bold, italic, code, link, heading, list, and "Ask about this" (the round-3 Ask panel, scoped to the selection). Once it exists, hide the fixed toolbar by default behind a toggle; that returns a row to the text (AF-VIS-01). The Markdown / Rich switch, Attach and Assist live in that toolbar and need another home first. decision: section 9, item 6, for hiding the toolbar; none for the floating one.
+**Fix:** a small floating toolbar on a selection: bold, italic, code, link, heading, list, and "Ask about this" (the round-3 Ask panel, scoped to the selection; #3127 S4 plans a similar "Ask about selection" that sends it to the chat composer). Once it exists, hide the fixed toolbar by default behind a toggle; that returns a row to the text (AF-VIS-01). The Markdown / Rich switch, Attach and Assist live in that toolbar and need another home first. decision: section 9, item 6, for hiding the toolbar; none for the floating one.
 
 **AF-WRI-03. Typing comforts are missing.** P3 · S each · `[Verified in code]`
 Enter continues a list (`Notes/hooks/useNotesWikilinks.tsx:414`). Missing:
@@ -203,20 +204,20 @@ Clicking a wikilink in Preview replaces the open note (`Notes/NotesManagerPage.t
 ## 8. Ranked plan
 
 **Horizon 0 (S, mostly no decision needed):** AF-AI-01 wording (drop the AI label today) → AF-VIS-02 → AF-VIS-01 → AF-WRI-04 (Mermaid switch) → AF-WRI-03 → AF-VIS-03 once decision 3 is taken.
-**Horizon 1 (M):** AF-AI-01 (model-backed, on the selection) → AF-WRI-01 → AF-WRI-02 → AF-WRI-05 once decision 4 is taken → AF-NAV-01 → AF-LNK-01 → AF-WRI-06.
-**Horizon 2 (M/L):** AF-NAV-02 → AF-TSK-01 → callouts in Preview and the `/` menu.
+**Horizon 1 (M):** AF-AI-01 (model-backed, on the selection) once decision 2 is taken → AF-WRI-01 → AF-WRI-02 → AF-WRI-05 once decision 4 is taken → AF-NAV-01 → AF-LNK-01 → AF-WRI-06.
+**Horizon 2 (M/L):** AF-NAV-02 once decision 5 is taken → AF-TSK-01 → callouts in Preview and the `/` menu.
 **Claimed work worth pulling forward** (section 3): the centred column from N20, which is a small change with a large effect on how the page looks; server-side pins from NL-10, where the backend is already done.
 
 ---
 
 ## 9. Decisions for the owner
 
-1. **The editor (#3131 S5, ADR-142 consequence 4).** This is the main gap with AFFiNE and it is already planned, so this round does not file it. It needs a decision before work starts, and an ADR:
+1. **The editor (#3131 S5, ADR-142 consequence 4).** This is the main gap with AFFiNE and it is already planned, so this round does not file it. It needs a decision before work starts, and an ADR. #3226 would add a third editor (Monaco) for YAML, JSON and JSONL notes, so settle the two together:
    - **TipTap in the Rich slot (recommended).** The TipTap 3 core is already installed (`apps/packages/ui/package.json`, used by the Writing Playground). It would replace the `contentEditable` and `document.execCommand` bridge (`Notes/NotesManagerPage.tsx:2196-2200`) and keep the existing rule that a note Rich cannot round-trip opens in Markdown (`:2757`). Tables, block handles, the `/` menu and a Markdown converter need more packages or our own code. ADR-142 requires lossless round-trip proofs before any adoption, so that proof, run on the lived-in notes, is the first step.
    - **CodeMirror with live preview.** The Markdown text stays the document, so there is no round-trip risk. It is a new dependency and gives no block handles.
    - **Keep both modes and polish around them.** Cheapest. It will not feel like AFFiNE.
 2. **Assist (AF-AI-01).** Wire Summarize and Expand outline to a model, or remove them until they are. Recommended: wire them, and drop the AI wording in the meantime.
-3. **One mode switch (AF-VIS-03).** May Split and Markdown source move under ⋯? Recommended: yes.
+3. **One mode switch (AF-VIS-03).** May Rich and Split move under ⋯, with today's Markdown editor as Write? Recommended: yes. This does not change the default editor; that is part of decision 1. If #3226 lands, the same question covers its Language select.
 4. **Daily note (AF-WRI-05).** Yes or no, and the title convention. Recommended: yes, titled with the ISO date and tagged `journal`.
 5. **Library view (AF-NAV-02).** A full-width browse view changes the two-pane layout while browsing. Recommended: yes, as a view, never as the landing state.
 6. **The fixed toolbar (AF-WRI-02).** Hide it by default once a toolbar appears on selected text? Recommended: yes, behind a toggle, after the mode switch, Attach and Assist have another home.
@@ -225,7 +226,7 @@ Clicking a wikilink in Preview replaces the open note (`Notes/NotesManagerPage.t
 
 ## 10. Known gaps in verification
 
-- **The live run came a day after the findings.** The first attempt on 2026-12-23 failed: the review machine was overloaded and the frontend dev build did not complete. The run on 2026-12-24 passed, seven of seven tests; the specs are `r4.spec.ts` and `r4-probe.spec.ts`.
+- **The live run came a day after the findings.** The first attempt on 2026-12-23 failed: the review machine was overloaded and the frontend dev build did not complete. The run on 2026-12-24 completed, seven of seven tests. The specs (`r4.spec.ts` and `r4-probe.spec.ts`) record measurements and assert nothing, so a pass means only that the run finished; the findings were checked by reading those records and the screenshots.
 - These rest on code alone: the typing comforts (AF-WRI-03), the missing daily note (AF-WRI-05), the hover preview and backlinks (AF-LNK-01, except the brackets), the Tasks view (AF-TSK-01), and the collapsed list being forgotten on reload (part of AF-NAV-01). Most are absences, which code shows better than a screenshot does.
 - The Collection view was not opened in the live run; what AF-NAV-02 says about it comes from code.
 - The run used a development build and test data with machine-made titles. The number of titles cut in the list depends on that data.
