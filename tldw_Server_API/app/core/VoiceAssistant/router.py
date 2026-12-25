@@ -420,6 +420,8 @@ class VoiceCommandRouter:
                 except Exception as exc:
                     logger.warning("Failed to prepare voice analytics ({})", type(exc).__name__)
                 if not await _persist_session(db, session, event, expected_activity=expected_activity):
+                    session.pending_intent = None
+                    session.state = VoiceSessionState.ERROR
                     result = result.model_copy(update={
                         "success": False,
                         "response_text": f"{result.response_text} I couldn't save this voice session.",

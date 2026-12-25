@@ -292,6 +292,23 @@ async def test_custom_action_starts_only_with_a_handler(voice, monkeypatch, regi
     assert socket.sent_json[-1]["state"] == ("idle" if registered else "error")
 
 
+async def test_provider_parse_failure_reports_zero_confidence_and_ws_error(voice, ws_voice, monkeypatch):
+    from tldw_Server_API.app.core.VoiceAssistant.router import VoiceProviderError
+
+    client, _, router = voice
+    monkeypatch.setattr(router.parser, "parse", AsyncMock(side_effect=VoiceProviderError("provider_down", "Upstream offline")))
+    rest = await command(client, "forecast for New York")
+    assert rest["success"] is False
+    assert rest["intent"]["confidence"] == 0.0
+
+    monkeypatch.setattr(voice_assistant, "_stream_tts_response", AsyncMock())
+    frames = await socket_frames({"type": "text", "text": "forecast for New York"})
+    assert [f["type"] for f in frames if f["type"] in {"intent", "action_start"}] == []
+    result_frame, = [f for f in frames if f["type"] == "action_result"]
+    assert result_frame["success"] is False
+    assert frames[-1]["state"] == "error"
+
+
 async def socket_frames(*messages):
     socket = DummyWebSocket(list(messages))
     await voice_assistant.websocket_voice_assistant(socket)

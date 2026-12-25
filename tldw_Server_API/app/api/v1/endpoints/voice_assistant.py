@@ -1620,7 +1620,16 @@ async def _process_text_command(
         )
 
     session = await router_instance.session_manager.get_session(resolved_id, touch=False)
-    state = VoiceAssistantState(session.state.value) if session else VoiceAssistantState.ERROR
+    if not result.success:
+        state = VoiceAssistantState.ERROR
+    elif session and session.state.value in {
+        VoiceAssistantState.IDLE.value,
+        VoiceAssistantState.AWAITING_CONFIRMATION.value,
+        VoiceAssistantState.ERROR.value,
+    }:
+        state = VoiceAssistantState(session.state.value)
+    else:
+        state = VoiceAssistantState.ERROR
     await websocket.send_json(WSStateChangeMessage(state=state).model_dump())
 
 

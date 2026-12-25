@@ -142,7 +142,7 @@ async def test_a_command_takes_no_checkout_on_the_event_loop_and_holds_none_whil
     )
     held_while_acting = []
 
-    async def act(_intent, _session):
+    async def act(_intent, _session, *, persona_id=None):
         """Stands in for the LLM call, MCP action or SYNC workflow the command runs."""
         held_while_acting.append(pg_voice_db.outstanding())
         return ActionResult(success=True, action_type=ActionType.LLM_CHAT, response_text="done")
@@ -180,7 +180,7 @@ async def test_a_command_s_analytics_row_survives_a_cancel_while_its_write_is_qu
     loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
     release, acted, busy = threading.Event(), asyncio.Event(), []
 
-    async def act(_intent, _session):
+    async def act(_intent, _session, *, persona_id=None):
         busy.append(loop.run_in_executor(None, release.wait, 5))  # the only worker is taken
         acted.set()
         return ActionResult(success=True, action_type=ActionType.LLM_CHAT, response_text="done")
