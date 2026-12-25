@@ -39,6 +39,8 @@ def _unique_columns(labels: list[str]) -> list[str]:
 class SqliteReadOnlyExecutor:
     """Reference read-only executor used in tests and local internal targets."""
 
+    dialect = "sqlite"
+
     def __init__(self, db_path: str) -> None:
         self._db_path = str(Path(db_path))
 

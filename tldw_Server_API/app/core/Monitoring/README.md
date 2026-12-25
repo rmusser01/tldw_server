@@ -33,12 +33,16 @@
   - Alerts persistence via `TopicMonitoringDB` (SQLite, WAL, indexes on timestamps/users/watchlists); shape defined in module docstring: tldw_Server_API/app/core/DB_Management/TopicMonitoring_DB.py:1
   - NotificationService: JSONL file sink for topic alerts with optional best-effort webhook/email attempts: tldw_Server_API/app/core/Monitoring/notification_service.py:1
   - NotificationService also serves **guardian alert dispatch** — `dispatch_guardian_notification()` in `supervised_policy.py` calls `notify_or_batch()` to route guardian alerts through the same JSONL/webhook pipeline.
+  - Webhook and email share a bounded FIFO queue per process. Each channel takes one slot. The alert database insert and JSONL append run before remote dispatch. The return value reports local processing, even if the queue drops a send.
+  - A full queue drops the newest channel attempt without waiting. The service counts these in `dropped_deliveries` and logs the first drop and every hundredth drop. Accepted sends retain three attempts with exponential backoff.
+  - After application workers stop, shutdown closes remote admission and drains for up to five seconds, then cancels pending sends. Running calls can finish under their transport timeouts. A new lifespan resumes remote delivery lazily after the previous workers exit. The in-memory queue does not survive a process exit.
   - Generic notifications only use the JSONL sink plus optional webhook dispatch; they do not send email in the current implementation.
   - `notify()` topic-alert notifications remain immediate. Digest mode applies to generic/guardian payloads passed through `notify_or_batch()`.
   - `notify_or_batch()` buffers generic/guardian payloads by recipient in `hourly`/`daily` digest modes.
   - `flush_digest()` emits one compiled `monitoring_digest` payload per recipient through the generic notification path.
   - `flush_digest()` returns the number of buffered items successfully processed. Failed digest deliveries are requeued for a later flush instead of being dropped.
-  - Digest timing is caller-driven: `hourly` and `daily` describe the intended batching cadence, but no internal timer flushes the buffer automatically.
+  - The API lifecycle worker checks for overdue items at startup and every UTC minute. Hourly digests become due on the next UTC hour and daily digests at midnight UTC. A manual flush includes the current interval.
+  - The monitoring database (`MONITORING_ALERTS_DB`) stores sanitized items across restarts. Workers claim one recipient at a time. Claims expire after five minutes, so interruption after a sink write but before acknowledgement can cause a duplicate. Failed deliveries retry on the next tick, subject to the per-recipient cap.
 
 - Configuration (env or config file `monitoring.*`)
   - Topic monitor:
@@ -52,7 +56,10 @@
     - `MONITORING_NOTIFY_MIN_SEVERITY`: `info|warning|critical` (default `critical`).
     - `MONITORING_NOTIFY_FILE`: JSONL sink path (default `Databases/monitoring_notifications.log`).
     - `MONITORING_NOTIFY_WEBHOOK_URL`: optional webhook URL.
+    - `MONITORING_NOTIFY_MAX_WORKERS`: concurrent remote sends per process (default 1, clamped to 1–32).
+    - `MONITORING_NOTIFY_MAX_QUEUE`: waiting channel deliveries per process (default 1000, minimum 1).
     - `MONITORING_NOTIFY_DIGEST_MODE`: `immediate|hourly|daily` (default `immediate`).
+    - `MONITORING_NOTIFY_MAX_DIGEST_ITEMS_PER_RECIPIENT` keeps the newest waiting items per recipient (default 1000).
     - Optional email (Phase 1 best‑effort): `MONITORING_NOTIFY_SMTP_HOST`, `MONITORING_NOTIFY_SMTP_PORT`, `MONITORING_NOTIFY_SMTP_STARTTLS`, `MONITORING_NOTIFY_SMTP_USER`, `MONITORING_NOTIFY_SMTP_PASSWORD`, `MONITORING_NOTIFY_EMAIL_TO`, `MONITORING_NOTIFY_EMAIL_FROM`.
     - By default, topic alert email requires STARTTLS. The SMTP server certificate must match the configured host and chain to a trusted authority. If the upgrade fails, the worker makes up to three attempts and skips login and delivery on each failed attempt.
     - Set `MONITORING_NOTIFY_SMTP_STARTTLS=false` only for an explicitly trusted plaintext relay. This allows both credentials and alert details to travel unencrypted. An unrecognized option keeps STARTTLS enabled.

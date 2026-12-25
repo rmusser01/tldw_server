@@ -73,6 +73,7 @@ def test_notifications_abtest_worker_specs_use_expected_names() -> None:
     startup_workers = _import_startup_notifications_abtest_workers()
 
     assert [spec.name for spec in startup_workers.provide_notifications_abtest_worker_specs()] == [
+        "monitoring_digest_task",
         "jobs_notifications_bridge_task",
         "evals_abtest_jobs_task",
     ]
@@ -495,3 +496,73 @@ async def test_start_evals_abtest_jobs_worker_cancels_task_when_registration_fai
     assert stop_event is None
     assert returned_task is None
     assert task.cancelled is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode,period", [("hourly", 3600), ("daily", 86400)])
+async def test_digest_worker_delivers_at_utc_boundaries_after_restart(
+    mode, period, tmp_path, monkeypatch
+):
+    import json
+    from dataclasses import replace
+
+    from tldw_Server_API.app.core.Monitoring import notification_service
+    from tldw_Server_API.app.core.Moderation.supervised_policy import (
+        SupervisedCheckResult,
+        dispatch_guardian_notification,
+    )
+    from tldw_Server_API.app.services.lifecycle_worker_engine import LifecycleWorkerEngine
+
+    startup = _import_startup_notifications_abtest_workers()
+    digest_file = tmp_path / "notifications.jsonl"
+    monkeypatch.setenv("MONITORING_NOTIFY_FILE", str(digest_file))
+    monkeypatch.setenv("MONITORING_ALERTS_DB", str(tmp_path / "alerts.db"))
+    monkeypatch.setenv("MONITORING_NOTIFY_ENABLED", "true")
+    monkeypatch.setenv("MONITORING_NOTIFY_WEBHOOK_URL", "")
+    monkeypatch.setenv("MONITORING_NOTIFY_DIGEST_MODE", mode)
+    now = period - 3
+    monkeypatch.setattr(notification_service, "digest_time", lambda: now)
+    monkeypatch.setattr(notification_service, "_notify_singleton", None)
+    result = SupervisedCheckResult(action="block", severity="critical", notify_guardian=True)
+    for owner in ("one", "two"):
+        assert dispatch_guardian_notification(result, owner + "-child", owner) == "batched"
+    monkeypatch.setattr(notification_service, "_notify_singleton", None)
+
+    # Drive the worker's clock without real sleeps or a direct flush call.
+    ticks: asyncio.Queue[float] = asyncio.Queue()
+    advance = asyncio.Event()
+
+    async def wait_tick(stop_event, delay):
+        ticks.put_nowait(delay)
+        if now == 2 * period:
+            await stop_event.wait()
+            return
+        await advance.wait()
+        advance.clear()
+
+    monkeypatch.setattr(startup, "_wait_for_digest_tick", wait_tick, raising=False)
+    context = replace(_context(), app=SimpleNamespace(state=SimpleNamespace()))
+    spec = _specs_by_name(startup)["monitoring_digest_task"]
+    assert not spec.enabled(_context(sidecar_mode=True))
+    engine = LifecycleWorkerEngine()
+    session = await engine.start(context, [spec])
+    try:
+        assert await asyncio.wait_for(ticks.get(), timeout=5) == 3
+        assert not digest_file.exists()
+        now = period
+        advance.set()
+        await asyncio.wait_for(ticks.get(), timeout=5)
+        assert dispatch_guardian_notification(result, "later", "one") == "batched"
+        advance.set()
+        await asyncio.wait_for(ticks.get(), timeout=5)
+        assert len(digest_file.read_text().splitlines()) == 2
+        now = 2 * period
+        advance.set()
+        await asyncio.wait_for(ticks.get(), timeout=5)
+        rows = [json.loads(line) for line in digest_file.read_text().splitlines()]
+        assert [(r["recipient"], [a["dependent_user_id"] for a in r["items"]]) for r in rows] == [
+            ("one", ["one-child"]), ("two", ["two-child"]), ("one", ["later"])
+        ]
+    finally:
+        await engine.stop_phase(session, ShutdownPhase.BACKGROUND_WORKER_SHUTDOWN)
+    assert spec.name in session.stopped_or_quiesced_names
