@@ -714,13 +714,13 @@
   },
   "packages/ui/src/components/Notes/NotesManagerPage.tsx": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 39
+      "count": 28
     },
     "no-restricted-imports": {
       "count": 1
     },
     "no-restricted-syntax": {
-      "count": 17
+      "count": 15
     }
   },
   "packages/ui/src/components/Notes/NotesSidebar.tsx": {
@@ -760,7 +760,7 @@
   },
   "packages/ui/src/components/Notes/hooks/useNotesEditorState.tsx": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 33
+      "count": 30
     },
     "no-restricted-imports": {
       "count": 1
@@ -771,7 +771,7 @@
   },
   "packages/ui/src/components/Notes/hooks/useNotesExport.tsx": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 6
+      "count": 3
     },
     "no-restricted-syntax": {
       "count": 2
@@ -789,7 +789,7 @@
   },
   "packages/ui/src/components/Notes/hooks/useNotesImport.tsx": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 5
+      "count": 3
     },
     "no-restricted-imports": {
       "count": 1
@@ -805,7 +805,7 @@
   },
   "packages/ui/src/components/Notes/hooks/useNotesKeywords.tsx": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 17
+      "count": 12
     },
     "no-restricted-imports": {
       "count": 1
@@ -816,13 +816,13 @@
   },
   "packages/ui/src/components/Notes/hooks/useNotesListManagement.tsx": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 60
+      "count": 49
     },
     "no-restricted-imports": {
       "count": 1
     },
     "no-restricted-syntax": {
-      "count": 25
+      "count": 21
     },
     "react-hooks/refs": {
       "count": 2
@@ -2043,7 +2043,7 @@
   },
   "packages/ui/src/components/Option/Playground/PlaygroundForm.tsx": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 18
+      "count": 16
     }
   },
   "packages/ui/src/components/Option/Playground/PlaygroundImageGenModal.tsx": {
@@ -2079,11 +2079,6 @@
   "packages/ui/src/components/Option/Playground/SessionInsightsPanel.tsx": {
     "@typescript-eslint/no-explicit-any": {
       "count": 2
-    }
-  },
-  "packages/ui/src/components/Option/Playground/WatchlistChatHandoffBanner.tsx": {
-    "react-hooks/refs": {
-      "count": 1
     }
   },
   "packages/ui/src/components/Option/Playground/__tests__/Playground.coordinator.integration.test.tsx": {
@@ -2161,12 +2156,12 @@
   },
   "packages/ui/src/components/Option/Playground/hooks/usePlaygroundImageGen.ts": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 6
+      "count": 4
     }
   },
   "packages/ui/src/components/Option/Playground/hooks/usePlaygroundPersistence.tsx": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 13
+      "count": 12
     }
   },
   "packages/ui/src/components/Option/Playground/hooks/usePlaygroundQueueManagement.ts": {
@@ -2189,7 +2184,7 @@
   },
   "packages/ui/src/components/Option/Playground/hooks/usePlaygroundSubmit.ts": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 17
+      "count": 16
     }
   },
   "packages/ui/src/components/Option/Playground/hooks/usePlaygroundVoiceChat.ts": {
@@ -2801,11 +2796,6 @@
       "count": 1
     }
   },
-  "packages/ui/src/components/Option/Watchlists/shared/WatchlistsCommandPalette.tsx": {
-    "react-hooks/set-state-in-effect": {
-      "count": 1
-    }
-  },
   "packages/ui/src/components/Option/Watchlists/shared/useWatchlistDraft.tsx": {
     "react-hooks/set-state-in-effect": {
       "count": 1
@@ -3213,7 +3203,7 @@
   },
   "packages/ui/src/components/Sidepanel/Chat/form.tsx": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 11
+      "count": 10
     }
   },
   "packages/ui/src/components/Sidepanel/Chat/hooks/useRagResultsDisplay.tsx": {
@@ -3381,14 +3371,9 @@
       "count": 4
     }
   },
-  "packages/ui/src/hooks/chat-modes/__tests__/chatModePipeline.history-admission.test.ts": {
-    "require-yield": {
-      "count": 1
-    }
-  },
   "packages/ui/src/hooks/chat-modes/chatModePipeline.ts": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 6
+      "count": 5
     }
   },
   "packages/ui/src/hooks/chat-modes/continueChatMode.ts": {
@@ -3433,12 +3418,12 @@
   },
   "packages/ui/src/hooks/chat/useCharacterChatMode.ts": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 14
+      "count": 13
     }
   },
   "packages/ui/src/hooks/chat/useChatActions.ts": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 12
+      "count": 11
     }
   },
   "packages/ui/src/hooks/chat/useChatHistoryFreshness.ts": {
@@ -3454,11 +3439,6 @@
   "packages/ui/src/hooks/chat/useFileUpload.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 1
-    }
-  },
-  "packages/ui/src/hooks/chat/useHistorySelection.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 3
     }
   },
   "packages/ui/src/hooks/chat/useKeepInterruptedHistoryTurns.ts": {
@@ -3670,7 +3650,7 @@
   },
   "packages/ui/src/hooks/useMessage.tsx": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 20
+      "count": 19
     }
   },
   "packages/ui/src/hooks/useMultiRenderState.ts": {
@@ -3759,7 +3739,7 @@
   },
   "packages/ui/src/hooks/useVoiceChatStream.tsx": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 4
+      "count": 2
     }
   },
   "packages/ui/src/hooks/useWorkflowSuggestions.ts": {
@@ -3991,10 +3971,7 @@
   },
   "packages/ui/src/services/note-keywords.ts": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 14
-    },
-    "no-restricted-syntax": {
-      "count": 3
+      "count": 6
     }
   },
   "packages/ui/src/services/notes-studio.ts": {
@@ -4079,7 +4056,7 @@
   },
   "packages/ui/src/services/tldw/TldwApiClient.ts": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 185
+      "count": 184
     }
   },
   "packages/ui/src/services/tldw/TldwAuth.ts": {
@@ -4258,10 +4235,10 @@
   },
   "packages/ui/src/services/watchlists.ts": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 85
+      "count": 78
     },
     "no-restricted-syntax": {
-      "count": 85
+      "count": 78
     }
   },
   "packages/ui/src/services/web-clipper/content-extract.ts": {

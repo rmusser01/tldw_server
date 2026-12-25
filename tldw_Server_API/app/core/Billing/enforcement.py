@@ -7,6 +7,7 @@ Provides dependencies for checking and enforcing subscription limits.
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import os
 import sqlite3
@@ -120,6 +121,33 @@ class UsageSummary:
     transcription_minutes_month: int = 0
     rag_queries_today: int = 0
     concurrent_jobs: int = 0
+    restrictive_fallback: bool = False
+
+
+_USAGE_FIELDS = {
+    LimitCategory.API_CALLS_DAY: "api_calls_today",
+    LimitCategory.LLM_TOKENS_MONTH: "llm_tokens_month",
+    LimitCategory.TEAM_MEMBERS: "team_members",
+    LimitCategory.CONCURRENT_JOBS: "concurrent_jobs",
+    LimitCategory.STORAGE_MB: "storage_bytes",
+    LimitCategory.TRANSCRIPTION_MINUTES_MONTH: "transcription_minutes_month",
+    LimitCategory.RAG_QUERIES_DAY: "rag_queries_today",
+}
+
+
+def _count_embedding_jobs(member_ids: set[str]) -> int:
+    """Keep synchronous Jobs setup, RLS scope and aggregate reads on one worker."""
+    from tldw_Server_API.app.core.DB_Management.jobs_exception_policy import _PG_ERRORS
+    from tldw_Server_API.app.core.DB_Management.jobs_queue_stats_repository import JobsQueueStatsRepository
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+
+    try:
+        with JobManager.scoped_rls_context(is_admin=True, domain_allowlist="embeddings", owner_user_id=None):
+            return JobsQueueStatsRepository(JobManager()).count_processing_for_owners(
+                domain="embeddings", owner_user_ids=member_ids,
+            )
+    except _PG_ERRORS as exc:
+        raise RuntimeError("Jobs usage unavailable") from exc
 
 
 def _safe_exception_label(exc: BaseException) -> str:
@@ -147,7 +175,7 @@ class BillingEnforcer:
     ):
         self.soft_limit_percent = soft_limit_percent
         self.grace_period_days = grace_period_days
-        self._usage_cache: dict[int, tuple[UsageSummary, float]] = {}
+        self._usage_cache: dict[int, dict[LimitCategory, tuple[int, float]]] = {}
         self._limits_cache: dict[int, tuple[dict[str, Any], float]] = {}
         # Use provided TTL, env var, or default to 60s
         self._cache_ttl = cache_ttl if cache_ttl is not None else BILLING_CACHE_TTL_SECONDS
@@ -258,6 +286,7 @@ class BillingEnforcer:
             transcription_minutes_month=max_usage,
             rag_queries_today=max_usage,
             concurrent_jobs=max_usage,
+            restrictive_fallback=True,
         )
 
     async def get_org_limits(self, org_id: int) -> dict[str, Any]:
@@ -314,71 +343,52 @@ class BillingEnforcer:
             return operator_limit
         return value if operator_limit is None else min(value, operator_limit)
 
-    async def get_org_usage(self, org_id: int) -> UsageSummary:
-        """
-        Get current usage summary for an organization.
-
-        Aggregates from various usage tracking sources.
-        """
+    async def _read_meter(self, org_id: int, category: LimitCategory) -> int:
+        """Cache successful measurements only, including genuine zero usage."""
         now = time.time()
+        cache = self._usage_cache.get(org_id)
+        if cache and category in cache:
+            value, measured_at = cache[category]
+            if 0 <= now - measured_at < self._cache_ttl:
+                return value
+            del cache[category]
 
-        # Check cache
-        if org_id in self._usage_cache:
-            cached, cached_at = self._usage_cache[org_id]
-            if now - cached_at < self._cache_ttl:
-                return await self._with_native_storage(cached)
+        readers = {
+            LimitCategory.API_CALLS_DAY: self._get_api_calls_today,
+            LimitCategory.LLM_TOKENS_MONTH: self._get_llm_tokens_month,
+            LimitCategory.TEAM_MEMBERS: self._get_team_member_count,
+            LimitCategory.CONCURRENT_JOBS: self._get_concurrent_jobs,
+            LimitCategory.STORAGE_MB: self._get_storage_bytes,
+            LimitCategory.TRANSCRIPTION_MINUTES_MONTH: self._get_transcription_minutes_month,
+            LimitCategory.RAG_QUERIES_DAY: self._get_rag_queries_today,
+        }
+        # Direct callers retain the helpers' fail-open behavior. A cached read
+        # needs to distinguish a failed source from a measured zero in both modes.
+        value = await readers[category](org_id, raise_on_error=True)
+        self._usage_cache.setdefault(org_id, {})[category] = (value, now)
+        return value
 
+    async def get_org_usage(
+        self, org_id: int, *, category: LimitCategory | None = None,
+    ) -> UsageSummary:
+        """Read a full summary, or populate just the requested admission field."""
         summary = UsageSummary(org_id=org_id)
+        for meter in (category,) if category is not None else _USAGE_FIELDS:
+            try:
+                value = await self._read_meter(org_id, meter)
+            except _BILLING_ENFORCEMENT_NONCRITICAL_EXCEPTIONS as exc:
+                self._log_source_failure("error", f"Failed to read {meter.value}", org_id, exc)
+                if self._fail_closed_on_data_error():
+                    summary = self._restrictive_usage_fallback(org_id)
+                    break
+                continue
+            setattr(summary, _USAGE_FIELDS[meter], value)
 
-        try:
-            # Get API call count for today
-            summary.api_calls_today = await self._get_api_calls_today(org_id)
+        if category is None or category == LimitCategory.STORAGE_MB:
+            return await self._with_native_storage(summary)
+        return summary
 
-            # Get LLM token usage for this month
-            summary.llm_tokens_month = await self._get_llm_tokens_month(org_id)
-
-            # Get team member count
-            summary.team_members = await self._get_team_member_count(org_id)
-
-            # Get concurrent jobs
-            summary.concurrent_jobs = await self._get_concurrent_jobs(org_id)
-
-            # Get storage usage
-            summary.storage_bytes = await self._get_storage_bytes(org_id)
-
-            # Get transcription minutes for this month
-            summary.transcription_minutes_month = await self._get_transcription_minutes_month(org_id)
-
-            # Get RAG queries for today
-            summary.rag_queries_today = await self._get_rag_queries_today(org_id)
-
-            # Cache the result
-            self._usage_cache[org_id] = (summary, now)
-
-        except _BILLING_ENFORCEMENT_NONCRITICAL_EXCEPTIONS as exc:
-            # Log at ERROR level since this affects billing enforcement
-            logger.error(
-                "Failed to get org usage for {} ({}).",
-                org_id,
-                _safe_exception_label(exc),
-            )
-            # Try to return cached value if available (even if expired)
-            if org_id in self._usage_cache:
-                cached, _ = self._usage_cache[org_id]
-                logger.warning(f"Using stale cached usage for org {org_id}")
-                return await self._with_native_storage(cached)
-            if self._fail_closed_on_data_error():
-                logger.error(
-                    "No cached usage for org {}; returning restrictive usage (fail-closed).",
-                    org_id,
-                )
-                return await self._with_native_storage(self._restrictive_usage_fallback(org_id))
-            # Otherwise return zeros (fail-open) but log warning
-            logger.warning(f"No cached usage for org {org_id}, returning zeros (fail-open)")
-
-        return await self._with_native_storage(summary)
-
-    async def _get_api_calls_today(self, org_id: int) -> int:
+    async def _get_api_calls_today(self, org_id: int, *, raise_on_error: bool = False) -> int:
         """Read today's canonical user-scoped API rollup for the organization."""
         try:
             from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
@@ -390,11 +400,11 @@ class BillingEnforcer:
             )
         except _BILLING_ENFORCEMENT_NONCRITICAL_EXCEPTIONS as exc:
             self._log_source_failure("debug", "Failed to get API calls", org_id, exc)
-            if self._fail_closed_on_data_error():
+            if raise_on_error or self._fail_closed_on_data_error():
                 raise
             return 0
 
-    async def _get_llm_tokens_month(self, org_id: int) -> int:
+    async def _get_llm_tokens_month(self, org_id: int, *, raise_on_error: bool = False) -> int:
         """Get LLM token usage for current month for an organization.
 
         This aggregates usage from both user-scoped and API-key scoped calls.
@@ -441,7 +451,7 @@ class BillingEnforcer:
                 return await self._sum_org_llm_tokens(pool, org_id, month_start, "")  # every row counts
         except _BILLING_ENFORCEMENT_NONCRITICAL_EXCEPTIONS as exc:
             self._log_source_failure("debug", "Failed to get LLM tokens", org_id, exc)
-            if self._fail_closed_on_data_error():
+            if raise_on_error or self._fail_closed_on_data_error():
                 raise
             return 0
 
@@ -509,7 +519,7 @@ class BillingEnforcer:
                 result = row[0] if row else 0
             return int(result or 0)
 
-    async def _get_team_member_count(self, org_id: int) -> int:
+    async def _get_team_member_count(self, org_id: int, *, raise_on_error: bool = False) -> int:
         """Get current team member count for organization."""
         try:
             from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
@@ -539,11 +549,11 @@ class BillingEnforcer:
             return total_members
         except _BILLING_ENFORCEMENT_NONCRITICAL_EXCEPTIONS as exc:
             self._log_source_failure("debug", "Failed to get team members", org_id, exc)
-            if self._fail_closed_on_data_error():
+            if raise_on_error or self._fail_closed_on_data_error():
                 raise
             return 0
 
-    async def _get_concurrent_jobs(self, org_id: int) -> int:
+    async def _get_concurrent_jobs(self, org_id: int, *, raise_on_error: bool = False) -> int:
         """
         Get count of currently running jobs for an organization.
 
@@ -555,7 +565,6 @@ class BillingEnforcer:
         try:
             from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
             from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeamsRepo
-            from tldw_Server_API.app.core.Jobs.manager import JobManager
 
             pool = await get_db_pool()
             repo = AuthnzOrgsTeamsRepo(db_pool=pool)
@@ -587,29 +596,10 @@ class BillingEnforcer:
             if not member_ids:
                 return 0
 
-            jm = JobManager()
-            JobManager.set_rls_context(is_admin=True, domain_allowlist="embeddings", owner_user_id=None)
-            try:
-                summary = jm.summarize_by_owner_and_status(domain="embeddings")
-            finally:
-                JobManager.clear_rls_context()
-
-            total_active = 0
-            for row in summary:
-                owner = row.get("owner_user_id")
-                if owner is None or str(owner) not in member_ids:
-                    continue
-                if str(row.get("status")) != "processing":
-                    continue
-                try:
-                    total_active += int(row.get("count") or 0)
-                except (TypeError, ValueError):
-                    continue
-
-            return int(total_active)
+            return await asyncio.to_thread(_count_embedding_jobs, member_ids)
         except _BILLING_ENFORCEMENT_NONCRITICAL_EXCEPTIONS as exc:
             self._log_source_failure("debug", "Failed to get concurrent jobs", org_id, exc)
-            if self._fail_closed_on_data_error():
+            if raise_on_error or self._fail_closed_on_data_error():
                 raise
             return 0
 
@@ -628,7 +618,7 @@ class BillingEnforcer:
             raise NativeQuotaUnavailableError('Native retained storage usage is unavailable') from exc
         return replace(legacy, storage_bytes=legacy.storage_bytes + native)
 
-    async def _get_storage_bytes(self, org_id: int) -> int:
+    async def _get_storage_bytes(self, org_id: int, *, raise_on_error: bool = False) -> int:
         """Sum storage_used_mb from users table for all org members."""
         try:
             from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
@@ -688,11 +678,11 @@ class BillingEnforcer:
             return int(total_mb * 1024 * 1024)
         except _BILLING_ENFORCEMENT_NONCRITICAL_EXCEPTIONS as exc:
             self._log_source_failure("debug", "Failed to get storage", org_id, exc)
-            if self._fail_closed_on_data_error():
+            if raise_on_error or self._fail_closed_on_data_error():
                 raise
             return 0
 
-    async def _get_transcription_minutes_month(self, org_id: int) -> int:
+    async def _get_transcription_minutes_month(self, org_id: int, *, raise_on_error: bool = False) -> int:
         """Get transcription minutes for current month from resource ledger."""
         try:
             from tldw_Server_API.app.core.DB_Management.Resource_Daily_Ledger import ResourceDailyLedger
@@ -716,11 +706,11 @@ class BillingEnforcer:
             return int(window.get("total", 0)) if window else 0
         except _BILLING_ENFORCEMENT_NONCRITICAL_EXCEPTIONS as exc:
             self._log_source_failure("debug", "Failed to get transcription minutes", org_id, exc)
-            if self._fail_closed_on_data_error():
+            if raise_on_error or self._fail_closed_on_data_error():
                 raise
             return 0
 
-    async def _get_rag_queries_today(self, org_id: int) -> int:
+    async def _get_rag_queries_today(self, org_id: int, *, raise_on_error: bool = False) -> int:
         """
         Get RAG query count for today.
 
@@ -745,7 +735,7 @@ class BillingEnforcer:
             return int(total or 0)
         except _BILLING_ENFORCEMENT_NONCRITICAL_EXCEPTIONS as exc:
             self._log_source_failure("debug", "Failed to get RAG queries", org_id, exc)
-            if self._fail_closed_on_data_error():
+            if raise_on_error or self._fail_closed_on_data_error():
                 raise
             return 0
 
@@ -768,20 +758,10 @@ class BillingEnforcer:
             LimitCheckResult with action to take
         """
         limits = await self.get_org_limits(org_id)
-        usage = await self.get_org_usage(org_id)
-
-        # Map category to current usage and limit
-        usage_map = {
-            LimitCategory.API_CALLS_DAY: usage.api_calls_today,
-            LimitCategory.LLM_TOKENS_MONTH: usage.llm_tokens_month,
-            LimitCategory.TEAM_MEMBERS: usage.team_members,
-            LimitCategory.CONCURRENT_JOBS: usage.concurrent_jobs,
-            LimitCategory.RAG_QUERIES_DAY: usage.rag_queries_today,
-            LimitCategory.TRANSCRIPTION_MINUTES_MONTH: usage.transcription_minutes_month,
-            LimitCategory.STORAGE_MB: usage.storage_bytes // (1024 ** 2),  # Convert bytes to MB
-        }
-
-        current = usage_map.get(category, 0)
+        usage = await self.get_org_usage(org_id, category=category)
+        current = getattr(usage, _USAGE_FIELDS[category])
+        if category == LimitCategory.STORAGE_MB:
+            current //= 1024 ** 2
         limit_value_raw = limits.get(category.value, -1)
         limit_value = -1
         try:
@@ -813,8 +793,12 @@ class BillingEnforcer:
         after_operation = current + requested_units
         percent_used = (after_operation / limit_value * 100) if limit_value > 0 else 100
 
-        # Determine base action
-        if after_operation > limit_value:
+        # The fallback count is a legacy display value. A finite plan may
+        # exceed it, and a healthy meter can legitimately report that count.
+        if usage.restrictive_fallback:
+            action = EnforcementAction.SOFT_BLOCK
+            message = f"Usage unavailable for {category.value}."
+        elif after_operation > limit_value:
             # Would exceed limit
             action = EnforcementAction.SOFT_BLOCK
             message = f"Limit exceeded for {category.value}. Current: {current}, Limit: {limit_value}"
@@ -898,9 +882,8 @@ class BillingEnforcer:
         """
         Apply an in-memory usage delta for an organization.
 
-        This helper updates the cached UsageSummary for the given org_id so
-        that subsequent limit checks within the cache TTL see the most recent
-        usage without needing to hit the database again.
+        Only a previously measured category can receive a delta. A delta
+        does not refresh the measurement's TTL.
 
         Persistent usage remains the responsibility of the existing logging
         flows (usage_log, llm_usage_log, audio minutes ledger, etc.).
@@ -913,36 +896,13 @@ class BillingEnforcer:
         if delta <= 0:
             return False
 
-        cached = self._usage_cache.get(org_id)
-        if not cached:
+        cache = self._usage_cache.get(org_id)
+        if not cache or category not in cache:
             return False
-
-        summary, cached_at = cached
-        if not isinstance(summary, UsageSummary):
-            return False
-
-        updated = True
-        if category == LimitCategory.API_CALLS_DAY:
-            summary.api_calls_today += delta
-        elif category == LimitCategory.LLM_TOKENS_MONTH:
-            summary.llm_tokens_month += delta
-        elif category == LimitCategory.TEAM_MEMBERS:
-            summary.team_members += delta
-        elif category == LimitCategory.RAG_QUERIES_DAY:
-            summary.rag_queries_today += delta
-        elif category == LimitCategory.CONCURRENT_JOBS:
-            summary.concurrent_jobs += delta
-        elif category == LimitCategory.TRANSCRIPTION_MINUTES_MONTH:
-            summary.transcription_minutes_month += delta
-        elif category == LimitCategory.STORAGE_MB:
-            summary.storage_bytes += delta * (1024 ** 2)
-        else:
-            updated = False
-
-        if not updated:
-            return False
-
-        self._usage_cache[org_id] = (summary, cached_at)
+        value, measured_at = cache[category]
+        if category == LimitCategory.STORAGE_MB:
+            delta *= 1024 ** 2
+        cache[category] = (value + delta, measured_at)
         return True
 
 

@@ -11,6 +11,7 @@ import pytest
 from tldw_Server_API.app.core.CodeGraph.config import CodeGraphSettings
 from tldw_Server_API.app.core.CodeGraph.indexer import CodeGraphIndexer
 from tldw_Server_API.app.core.CodeGraph.language_registry import CodeGraphLanguageRegistry
+from tldw_Server_API.app.core.CodeGraph.extractors.tree_sitter_loader import load_parser
 from tldw_Server_API.app.core.DB_Management.codegraph.repository import CodeGraphRepository
 
 
@@ -27,7 +28,7 @@ def workspace(tmp_path):
 
 def test_aliases_share_one_extraction_and_keep_forced_language(workspace):
     root, repo, indexer = workspace
-    if "javascript" not in indexer._extractors:
+    if not load_parser("javascript").available:
         pytest.skip("JavaScript grammar unavailable")
     target = root / "a.py"
     target.write_text("hello(1)\n")

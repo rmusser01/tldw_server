@@ -21,7 +21,7 @@ import re
 import threading
 import time
 import uuid as _uuid
-from collections.abc import Awaitable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Iterator, Mapping
 from dataclasses import dataclass
 from functools import partial
 from typing import Any, Callable
@@ -170,6 +170,9 @@ from tldw_Server_API.app.core.LLM_Calls.gateway import (  # noqa: F401 - re-expo
 from tldw_Server_API.app.core.Moderation.async_execution import run_moderation_async
 from tldw_Server_API.app.core.Moderation.execution_models import FailureMetadata, execution_scope
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
+from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
+    configured_provider_model_from_snapshot,
+)
 
 # isort: split
 from tldw_Server_API.app.core.Chat import call_state as _call_state
@@ -217,7 +220,7 @@ from tldw_Server_API.app.core.Usage.pricing_catalog import (
     list_provider_models,
 )
 
-_CHAT_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
+_CHAT_NONCRITICAL_EXCEPTIONS: tuple[type[Exception], ...] = (
     ChatAPIError,
     ChatBadRequestError,
     ChatConfigurationError,
@@ -810,6 +813,7 @@ async def resolve_input_moderation_chat_type(
 ) -> str:
     """Resolve chat_type for input moderation from request fields and saved conversation state."""
     if (getattr(request_data, "tldw_history_selection_v1", None) is not None
+            or getattr(getattr(request_data, "tldw_turn", None), "history_v1", None) is not None
             or getattr(request_data, "tldw_history_server_existing_input_v1", None) is not None):
         conversation = await loop.run_in_executor(None, chat_db.get_conversation_by_id, request_data.conversation_id)
         return "character" if conversation and (conversation.get("character_id") or conversation.get("assistant_kind")) else "regular"
@@ -1662,7 +1666,7 @@ def build_call_params_from_request(
     Mirrors the transformation previously in the endpoint: renames OpenAI-style
     params to the generic names expected by chat_api_call and attaches
     provider/model/messages/system/stream flags. Structured `response_format`
-    requests are negotiated here so every caller gets the downgraded outbound
+    requests are negotiated here so every caller gets the selected outbound
     payload before the provider call is wrapped.
     """
     call_params = request_data.model_dump(
@@ -1680,6 +1684,7 @@ def build_call_params_from_request(
             "tldw_history_branch",
             "tldw_history_edit_v1",
             "tldw_history_admission_v1",
+            "tldw_turn",
             "history_message_limit",
             "history_message_order",
             "max_tool_calls",
@@ -1736,12 +1741,20 @@ def build_call_params_from_request(
     response_format = call_params.get("response_format")
     if isinstance(response_format, dict):
         requested_type = str(response_format.get("type") or "").strip().lower()
-        if requested_type == "json_schema":
-            decision = negotiate_structured_response_mode(
-                provider=target_api_provider,
-                requested=response_format,
-            )
-            call_params["_structured_requested_response_format"] = dict(response_format)
+        if requested_type in {"json_schema", "json_object"}:
+            try:
+                decision = negotiate_structured_response_mode(
+                    provider=target_api_provider,
+                    model=call_params.get("model")
+                    or configured_provider_model_from_snapshot(
+                        canonical_provider_name(target_api_provider), app_config
+                    ),
+                    requested=response_format,
+                )
+            except _structured_generation.StructuredGenerationCapabilityError as exc:
+                raise_detached_error(build_structured_http_exception(exc))
+            if requested_type == "json_schema":
+                call_params["_structured_requested_response_format"] = dict(response_format)
             call_params["response_format"] = decision.response_format
 
     chat_tools = call_params.get("tools")
@@ -2212,6 +2225,104 @@ def _require_usable_nonstream_provider_result(result: Any) -> None:
         raise_detached_error(sanitized_provider_stream_exception(code))
 
 
+def _validate_selected_durable_provider_message(message: Any, *, delta: bool = False) -> None:
+    """Reject unsupported raw output before generic persistence loses its shape."""
+    if (
+        not isinstance(message, dict)
+        or ((not delta or "role" in message) and message.get("role") != "assistant")
+        or (message.get("content") is not None and not isinstance(message["content"], str))
+        or (not delta and not isinstance(message.get("content"), str))
+        or any(message.get(key) is not None for key in ("images", "tool_calls", "function_call"))
+    ):
+        raise HTTPException(409, detail={"code": "unsupported_history_result_projection"})
+
+
+def _validate_selected_durable_provider_result(result: Any) -> None:
+    """Qualify the actual JSON provider messages, not the synthesized save payload."""
+    if isinstance(result, str):
+        return
+    choices = result.get("choices") if isinstance(result, dict) else None
+    if not isinstance(choices, list) or not choices:
+        raise HTTPException(409, detail={"code": "unsupported_history_result_projection"})
+    for choice in choices:
+        _validate_selected_durable_provider_message(choice.get("message") if isinstance(choice, dict) else None)
+
+
+def _selected_durable_stream_event_is_text(payload: Any) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    choices = payload.get("choices", [])
+    if not isinstance(choices, list):
+        return False
+    try:
+        for choice in choices:
+            delta = choice.get("delta") if isinstance(choice, dict) else None
+            if isinstance(delta, str):
+                delta = {"content": delta}
+            _validate_selected_durable_provider_message(delta, delta=True)
+    except HTTPException:
+        return False
+    return True
+
+
+def _validated_selected_durable_stream(
+    stream: Any, *, stream_state: dict[str, Any] | None = None,
+) -> Iterator[str | bytes] | AsyncIterator[str | bytes]:
+    """Retain raw projection rejection before the provider bridge sanitizes errors."""
+
+    def validate_chunk(chunk: Any) -> None:
+        if not isinstance(chunk, (str, bytes)):
+            raise HTTPException(409, detail={"code": "unsupported_history_result_projection"})
+        try:
+            text = chunk.decode("utf-8") if isinstance(chunk, bytes) else chunk
+        except UnicodeDecodeError as exc:
+            raise HTTPException(409, detail={"code": "unsupported_history_result_projection"}) from exc
+        for line in text.splitlines():
+            line = line.lstrip("\ufeff\u200b\u200c\u200d\u2060").strip()
+            if not line.startswith("data:") or is_done_line(line):
+                continue
+            try:
+                payload = _json.loads(line[5:].strip())
+            except ValueError as exc:
+                raise HTTPException(409, detail={"code": "unsupported_history_result_projection"}) from exc
+            if not _selected_durable_stream_event_is_text(payload):
+                raise HTTPException(409, detail={"code": "unsupported_history_result_projection"})
+
+    if hasattr(stream, "__aiter__"):
+
+        async def validated_async() -> AsyncIterator[str | bytes]:
+            try:
+                async for chunk in stream:
+                    try:
+                        validate_chunk(chunk)
+                    except HTTPException:
+                        if stream_state is not None:
+                            stream_state["selected_durable_projection_rejected"] = True
+                        raise_detached_error(sanitized_provider_stream_exception("provider_unavailable"))
+                    yield chunk
+            finally:
+                close = getattr(stream, "aclose", None)
+                if callable(close):
+                    await invoke_stream_close_bounded(close)
+
+        return validated_async()
+
+    def validated_sync() -> Iterator[str | bytes]:
+        try:
+            for chunk in stream:
+                try:
+                    validate_chunk(chunk)
+                except HTTPException:
+                    if stream_state is not None:
+                        stream_state["selected_durable_projection_rejected"] = True
+                    raise_detached_error(sanitized_provider_stream_exception("provider_unavailable"))
+                yield chunk
+        finally:
+            _close_stream_factory_result_inline(stream)
+
+    return validated_sync()
+
+
 def _wrap_raw_string_response(content: str, model: str | None) -> dict[str, Any]:
     """Wrap raw string responses in an OpenAI-compatible payload."""
     model_name = model or "unknown"
@@ -2259,6 +2370,7 @@ def prepare_structured_response_request(
     *,
     provider: str,
     response_format: Any,
+    model: str | None = None,
     requested_response_format: Any | None = None,
 ) -> StructuredResponseRequestContext | None:
     """Resolve structured-output negotiation for the original request payload."""
@@ -2275,6 +2387,7 @@ def prepare_structured_response_request(
 
     decision = negotiate_structured_response_mode(
         provider=provider,
+        model=model,
         requested=candidate_response_format,
     )
     return StructuredResponseRequestContext(
@@ -2790,6 +2903,17 @@ def _moderation_unavailable_http_error() -> HTTPException:
     )
 
 
+def _first_user_text_for_guardian(request_data: Any) -> str | None:
+    """Select the first nonblank user string for the guardian notification check."""
+    if request_data and request_data.messages:
+        for message in request_data.messages:
+            if getattr(message, "role", None) == "user":
+                content = getattr(message, "content", None)
+                if isinstance(content, str) and content.strip():
+                    return content
+    return None
+
+
 async def moderate_input_messages(
     request_data: Any,
     request: Any,
@@ -2845,14 +2969,7 @@ async def moderate_input_messages(
             from tldw_Server_API.app.core.Moderation.supervised_policy import (
                 dispatch_guardian_notification,
             )
-            _first_text = None
-            if request_data and request_data.messages:
-                for _m in request_data.messages:
-                    if getattr(_m, "role", None) == "user":
-                        _mt = getattr(_m, "content", None)
-                        if isinstance(_mt, str) and _mt.strip():
-                            _first_text = _mt
-                            break
+            _first_text = _first_user_text_for_guardian(request_data)
             if _first_text:
                 _sup_result = await supervised_policy_engine.check_text_async(
                     _first_text,
@@ -3073,7 +3190,13 @@ async def moderate_input_messages(
                 if getattr(m, "role", None) not in MODERATED_ROLES:
                     continue
                 if isinstance(m.content, str):
-                    m.content = await _moderate_text_in_place(m.content)
+                    moderated = await _moderate_text_in_place(m.content)
+                    if (
+                        getattr(getattr(request_data, "tldw_turn", None), "history_v1", None) is not None
+                        and moderated != m.content
+                    ):
+                        raise HTTPException(409, detail={"code": "selected_durable_input_transformation"})
+                    m.content = moderated
                 elif isinstance(m.content, list):
                     for part in m.content:
                         try_type = getattr(part, "type", None)
@@ -3127,75 +3250,56 @@ async def _resolve_tldw_continuation_history(
     history_limit: int,
     history_order: str,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Resolve continuation anchor/chain and return history records + metadata."""
-    anchor_record = await asyncio.to_thread(chat_db.get_message_by_id, from_message_id)
-    if not anchor_record:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Continuation anchor message was not found.",
-        )
-    if str(anchor_record.get("conversation_id") or "") != str(conversation_id):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Continuation anchor does not belong to the requested conversation.",
-        )
+    """Resolve the requested branch on one worker, including tip validation."""
 
-    if mode == "append":
-        latest_message = await asyncio.to_thread(chat_db.get_latest_message_for_conversation,
-            conversation_id,
-        )
-        latest_id = str((latest_message or {}).get("id") or "")
-        if latest_id != from_message_id:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=(
-                    "Append continuation requires the anchor to be the latest "
-                    "message in the conversation."
-                ),
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import ConflictError
+    from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
+
+    def load_chain() -> list[dict[str, Any]]:
+        store = getattr(chat_db, "message_store", None)
+        if store is not None and hasattr(store, "get_continuation_window"):
+            records: list[dict[str, Any]] = store.get_continuation_window(
+                conversation_id, from_message_id, history_limit, require_tip=mode == "append"
             )
+            return records
 
-    chain_reversed: list[dict[str, Any]] = []
-    visited_ids: set[str] = set()
-    current_record = anchor_record
-    # Parent links are chronological, so the final slice keeps the most recent
-    # `history_limit` records; walking further would only fetch records the
-    # slice discards. Bound the walk to that many fetches.
-    max_chain_records = history_limit if history_limit > 0 else 0
-    while current_record:
-        message_id = str(current_record.get("id") or "")
-        if not message_id:
-            break
-        if message_id in visited_ids:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Detected a cycle while resolving continuation ancestry.",
-            )
-        visited_ids.add(message_id)
-        chain_reversed.append(current_record)
-        if len(chain_reversed) >= max_chain_records:
-            break
+        # Legacy adapters expose only whole-message lookups. Keep their read
+        # budget bounded by the selected window, with one required anchor check.
+        chain: list[dict[str, Any]] = []
+        visited: set[str] = set()
+        current_id = from_message_id
+        while current_id and len(chain) < max(1, history_limit):
+            if current_id in visited:
+                raise ConflictError("Detected a cycle while resolving continuation ancestry.")
+            visited.add(current_id)
+            record = chat_db.get_message_by_id(current_id)
+            if not record:
+                if not chain:
+                    raise NotFoundError("Continuation anchor message was not found.")
+                break
+            if str(record.get("conversation_id") or "") != str(conversation_id):
+                if not chain:
+                    raise NotFoundError("Continuation anchor does not belong to the requested conversation.")
+                raise ConflictError("Continuation parent chain crossed conversation boundary.")
+            if not chain and mode == "append":
+                latest = chat_db.get_latest_message_for_conversation(conversation_id)
+                if str((latest or {}).get("id") or "") != from_message_id:
+                    raise ConflictError(
+                        "Append continuation requires the anchor to be the latest message in the conversation."
+                    )
+            chain.append(record)
+            parent = record.get("parent_message_id")
+            current_id = parent.strip() if isinstance(parent, str) else ""
+        return chain if history_limit > 0 else []
 
-        parent_id_raw = current_record.get("parent_message_id")
-        parent_id = parent_id_raw.strip() if isinstance(parent_id_raw, str) else ""
-        if not parent_id:
-            break
-        parent_record = await asyncio.to_thread(chat_db.get_message_by_id, parent_id)
-        if not parent_record:
-            break
-        if str(parent_record.get("conversation_id") or "") != str(conversation_id):
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Continuation parent chain crossed conversation boundary.",
-            )
-        current_record = parent_record
-
-    ordered_chain = list(reversed(chain_reversed))
-    if history_limit > 0:
-        ordered_chain = ordered_chain[-history_limit:]
-    else:
-        ordered_chain = []
-    if history_order == "desc":
-        ordered_chain = list(reversed(ordered_chain))
+    try:
+        ordered_chain = await asyncio.to_thread(load_chain)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    if history_order != "desc":
+        ordered_chain.reverse()
 
     metadata = {
         "applied": True,
@@ -3384,10 +3488,11 @@ def _format_selected_history_messages(
     *,
     user_name: str = "User",
     replace_user_placeholders: bool = True,
+    literal_text: bool = False,
     target_provider: str | None = None,
     target_model: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Format only detached owner-selected rows; never reload current sources."""
+    """Format detached owner-selected rows, leaving placeholders literal when requested."""
     output: list[dict[str, Any]] = []
     source_nodes = {row["id"]: row for row in snapshot.nodes}
     for item in content:
@@ -3412,7 +3517,7 @@ def _format_selected_history_messages(
             else:
                 text = answer
         image_details = _saved_image_details(extra, len(item["images"]))
-        if text and role != "tool" and (role != "user" or replace_user_placeholders):
+        if text and not literal_text and role != "tool" and (role != "user" or replace_user_placeholders):
             text = replace_placeholders(text, character_card.get("name", "Char"), user_name)
         placeholder = extra.get("content_placeholder_reason")
         if placeholder == "invalid_content" or (
@@ -3507,6 +3612,11 @@ def apply_prompt_templating(
 
     Returns (final_system_message, templated_llm_payload)
     """
+    if getattr(getattr(request_data, "tldw_turn", None), "history_v1", None) is not None:
+        systems = [message["content"] for message in llm_payload_messages if message["role"] == "system"]
+        saved_system = character_card.get("system_prompt") if character_card else None
+        return ("\n\n".join(([saved_system] if saved_system else []) + systems) or None,
+            [message.copy() for message in llm_payload_messages if message["role"] != "system"])
     active_template = (DEFAULT_RAW_PASSTHROUGH_TEMPLATE if (getattr(request_data, "tldw_history_selection_v1", None) is not None
             or getattr(request_data, "tldw_history_server_existing_input_v1", None) is not None)
         else load_template(getattr(request_data, "prompt_template_name", None) or DEFAULT_RAW_PASSTHROUGH_TEMPLATE.name))
@@ -3793,6 +3903,7 @@ def _prepare_chat_request(
         if cst.structured_request_context is None:
             cst.structured_request_context = prepare_structured_response_request(
                 provider=cst.selected_provider,
+                model=cst.cleaned_args.get("model") or cst.model,
                 response_format=cst.cleaned_args.get("response_format"),
                 requested_response_format=cst.cleaned_args.get("_structured_requested_response_format"),
             )
@@ -3830,6 +3941,7 @@ def _prepare_chat_fallback_request(
     try:
         cst.structured_request_context = prepare_structured_response_request(
             provider=provider,
+            model=args.get("model"),
             response_format=args.get("response_format"),
             requested_response_format=(
                 cst.structured_request_context.requested_response_format
@@ -3917,7 +4029,9 @@ async def execute_streaming_call(
     provider_factory_timeout: float | None = None,
     native_persistence: NativeStreamPersistence | None = None,
     forward_usage_chunk: bool = False,
+    on_usage_claimed: Callable[[], None] | None = None,
     estimated_request_tokens: int | None = None,
+    visual_turn: _streaming_pipeline.VisualTurn | None = None,
 ) -> StreamingResponse:
     """Execute a streaming LLM call with queue, failover, moderation, and persistence.
 
@@ -3926,6 +4040,9 @@ async def execute_streaming_call(
     - output moderation (chunk-wise)
     - saving final assistant message to DB
     - usage logging and audit success
+
+    Selected durable callers supply a protected settlement callback as
+    save_message_fn. Only return an ID from it after verifying the receipt.
     """
     return await _streaming_pipeline.run_streaming_call(_call_state.StreamCall.from_call_locals(locals()))
 
@@ -3962,6 +4079,9 @@ async def _execute_non_stream_call_impl(
     self_monitoring_service: Any | None = None,
     assistant_parent_message_id: str | None = None,
     continuation_metadata: dict[str, Any] | None = None,
+    selected_durable_text_only: bool = False,
+    on_projection_rejected: Callable[[int], Awaitable[None]] | None = None,
+    normalize_string_response: bool = False,
     estimated_request_tokens: int | None = None,
 ) -> dict[str, Any]:
     """Execute a non-streaming LLM call with queue, failover, moderation, and persistence.
@@ -3976,6 +4096,6 @@ async def execute_non_stream_call(**kwargs: Any) -> dict[str, Any]:
 
 
 # This export follows the helper definitions used to build history.
-from tldw_Server_API.app.core.Chat.history_context import (  # noqa: E402
+from tldw_Server_API.app.core.Chat.history_context import (
     build_context_and_messages as build_context_and_messages,
 )

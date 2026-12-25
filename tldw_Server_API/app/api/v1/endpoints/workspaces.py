@@ -30,7 +30,12 @@ from starlette.concurrency import run_in_threadpool
 import tldw_Server_API.app.api.v1.API_Deps.jobs_deps as _jobs_deps
 import tldw_Server_API.app.core.Sharing.workspace_deletion_hook as _workspace_deletion_hook
 import tldw_Server_API.app.core.Workspaces.service_capabilities as _service_capabilities
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user, require_expected_user_if_present
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
+    User,
+    get_request_user,
+    require_expected_user,
+    require_expected_user_if_present,
+)
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import try_get_media_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesPublicationRoute
@@ -95,12 +100,17 @@ from tldw_Server_API.app.api.v1.schemas.workspace_schemas import (
     WorkspaceUpsertRequest,
 )
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.workspace_memberships import (
+    membership_databases,
+    membership_service_error_to_http,
+)
 from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import (
     WORKSPACES_DELETE_RATE_LIMIT,
     WORKSPACES_READ_RATE_LIMIT,
     WORKSPACES_WRITE_RATE_LIMIT,
 )
 from tldw_Server_API.app.core.Collections.reading_bookmark_exchange import BookmarkConflict, BookmarkSelectionError
+from tldw_Server_API.app.core.config_sections.workspaces import workspace_pty_enabled
 from tldw_Server_API.app.core.DB_Management import research_studio_exchange, research_studio_history
 from tldw_Server_API.app.core.DB_Management.chacha.research_quick_notes import ResearchQuickNoteCheckpointPending
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
@@ -765,17 +775,6 @@ def _source_saved_view_error(exc: Exception, *, default_detail: str) -> HTTPExce
     )
 
 
-def _membership_service_error_to_http(exc: WorkspaceMembershipServiceError) -> HTTPException:
-    return HTTPException(
-        status_code=exc.status_code,
-        detail={
-            "code": exc.code,
-            "message": exc.message,
-            "details": exc.details,
-        },
-    )
-
-
 def _workspace_membership_not_found(resource_type: str, resource_id: str) -> HTTPException:
     return HTTPException(
         status_code=status.HTTP_404_NOT_FOUND,
@@ -844,12 +843,18 @@ def _list_workspace_runtime_bindings_sync(
     include_archived: bool,
     limit: int,
 ) -> list[dict[str, Any]]:
-    """List runtime bindings with synchronous DB work isolated for threadpool use."""
+    """Check workspace visibility before rejecting unsupported binding filters."""
     _require_workspace(db, workspace_id)
+    normalized_kind = _validate_runtime_binding_query_filter(
+        binding_kind, "binding_kind", WORKSPACE_RUNTIME_BINDING_KINDS
+    )
+    normalized_owner = _validate_runtime_binding_query_filter(
+        owner_domain, "owner_domain", WORKSPACE_RUNTIME_BINDING_OWNER_DOMAINS
+    )
     return db.workspace_store.list_workspace_runtime_bindings(
         workspace_id,
-        binding_kind=binding_kind,
-        owner_domain=owner_domain,
+        binding_kind=normalized_kind,
+        owner_domain=normalized_owner,
         include_deleted=include_archived,
         limit=limit,
     )
@@ -1149,7 +1154,7 @@ async def list_workspaces(
 @router.get(
     "/{workspace_id}",
     response_model=WorkspaceResponse,
-    dependencies=[Depends(require_expected_user_if_present), Depends(WORKSPACES_READ_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user), Depends(WORKSPACES_READ_RATE_LIMIT)],
     summary="Get workspace",
 )
 async def get_workspace(
@@ -1298,7 +1303,7 @@ async def get_workspace_index(
             )
         )
     except WorkspaceMembershipServiceError as exc:
-        raise _membership_service_error_to_http(exc) from exc
+        raise membership_service_error_to_http(exc) from exc
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to fetch workspace index") from exc
     payload["workspace"] = _ws_to_response(payload["workspace"], db=db, current_user=current_user)
@@ -1312,6 +1317,7 @@ async def get_workspace_index(
     summary="List workspace resource memberships",
 )
 async def list_workspace_memberships(
+    request: Request,
     workspace_id: str,
     resource_type: str | None = Query(default=None),
     role: str | None = Query(default=None),
@@ -1320,31 +1326,34 @@ async def list_workspace_memberships(
     limit: int = Query(default=100, ge=1, le=1000),
     cursor: str | None = Query(default=None),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
-    media_db: Any | None = Depends(try_get_media_db_for_user),
-    prompts_db: Any | None = Depends(try_get_prompts_db_for_user),
-    workflows_db: WorkflowsDatabase | None = Depends(try_get_workflows_db_for_user),
-    watchlists_db: Any | None = Depends(try_get_watchlists_db_for_user),
     current_user: User = Depends(get_request_user),
 ) -> WorkspaceMembershipListResponse:
     """List memberships for one workspace."""
     try:
-        payload = _membership_service(db).list_workspace_memberships(
+        service = _membership_service(db)
+        user_id = _request_user_id(current_user)
+        payload = service.list_workspace_memberships(
             workspace_id,
             resource_type=resource_type,
             role=role,
             include_deleted=include_deleted,
-            resolve=resolve,
+            resolve=False,
+            user_id=user_id,
             limit=limit,
             cursor=cursor,
-            media_db=media_db,
-            prompts_db=prompts_db,
-            workflows_db=workflows_db,
-            watchlists_db=watchlists_db,
-            user_id=_request_user_id(current_user),
-            request_metadata=build_workspace_membership_request_metadata(current_user),
         )
+        if resolve and payload["items"]:
+            resource_types = {item["resource_type"] for item in payload["items"]}
+            async with membership_databases(request, current_user, resource_types) as handles:
+                service.resolve_workspace_membership_summaries(
+                    workspace_id,
+                    payload["items"],
+                    user_id=user_id,
+                    request_metadata=build_workspace_membership_request_metadata(current_user),
+                    **handles,
+                )
     except WorkspaceMembershipServiceError as exc:
-        raise _membership_service_error_to_http(exc) from exc
+        raise membership_service_error_to_http(exc) from exc
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to fetch workspace memberships") from exc
     return WorkspaceMembershipListResponse(**payload)
@@ -1381,7 +1390,7 @@ async def create_workspace_membership(
             resolve=True,
         )
     except WorkspaceMembershipServiceError as exc:
-        raise _membership_service_error_to_http(exc) from exc
+        raise membership_service_error_to_http(exc) from exc
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to create workspace membership") from exc
     return WorkspaceMembershipResponse(**payload)
@@ -1420,7 +1429,7 @@ async def get_workspace_membership(
             resolve=resolve,
         )
     except WorkspaceMembershipServiceError as exc:
-        raise _membership_service_error_to_http(exc) from exc
+        raise membership_service_error_to_http(exc) from exc
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to fetch workspace membership") from exc
     if payload is None:
@@ -1459,7 +1468,7 @@ async def delete_workspace_membership(
             request_metadata=build_workspace_membership_request_metadata(current_user),
         )
     except WorkspaceMembershipServiceError as exc:
-        raise _membership_service_error_to_http(exc) from exc
+        raise membership_service_error_to_http(exc) from exc
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to delete workspace membership") from exc
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -1485,23 +1494,12 @@ async def list_workspace_runtime_bindings(
     """List descriptor-only runtime bindings for a workspace."""
     _ = current_user
     try:
-        _require_workspace(db, workspace_id)
-        normalized_kind = _validate_runtime_binding_query_filter(
-            binding_kind,
-            "binding_kind",
-            WORKSPACE_RUNTIME_BINDING_KINDS,
-        )
-        normalized_owner = _validate_runtime_binding_query_filter(
-            owner_domain,
-            "owner_domain",
-            WORKSPACE_RUNTIME_BINDING_OWNER_DOMAINS,
-        )
         bindings = await run_in_threadpool(
             _list_workspace_runtime_bindings_sync,
             db,
             workspace_id,
-            binding_kind=normalized_kind,
-            owner_domain=normalized_owner,
+            binding_kind=binding_kind,
+            owner_domain=owner_domain,
             include_archived=include_archived,
             limit=limit,
         )
@@ -1750,7 +1748,7 @@ def delete_source_saved_view(
 @router.get(
     "/{workspace_id}/sources",
     response_model=list[WorkspaceSourceResponse],
-    dependencies=[Depends(require_expected_user_if_present), Depends(WORKSPACES_READ_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user), Depends(WORKSPACES_READ_RATE_LIMIT)],
     summary="List workspace sources",
 )
 async def list_sources(
@@ -2036,6 +2034,7 @@ def _collect_workspace_instructions(
         }
 
     items: list[dict[str, Any]] = []
+    resolved_root: Path | None
     try:
         resolved_root = Path(raw_path).resolve(strict=True)
         if not resolved_root.is_dir():
@@ -2090,8 +2089,7 @@ async def get_workspace_instructions(
     _ = current_user
     try:
         _require_workspace(db, workspace_id)
-        ws_store = getattr(db, "workspace_store", db)
-        roots = ws_store.list_workspace_project_roots(workspace_id)
+        roots = db.workspace_store.list_workspace_project_roots(workspace_id)
     except HTTPException:
         raise
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
@@ -2393,7 +2391,7 @@ async def list_workspace_file_inventory_items(
 @router.get(
     "/{workspace_id}/sources/{source_id}/preview",
     response_model=WorkspaceSourcePreviewResponse,
-    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT)],
+    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT), Depends(require_expected_user)],
     summary="Preview workspace source content and evidence",
 )
 async def get_source_preview(
@@ -2688,7 +2686,7 @@ async def get_workspace_output_status(
 @router.get(
     "/{workspace_id}/artifacts",
     response_model=list[WorkspaceArtifactResponse],
-    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT)],
+    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT), Depends(require_expected_user)],
     summary="List workspace artifacts",
 )
 async def list_artifacts(
@@ -2709,7 +2707,7 @@ async def list_artifacts(
     "/{workspace_id}/artifacts",
     response_model=WorkspaceArtifactResponse,
     status_code=201,
-    dependencies=[Depends(WORKSPACES_WRITE_RATE_LIMIT)],
+    dependencies=[Depends(WORKSPACES_WRITE_RATE_LIMIT), Depends(require_expected_user)],
     summary="Add artifact to workspace",
 )
 async def add_artifact(
@@ -2732,7 +2730,7 @@ async def add_artifact(
 @router.put(
     "/{workspace_id}/artifacts/{artifact_id}",
     response_model=WorkspaceArtifactResponse,
-    dependencies=[Depends(WORKSPACES_WRITE_RATE_LIMIT)],
+    dependencies=[Depends(WORKSPACES_WRITE_RATE_LIMIT), Depends(require_expected_user)],
     summary="Update workspace artifact",
 )
 async def update_artifact(
@@ -2976,7 +2974,7 @@ async def delete_artifact(
 @router.get(
     "/{workspace_id}/notes",
     response_model=list[WorkspaceNoteResponse],
-    dependencies=[Depends(require_expected_user_if_present), Depends(WORKSPACES_READ_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user), Depends(WORKSPACES_READ_RATE_LIMIT)],
     summary="List workspace notes",
 )
 async def list_notes(
@@ -3080,7 +3078,6 @@ async def unlink_workspace_note_version(
 
 # ── Horizon 3: Scratch, Files, Turn Diffs, Persistent PTY & Worktrees ────────
 
-import os as _os
 
 from tldw_Server_API.app.core.Workspaces.pty_terminal_manager import (
     HOST_PTY_UNAVAILABLE,
@@ -3104,12 +3101,7 @@ _PTY_UNSUPPORTED_CODE = "workspace_pty_unsupported_platform"
 
 def _is_workspace_pty_enabled() -> bool:
     """Host-local workspace PTY terminals require explicit server opt-in."""
-    raw = str(
-        _os.environ.get("WORKSPACE_PTY_ENABLED")
-        or _os.environ.get("TLDW_WORKSPACE_PTY_ENABLED")
-        or ""
-    ).strip().lower()
-    return raw in {"1", "true", "yes", "on"}
+    return workspace_pty_enabled()
 
 
 def _is_user_admin_principal(current_user: Any) -> bool:
@@ -3183,8 +3175,7 @@ def _require_workspace_open(db: CharactersRAGDB, workspace_id: str) -> dict[str,
 
 
 def _resolve_workspace_root_path(db: CharactersRAGDB, workspace_id: str) -> Path:
-    ws_store = getattr(db, "workspace_store", db)
-    root = ws_store.get_workspace_primary_root(workspace_id)
+    root = db.workspace_store.get_workspace_primary_root(workspace_id)
     if not isinstance(root, dict):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -3673,13 +3664,12 @@ async def stream_workspace_terminal(
                 data = str(msg.get("data") or "")
                 try:
                     await run_in_threadpool(
-                        lambda: _PTY_MANAGER.write_input(
-                            terminal_id=terminal_id,
-                            user_id=int(user_id),
-                            workspace_id=workspace_id,
-                            data=data,
-                            caller_lane=server_caller_lane,
-                        )
+                        _PTY_MANAGER.write_input,
+                        terminal_id=terminal_id,
+                        user_id=int(user_id),
+                        workspace_id=workspace_id,
+                        data=data,
+                        caller_lane=server_caller_lane,
                     )
                 except (PermissionError, RuntimeError, KeyError) as exc:
                     await websocket.send_json({"type": "error", "code": str(exc)})
@@ -3687,25 +3677,23 @@ async def stream_workspace_terminal(
                 cols_val = int(msg.get("cols") or 120)
                 rows_val = int(msg.get("rows") or 32)
                 updated = await run_in_threadpool(
-                    lambda: _PTY_MANAGER.resize(
-                        terminal_id=terminal_id,
-                        user_id=int(user_id),
-                        workspace_id=workspace_id,
-                        cols=cols_val,
-                        rows=rows_val,
-                    )
+                    _PTY_MANAGER.resize,
+                    terminal_id=terminal_id,
+                    user_id=int(user_id),
+                    workspace_id=workspace_id,
+                    cols=cols_val,
+                    rows=rows_val,
                 )
                 await websocket.send_json({"type": "state", "terminal": updated})
             elif msg_type == "signal":
                 sig_val = str(msg.get("signal") or "SIGINT")
                 try:
                     await run_in_threadpool(
-                        lambda: _PTY_MANAGER.send_signal(
-                            terminal_id=terminal_id,
-                            user_id=int(user_id),
-                            workspace_id=workspace_id,
-                            sig_name=sig_val,
-                        )
+                        _PTY_MANAGER.send_signal,
+                        terminal_id=terminal_id,
+                        user_id=int(user_id),
+                        workspace_id=workspace_id,
+                        sig_name=sig_val,
                     )
                 except (ValueError, KeyError) as exc:
                     await websocket.send_json({"type": "error", "code": str(exc)})
