@@ -226,6 +226,8 @@ def _install_character_completion_runtime(
 
     monkeypatch.setenv("ENABLE_LOCAL_LLM_PROVIDER", "true")
     monkeypatch.setenv("STREAMS_UNIFIED", "0")
+    # The quota check would open AuthNZ and, on a fresh checkout, migrate it before the provider starts.
+    monkeypatch.setenv("USAGE_QUOTAS_ENABLED", "false")
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Provider_Credentials.byok_helpers.derive_trusted_credential_scope",
         lambda _request, _user: (1, [11], [22], True),
@@ -959,8 +961,6 @@ async def test_character_late_usage_requires_valid_nonempty_content(
         provider_response=result,
         lifecycle=[],
     )
-    # The quota check would open AuthNZ and, on a fresh checkout, migrate it before the provider starts.
-    monkeypatch.setenv("USAGE_QUOTAS_ENABLED", "false")
 
     class Runtime:
         def __init__(self, **_kwargs: Any) -> None:
