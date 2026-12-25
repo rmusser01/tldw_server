@@ -305,21 +305,70 @@ describe('UsersPage', () => {
     expect(deleteButton).toBeDisabled();
   });
 
-  it('shows the dormant badge for missing and stale logins, but not recent logins', async () => {
-    apiMock.getUsers.mockResolvedValue([
-      makeUser({ id: 1, username: 'Alice', last_login: new Date().toISOString() }),
-      makeUser({ id: 2, uuid: 'user-2', username: 'Bob', last_login: null }),
-      makeUser({ id: 3, uuid: 'user-3', username: 'Carol', last_login: '2024-01-01T00:00:00Z' }),
-    ]);
+  it('renders Users List before collapsed Pending Invitations and Organization Invitations panels with count badges', async () => {
     render(<UsersPage />);
 
-    const never = (await screen.findByRole('checkbox', { name: /select user bob/i })).closest('tr')!;
-    const recent = screen.getByRole('checkbox', { name: /select user alice/i }).closest('tr')!;
-    const stale = screen.getByRole('checkbox', { name: /select user carol/i }).closest('tr')!;
-    expect(within(never).getByText('Never')).toBeInTheDocument();
-    expect(within(never).getByText('Dormant')).toBeInTheDocument();
-    expect(within(stale).getByText('Dormant')).toBeInTheDocument();
-    expect(within(recent).queryByText('Dormant')).not.toBeInTheDocument();
+    const usersHeading = await screen.findByText('Users List');
+    const pendingHeading = await screen.findByText('Pending Invitations');
+    const orgHeading = await screen.findByText('Organization Invitations');
+
+    expect(
+      usersHeading.compareDocumentPosition(pendingHeading) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(
+      usersHeading.compareDocumentPosition(orgHeading) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+
+    const pendingDetails = pendingHeading.closest('details') as HTMLDetailsElement | null;
+    const orgDetails = orgHeading.closest('details') as HTMLDetailsElement | null;
+    expect(pendingDetails).not.toBeNull();
+    expect(orgDetails).not.toBeNull();
+    expect(pendingDetails?.open).toBe(false);
+    expect(orgDetails?.open).toBe(false);
+
+    expect(screen.getByTestId('pending-invitations-count').textContent).toMatch(/1/);
+    expect(screen.getByTestId('org-invitations-count').textContent).toMatch(/3/);
+    expect(screen.getByTestId('org-invitations-expired-count').textContent).toMatch(/1/);
+  });
+
+  it('renders accessible MFA icons with text, secondary text-xs Dormant badge, and dark-safe bg-muted storage track', async () => {
+    apiMock.getUsersPage.mockResolvedValue({
+      items: [
+        makeUser({ id: 1, username: 'Alice', mfa_enabled: true, last_login: new Date().toISOString() }),
+        makeUser({ id: 2, uuid: 'user-2', username: 'Bob', mfa_enabled: false, last_login: '2024-01-01T00:00:00Z' }),
+      ],
+      total: 2,
+      page: 1,
+      limit: 20,
+      pages: 1,
+    });
+
+    render(<UsersPage />);
+
+    const aliceRow = (await screen.findByRole('checkbox', { name: /select user alice/i })).closest('tr') as HTMLElement;
+    const bobRow = screen.getByRole('checkbox', { name: /select user bob/i }).closest('tr') as HTMLElement;
+
+    const mfaEnabled = within(aliceRow).getByText('Enabled');
+    expect(mfaEnabled).toBeInTheDocument();
+    expect(mfaEnabled.parentElement?.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+    expect(aliceRow.textContent).not.toContain('\u2713');
+
+    const mfaOff = within(bobRow).getByText('Off');
+    expect(mfaOff).toBeInTheDocument();
+    expect(mfaOff.parentElement?.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+
+    const dormantBadge = within(bobRow).getByText('Dormant');
+    expect(dormantBadge.className).toContain('text-xs');
+    expect(dormantBadge.className).toContain('bg-secondary');
+    expect(dormantBadge.className).not.toContain('text-[10px]');
+    expect(dormantBadge.className).not.toContain('bg-destructive');
+
+    const progressBars = screen.getAllByRole('progressbar');
+    expect(progressBars.length).toBeGreaterThan(0);
+    for (const bar of progressBars) {
+      expect(bar.className).toContain('bg-muted');
+      expect(bar.className).not.toContain('bg-gray-200');
+    }
   });
 
   it('marks only valid logins strictly older than 90 days as dormant', async () => {

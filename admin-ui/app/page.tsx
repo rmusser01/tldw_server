@@ -5,29 +5,24 @@ import { useRouter } from 'next/navigation';
 import { PermissionGuard } from '@/components/PermissionGuard';
 import { ResponsiveLayout } from '@/components/ResponsiveLayout';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { useToast } from '@/components/ui/toast';
 import { useOrgContext } from '@/components/OrgContextSwitcher';
 import { AlertsBanner, summarizeAlertSeverities } from '@/components/dashboard/AlertsBanner';
-import { CreateOrganizationDialog } from '@/components/dashboard/CreateOrganizationDialog';
-import { CreateUserDialog } from '@/components/dashboard/CreateUserDialog';
 import { DashboardHeader } from '@/components/dashboard/DashboardHeader';
 import { StatsGrid, type RealtimeStats } from '@/components/dashboard/StatsGrid';
 import { ActivitySection } from '@/components/dashboard/ActivitySection';
 import { RecentActivityCard } from '@/components/dashboard/RecentActivityCard';
 import { QuickActionsCard } from '@/components/dashboard/QuickActionsCard';
-import {
-  Building2, CreditCard, KeyRound, Settings, UserPlus, ShieldAlert
-} from 'lucide-react';
+import { CreditCard, ShieldAlert } from 'lucide-react';
 import { api } from '@/lib/api-client';
 import {
   fetchDashboardBillingStats,
   isBillingEnabled,
 } from '@/lib/billing';
-import { AuditLog, LLMProvider, Organization, RegistrationCode, type SecurityHealthData, User } from '@/types';
+import { AuditLog, LLMProvider, Organization, type SecurityHealthData, User } from '@/types';
 import { buildDashboardUIStats, type DashboardUIStats } from '@/lib/dashboard';
 import {
   aggregateUsageDailyRows,
@@ -59,7 +54,6 @@ import {
   DEFAULT_DASHBOARD_UPTIME_SUMMARY,
   type DashboardUptimeSummary,
 } from '@/lib/dashboard-uptime';
-import Link from 'next/link';
 import { logger } from '@/lib/logger';
 
 type ServerStatusState = 'online' | 'degraded' | 'offline' | 'unknown';
@@ -112,13 +106,6 @@ const processAuditLogs = (result: PromiseSettledResult<unknown>): AuditLog[] => 
   }
   const items = (result.value as { items?: AuditLog[] } | null)?.items;
   return Array.isArray(items) ? items : [];
-};
-
-const processRegistrationCodes = (result: PromiseSettledResult<unknown>): RegistrationCode[] => {
-  if (result.status !== 'fulfilled') {
-    return [];
-  }
-  return Array.isArray(result.value) ? result.value : [];
 };
 
 const computeUserStats = (users: User[]) => ({
@@ -205,23 +192,6 @@ function OrganizationDashboard({
     )
   );
   const [activityOverlayRows, setActivityOverlayRows] = useState<DailyOverlayRow[]>([]);
-  const [organizations, setOrganizations] = useState<Organization[]>([]);
-  const [registrationCodes, setRegistrationCodes] = useState<RegistrationCode[]>([]);
-  const [showCreateUserDialog, setShowCreateUserDialog] = useState(false);
-  const [createUserForm, setCreateUserForm] = useState({
-    username: '',
-    email: '',
-    password: '',
-    role: 'user',
-    is_active: true,
-    is_verified: true,
-  });
-  const [createUserError, setCreateUserError] = useState('');
-  const [creatingUser, setCreatingUser] = useState(false);
-  const [showOrgDialog, setShowOrgDialog] = useState(false);
-  const [orgForm, setOrgForm] = useState({ name: '', slug: '' });
-  const [orgError, setOrgError] = useState('');
-  const [creatingOrg, setCreatingOrg] = useState(false);
   const [loading, setLoading] = useState(true);
   const loadingRef = useRef<{ range: DashboardActivityRange } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -277,7 +247,6 @@ function OrganizationDashboard({
         llmUsageSummaryResult,
         jobsStatsResult,
         metricsTextResult,
-        registrationCodesResult,
         healthResult,
         llmHealthResult,
         ragHealthResult,
@@ -301,7 +270,6 @@ function OrganizationDashboard({
         api.getLlmUsageSummary(llmUsageSummaryParams),
         api.getJobsStats(),
         api.getMetricsText(),
-        api.getRegistrationCodes(),
         api.getHealth(),
         api.getLlmHealth(),
         api.getRagHealth(),
@@ -316,7 +284,6 @@ function OrganizationDashboard({
       if (loadingRef.current !== load) return;
       const users = processUsers(usersResult);
       const orgs = processOrganizations(orgsResult);
-      setOrganizations(orgs);
 
       const { providerList, enabledProviders } = processProviders(providersResult);
 
@@ -334,7 +301,6 @@ function OrganizationDashboard({
       setActivityWarnings(activityResult.status === 'fulfilled'
         ? activityResult.value?.warnings ?? []
         : ['request_metrics_unavailable', 'user_metrics_unavailable']);
-      setRegistrationCodes(processRegistrationCodes(registrationCodesResult));
 
       const operationalKpiModel = buildDashboardOperationalKpis({
         usageDaily: usageDailyResult.status === 'fulfilled' ? usageDailyResult.value : undefined,
@@ -483,7 +449,6 @@ function OrganizationDashboard({
         { key: 'llm_usage_summary', label: 'LLM usage summary', result: llmUsageSummaryResult },
         { key: 'jobs_stats', label: 'jobs stats', result: jobsStatsResult },
         { key: 'metrics_text', label: 'metrics text', result: metricsTextResult },
-        { key: 'registration_codes', label: 'registration codes', result: registrationCodesResult },
         { key: 'health', label: 'health', result: healthResult },
         { key: 'security_health', label: 'security health', result: securityHealthResult },
         { key: 'incidents', label: 'incidents', result: incidentsResult },
@@ -576,91 +541,6 @@ function OrganizationDashboard({
     }
   };
 
-  const isRegistrationCodeActive = (code: RegistrationCode) => {
-    if (!code.expires_at) {
-      return code.times_used < code.max_uses;
-    }
-    const expiresAt = new Date(code.expires_at);
-    if (Number.isNaN(expiresAt.getTime())) {
-      return code.times_used < code.max_uses;
-    }
-    return expiresAt >= new Date() && code.times_used < code.max_uses;
-  };
-
-  const handleCreateUserSubmit = async (event: React.FormEvent) => {
-    event.preventDefault();
-    setCreateUserError('');
-    setCreatingUser(true);
-    try {
-      await api.createUser({
-        username: createUserForm.username,
-        email: createUserForm.email,
-        password: createUserForm.password,
-        role: createUserForm.role,
-        is_active: createUserForm.is_active,
-        is_verified: createUserForm.is_verified,
-      });
-      success('User created', `${createUserForm.username} added.`);
-      setShowCreateUserDialog(false);
-      setCreateUserForm({
-        username: '',
-        email: '',
-        password: '',
-        role: 'user',
-        is_active: true,
-        is_verified: true,
-      });
-      await loadDashboardData();
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to create user';
-      setCreateUserError(message);
-      showError('Create user failed', message);
-    } finally {
-      setCreatingUser(false);
-    }
-  };
-
-  const handleOrgNameChange = (name: string) => {
-    const slug = name
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '');
-    setOrgForm({ name, slug });
-  };
-
-  const handleOrgSlugChange = (slug: string) => {
-    setOrgForm((prev) => ({ ...prev, slug }));
-  };
-
-  const handleCreateUserDialogOpenChange = (open: boolean) => {
-    setShowCreateUserDialog(open);
-    if (!open) setCreateUserError('');
-  };
-
-  const handleOrgDialogOpenChange = (open: boolean) => {
-    setShowOrgDialog(open);
-    if (!open) setOrgError('');
-  };
-
-  const handleOrgSubmit = async (event: React.FormEvent) => {
-    event.preventDefault();
-    setOrgError('');
-    setCreatingOrg(true);
-    try {
-      await api.createOrganization(orgForm);
-      success('Organization created', `${orgForm.name} added.`);
-      setShowOrgDialog(false);
-      setOrgForm({ name: '', slug: '' });
-      await loadDashboardData();
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to create organization';
-      setOrgError(message);
-      showError('Organization failed', message);
-    } finally {
-      setCreatingOrg(false);
-    }
-  };
-
   const handleAcknowledgeAlerts = useCallback(async () => {
     if (acknowledgingAlertsRef.current || alerts.length === 0) return;
 
@@ -724,8 +604,6 @@ function OrganizationDashboard({
   const checkedAtLabel = serverStatus.checkedAt ? formatTimeAgo(serverStatus.checkedAt) : null;
   const hasSecurityHealth = securityHealth !== null;
 
-  const activeRegistrationCount = registrationCodes.filter(isRegistrationCodeActive).length;
-  const recentOrganizations = organizations.slice(0, 3);
   const handleActivityRangeChange = (nextRange: DashboardActivityRange) => {
     if (nextRange === activityRange) return;
     setLoading(true);
@@ -830,161 +708,7 @@ function OrganizationDashboard({
         <QuickActionsCard />
       </div>
 
-        <div className="mt-8 grid gap-6 lg:grid-cols-3">
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <UserPlus className="h-5 w-5" />
-                User Registration
-              </CardTitle>
-              <CardDescription>Onboard new users</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <p className="text-sm text-muted-foreground">Active codes</p>
-                  <p className="text-2xl font-bold">{activeRegistrationCount}</p>
-                </div>
-                <CreateUserDialog
-                  open={showCreateUserDialog}
-                  onOpenChange={handleCreateUserDialogOpenChange}
-                  error={createUserError}
-                  form={createUserForm}
-                  setForm={setCreateUserForm}
-                  creating={creatingUser}
-                  onSubmit={handleCreateUserSubmit}
-                />
-              </div>
-
-              <div className="mt-4 flex flex-wrap gap-2">
-                <Link href="/users/registration">
-                  <Button variant="outline" size="sm">
-                    <KeyRound className="mr-2 h-4 w-4" />
-                    Manage Registration Codes
-                  </Button>
-                </Link>
-                <Link href="/users">
-                  <Button variant="ghost" size="sm">Manage users</Button>
-                </Link>
-                <Link href="/roles">
-                  <Button variant="ghost" size="sm">Roles & access</Button>
-                </Link>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <Building2 className="h-5 w-5" />
-                Organization Management
-              </CardTitle>
-              <CardDescription>Create, invite, and manage orgs</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm text-muted-foreground">Organizations</p>
-                  <p className="text-2xl font-bold">{stats.organizations}</p>
-                </div>
-                <CreateOrganizationDialog
-                  open={showOrgDialog}
-                  onOpenChange={handleOrgDialogOpenChange}
-                  error={orgError}
-                  form={orgForm}
-                  onNameChange={handleOrgNameChange}
-                  onSlugChange={handleOrgSlugChange}
-                  creating={creatingOrg}
-                  onSubmit={handleOrgSubmit}
-                />
-              </div>
-
-              <div className="mt-4 space-y-3">
-                {recentOrganizations.length === 0 ? (
-                  <p className="text-sm text-muted-foreground">No organizations created yet.</p>
-                ) : (
-                  recentOrganizations.map((org) => (
-                    <div key={org.id} className="flex items-center justify-between rounded-lg border p-3">
-                      <div>
-                        <p className="text-sm font-medium">{org.name}</p>
-                        <p className="text-xs text-muted-foreground">{org.slug}</p>
-                      </div>
-                      <Link href={`/organizations/${org.id}`}>
-                        <Button variant="ghost" size="sm">
-                          Manage
-                        </Button>
-                      </Link>
-                    </div>
-                  ))
-                )}
-              </div>
-
-              <div className="mt-4 flex flex-wrap gap-2">
-                <Link href="/organizations">
-                  <Button variant="outline" size="sm">Manage orgs</Button>
-                </Link>
-                <Link href="/teams">
-                  <Button variant="ghost" size="sm">Teams & invites</Button>
-                </Link>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <Settings className="h-5 w-5" />
-                Server & Governance
-              </CardTitle>
-              <CardDescription>Configuration, providers, and monitoring controls</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-sm text-muted-foreground">LLM providers</span>
-                  <Badge variant="secondary">
-                    {stats.enabledProviders}/{stats.providers} enabled
-                  </Badge>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-sm text-muted-foreground">Active users</span>
-                  <Badge variant="secondary">{stats.activeUsers}</Badge>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-sm text-muted-foreground">Open alerts</span>
-                  <Badge variant={alerts.length > 0 ? 'destructive' : 'secondary'}>
-                    {alerts.length}
-                  </Badge>
-                </div>
-              </div>
-
-              <div className="mt-4 grid gap-2 sm:grid-cols-2">
-                <Link href="/config">
-                  <Button variant="outline" size="sm" className="w-full">
-                    Server settings
-                  </Button>
-                </Link>
-                <Link href="/providers">
-                  <Button variant="outline" size="sm" className="w-full">
-                    Provider keys
-                  </Button>
-                </Link>
-                <Link href="/monitoring">
-                  <Button variant="ghost" size="sm" className="w-full">
-                    Monitoring
-                  </Button>
-                </Link>
-                <Link href="/audit">
-                  <Button variant="ghost" size="sm" className="w-full">
-                    Audit logs
-                  </Button>
-                </Link>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-
-        {/* Security Health Card */}
+      {/* Security Health Card */}
         <div className="mt-6">
           <Card>
             <CardHeader>

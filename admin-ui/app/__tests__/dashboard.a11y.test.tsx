@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import type { ReactNode } from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, render, screen } from '@testing-library/react';
 import DashboardPage from '../page';
 import { api } from '@/lib/api-client';
 import { formatAxeViolations, getCriticalAndSeriousAxeViolations } from '@/test-utils/axe';
@@ -184,6 +184,10 @@ beforeEach(() => {
   apiMock.createOrganization.mockResolvedValue({});
 });
 
+afterEach(() => {
+  cleanup();
+});
+
 describe('DashboardPage accessibility', () => {
   it('has no critical/serious axe violations', async () => {
     const { container } = render(<DashboardPage />);
@@ -191,5 +195,21 @@ describe('DashboardPage accessibility', () => {
 
     const violations = await getCriticalAndSeriousAxeViolations(container);
     expect(violations, formatAxeViolations(violations)).toEqual([]);
+  });
+
+  it('omits redundant bottom management summary cards while preserving core dashboard sections', async () => {
+    render(<DashboardPage />);
+    await screen.findByText('Security Overview');
+
+    expect(screen.queryByText('User Registration')).toBeNull();
+    expect(screen.queryByText('Organization Management')).toBeNull();
+    expect(screen.queryByText('Server & Governance')).toBeNull();
+
+    expect(screen.getByRole('region', { name: 'Dashboard alerts' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Dashboard stats' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Dashboard activity' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Recent activity' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Quick actions' })).toBeInTheDocument();
+    expect(screen.getByText('Security Overview')).toBeInTheDocument();
   });
 });

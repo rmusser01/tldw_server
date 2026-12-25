@@ -240,8 +240,8 @@ export const ActivitySection = ({
                   type="monotone"
                   dataKey="requests"
                   stackId="1"
-                  stroke="#3b82f6"
-                  fill="#3b82f6"
+                  stroke="hsl(var(--chart-1))"
+                  fill="hsl(var(--chart-1))"
                   fillOpacity={0.3}
                   name="Requests"
                   yAxisId="left"
@@ -250,8 +250,8 @@ export const ActivitySection = ({
                   type="monotone"
                   dataKey="users"
                   stackId="2"
-                  stroke="#10b981"
-                  fill="#10b981"
+                  stroke="hsl(var(--chart-2))"
+                  fill="hsl(var(--chart-2))"
                   fillOpacity={0.3}
                   name="Active Users"
                   yAxisId="left"
@@ -260,7 +260,7 @@ export const ActivitySection = ({
                   <Line
                     type="monotone"
                     dataKey="errorRate"
-                    stroke="#ef4444"
+                    stroke="hsl(var(--destructive))"
                     strokeWidth={2}
                     dot={false}
                     name="Error Rate (%)"
@@ -272,7 +272,7 @@ export const ActivitySection = ({
                   <Line
                     type="monotone"
                     dataKey="latencyP95"
-                    stroke="#f97316"
+                    stroke="hsl(var(--chart-3, 38 92% 50%))"
                     strokeWidth={2}
                     dot={false}
                     name="Latency p95 (ms)"
@@ -284,7 +284,7 @@ export const ActivitySection = ({
                   <Line
                     type="monotone"
                     dataKey="costUsd"
-                    stroke="#8b5cf6"
+                    stroke="hsl(var(--chart-4, 280 65% 60%))"
                     strokeWidth={2}
                     strokeDasharray="5 5"
                     dot={false}
@@ -356,8 +356,8 @@ export const ActivitySection = ({
           const showError = (subsystemHealth.status === 'degraded' || subsystemHealth.status === 'down')
             && subsystemHealth.errorMessage;
           return (
-            <div key={subsystem.key} className="flex items-center justify-between p-3 rounded-lg bg-muted/50">
-              <div className="min-w-0">
+            <div key={subsystem.key} className="flex items-start justify-between gap-3 p-3 rounded-lg bg-muted/50">
+              <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-3">
                   {getHealthIcon(subsystemHealth.status)}
                   <span className="font-medium">{subsystem.label}</span>
@@ -369,12 +369,14 @@ export const ActivitySection = ({
                   <p className="pl-7 text-xs text-muted-foreground">{cacheHitRateLabel}</p>
                 )}
                 {showError && (
-                  <p className="pl-7 text-xs text-destructive truncate max-w-[250px]" title={subsystemHealth.errorMessage!}>
+                  <p className="pl-7 text-xs text-destructive break-words whitespace-normal">
                     {subsystemHealth.errorMessage}
                   </p>
                 )}
               </div>
-              {getHealthBadge(subsystemHealth.status)}
+              <div className="shrink-0">
+                {getHealthBadge(subsystemHealth.status)}
+              </div>
             </div>
           );
         })}

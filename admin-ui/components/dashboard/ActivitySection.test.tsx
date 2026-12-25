@@ -18,8 +18,12 @@ vi.mock('recharts', () => {
   return {
     ResponsiveContainer: MockContainer,
     AreaChart: MockContainer,
-    Area: () => <div />,
-    Line: () => <div />,
+    Area: ({ dataKey, stroke, fill }: { dataKey?: string; stroke?: string; fill?: string }) => (
+      <div data-testid={`chart-area-${dataKey}`} data-stroke={stroke} data-fill={fill} />
+    ),
+    Line: ({ dataKey, stroke }: { dataKey?: string; stroke?: string }) => (
+      <div data-testid={`chart-line-${dataKey}`} data-stroke={stroke} />
+    ),
     CartesianGrid: () => <div />,
     XAxis: () => <div />,
     YAxis: () => <div />,
@@ -134,5 +138,84 @@ describe('ActivitySection', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '24h' }));
     expect(onActivityRangeChange).toHaveBeenCalledWith('24h');
+  });
+
+  it('renders subsystem error messages without truncation so full diagnostics wrap cleanly', () => {
+    const longError = 'Upstream connection timed out after 30000ms while checking replica health endpoint';
+    const systemHealth: DashboardSystemHealth = {
+      api: { status: 'healthy', checkedAt: '2026-02-17T10:00:00.000Z' },
+      database: { status: 'degraded', checkedAt: '2026-02-17T10:00:01.000Z', errorMessage: longError },
+      llm: { status: 'healthy', checkedAt: '2026-02-17T10:00:02.000Z' },
+      rag: { status: 'healthy', checkedAt: '2026-02-17T10:00:03.000Z' },
+      tts: { status: 'healthy', checkedAt: '2026-02-17T10:00:04.000Z' },
+      stt: { status: 'healthy', checkedAt: '2026-02-17T10:00:05.000Z' },
+      embeddings: { status: 'healthy', checkedAt: '2026-02-17T10:00:06.000Z' },
+      cache: { status: 'healthy', checkedAt: '2026-02-17T10:00:07.000Z' },
+      jobQueue: { status: 'healthy', checkedAt: '2026-02-17T10:00:08.000Z' },
+    };
+
+    render(
+      <ActivitySection
+        activityChartData={activityData}
+        systemHealth={systemHealth}
+        activityRange="7d"
+        onActivityRangeChange={vi.fn()}
+      />
+    );
+
+    const errorEl = screen.getByText(longError);
+    expect(errorEl).toBeInTheDocument();
+    expect(errorEl.className).toContain('break-words');
+    expect(errorEl.className).not.toContain('truncate');
+    expect(errorEl.className).not.toContain('max-w-[250px]');
+  });
+
+  it('uses CSS custom property chart tokens instead of hardcoded hex strokes', () => {
+    const systemHealth: DashboardSystemHealth = {
+      api: { status: 'healthy', checkedAt: '2026-02-17T10:00:00.000Z' },
+      database: { status: 'healthy', checkedAt: '2026-02-17T10:00:01.000Z' },
+      llm: { status: 'healthy', checkedAt: '2026-02-17T10:00:02.000Z' },
+      rag: { status: 'healthy', checkedAt: '2026-02-17T10:00:03.000Z' },
+      tts: { status: 'healthy', checkedAt: '2026-02-17T10:00:04.000Z' },
+      stt: { status: 'healthy', checkedAt: '2026-02-17T10:00:05.000Z' },
+      embeddings: { status: 'healthy', checkedAt: '2026-02-17T10:00:06.000Z' },
+      cache: { status: 'healthy', checkedAt: '2026-02-17T10:00:07.000Z' },
+      jobQueue: { status: 'healthy', checkedAt: '2026-02-17T10:00:08.000Z' },
+    };
+
+    render(
+      <ActivitySection
+        activityChartData={[
+          { name: 'Mon', requests: 1200, users: 120, errorRate: 1.2, latencyP95: 250, costUsd: 12.5 },
+          { name: 'Tue', requests: 1400, users: 136, errorRate: 0.8, latencyP95: 210, costUsd: 15.0 },
+        ]}
+        systemHealth={systemHealth}
+        activityRange="7d"
+        onActivityRangeChange={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Error Rate/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Latency p95/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Cost/i }));
+
+    const requestsArea = screen.getByTestId('chart-area-requests');
+    const usersArea = screen.getByTestId('chart-area-users');
+    const errorLine = screen.getByTestId('chart-line-errorRate');
+    const latencyLine = screen.getByTestId('chart-line-latencyP95');
+    const costLine = screen.getByTestId('chart-line-costUsd');
+
+    expect(requestsArea.dataset.stroke).toBe('hsl(var(--chart-1))');
+    expect(requestsArea.dataset.fill).toBe('hsl(var(--chart-1))');
+    expect(usersArea.dataset.stroke).toBe('hsl(var(--chart-2))');
+    expect(usersArea.dataset.fill).toBe('hsl(var(--chart-2))');
+    expect(errorLine.dataset.stroke).toBe('hsl(var(--destructive))');
+    expect(latencyLine.dataset.stroke).toMatch(/^hsl\(var\(--chart-3/);
+    expect(costLine.dataset.stroke).toMatch(/^hsl\(var\(--chart-4/);
+
+    for (const el of [requestsArea, usersArea, errorLine, latencyLine, costLine]) {
+      expect(el.dataset.stroke).not.toContain('#');
+      expect(el.dataset.fill ?? '').not.toContain('#');
+    }
   });
 });
