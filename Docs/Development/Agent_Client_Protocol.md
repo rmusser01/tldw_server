@@ -232,6 +232,12 @@ for support-safe sharing. The current release posture is:
   `acp_sessions.db`; prompt and assistant raw payloads are also retained so
   session detail, event replay, artifacts, diagnostics, forking, and run-history
   inspection can reconstruct what happened.
+- History reads check the stored owner before fetching messages and remain
+  available after the runtime closes. A sandbox control record alone leaves
+  `runtime_available` false. Route live requests to the worker running the
+  sandbox input pump. Recovery uses a fresh handshake on that worker and
+  ignores buffered output. Both initial setup and recovery have a 60-second
+  ceiling even when per-call timeouts are disabled.
 - `ACP_SESSION_TTL_SECONDS` and `ACP_MAX_SESSION_DURATION_SECONDS` close active
   sessions through the ACP session cleanup task. `ACP_SESSION_RETENTION_DAYS`
   then hard-deletes closed/error sessions older than the retention window, with

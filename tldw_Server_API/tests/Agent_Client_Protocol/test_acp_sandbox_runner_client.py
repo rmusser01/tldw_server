@@ -699,6 +699,9 @@ async def test_sandbox_create_session_merges_config_and_session_env(monkeypatch)
             return None
 
     class _FakeHub:
+        def unsubscribe(self, run_id, queue) -> None:
+            pass
+
         def subscribe_with_buffer(self, _run_id: str) -> asyncio.Queue:
             return asyncio.Queue()
 
@@ -710,7 +713,9 @@ async def test_sandbox_create_session_merges_config_and_session_env(monkeypatch)
             self.result = result
 
     class _FakeStreamClient:
-        def __init__(self, send_bytes) -> None:
+        is_running = True
+
+        def __init__(self, send_bytes, *, request_ids) -> None:
             self._send_bytes = send_bytes
             self.calls: list[tuple[str, dict[str, object]]] = []
 
@@ -833,6 +838,9 @@ async def test_create_session_persists_stream_backed_control_for_vz_linux(monkey
             self.destroyed.append(session_id)
 
     class _FakeHub:
+        def unsubscribe(self, run_id, queue) -> None:
+            pass
+
         def subscribe_with_buffer(self, run_id: str) -> asyncio.Queue:
             return asyncio.Queue()
 
@@ -844,7 +852,9 @@ async def test_create_session_persists_stream_backed_control_for_vz_linux(monkey
             self.result = result
 
     class _FakeStreamClient:
-        def __init__(self, send_bytes) -> None:
+        is_running = True
+
+        def __init__(self, send_bytes, *, request_ids) -> None:
             self._send_bytes = send_bytes
 
         def set_notification_handler(self, handler) -> None:
@@ -966,6 +976,9 @@ async def test_create_session_propagates_non_root_read_only_and_internal_ssh_por
             self.destroyed.append(session_id)
 
     class _FakeHub:
+        def unsubscribe(self, run_id, queue) -> None:
+            pass
+
         def subscribe_with_buffer(self, run_id: str) -> asyncio.Queue:
             return asyncio.Queue()
 
@@ -977,7 +990,9 @@ async def test_create_session_propagates_non_root_read_only_and_internal_ssh_por
             self.result = result
 
     class _FakeStreamClient:
-        def __init__(self, send_bytes) -> None:
+        is_running = True
+
+        def __init__(self, send_bytes, *, request_ids) -> None:
             self._send_bytes = send_bytes
 
         def set_notification_handler(self, handler) -> None:
@@ -1367,6 +1382,9 @@ async def test_create_session_rolls_back_when_control_record_persist_fails(monke
             self.destroyed.append(session_id)
 
     class _FakeHub:
+        def unsubscribe(self, run_id, queue) -> None:
+            pass
+
         def subscribe_with_buffer(self, run_id: str) -> asyncio.Queue:
             return asyncio.Queue()
 
@@ -1378,7 +1396,9 @@ async def test_create_session_rolls_back_when_control_record_persist_fails(monke
             self.result = result
 
     class _FakeStreamClient:
-        def __init__(self, send_bytes) -> None:
+        is_running = True
+
+        def __init__(self, send_bytes, *, request_ids) -> None:
             self._send_bytes = send_bytes
 
         def set_notification_handler(self, handler) -> None:
@@ -1541,6 +1561,8 @@ async def test_get_session_rehydrates_and_caches_from_control_record(monkeypatch
     )
 
     class _DummyClient:
+        is_running = True
+
         async def close(self) -> None:
             return None
 

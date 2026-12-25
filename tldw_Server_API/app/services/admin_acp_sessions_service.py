@@ -684,18 +684,24 @@ class ACPSessionStore:
         )
 
     @_storage_worker()
-    def get_session_metadata(self, session_id: str) -> SessionRecord | None:
+    def get_session_metadata(self, session_id: str, *, user_id: int | None = None) -> SessionRecord | None:
         """Read counters, policy and ownership without fetching the transcript."""
-        return self._read_session(session_id, include_messages=False)
+        return self._read_session(session_id, include_messages=False, user_id=user_id)
 
     @_storage_worker()
-    def get_session(self, session_id: str) -> SessionRecord | None:
-        """Load a full session for transcript consumers."""
-        return self._read_session(session_id, include_messages=True)
+    def get_session(self, session_id: str, *, user_id: int | None = None) -> SessionRecord | None:
+        """Load a full session for transcript consumers; when scoped to a user, verify ownership first."""
+        return self._read_session(session_id, include_messages=True, user_id=user_id)
 
-    def _read_session(self, session_id: str, *, include_messages: bool) -> SessionRecord | None:
+    def _read_session(
+        self,
+        session_id: str,
+        *,
+        include_messages: bool,
+        user_id: int | None = None,
+    ) -> SessionRecord | None:
         d = self._db.get_session(session_id)
-        if d is None:
+        if d is None or (user_id is not None and d["user_id"] != user_id):
             return None
         if not include_messages:
             return self._dict_to_record(d)

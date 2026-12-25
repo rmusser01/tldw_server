@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -102,8 +103,13 @@ def test_reopened_owner_can_read_every_stored_metadata_family_without_starting_r
 
 
 @pytest.mark.parametrize("session_id", [FOREIGN, "missing-session"])
-def test_foreign_and_missing_records_refuse_all_stored_reads(persisted_sessions, session_id):
-    client, _store, _runtime, calls = persisted_sessions
+def test_foreign_and_missing_records_refuse_all_stored_reads(persisted_sessions, session_id, monkeypatch):
+    client, store, _runtime, calls = persisted_sessions
+
+    def reject_load(*args, **kwargs):
+        pytest.fail("Transcript loaded before owner check")
+
+    monkeypatch.setattr(store.get_db(), "get_messages", reject_load)
     for name in READS:
         response = client.get(f"/api/v1/acp/sessions/{session_id}/{name}")
         assert response.status_code == 404 and response.json()["detail"] == "session_not_found"  # nosec B101
@@ -159,9 +165,25 @@ def test_current_direct_runtime_is_reported_only_for_its_actual_created_owner(pe
         assert detail.status_code == 200 and detail.json()["runtime_available"] is True  # nosec B101
         assert client.get(f"/api/v1/acp/sessions/{OWNED}/detail").json()["runtime_available"] is False  # nosec B101
         assert calls == []  # nosec B101 - metadata did not request a new runner
+        client.portal.call(direct.close_session, session_id)
+        client.portal.call(store.close_session, session_id)
     finally:
         client.portal.call(direct.shutdown)
     assert runner_client.get_existing_runner_client() is None  # nosec B101 - terminated transport cannot imply runtime
+
+    monkeypatch.setattr(runner_client, "_runner_client", _runtime)
+    now = datetime.now(timezone.utc)
+    db = store.get_db()
+    assert db.purge_retained_sessions(retention_days=7, now=now + timedelta(days=6)) == 0  # nosec B101 - retention boundary
+    for name in READS:
+        response = client.get(f"/api/v1/acp/sessions/{session_id}/{name}")
+        assert response.status_code == 200  # nosec B101 - closed history remains visible
+        if name == "detail":
+            assert response.json()["status"] == "closed"  # nosec B101 - durable status
+            assert response.json()["runtime_available"] is False  # nosec B101 - no runtime restored
+    assert db.purge_retained_sessions(retention_days=7, now=now + timedelta(days=8)) == 1  # nosec B101 - purge count
+    for name in READS:
+        assert client.get(f"/api/v1/acp/sessions/{session_id}/{name}").status_code == 404  # nosec B101 - history purged
 
 
 def test_current_sandbox_accessor_does_not_fabricate_session_ownership(persisted_sessions, monkeypatch):
@@ -169,6 +191,7 @@ def test_current_sandbox_accessor_does_not_fabricate_session_ownership(persisted
     monkeypatch.setenv("ACP_SANDBOX_ENABLED", "true")
     sandbox = ACPSandboxRunnerManager(ACPSandboxConfig(enabled=True))
     monkeypatch.setattr(runner_client, "_sandbox_client", sandbox)
+    monkeypatch.setattr(sandbox, "_load_control_record", lambda sid: {"id": sid, "user_id": 1, "run_id": "old"})
     assert runner_client.get_existing_runner_client() is sandbox  # nosec B101 - actual supported client branch
     assert client.get(f"/api/v1/acp/sessions/{OWNED}/detail").json()["runtime_available"] is False  # nosec B101
     assert calls == []  # nosec B101 - no sandbox start/container/session creation
