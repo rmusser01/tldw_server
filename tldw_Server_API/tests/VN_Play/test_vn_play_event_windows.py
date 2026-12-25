@@ -241,7 +241,106 @@ async def test_choice_preserves_unprojected_events_and_restored_branch(service: 
                 client_scene_version=2,
                 idempotency_key="restore",
             )
+            assert service.repo.get_scene_checkpoint(session_id, owner_user_id=42) is not None
             _assert_replay(service, session_id)
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_roundtrip_preserves_all_scene_fields_including_current_bgm(service: VNPlayService) -> None:
+    """get_scene_checkpoint must decode current_bgm_json, keep it across turns, and reuse restored checkpoints (#5136)."""
+    import dataclasses
+
+    from tldw_Server_API.app.core.VN_Play.models import SceneState
+
+    session_id = _session(service)
+    bgm = {"media_ref": "theme_loop", "generated_file_id": 705}
+    service.repo.append_event(
+        session_id=session_id,
+        owner_user_id=42,
+        event_type="scene_state_changed",
+        event_payload={
+            "scene_version": 1,
+            "current_background_item_id": 11,
+            "current_depth_item_id": 12,
+            "active_sprite_items": [{"item_id": 13, "slot": "center"}],
+            "location_key": "Observatory",
+            "mood": "calm",
+            "weather": "clear",
+            "time_of_day": "night",
+            "visible_choices": [{"id": "observe", "text": "Observe"}],
+            "active_branch_node_id": 14,
+            "transcript_cursor": 15,
+            "warnings": [{"code": "demo"}],
+        },
+    )
+    event = service.repo.append_event(
+        session_id=session_id,
+        owner_user_id=42,
+        event_type="audio_directive_applied",
+        event_payload={
+            "scene_version": 1,
+            "directive": {"op": "play_bgm", "media_ref": "theme_loop", "generated_file_id": 705},
+        },
+    )
+    service.repo.set_scene_state(
+        session_id=session_id,
+        owner_user_id=42,
+        last_event_id=event["id"],
+        current_background_item_id=11,
+        current_depth_item_id=12,
+        active_sprite_items=[{"item_id": 13, "slot": "center"}],
+        current_bgm=bgm,
+        location_key="Observatory",
+        mood="calm",
+        weather="clear",
+        time_of_day="night",
+        visible_choices=[{"id": "observe", "text": "Observe"}],
+        active_branch_node_id=14,
+        transcript_cursor=15,
+        warnings=[{"code": "demo"}],
+        scene_version=1,
+    )
+    checkpoint = service.repo.get_scene_checkpoint(session_id, owner_user_id=42)
+    assert checkpoint is not None
+    assert not any(key.endswith("_json") for key in checkpoint)
+    expected_fields = {f.name for f in dataclasses.fields(SceneState)}
+    assert expected_fields.issubset(checkpoint.keys())
+    assert checkpoint["current_bgm"] == bgm
+
+    # Incremental turn must preserve current_bgm and match full replay.
+    turn = await service.submit_turn(session_id, input_text="Look around", client_scene_version=1, idempotency_key="t1")
+    assert turn.scene_version == service.get_session(session_id).scene_version
+    persisted = service.repo.get_scene_state(session_id, owner_user_id=42)
+    assert persisted is not None and persisted["current_bgm"] == bgm
+    _assert_replay(service, session_id)
+
+    # Complete checkpoint + restore must produce a reusable checkpoint (no forced O(N) replay).
+    cp = service.create_checkpoint(session_id, label="with-bgm")
+    service.restore_checkpoint(
+        session_id,
+        cp["id"],
+        client_scene_version=turn.scene_version,
+        idempotency_key="restore-bgm",
+    )
+    restored_cp = service.repo.get_scene_checkpoint(session_id, owner_user_id=42)
+    assert restored_cp is not None and restored_cp["current_bgm"] == bgm
+    _assert_replay(service, session_id)
+
+    # Malformed current_bgm_json must trigger checkpoint rejection and full replay recovery.
+    service.repo.db.execute_query(
+        "UPDATE vn_play_scene_state SET current_bgm_json = ? WHERE session_id = ? AND owner_user_id = ?",
+        ("{bad json", session_id, 42),
+    )
+    assert service.repo.get_scene_checkpoint(session_id, owner_user_id=42) is None
+    rebuilt = service._advance_scene_state(session_id)
+    assert rebuilt.current_bgm == bgm
+
+    # Boolean scene_version in anchor payload must be rejected (True != 1).
+    service.repo.db.execute_query(
+        "UPDATE vn_play_events SET event_payload_json = ? WHERE id = ?",
+        ('{"scene_version": true}', service.repo.get_scene_state(session_id, owner_user_id=42)["last_event_id"]),
+    )
+    assert service.repo.get_scene_checkpoint(session_id, owner_user_id=42) is None
 
 
 @pytest.mark.asyncio

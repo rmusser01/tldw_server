@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from typing import Any
 
@@ -16,6 +16,7 @@ from tldw_Server_API.app.core.DB_Management.schema_once import ensure_once
 STORY_BRANCH_LABEL_MAX_LENGTH = 160
 _SESSION_ACTION_LEASE_SECONDS = 300
 _SAVE_RESTORE_ACTIONS = frozenset({"save_slot_create", "save_slot_restore", "checkpoint_restore", "branch_restore"})
+_INVALID_JSON = object()
 
 
 class SessionActionLockLost(RuntimeError):
@@ -921,14 +922,15 @@ class VNPlayRepository:
             """,
             (session_id, owner_user_id, scene_last_event_id, scene_last_event_id),
         )
-        for row in cursor:
-            if row["event_type"] == "session_restored":
-                break
-            payload = _decode_event(row)["event_payload"]
-            if isinstance(payload, Mapping) and _choice_id_is_visible(
-                payload.get("choices", payload.get("visible_choices")), choice_id
-            ):
-                return int(row["id"])
+        with closing(cursor):
+            for row in cursor:
+                if row["event_type"] == "session_restored":
+                    break
+                payload = _decode_event(row)["event_payload"]
+                if isinstance(payload, Mapping) and _choice_id_is_visible(
+                    payload.get("choices", payload.get("visible_choices")), choice_id
+                ):
+                    return int(row["id"])
         return None
 
     def get_scene_checkpoint(self, session_id: int, *, owner_user_id: int) -> dict[str, Any] | None:
@@ -941,7 +943,9 @@ class VNPlayRepository:
             JOIN vn_play_events AS event ON event.id = scene.last_event_id
               AND event.session_id = scene.session_id AND event.owner_user_id = scene.owner_user_id
             JOIN vn_play_sessions AS session ON session.id = scene.session_id
-              AND session.owner_user_id = scene.owner_user_id AND session.scene_version = scene.scene_version
+              AND session.owner_user_id = scene.owner_user_id
+              AND session.deleted = 0
+              AND session.scene_version = scene.scene_version
             WHERE scene.session_id = ? AND scene.owner_user_id = ?
             """,
             (session_id, owner_user_id),
@@ -951,7 +955,16 @@ class VNPlayRepository:
         checkpoint = _decode_event(row)
         event_type = checkpoint.pop("event_type")
         anchor = checkpoint.pop("event_payload")
-        if not isinstance(anchor, Mapping) or anchor.get("scene_version") != checkpoint["scene_version"]:
+        anchor_version = anchor.get("scene_version") if isinstance(anchor, Mapping) else None
+        scene_version = checkpoint.get("scene_version")
+        if (
+            not isinstance(anchor, Mapping)
+            or isinstance(anchor_version, bool)
+            or not isinstance(anchor_version, int)
+            or isinstance(scene_version, bool)
+            or not isinstance(scene_version, int)
+            or anchor_version != scene_version
+        ):
             return None
         # SQLite affinity alone does not guarantee the scalar types used by the reducer.
         for field in (
@@ -960,17 +973,31 @@ class VNPlayRepository:
             "active_branch_node_id",
             "transcript_cursor",
         ):
-            if checkpoint[field] is not None and not isinstance(checkpoint[field], int):
+            if checkpoint[field] is not None and (
+                isinstance(checkpoint[field], bool) or not isinstance(checkpoint[field], int)
+            ):
                 return None
         for field in ("location_key", "mood", "weather", "time_of_day"):
             if checkpoint[field] is not None and not isinstance(checkpoint[field], str):
                 return None
+        raw_bgm = checkpoint.pop("current_bgm_json", _INVALID_JSON)
+        if raw_bgm is None:
+            checkpoint["current_bgm"] = None
+        elif isinstance(raw_bgm, str):
+            bgm = _json_loads(raw_bgm, _INVALID_JSON)
+            if bgm is _INVALID_JSON or (bgm is not None and not isinstance(bgm, dict)):
+                return None
+            checkpoint["current_bgm"] = bgm
+        else:
+            return None
         # The public reader treats malformed JSON as empty. Replay must recover it instead.
         for field in ("active_sprite_items", "visible_choices", "warnings"):
             entries = _json_loads(checkpoint.pop(f"{field}_json"), None)
             if not isinstance(entries, list) or not all(isinstance(item, dict) for item in entries):
                 return None
             checkpoint[field] = entries
+        if any(key.endswith("_json") for key in checkpoint):
+            return None
         if event_type == "session_restored":
             # Historic partial restores merge into the prior state during replay.
             # A materialized row with NULL defaults cannot represent that merge.
