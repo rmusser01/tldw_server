@@ -319,3 +319,101 @@ def test_compatible_wav_skips_redundant_librosa_decode_and_rejects_nonfinite_res
         bad_data, bad_err = audio.process_voice_reference(reference(12000, seconds=4), "higgs", validate=False)
     assert bad_data is None and bad_err
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["higgs", "vibevoice", "chatterbox"])
+async def test_temp_file_write_failure_cleans_up_orphaned_file(monkeypatch, tmp_path, provider):
+    from tldw_Server_API.app.core.TTS.adapters.chatterbox_adapter import ChatterboxAdapter
+    from tldw_Server_API.app.core.TTS.adapters.higgs_adapter import HiggsAdapter
+    from tldw_Server_API.app.core.TTS.adapters.vibevoice_adapter import VibeVoiceAdapter
+
+    import tempfile as stdlib_tempfile
+
+    real_ntf = stdlib_tempfile.NamedTemporaryFile
+
+    class _FailingWriteFile:
+        def __init__(self, wrapped):
+            self._wrapped = wrapped
+            self.name = wrapped.name
+
+        def __enter__(self):
+            self._wrapped.__enter__()
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return self._wrapped.__exit__(exc_type, exc, tb)
+
+        def write(self, data):
+            raise OSError("disk full")
+
+    def failing_ntf(*args, **kwargs):
+        kwargs.setdefault("dir", str(tmp_path))
+        return _FailingWriteFile(real_ntf(*args, **kwargs))
+
+    async def return_valid(*args, **kwargs):
+        return reference(24000, seconds=4), None
+
+    monkeypatch.setattr(audio, "process_voice_reference_async", return_valid)
+    monkeypatch.setattr(stdlib_tempfile, "NamedTemporaryFile", failing_ntf)
+    adapter = {"higgs": HiggsAdapter, "chatterbox": ChatterboxAdapter, "vibevoice": VibeVoiceAdapter}[provider]({})
+    assert await adapter._prepare_voice_reference(reference(24000, seconds=4)) is None
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mod_name,attr_name",
+    [
+        ("librosa.util.exceptions", "LibrosaError"),
+        ("soundfile", "SoundFileError"),
+    ],
+)
+async def test_loaded_codec_exception_classes_are_caught_without_eager_import(
+    monkeypatch, tmp_path, mod_name, attr_name
+):
+    class _CodecErr(Exception):
+        pass
+
+    monkeypatch.setitem(sys.modules, mod_name, SimpleNamespace(**{attr_name: _CodecErr}))
+    monkeypatch.setattr(audio.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(audio.AudioProcessor, "_check_librosa", lambda self: True)
+    monkeypatch.setattr(audio.shutil, "which", lambda _name: None)
+
+    def fail_codec(data: bytes):
+        raise _CodecErr()
+
+    monkeypatch.setattr(audio, "_decode_reference", fail_codec)
+    audio._reference_processor.cache_clear()
+    data, error = await audio.process_voice_reference_async(b"corrupt", "higgs")
+    assert data is None and error
+    valid, val_err, _ = audio.AudioProcessor().validate_audio(b"corrupt", "higgs")
+    assert valid is False and val_err and "_CodecErr" in val_err
+    assert not list(tmp_path.iterdir())
+
+
+def test_convert_audio_uppercase_wav_applies_mono_pcm_flags(offline, monkeypatch):
+    seen_cmd: list[str] = []
+    expected = reference()
+
+    def run_ffmpeg(command, **kwargs):
+        seen_cmd.extend(command)
+        Path(command[-1]).write_bytes(expected)
+        return SimpleNamespace(returncode=0, stderr="")
+
+    monkeypatch.setattr(audio.shutil, "which", lambda _name: sys.executable)
+    monkeypatch.setattr(audio.subprocess, "run", run_ffmpeg)
+    proc = audio.AudioProcessor()
+    out = proc.convert_audio(
+        reference(12000),
+        target_format="WAV",
+        target_sample_rate=24000,
+        provider="higgs",
+        strict=True,
+    )
+    assert out == expected
+    assert ["-ac", "1", "-c:a", "pcm_s16le"] == [
+        seen_cmd[i] for i in range(seen_cmd.index("-ac"), seen_cmd.index("-ac") + 4)
+    ]
+    assert not list(offline.iterdir())
+

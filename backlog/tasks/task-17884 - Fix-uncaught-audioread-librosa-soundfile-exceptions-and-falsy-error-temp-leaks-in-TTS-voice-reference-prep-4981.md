@@ -26,12 +26,13 @@ Remediate Critical and Important retroactive code review findings from PR #4981:
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Addressed pre-push review 84b91fa9: replaced eager importlib.import_module in _audio_codec_exceptions with sys.modules.get lookups, added EOFError/wave.Error, guarded requirements.get('max_duration', 30.0) fixing test_tts_audio_utils.py KeyError, ensured non-empty _validate_waveform error fallback, and added unit tests for temp-file write-failure cleanup, LibrosaError/SoundFileError handling, and uppercase WAV mono PCM FFmpeg args. Verified 76/76 pytest (test_tts_audio_utils.py + test_voice_reference_processing.py), ruff 0, mypy 0, guard PASS, bandit 0.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Remediated Critical and Important retroactive code review findings from PR #4981. Added _audio_codec_exceptions() in TTS/audio_utils.py including optional audioread.exceptions.DecodeError (base of NoBackendError), librosa.util.exceptions.LibrosaError, and soundfile.SoundFileError across validation, conversion, segment extraction, resampling, and voice-reference preparation so codec errors reach the FFmpeg fallback or fail closed instead of escaping as HTTP 500. Ensured _process_voice_reference and validate_audio always return truthy error strings (str(exc) or type(exc).__name__) and hardened ChatterboxAdapter, HiggsAdapter, and VibeVoiceAdapter to check (error or processed_audio is None) and unlink temp files on write failure. Also checked finiteness before int16 cast, made WAV target_format check case-insensitive, bounded FFmpeg fallback max_output_bytes, and skipped redundant librosa decode for already-compatible WAVs. ADR required: no. Verification: 25/25 unit tests passed in test_voice_reference_processing.py, ruff diff-ratchet (5 files, 0 findings), mypy diff-ratchet (4 files, 0 new), suppression guard PASS, Bandit 0 findings.
+Remediated PR #4981 Critical & Important voice-reference processing defects and addressed all pre-push review findings: caught loaded audioread/librosa/soundfile codec exceptions via sys.modules.get without eager imports, added EOFError/wave.Error, guarded requirements.get('max_duration', 30.0), added temp-file write cleanup and None guards in higgs/vibevoice/chatterbox adapters, normalized target_format case for mono PCM WAV FFmpeg args, and added regression tests. Verified 76/76 pytest, ruff 0, mypy 0, guard PASS, bandit 0.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
