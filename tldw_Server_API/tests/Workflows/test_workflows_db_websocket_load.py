@@ -48,7 +48,7 @@ def test_workflow_websocket_load_benchmark_validates_real_delivery(tmp_path):
         env={**os.environ, "TESTING": "true", "TLDW_TEST_MODE": "true", "TLDW_ENV_FILE": str(env_file)},
     )
     try:
-        _, stderr = process.communicate(timeout=120)
+        _, stderr = process.communicate(timeout=240)  # Hang guard; Windows runners need over 70s.
         assert process.returncode == 0, stderr[-4000:]
     finally:
         if os.name == "posix":

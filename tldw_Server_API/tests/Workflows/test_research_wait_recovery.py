@@ -141,7 +141,8 @@ def test_stale_reserved_step_cannot_consume_new_wait(stores, outcome):
     if outcome == "cancel":
         WorkflowEngine(peer).cancel("workflow")
     else:
-        seed(peer, generation="new", checkpoint="approval-2")
+        # "renewed" sorts after "old" when a coarse clock gives both steps the same start time.
+        seed(peer, generation="renewed", checkpoint="approval-2")
         (newer,) = peer.claim_research_waits_for_resume(research_run_id="research", checkpoint_id="approval-2")
         assert peer.reserve_research_wait_step(newer)
     assert not db.start_reserved_research_wait_step(claim, reserved)
