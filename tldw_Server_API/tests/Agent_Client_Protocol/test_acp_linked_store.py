@@ -776,13 +776,17 @@ def test_acp_v20_to_v21_upgrade_preserves_existing_rows_and_installs_linked_sche
         assert db.get_agent_entry("legacy-agent") is not None
 
         conn = db._get_conn()
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 21
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 22
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
         assert {
             "acp_linked_branch_fences",
             "acp_linked_operation_receipts",
             "acp_linked_capacity_reservations",
         }.issubset(tables)
+        receipt_cols = {
+            str(row[1]) for row in conn.execute("PRAGMA table_info('acp_linked_operation_receipts')").fetchall()
+        }
+        assert {"reconcile_attempts", "reconcile_error_code"}.issubset(receipt_cols)
         fence_cols = {
             str(row[1]) for row in conn.execute("PRAGMA table_info('acp_linked_branch_fences')").fetchall()
         }

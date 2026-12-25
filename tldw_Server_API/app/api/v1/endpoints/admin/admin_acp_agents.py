@@ -138,7 +138,7 @@ async def admin_list_acp_sessions(
 async def admin_acp_session_usage(session_id: str) -> ACPSessionUsageResponse:
     """Get token usage for any ACP session (admin view)."""
     store = await _admin_acp_sessions_service.get_acp_session_store()
-    rec = await store.get_session(session_id)
+    rec = await store.get_session_metadata(session_id)
     if not rec:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="session_not_found")
     return ACPSessionUsageResponse(
@@ -162,7 +162,7 @@ async def admin_acp_session_usage(session_id: str) -> ACPSessionUsageResponse:
 async def admin_close_acp_session(session_id: str) -> dict[str, str]:
     """Force-close an ACP session (admin action)."""
     store = await _admin_acp_sessions_service.get_acp_session_store()
-    rec = await store.get_session(session_id)
+    rec = await store.get_session_metadata(session_id)
     if not rec:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="session_not_found")
     if rec.linked_run_id is not None:

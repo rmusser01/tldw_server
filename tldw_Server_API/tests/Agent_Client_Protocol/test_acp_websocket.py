@@ -1305,6 +1305,10 @@ class TestLinkedACPEndpointRouting:
                 return None
 
         class _LinkedSvc:
+            async def assert_linked_content_access(self, user_id, session_id):
+                if session_id != rec.session_id or int(user_id) != int(rec.user_id):
+                    raise LinkedACPError("session_not_found")
+
             async def prompt(self, user_id, session_id, generation, key, prompt):
                 calls.append((user_id, session_id, generation, key, prompt))
                 if key == "busy-key":
@@ -1698,6 +1702,10 @@ class TestLinkedACPEndpointRouting:
         stop_calls: list[tuple[int | None, str, int, str, str]] = []
 
         class _LinkedSvc:
+            async def assert_linked_content_access(self, user_id, session_id):
+                if session_id != rec.session_id or int(user_id) != int(rec.user_id):
+                    raise LinkedACPError("session_not_found")
+
             async def prompt(self, *args, **kwargs):
                 raise PermissionError("secret-revocation-detail")
 
@@ -1852,12 +1860,34 @@ class TestLinkedACPEndpointRouting:
         async def _get_other_store():
             return _OtherOwnerStore()
 
+        class _OtherOwnerLinkedSvc(_LinkedSvc):
+            async def assert_linked_content_access(self, user_id, session_id):
+                if session_id != rec_other.session_id or int(user_id) != int(rec_other.user_id):
+                    raise LinkedACPError("session_not_found")
+
         monkeypatch.setattr(acp_endpoints, "get_acp_session_store", _get_other_store)
-        with client_user_only.websocket_connect(STREAM, headers=AUTH) as ws:
-            assert ws.receive_json()["type"] == "connected"
-            ws.send_json({"type": "steer", "session_id": "test-session", "content": "pivot"})
-            assert ws.receive_json()["code"] == "session_not_found"
-            ws.send_json({"type": "redirect", "session_id": "test-session", "content": "abort"})
-            assert ws.receive_json()["code"] == "session_not_found"
-            ws.send_json({"type": "ask_user_response", "session_id": "test-session", "request_id": "ask-1"})
-            assert ws.receive_json()["code"] == "session_not_found"
+        monkeypatch.setattr(acp_endpoints, "get_acp_linked_session_service", lambda: _OtherOwnerLinkedSvc())
+        with pytest.raises(WebSocketDisconnect) as cross_ws:
+            with client_user_only.websocket_connect(STREAM, headers=AUTH):
+                pass
+        assert cross_ws.value.code == 4404
+
+        sent_frames: list[dict[str, Any]] = []
+
+        class _CaptureStream:
+            async def send_json(self, payload: dict[str, Any]) -> None:
+                sent_frames.append(payload)
+
+        for msg_payload in (
+            {"type": "steer", "session_id": "test-session", "content": "pivot"},
+            {"type": "redirect", "session_id": "test-session", "content": "abort"},
+            {"type": "ask_user_response", "session_id": "test-session", "request_id": "ask-1"},
+        ):
+            await acp_endpoints._handle_client_message(
+                mock_get_runner_client,
+                "test-session",
+                msg_payload,
+                _CaptureStream(),
+                user_id=1,
+            )
+            assert sent_frames[-1]["code"] == "session_not_found"

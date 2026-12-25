@@ -22,8 +22,11 @@ from tldw_Server_API.app.api.v1.endpoints.agent_client_protocol import (
     _acp_ws_subprotocol,
     _acp_ws_try_acquire_quota,
     _authenticate_ws,
+    _enforce_linked_content_access,
+    _extract_linked_http_error_code,
     _require_session_access,
     _resolve_acp_session_persona_id,
+    get_acp_session_store,
     get_runner_client,
 )
 from tldw_Server_API.app.core.Agent_Client_Protocol.event_bus import get_session_event_bus
@@ -64,8 +67,17 @@ async def acp_multiplex_ws(websocket: WebSocket) -> None:
     ) -> tuple[bool, str | None, dict[str, str | None] | None]:
         try:
             await _require_session_access(client, session_id=stream_id, user_id=int(user_id))
-        except HTTPException:
-            return False, "Unknown session or access denied", None
+            store = await get_acp_session_store()
+            await _enforce_linked_content_access(
+                int(user_id),
+                stream_id,
+                store=store,
+                allow_metadata_on_expired=False,
+            )
+        except HTTPException as exc:
+            if exc.status_code == 404:
+                return False, "Unknown session or access denied", None
+            return False, _extract_linked_http_error_code(exc), None
         except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS:
             logger.warning("Multiplex WS access check failed")
             return False, "Unable to authorize stream", None
@@ -88,12 +100,30 @@ async def acp_multiplex_ws(websocket: WebSocket) -> None:
         del stream_id
         _acp_ws_release_quota(quota_token)
 
+    async def _before_emit(stream_id: str) -> str | None:
+        try:
+            store = await get_acp_session_store()
+            await _enforce_linked_content_access(
+                int(user_id),
+                stream_id,
+                store=store,
+                allow_metadata_on_expired=False,
+            )
+            return None
+        except HTTPException as exc:
+            if exc.status_code == 404:
+                return "session_not_found"
+            return _extract_linked_http_error_code(exc)
+        except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS:
+            return "runtime_unavailable"
+
     manager = _manager.MultiplexManager(
         connection_id=connection_id,
         send_fn=websocket.send_text,
         get_bus_fn=get_session_event_bus,
         authorize_stream_fn=_authorize_stream,
         release_stream_fn=_release_stream,
+        before_emit=_before_emit,
     )
     manager.start()
 

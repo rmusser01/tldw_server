@@ -65,8 +65,95 @@ def enqueue_chat_macro_run_job(
     )
 
 
+def enqueue_chat_macro_acp_open_job(
+    *,
+    receipt_id: str,
+    run_id: str,
+    branch_id: str,
+    generation: int,
+    user_id: int,
+    job_key: str | None = None,
+    job_manager: JobManager | None = None,
+    priority: int = 5,
+) -> dict[str, Any]:
+    """Enqueue a receipt-bound Jobs record for reopening one retained ACP branch."""
+    from tldw_Server_API.app.core.Chat_Macros.acp_restore import (
+        CHAT_MACRO_ACP_OPEN_JOB_TYPE,
+        restore_job_key,
+    )
+
+    jm = job_manager or JobManager()
+    resolved_key = job_key or restore_job_key(receipt_id)
+    return jm.create_job(
+        domain=CHAT_MACROS_DOMAIN,
+        queue=chat_macro_jobs_queue(),
+        job_type=CHAT_MACRO_ACP_OPEN_JOB_TYPE,
+        payload={
+            "receipt_id": str(receipt_id),
+            "run_id": str(run_id),
+            "branch_id": str(branch_id),
+            "generation": int(generation),
+            "user_id": int(user_id),
+        },
+        owner_user_id=str(user_id),
+        priority=priority,
+        max_retries=2,
+        idempotency_key=resolved_key,
+    )
+
+
+def enqueue_chat_macro_acp_reconcile_job(
+    *,
+    receipt_id: str | None = None,
+    owner_user_id: str | None = None,
+    batch_limit: int | None = None,
+    stale_after_seconds: int = 60,
+    max_attempts: int = 3,
+    idempotency_key: str | None = None,
+    job_manager: JobManager | None = None,
+    priority: int = 7,
+) -> dict[str, Any]:
+    """Enqueue a bounded Jobs-backed reconciliation sweep or single-receipt check."""
+    from tldw_Server_API.app.core.Chat_Macros.acp_restore import CHAT_MACRO_ACP_RECONCILE_JOB_TYPE
+
+    jm = job_manager or JobManager()
+    payload: dict[str, Any] = {
+        "stale_after_seconds": int(stale_after_seconds),
+        "max_attempts": int(max_attempts),
+    }
+    if receipt_id is not None:
+        payload["receipt_id"] = str(receipt_id)
+    if batch_limit is not None:
+        payload["batch_limit"] = int(batch_limit)
+    return jm.create_job(
+        domain=CHAT_MACROS_DOMAIN,
+        queue=chat_macro_jobs_queue(),
+        job_type=CHAT_MACRO_ACP_RECONCILE_JOB_TYPE,
+        payload=payload,
+        owner_user_id=str(owner_user_id) if owner_user_id is not None else None,
+        priority=priority,
+        max_retries=max(1, int(max_attempts)),
+        idempotency_key=idempotency_key,
+    )
+
+
 async def handle_chat_macro_job(job: dict[str, Any]) -> dict[str, Any]:
-    """Execute one acquired chat macro job."""
+    """Execute one acquired chat macro job (run, ACP open, or ACP reconcile)."""
+    from tldw_Server_API.app.core.Chat_Macros.acp_restore import (
+        CHAT_MACRO_ACP_OPEN_JOB_TYPE,
+        CHAT_MACRO_ACP_RECONCILE_JOB_TYPE,
+        handle_chat_macro_acp_open_job,
+        handle_chat_macro_acp_reconcile_job,
+    )
+
+    job_domain = str(job.get("domain") or CHAT_MACROS_DOMAIN).strip()
+    job_type = str(job.get("job_type") or CHAT_MACROS_JOB_TYPE).strip()
+    if job_domain != CHAT_MACROS_DOMAIN:
+        raise ValueError("unsupported_chat_macro_job")
+    if job_type == CHAT_MACRO_ACP_OPEN_JOB_TYPE:
+        return await handle_chat_macro_acp_open_job(job)
+    if job_type == CHAT_MACRO_ACP_RECONCILE_JOB_TYPE:
+        return await handle_chat_macro_acp_reconcile_job(job)
 
     payload = _validated_payload(job)
     run_id = str(payload["macro_run_id"])
@@ -126,10 +213,12 @@ async def should_cancel_chat_macro_job(
         return False
 
     reason = str(current.get("cancellation_reason") or "requested")
-    payload = job.get("payload") or current.get("payload") or {}
-    run_id = str(payload.get("macro_run_id") or "").strip()
-    if run_id:
-        await _mark_macro_run_cancelled(run_id, payload=payload, repository=repository)
+    job_type = str(job.get("job_type") or current.get("job_type") or CHAT_MACROS_JOB_TYPE).strip()
+    if job_type == CHAT_MACROS_JOB_TYPE:
+        payload = job.get("payload") or current.get("payload") or {}
+        run_id = str(payload.get("macro_run_id") or "").strip()
+        if run_id:
+            await _mark_macro_run_cancelled(run_id, payload=payload, repository=repository)
 
     if current.get("cancel_requested_at"):
         try:
@@ -417,6 +506,8 @@ __all__ = [
     "ChatMacroLLMBranchRunner",
     "build_chat_macro_executor",
     "chat_macro_jobs_queue",
+    "enqueue_chat_macro_acp_open_job",
+    "enqueue_chat_macro_acp_reconcile_job",
     "enqueue_chat_macro_run_job",
     "handle_chat_macro_job",
     "post_chat_macro_final_output",

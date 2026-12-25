@@ -27,7 +27,7 @@ from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
 )
 from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
-_SCHEMA_VERSION = 21
+_SCHEMA_VERSION = 22
 _WEBHOOK_WINDOW_SECONDS = 60
 _WEBHOOK_RECEIPT_SECONDS = 300
 
@@ -277,6 +277,8 @@ CREATE TABLE IF NOT EXISTS acp_linked_operation_receipts (
     resources_destroyed INTEGER NOT NULL DEFAULT 0,
     not_created INTEGER NOT NULL DEFAULT 0,
     refs_reconciled INTEGER NOT NULL DEFAULT 0,
+    reconcile_attempts INTEGER NOT NULL DEFAULT 0,
+    reconcile_error_code TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     completed_at TEXT,
@@ -372,6 +374,10 @@ _ALLOWED_MIGRATION_COLUMNS = {
     },
     "permission_policies": {
         "conditions_json": "conditions_json TEXT",
+    },
+    "acp_linked_operation_receipts": {
+        "reconcile_attempts": "reconcile_attempts INTEGER NOT NULL DEFAULT 0",
+        "reconcile_error_code": "reconcile_error_code TEXT",
     },
 }
 
@@ -487,6 +493,36 @@ def _session_expired(
     return (now - last_active).total_seconds() >= ttl
 
 
+def _linked_retention_anchor_raw(
+    linked_conversation_activity_at: object,
+    created_at: object,
+) -> str:
+    """Return the immutable/turn-only retention anchor string, never mutable last_activity_at."""
+    if isinstance(linked_conversation_activity_at, str) and linked_conversation_activity_at.strip():
+        return linked_conversation_activity_at
+    if linked_conversation_activity_at is not None and not isinstance(linked_conversation_activity_at, str):
+        return str(linked_conversation_activity_at)
+    return str(created_at) if created_at is not None else ""
+
+
+def _linked_anchor_expired_seconds(
+    linked_conversation_activity_at: object,
+    created_at: object,
+    *,
+    now: datetime,
+    retention_seconds: int,
+) -> tuple[str, bool]:
+    """Evaluate linked expiry in seconds; negative retention disables age expiry only."""
+    anchor_str = _linked_retention_anchor_raw(linked_conversation_activity_at, created_at)
+    if retention_seconds < 0:
+        return anchor_str, False
+    anchor_dt = parse_iso_utc(anchor_str)
+    now_utc = now.replace(tzinfo=timezone.utc) if now.tzinfo is None else now.astimezone(timezone.utc)
+    if anchor_dt is None or anchor_dt + timedelta(seconds=retention_seconds) <= now_utc:
+        return anchor_str, True
+    return anchor_str, False
+
+
 def _linked_session_expired(
     created_at: str,
     linked_conversation_activity_at: str | None,
@@ -495,17 +531,19 @@ def _linked_session_expired(
     ttl: int,
     max_duration: int,
 ) -> bool:
-    """Check linked session expiry without letting inherited history expire a fresh reopen."""
+    """Check linked session expiry without anchoring on mutable last_activity_at."""
+    del last_activity_at
     created = parse_iso_utc(created_at)
     if created is None:
         return False
     now = datetime.fromisoformat(now_iso)
     if (now - created).total_seconds() >= max_duration:
         return True
-    if linked_conversation_activity_at is not None:
-        raw_activity = parse_iso_utc(linked_conversation_activity_at)
-    else:
-        raw_activity = parse_iso_utc(last_activity_at)
+    raw_activity = (
+        parse_iso_utc(linked_conversation_activity_at)
+        if isinstance(linked_conversation_activity_at, str) and linked_conversation_activity_at.strip()
+        else None
+    )
     idle_anchor = max(created, raw_activity) if raw_activity is not None else created
     return (now - idle_anchor).total_seconds() >= ttl
 
@@ -992,6 +1030,8 @@ class ACPSessionsDB:
                 _backfill_current_day(conn)
             if current_version < 21:
                 ACPSessionsDB._upgrade_schema_v21(conn)
+            if current_version < 22:
+                ACPSessionsDB._upgrade_schema_v22(conn)
 
     @staticmethod
     def _upgrade_schema_v16(conn: sqlite3.Connection) -> None:
@@ -1095,6 +1135,8 @@ class ACPSessionsDB:
                 resources_destroyed INTEGER NOT NULL DEFAULT 0,
                 not_created INTEGER NOT NULL DEFAULT 0,
                 refs_reconciled INTEGER NOT NULL DEFAULT 0,
+                reconcile_attempts INTEGER NOT NULL DEFAULT 0,
+                reconcile_error_code TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 completed_at TEXT,
@@ -1128,6 +1170,21 @@ class ACPSessionsDB:
                 ON sessions(user_id, linked_run_id, linked_branch_id)
                 WHERE linked_run_id IS NOT NULL;
             """,
+        )
+
+    @staticmethod
+    def _upgrade_schema_v22(conn: sqlite3.Connection) -> None:
+        _ensure_column(
+            conn,
+            "acp_linked_operation_receipts",
+            "reconcile_attempts",
+            "reconcile_attempts INTEGER NOT NULL DEFAULT 0",
+        )
+        _ensure_column(
+            conn,
+            "acp_linked_operation_receipts",
+            "reconcile_error_code",
+            "reconcile_error_code TEXT",
         )
 
     # ------------------------------------------------------------------
@@ -1234,6 +1291,267 @@ class ACPSessionsDB:
             )
         return self.get_session(session_id)  # type: ignore[return-value]
 
+    @contextmanager
+    def _immediate_transaction(self) -> Iterator[sqlite3.Connection]:
+        """Serialize with BEGIN IMMEDIATE when outermost, or nest via SAVEPOINT."""
+        conn = self._get_conn()
+        started = not conn.in_transaction
+        if started:
+            conn.execute("BEGIN IMMEDIATE")
+        else:
+            conn.execute("SAVEPOINT acp_session_operation")
+        try:
+            yield conn
+            if started:
+                conn.commit()
+            else:
+                conn.execute("RELEASE acp_session_operation")
+        except BaseException:
+            if conn.in_transaction:
+                if started:
+                    conn.rollback()
+                else:
+                    conn.execute("ROLLBACK TO acp_session_operation")
+                    conn.execute("RELEASE acp_session_operation")
+            raise
+
+    @staticmethod
+    def _has_macro_origin_in_conn(
+        conn: sqlite3.Connection,
+        session_id: str,
+        *,
+        max_nodes: int = 1024,
+    ) -> bool:
+        """Return True if session_id or any bounded ancestor carries durable macro origin."""
+        if not isinstance(session_id, str) or not session_id.strip():
+            return False
+        seen: set[str] = set()
+        pending: list[str] = [session_id]
+        visited = 0
+        while pending:
+            if visited >= max_nodes:
+                return True
+            current = pending.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            visited += 1
+            row = conn.execute(
+                """
+                SELECT linked_run_id, linked_root_session_id, forked_from, ancestry_chain_json
+                FROM sessions
+                WHERE session_id = ?
+                """,
+                (current,),
+            ).fetchone()
+            if row is None:
+                # Ancestor row may already be purged; check durable linked provenance tables.
+                receipt_hit = conn.execute(
+                    "SELECT 1 FROM acp_linked_operation_receipts WHERE session_id = ? LIMIT 1",
+                    (current,),
+                ).fetchone()
+                if receipt_hit is not None:
+                    return True
+                fence_hit = conn.execute(
+                    "SELECT 1 FROM acp_linked_branch_fences WHERE latest_session_id = ? OR root_session_id = ? LIMIT 1",
+                    (current, current),
+                ).fetchone()
+                if fence_hit is not None:
+                    return True
+                continue
+            if row["linked_run_id"] is not None or row["linked_root_session_id"] is not None:
+                return True
+            parent = row["forked_from"]
+            if isinstance(parent, str) and parent.strip() and parent not in seen:
+                pending.append(parent)
+            raw_chain = row["ancestry_chain_json"]
+            chain: Any = raw_chain
+            if isinstance(raw_chain, str):
+                try:
+                    chain = json.loads(raw_chain)
+                except (json.JSONDecodeError, TypeError):
+                    chain = None
+            if isinstance(chain, list):
+                for anc in chain:
+                    if isinstance(anc, str) and anc.strip() and anc not in seen:
+                        pending.append(anc)
+        return False
+
+    def has_macro_origin(self, session_id: str) -> bool:
+        """Return True when a session or its lineage originates from a chat macro run."""
+        if not isinstance(session_id, str) or not session_id.strip():
+            return False
+        return self._has_macro_origin_in_conn(self._get_conn(), session_id)
+
+    @staticmethod
+    def _resolve_macro_origin_branch_in_conn(
+        conn: sqlite3.Connection,
+        session_id: str,
+        *,
+        max_nodes: int = 1024,
+    ) -> tuple[int, str, str] | None:
+        """Walk macro lineage/provenance tables to recover (user_id, run_id, branch_id), if available."""
+        if not isinstance(session_id, str) or not session_id.strip():
+            return None
+        seen: set[str] = set()
+        pending: list[str] = [session_id]
+        visited = 0
+        while pending:
+            if visited >= max_nodes:
+                return None
+            current = pending.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            visited += 1
+            row = conn.execute(
+                """
+                SELECT user_id, linked_run_id, linked_branch_id, linked_root_session_id,
+                       forked_from, ancestry_chain_json
+                FROM sessions
+                WHERE session_id = ?
+                """,
+                (current,),
+            ).fetchone()
+            if row is None:
+                receipt_row = conn.execute(
+                    """
+                    SELECT user_id, run_id, branch_id
+                    FROM acp_linked_operation_receipts
+                    WHERE session_id = ?
+                    ORDER BY updated_at DESC
+                    LIMIT 1
+                    """,
+                    (current,),
+                ).fetchone()
+                if receipt_row is not None:
+                    return (int(receipt_row["user_id"]), str(receipt_row["run_id"]), str(receipt_row["branch_id"]))
+                fence_row = conn.execute(
+                    """
+                    SELECT user_id, run_id, branch_id
+                    FROM acp_linked_branch_fences
+                    WHERE latest_session_id = ? OR root_session_id = ?
+                    LIMIT 1
+                    """,
+                    (current, current),
+                ).fetchone()
+                if fence_row is not None:
+                    return (int(fence_row["user_id"]), str(fence_row["run_id"]), str(fence_row["branch_id"]))
+                continue
+            if row["linked_run_id"] is not None and row["linked_branch_id"] is not None:
+                return (int(row["user_id"]), str(row["linked_run_id"]), str(row["linked_branch_id"]))
+            root_id = row["linked_root_session_id"]
+            if isinstance(root_id, str) and root_id.strip() and root_id not in seen:
+                pending.append(root_id)
+            parent = row["forked_from"]
+            if isinstance(parent, str) and parent.strip() and parent not in seen:
+                pending.append(parent)
+            raw_chain = row["ancestry_chain_json"]
+            chain: Any = raw_chain
+            if isinstance(raw_chain, str):
+                try:
+                    chain = json.loads(raw_chain)
+                except (json.JSONDecodeError, TypeError):
+                    chain = None
+            if isinstance(chain, list):
+                for anc in chain:
+                    if isinstance(anc, str) and anc.strip() and anc not in seen:
+                        pending.append(anc)
+        return None
+
+    @classmethod
+    def _is_row_macro_expired(
+        cls,
+        conn: sqlite3.Connection,
+        row: sqlite3.Row,
+        *,
+        now: datetime,
+        retention_seconds: int,
+    ) -> bool:
+        """Return True when a row has macro origin and is marked or age-expired."""
+        sid = str(row["session_id"])
+        is_macro = row["linked_run_id"] is not None or cls._has_macro_origin_in_conn(conn, sid)
+        if not is_macro:
+            return False
+        if row["linked_history_status"] == "expired":
+            return True
+        _, expired = _linked_anchor_expired_seconds(
+            row["linked_conversation_activity_at"],
+            row["created_at"],
+            now=now,
+            retention_seconds=retention_seconds,
+        )
+        return expired
+
+    def read_session_with_messages(
+        self,
+        session_id: str,
+        *,
+        now: datetime,
+        retention_seconds: int,
+    ) -> tuple[dict[str, Any] | None, list[dict[str, Any]], bool]:
+        """Read session metadata and messages serialized against purge, suppressing expired linked content."""
+        with self._immediate_transaction() as conn:
+            row = conn.execute("SELECT * FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
+            if row is None:
+                return None, [], False
+            expired = self._is_row_macro_expired(conn, row, now=now, retention_seconds=retention_seconds)
+            data = self._row_to_dict(row)
+            if expired:
+                data["linked_history_status"] = "expired"
+                return data, [], True
+            msg_rows = conn.execute(
+                "SELECT role, content, timestamp, raw_data FROM session_messages "
+                "WHERE session_id = ? ORDER BY message_index",
+                (session_id,),
+            ).fetchall()
+            return data, [_message_dict(msg_row) for msg_row in msg_rows], False
+
+    def list_sessions_with_messages_guarded(
+        self,
+        session_ids: list[str],
+        *,
+        now: datetime,
+        retention_seconds: int,
+        chunk_size: int = 500,
+    ) -> tuple[dict[str, list[dict[str, Any]]], set[str]]:
+        """Batch-load messages serialized against purge while omitting expired macro-linked payloads."""
+        if not session_ids:
+            return {}, set()
+        grouped: dict[str, list[dict[str, Any]]] = {sid: [] for sid in session_ids}
+        expired_ids: set[str] = set()
+        unique_ids = list(grouped)
+        safe_chunk_size = max(1, int(chunk_size))
+        session_sql = """
+            SELECT session_id, created_at, linked_run_id, linked_conversation_activity_at, linked_history_status
+            FROM sessions
+            WHERE session_id IN (SELECT value FROM json_each(?))
+        """
+        msg_sql = """
+            SELECT session_id, role, content, timestamp, raw_data
+            FROM session_messages
+            WHERE session_id IN (SELECT value FROM json_each(?))
+            ORDER BY session_id, message_index
+        """
+        with self._immediate_transaction() as conn:
+            for start in range(0, len(unique_ids), safe_chunk_size):
+                chunk = unique_ids[start:start + safe_chunk_size]
+                allowed: list[str] = []
+                with closing(conn.execute(session_sql, (json.dumps(chunk),))) as sess_rows:
+                    for sess_row in sess_rows:
+                        sid = str(sess_row["session_id"])
+                        if self._is_row_macro_expired(conn, sess_row, now=now, retention_seconds=retention_seconds):
+                            expired_ids.add(sid)
+                        else:
+                            allowed.append(sid)
+                if not allowed:
+                    continue
+                with closing(conn.execute(msg_sql, (json.dumps(allowed),))) as msg_rows:
+                    for msg_row in msg_rows:
+                        message = _message_dict(msg_row)
+                        grouped[message.pop("session_id")].append(message)
+        return grouped, expired_ids
+
     def update_policy_snapshot_state(
         self,
         session_id: str,
@@ -1256,7 +1574,7 @@ class ACPSessionsDB:
                 policy_summary = ?,
                 policy_provenance_summary = ?,
                 policy_refresh_error = ?,
-                last_activity_at = ?
+                last_activity_at = CASE WHEN linked_run_id IS NULL THEN ? ELSE last_activity_at END
             WHERE session_id = ?
             """,
             (
@@ -1292,16 +1610,18 @@ class ACPSessionsDB:
         """Update the status of a session."""
         conn = self._get_conn()
         conn.execute(
-            "UPDATE sessions SET status = ?, last_activity_at = ? WHERE session_id = ?",
+            "UPDATE sessions SET status = ?, "
+            "last_activity_at = CASE WHEN linked_run_id IS NULL THEN ? ELSE last_activity_at END "
+            "WHERE session_id = ?",
             (status, _utcnow_iso(), session_id),
         )
         conn.commit()
 
     def update_activity(self, session_id: str) -> None:
-        """Touch the last_activity_at timestamp."""
+        """Touch the last_activity_at timestamp for ordinary unlinked sessions."""
         conn = self._get_conn()
         conn.execute(
-            "UPDATE sessions SET last_activity_at = ? WHERE session_id = ?",
+            "UPDATE sessions SET last_activity_at = ? WHERE session_id = ? AND linked_run_id IS NULL",
             (_utcnow_iso(), session_id),
         )
         conn.commit()
@@ -1315,10 +1635,12 @@ class ACPSessionsDB:
             )
 
     def clear_needs_bootstrap(self, session_id: str) -> None:
-        """Clear the needs_bootstrap flag and update activity timestamp."""
+        """Clear the needs_bootstrap flag and update activity timestamp for unlinked sessions."""
         conn = self._get_conn()
         conn.execute(
-            "UPDATE sessions SET needs_bootstrap = 0, last_activity_at = ? WHERE session_id = ?",
+            "UPDATE sessions SET needs_bootstrap = 0, "
+            "last_activity_at = CASE WHEN linked_run_id IS NULL THEN ? ELSE last_activity_at END "
+            "WHERE session_id = ?",
             (_utcnow_iso(), session_id),
         )
         conn.commit()
@@ -1795,7 +2117,7 @@ class ACPSessionsDB:
                     prompt_tokens = prompt_tokens + ?,
                     completion_tokens = completion_tokens + ?,
                     total_tokens = total_tokens + ?,
-                    last_activity_at = ?
+                    last_activity_at = CASE WHEN linked_run_id IS NULL THEN ? ELSE last_activity_at END
                 WHERE session_id = ?
                 """,
                 (prompt_tokens, completion_tokens, total, now, session_id),
@@ -1830,7 +2152,7 @@ class ACPSessionsDB:
             UPDATE sessions
             SET token_budget = ?,
                 auto_terminate_at_budget = ?,
-                last_activity_at = ?
+                last_activity_at = CASE WHEN linked_run_id IS NULL THEN ? ELSE last_activity_at END
             WHERE session_id = ?
             """,
             (
@@ -2082,7 +2404,18 @@ class ACPSessionsDB:
     ) -> Iterator[dict[str, Any] | None]:
         """Keep the child uncommitted while the caller loads its transcript and sets readiness."""
         now = _utcnow_iso()
-        with self._transaction() as conn:
+        with self._immediate_transaction() as conn:
+            source_row = conn.execute(
+                "SELECT user_id FROM sessions WHERE session_id = ?",
+                (source_session_id,),
+            ).fetchone()
+            if source_row is None or int(source_row["user_id"]) != int(user_id):
+                yield None
+                return
+            if self._has_macro_origin_in_conn(conn, source_session_id):
+                from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import LinkedACPError
+
+                raise LinkedACPError("linked_session_fork_unsupported")
             child = conn.execute(
                 """
                 INSERT INTO sessions (

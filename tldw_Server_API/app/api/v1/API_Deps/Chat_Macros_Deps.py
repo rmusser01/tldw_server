@@ -26,6 +26,15 @@ def try_get_acp_linked_store() -> ACPLinkedStore | None:
     return ACPLinkedStore(store.get_db())
 
 
+def try_get_acp_linked_session_service():
+    """Return the wired ACPLinkedSessionService, or None when ACP restore is unavailable."""
+    from tldw_Server_API.app.api.v1.endpoints.agent_client_protocol import (
+        get_acp_linked_session_service,
+    )
+
+    return get_acp_linked_session_service()
+
+
 async def get_chat_macros_service(
     principal: CurrentPrincipal,
     chacha_db: CharactersRAGDB = Depends(get_chacha_db_for_user),

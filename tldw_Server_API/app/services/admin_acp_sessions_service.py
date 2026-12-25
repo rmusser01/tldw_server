@@ -93,6 +93,9 @@ class SessionRecord:
     linked_run_id: str | None = None
     linked_branch_id: str | None = None
     linked_generation: int | None = None
+    linked_root_session_id: str | None = None
+    linked_conversation_activity_at: str | None = None
+    linked_history_status: str | None = None
     linked_stop_intent_at: str | None = None
     linked_stop_reason: str | None = None
 
@@ -149,6 +152,8 @@ class SessionRecord:
         d["messages"] = list(self.messages)
         d["cwd"] = self.cwd
         d["fork_lineage"] = fork_lineage or []
+        if self.linked_history_status is not None:
+            d["linked_history_status"] = self.linked_history_status
         return d
 
 
@@ -341,6 +346,11 @@ class ACPSessionStore:
         self._max_session_duration_seconds: int = 14400
         self._session_retention_days: int = 30
         self._audit_retention_days: int = 30
+        self._clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)
+
+    def _retention_seconds(self) -> int:
+        days = int(self._session_retention_days)
+        return days * 86400 if days >= 0 else -1
 
     async def _finish_cancelled(self, worker: asyncio.Task[Any], *, creates_session: bool) -> None:
         """Allow commit or rollback and retire any newly orphaned session."""
@@ -493,6 +503,9 @@ class ACPSessionStore:
             linked_run_id=d.get("linked_run_id"),
             linked_branch_id=d.get("linked_branch_id"),
             linked_generation=d.get("linked_generation"),
+            linked_root_session_id=d.get("linked_root_session_id"),
+            linked_conversation_activity_at=d.get("linked_conversation_activity_at"),
+            linked_history_status=d.get("linked_history_status"),
             linked_stop_intent_at=d.get("linked_stop_intent_at"),
             linked_stop_reason=d.get("linked_stop_reason"),
         )
@@ -686,7 +699,7 @@ class ACPSessionStore:
         )
         if not updated:
             return None
-        return self._read_session(session_id, include_messages=True)
+        return self._read_session(session_id, include_messages=False)
 
     @_storage_worker()
     def check_and_enforce_budget(self, session_id: str) -> bool:
@@ -773,12 +786,21 @@ class ACPSessionStore:
         return self._read_session(session_id, include_messages=True)
 
     def _read_session(self, session_id: str, *, include_messages: bool) -> SessionRecord | None:
-        d = self._db.get_session(session_id)
+        if not include_messages:
+            d = self._db.get_session(session_id)
+            if d is None:
+                return None
+            return self._dict_to_record(d)
+        d, db_messages, is_expired = self._db.read_session_with_messages(
+            session_id,
+            now=self._clock(),
+            retention_seconds=self._retention_seconds(),
+        )
         if d is None:
             return None
-        if not include_messages:
-            return self._dict_to_record(d)
-        db_messages = self._db.get_messages(session_id)
+        if is_expired:
+            d["linked_history_status"] = "expired"
+            return self._dict_to_record(d, [])
         messages = self._db_messages_to_record_messages(db_messages)
         return self._dict_to_record(d, messages)
 
@@ -801,11 +823,24 @@ class ACPSessionStore:
         session_id: str,
         prompt: list[dict[str, Any]],
     ) -> tuple[list[dict[str, Any]], bool]:
-        d = self._db.get_session(session_id)
-        if d is None or not d.get("needs_bootstrap"):
+        d, db_messages, is_expired = self._db.read_session_with_messages(
+            session_id,
+            now=self._clock(),
+            retention_seconds=self._retention_seconds(),
+        )
+        if d is None:
             return copy.deepcopy(prompt), False
+        if is_expired:
+            from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import LinkedACPError
 
-        db_messages = self._db.get_messages(session_id)
+            raise LinkedACPError("history_expired")
+        if not d.get("needs_bootstrap"):
+            return copy.deepcopy(prompt), False
+        if d.get("linked_history_status") == "unavailable" and self._db.has_macro_origin(session_id):
+            from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import LinkedACPError
+
+            raise LinkedACPError("history_not_restorable")
+
         messages = self._db_messages_to_record_messages(db_messages)
 
         if not _messages_bootstrap_ready(messages):
@@ -886,18 +921,26 @@ class ACPSessionStore:
             if offset >= total:
                 break
 
-        messages_by_id = self._db.get_messages_for_sessions([
-            str(row["session_id"]) for row in rows_in_range
-        ])
-        return [
-            self._dict_to_record(
-                row,
-                self._db_messages_to_record_messages(
-                    messages_by_id.get(str(row["session_id"]), []),
-                ),
-            )
-            for row in rows_in_range
-        ]
+        messages_by_id, expired_linked_ids = self._db.list_sessions_with_messages_guarded(
+            [str(row["session_id"]) for row in rows_in_range],
+            now=self._clock(),
+            retention_seconds=self._retention_seconds(),
+        )
+        records: list[SessionRecord] = []
+        for row in rows_in_range:
+            sid = str(row["session_id"])
+            if sid in expired_linked_ids:
+                sanitized_row = dict(row)
+                sanitized_row["linked_history_status"] = "expired"
+                records.append(self._dict_to_record(sanitized_row, []))
+            else:
+                records.append(
+                    self._dict_to_record(
+                        row,
+                        self._db_messages_to_record_messages(messages_by_id.get(sid, [])),
+                    )
+                )
+        return records
 
     @_storage_worker()
     def get_agent_usage_stats(self, *, range_days: int = 7) -> list[dict[str, Any]]:
@@ -952,6 +995,13 @@ class ACPSessionStore:
         name: str | None = None,
     ) -> SessionRecord | None:
         """Fork a session, copying messages up to message_index."""
+        meta = self._db.get_session(source_session_id)
+        if meta is None or int(meta["user_id"]) != int(user_id):
+            return None
+        if self._db.has_macro_origin(source_session_id):
+            from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import LinkedACPError
+
+            raise LinkedACPError("linked_session_fork_unsupported")
         with self._db.fork_session_transaction(
             source_session_id, new_session_id, message_index, user_id, name,
         ) as child:

@@ -23,7 +23,11 @@ from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import (
     replay_or_conflict,
     validate_restorable_messages,
 )
-from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
+from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import (
+    ACPSessionsDB,
+    _linked_anchor_expired_seconds,
+    _linked_retention_anchor_raw,
+)
 from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
 _VALID_OPERATION_KINDS = frozenset({"create", "prompt", "reopen", "stop"})
@@ -104,6 +108,7 @@ class ACPLinkedStore:
 
     @staticmethod
     def _row_to_receipt(row: sqlite3.Row, *, history_revision: int = 0) -> OperationReceipt:
+        row_keys = set(row.keys())
         return OperationReceipt(
             receipt_id=row["receipt_id"],
             branch=BranchRef(
@@ -129,6 +134,12 @@ class ACPLinkedStore:
             resources_destroyed=bool(row["resources_destroyed"]),
             not_created=bool(row["not_created"]),
             refs_reconciled=bool(row["refs_reconciled"]),
+            reconcile_attempts=(
+                int(row["reconcile_attempts"])
+                if "reconcile_attempts" in row_keys and row["reconcile_attempts"] is not None
+                else 0
+            ),
+            reconcile_error_code=row["reconcile_error_code"] if "reconcile_error_code" in row_keys else None,
             created_at=row["created_at"],
             updated_at=row["updated_at"],
             completed_at=row["completed_at"],
@@ -246,6 +257,174 @@ class ACPLinkedStore:
         if row is None:
             return None
         return self._row_to_receipt(row, history_revision=self._history_revision_for_row(conn, row))
+
+    def list_branch_operations(
+        self,
+        branch: BranchRef,
+        *,
+        generation: int | None = None,
+        limit: int = 20,
+    ) -> list[OperationReceipt]:
+        """List recent operation receipts for one branch, optionally filtered by generation."""
+        validated = _validate_branch(branch)
+        if generation is not None:
+            _validate_non_negative_int(generation)
+        if not _is_exact_int(limit):
+            raise ValueError("limit must be an exact integer")
+        if limit <= 0:
+            return []
+        bounded_limit = min(limit, 200)
+        conn = self._db._get_conn()
+        if generation is not None:
+            rows = conn.execute(
+                """
+                SELECT *
+                FROM acp_linked_operation_receipts
+                WHERE user_id = ? AND run_id = ? AND branch_id = ? AND generation = ?
+                ORDER BY CASE
+                    WHEN state = 'recovery_required' THEN 0
+                    WHEN state = 'pending' THEN 1
+                    WHEN kind IN ('create', 'reopen', 'stop') THEN 2
+                    ELSE 3
+                END ASC,
+                updated_at DESC,
+                receipt_id DESC
+                LIMIT ?
+                """,
+                (validated.user_id, validated.run_id, validated.branch_id, generation, bounded_limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT *
+                FROM acp_linked_operation_receipts
+                WHERE user_id = ? AND run_id = ? AND branch_id = ?
+                ORDER BY CASE
+                    WHEN state = 'recovery_required' THEN 0
+                    WHEN state = 'pending' THEN 1
+                    WHEN kind IN ('create', 'reopen', 'stop') THEN 2
+                    ELSE 3
+                END ASC,
+                generation DESC,
+                updated_at DESC,
+                receipt_id DESC
+                LIMIT ?
+                """,
+                (validated.user_id, validated.run_id, validated.branch_id, bounded_limit),
+            ).fetchall()
+        return [self._row_to_receipt(row, history_revision=self._history_revision_for_row(conn, row)) for row in rows]
+
+    def list_stale_operations(
+        self,
+        *,
+        before: datetime,
+        kinds: tuple[str, ...] = ("create", "reopen", "stop", "prompt"),
+        limit: int = 50,
+        max_attempts: int | None = None,
+    ) -> list[OperationReceipt]:
+        """Return bounded pending/recovery_required receipts eligible for reconciliation."""
+        if not _is_exact_int(limit):
+            raise ValueError("limit must be an exact integer")
+        if max_attempts is not None and (not _is_exact_int(max_attempts) or max_attempts < 1):
+            raise ValueError("max_attempts must be a positive exact integer")
+        if limit <= 0 or not kinds:
+            return []
+        validated_kinds = tuple(k for k in kinds if isinstance(k, str) and k in _VALID_OPERATION_KINDS)
+        if not validated_kinds:
+            return []
+        cutoff_iso = _normalize_utc(before).isoformat()
+        bounded_limit = min(limit, 500)
+        placeholders = ", ".join("?" for _ in validated_kinds)
+        attempt_clause = ""
+        params: list[Any] = [*validated_kinds, cutoff_iso]
+        if max_attempts is not None:
+            attempt_clause = " AND reconcile_attempts < ?"
+            params.append(max_attempts)
+        params.append(bounded_limit)
+        conn = self._db._get_conn()
+        rows = conn.execute(
+            f"""
+            SELECT *
+            FROM acp_linked_operation_receipts
+            WHERE state IN ('pending', 'recovery_required')
+              AND NOT (kind = 'prompt' AND state = 'recovery_required')
+              AND kind IN ({placeholders})
+              AND updated_at <= ?{attempt_clause}
+            ORDER BY updated_at ASC, receipt_id ASC
+            LIMIT ?
+            """,  # nosec B608
+            tuple(params),
+        ).fetchall()
+        return [self._row_to_receipt(row, history_revision=self._history_revision_for_row(conn, row)) for row in rows]
+
+    def record_reconcile_attempt(
+        self,
+        receipt_id: str,
+        *,
+        error_code: str | None = None,
+        now: datetime | None = None,
+    ) -> OperationReceipt:
+        """Increment durable per-receipt reconciliation attempt count with a sanitized error code."""
+        validated_receipt_id = _validate_identifier(receipt_id)
+        sanitized_code: str | None = None
+        if isinstance(error_code, str) and error_code.strip():
+            sanitized_code = error_code.strip()[:_MAX_IDENTIFIER_LENGTH]
+        now_iso = _normalize_utc(now).isoformat() if now is not None else _utcnow_iso()
+        with self._write_tx() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE acp_linked_operation_receipts
+                SET reconcile_attempts = reconcile_attempts + 1,
+                    reconcile_error_code = ?,
+                    updated_at = ?
+                WHERE receipt_id = ?
+                """,
+                (sanitized_code, now_iso, validated_receipt_id),
+            )
+            if cursor.rowcount != 1:
+                raise LinkedACPError("operation_not_found")
+            row = conn.execute(
+                "SELECT * FROM acp_linked_operation_receipts WHERE receipt_id = ?",
+                (validated_receipt_id,),
+            ).fetchone()
+            assert row is not None  # nosec B101
+            return self._row_to_receipt(row, history_revision=self._history_revision_for_row(conn, row))
+
+    def list_unreconciled_stopped_generations(self, *, limit: int = 50) -> list[tuple[BranchRef, int]]:
+        """List verified-stopped branch generations that still hold refs_reconciled = 0 receipts."""
+        if not _is_exact_int(limit):
+            raise ValueError("limit must be an exact integer")
+        if limit <= 0:
+            return []
+        bounded_limit = min(limit, 500)
+        conn = self._db._get_conn()
+        rows = conn.execute(
+            """
+            SELECT user_id, run_id, branch_id, generation
+            FROM acp_linked_operation_receipts
+            WHERE generation >= 1
+            GROUP BY user_id, run_id, branch_id, generation
+            HAVING SUM(CASE WHEN refs_reconciled = 0 THEN 1 ELSE 0 END) > 0
+               AND SUM(CASE WHEN state = 'pending' THEN 1 ELSE 0 END) = 0
+               AND SUM(CASE WHEN kind IN ('create', 'reopen', 'stop') THEN 1 ELSE 0 END) > 0
+               AND SUM(CASE
+                   WHEN kind IN ('create', 'reopen', 'stop')
+                        AND (
+                            state != 'completed'
+                            OR runtime_state != 'stopped'
+                            OR (not_created = 0 AND NOT (runtime_stopped = 1 AND resources_destroyed = 1))
+                        )
+                   THEN 1 ELSE 0
+               END) = 0
+            ORDER BY MAX(updated_at) ASC, user_id ASC, run_id ASC, branch_id ASC, generation ASC
+            LIMIT ?
+            """,
+            (bounded_limit,),
+        ).fetchall()
+        return [
+            (BranchRef(user_id=int(r["user_id"]), run_id=str(r["run_id"]), branch_id=str(r["branch_id"])), int(r["generation"]))
+            for r in rows
+        ]
 
     def claim_operation(
         self,
@@ -1981,10 +2160,10 @@ class ACPLinkedStore:
             candidates = conn.execute(
                 """
                 SELECT session_id, user_id, status, linked_run_id, linked_branch_id, linked_generation,
-                       linked_teardown_verified, linked_conversation_activity_at, last_activity_at, created_at
+                       linked_teardown_verified, linked_conversation_activity_at, created_at
                 FROM sessions
                 WHERE linked_run_id IS NOT NULL
-                ORDER BY COALESCE(linked_conversation_activity_at, last_activity_at, created_at) ASC,
+                ORDER BY COALESCE(NULLIF(TRIM(linked_conversation_activity_at), ''), created_at) ASC,
                          session_id ASC
                 """
             ).fetchall()
@@ -1996,7 +2175,7 @@ class ACPLinkedStore:
                     if cutoff is None:
                         continue
                     anchor = parse_iso_utc(
-                        sess["linked_conversation_activity_at"] or sess["last_activity_at"] or sess["created_at"]
+                        _linked_retention_anchor_raw(sess["linked_conversation_activity_at"], sess["created_at"])
                     )
                     if anchor is None or anchor > cutoff:
                         continue
@@ -2296,22 +2475,59 @@ class ACPLinkedStore:
         return "background"
 
     @staticmethod
+    def _check_history_not_expired_seconds(
+        row: sqlite3.Row | dict[str, Any],
+        *,
+        now: datetime,
+        retention_seconds: int,
+    ) -> str:
+        """Return the inherited activity anchor or raise history_expired when past retention."""
+        anchor_str, expired = _linked_anchor_expired_seconds(
+            row["linked_conversation_activity_at"],
+            row["created_at"],
+            now=now,
+            retention_seconds=retention_seconds,
+        )
+        if expired:
+            raise LinkedACPError("history_expired")
+        return anchor_str
+
+    @classmethod
     def _check_history_not_expired(
+        cls,
         row: sqlite3.Row | dict[str, Any],
         *,
         now: datetime,
         retention_days: int,
     ) -> str:
-        """Return the inherited activity anchor or raise history_expired when past retention."""
-        anchor_raw = row["linked_conversation_activity_at"] or row["last_activity_at"] or row["created_at"]
-        anchor_str = str(anchor_raw) if anchor_raw is not None else ""
-        if retention_days < 0:
-            return anchor_str
-        anchor_dt = parse_iso_utc(anchor_str)
-        cutoff = _normalize_utc(now) - timedelta(days=retention_days)
-        if anchor_dt is None or anchor_dt <= cutoff:
-            raise LinkedACPError("history_expired")
-        return anchor_str
+        """Return the inherited activity anchor or raise history_expired when past retention_days."""
+        retention_seconds = retention_days * 86400 if retention_days >= 0 else -1
+        return cls._check_history_not_expired_seconds(row, now=now, retention_seconds=retention_seconds)
+
+    def has_macro_origin(self, session_id: str) -> bool:
+        """Return True when session_id or any ancestor in its lineage originates from a macro run."""
+        if not isinstance(session_id, str) or not session_id.strip():
+            return False
+        conn = self._db._get_conn()
+        return ACPSessionsDB._has_macro_origin_in_conn(conn, session_id)
+
+    def resolve_macro_origin_branch(self, session_id: str) -> BranchRef | None:
+        """Recover the durable BranchRef for a macro-origin session or descendant, if available."""
+        if not isinstance(session_id, str) or not session_id.strip():
+            return None
+        conn = self._db._get_conn()
+        found = ACPSessionsDB._resolve_macro_origin_branch_in_conn(conn, session_id)
+        if found is None:
+            return None
+        user_id, run_id, branch_id = found
+        return BranchRef(user_id=user_id, run_id=run_id, branch_id=branch_id)
+
+    def get_session_owner_id(self, session_id: str) -> int | None:
+        """Return the durable owner user_id for session_id, or None when absent."""
+        validated_session_id = _validate_identifier(session_id)
+        conn = self._db._get_conn()
+        row = conn.execute("SELECT user_id FROM sessions WHERE session_id = ?", (validated_session_id,)).fetchone()
+        return int(row["user_id"]) if row is not None else None
 
     def get_linked_session(self, session_id: str) -> dict[str, Any] | None:
         """Return a linked ACP session dict with parsed bool/mode fields, or None if unlinked/missing."""
@@ -2401,6 +2617,17 @@ class ACPLinkedStore:
             WHERE o.generation = ?
               AND o.kind IN ('stop', 'create', 'reopen')
               AND (
+                  o.state IN ('pending', 'recovery_required')
+                  OR o.kind = 'stop'
+                  OR o.runtime_state != 'active'
+                  OR EXISTS (
+                      SELECT 1
+                      FROM sessions s2
+                      WHERE s2.session_id = ?
+                        AND s2.linked_stop_intent_at IS NOT NULL
+                  )
+              )
+              AND (
                   o.session_id = ?
                   OR (
                       o.session_id IS NULL
@@ -2420,7 +2647,7 @@ class ACPLinkedStore:
                      o.updated_at DESC
             LIMIT 1
             """,
-            (validated_generation, validated_session_id, validated_session_id),
+            (validated_generation, validated_session_id, validated_session_id, validated_session_id),
         ).fetchone()
         return str(row["receipt_id"]) if row is not None else None
 
@@ -2866,6 +3093,43 @@ class ACPLinkedStore:
             data["linked_mode"] = mode
             return data
 
+    def read_authorized_history(
+        self,
+        user_id: int,
+        session_id: str,
+        now: datetime,
+        retention_seconds: int,
+    ) -> list[dict[str, str]]:
+        """Read sanitized history serialized against purge, enforcing owner and expiry only."""
+        validated_user_id = _validate_non_negative_int(user_id)
+        validated_session_id = _validate_identifier(session_id)
+        if not _is_exact_int(retention_seconds):
+            raise ValueError("retention_seconds must be an exact integer")
+        with self._write_tx() as conn:
+            sess = conn.execute(
+                "SELECT * FROM sessions WHERE session_id = ? AND user_id = ?",
+                (validated_session_id, validated_user_id),
+            ).fetchone()
+            if sess is None:
+                raise LinkedACPError("session_not_found")
+            is_macro_linked = sess["linked_run_id"] is not None or ACPSessionsDB._has_macro_origin_in_conn(
+                conn, validated_session_id
+            )
+            if is_macro_linked:
+                if sess["linked_history_status"] == "expired":
+                    raise LinkedACPError("history_expired")
+                self._check_history_not_expired_seconds(sess, now=now, retention_seconds=retention_seconds)
+            rows = conn.execute(
+                """
+                SELECT role, content
+                FROM session_messages
+                WHERE session_id = ?
+                ORDER BY message_index ASC
+                """,
+                (validated_session_id,),
+            ).fetchall()
+            return [{"role": str(r["role"]), "content": str(r["content"])} for r in rows]
+
     def read_linked_messages(
         self,
         user_id: int,
@@ -2882,6 +3146,7 @@ class ACPLinkedStore:
         validated_exclude = _validate_identifier(exclude_receipt_id) if exclude_receipt_id is not None else None
         if not _is_exact_int(retention_days):
             raise ValueError("retention_days must be an exact integer")
+        retention_seconds = retention_days * 86400 if retention_days >= 0 else -1
         with self._write_tx() as conn:
             sess = conn.execute(
                 "SELECT * FROM sessions WHERE session_id = ? AND linked_run_id IS NOT NULL AND user_id = ?",
@@ -2899,7 +3164,7 @@ class ACPLinkedStore:
             if sess["linked_history_status"] != "saved" and not can_bootstrap_none:
                 raise LinkedACPError("history_not_restorable")
             self._ensure_no_unsettled_prompt_receipts(conn, sess, exclude_receipt_id=validated_exclude)
-            self._check_history_not_expired(sess, now=now, retention_days=retention_days)
+            self._check_history_not_expired_seconds(sess, now=now, retention_seconds=retention_seconds)
             rows = conn.execute(
                 """
                 SELECT role, content, raw_data

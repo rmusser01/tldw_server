@@ -31,9 +31,19 @@ _LINKED_ACP_ERROR_CODES = frozenset(
         "runtime_capacity_exceeded",
         "stop_evidence_mismatch",
         "invalid_operation_claim",
+        "session_not_found",
         "linked_session_fork_unsupported",
         "history_not_restorable",
         "history_expired",
+        "job_correlation_mismatch",
+        "branch_not_found",
+        "operation_closed_refresh_required",
+        "macro_run_not_terminal",
+        "branch_not_retained",
+        "stale_branch_precondition",
+        "context_budget_exceeded",
+        "permission_denied",
+        "policy_unavailable",
     }
 )
 
@@ -107,6 +117,8 @@ class OperationReceipt(_StrictContract):
     resources_destroyed: bool = False
     not_created: bool = False
     refs_reconciled: bool = False
+    reconcile_attempts: _NonNegativeInt = 0
+    reconcile_error_code: _NonBlankIdentifier | None = None
     created_at: str | None = None
     updated_at: str | None = None
     completed_at: str | None = None

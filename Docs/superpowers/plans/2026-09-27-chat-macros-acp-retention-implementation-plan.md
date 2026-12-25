@@ -102,7 +102,7 @@ Keep route changes as thin delegates to the focused service.
 | 1: Real Runtime Feasibility | 1-2 | One actual pinned profile proves isolation, cross-process control, bootstrap/capture/barrier and child-only teardown | Complete (Stage 1 proof passed on pinned Linux arm64 Landlock candidate; Stage 2 not started) |
 | 2: Durable Lifecycle And Capacity | 3-4 | Migrations, fences, receipts, finite storage/runtime reservations and safe GC survive races/restarts | Complete (Tasks 3 and 4 passed; Stage 3 not started) |
 | 3: Prompt Capture And Macro Execution | 5-6 | Linked ingress is idempotent; ACP attempts genuinely execute and finalize without unsafe retries | Complete (Tasks 5 and 6 passed; Stage 4 not started) |
-| 4: Governed Restore And Reads | 7-8 | Reopen converges; auth/expiry guards all linked content; generic forks deny | Not Started |
+| 4: Governed Restore And Reads | 7-8 | Reopen converges; auth/expiry guards all linked content; generic forks deny | Complete (Tasks 7 and 8 passed; Stage 5 not started) |
 | 5: UI And Release Verification | 9-10 | Server-backed multi-cycle continuation, fault/security/contract/browser checks pass | Not Started |
 
 Update stage status incrementally. Stage 1 is a stop/review gate: zero eligible
@@ -822,7 +822,7 @@ and admin/health loaders and enforces generic fork denial.
 **Goal:** Fresh on-demand restore converges without auth/expiry gaps.
 **Tests:** Scoped Job correlation, lost admission, stale generation after GC,
 read/purge/bootstrap expiry, current config/policy and multi-cycle continuation.
-**Status:** Not Started
+**Status:** Complete (Task 7 and Task 8 passed; Stage 5 not started).
 
 ### Task 7: Jobs-Backed Restore, Status And Reconciliation
 
@@ -850,7 +850,7 @@ read/purge/bootstrap expiry, current config/policy and multi-cycle continuation.
   `/api/v1/acp/sessions/{session_id}/prompt-operations/{key}` requires generation
   query and current owner/scope authorization. WS/worker reuse the same service.
 
-- [ ] **Step 1: Add red Job correlation/concurrent-open tests.**
+- [x] **Step 1: Add red Job correlation/concurrent-open tests.**
 
 ```python
 def test_job_key_is_receipt_derived_not_raw_client_key():
@@ -861,14 +861,14 @@ Test two owners sharing raw key, active/archive lookup and mismatch for every ow
 receipt/branch/generation/domain/queue/type field. Test lost enqueue acknowledgement,
 temporarily absent lookup, proven rollback, failed create and ready replay after close.
 
-- [ ] **Step 2: Run red restore/API/governance slices.**
+- [x] **Step 2: Run red restore/API/governance slices.**
 
 ```bash
 source .venv/bin/activate
 python -m pytest tldw_Server_API/tests/Chat_Macros/unit/test_acp_restore_jobs.py tldw_Server_API/tests/Chat_Macros/integration/test_acp_restore_api.py tldw_Server_API/tests/Resource_Governance/test_auth_route_map_coverage.py -q
 ```
 
-- [ ] **Step 3: Implement receipt-bound enqueue, current auth and copy/publish.**
+- [x] **Step 3: Implement receipt-bound enqueue, current auth and copy/publish.**
 
 ```python
 def restore_job_key(receipt_id: str) -> str:
@@ -898,14 +898,14 @@ new key, never stale ID. Response mapping: 200 ready, 202 pending, 404 absent/no
 403 current scope revoked, 409 typed lifecycle/input conflict, 429/503 admission.
 Status polling never dispatches. Rebuild current policy, not saved credentials/grants.
 
-- [ ] **Step 4: Green crash/GC/repeated continuation tests.**
+- [x] **Step 4: Green crash/GC/repeated continuation tests.**
 
 Crash after claim/enqueue/create/copy/head projection; reconcile one identity.
 Test stale generation after receipt GC and failed creates consuming generation.
 Continue/close/reopen multiple cycles preserves latest turns/root lineage, immutable
 output, and cleanup after owner/run deletion without history read or replacement.
 
-- [ ] **Step 5: Security/contract checks and commit.**
+- [x] **Step 5: Security/contract checks and commit.**
 
 Commit: `feat(chat-macros): add governed Jobs-backed ACP restore (TASK-13379)`.
 Regenerate schemas using Task 9 commands with each public API change, not stale.
@@ -932,7 +932,7 @@ Regenerate schemas using Task 9 commands with each public API change, not stale.
 - Sync service `assert_generic_fork_supported(session_id: str) -> None` and
   store `has_macro_origin(session_id: str) -> bool`.
 
-- [ ] **Step 1: Add red expired-bootstrap/metadata-anchor/fork tests.**
+- [x] **Step 1: Add red expired-bootstrap/metadata-anchor/fork tests.**
 
 ```python
 def test_linked_generic_fork_denies_before_allocation(
@@ -949,14 +949,14 @@ before first prompt; detail/events/artifacts/SSE replay/live updates/admin-healt
 loaders expose no expired raw content even pre-purge. Policy/budget/close/metadata
 touches do not advance anchor; genuinely captured turns do.
 
-- [ ] **Step 2: Run red read/fork/health suites.**
+- [x] **Step 2: Run red read/fork/health suites.**
 
 ```bash
 source .venv/bin/activate
 python -m pytest tldw_Server_API/tests/Agent_Client_Protocol/test_acp_linked_history_access.py tldw_Server_API/tests/Agent_Client_Protocol/test_acp_fork_lineage.py tldw_Server_API/tests/Agent_Client_Protocol/test_acp_health_routes.py -q
 ```
 
-- [ ] **Step 3: Implement shared read-time guard and pre-allocation fork denial.**
+- [x] **Step 3: Implement shared read-time guard and pre-allocation fork denial.**
 
 ```python
 def assert_generic_fork_supported(self, session_id):
@@ -976,16 +976,58 @@ does not replace them globally. Reject linked generic forks before copy/create;
 unlinked forks unchanged. Purged ancestors cannot cause unrelated fallback. No
 checkpoint/filesystem restore or descendant registry.
 
-- [ ] **Step 4: Green read/purge races and ordinary ACP compatibility.**
+- [x] **Step 4: Green read/purge races and ordinary ACP compatibility.**
 
 Run unlinked prompt/fork/WS/bootstrap/history tests alongside linked tests. Mixed
 admin/health batches must exclude expired linked payload without losing ordinary
 authorized records or sanctioned sanitized lifecycle metadata.
 
-- [ ] **Step 5: Scoped lint/Bandit and commit.**
+- [x] **Step 5: Scoped lint/Bandit and commit.**
 
 Commit: `fix(acp): enforce linked history expiry across reads (TASK-13379)`.
 Checkpoint Stage 4 only after new ingress policy coverage and all content guards pass.
+
+Stage 4 completion verification (2026-12-22): Landed on branch
+`feat/chat-macros-acp-stage4` stacked on Stage 3 draft PR #5972 (`718a9271295`,
+commits `a9366bc98c7`, `d35cbfd4c58`, `11c02429f74`, `b0568567244`,
+`77e4869e0d3`, `9a3a5a3106d`). Task 7 implemented `core/Chat_Macros/acp_restore.py`
+(`restore_job_key`, strict `validate_restore_job`, `open_acp_branch`,
+`handle_chat_macro_acp_open_job`, bounded durable `handle_chat_macro_acp_reconcile_job`
+with `ACP_Sessions_DB` v21->v22 `reconcile_attempts`/`reconcile_error_code`,
+sanitized `project_branch_lifecycle`), `ChatMacroRepository.get_branch` /
+`sync_acp_branch_projection` / `advance_acp_head` enhancements, `jobs.py`
+3-type dispatch & `should_cancel_chat_macro_job` branching, `POST /api/v1/chat/macros/runs/{run_id}/branches/{branch_id}/open-acp`
+with `TokenScopeGuard` + fail-closed `chat_macros.open_acp` Resource Governor
+policy & `privilege_catalog.yaml` registration, `GET /api/v1/acp/sessions/{session_id}/prompt-operations/{key}?generation=N`,
+and regenerated `apps/packages/api-types/openapi.fingerprint.json` & `paths.d.ts`.
+Task 8 implemented serialized `ACPLinkedStore.read_authorized_history` &
+`has_macro_origin` / `resolve_macro_origin_branch`, eliminated all `last_activity_at`
+linked-expiry fallbacks and metadata-touch retention extensions, added
+`ACPLinkedSessionService.assert_linked_content_access` & `assert_generic_fork_supported`,
+enforced pre-purge expiry & scope guards across ACP REST detail/events/artifacts/diagnostics/updates/plan,
+SSE (`SSEConsumer.before_emit`), WS (`/stream` + `/acp/multiplex` per-frame `before_emit`),
+admin/health loaders, and `agent_orchestration._enrich_task_runs`, and enforced
+pre-allocation `409 linked_session_fork_unsupported` generic fork denial while
+preserving ordinary unlinked ACP routes 100%. Independent Task 7, Task 8, and
+whole-branch Stage 4 Gemini Carbon High reviews + scoped re-reviews all signed
+off clean (`0` Critical, `0` Important, `0` Minor). Verified with fresh Python
+3.12 runs (`875 passed` across Chat Macros unit/property/API/restore/proof, ACP
+linked/fork/health/persisted/DB/WS/storage, RG route-map/policy consistency,
+Privilege Catalog, OpenAPI contract artifacts, and executor structure pins;
+`281 passed` across Multiplex & `Agent_Orchestration`; `263 passed` across
+unsandboxed socket ACP proof suites; `3 passed, 0 skipped` on live PostgreSQL
+v110->v111 & SQLite v104->v105 macro parity; `117 passed` on `static_lint_suite.py`;
+`rg_route_map_lint.py`, `guard_python_suppressions_and_todos.py`, `ruff` (53 files)
+& `mypy` (31 files) `0` new findings, project-venv Bandit without `-ll` `0` new
+findings, zero raw SQL outside `DB_Management/` & `Chat_Macros/repository.py`,
+`git diff --check` clean).
+ADR check: no new ADR required; governed by [ADR-136](../../ADR/136-chat-macros-acp-history-only-restore.md).
+Stage 5 handoff: build UI continuation & lifecycle controls in `apps/packages/ui/`
+against `POST /api/v1/chat/macros/runs/{run_id}/branches/{branch_id}/open-acp`,
+`GET /api/v1/chat/macros/runs/{run_id}` sanitized branch lifecycle fields, and
+`GET /api/v1/acp/sessions/{session_id}/prompt-operations/{key}?generation=N`;
+note OpenAPI contract artifacts live at `apps/packages/api-types/openapi.fingerprint.json`
+and `apps/packages/api-types/paths.d.ts` (replacing the retired `apps/tldw-frontend/lib/api/openapi.fingerprint.json` path).
 
 ## Stage 5: UI And Release Verification
 

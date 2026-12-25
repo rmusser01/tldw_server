@@ -163,6 +163,19 @@ class ChatMacroRunRecordResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class ChatMacroBranchActiveOperationSummary(BaseModel):
+    """Sanitized status of the active or most recent linked ACP operation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    operation_id: str
+    kind: Literal["create", "prompt", "reopen", "stop"]
+    state: Literal["pending", "completed", "recovery_required"]
+    runtime_state: Literal["not_created", "creating", "active", "stopping", "stopped", "unknown"]
+    generation: int = Field(ge=0)
+    updated_at: str | None = None
+
+
 class ChatMacroBranchSummary(BaseModel):
     """Public status and output for one macro branch."""
 
@@ -179,6 +192,61 @@ class ChatMacroBranchSummary(BaseModel):
     created_at: str | None = None
     started_at: str | None = None
     finished_at: str | None = None
+    execution_strategy: str | None = None
+    fallback_reason: str | None = None
+    retention_intent: bool | None = None
+    retention_source: str | None = None
+    acp_child_session_id: str | None = None
+    acp_root_session_id: str | None = None
+    acp_latest_session_id: str | None = None
+    acp_generation: int = Field(default=0, ge=0)
+    acp_history_revision: int = Field(default=0, ge=0)
+    acp_history_status: Literal["none", "saved", "expired", "unavailable"] = "none"
+    acp_runtime_status: Literal["not_created", "creating", "active", "stopping", "stopped", "unknown"] = "not_created"
+    acp_history_expires_at: str | None = None
+    acp_active_receipt_id: str | None = None
+    acp_cleanup_receipt_id: str | None = None
+    lifecycle_state: Literal["saved", "active", "expired", "cleanup_pending", "recovery_required", "none"] = "none"
+    replay_eligible: bool = False
+    permitted_actions: list[str] = Field(default_factory=list)
+    restore_boundary: Literal["history_only"] | None = None
+    active_operation: ChatMacroBranchActiveOperationSummary | None = None
+
+
+class ChatMacroOpenACPBranchRequest(BaseModel):
+    """Request to open or converge a retained macro branch in an interactive ACP session."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    idempotency_key: str = Field(min_length=1, max_length=128)
+    expected_generation: int = Field(ge=0)
+    expected_history_revision: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _validate_idempotency_key(self) -> ChatMacroOpenACPBranchRequest:
+        if (
+            self.idempotency_key != self.idempotency_key.strip()
+            or not self.idempotency_key
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in self.idempotency_key)
+        ):
+            raise ValueError("idempotency_key must be non-empty without leading/trailing whitespace or control characters")
+        return self
+
+
+class ChatMacroOpenACPBranchResponse(BaseModel):
+    """Ready or pending response for a governed ACP branch restore operation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["ready", "pending"]
+    operation_id: str
+    run_id: str
+    branch_id: str
+    session_id: str | None = None
+    generation: int = Field(ge=1)
+    history_revision: int = Field(ge=0)
+    poll_url: str
+    restore_boundary: Literal["history_only"] = "history_only"
 
 
 class ChatMacroRunDetailResponse(BaseModel):
