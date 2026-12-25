@@ -3,13 +3,23 @@
 Scans a directory tree to find candidate workspaces (git repos,
 Node.js/Python/Rust/Go projects) and extracts git metadata.
 """
+
 from __future__ import annotations
 
 import asyncio
 import os
+from contextlib import suppress
 from dataclasses import dataclass, field
+from itertools import batched
 from pathlib import Path
 from typing import Any
+from weakref import WeakValueDictionary
+
+# All discovery and health requests on a worker share this child budget.
+_GIT_CHILD_LIMIT = 8
+_GIT_TIMEOUT_SECONDS = 10
+_GIT_OUTPUT_LIMIT = 64 * 1024
+_git_slots: WeakValueDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = WeakValueDictionary()
 
 
 # Markers that identify a project root
@@ -25,6 +35,7 @@ DEFAULT_MARKERS: list[str] = [
 @dataclass
 class DiscoveredWorkspace:
     """A candidate workspace found by directory scanning."""
+
     root_path: str
     name: str
     workspace_type: str = "discovered"
@@ -49,21 +60,50 @@ class DiscoveredWorkspace:
         }
 
 
+async def _read_git_output(stream: asyncio.StreamReader, *, status: bool) -> str | None:
+    """Drain the pipe, retaining only a dirty marker or bounded metadata."""
+    output = bytearray()
+    while chunk := await stream.read(_GIT_OUTPUT_LIMIT):
+        if status:
+            output = bytearray(b"1")
+        elif len(output) <= _GIT_OUTPUT_LIMIT:
+            output.extend(chunk)
+    if len(output) > _GIT_OUTPUT_LIMIT:
+        return None
+    return output.decode(errors="replace").strip()
+
+
 async def _run_git_command(cwd: str, *args: str) -> str | None:
-    """Run a git command and return stdout, or None on failure."""
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            "git", *args,
-            cwd=cwd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=10)
-        if proc.returncode == 0:
-            return stdout.decode().strip()
-    except (asyncio.TimeoutError, FileNotFoundError, OSError):
-        pass
-    return None
+    """Return metadata or a status marker, reserving a slot until the child exits."""
+    slots = _git_slots.setdefault(asyncio.get_running_loop(), asyncio.Semaphore(_GIT_CHILD_LIMIT))
+    async with slots:
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "git",
+                *args,
+                cwd=cwd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            waiter = asyncio.create_task(proc.wait())
+            try:
+                async with asyncio.timeout(_GIT_TIMEOUT_SECONDS):
+                    if proc.stdout is None:
+                        raise OSError("Git stdout unavailable")
+                    output = await _read_git_output(proc.stdout, status=args[0] == "status")
+                    return output if await asyncio.shield(waiter) == 0 else None
+            except BaseException:
+                # A paused stdout pipe can prevent wait() from completing after kill.
+                if proc.returncode is None:
+                    with suppress(ProcessLookupError):
+                        proc.kill()
+                if proc.stdout is not None:
+                    with suppress(OSError):
+                        await _read_git_output(proc.stdout, status=True)
+                await waiter
+                raise
+        except OSError:
+            return None
 
 
 async def _extract_git_metadata(
@@ -94,9 +134,6 @@ async def _extract_git_metadata(
         result["git_default_branch"] = default_branch.split("/", 1)[-1] if "/" in default_branch else default_branch
     if isinstance(porcelain, str):
         result["git_is_dirty"] = len(porcelain) > 0
-    elif porcelain is None:
-        # Command succeeded with empty output → clean
-        result["git_is_dirty"] = False
 
     return result
 
@@ -132,29 +169,29 @@ class WorkspaceDiscoveryService:
 
         # Collect candidates synchronously (filesystem I/O is fast for listing)
         candidates = await asyncio.to_thread(
-            self._scan_tree, base, markers, max_depth,
+            self._scan_tree,
+            base,
+            markers,
+            max_depth,
         )
 
-        # Extract git metadata concurrently
+        # Bound pending work as well as active children for large directory trees.
         results: list[DiscoveredWorkspace] = []
-        git_tasks = []
-        for path, found_markers in candidates:
-            has_git = ".git" in found_markers
-            git_tasks.append(
-                _extract_git_metadata(str(path)) if has_git else _noop_git()
+        for batch in batched(candidates, _GIT_CHILD_LIMIT):
+            git_results = await asyncio.gather(
+                *(_extract_git_metadata(str(path)) if ".git" in found else _noop_git() for path, found in batch)
             )
-
-        git_results = await asyncio.gather(*git_tasks)
-
-        for (path, found_markers), git_meta in zip(candidates, git_results):
-            path_str = str(path)
-            results.append(DiscoveredWorkspace(
-                root_path=path_str,
-                name=path.name,
-                markers=sorted(found_markers),
-                already_registered=path_str in registered,
-                **git_meta,
-            ))
+            for (path, found_markers), git_meta in zip(batch, git_results):
+                path_str = str(path)
+                results.append(
+                    DiscoveredWorkspace(
+                        root_path=path_str,
+                        name=path.name,
+                        markers=sorted(found_markers),
+                        already_registered=path_str in registered,
+                        **git_meta,
+                    )
+                )
 
         results.sort(key=lambda w: w.root_path)
         return results
@@ -181,10 +218,7 @@ class WorkspaceDiscoveryService:
                 continue
 
             # Skip hidden directories (except .git which is a marker)
-            dirnames[:] = [
-                d for d in dirnames
-                if not d.startswith(".") or d in markers
-            ]
+            dirnames[:] = [d for d in dirnames if not d.startswith(".") or d in markers]
 
             # Check for markers
             all_entries = set(dirnames) | set(filenames)

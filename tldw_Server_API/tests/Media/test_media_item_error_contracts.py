@@ -75,17 +75,16 @@ async def test_delete_media_item_uses_sanitized_conflict_message(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_update_media_keywords_returns_not_found_for_missing_media(monkeypatch):
-    class _MissingMediaDb:
-        def update_keywords_for_media(self, *, media_id: int, keywords: list[str]):
-            raise InputError(f"Cannot update keywords: Media ID {media_id} not found or deleted.")
+    def missing(db, media_id, keywords, *, mode):
+        raise InputError(f"Cannot update keywords: Media ID {media_id} not found or deleted.")
 
-    monkeypatch.setattr("tldw_Server_API.app.core.DB_Management.media_db.api.fetch_keywords_for_media", lambda *args, **kwargs: ["alpha"])
+    monkeypatch.setattr("tldw_Server_API.app.core.DB_Management.media_db.api.patch_keywords_for_media", missing)
 
     with pytest.raises(HTTPException) as exc_info:
         await item_mod.update_media_keywords(
             payload=MediaKeywordsUpdateRequest(mode="set", keywords=["beta"]),
             media_id=42,
-            db=_MissingMediaDb(),
+            db=object(),
             _current_user=SimpleNamespace(id="user-1"),
         )
 
@@ -98,7 +97,7 @@ async def test_update_media_keywords_returns_stable_500_for_unexpected_errors(mo
     def _explode(*args, **kwargs):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr("tldw_Server_API.app.core.DB_Management.media_db.api.fetch_keywords_for_media", _explode)
+    monkeypatch.setattr("tldw_Server_API.app.core.DB_Management.media_db.api.patch_keywords_for_media", _explode)
 
     with pytest.raises(HTTPException) as exc_info:
         await item_mod.update_media_keywords(

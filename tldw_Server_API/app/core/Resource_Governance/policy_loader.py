@@ -274,11 +274,7 @@ class PolicyStoreProtocol(Protocol):
 
 
 def db_policy_loader(store: PolicyStoreProtocol, reload: PolicyReloadConfig | None = None) -> PolicyLoader:
-    try:
-        from tldw_Server_API.app.core.config import rg_repo_root  # type: ignore
-    except Exception:
-        rg_repo_root = None  # type: ignore
-    base = rg_repo_root() if rg_repo_root else Path(__file__).resolve().parents[4]
-    cfg_path = base / "Config_Files" / "resource_governor_policies.yaml"
-    # path is required by constructor but unused when store is provided
-    return PolicyLoader(str(cfg_path), reload or PolicyReloadConfig(), store=store)
+    """Use the configured file for route mappings and the DB for policy values."""
+    from tldw_Server_API.app.core.config import rg_policy_path
+
+    return PolicyLoader(rg_policy_path(), reload or PolicyReloadConfig(), store=store)

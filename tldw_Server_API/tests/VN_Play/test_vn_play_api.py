@@ -1,7 +1,7 @@
 import asyncio
 import json
 from collections.abc import Generator, Iterator
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from fastapi import FastAPI
@@ -10,7 +10,6 @@ from pydantic import ValidationError
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
-from tldw_Server_API.app.api.v1.endpoints import vn_play as vn_play_endpoint
 from tldw_Server_API.app.api.v1.endpoints.vn_play import (
     _service as vn_play_service_dependency,
     router as vn_play_router,
@@ -39,7 +38,11 @@ from tldw_Server_API.app.core.VN_Play.adapters import (
 )
 from tldw_Server_API.app.core.VN_Play.constants import MODE_SCRIPTED_STORY
 from tldw_Server_API.app.core.VN_Play.models import TurnResult
-from tldw_Server_API.app.core.VN_Play.service import VNPlayService, VNPlayTurnContext
+from tldw_Server_API.app.core.VN_Play.service import (
+    DeterministicVNPlayTurnAdapter,
+    VNPlayService,
+    VNPlayTurnContext,
+)
 from tldw_Server_API.app.core.VN_Scripts.service import VNScriptService
 from tldw_Server_API.app.core.Visual_Identities.service import VisualIdentityResolvedAsset
 
@@ -73,7 +76,7 @@ def ready_pack_id() -> int:
 
 
 @pytest.fixture
-def client(chacha_db: CharactersRAGDB) -> Iterator[TestClient]:
+def registered_client(chacha_db: CharactersRAGDB) -> Iterator[TestClient]:
     app = FastAPI()
     app.include_router(vn_play_router, prefix="/api/v1")
 
@@ -88,6 +91,20 @@ def client(chacha_db: CharactersRAGDB) -> Iterator[TestClient]:
 
     with TestClient(app) as test_client:
         yield test_client
+
+
+@pytest.fixture
+def client(registered_client: TestClient, chacha_db: CharactersRAGDB) -> TestClient:
+    """Keep the branch and checkpoint smoke tests explicitly deterministic."""
+
+    def smoke_service() -> VNPlayService:
+        service = vn_play_service_dependency(db=chacha_db, current_user=User(id=42, username="user-42"))
+        service.adapter = DeterministicVNPlayTurnAdapter()
+        return service
+
+    app = cast(FastAPI, registered_client.app)
+    app.dependency_overrides[vn_play_service_dependency] = smoke_service
+    return registered_client
 
 
 @pytest.fixture
@@ -163,6 +180,7 @@ def _publish_script_version(
     owner_user_id: int,
     pack_id: int,
     title: str = "Archive Door Script",
+    audio_refs: dict[str, dict[str, Any]] | None = None,
     program: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     service = VNScriptService(chacha_db, owner_user_id=owner_user_id)
@@ -193,6 +211,7 @@ def _publish_script_version(
         int(script["id"]),
         draft_revision=int(draft["revision"]) + 1,
         label="v1",
+        audio_refs=audio_refs,
         idempotency_key=f"publish-{script['id']}",
         acknowledgements=["character_safety_missing"],
     )
@@ -657,6 +676,82 @@ def test_create_session_endpoint_returns_scene_state(
     body = response.json()
     assert body["mode"] == "freeform"
     assert body["scene_state"]["scene_version"] == 0
+
+
+@pytest.mark.parametrize("mode", ["freeform", "story"])
+def test_registered_turn_persists_provider_result(
+    registered_client: TestClient, character_id: int, vn_transport: Any, mode: str
+) -> None:
+    client = registered_client
+    settings = {"provider": "openai", "model": "gpt-4.1-mini"} if mode == "story" else {}
+    session = client.post(
+        "/api/v1/vn-play/sessions",
+        json={
+            "mode": mode,
+            "title": "Archive",
+            "primary_character_id": character_id,
+            "vn_asset_pack_id": 10,
+            "settings": settings,
+        },
+    ).json()
+    path = f"/api/v1/vn-play/sessions/{session['id']}"
+    choices = [{"id": "open", "text": "Enter"}, {"id": "wait", "text": "Wait"}]
+    answer: dict[str, Any] = {"narration": "A hidden door appears."}
+    turn: dict[str, Any] = {"client_scene_version": 0, "idempotency_key": "first"}
+    if mode == "story":
+        answer["choices"] = choices
+        endpoint = "story/start"
+    else:
+        turn["input_text"] = "Look around"
+        endpoint = "turn"
+    vn_transport.replies.append(answer)
+    response = client.post(f"{path}/{endpoint}", json=turn)
+
+    assert response.status_code == 200, response.text
+    events = client.get(f"{path}/events").json()
+    model = next(event for event in events if event["event_type"] == "model_turn")
+    assert model["event_payload"]["narrative_text"] == "A hidden door appears."
+    assert vn_transport.owners == [42]
+    assert vn_transport.payloads[0]["model"] == settings.get("model", "gpt-4o-mini")
+    if mode == "story":
+        assert response.json()["current_scene"]["visible_choices"] == choices
+        vn_transport.replies.append({"narration": "You step inside.", "choices": choices})
+        selected = client.post(
+            f"{path}/turn",
+            json={"client_scene_version": 1, "choice_id": "open", "idempotency_key": "enter"},
+        )
+        assert selected.status_code == 200, selected.text
+        assert selected.json()["current_scene"]["active_branch_node_id"] is not None
+        assert vn_transport.owners == [42, 42]
+
+
+def test_registered_turn_provider_failure_can_be_retried(
+    registered_client: TestClient, character_id: int, vn_transport: Any
+) -> None:
+    client = registered_client
+    session = client.post(
+        "/api/v1/vn-play/sessions",
+        json={"mode": "freeform", "title": "Archive", "primary_character_id": character_id, "vn_asset_pack_id": 10},
+    ).json()
+    path = f"/api/v1/vn-play/sessions/{session['id']}"
+    vn_transport.replies.extend([503, {"narration": "The library opens."}])
+    response = client.post(
+        f"{path}/turn",
+        json={"input_text": "Look around", "client_scene_version": 0, "idempotency_key": "first"},
+    )
+    assert response.status_code == 502
+    assert response.json()["detail"]["code"] == "model_failed"
+    assert response.json()["detail"]["retryable"] is True
+    failed = client.get(path).json()
+    assert failed["scene_version"] == 0
+    assert failed["active_turn_request_id"] is None
+    retried = client.post(f"{path}/retry-last-turn", json={"client_scene_version": 0, "idempotency_key": "retry"})
+    assert retried.status_code == 200, retried.text
+    events = client.get(f"{path}/events").json()
+    assert [e["event_payload"]["narrative_text"] for e in events if e["event_type"] == "model_turn"] == [
+        "The library opens."
+    ]
+    assert sum(e["event_type"] == "user_turn" for e in events) == 1
 
 
 def test_story_choice_turn_returns_branch_state(
@@ -1658,6 +1753,166 @@ def test_scripted_story_session_rejects_request_metadata_mismatch(
     assert character_mismatch.json()["detail"]["code"] == "script_primary_character_mismatch"
     assert rating_mismatch.status_code == 400
     assert rating_mismatch.json()["detail"]["code"] == "script_content_rating_mismatch"
+
+
+@pytest.mark.parametrize("revoked", [False, True])
+def test_published_script_cues_survive_replay_and_restore(
+    client: TestClient,
+    chacha_db: CharactersRAGDB,
+    monkeypatch: pytest.MonkeyPatch,
+    revoked: bool,
+) -> None:
+    from tldw_Server_API.app.core.VN_Play.state import derive_scene_state
+    from tldw_Server_API.app.services import storage_quota_service
+
+    character, pack, background, sprite = _create_visual_pack(chacha_db)
+    repo = VNAssetPacksRepository.initialized(chacha_db)
+    cg_slot = repo.create_slot(pack_id=pack, asset_type="cg", slot_key="cg.page", labels={})
+    cg = repo.create_item(
+        pack_id=pack,
+        slot_id=int(cg_slot["id"]),
+        generated_file_id=2003,
+        mime_type="image/png",
+        review_status="approved",
+    )
+    track = {"generated_file_id": 705, "mime_type": "audio/ogg", "owner_user_id": 42}
+    program = {
+        "schema_version": "vn_script_program.v1",
+        "entry_label": "start",
+        "primary_asset_pack_id": pack,
+        "variables": {},
+        "media_refs": {"theme": {"generated_file_id": 705}},
+        "labels": {
+            "start": [
+                {"op": "set_background", "slot_key": "background.library"},
+                {"op": "show_sprite", "slot_key": "sprite.happy"},
+                {"op": "play_bgm", "media_ref": "theme"},
+                {"op": "narrate", "text": "A page turns."},
+                {"op": "play_sfx", "media_ref": "theme"},
+                {"op": "voice_cue", "media_ref": "theme"},
+                {"op": "say", "speaker": "Guide", "text": "Ready?"},
+                {
+                    "op": "choice",
+                    "id": "question",
+                    "choices": [
+                        {"id": "leave", "text": "Leave", "target": "leave"},
+                        {"id": "stay", "text": "Stay", "target": "stay"},
+                    ],
+                },
+            ],
+            "leave": [
+                {"op": "hide_sprite"},
+                {"op": "show_sprite", "slot_key": "sprite.happy"},
+                {"op": "clear_visuals"},
+                {"op": "stop_bgm"},
+                {"op": "end"},
+            ],
+            "stay": [
+                {"op": "hide_sprite", "slot_key": "sprite.happy"},
+                {"op": "show_cg", "slot_key": "cg.page"},
+                {"op": "end"},
+            ],
+        },
+    }
+    published = _publish_script_version(
+        chacha_db, owner_user_id=42, pack_id=pack, program=program, audio_refs={"theme": track}
+    )
+    created = client.post(
+        "/api/v1/vn-play/sessions",
+        json={
+            "mode": "scripted_story",
+            "title": "Paper",
+            "primary_character_id": character,
+            "vn_asset_pack_id": pack,
+            "script_id": published["script_id"],
+            "script_version_id": published["version_id"],
+            "acknowledgements": ["character_safety_missing"],
+        },
+    )
+    assert created.status_code == 201, created.text
+    session_id = created.json()["id"]
+    url = f"/api/v1/vn-play/sessions/{session_id}"
+    reads: list[list[int]] = []
+
+    class Files:
+        async def get_generated_files_repo(self) -> "Files":
+            return self
+
+        async def get_files_by_ids(self, ids: list[int]) -> list[dict[str, Any]]:
+            reads.append(ids)
+            return [{"id": 705, "user_id": 99 if revoked else 42, "mime_type": "audio/ogg"}]
+
+    async def storage() -> Files:
+        return Files()
+
+    monkeypatch.setattr(storage_quota_service, "get_storage_service", storage)
+    if revoked:
+        VNAssetPackService(chacha_db, owner_user_id=42).review_item(
+            background, VNAssetReviewRequest(review_status="rejected")
+        )
+
+    def action(path: str, version: int, **extra: Any) -> dict[str, Any]:
+        response = client.post(
+            f"{url}/{path}",
+            json={"client_scene_version": version, "idempotency_key": f"cue-{version}", **extra},
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    first = action("script/advance", 0)
+    scene = first["current_scene"]
+    assert [item["item_id"] for item in scene["active_sprites"]] == [sprite]
+    assert first["script_state"]["waiting_choice"]["id"] == "question"
+    assert reads == [[705]]
+    if revoked:
+        assert scene["current_background_item_id"] is None
+        assert scene["current_bgm"] is None
+        assert [warning["code"] for warning in first["warnings"]] == [
+            "visual_directive_rejected",
+            "audio_directive_rejected",
+            "audio_directive_rejected",
+            "audio_directive_rejected",
+        ]
+        assert "705" not in json.dumps([e["event_payload"].get("directive") for e in first["events"]])
+        return
+
+    assert scene["background"]["item_id"] == background
+    assert scene["current_bgm"] == {"media_ref": "theme", "generated_file_id": 705}
+    audio = [
+        event["event_payload"]["directive"]
+        for event in first["events"]
+        if event["event_type"] == "audio_directive_applied"
+    ]
+    assert [cue["op"] for cue in audio] == ["play_bgm", "play_sfx", "voice_cue"]
+    assert [cue["dialogue_index"] for cue in audio] == [0, 1, 1]
+    turns = [e for e in first["events"] if e["event_type"] == "model_turn"]
+    assert len(turns) == 1
+    assert [line["text"] for line in turns[0]["event_payload"]["dialogue"]] == ["A page turns.", "Ready?"]
+    assert action("script/advance", 0)["events"] == first["events"]
+    checkpoint = client.post(f"{url}/checkpoint", json={"label": "Question"}).json()
+    left = action("script/choices/leave", 1)
+    after_hide = derive_scene_state(first["events"] + left["events"][:2])
+    assert after_hide.active_sprite_items == []
+    assert after_hide.current_background_item_id == background
+    assert left["current_scene"]["current_bgm"] is None
+    assert left["current_scene"]["current_background_item_id"] is None
+    assert left["current_scene"]["active_sprite_items"] == []
+    assert left["script_state"]["ended"] is True
+    for version in (2, 4):
+        restored = action("restore", version, checkpoint_id=checkpoint["id"])["current_scene"]
+        assert restored["current_bgm"] == scene["current_bgm"]
+        assert restored["active_sprite_items"] == scene["active_sprite_items"]
+        stayed = action("script/choices/stay", version + 1)["current_scene"]
+        assert stayed["active_sprite_items"] == []
+        assert stayed["background"]["item_id"] == cg["id"]
+        assert stayed["current_bgm"] == scene["current_bgm"]
+    events = VNPlayRepository.initialized(chacha_db).list_events(session_id)
+    replay = derive_scene_state(events)
+    assert replay.current_bgm == scene["current_bgm"]
+    assert replay.current_background_item_id == cg["id"]
+    assert replay.active_sprite_items == []
+    assert sum(e["event_type"] == "audio_directive_applied" for e in events) == 4
+    assert reads == [[705]]
 
 
 def test_scripted_story_runtime_starts_and_advances_visible_choice(
@@ -2805,3 +3060,87 @@ def test_delete_session_endpoint_soft_deletes(
 
     assert response.status_code == 204
     assert client.get(f"/api/v1/vn-play/sessions/{session_id}").status_code == 404
+
+
+@pytest.mark.parametrize("points", [1, 100])
+def test_vn_history_pages_fetch_only_displayed_revisions(chacha_db, monkeypatch, points):
+    """History must bound both generation and profile reads, even for many points."""
+    from tldw_Server_API.app.core.DB_Management import VNPlay_DB
+
+    client, service, sid, _ = _scripted_generation_api_client(chacha_db, program={})
+    repo = service.repo
+    revisions = []
+    for owner in (42, 43):
+        session = (
+            sid
+            if owner == 42
+            else repo.create_session(
+                owner_user_id=owner,
+                mode=MODE_SCRIPTED_STORY,
+                title="Other",
+                primary_character_id=2,
+                vn_asset_pack_id=10,
+            )["id"]
+        )
+        for point in range(points if owner == 42 else 1):
+            profile = _generation_profile_snapshot(chacha_db)
+            ids = {"session_id": session, "owner_user_id": owner}
+            generation = repo.get_or_create_generation(
+                **ids,
+                generation_point_key=f"point-{point}",
+                output_schema="narrative_dialogue",
+                generation_profile_key=f"profile-{point}",
+                generation_profile_snapshot_id=profile["id"],
+            )
+            for n in range(23 if point == 0 and owner == 42 else 1):
+                request = repo.create_generation_request(
+                    **ids, generation_id=generation["id"], request_kind="automatic", client_scene_version=0
+                )
+                revision = repo.create_generation_revision(
+                    **ids,
+                    generation_id=generation["id"],
+                    generation_request_id=request["id"],
+                    status="completed",
+                    output_schema="narrative_dialogue",
+                    public_output={"value": n},
+                    raw_output_debug={"private": "hidden"},
+                )
+                if owner == 42:
+                    revisions.append((revision["id"], generation["id"], profile["id"]))
+    root = f"/api/v1/vn-play/sessions/{sid}/script/generations"
+    assert client.get(f"{root}/{generation['id']}/revisions").status_code == 404
+    assert client.get(f"/api/v1/vn-play/sessions/{session}/script/generations").status_code == 404
+    queries, decoded = [], []
+    execute, decode = chacha_db.execute_query, VNPlay_DB._decode_generation_revision
+
+    def observe_query(sql, *args, **kwargs):
+        if any(table in sql.lower() for table in ("vn_play_generation", "vn_profile_snapshots")):
+            queries.append(sql)
+        return execute(sql, *args, **kwargs)
+
+    def observe_decode(row):
+        decoded.append(row["id"])
+        return decode(row)
+
+    monkeypatch.setattr(chacha_db, "execute_query", observe_query)
+    monkeypatch.setattr(VNPlay_DB, "_decode_generation_revision", observe_decode)
+    for url, rows in [(root, revisions), (f"{root}/{revisions[0][1]}/revisions", revisions[:23])]:
+        for offset in (1, len(rows) - 2, len(rows), 10**24):
+            queries.clear()
+            decoded.clear()
+            response = client.get(url, params={"limit": 20, "offset": offset})
+            assert response.status_code == 200, response.text
+            body = response.json()
+            expected = rows[::-1][offset : offset + 20]
+            assert [
+                (item["id"], item["generation_id"], item["profile"]["snapshot_id"]) for item in body["items"]
+            ] == expected
+            assert "hidden" not in response.text
+            assert all(item["profile"]["moderation_required"] is False for item in body["items"])
+            assert body["total"] == len(rows)
+            assert body["has_more"] is (offset + 20 < len(rows))
+            assert body["next_offset"] == (offset + 20 if offset + 20 < len(rows) else None)
+            for key in ("total", "offset", "limit", "has_more", "next_offset"):
+                assert body[key] == body["pagination"][key]
+            assert decoded == [r[0] for r in expected]
+            assert len(queries) <= 4

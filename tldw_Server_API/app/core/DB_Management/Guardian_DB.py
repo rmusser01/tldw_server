@@ -17,10 +17,11 @@ Thread-safe with RLock + WAL mode. Foreign keys enabled.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -29,11 +30,13 @@ from typing import Any
 from uuid import uuid4
 
 from loguru import logger
+
 from tldw_Server_API.app.core.DB_Management.db_path_utils import ensure_trusted_database_parent_dir
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
     begin_immediate_if_needed,
     configure_sqlite_connection,
 )
+
 
 def _validate_regex_pattern(pattern: str) -> None:
     """Validate a regex pattern for ReDoS safety at creation time.
@@ -63,6 +66,46 @@ _GUARDIAN_NONCRITICAL_EXCEPTIONS = (
 )
 
 
+_HOUSEHOLD_INVITE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS guardian_household_member_invites (
+    id TEXT PRIMARY KEY,
+    household_draft_id TEXT NOT NULL,
+    member_draft_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'ready',
+    delivery_channel TEXT NOT NULL,
+    delivery_target TEXT,
+    invite_token TEXT NOT NULL,
+    resend_count INTEGER NOT NULL DEFAULT 0,
+    last_sent_at TEXT,
+    accepted_at TEXT,
+    expires_at TEXT,
+    revoked_at TEXT,
+    failure_reason TEXT,
+    metadata TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (household_draft_id) REFERENCES guardian_household_drafts(id) ON DELETE CASCADE,
+    FOREIGN KEY (member_draft_id) REFERENCES guardian_household_member_drafts(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_ghmi_household
+    ON guardian_household_member_invites(household_draft_id);
+CREATE INDEX IF NOT EXISTS idx_ghmi_member
+    ON guardian_household_member_invites(member_draft_id);
+CREATE INDEX IF NOT EXISTS idx_ghmi_status
+    ON guardian_household_member_invites(status);
+
+CREATE TABLE IF NOT EXISTS guardian_invite_registrations (
+    invite_id TEXT PRIMARY KEY REFERENCES guardian_household_member_invites(id) ON DELETE CASCADE,
+    member_id TEXT UNIQUE NOT NULL REFERENCES guardian_household_member_drafts(id) ON DELETE CASCADE,
+    identity_digest TEXT NOT NULL,
+    user_uuid TEXT UNIQUE NOT NULL,
+    attempt_id TEXT,
+    lease_until TEXT
+);
+"""
+
+
 def _utcnow_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -77,6 +120,36 @@ def _safe_get(row: Any, key: str, default: Any = None) -> Any:
         return row[key]
     except (IndexError, KeyError):
         return default
+
+
+class InviteConflict(ValueError):
+    """A different claimant or a terminal invite won a transition."""
+
+
+class InviteUnavailable(ValueError):
+    """The original token is no longer redeemable."""
+
+
+@dataclass(frozen=True)
+class InviteRegistration:
+    """The one account UUID and current attempt allowed to redeem an invite."""
+
+    invite_id: str
+    user_uuid: str
+    attempt_id: str
+    retry: bool
+
+
+def _invite_expired(expires_at: str | None) -> bool:
+    if expires_at is None:
+        return False
+    try:
+        expiry = datetime.fromisoformat(expires_at)
+        if expiry.tzinfo is None:
+            expiry = expiry.replace(tzinfo=timezone.utc)
+        return expiry <= datetime.fromisoformat(_utcnow_iso())
+    except (ValueError, TypeError, OverflowError):
+        return True
 
 
 # ── Data classes ─────────────────────────────────────────────
@@ -321,6 +394,7 @@ class GuardianDB:
             )
             self.db_path = str(resolved_db_path)
         self._lock = threading.RLock()
+        self._invite_conn: sqlite3.Connection | None = None
         self._ensure_schema()
         self._migrate_schema()
 
@@ -332,6 +406,30 @@ class GuardianDB:
         except _GUARDIAN_NONCRITICAL_EXCEPTIONS:
             pass
         return conn
+
+    @contextmanager
+    def _wizard_connection(self) -> Iterator[sqlite3.Connection]:
+        """Borrow the current invite transaction under the instance lock."""
+        if self._invite_conn is not None:
+            yield self._invite_conn
+        else:
+            with closing(self._connect()) as conn:
+                yield conn
+
+    @contextmanager
+    def household_invite_transaction(self) -> Iterator[sqlite3.Connection]:
+        """Serialize synchronous wizard changes, including all nested writes."""
+        with self._lock:
+            if self._invite_conn is not None:
+                yield self._invite_conn
+                return
+            with closing(self._connect()) as conn, conn:
+                begin_immediate_if_needed(conn)
+                self._invite_conn = conn
+                try:
+                    yield conn
+                finally:
+                    self._invite_conn = None
 
     def _ensure_schema(self) -> None:
         with self._lock:
@@ -562,34 +660,6 @@ class GuardianDB:
                         ON guardian_household_member_drafts(role);
                     CREATE INDEX IF NOT EXISTS idx_ghmd_user
                         ON guardian_household_member_drafts(user_id);
-                    CREATE TABLE IF NOT EXISTS guardian_household_member_invites (
-                        id TEXT PRIMARY KEY,
-                        household_draft_id TEXT NOT NULL,
-                        member_draft_id TEXT NOT NULL,
-                        status TEXT NOT NULL DEFAULT 'ready',
-                        delivery_channel TEXT NOT NULL,
-                        delivery_target TEXT,
-                        invite_token TEXT NOT NULL,
-                        resend_count INTEGER NOT NULL DEFAULT 0,
-                        last_sent_at TEXT,
-                        accepted_at TEXT,
-                        expires_at TEXT,
-                        revoked_at TEXT,
-                        failure_reason TEXT,
-                        metadata TEXT,
-                        created_at TEXT NOT NULL,
-                        updated_at TEXT NOT NULL,
-                        FOREIGN KEY (household_draft_id) REFERENCES guardian_household_drafts(id) ON DELETE CASCADE,
-                        FOREIGN KEY (member_draft_id) REFERENCES guardian_household_member_drafts(id) ON DELETE CASCADE
-                    );
-
-                    CREATE INDEX IF NOT EXISTS idx_ghmi_household
-                        ON guardian_household_member_invites(household_draft_id);
-                    CREATE INDEX IF NOT EXISTS idx_ghmi_member
-                        ON guardian_household_member_invites(member_draft_id);
-                    CREATE INDEX IF NOT EXISTS idx_ghmi_status
-                        ON guardian_household_member_invites(status);
-
                     CREATE TABLE IF NOT EXISTS guardian_relationship_drafts (
                         id TEXT PRIMARY KEY,
                         household_draft_id TEXT NOT NULL,
@@ -614,6 +684,7 @@ class GuardianDB:
                         ON guardian_relationship_drafts(status);
 
                 """)
+                conn.executescript(_HOUSEHOLD_INVITE_SCHEMA)
             finally:
                 conn.close()
 
@@ -679,6 +750,8 @@ class GuardianDB:
                         ON guardian_household_member_invites(member_draft_id);
                     CREATE INDEX IF NOT EXISTS idx_ghmi_status
                         ON guardian_household_member_invites(status);
+                    CREATE INDEX IF NOT EXISTS idx_ghmi_member_created
+                        ON guardian_household_member_invites(member_draft_id, created_at);
                 """)
                 self._ensure_optional_indexes(conn)
                 # This final step owns the connection until close. Keep valid child
@@ -846,10 +919,9 @@ class GuardianDB:
             created_at=now,
             updated_at=now,
         )
-        with self._lock:
-            conn = self._connect()
+        with self._lock, self._wizard_connection() as conn:
             try:
-                conn.execute(
+                inserted = conn.execute(
                     """INSERT INTO guardian_relationships
                     (id, guardian_user_id, dependent_user_id, relationship_type,
                      status, consent_given_by_dependent, consent_given_at,
@@ -857,27 +929,32 @@ class GuardianDB:
                      metadata, created_at, updated_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
-                        rel.id, rel.guardian_user_id, rel.dependent_user_id,
-                        rel.relationship_type, rel.status,
-                        int(rel.consent_given_by_dependent), rel.consent_given_at,
-                        int(rel.dependent_visible), rel.dissolution_reason,
+                        rel.id,
+                        rel.guardian_user_id,
+                        rel.dependent_user_id,
+                        rel.relationship_type,
+                        rel.status,
+                        int(rel.consent_given_by_dependent),
+                        rel.consent_given_at,
+                        int(rel.dependent_visible),
+                        rel.dissolution_reason,
                         rel.dissolved_at,
                         json.dumps(rel.metadata) if rel.metadata else None,
-                        rel.created_at, rel.updated_at,
+                        rel.created_at,
+                        rel.updated_at,
                     ),
                 )
+                if inserted.rowcount != 1:
+                    raise sqlite3.DatabaseError("Failed to create guardian relationship")
                 return rel
             except sqlite3.IntegrityError as e:
                 raise ValueError(
                     f"Relationship already exists between {guardian_user_id} and {dependent_user_id}"
                 ) from e
-            finally:
-                conn.close()
 
     def get_relationship(self, relationship_id: str) -> GuardianRelationship | None:
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._wizard_connection() as conn:
                 row = conn.execute(
                     "SELECT * FROM guardian_relationships WHERE id = ?",
                     (relationship_id,),
@@ -885,8 +962,6 @@ class GuardianDB:
                 if not row:
                     return None
                 return self._row_to_relationship(row)
-            finally:
-                conn.close()
 
     def get_relationships_for_guardian(
         self,
@@ -935,8 +1010,7 @@ class GuardianDB:
     def accept_relationship(self, relationship_id: str) -> bool:
         now = _utcnow_iso()
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._wizard_connection() as conn:
                 result = conn.execute(
                     """UPDATE guardian_relationships
                        SET status = 'active',
@@ -947,8 +1021,6 @@ class GuardianDB:
                     (now, now, relationship_id),
                 )
                 return (result.rowcount or 0) > 0
-            finally:
-                conn.close()
 
     def dissolve_relationship(
         self,
@@ -1091,8 +1163,7 @@ class GuardianDB:
             updated_at=now,
         )
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._wizard_connection() as conn:
                 conn.execute(
                     """INSERT INTO supervised_policies
                     (id, relationship_id, governance_policy_id, policy_type,
@@ -1111,8 +1182,6 @@ class GuardianDB:
                     ),
                 )
                 return pol
-            finally:
-                conn.close()
 
     def get_policy(self, policy_id: str) -> SupervisedPolicy | None:
         with self._lock:
@@ -1284,8 +1353,7 @@ class GuardianDB:
         entry_id = _new_id()
         now = _utcnow_iso()
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._wizard_connection() as conn:
                 conn.execute(
                     """INSERT INTO supervision_audit_log
                     (id, relationship_id, actor_user_id, action,
@@ -1299,8 +1367,6 @@ class GuardianDB:
                     ),
                 )
                 return entry_id
-            finally:
-                conn.close()
 
     def get_audit_log(
         self,
@@ -1428,6 +1494,28 @@ class GuardianDB:
                 return self._row_to_governance_policy(row)
             finally:
                 conn.close()
+
+    def get_governance_policies_by_id(
+        self, policy_ids: Iterable[str | None]
+    ) -> dict[str, GovernancePolicy]:
+        """Load only the groups linked by the caller's rules in this database."""
+        ids = list(dict.fromkeys(key for key in policy_ids if key))
+        if not ids:
+            return {}
+
+        groups: dict[str, GovernancePolicy] = {}
+        batch_size = 500
+        with self._lock, closing(self._connect()) as conn:
+            for start in range(0, len(ids), batch_size):
+                rows = conn.execute(
+                    """SELECT * FROM governance_policies
+                       WHERE id IN (SELECT value FROM json_each(?))""",
+                    (json.dumps(ids[start : start + batch_size]),),
+                )
+                for row in rows:
+                    group = self._row_to_governance_policy(row)
+                    groups[group.id] = group
+        return groups
 
     def list_governance_policies(
         self,
@@ -2401,8 +2489,7 @@ class GuardianDB:
 
     def get_household_draft(self, draft_id: str) -> dict[str, Any] | None:
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._wizard_connection() as conn:
                 row = conn.execute(
                     "SELECT * FROM guardian_household_drafts WHERE id = ?",
                     (draft_id,),
@@ -2419,8 +2506,6 @@ class GuardianDB:
                     "created_at": row["created_at"],
                     "updated_at": row["updated_at"],
                 }
-            finally:
-                conn.close()
 
     def get_latest_household_draft(self, owner_user_id: str) -> dict[str, Any] | None:
         with self._lock:
@@ -2493,15 +2578,12 @@ class GuardianDB:
         params.append(_utcnow_iso())
         params.append(draft_id)
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._wizard_connection() as conn:
                 result = conn.execute(
                     f"UPDATE guardian_household_drafts SET {', '.join(updates)} WHERE id = ?",  # nosec B608
                     params,
                 )
                 return (result.rowcount or 0) > 0
-            finally:
-                conn.close()
 
     def add_household_member_draft(
         self,
@@ -2574,8 +2656,7 @@ class GuardianDB:
 
     def list_household_member_drafts(self, household_draft_id: str) -> list[dict[str, Any]]:
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._wizard_connection() as conn:
                 rows = conn.execute(
                     """SELECT * FROM guardian_household_member_drafts
                        WHERE household_draft_id = ?
@@ -2604,13 +2685,10 @@ class GuardianDB:
                     }
                     for row in rows
                 ]
-            finally:
-                conn.close()
 
     def get_household_member_draft(self, member_id: str) -> dict[str, Any] | None:
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._wizard_connection() as conn:
                 row = conn.execute(
                     "SELECT * FROM guardian_household_member_drafts WHERE id = ?",
                     (member_id,),
@@ -2636,14 +2714,11 @@ class GuardianDB:
                     "created_at": row["created_at"],
                     "updated_at": row["updated_at"],
                 }
-            finally:
-                conn.close()
 
     def resolve_household_member_draft_user(self, member_id: str, user_id: str) -> bool:
         now = _utcnow_iso()
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._wizard_connection() as conn:
                 result = conn.execute(
                     """UPDATE guardian_household_member_drafts
                        SET user_id = ?,
@@ -2654,15 +2729,16 @@ class GuardianDB:
                     (str(user_id), now, member_id),
                 )
                 return (result.rowcount or 0) > 0
-            finally:
-                conn.close()
 
     def _household_member_invite_from_row(self, row: sqlite3.Row) -> dict[str, Any]:
+        status = row["status"]
+        if status in ("ready", "sent") and _invite_expired(row["expires_at"]):
+            status = "expired"
         return {
             "id": row["id"],
             "household_draft_id": row["household_draft_id"],
             "member_draft_id": row["member_draft_id"],
-            "status": row["status"],
+            "status": status,
             "delivery_channel": row["delivery_channel"],
             "delivery_target": row["delivery_target"],
             "invite_token": row["invite_token"],
@@ -2686,46 +2762,51 @@ class GuardianDB:
         status: str = "ready",
         metadata: dict[str, Any] | None = None,
     ) -> str:
-        now = _utcnow_iso()
-        invite_id = _new_id()
-        with self._lock:
-            conn = self._connect()
-            try:
-                household_row = conn.execute(
-                    """SELECT owner_user_id
-                       FROM guardian_household_drafts
-                       WHERE id = ?""",
-                    (household_draft_id,),
-                ).fetchone()
-                if not household_row:
-                    raise ValueError("Household draft not found")
-                invite_token = f"{household_row['owner_user_id']}.{invite_id}.{_new_id()}"
-                conn.execute(
-                    """INSERT INTO guardian_household_member_invites
-                    (id, household_draft_id, member_draft_id, status, delivery_channel,
-                     delivery_target, invite_token, metadata, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                    (
-                        invite_id,
-                        household_draft_id,
-                        member_draft_id,
-                        status,
-                        delivery_channel,
-                        delivery_target,
-                        invite_token,
-                        json.dumps(metadata) if metadata else None,
-                        now,
-                        now,
-                    ),
-                )
-                return invite_id
-            finally:
-                conn.close()
+        with self.household_invite_transaction() as conn:
+            member = self.get_household_member_draft(member_draft_id)
+            if not member or member["household_draft_id"] != household_draft_id:
+                raise ValueError("Invite member draft not found")
+            latest = self.get_latest_household_member_invite_for_member(member_draft_id)
+            if member["invite_status"] == "accepted" or (latest and latest["status"] == "accepted"):
+                raise InviteConflict("Member already accepted an invite")
+            if latest and latest["status"] in ("ready", "sent"):
+                return str(latest["id"])
+            if latest and latest["status"] in ("expired", "failed"):
+                return self.reissue_household_member_invite(latest["id"])
+            now = _utcnow_iso()
+            invite_id = _new_id()
+            household_row = conn.execute(
+                """SELECT owner_user_id
+                   FROM guardian_household_drafts
+                   WHERE id = ?""",
+                (household_draft_id,),
+            ).fetchone()
+            if not household_row:
+                raise ValueError("Household draft not found")
+            invite_token = f"{household_row['owner_user_id']}.{invite_id}.{_new_id()}"
+            conn.execute(
+                """INSERT INTO guardian_household_member_invites
+                (id, household_draft_id, member_draft_id, status, delivery_channel,
+                 delivery_target, invite_token, metadata, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    invite_id,
+                    household_draft_id,
+                    member_draft_id,
+                    status,
+                    delivery_channel,
+                    delivery_target,
+                    invite_token,
+                    json.dumps(metadata) if metadata else None,
+                    now,
+                    now,
+                ),
+            )
+            return invite_id
 
     def get_household_member_invite(self, invite_id: str) -> dict[str, Any] | None:
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._wizard_connection() as conn:
                 row = conn.execute(
                     "SELECT * FROM guardian_household_member_invites WHERE id = ?",
                     (invite_id,),
@@ -2733,13 +2814,10 @@ class GuardianDB:
                 if not row:
                     return None
                 return self._household_member_invite_from_row(row)
-            finally:
-                conn.close()
 
     def get_household_member_invite_by_token(self, invite_token: str) -> dict[str, Any] | None:
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._wizard_connection() as conn:
                 row = conn.execute(
                     """SELECT * FROM guardian_household_member_invites
                        WHERE invite_token = ?""",
@@ -2748,6 +2826,44 @@ class GuardianDB:
                 if not row:
                     return None
                 return self._household_member_invite_from_row(row)
+
+    @staticmethod
+    def _tracker_invite_from_row(row: sqlite3.Row, now: datetime) -> dict[str, Any]:
+        """Reflect elapsed or invalid deadlines without changing the persisted invite."""
+        invite = dict(row)
+        if invite["status"] in ("ready", "sent") and invite["expires_at"] is not None:
+            try:
+                expiry = datetime.fromisoformat(invite["expires_at"])
+                if expiry.tzinfo is None:
+                    expiry = expiry.replace(tzinfo=timezone.utc)
+                if expiry <= now:
+                    invite["status"] = "expired"
+            except (ValueError, TypeError, OverflowError):
+                invite["status"] = "expired"
+        return invite
+
+    def list_household_tracker_invites(self, household_draft_id: str) -> list[dict[str, Any]]:
+        """Project only the most recently inserted invite at each dependent's latest timestamp."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT i.id, i.member_draft_id, i.status, i.delivery_channel, i.delivery_target,
+                           i.last_sent_at, i.accepted_at, i.expires_at
+                    FROM guardian_household_member_drafts AS m
+                    JOIN guardian_household_member_invites AS i ON i.rowid = (
+                        SELECT h.rowid FROM guardian_household_member_invites AS h
+                        WHERE h.member_draft_id = m.id AND h.household_draft_id = m.household_draft_id
+                        ORDER BY h.created_at DESC, h.rowid DESC
+                        LIMIT 1
+                    )
+                    WHERE m.household_draft_id = ? AND m.role = 'dependent'
+                    """,
+                    (household_draft_id,),
+                ).fetchall()
+                now = datetime.fromisoformat(_utcnow_iso())
+                return [self._tracker_invite_from_row(row, now) for row in rows]
             finally:
                 conn.close()
 
@@ -2763,14 +2879,14 @@ class GuardianDB:
                     rows = conn.execute(
                         """SELECT * FROM guardian_household_member_invites
                            WHERE household_draft_id = ? AND member_draft_id = ?
-                           ORDER BY created_at DESC""",
+                           ORDER BY created_at DESC, rowid DESC""",
                         (household_draft_id, member_draft_id),
                     ).fetchall()
                 else:
                     rows = conn.execute(
                         """SELECT * FROM guardian_household_member_invites
                            WHERE household_draft_id = ?
-                           ORDER BY created_at DESC""",
+                           ORDER BY created_at DESC, rowid DESC""",
                         (household_draft_id,),
                     ).fetchall()
                 return [self._household_member_invite_from_row(row) for row in rows]
@@ -2782,20 +2898,17 @@ class GuardianDB:
         member_draft_id: str,
     ) -> dict[str, Any] | None:
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._wizard_connection() as conn:
                 row = conn.execute(
                     """SELECT * FROM guardian_household_member_invites
                        WHERE member_draft_id = ?
-                       ORDER BY created_at DESC
+                       ORDER BY created_at DESC, rowid DESC
                        LIMIT 1""",
                     (member_draft_id,),
                 ).fetchone()
                 if not row:
                     return None
                 return self._household_member_invite_from_row(row)
-            finally:
-                conn.close()
 
     def update_household_member_invite_status(
         self,
@@ -2809,100 +2922,195 @@ class GuardianDB:
         failure_reason: str | None = None,
         increment_resend_count: bool = False,
     ) -> bool:
-        now = _utcnow_iso()
-        with self._lock:
-            conn = self._connect()
-            try:
-                current = conn.execute(
-                    """SELECT resend_count
-                       FROM guardian_household_member_invites
-                       WHERE id = ?""",
-                    (invite_id,),
-                ).fetchone()
-                if not current:
-                    return False
-                resend_count = int(current["resend_count"] or 0)
-                resolved_last_sent_at = last_sent_at
-                if increment_resend_count:
-                    resend_count += 1
-                    if resolved_last_sent_at is None:
-                        resolved_last_sent_at = now
-                result = conn.execute(
-                    """UPDATE guardian_household_member_invites
-                       SET status = ?,
-                           resend_count = ?,
-                           last_sent_at = COALESCE(?, last_sent_at),
-                           accepted_at = COALESCE(?, accepted_at),
-                           expires_at = COALESCE(?, expires_at),
-                           revoked_at = COALESCE(?, revoked_at),
-                           failure_reason = ?,
-                           updated_at = ?
-                       WHERE id = ?""",
-                    (
-                        status,
-                        resend_count,
-                        resolved_last_sent_at,
-                        accepted_at,
-                        expires_at,
-                        revoked_at,
-                        failure_reason,
-                        now,
-                        invite_id,
-                    ),
-                )
-                return (result.rowcount or 0) > 0
-            finally:
-                conn.close()
+        with self.household_invite_transaction() as conn:
+            current = self.get_household_member_invite(invite_id)
+            if not current or current["status"] not in ("ready", "sent"):
+                return False
+            if self._invite_registration(conn, current["member_draft_id"]):
+                return False
+            latest = self.get_latest_household_member_invite_for_member(current["member_draft_id"])
+            if not latest or latest["id"] != invite_id:
+                return False
+            now = _utcnow_iso()
+            resolved_last_sent_at = last_sent_at or (now if increment_resend_count else None)
+            result = conn.execute(
+                """UPDATE guardian_household_member_invites
+                   SET status = ?,
+                       resend_count = resend_count + ?,
+                       last_sent_at = COALESCE(?, last_sent_at),
+                       accepted_at = COALESCE(?, accepted_at),
+                       expires_at = COALESCE(?, expires_at),
+                       revoked_at = COALESCE(?, revoked_at),
+                       failure_reason = ?,
+                       updated_at = ?
+                   WHERE id = ?""",
+                (
+                    status,
+                    int(increment_resend_count),
+                    resolved_last_sent_at,
+                    accepted_at,
+                    expires_at,
+                    revoked_at,
+                    failure_reason,
+                    now,
+                    invite_id,
+                ),
+            )
+            return (result.rowcount or 0) > 0
 
     def reissue_household_member_invite(self, invite_id: str) -> str:
-        now = _utcnow_iso()
-        with self._lock:
-            conn = self._connect()
-            try:
-                row = conn.execute(
-                    """SELECT * FROM guardian_household_member_invites
-                       WHERE id = ?""",
-                    (invite_id,),
-                ).fetchone()
-                if not row:
-                    raise ValueError("Invite not found")
+        with self.household_invite_transaction() as conn:
+            row = self.get_household_member_invite(invite_id)
+            if not row:
+                raise ValueError("Invite not found")
+            if row["status"] not in ("ready", "sent", "expired", "failed"):
+                raise InviteConflict("Invite cannot be reissued in its current state")
+            latest = self.get_latest_household_member_invite_for_member(row["member_draft_id"])
+            if not latest or latest["id"] != invite_id:
+                raise InviteConflict("Invite already replaced")
+            registration = self._invite_registration(conn, row["member_draft_id"])
+            now = _utcnow_iso()
+            if registration:
+                until = registration["lease_until"]
+                if (
+                    registration["invite_id"] != invite_id
+                    or row["status"] != "expired"
+                    or (until and datetime.fromisoformat(until) > datetime.fromisoformat(now))
+                ):
+                    raise InviteConflict("Invite registration already started")
+            conn.execute(
+                """UPDATE guardian_household_member_invites
+                   SET status = 'revoked',
+                       revoked_at = ?,
+                       updated_at = ?
+                   WHERE id = ?""",
+                (now, now, invite_id),
+            )
+            replacement_id = _new_id()
+            household_row = conn.execute(
+                """SELECT owner_user_id
+                   FROM guardian_household_drafts
+                   WHERE id = ?""",
+                (row["household_draft_id"],),
+            ).fetchone()
+            if not household_row:
+                raise ValueError("Household draft not found")
+            conn.execute(
+                """INSERT INTO guardian_household_member_invites
+                (id, household_draft_id, member_draft_id, status, delivery_channel,
+                 delivery_target, invite_token, resend_count, metadata, created_at, updated_at)
+                VALUES (?, ?, ?, 'ready', ?, ?, ?, 0, ?, ?, ?)""",
+                (
+                    replacement_id,
+                    row["household_draft_id"],
+                    row["member_draft_id"],
+                    row["delivery_channel"],
+                    row["delivery_target"],
+                    f"{household_row['owner_user_id']}.{replacement_id}.{_new_id()}",
+                    json.dumps(row["metadata"]) if row["metadata"] else None,
+                    now,
+                    now,
+                ),
+            )
+            if registration:
+                # A renewed token must recover the same account after a lost response.
                 conn.execute(
-                    """UPDATE guardian_household_member_invites
-                       SET status = 'revoked',
-                           revoked_at = ?,
-                           updated_at = ?
-                       WHERE id = ?""",
-                    (now, now, invite_id),
+                    """UPDATE guardian_invite_registrations
+                       SET invite_id = ?, attempt_id = NULL, lease_until = NULL WHERE invite_id = ?""",
+                    (replacement_id, invite_id),
                 )
-                replacement_id = _new_id()
-                household_row = conn.execute(
-                    """SELECT owner_user_id
-                       FROM guardian_household_drafts
-                       WHERE id = ?""",
-                    (row["household_draft_id"],),
-                ).fetchone()
-                if not household_row:
-                    raise ValueError("Household draft not found")
+            return replacement_id
+
+    @staticmethod
+    def _invite_registration(conn: sqlite3.Connection, member_id: str) -> sqlite3.Row | None:
+        row: sqlite3.Row | None = conn.execute(
+            "SELECT * FROM guardian_invite_registrations WHERE member_id = ?", (member_id,)
+        ).fetchone()
+        return row
+
+    def _redeemable_invite_member(self, invite_id: str) -> dict[str, Any]:
+        invite = self.get_household_member_invite(invite_id)
+        if not invite or invite["status"] not in ("ready", "sent"):
+            raise InviteUnavailable("Invite is no longer redeemable")
+        member = self.get_household_member_draft(invite["member_draft_id"])
+        if (
+            not member or member["household_draft_id"] != invite["household_draft_id"]
+            or member["role"] != "dependent" or member["invite_status"] == "accepted"
+        ):
+            raise InviteUnavailable("Invite member is no longer available")
+        latest = self.get_latest_household_member_invite_for_member(member["id"])
+        if not latest or latest["id"] != invite_id:
+            raise InviteUnavailable("Invite already replaced")
+        return member
+
+    def reserve_invite_registration(
+        self, invite_id: str, username: str, email: str,
+    ) -> InviteRegistration:
+        """Bind a single server-generated account UUID before crossing into AuthNZ."""
+        identity = hashlib.sha256(json.dumps([username, email]).encode()).hexdigest()
+        with self.household_invite_transaction() as conn:
+            member = self._redeemable_invite_member(invite_id)
+            if member["user_id"]:
+                raise InviteConflict("Invite belongs to an existing account")
+            previous = self._invite_registration(conn, member["id"])
+            now = datetime.fromisoformat(_utcnow_iso())
+            if previous:
+                if previous["invite_id"] != invite_id or previous["identity_digest"] != identity:
+                    raise InviteConflict("Invite belongs to a different registration")
+                if previous["lease_until"] and datetime.fromisoformat(previous["lease_until"]) > now:
+                    raise InviteConflict("Registration already in progress")
+            user_uuid = previous["user_uuid"] if previous else str(uuid4())
+            attempt_id = str(uuid4())
+            # Recover after process loss without holding a SQLite writer across an await.
+            until = (now + timedelta(minutes=5)).isoformat()
+            conn.execute(
+                """INSERT INTO guardian_invite_registrations
+                   (invite_id, member_id, identity_digest, user_uuid, attempt_id, lease_until)
+                   VALUES (?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(invite_id) DO UPDATE SET
+                       attempt_id = excluded.attempt_id, lease_until = excluded.lease_until""",
+                (invite_id, member["id"], identity, user_uuid, attempt_id, until),
+            )
+            return InviteRegistration(invite_id, user_uuid, attempt_id, previous is not None)
+
+    def release_invite_registration(self, registration: InviteRegistration, *, rejected: bool) -> None:
+        """Keep the UUID on ambiguous failure. Only a definitive rejection frees the invite."""
+        with self.household_invite_transaction() as conn:
+            key = (registration.invite_id, registration.attempt_id)
+            if rejected:
                 conn.execute(
-                    """INSERT INTO guardian_household_member_invites
-                    (id, household_draft_id, member_draft_id, status, delivery_channel,
-                     delivery_target, invite_token, resend_count, metadata, created_at, updated_at)
-                    VALUES (?, ?, ?, 'ready', ?, ?, ?, 0, ?, ?, ?)""",
-                    (
-                        replacement_id,
-                        row["household_draft_id"],
-                        row["member_draft_id"],
-                        row["delivery_channel"],
-                        row["delivery_target"],
-                        f"{household_row['owner_user_id']}.{replacement_id}.{_new_id()}",
-                        row["metadata"],
-                        now,
-                        now,
-                    ),
+                    "DELETE FROM guardian_invite_registrations WHERE invite_id = ? AND attempt_id = ?",
+                    key,
                 )
-                return replacement_id
-            finally:
-                conn.close()
+            else:
+                conn.execute(
+                    """UPDATE guardian_invite_registrations SET attempt_id = NULL, lease_until = NULL
+                       WHERE invite_id = ? AND attempt_id = ?""",
+                    key,
+                )
+
+    def accept_household_member_invite(
+        self, invite_id: str, user_id: str, registration: InviteRegistration | None,
+    ) -> None:
+        """Consume a still-valid invite within the local relationship and plan transaction."""
+        with self.household_invite_transaction() as conn:
+            member = self._redeemable_invite_member(invite_id)
+            if member["user_id"] and member["user_id"] != user_id:
+                raise InviteConflict("Invite belongs to a different account")
+            current = self._invite_registration(conn, member["id"])
+            if registration:
+                if (
+                    not current or current["invite_id"] != invite_id
+                    or current["attempt_id"] != registration.attempt_id
+                ):
+                    raise InviteConflict("Registration is no longer current")
+                conn.execute("DELETE FROM guardian_invite_registrations WHERE invite_id = ?", (invite_id,))
+            elif current:
+                raise InviteConflict("Invite registration already started")
+            if not self.update_household_member_invite_status(
+                invite_id, status="accepted", accepted_at=_utcnow_iso()
+            ):
+                raise InviteUnavailable("Invite is no longer redeemable")
 
     def mark_household_member_invite_resent(self, member_id: str) -> bool:
         now = _utcnow_iso()
@@ -2955,8 +3163,7 @@ class GuardianDB:
             raise ValueError(f"Invalid relationship draft status: {status}")
         now = _utcnow_iso()
         relationship_draft_id = _new_id()
-        with self._lock:
-            conn = self._connect()
+        with self._lock, self._wizard_connection() as conn:
             try:
                 conn.execute(
                     """INSERT INTO guardian_relationship_drafts
@@ -2982,13 +3189,10 @@ class GuardianDB:
                 raise ValueError(
                     "Relationship draft already exists for this guardian/dependent pair"
                 ) from e
-            finally:
-                conn.close()
 
     def list_relationship_drafts(self, household_draft_id: str) -> list[dict[str, Any]]:
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._wizard_connection() as conn:
                 rows = conn.execute(
                     """SELECT * FROM guardian_relationship_drafts
                        WHERE household_draft_id = ?
@@ -3011,13 +3215,10 @@ class GuardianDB:
                     }
                     for row in rows
                 ]
-            finally:
-                conn.close()
 
     def get_relationship_draft(self, relationship_draft_id: str) -> dict[str, Any] | None:
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._wizard_connection() as conn:
                 row = conn.execute(
                     "SELECT * FROM guardian_relationship_drafts WHERE id = ?",
                     (relationship_draft_id,),
@@ -3037,8 +3238,6 @@ class GuardianDB:
                     "created_at": row["created_at"],
                     "updated_at": row["updated_at"],
                 }
-            finally:
-                conn.close()
 
     def link_relationship_draft(
         self,
@@ -3049,8 +3248,7 @@ class GuardianDB:
         if status not in ("pending", "pending_provisioning", "active", "declined", "revoked"):
             raise ValueError(f"Invalid relationship draft status: {status}")
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._wizard_connection() as conn:
                 result = conn.execute(
                     """UPDATE guardian_relationship_drafts
                        SET relationship_id = ?, status = ?, updated_at = ?
@@ -3058,8 +3256,6 @@ class GuardianDB:
                     (relationship_id, status, _utcnow_iso(), relationship_draft_id),
                 )
                 return (result.rowcount or 0) > 0
-            finally:
-                conn.close()
 
     def create_guardrail_plan_draft(
         self,
@@ -3190,8 +3386,7 @@ class GuardianDB:
     ) -> int:
         now = _utcnow_iso()
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._wizard_connection() as conn:
                 result = conn.execute(
                     """UPDATE guardian_guardrail_plan_drafts
                        SET dependent_user_id = ?, updated_at = ?
@@ -3199,8 +3394,6 @@ class GuardianDB:
                     (str(dependent_user_id), now, member_draft_id),
                 )
                 return result.rowcount or 0
-            finally:
-                conn.close()
 
     def list_pending_plans_for_relationship_draft(
         self,
@@ -3241,8 +3434,7 @@ class GuardianDB:
         relationship_id: str,
     ) -> list[dict[str, Any]]:
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._wizard_connection() as conn:
                 rows = conn.execute(
                     """SELECT p.*
                        FROM guardian_guardrail_plan_drafts p
@@ -3269,8 +3461,6 @@ class GuardianDB:
                     }
                     for row in rows
                 ]
-            finally:
-                conn.close()
 
     def update_guardrail_plan_draft_status(
         self,
@@ -3282,8 +3472,7 @@ class GuardianDB:
         if status not in ("queued", "active", "failed"):
             raise ValueError(f"Invalid plan status: {status}")
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._wizard_connection() as conn:
                 result = conn.execute(
                     """UPDATE guardian_guardrail_plan_drafts
                        SET status = ?,
@@ -3300,8 +3489,6 @@ class GuardianDB:
                     ),
                 )
                 return (result.rowcount or 0) > 0
-            finally:
-                conn.close()
 
     def record_activation_run(
         self,
@@ -3317,8 +3504,7 @@ class GuardianDB:
             raise ValueError(f"Invalid activation status: {status}")
         run_id = _new_id()
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._wizard_connection() as conn:
                 conn.execute(
                     """INSERT INTO guardian_activation_runs
                     (id, household_draft_id, relationship_id, dependent_user_id, plan_draft_id,
@@ -3337,8 +3523,6 @@ class GuardianDB:
                     ),
                 )
                 return run_id
-            finally:
-                conn.close()
 
     def list_activation_runs(
         self,

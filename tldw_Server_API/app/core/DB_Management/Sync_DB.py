@@ -15,18 +15,6 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from uuid import UUID, uuid4
 
-from tldw_Server_API.app.core.Sync_Contracts.errors import (
-    SyncConflictNotFoundError,
-    SyncDatasetNotFoundError,
-    SyncHeadConflictError,
-    SyncIdempotencyConflictError,
-    SyncInvalidDomainError,
-    SyncMaterializationBusyError,
-    SyncMaterializationPredecessorError,
-    SyncNoteAlreadyExistsError,
-    SyncStoreConfigurationError,
-    SyncStoreError,
-)
 from tldw_Server_API.app.core.Sync_Contracts.manual_products import CHAT_FILES, PRODUCT_SELECTIONS
 from tldw_Server_API.app.core.Sync_Contracts.models import (
     DEFAULT_M1_ENCRYPTION_POLICY,
@@ -94,7 +82,9 @@ from tldw_Server_API.app.core.Sync_Contracts.models import (
     resolve_personal_context_ingress_result_revision,
 )
 from tldw_Server_API.app.core.Sync_Contracts.mutation_group_validation import (
+    RESEARCH_MEMBERSHIP_CHANGED,
     SYNC_MUTATION_GROUP_MAX_SIZE,
+    unpublished_research_step,
 )
 from tldw_Server_API.app.core.Sync_Contracts.notes_moodboard_studio_readiness import (
     NOTES_MOODBOARD_STUDIO_READINESS_REASON_CODES_BY_KEY,
@@ -115,6 +105,18 @@ from tldw_Server_API.app.core.Sync_Contracts.notes_task_readiness import (
     parse_notes_task_readiness_record,
 )
 from tldw_Server_API.app.core.Sync_Contracts.reading_bookmarks import READING_ONLY_DATASET
+from tldw_Server_API.app.core.Utils.sync_wire.errors import (
+    SyncConflictNotFoundError,
+    SyncDatasetNotFoundError,
+    SyncHeadConflictError,
+    SyncIdempotencyConflictError,
+    SyncInvalidDomainError,
+    SyncMaterializationBusyError,
+    SyncMaterializationPredecessorError,
+    SyncNoteAlreadyExistsError,
+    SyncStoreConfigurationError,
+    SyncStoreError,
+)
 
 from .backends.base import (
     BackendType,
@@ -1500,10 +1502,14 @@ def decode_json(value: str | None, *, default: Any) -> Any:
 
 
 def _domain_filter_sql(domains: Sequence[SyncDomain] | None, params: list[Any]) -> str:
-    """Append a portable domain IN predicate and return its SQL fragment."""
+    """Append a portable domain predicate and return its SQL fragment."""
 
     if domains is None:
         return ""
+    # Equality lets SQLite use per-value statistics for sparse single-domain reads.
+    if len(domains) == 1:
+        params.append(domains[0])
+        return " AND domain = ?"
     placeholders = ", ".join("?" for _ in domains)
     params.extend(domains)
     return f" AND domain IN ({placeholders})"
@@ -2550,7 +2556,7 @@ class SyncDatabase:
             from .notes_deletion_home import ensure_notes_deletion_schema
 
             ensure_notes_deletion_schema(self, conn)
-            from tldw_Server_API.app.core.Sync.v2.notes_purge_receipts import ensure_schema as ensure_notes_purge_schema
+            from .notes_purge_registration import ensure_schema as ensure_notes_purge_schema
 
             ensure_notes_purge_schema(self, conn)
             self._ensure_background_sync_tables(connection=conn)
@@ -3954,7 +3960,7 @@ class SyncDatabase:
                     connection=conn,
                 )
             if capabilities_resolver is not None and "features" in device.capabilities:
-                from tldw_Server_API.app.core.Sync.v2.notes_purge_receipts import record_registration
+                from .notes_purge_registration import record_registration
 
                 record_registration(self, device, fresh=not existing, connection=conn)
             row = _first(
@@ -9781,11 +9787,6 @@ class SyncDatabase:
 
     def retire_unprojected_research_group(self, group: Sequence[SyncEnvelope], *, connection: Any) -> list[SyncEnvelope]:
         """Restore prior heads for a native placement which failed in its first product transaction."""
-        from tldw_Server_API.app.core.Sync.v2.materializers.guarded_product_mutation import (
-            RESEARCH_MEMBERSHIP_CHANGED,
-            unpublished_research_step,
-        )
-
         root = group[0]
         if (
             root.domain != "notes.note" or root.apply_status != "conflict"
@@ -10657,6 +10658,8 @@ class SyncDatabase:
                     connection=conn,
                 )
             )
+        if updated is None:
+            raise SyncStoreError("Updated Sync envelope unavailable")
         return _envelope_from_row(updated)
 
     def reconcile_bootstrap_envelope_superseded(
@@ -10760,6 +10763,8 @@ class SyncDatabase:
                     connection=conn,
                 )
             )
+        if updated is None:
+            raise SyncStoreError("Updated Sync envelope unavailable")
         return _envelope_from_row(updated)
 
     def list_failed_applies(
@@ -10787,21 +10792,18 @@ class SyncDatabase:
         *,
         since_cursor: int = 0,
         limit: int = 1000,
+        domains: Sequence[SyncDomain] | None = None,
+        connection: Any | None = None,
     ) -> list[SyncEnvelope]:
-        if limit < 1:
-            return []
-        result = self.execute(
-            """
-            SELECT * FROM sync_envelopes
-             WHERE dataset_id = ?
-               AND server_sequence > ?
-               AND status = 'accepted'
-             ORDER BY server_sequence ASC
-             LIMIT ?
-            """,
-            (dataset_id, since_cursor, limit),
+        """Page accepted history in server order, filtering domains before the limit."""
+        return self.list_envelopes_after(
+            dataset_id,
+            since_cursor,
+            limit=limit,
+            domains=domains,
+            status="accepted",
+            connection=connection,
         )
-        return [_envelope_from_row(row) for row in result.rows]
 
     def update_device_cursor(self, cursor: SyncDeviceCursor) -> SyncDeviceCursor:
         now = utcnow_iso()
@@ -10949,6 +10951,8 @@ class SyncDatabase:
                     connection=conn,
                 )
             )
+        if row is None:
+            raise SyncStoreError("Sync cursor unavailable")
         return _cursor_from_row(row)
 
     def get_device_cursor(
@@ -11011,7 +11015,7 @@ class SyncDatabase:
                 "SELECT 1 FROM sync_notes_deletion_barriers WHERE dataset_id=? AND note_id=? LIMIT 1",
                 (conflict.dataset_id, conflict.entity_id), connection=conn,
             ).rows:
-                from tldw_Server_API.app.core.Sync_Contracts.errors import SyncNotePurgedError
+                from tldw_Server_API.app.core.Utils.sync_wire.errors import SyncNotePurgedError
 
                 raise SyncNotePurgedError()
             existing = _first(
@@ -12005,7 +12009,7 @@ class SyncDatabase:
             availability_at_acceptance=(
                 "available" if blob_available else "metadata_only"
             ),
-            resolved_blob_id=(None if not blob_available else str(blob_row["blob_id"])),
+            resolved_blob_id=(None if not blob_available or blob_row is None else str(blob_row["blob_id"])),
         )
         return self._create_attachment_revision_binding(
             binding,
@@ -13138,16 +13142,29 @@ class SyncDatabase:
             return None
         return _blob_chunk_from_row(row)
 
-    def record_blob_chunk(self, chunk: SyncBlobChunkCreate) -> SyncBlobChunk:
-        """Record one uploaded blob chunk idempotently."""
-
-        now = utcnow_iso()
+    def record_blob_chunk(
+        self,
+        chunk: SyncBlobChunkCreate,
+        *,
+        publish: Callable[[bool], None] | None = None,
+    ) -> SyncBlobChunk:
+        """Publish under the session lock, telling the publisher whether the receipt is new."""
         with self.backend.transaction() as conn:
-            session = self._require_blob_upload_session(
-                chunk.upload_id,
-                dataset_id=chunk.dataset_id,
-                connection=conn,
+            # SQLite begins an immediate transaction. On PostgreSQL serialize only
+            # this upload, including cancellation and completion of the same session.
+            session_sql = "SELECT * FROM sync_blob_upload_sessions WHERE upload_id = ? AND dataset_id = ?"
+            if self.backend_type == BackendType.POSTGRESQL:
+                session_sql += " FOR UPDATE"
+            session = _first(
+                self.execute(
+                    session_sql,
+                    (chunk.upload_id, chunk.dataset_id),
+                    connection=conn,
+                )
             )
+            if session is None:
+                raise SyncStoreError(f"Sync blob upload session not found: {chunk.upload_id}")
+            now = utcnow_iso()
             if session["status"] not in {"created", "uploading"}:
                 raise SyncStoreError("Sync blob upload session is not accepting chunks")
             if blob_upload_session_is_expired(session["expires_at"], now=now):
@@ -13176,6 +13193,8 @@ class SyncDatabase:
                     raise SyncIdempotencyConflictError(
                         "Sync blob chunk was reused with different content"
                     )
+                if publish is not None:
+                    publish(False)
                 return _blob_chunk_from_row(existing)
             self.execute(
                 """
@@ -13219,6 +13238,8 @@ class SyncDatabase:
             )
             if row is None:
                 raise SyncStoreError("Sync blob chunk insert did not produce a retrievable record")
+            if publish is not None:
+                publish(True)
             return _blob_chunk_from_row(row)
 
     def require_blob_upload_completion_allowed(
@@ -13752,7 +13773,35 @@ class SyncDatabase:
             ).rows
             if pinned:
                 raise SyncStoreError("retention_conflict_pinned")
-            existing = _first(
+            # The sequence, adapter and payload describe one checkpoint. A
+            # delayed writer must not relabel the winner or refresh its timestamp.
+            self.execute(
+                """
+                INSERT INTO sync_domain_state (
+                    dataset_id, domain, adapter_version, server_sequence,
+                    last_compacted_sequence, state_json, updated_at
+                )
+                VALUES (?, ?, ?, 0, ?, ?, ?)
+                ON CONFLICT (dataset_id, domain) DO UPDATE
+                    SET adapter_version = excluded.adapter_version,
+                        last_compacted_sequence = excluded.last_compacted_sequence,
+                        state_json = excluded.state_json,
+                        updated_at = excluded.updated_at
+                  WHERE excluded.last_compacted_sequence > sync_domain_state.last_compacted_sequence
+                """,
+                (
+                    dataset_id,
+                    domain,
+                    adapter_version,
+                    max(0, through_server_sequence),
+                    encode_json(state, default={}),
+                    now,
+                ),
+                connection=conn,
+            )
+            # A skipped upsert returns no row. Read the winning value on the
+            # same connection while the transaction still owns the row.
+            winner = _first(
                 self.execute(
                     """
                     SELECT last_compacted_sequence
@@ -13763,51 +13812,9 @@ class SyncDatabase:
                     connection=conn,
                 )
             )
-            last_compacted_sequence = max(
-                int((existing or {}).get("last_compacted_sequence") or 0),
-                through_server_sequence,
-            )
-            if existing is None:
-                self.execute(
-                    """
-                    INSERT INTO sync_domain_state (
-                        dataset_id, domain, adapter_version, server_sequence,
-                        last_compacted_sequence, state_json, updated_at
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        dataset_id,
-                        domain,
-                        adapter_version,
-                        0,
-                        last_compacted_sequence,
-                        encode_json(state, default={}),
-                        now,
-                    ),
-                    connection=conn,
-                )
-            else:
-                self.execute(
-                    """
-                    UPDATE sync_domain_state
-                       SET adapter_version = ?,
-                           last_compacted_sequence = ?,
-                           state_json = ?,
-                           updated_at = ?
-                     WHERE dataset_id = ? AND domain = ?
-                    """,
-                    (
-                        adapter_version,
-                        last_compacted_sequence,
-                        encode_json(state, default={}),
-                        now,
-                        dataset_id,
-                        domain,
-                    ),
-                    connection=conn,
-                )
-        return last_compacted_sequence
+            if winner is None:
+                raise SyncStoreError("Sync compaction checkpoint was not found after write")
+            return int(winner["last_compacted_sequence"])
 
     def _lock_blob_quota(self, owner_user_id: str, *, connection: Any) -> None:
         """Serialize owner-wide admissions after the dataset fence, through commit."""

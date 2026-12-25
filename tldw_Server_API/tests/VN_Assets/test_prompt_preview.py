@@ -1,6 +1,9 @@
 from types import SimpleNamespace
 
+import pytest
 import tiktoken
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from requests import RequestException
 
 from tldw_Server_API.app.core.VN_Assets import prompts as prompts_module
@@ -9,7 +12,6 @@ from tldw_Server_API.app.core.VN_Assets.prompts import (
     build_prompt_preview,
     estimate_prompt_tokens,
 )
-
 
 long_character = {
     "name": "Mira",
@@ -191,3 +193,102 @@ def test_prompt_preview_reports_omissions_and_warnings_when_truncated() -> None:
     assert preview.omitted_source_counts["world_book"] > 0
     assert preview.warnings
     assert any("truncated" in warning for warning in preview.warnings)
+
+
+@pytest.mark.parametrize("source", ["winter " * 512, "🧩" * 512])
+def test_nearly_full_prompt_has_bounded_encoder_work(monkeypatch, source: str) -> None:
+    """A single remaining token must not cause retries proportional to the source."""
+    calls: list[int] = []
+
+    def encode(text: str) -> range:
+        calls.append(len(text))
+        return range(len(text))
+
+    encoder = SimpleNamespace(encode=encode)
+    monkeypatch.setattr(prompts_module, "_get_prompt_token_encoder", lambda: encoder)
+    prefix = "an accumulated prefix"
+    result = prompts_module._truncate_to_join_budget(source, 512, existing_parts=[prefix], total_budget=len(prefix) + 1)
+    assert result == ("", len(source.strip()))
+    assert len(calls) <= 8 * len(source).bit_length()
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_join_budget_preserves_unicode_sources_and_omission_diagnostics(monkeypatch, fallback: bool) -> None:
+    encoder = None if fallback else tiktoken.get_encoding("cl100k_base")
+    monkeypatch.setattr(prompts_module, "_get_prompt_token_encoder", lambda: encoder)
+    preview = build_prompt_preview(
+        character={"name": "Mira", "description": "🦊 föx and glow"},
+        world_book_entries=["湖の風"],
+        slot_template="Blue sky",
+        pack_style="雪",
+        negative_prompt="crowded, blur",
+        budgets=PromptBudgets(slot=4, pack=7, character=8, world_book=12, total=18),
+    )
+    if fallback:
+        expected = ["Slot template:", "Pack style: 雪", "Character name: Mira", "World book: 湖の風"]
+        counts = [4, 4, 5, 4, 4, 17]
+        omissions = [2, 0, 7, 0, 0]
+    else:
+        expected = ["Slot template: Blue", "Pack style: 雪", "Character name: Mira Description:", "World"]
+        counts = [4, 6, 7, 1, 4, 18]
+        omissions = [1, 0, 7, 8, 0]
+    assert preview.prompt == "\n\n".join(expected)
+    assert preview.negative_prompt == "crowded, blur"
+    buckets = prompts_module.SOURCE_BUCKETS
+    assert preview.token_estimates == dict(zip((*buckets, "total"), counts, strict=True))
+    assert preview.omitted_source_counts == dict(zip(buckets, omissions, strict=True))
+    assert preview.warnings == tuple(
+        f"{bucket} truncated by {count} estimated tokens"
+        for bucket, count in preview.omitted_source_counts.items()
+        if count
+    )
+
+
+@pytest.mark.parametrize(
+    ("source", "budget", "prefix", "remaining", "encoded", "fallback"),
+    [
+        ("abcdefghij", 4, "slot", 1, "", ""),
+        ("🔥🔥🔥🔥", 5, "a slot", 2, "🔥", "🔥🔥🔥🔥"),
+        ("icecream", 5, "a", 1, "ice", "icec"),
+        ("おはようございます", 7, "slot", 6, "おはようござ", "おはようございます"),
+        ("🏵️冬の夜", 7, "a", 3, "🏵", "🏵️冬の夜"),
+        ("longword", 2, "x", 1, "long", "long"),
+        ("abcdefghij" * 100, 110, "Original slot", 5, "abcdefghijabcdef", "abcdefghijabcdefghij"),
+    ],
+)
+def test_joint_budget_keeps_single_word_cutoffs(
+    monkeypatch: pytest.MonkeyPatch, source: str, budget: int, prefix: str, remaining: int, encoded: str, fallback: str
+) -> None:
+    for codec, expected in [(tiktoken.get_encoding("cl100k_base"), encoded), (None, fallback)]:
+        monkeypatch.setattr(prompts_module, "_get_prompt_token_encoder", lambda codec=codec: codec)
+        result, omitted = prompts_module._truncate_to_join_budget(
+            source, budget, existing_parts=[prefix], total_budget=estimate_prompt_tokens(prefix) + remaining
+        )
+        assert result == expected
+        assert omitted == estimate_prompt_tokens(source) - estimate_prompt_tokens(result)
+
+
+@settings(max_examples=75, deadline=None)
+@given(
+    source=st.text(alphabet="abcd eé\n雪🎨🌙", min_size=1, max_size=90),
+    bucket=st.integers(min_value=0, max_value=40),
+    remaining=st.integers(min_value=0, max_value=32),
+)
+def test_fitted_prefix_respects_both_budgets(source: str, bucket: int, remaining: int) -> None:
+    prefix = "Studio 雪"
+    total = estimate_prompt_tokens(prefix) + remaining
+    result, omitted = prompts_module._truncate_to_join_budget(
+        source, bucket, existing_parts=[prefix], total_budget=total
+    )
+    assert " ".join(source.split()).startswith(result)
+    assert estimate_prompt_tokens(result) <= bucket
+    assert estimate_prompt_tokens(f"{prefix}\n\n{result}") <= total
+    assert omitted == estimate_prompt_tokens(source) - estimate_prompt_tokens(result)
+
+
+def test_joint_budget_drops_tied_word_prefixes_as_one_estimated_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(prompts_module, "_get_prompt_token_encoder", lambda: None)
+    # The final two prefixes both cost three tokens. The separator pushes the
+    # longer prefix over the total, so the next smaller source budget is two.
+    result = prompts_module._truncate_to_join_budget("abcdefgh x z", 8, existing_parts=["abcd"], total_budget=4)
+    assert result == ("abcdefgh", 1)

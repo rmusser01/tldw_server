@@ -956,7 +956,7 @@ def test_line_is_read_across_pages_and_the_oldest_armed_pr_leads():
     assert gh.line_cursors == [None, "2"]
 
 
-@pytest.mark.parametrize("count", [1024, 2000])
+@pytest.mark.parametrize("count", [1024, 2000, 2001, 2027])
 def test_large_draft_backlog_does_not_hide_the_only_armed_pr(count):
     """An armed candidate can be on the final page behind thousands of drafts."""
     drafts = [_node(i, draft=True, armed=None) for i in range(1, count)]
@@ -964,26 +964,40 @@ def test_large_draft_backlog_does_not_hide_the_only_armed_pr(count):
     assert [number for number, _ in _run(gh, "dry")] == [count]
 
 
-def test_overflow_aborts_before_acting_on_an_armed_front():
-    """Even an actionable first page is insufficient if the last page is missing."""
-    drafts = [_node(i, draft=True, armed=None) for i in range(2, 2002)]
-    gh = FakeGh([_node(1, state="DIRTY"), *drafts], line_page_size=mq.LINE_PAGE_SIZE)
+@pytest.mark.parametrize("count", [1000, 1001, 1027, 2027])
+def test_the_oldest_armed_pr_on_the_last_page_leads_even_beyond_1000_open_prs(count):
+    nodes = [_node(1, state="DIRTY")]
+    nodes.extend(_node(i, armed=None) for i in range(2, count))
+    nodes.append(_node(count, armed="2026-10-04T09:00:00Z", state="DIRTY"))
+    gh = FakeGh(nodes, line_page_size=mq.LINE_PAGE_SIZE)
+    assert [number for number, _ in _run(gh, "dry")] == [count, 1]
+    assert gh.line_cursors == [None] + [str(i) for i in range(mq.LINE_PAGE_SIZE, count, mq.LINE_PAGE_SIZE)]
+
+
+@pytest.mark.parametrize("invalid_page", [
+    {"pageInfo": {"hasNextPage": True, "endCursor": cursor}} for cursor in (None, "", " ", 3, "2", "1")
+] + [{"pageInfo": {}}, {"pageInfo": {"hasNextPage": None}}, {"nodes": []}])
+def test_invalid_pagination_aborts_before_any_queue_writes(invalid_page):
+    class BrokenCursor(FakeGh):
+        def graphql(self, query, **v):
+            if query == mq.LINE_QUERY and len(self.line_cursors) >= 3:
+                pytest.fail("continued after a broken cursor")
+            result = super().graphql(query, **v)
+            if query == mq.LINE_QUERY and v.get("after") == "2":
+                result["data"]["repository"]["pullRequests"].update(invalid_page)
+            return result
+
+    gh = BrokenCursor([_node(i, state="DIRTY") for i in range(1, 5)], line_page_size=1)
     with pytest.raises(mq.GhError, match="partial line"):
         _run(gh)
+    assert gh.line_cursors == [None, "1", "2"]
     assert gh.calls == []
 
 
-def test_a_line_longer_than_the_page_cap_fails_instead_of_deciding_on_part_of_it():
-    gh = FakeGh([_node(i, state="DIRTY") for i in range(1, mq.LINE_MAX_PAGES + 2)], line_page_size=1)
-    with pytest.raises(mq.GhError, match="partial line"):
-        _run(gh, "dry")
-
-
-def test_the_line_is_read_in_small_pages_with_room_for_a_thousand_prs():
+def test_the_line_is_read_in_small_pages():
     # 100 a page took 7 s and died on HTTP 502 (2026-11-30, 171 open PRs); 25 took 2 s.
     assert f"first: {mq.LINE_PAGE_SIZE}," in mq.LINE_QUERY
-    assert mq.LINE_PAGE_SIZE <= 25
-    assert mq.LINE_PAGE_SIZE * mq.LINE_MAX_PAGES >= 1000
+    assert 0 < mq.LINE_PAGE_SIZE <= 25
 
 
 class _FlakyLineGh(FakeGh):
@@ -1003,6 +1017,25 @@ class _FlakyLineGh(FakeGh):
 
 
 _LINE_502 = "gh api graphql -f failed: gh: HTTP 502"
+
+
+@pytest.mark.parametrize("offset", [1000, 2000])
+def test_an_unreadable_tail_retries_the_same_cursor_and_prevents_writes(offset):
+    attempts = []
+
+    class UnreadableTail(FakeGh):
+        def graphql(self, query, **v):
+            if query == mq.LINE_QUERY and v.get("after") == str(offset):
+                attempts.append(v["after"])
+                raise mq.GhError(_LINE_502)
+            return super().graphql(query, **v)
+
+    drafts = [_node(i, draft=True, armed=None) for i in range(2, offset + 2)]
+    gh = UnreadableTail([_node(1, state="DIRTY"), *drafts], line_page_size=25)
+    with pytest.raises(mq.GhError, match="HTTP 502"):
+        _run(gh)
+    assert attempts == [str(offset)] * mq.LINE_READ_ATTEMPTS
+    assert gh.calls == []
 
 
 def test_a_transient_error_on_a_line_page_is_retried_after_a_wait():
