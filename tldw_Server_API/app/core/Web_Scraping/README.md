@@ -78,6 +78,25 @@ After admission, expiry stops analysis and leaves extraction on its configured
 route. Cleanup may take additional time to release resources. Explicit route
 and configuration choices override analyzer advice. Cancellation propagates.
 
+### Robots policy during a scrape
+
+An article, batch or crawl reuses robots.txt rules for the same HTTP origin and
+policy context. Concurrent pages wait for one fetch. The host, scheme and
+effective port identify an origin. Changes to the approved address set, outbound
+mode or public capture scope require separate rules. Discovery with private headers
+or cookies keeps its own cache. Each target still goes through egress policy and
+each user agent and path gets its own permission check.
+
+The default cache holds up to 64 entries and evicts the least recently used.
+Rules expire after 30 minutes. Unreachable or unreadable responses expire after
+at most five seconds, allowing recovery while limiting repeat requests. Strict
+mode blocks an unreachable origin and compatibility mode allows it. Cancellation
+and crawl budget stops propagate without publishing an entry.
+
+Preflight uses the matching admission document when available. When robots
+enforcement is disabled, its advisory probe can still share a document across
+pages. An advisory result never grants permission to fetch an article.
+
 ### Web Search Ownership
 
 `WebSearch_APIs.py` remains the compatibility import path for existing callers.
