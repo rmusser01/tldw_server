@@ -194,20 +194,13 @@ and the run's `apps/tldw-frontend/.next-live-tier-vector-*`.
   data; restore a coordinated, compatible backup while quiescent if required.
   Keep admission disabled if the storage or generation cannot be verified.
 
-## Recorded acceptance, 2026-12-23
+## Recorded acceptance, 2026-12-24
 
-Branch `codex/open-workspace-copy`, not pushed. It contains `dev` at
-`f68165824d8` and pull request 3020 at `b8ea9f00059`, which must land first or
-together with it. The live run used clean commit `0f65ef89bf6`. Its application
-code is that of `87bda5600e4`; the two commits between change documents and a
-Backlog task only. Two later code changes, `161072da8ae` and `e561411a32d`, are
-covered by "Checks after the last review fixes" below; the full groups and the
-live run were not repeated for them. Comparisons are with `dev` and 3020 merged without this
+Branch `codex/open-workspace-copy`. It contains `dev` at `76ba10f21fe` and pull
+request 3020 at `8be75608bcc`, which must land first or together with it. The
+live run used clean commit `e0056ba17d7`, the last one to change application
+code. Comparisons are with `dev`, and with `dev` and 3020 merged, without this
 work. The feature flag stays off by default, and ADR-361 is still proposed.
-
-Versions: macOS (Apple silicon), Python 3.12.13, Node 24.6.0, Chrome
-159.0.8154.113, Next.js 16.1.4, chromadb 1.5.9, sentence-transformers 6.2.0,
-torch 2.14.1, PostgreSQL 18.6.
 
 ### Live scenario
 
@@ -228,24 +221,29 @@ planned outage) and 7 query, matching the expected ledger at every step.
 
 ### Automated checks
 
-SQLite and native PostgreSQL unless noted, no external provider, at
-`87bda5600e4`:
+SQLite and native PostgreSQL unless noted, no external provider. The final code
+was reached in steps, so each line names the commit it ran on.
 
-- Changed and directly affected test files: 2,156 passed, none failed or skipped.
-- Every other `tests/RAG_NEW` file and the wider Jobs tests: 5,445 passed, 3
-  skipped, 6 failed. Three also fail without this work: two lease renewal
-  routing tests and one pgvector parity test. Three are timing checks that
-  passed when rerun. Claims race file, run alone: 43 passed.
-- 375 more RAG and retrieval test files, run at `5339c91f941`, before the last
-  storage and Jobs fixes: 7,592 passed, 66 failed. Seventeen were stale golden
-  cases, since regenerated; the new file differs only by settings at their off
-  values. No other failure was traced to this work: 20 also fail without it, and
-  the rest pass alone or in their own files.
+- Vector feature files (58) at `2e44a23bffe`: 2,151 passed. Nine more ran out of
+  time during setup on a busy machine and passed without the limit.
+- Wider RAG, Jobs, storage and Visual Novel groups (646 files) at `a26b5feb7a1`:
+  14,020 passed, 23 failed or hit an error. One was ours: the Jobs operations named `JobManager`,
+  which a Jobs contract test forbids. Fixed in `1df35b50fb0`. The others also
+  fail without this work, or pass when run alone.
+- After the second merge with `dev`, everything it or the last fixes touch,
+  including all Jobs and vector files (420 files, run while the last small fixes
+  were committed): 9,133 passed, 30 failed. One was ours, a CI list that did not
+  name a new test file; fixed, 159 passed. Of the others, 21 also fail on `dev`
+  and two pass when run alone. The last six are PostgreSQL clone tests. They
+  fail on `dev` too when the server is not set to UTC, and pass with UTC.
+- Chat suites that use the continuation reads marked read-only in `59bda590f60`:
+  1,687 passed, one timing failure that passes alone.
 - Runner's own tests: 52 passed. Worker states absent, stale, paused, custom
   queue, embedded and old consumer are covered by
   `tests/Jobs/test_workspace_vector_worker_matrix.py`.
-- Ruff and mypy ratchets, OpenAPI drift, shard coverage, embeddings call graph,
-  Backlog ids and whitespace: clean. Bandit: 2 findings before and after.
+- Ruff and mypy ratchets with CI's versions, OpenAPI drift, shard coverage,
+  embeddings call graph, Backlog ids and whitespace: clean at the final code.
+  Bandit reports no new finding.
 - ResearchWorkspace, sharing and client UI suites at `1dd8b7f576b`, the last
   change to application UI code: 425 passed, 5 timed out under load. All five
   passed when rerun.
@@ -261,20 +259,12 @@ process left behind, which otherwise hid the owner's way to index again. A store
 that could not start, for example on a full disk, no longer stays locked until
 the process restarts. The documents say what the flag does to workspace search.
 
-### Checks after the last review fixes
-
-Run on 2026-12-24 for `161072da8ae` (status read) and `e561411a32d` (failed start).
-
-- Workspace status, commands, context, delivery and recheck suites, SQLite and
-  PostgreSQL: all passed at `161072da8ae`.
-- Shared vector storage, journal, compactor, claims and erasure suites at
-  `e561411a32d`: 425 passed, 5 failed. Each of the five starts a second process
-  and allows it about 15 seconds, on a machine at a load above 90. They fail
-  without these changes too, and pass with longer waits and the same assertions.
-- `tests/lint` at `e561411a32d`: the same 12 failures as before these two
-  commits. Three tests first ran out of time on the busy machine. They and the
-  files left unrun were run again with longer limits and the same assertions.
-- Opus reviewed both commits and reported no open issue.
+Opus then reviewed both merges with `dev` of 2026-12-24 and every fix up to
+`ffd95617012`, and cleared the branch for a pull request. Its last findings are
+fixed in `59bda590f60`: three chat reads that came from `dev` could hold a
+PostgreSQL transaction open, and no test pruned vector jobs across several pages.
+`e0056ba17d7` then made one return type exact for mypy. These two small commits
+have tests but no further review.
 
 ### Failures on the way
 
@@ -290,8 +280,9 @@ Run on 2026-12-24 for `161072da8ae` (status read) and `e561411a32d` (failed star
 - **Required before enabling for users:** record which text chunks were made
   from (TASK-17775) and finish cleanup, bounds and cancellation (TASK-17776).
   Until the first, a rare edit sequence can offer a paid index of old text.
-- `tests/lint` fails 12 tests, 11 of which also fail without this work. The other
-  is an import from core into the API layer. Those checks do not run for pull
+- `tests/lint` fails 14 tests, 13 of which also fail on `dev`. The other is an
+  import from core into the API layer. This work also adds entries to some of the
+  13, mostly direct settings reads. Those checks do not run for pull
   requests into `dev`, but they block promotion to `main` (TASK-17772).
 - The live run uses SQLite. PostgreSQL is covered by the automated groups.
   **Cancel indexing** is covered by automated tests, not by the live scenario.
