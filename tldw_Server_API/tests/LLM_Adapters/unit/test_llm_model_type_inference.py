@@ -9,6 +9,7 @@ import pytest
 from tldw_Server_API.app.api.v1.endpoints.llm_providers import (
     _infer_model_type,
     _should_probe_model_tokenizer,
+    _with_pricing_models,
 )
 
 pytestmark = pytest.mark.unit
@@ -33,6 +34,8 @@ pytestmark = pytest.mark.unit
         "claudio-7b",
         "speechless-llama2-13b",
         "embedded-systems-coder-7b",
+        "horse-whisperer-7b",
+        "nightwhisper",
         "gpt-4o-mini",
     ],
 )
@@ -81,6 +84,23 @@ def test_media_hint_inside_a_longer_word_stays_chat(name):
         ("musicgen-audiogen-medium", "audio"),
         ("whisper-1", "audio"),
         ("whisperx-large", "audio"),
+        ("neuphonic/neutts-air-q4-gguf", "audio"),
+        ("kittentts", "audio"),
+        ("omnivoice", "audio"),
+        ("pockettts-onnx", "audio"),
+        ("echotts", "audio"),
+        ("fireredtts2", "audio"),
+        ("megatts3", "audio"),
+        ("moss-ttsd", "audio"),
+        ("emotivoice", "audio"),
+        ("nemotron-voicechat", "audio"),
+        ("speechgpt-7b", "audio"),
+        ("faster-whisper-large-v3", "audio"),
+        ("fasterwhisper", "audio"),
+        ("distilwhisper-small", "audio"),
+        ("whisperkit-coreml", "audio"),
+        ("whispercpp", "audio"),
+        ("whisperspeech", "audio"),
         ("gpt-4o-transcribe", "audio"),
         ("bge-reranker-v2-m3", "other"),
         ("omni-moderation-latest", "other"),
@@ -102,3 +122,11 @@ def test_inkling_tokenizer_is_probed():
         configured_model_names=set(),
         model_index=0,
     ) == (True, None)
+
+
+def test_pricing_catalog_keeps_embedded_chat_models(monkeypatch):
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Usage.pricing_catalog.list_provider_models",
+        lambda _provider: ["embedded-coder", "text-embedding-3-small"],
+    )
+    assert _with_pricing_models("openai", []) == ["embedded-coder"]

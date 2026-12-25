@@ -25,8 +25,8 @@ vi.mock("@/utils/safe-storage", async (importOriginal) => ({
   })
 }))
 
-const typeOf = async (name: string) => {
-  mocks.getModels.mockResolvedValue([{ id: name, name, provider: "llama" }])
+const typeOf = async (name: string, id = name) => {
+  mocks.getModels.mockResolvedValue([{ id, name, provider: "llama" }])
   const { TldwModelsService } = await import("@/services/tldw/TldwModels")
   const [model] = await new TldwModelsService().getModels(true)
   return model?.type
@@ -54,6 +54,8 @@ describe("model type inference from names", () => {
     "claudio-7b",
     "speechless-llama2-13b",
     "embedded-systems-coder-7b",
+    "horse-whisperer-7b",
+    "nightwhisper",
     "gpt-4o-mini"
   ])("keeps %s as a chat model", async (name) => {
     expect(await typeOf(name)).toBe("chat")
@@ -98,6 +100,23 @@ describe("model type inference from names", () => {
     ["musicgen-audiogen-medium", "other"],
     ["whisper-1", "other"],
     ["whisperx-large", "other"],
+    ["neuphonic/neutts-air-q4-gguf", "other"],
+    ["kittentts", "other"],
+    ["omnivoice", "other"],
+    ["pockettts-onnx", "other"],
+    ["echotts", "other"],
+    ["fireredtts2", "other"],
+    ["megatts3", "other"],
+    ["moss-ttsd", "other"],
+    ["emotivoice", "other"],
+    ["nemotron-voicechat", "other"],
+    ["speechgpt-7b", "other"],
+    ["faster-whisper-large-v3", "other"],
+    ["fasterwhisper", "other"],
+    ["distilwhisper-small", "other"],
+    ["whisperkit-coreml", "other"],
+    ["whispercpp", "other"],
+    ["whisperspeech", "other"],
     ["gpt-4o-transcribe", "other"],
     ["bge-reranker-v2-m3", "other"],
     ["omni-moderation-latest", "other"],
@@ -107,5 +126,10 @@ describe("model type inference from names", () => {
     ["nomic-embed-text", "embedding"]
   ])("types %s as %s", async (name, expected) => {
     expect(await typeOf(name)).toBe(expected)
+  })
+
+  it("reads the id when the display name has no hint", async () => {
+    expect(await typeOf("Studio Pro", "kwaivgi/kling-1.6")).toBe("other")
+    expect(await typeOf("Studio Pro", "local/inkling-2-mini")).toBe("chat")
   })
 })

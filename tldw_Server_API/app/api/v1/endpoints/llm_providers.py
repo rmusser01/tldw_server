@@ -830,7 +830,7 @@ def _resolve_commercial_listing(
 def _with_pricing_models(provider_name: str, models: list[str]) -> list[str]:
     """Configured models, then the pricing catalog's chat models: dev's listing for a provider with no model list."""
     try:
-        pricing_models = [m for m in _pricing_catalog.list_provider_models(provider_name) if 'embed' not in m.lower()]
+        pricing_models = [m for m in _pricing_catalog.list_provider_models(provider_name) if not _has_embedding_hint(m)]
     except _LLM_PROVIDERS_NONCRITICAL_EXCEPTIONS:
         pricing_models = []
     seen = {m.strip() for m in models}
@@ -1733,6 +1733,23 @@ _AUDIO_MODEL_HINTS = (
     "audioldm",
     "audiolm",
     "audiocraft",
+    "neutts",
+    "kittentts",
+    "omnivoice",
+    "pockettts",
+    "echotts",
+    "fireredtts",
+    "megatts",
+    "ttsd",
+    "emotivoice",
+    "voicechat",
+    "speechgpt",
+    "whisperx",
+    "whisperkit",
+    "whispercpp",
+    "whisperspeech",
+    "fasterwhisper",
+    "distilwhisper",
 )
 _NON_CHAT_MODEL_HINTS = (
     "rerank",
@@ -1743,6 +1760,7 @@ _NON_CHAT_MODEL_HINTS = (
 # they only count as a whole name part. The other hints may match inside compounds
 # such as "cogvideox". TldwModels.ts repeats these lists; keep the two in step.
 _WHOLE_WORD_MODEL_HINTS = frozenset({
+    "whisper",
     "flux",
     "recraft",
     "veo",
@@ -1772,12 +1790,17 @@ def _contains_any_hint(value: str, hints: tuple[str, ...]) -> bool:
     )
 
 
+def _has_embedding_hint(name: str) -> bool:
+    """Return whether a model name marks an embedding model ("embedded" does not)."""
+    return "embed" in name.lower().replace("embedded", "")
+
+
 def _infer_model_type(model_info: dict[str, Any]) -> str:
     declared = model_info.get("type")
     if declared:
         return str(declared).strip().lower()
     name = str(model_info.get("name") or model_info.get("id") or "").lower()
-    if "embed" in name.replace("embedded", ""):
+    if _has_embedding_hint(name):
         return "embedding"
     caps = model_info.get("capabilities")
     if isinstance(caps, dict) and caps.get("embedding"):
