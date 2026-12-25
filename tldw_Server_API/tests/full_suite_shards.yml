@@ -383,6 +383,7 @@ shards:
       - tldw_Server_API/tests/AuthNZ/integration/test_pg_migrations_calendar_permissions.py
       - tldw_Server_API/tests/AuthNZ/integration/test_postgres*.py
       - tldw_Server_API/tests/AuthNZ/integration/test_profile*.py
+      - tldw_Server_API/tests/AuthNZ/integration/test_password_reset_claim_postgres.py
   auth-integration-prompts-providers:
     paths:
       - tldw_Server_API/tests/AuthNZ/integration/test_prompt*.py
