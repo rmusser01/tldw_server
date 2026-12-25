@@ -36,8 +36,8 @@ try:
 except ImportError:  # pragma: no cover - older pydantic v1
     from pydantic.json import pydantic_encoder as _pydantic_encoder
 
-from .runtime import GatewayPolicyDenied, GatewayRequestContext, GatewayRuntime
 from .external_runtime import GatewayExternalRuntimeError
+from .runtime import GatewayPolicyDenied, GatewayRequestContext, GatewayRuntime
 
 PROTOCOL_VERSION = "2024-11-05"
 JSONRPC_VERSION = "2.0"
@@ -170,44 +170,48 @@ def jsonrpc_error(
     )
 
 
-def response_to_json(response: GatewayJSONRPCResponse) -> dict[str, Any]:
-    """Return a JSON-serializable response mapping for transport sends."""
+def _response_fields(response: GatewayJSONRPCResponse) -> dict[str, Any]:
+    """Build the envelope without walking the application result or error data."""
 
     if isinstance(response, GatewayJSONRPCSuccessResponse):
-        return _json_compatible(
-            {
-                "jsonrpc": response.jsonrpc,
-                "result": response.result,
-                "id": response.id,
-            }
-        )
-    if isinstance(response, GatewayJSONRPCErrorResponse):
-        error: dict[str, Any] = {
-            "code": response.error.code,
-            "message": response.error.message,
-        }
-        if response.error.data is not None:
-            error["data"] = response.error.data
-        return _json_compatible(
-            {
-                "jsonrpc": response.jsonrpc,
-                "error": error,
-                "id": response.id,
-            }
-        )
+        return {"jsonrpc": response.jsonrpc, "result": response.result, "id": response.id}
 
+    error: dict[str, Any] = {"code": response.error.code, "message": response.error.message}
+    if response.error.data is not None:
+        error["data"] = response.error.data
+    return {"jsonrpc": response.jsonrpc, "error": error, "id": response.id}
+
+
+def encode_jsonrpc_response(
+    response: GatewayJSONRPCResponse | list[GatewayJSONRPCResponse],
+    *,
+    ensure_ascii: bool = False,
+    allow_nan: bool = True,
+) -> str:
+    """Encode one complete frame, including any batch, with the transport's JSON options."""
+
+    fields = [_response_fields(item) for item in response] if isinstance(response, list) else _response_fields(response)
+    return json.dumps(
+        fields,
+        default=_json_default,
+        ensure_ascii=ensure_ascii,
+        allow_nan=allow_nan,
+        separators=(",", ":"),
+    )
+
+
+def response_to_json(response: GatewayJSONRPCResponse) -> dict[str, Any]:
+    """Materialize a detached plain mapping for callers outside the wire transports."""
+
+    if isinstance(response, GATEWAY_RESPONSE_TYPES):
+        payload: dict[str, Any] = json.loads(encode_jsonrpc_response(response, ensure_ascii=True))
+        return payload
     try:
-        return response.model_dump(mode="json")  # type: ignore[attr-defined]
+        return response.model_dump(mode="json")
     except AttributeError:  # pragma: no cover - pydantic v1 fallback
         if hasattr(response, "json"):
             return json.loads(response.json())
-        return _json_compatible(response.dict())
-
-
-def _json_compatible(value: Any) -> Any:
-    """Convert pydantic v1 `.dict()` output into JSON-compatible values."""
-
-    return json.loads(json.dumps(value, default=_json_default))
+        return json.loads(json.dumps(response.dict(), default=_json_default))
 
 
 def _json_default(value: Any) -> Any:

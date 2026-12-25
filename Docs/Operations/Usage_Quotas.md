@@ -160,7 +160,14 @@ What `limits.llm_tokens_per_month`, `limits.llm_cost_per_day_usd` and `limits.ll
 Two other `limits.*` entries in the catalog are not part of this scheme:
 
 - `limits.evaluations_per_minute` is listed in `user_profile_catalog.yaml` but nothing enforces it.
-- The `limits.prompt_studio_*` keys are Prompt Studio's own limits and are unchanged.
+- Prompt Studio uses its own `limits.prompt_studio_*` settings. A valid profile
+  limit for concurrent jobs, queued jobs or submissions per minute takes precedence
+  over the corresponding per-user Jobs setting while active. For example, removing
+  `limits.prompt_studio_max_concurrent_jobs` restores the configured
+  `JOBS_QUOTA_MAX_INFLIGHT_PROMPT_STUDIO_USER_42` for user 42 on the next successful
+  policy refresh. If there was no per-user setting, Jobs checks the user-wide,
+  domain-wide and global settings in that order. A failed profile lookup leaves
+  the last applied settings in place.
 
 `Docs/Operations/Rate_Limits_Troubleshooting.md` maps each refusal to the code that raises it.
 

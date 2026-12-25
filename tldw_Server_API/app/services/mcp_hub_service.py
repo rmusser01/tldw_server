@@ -640,6 +640,59 @@ def _workspace_source_readiness_summary(
     }
 
 
+class _SharedWorkspaceRoots:
+    """Index one scope in repository order for ancestor, equal and descendant matches."""
+
+    def __init__(self) -> None:
+        self._exact: dict[Path, tuple[int, int]] = {}
+        self._below: dict[Path, list[tuple[int, int]]] = {}
+
+    def add(self, root: Path, position: int, row_id: int) -> None:
+        """Keep two subtree matches because a query can exclude its own row."""
+
+        rank = (position, row_id)
+        self._exact.setdefault(root, rank)
+        for prefix in (root, *root.parents):
+            matches = self._below.setdefault(prefix, [])
+            if len(matches) < 2:
+                matches.append(rank)
+
+    def first_overlap(self, root: Path, row_id: int) -> int | None:
+        """Choose by row position, regardless of which path is deeper."""
+
+        matches = [rank for rank in self._below.get(root, []) if rank[1] != row_id]
+        matches.extend(self._exact[parent] for parent in root.parents if parent in self._exact)
+        return min(matches)[1] if matches else None
+
+
+def _shared_workspace_scope(row: dict[str, Any]) -> tuple[str, int | None]:
+    """Group registry entries by owner, with one common global scope."""
+
+    scope = str(row.get("owner_scope_type") or "team").strip().lower()
+    return scope, None if scope == "global" else row.get("owner_scope_id")
+
+
+def _unresolved_shared_workspace(row: dict[str, Any]) -> dict[str, Any]:
+    """Describe a shared registry entry without a configured root."""
+
+    return _workspace_source_readiness_summary(
+        warning_codes=["workspace_unresolvable_warning"],
+        warning_message="Shared workspace root is unavailable.",
+        unresolved_workspace_ids=[str(row.get("workspace_id") or "")],
+    )
+
+
+def _shared_workspace_overlap(row: dict[str, Any], root: Path, peer: dict[str, Any], peer_root: Path) -> dict[str, Any]:
+    """Describe the first conflicting peer in the registry's visible order."""
+
+    return _workspace_source_readiness_summary(
+        warning_codes=["multi_root_overlap_warning"],
+        warning_message="May conflict with other visible shared roots in multi-root assignments.",
+        conflicting_workspace_ids=[str(row.get("workspace_id") or ""), str(peer.get("workspace_id") or "")],
+        conflicting_workspace_roots=[str(root), str(peer_root)],
+    )
+
+
 class McpHubService:
     """Business logic for MCP Hub profile and external server management."""
 
@@ -1265,10 +1318,11 @@ class McpHubService:
             owner_scope_type=owner_scope_type,
             owner_scope_id=owner_scope_id,
         )
+        shared_readiness = await self.get_shared_workspace_readiness_summaries(
+            shared_workspaces, includes_global=owner_scope_type in (None, "global") and owner_scope_id is None
+        )
         for shared_workspace in shared_workspaces:
-            summary = await self.get_shared_workspace_readiness_summary(
-                shared_workspace_id=int(shared_workspace.get("id")),
-            )
+            summary = shared_readiness[int(shared_workspace["id"])]
             if summary.get("is_multi_root_ready", True):
                 continue
             findings.append(
@@ -1756,6 +1810,56 @@ class McpHubService:
 
         return _workspace_source_readiness_summary()
 
+    async def get_shared_workspace_readiness_summaries(
+        self,
+        rows: list[dict[str, Any]],
+        *,
+        includes_global: bool,
+    ) -> dict[int, dict[str, Any]]:
+        """Summarize complete visible scopes, fetching global peers only when omitted."""
+
+        if not rows:
+            return {}
+        peers = rows
+        if not includes_global:
+            peers = rows + await self.repo.list_shared_workspace_entries(owner_scope_type="global", owner_scope_id=None)
+
+        indexes: dict[tuple[str, int | None], _SharedWorkspaceRoots] = {}
+        resolved: dict[str, Path] = {}
+        entries: dict[int, tuple[dict[str, Any], Path]] = {}
+        for position, row in enumerate(peers):
+            row_id = int(row["id"])
+            raw = str(row.get("absolute_root") or "").strip()
+            if not raw or row_id in entries:
+                continue
+            if raw not in resolved:
+                resolved[raw] = Path(raw).expanduser().resolve(strict=False)
+            root = resolved[raw]
+            entries[row_id] = row, root
+            scope = _shared_workspace_scope(row)
+            if scope not in indexes:
+                indexes[scope] = _SharedWorkspaceRoots()
+            indexes[scope].add(root, position, row_id)
+
+        summaries: dict[int, dict[str, Any]] = {}
+        global_index = indexes.get(("global", None))
+        for row in rows:
+            row_id = int(row["id"])
+            if row_id not in entries:
+                summaries[row_id] = _unresolved_shared_workspace(row)
+                continue
+            _, root = entries[row_id]
+            index = indexes[_shared_workspace_scope(row)]
+            match = index.first_overlap(root, row_id)
+            if match is None and global_index is not None and index is not global_index:
+                match = global_index.first_overlap(root, row_id)
+            if match is None:
+                summaries[row_id] = _workspace_source_readiness_summary()
+            else:
+                peer, peer_root = entries[match]
+                summaries[row_id] = _shared_workspace_overlap(row, root, peer, peer_root)
+        return summaries
+
     async def get_shared_workspace_readiness_summary(
         self,
         *,
@@ -1766,14 +1870,9 @@ class McpHubService:
             return _workspace_source_readiness_summary()
         current_root = str(row.get("absolute_root") or "").strip()
         if not current_root:
-            return _workspace_source_readiness_summary(
-                warning_codes=["workspace_unresolvable_warning"],
-                warning_message="Shared workspace root is unavailable.",
-                unresolved_workspace_ids=[str(row.get("workspace_id") or "")],
-            )
+            return _unresolved_shared_workspace(row)
         current_path = Path(current_root).expanduser().resolve(strict=False)
-        scope_type = str(row.get("owner_scope_type") or "team").strip().lower()
-        scope_id = row.get("owner_scope_id")
+        scope_type, scope_id = _shared_workspace_scope(row)
         visible_entries: list[dict[str, Any]] = []
         visible_entries.extend(
             await self.repo.list_shared_workspace_entries(
@@ -1800,15 +1899,7 @@ class McpHubService:
             candidate_path = Path(candidate_root).expanduser().resolve(strict=False)
             if not _roots_overlap(current_path, candidate_path):
                 continue
-            return _workspace_source_readiness_summary(
-                warning_codes=["multi_root_overlap_warning"],
-                warning_message="May conflict with other visible shared roots in multi-root assignments.",
-                conflicting_workspace_ids=[
-                    str(row.get("workspace_id") or ""),
-                    str(entry.get("workspace_id") or ""),
-                ],
-                conflicting_workspace_roots=[str(current_path), str(candidate_path)],
-            )
+            return _shared_workspace_overlap(row, current_path, entry, candidate_path)
         return _workspace_source_readiness_summary()
 
     @classmethod

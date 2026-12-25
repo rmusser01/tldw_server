@@ -2,12 +2,16 @@
 
 import json
 import os
+import sqlite3
+import threading
 from contextlib import nullcontext
 
 import pytest
 from fastapi.testclient import TestClient
+from loguru import logger
 
 from tldw_Server_API.app.core import http_client
+from tldw_Server_API.app.core.DB_Management.TopicMonitoring_DB import TopicMonitoringDB
 from tldw_Server_API.app.core.Monitoring.notification_service import NotificationService
 from tldw_Server_API.tests.Monitoring.test_monitoring_notifications_settings import _build_app_with_overrides
 
@@ -21,6 +25,7 @@ def service(tmp_path, monkeypatch):
     monkeypatch.setenv("MONITORING_NOTIFY_FILE", str(tmp_path / "alerts.jsonl"))
     monkeypatch.setenv("MONITORING_NOTIFY_WEBHOOK_URL", "")
     monkeypatch.setenv("MONITORING_NOTIFY_DIGEST_MODE", "immediate")
+    monkeypatch.setenv("MONITORING_ALERTS_DB", str(tmp_path / "alerts.db"))
     return NotificationService()
 
 
@@ -64,7 +69,10 @@ def test_buffered_digest_cannot_follow_changed_settings(service, tmp_path, chang
     assert service.notify_or_batch(_event()) == "batched"
     if change == "disabled":
         service.update_settings(enabled=False)
-        service.update_settings(enabled=True)
+        assert service.flush_digest() == 0
+        assert service.get_pending_digest_count() == 1
+        assert not (tmp_path / "alerts.jsonl").exists()
+        return
     elif change == "destination":
         service.update_settings(webhook_url="https://example.invalid/new")
     else:
@@ -86,13 +94,13 @@ def test_stale_queue_and_retries_never_redirect_to_replacement(service, monkeypa
             raise OSError("transient")
 
     monkeypatch.setattr(http_client, "fetch", capture)
-    with monkeypatch.context() as held:
-        held.setattr(service, "_start_delivery_worker", lambda: None)
-        service.notify_generic(_event())
-        service.update_settings(webhook_url=second)
-        service.notify_generic({**_event(), "item_id": 9})
-    service._start_delivery_worker()
+    service.max_delivery_workers = 0
+    service.notify_generic(_event())
+    service.update_settings(webhook_url=second)
+    service.notify_generic({**_event(), "item_id": 9})
+    threading.Thread(target=service._delivery_worker, daemon=True).start()
     service._delivery_queue.join()
+    service.shutdown(timeout=1)
     assert calls == [(second, 9, True)]
     assert service._delivery_queue.empty()
 
@@ -129,3 +137,68 @@ def test_flush_does_not_requeue_old_items_after_settings_change(service, monkeyp
     assert service.flush_digest() == 0
     assert calls == ["17"]
     assert service.get_pending_digest_count() == 0
+
+
+def test_batch_claimed_before_a_settings_change_is_not_sent(service, monkeypatch):
+    """A batch already leased for the old destination must not go to the new webhook."""
+    service.digest_mode = "daily"
+    service.notify_or_batch(_event())
+    store, sent = service._digest_store(), []
+    claim_digest = store.claim_digest
+
+    def claim_then_change(**kwargs):
+        batch = claim_digest(**kwargs)
+        service.update_settings(webhook_url="https://example.invalid/new")
+        return batch
+
+    monkeypatch.setattr(store, "claim_digest", claim_then_change)
+    monkeypatch.setattr(service, "notify_generic", lambda payload: sent.append(payload) or "logged")
+    assert (service.flush_digest(), sent) == (0, [])
+
+
+def test_stored_digests_only_reach_their_own_destination(service, tmp_path, monkeypatch):
+    """Neither a settings change nor a restart may redirect a stored batch."""
+    service.digest_mode = "daily"
+    service.notify_or_batch(_event())
+    service.update_settings(file=str(tmp_path / "other.jsonl"))
+    assert service.get_pending_digest_count() == service.flush_digest() == 0
+
+    monkeypatch.setenv("MONITORING_NOTIFY_WEBHOOK_URL", "https://example.invalid/restarted")
+    assert NotificationService().flush_digest() == 0
+    monkeypatch.setenv("MONITORING_NOTIFY_WEBHOOK_URL", "")
+    assert NotificationService().flush_digest() == 1
+    assert not (tmp_path / "other.jsonl").exists()
+
+
+def test_undeliverable_digests_expire_and_older_tables_gain_the_destination(tmp_path):
+    path = str(tmp_path / "old.db")
+    with sqlite3.connect(path) as conn:
+        conn.execute(
+            """CREATE TABLE monitoring_digest_items (id INTEGER PRIMARY KEY AUTOINCREMENT, recipient TEXT NOT NULL,
+               due_at INTEGER NOT NULL, payload TEXT NOT NULL, claim TEXT, lease_until REAL NOT NULL DEFAULT 0)"""
+        )
+        conn.execute("INSERT INTO monitoring_digest_items(recipient, due_at, payload) VALUES ('a', 0, '{}')")
+    db = TopicMonitoringDB(db_path=path)
+    assert db.digest_count() == 1
+    db.enqueue_digest("a", {}, due_at=0, limit=5, destination="old")
+    week = 7 * 86400
+    assert db.claim_digest(recipient=None, start="", now=week, due_only=True, destination="new") is None
+    assert db.digest_count(destination="old") == 1
+    messages: list[str] = []
+    sink = logger.add(messages.append, level="WARNING", format="{message}")
+    try:
+        assert db.claim_digest(recipient=None, start="", now=week + 1, due_only=True, destination="new") is None
+    finally:
+        logger.remove(sink)
+    assert db.digest_count(destination="old") == db.digest_count() == 0
+    assert any("Removed 2 undelivered digest item(s)" in line for line in messages)
+
+
+def test_failed_file_does_not_repeat_a_digest_the_webhook_took(service, tmp_path):
+    service.digest_mode = "daily"
+    service.webhook_url = "https://example.invalid/hook"
+    service.file_path = str(tmp_path)  # A directory, so every file write fails.
+    service.max_delivery_workers = 0
+    service.notify_or_batch(_event())
+    assert (service.flush_digest(), service.flush_digest()) == (1, 0)
+    assert service._delivery_queue.qsize() == 1

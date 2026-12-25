@@ -572,12 +572,13 @@ def test_watchlist_notification_keeps_evidence_in_owner_inbox(tmp_path, monkeypa
     """Run the matching pipeline through the real notification store with a local queue."""
     from tldw_Server_API.app.core.Monitoring.notification_service import NotificationService
 
+    monkeypatch.setenv("MONITORING_ALERTS_DB", str(tmp_path / "alerts.db"))
     service = NotificationService()
     service.file_path = str(tmp_path / "events.jsonl")
     service.enabled = True
     service.webhook_url = "https://example.invalid/notify"
     service.digest_mode = mode
-    monkeypatch.setattr(service, "_start_delivery_worker", lambda: None)
+    service.max_delivery_workers = 0  # keep deliveries queued
     for owner in (123, 456):
         db = _make_db(tmp_path, user_id=owner)
         watchlist, _, _, _, item = _seed_item(db)

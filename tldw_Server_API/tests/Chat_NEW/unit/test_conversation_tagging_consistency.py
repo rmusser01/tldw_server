@@ -188,7 +188,7 @@ def test_busy_owners_share_a_bounded_worker_count(monkeypatch):
     monkeypatch.setattr(enrichment, "cluster_conversations_for_user", observe)
     try:
         for n in range(8):
-            db = SimpleNamespace(client_id=str(n), db_path_str=str(n), is_memory_db=False)
+            db = SimpleNamespace(owner_user_id=str(n), client_id=str(n), db_path_str=str(n), is_memory_db=False)
             enrichment.schedule_conversation_clustering(db)
         assert entered.wait(10)
         assert len(seen) == 2

@@ -6,24 +6,27 @@ Lightweight AES-GCM helpers for field-level encryption of JSON blobs.
 Uses PyCryptodome (pycryptodomex) which is already a dependency of this project.
 
 Env:
-  - WORKFLOWS_ARTIFACT_ENC_KEY: base64-encoded 32-byte key (AES-256)
+  - WORKFLOWS_ARTIFACT_ENC_KEY: base64-encoded 32-byte write and read key (AES-256)
+  - JOBS_CRYPTO_SECONDARY_KEY: optional read-only fallback during rotation
 """
 
 import base64
 import binascii
 import json
 import os
-from typing import Any
+from typing import Any, cast
 
 from loguru import logger
 
 try:
     from Cryptodome.Cipher import AES
     from Cryptodome.Random import get_random_bytes
+
     _HAS_CRYPTO = True
 except ImportError:
     _HAS_CRYPTO = False
 
+_ENVELOPE_VERSION = "aesgcm:v1"
 _B64_DECODE_EXCEPTIONS = (binascii.Error, TypeError, ValueError)
 _JSON_CRYPTO_DECRYPT_EXCEPTIONS = (
     json.JSONDecodeError,
@@ -31,21 +34,23 @@ _JSON_CRYPTO_DECRYPT_EXCEPTIONS = (
     UnicodeDecodeError,
     ValueError,
 )
-_JSON_CRYPTO_WITH_B64_EXCEPTIONS = _B64_DECODE_EXCEPTIONS + _JSON_CRYPTO_DECRYPT_EXCEPTIONS
+
+
+def _decode_key_b64(key_b64: str) -> bytes | None:
+    try:
+        raw = base64.b64decode(key_b64, validate=True)
+    except _B64_DECODE_EXCEPTIONS:
+        return None
+    return raw if len(raw) == 32 else None
 
 
 def _get_key_from_env_var(env_name: str) -> bytes | None:
     key_b64 = os.getenv(env_name, "").strip()
     if not key_b64:
         return None
-    try:
-        raw = base64.b64decode(key_b64, validate=True)
-    except _B64_DECODE_EXCEPTIONS:
+    raw = _decode_key_b64(key_b64)
+    if raw is None:
         logger.error(f"{env_name} is set but invalid; expected strict base64 encoding of a 32-byte AES-256 key")
-        return None
-    if len(raw) != 32:
-        logger.error(f"{env_name} is set but invalid; expected strict base64 encoding of a 32-byte AES-256 key")
-        return None
     return raw
 
 
@@ -65,13 +70,18 @@ def encrypt_json_blob(data: dict[str, Any]) -> dict[str, Any] | None:
     key = _get_key_from_env()
     if not key:
         return None
+    return _encrypt_envelope(data, key)
+
+
+def _encrypt_envelope(data: dict[str, Any], key: bytes) -> dict[str, Any] | None:
+    """Encode a v1 record with the caller's resolved write key."""
     try:
         pt = json.dumps(data, default=str).encode("utf-8")
         nonce = get_random_bytes(12)
         cipher = AES.new(key, AES.MODE_GCM, nonce=nonce)
         ct, tag = cipher.encrypt_and_digest(pt)
         return {
-            "_enc": "aesgcm:v1",
+            "_enc": _ENVELOPE_VERSION,
             "nonce": base64.b64encode(nonce).decode("ascii"),
             "ct": base64.b64encode(ct).decode("ascii"),
             "tag": base64.b64encode(tag).decode("ascii"),
@@ -84,11 +94,14 @@ def decrypt_json_blob(envelope: dict[str, Any]) -> dict[str, Any] | None:
     """Attempt to decrypt an envelope back to dict; returns None on failure."""
     if not _HAS_CRYPTO:
         return None
-    if not isinstance(envelope, dict) or envelope.get("_enc") != "aesgcm:v1":
+    if not isinstance(envelope, dict) or envelope.get("_enc") != _ENVELOPE_VERSION:
         return None
-    primary = _get_key_from_env()
-    secondary = _get_secondary_key_from_env()
-    if not primary and not secondary:
+    return _decrypt_envelope(envelope, (_get_key_from_env(), _get_secondary_key_from_env()))
+
+
+def _decrypt_envelope(envelope: dict[str, Any], keys: tuple[bytes | None, ...]) -> dict[str, Any] | None:
+    """Decode a v1 record once and try the resolved read keys in order."""
+    if not any(keys):
         return None
     try:
         nonce_b = base64.b64decode(envelope.get("nonce", ""))
@@ -96,25 +109,16 @@ def decrypt_json_blob(envelope: dict[str, Any]) -> dict[str, Any] | None:
         tag_b = base64.b64decode(envelope.get("tag", ""))
     except _B64_DECODE_EXCEPTIONS:
         return None
-    # Try primary key first
-    for key in (primary, secondary):
+    for key in keys:
         if not key:
             continue
         try:
             cipher = AES.new(key, AES.MODE_GCM, nonce=nonce_b)
             pt = cipher.decrypt_and_verify(ct_b, tag_b)
-            return json.loads(pt.decode("utf-8"))
+            return cast(dict[str, Any], json.loads(pt.decode("utf-8")))
         except _JSON_CRYPTO_DECRYPT_EXCEPTIONS:
             continue
     return None
-
-
-def _decode_key_b64(key_b64: str) -> bytes | None:
-    try:
-        raw = base64.b64decode(key_b64, validate=True)
-    except _B64_DECODE_EXCEPTIONS:
-        return None
-    return raw if len(raw) == 32 else None
 
 
 def rotation_changes_key(old_key_b64: str, new_key_b64: str) -> bool:
@@ -134,36 +138,13 @@ def encrypt_json_blob_with_key(data: dict[str, Any], key_b64: str) -> dict[str, 
     key = _decode_key_b64(key_b64)
     if not key:
         return None
-    try:
-        pt = json.dumps(data, default=str).encode("utf-8")
-        nonce = get_random_bytes(12)
-        cipher = AES.new(key, AES.MODE_GCM, nonce=nonce)
-        ct, tag = cipher.encrypt_and_digest(pt)
-        return {
-            "_enc": "aesgcm:v1",
-            "nonce": base64.b64encode(nonce).decode("ascii"),
-            "ct": base64.b64encode(ct).decode("ascii"),
-            "tag": base64.b64encode(tag).decode("ascii"),
-        }
-    except (TypeError, ValueError):
-        return None
+    return _encrypt_envelope(data, key)
 
 
 def decrypt_json_blob_with_key(envelope: dict[str, Any], key_b64: str) -> dict[str, Any] | None:
     """Decrypt using an explicit base64-encoded key; returns dict or None."""
     if not _HAS_CRYPTO:
         return None
-    if not isinstance(envelope, dict) or envelope.get("_enc") != "aesgcm:v1":
+    if not isinstance(envelope, dict) or envelope.get("_enc") != _ENVELOPE_VERSION:
         return None
-    key = _decode_key_b64(key_b64)
-    if not key:
-        return None
-    try:
-        nonce = base64.b64decode(envelope.get("nonce", ""))
-        ct = base64.b64decode(envelope.get("ct", ""))
-        tag = base64.b64decode(envelope.get("tag", ""))
-        cipher = AES.new(key, AES.MODE_GCM, nonce=nonce)
-        pt = cipher.decrypt_and_verify(ct, tag)
-        return json.loads(pt.decode("utf-8"))
-    except _JSON_CRYPTO_WITH_B64_EXCEPTIONS:
-        return None
+    return _decrypt_envelope(envelope, (_decode_key_b64(key_b64),))

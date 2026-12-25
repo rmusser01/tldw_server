@@ -12,6 +12,7 @@ from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.repository_readiness import ensure_postgres_repository, ensure_repository_ready
 from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import row_dict
 from tldw_Server_API.app.core.DB_Management.provider_credential_scope import scoped
+from tldw_Server_API.app.core.exceptions import ByokValidationActiveRunError
 
 _SQLITE_BYOK_VALIDATION_RUNS_DDL = (
     """
@@ -150,13 +151,14 @@ class AuthnzByokValidationRunsRepo:
         now = datetime.now(dt_timezone.utc)
         created_at = now if self._is_postgres_backend() else now.isoformat()
         try:
-            await scoped(self.db_pool, "validation").execute(
+            result = await scoped(self.db_pool, "validation").execute(
                 """
                 INSERT INTO byok_validation_runs (
                     id, status, org_id, provider, keys_checked, valid_count, invalid_count,
                     error_count, requested_by_user_id, requested_by_label, job_id,
                     scope_summary, error_message, created_at, started_at, completed_at
                 ) VALUES (?, 'queued', ?, ?, NULL, NULL, NULL, NULL, ?, ?, NULL, ?, NULL, ?, NULL, NULL)
+                ON CONFLICT DO NOTHING
                 """,
                 (
                     run_id,
@@ -168,8 +170,13 @@ class AuthnzByokValidationRunsRepo:
                     created_at,
                 ),
             )
+            # The transaction wrapper hides which constraint failed, so read the row count instead.
+            if not self._command_touched_rows(result):
+                raise ByokValidationActiveRunError("active_validation_run_exists")
             row = await self.get_run(run_id)
             return row or {}
+        except ByokValidationActiveRunError:
+            raise
         except Exception:
             logger.error("AuthnzByokValidationRunsRepo.create_run failed")
             raise
@@ -230,7 +237,7 @@ class AuthnzByokValidationRunsRepo:
                 SET status = 'running',
                     job_id = ?,
                     started_at = COALESCE(started_at, ?)
-                WHERE id = ?
+                WHERE id = ? AND status <> 'complete'
                 """,
                 (job_id, started_at, run_id),
             )
@@ -262,7 +269,7 @@ class AuthnzByokValidationRunsRepo:
                     invalid_count = ?,
                     error_count = ?,
                     completed_at = ?
-                WHERE id = ?
+                WHERE id = ? AND status = 'running'
                 """,
                 (keys_checked, valid_count, invalid_count, error_count, completed_at, run_id),
             )
@@ -283,7 +290,7 @@ class AuthnzByokValidationRunsRepo:
                 SET status = 'failed',
                     error_message = ?,
                     completed_at = ?
-                WHERE id = ?
+                WHERE id = ? AND status IN ('queued', 'running')
                 """,
                 (error_message, completed_at, run_id),
             )
@@ -293,6 +300,18 @@ class AuthnzByokValidationRunsRepo:
         except Exception:
             logger.error("AuthnzByokValidationRunsRepo.mark_failed failed")
             raise
+
+    async def get_queued_run(self) -> dict[str, Any] | None:
+        """Read the single pending publication allowed by the active-run index."""
+        row = await scoped(self.db_pool, "validation").fetchone(
+            """
+            SELECT id, requested_by_user_id
+            FROM byok_validation_runs
+            WHERE status = 'queued'
+            LIMIT 1
+            """
+        )
+        return self._row_to_dict(row) if row else None
 
     async def has_active_run(self) -> bool:
         """Return True when any BYOK validation run is queued or running."""

@@ -139,3 +139,19 @@ async def test_readiness_rejects_weakened_policy(pg_restricted_backend):
         conn.execute("ALTER POLICY credential_scope ON user_provider_secrets WITH CHECK (true)")
         with pytest.raises(SchemaReadinessError):
             await validate_user_policy(Catalog())
+
+
+@pytest.mark.asyncio
+async def test_queued_validation_recovery_reads_inside_its_scope():
+    """Without the scope, row security hides the queued run and it blocks every later one."""
+    from contextlib import nullcontext
+    from unittest.mock import AsyncMock, Mock
+
+    from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import _PostgresConnectionBoundPool
+    from tldw_Server_API.app.core.Provider_Credentials.repos.byok_validation_runs_repo import (
+        AuthnzByokValidationRunsRepo,
+    )
+
+    connection = Mock(transaction=nullcontext, execute=AsyncMock(), fetchrow=AsyncMock(return_value=None))
+    assert await AuthnzByokValidationRunsRepo(_PostgresConnectionBoundPool(connection)).get_queued_run() is None
+    connection.execute.assert_awaited_once_with("SELECT set_config('app.provider_scope', $1, true)", "validation")

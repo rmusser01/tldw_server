@@ -65,13 +65,9 @@ class TestScheduleDayOfWeek:
 class TestScheduleTimeOfDay:
     def test_within_normal_range(self):
         """If current time is within start-end, should be active."""
-        now = datetime.now(ZoneInfo("UTC"))
-        # Create a range that includes current time
-        start_min = max(0, now.hour * 60 + now.minute - 30)
-        end_min = min(1439, now.hour * 60 + now.minute + 30)
-        start_str = f"{start_min // 60:02d}:{start_min % 60:02d}"
-        end_str = f"{end_min // 60:02d}:{end_min % 60:02d}"
-        assert is_schedule_active(start_str, end_str, None, "UTC") is True
+        with patch.object(governance_module, "datetime") as clock:
+            clock.now.return_value = datetime(2026, 2, 7, 12, 0, tzinfo=ZoneInfo("UTC"))
+            assert is_schedule_active("11:30", "12:30", None, "UTC") is True
 
     def test_outside_normal_range(self):
         """If current time is outside start-end, should be inactive."""

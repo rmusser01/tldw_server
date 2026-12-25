@@ -234,6 +234,14 @@ import Testing
         vmManager: manager
     )
 
+    // A still-registered machine cannot be replaced, even when its caller lost the reply.
+    #expect(throws: VZLinuxVMManagerError.self) {
+        try service.createVM(
+            vmID: "vm-reused", templatePath: "/tmp/template.img",
+            workspacePath: "/tmp/workspace", readinessTimeoutSeconds: 5
+        )
+    }
+    #expect(try service.terminateVM(vmID: "vm-reused"))
     let response = try service.createVM(
         vmID: "vm-reused",
         templatePath: "/tmp/template.img",

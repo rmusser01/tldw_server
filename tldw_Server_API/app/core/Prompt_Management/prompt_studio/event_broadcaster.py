@@ -94,7 +94,8 @@ class EventBroadcaster:
         self.connection_manager = connection_manager
         self.db = db
         self.client_id = db.client_id
-        self.user_id = str(getattr(db, "user_id", "") or "").strip() or None
+        owner = getattr(db, "tenant_user_id", None) or getattr(db, "user_id", None)
+        self.user_id = str(owner or "").strip() or None
 
         # Track subscriptions
         self.subscriptions: dict[str, set[str]] = {}
@@ -110,49 +111,54 @@ class EventBroadcaster:
     async def broadcast_event(self, event_type: EventType, data: dict[str, Any],
                              client_ids: Optional[list[str]] = None,
                              project_id: Optional[int] = None):
-        """
-        Broadcast an event to clients.
+        """Send to the owner's authorized scopes, respecting explicit recipient lists."""
+        if self.user_id is None:
+            return
+        # A null client ID would select the owner's general scope.
+        if client_ids is not None and (
+            not isinstance(client_ids, list)
+            or not client_ids
+            or any(not isinstance(cid, str) or not cid.strip() for cid in client_ids)
+        ):
+            return
 
-        Args:
-            event_type: Type of event
-            data: Event data
-            client_ids: Specific clients to broadcast to (None = all)
-            project_id: Associated project ID
-        """
         if project_id is None:
             project_id = self._resolve_project_id(data)
+        if project_id is None:
+            # Only system notices can be independent of a project. They still
+            # stay within the owner unless the transport is explicitly used.
+            if event_type not in (EventType.SYSTEM_MESSAGE, EventType.SYSTEM_WARNING, EventType.SYSTEM_ERROR):
+                return
+        else:
+            # The owner's general socket did not authorize an individual project
+            # at connection time. Verify ownership before including that socket.
+            try:
+                project_id = int(str(project_id))
+                if event_type == EventType.PROJECT_DELETED:
+                    project = self.db.get_project(project_id, include_deleted=True)
+                else:
+                    project = self.db.get_project(project_id)
+            except (DatabaseError, OverflowError, TypeError, ValueError):
+                logger.warning("Prompt Studio event project could not be verified")
+                return
+            if not project or project.get("user_id") != self.user_id:
+                return
 
-        event = {
+        message = json.dumps({
             "type": event_type.value,
             "data": data,
             "timestamp": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
-            "project_id": project_id
-        }
-
-        # Convert to JSON
-        message = json.dumps(event)
-
-        if self.user_id is None:
-            logger.warning("Prompt Studio event dropped because its database has no user scope")
-            return
-
-        # Every target includes the authenticated owner. Project events also
-        # reach the owner's global stream, but never another user's stream.
-        if client_ids:
-            for client_id in client_ids:
-                scope = prompt_studio_connection_scope(
-                    self.user_id,
-                    client_id=client_id,
-                )
-                await self.connection_manager.broadcast_to_client(scope, message)
+            "project_id": project_id,
+        })
+        if client_ids is not None:
+            scopes = [prompt_studio_connection_scope(self.user_id, client_id=cid) for cid in client_ids]
         else:
             scopes = [prompt_studio_connection_scope(self.user_id)]
             if project_id is not None:
                 scopes.append(prompt_studio_connection_scope(self.user_id, project_id))
-            for scope in scopes:
-                await self.connection_manager.broadcast_to_client(scope, message)
+        for scope in scopes:
+            await self.connection_manager.broadcast_to_client(scope, message)
 
-        logger.debug(f"Broadcast {event_type.value} to {client_ids or 'all'}")
         # Optional metrics per WS message
         with contextlib.suppress(Exception):
             prompt_studio_metrics.record_websocket_message(event_type.value)
@@ -160,33 +166,23 @@ class EventBroadcaster:
     # Backward-compat: some tests patch EventBroadcaster.broadcast; provide a thin wrapper
     async def broadcast(self, *args, **kwargs):  # noqa: D401 - compatibility wrapper
         """Compatibility wrapper that delegates to broadcast_event when possible."""
+        if "event_type" in kwargs and "data" in kwargs:
+            message = kwargs
+            event_type = kwargs["event_type"]
+        elif args and isinstance(args[0], dict):
+            message = args[0]
+            event_type = message.get("type")
+        else:
+            return
         try:
-            # Support calling with explicit kwargs: event_type, data, client_ids, project_id
-            if "event_type" in kwargs and "data" in kwargs:
-                et = kwargs.get("event_type")
-                if isinstance(et, str):
-                    try:
-                        et = EventType(et)
-                    except Exception:
-                        et = EventType.SYSTEM_MESSAGE
-                await self.broadcast_event(
-                    event_type=et if isinstance(et, EventType) else EventType.SYSTEM_MESSAGE,
-                    data=kwargs.get("data", {}),
-                    client_ids=kwargs.get("client_ids"),
-                    project_id=kwargs.get("project_id")
-                )
-                return
-            # Support a single positional dict message
-            if args and isinstance(args[0], dict):
-                message = args[0]
-                et = message.get("type", "system_message")
-                try:
-                    et_enum = EventType(et)
-                except Exception:
-                    et_enum = EventType.SYSTEM_MESSAGE
-                await self.broadcast_event(et_enum, message.get("data", {}), None, message.get("project_id"))
-        except Exception as e:
-            logger.debug(f"Compatibility broadcast ignored error: {e}")
+            await self.broadcast_event(
+                EventType(event_type),
+                message.get("data", {}),
+                message.get("client_ids"),
+                message.get("project_id"),
+            )
+        except (TypeError, ValueError):
+            logger.debug("Invalid Prompt Studio compatibility event")
 
     async def broadcast_job_event(self, job_id: int, event_type: EventType,
                                  additional_data: Optional[dict] = None):
@@ -200,11 +196,14 @@ class EventBroadcaster:
         """
         # Get job details from core Jobs via adapter
         from .jobs_adapter import PromptStudioJobsAdapter
+
+        if self.user_id is None:
+            return
         adapter = PromptStudioJobsAdapter()
         job = adapter.get_job(
             str(job_id),
             db=self.db,
-            user_id=None,
+            user_id=self.user_id,
         )
 
         if not job:
@@ -224,7 +223,12 @@ class EventBroadcaster:
             data.update(additional_data)
 
         # Get project ID from entity
-        project_id = await self._get_project_for_job(job)
+        project_id = self._resolve_project_id({
+            "project_id": job.get("project_id"),
+            f"{job['job_type']}_id": job["entity_id"],
+        })
+        if project_id is None:
+            return
 
         # Broadcast event
         await self.broadcast_event(
@@ -457,7 +461,7 @@ class EventBroadcaster:
         raw_project_id = data.get("project_id")
         if raw_project_id is not None:
             try:
-                return int(raw_project_id)
+                return int(str(raw_project_id))
             except (TypeError, ValueError):
                 return None
 
@@ -471,47 +475,15 @@ class EventBroadcaster:
             if entity_id is None or not callable(getter):
                 continue
             try:
-                entity = getter(int(entity_id))
+                entity = getter(int(str(entity_id)))
                 if entity and entity.get("project_id") is not None:
                     return int(entity["project_id"])
-            except (DatabaseError, KeyError, TypeError, ValueError):
+            except (DatabaseError, KeyError, OverflowError, TypeError, ValueError):
                 logger.warning(
                     "Prompt Studio event project lookup failed for {}",
                     id_key,
                 )
         return None
-
-    async def _get_project_for_job(self, job: dict[str, Any]) -> Optional[int]:
-        """
-        Get project ID for a job.
-
-        Args:
-            job: Job data
-
-        Returns:
-            Project ID or None
-        """
-        job_type = job["job_type"]
-        entity_id = job["entity_id"]
-
-        conn = self.db.get_connection()
-        conn.cursor()
-
-        try:
-            if job_type == "evaluation":
-                evaluation = self.db.get_evaluation(entity_id)
-                return evaluation.get("project_id") if evaluation else None
-            if job_type == "optimization":
-                optimization = self.db.get_optimization(entity_id)
-                return optimization.get("project_id") if optimization else None
-            return None
-
-        except DatabaseError as exc:
-            logger.error(f"Database error resolving project for job {entity_id}: {exc}")
-            return None
-        except Exception as exc:  # pragma: no cover - defensive
-            logger.error(f"Error getting project for job: {exc}")
-            return None
 
 ########################################################################################################################
 # Event Hooks for Integration

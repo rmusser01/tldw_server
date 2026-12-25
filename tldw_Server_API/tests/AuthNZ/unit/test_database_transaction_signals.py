@@ -7,6 +7,7 @@ import traceback
 from contextlib import asynccontextmanager
 from typing import Any
 
+import asyncpg
 import pytest
 from loguru import logger
 
@@ -828,3 +829,42 @@ async def test_postgres_cancellation_in_body_propagates_after_exit() -> None:
 
     assert raised.value is cancelled
     assert backend.events == ["acquired", "transaction_entered", "transaction_exited", "released"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failure", "lost"),
+    [
+        (asyncpg.ConnectionDoesNotExistError("private detail"), True),
+        (TimeoutError("private detail"), True),
+        (asyncpg.PostgresSyntaxError("private detail"), False),
+        (OSError("private detail"), False),
+    ],
+)
+async def test_scoped_credential_reads_report_a_lost_connection(failure: Exception, lost: bool) -> None:
+    """The credential lookup answers "store unavailable" only for a real outage."""
+    from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import _is_credential_store_unavailable
+
+    pool = _database_pool(_PostgresPool())
+    with pytest.raises(TransactionError) as raised:
+        async with pool.transaction():
+            raise failure
+    assert _is_credential_store_unavailable(raised.value) is lost
+    assert raised.value.__cause__ is None
+    assert "private detail" not in str(raised.value)
+
+
+@pytest.mark.asyncio
+async def test_unreachable_postgres_host_reports_a_lost_connection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A plain OSError counts as an outage when no connection was ever acquired."""
+    from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import _is_credential_store_unavailable
+
+    async def unreachable(_context: _AcquireContext) -> None:
+        raise OSError("private detail")
+
+    monkeypatch.setattr(_AcquireContext, "__aenter__", unreachable)
+    with pytest.raises(TransactionError) as raised:
+        async with _database_pool(_PostgresPool()).transaction():
+            pytest.fail("no connection should be available")
+    assert _is_credential_store_unavailable(raised.value)
+    assert "private detail" not in str(raised.value)

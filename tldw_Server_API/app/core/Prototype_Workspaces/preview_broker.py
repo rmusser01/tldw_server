@@ -1,14 +1,14 @@
 """Brokered preview handles for prototype workspaces and sessions."""
+
 from __future__ import annotations
 
 import hashlib
 import hmac
 import os
-import threading
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, ClassVar
+from typing import Any
 
 from loguru import logger
 
@@ -79,11 +79,7 @@ class PrototypePreviewHandleNotFound(PrototypeTerminalRuntimeError):
 
 
 class PrototypePreviewBroker:
-    """Issue opaque preview handles and short-lived signed grants."""
-
-    _records: ClassVar[dict[str, PrototypePreviewHandleRecord]] = {}
-    _active_scope_handles: ClassVar[dict[str, str]] = {}
-    _lock: ClassVar[threading.RLock] = threading.RLock()
+    """Issue signed grants and read handle state from the repository on every lookup."""
 
     def __init__(
         self,
@@ -152,9 +148,9 @@ class PrototypePreviewBroker:
             prototype_session_id=prototype_session_id,
         )
         requested_metadata = dict(metadata or {})
-        requested_metadata.pop("snapshot_id", None)
+        requested_metadata["snapshot_id"] = str(snapshot_id)
         existing_active = await self._repo.get_active_preview_handle_for_scope(scope_id)
-        if self._active_record_matches_request(
+        if existing_active and self._active_record_matches_request(
             existing_active,
             actor_key=actor_key,
             target_ref=str(runtime_target_url),
@@ -162,38 +158,14 @@ class PrototypePreviewBroker:
             snapshot_id=str(snapshot_id),
             runtime_profile_version=str(requested_metadata.get("runtime_profile_version") or "v1"),
         ):
-            record = self._record_from_dict(existing_active)
-            self._sync_record_cache(record)
-            return await self.renew_preview_grant(record.handle_id)
+            return await self.renew_preview_grant(str(existing_active["preview_handle"]))
         if workspace.get("is_archived"):
             raise PrototypeTerminalRuntimeError("prototype workspace is archived")
 
         handle_id = f"pph_{uuid.uuid4().hex}"
         now = _utc_now()
-        record = PrototypePreviewHandleRecord(
-            handle_id=handle_id,
-            preview_scope=preview_scope,
-            scope_id=scope_id,
-            prototype_workspace_id=prototype_workspace_id,
-            prototype_session_id=prototype_session_id,
-            actor_key=actor_key,
-            target_ref=str(runtime_target_url),
-            runtime_policy_profile=resolved_runtime_policy,
-            metadata={
-                **requested_metadata,
-                "snapshot_id": str(snapshot_id),
-            },
-            created_at=now.isoformat(),
-        )
         previous_persisted_record = await self._repo.get_active_preview_handle_for_scope(scope_id)
-        previous_handle_id = (
-            str(previous_persisted_record["preview_handle"]) if previous_persisted_record else None
-        )
-
-        with self._lock:
-            self._revoke_scope_locked(scope_id=scope_id, revoked_at=now.isoformat())
-            self._records[handle_id] = record
-            self._active_scope_handles[scope_id] = handle_id
+        previous_handle_id = str(previous_persisted_record["preview_handle"]) if previous_persisted_record else None
 
         try:
             await self._repo.replace_active_preview_handle_record(
@@ -205,8 +177,8 @@ class PrototypePreviewBroker:
                 actor_key=actor_key,
                 target_ref=str(runtime_target_url),
                 runtime_policy_profile=resolved_runtime_policy,
-                metadata=dict(record.metadata),
-                created_at=record.created_at,
+                metadata=requested_metadata,
+                created_at=now.isoformat(),
             )
             if prototype_session_id:
                 updated = await self._repo.update_session_state(
@@ -228,7 +200,6 @@ class PrototypePreviewBroker:
                 if not updated_workspace:
                     raise RuntimeError("failed to persist canonical preview state")
         except Exception:
-            should_restore_previous = False
             revoked_at = _utc_now().isoformat()
             try:
                 await self._repo.revoke_preview_handle_record(handle_id, revoked_at=revoked_at)
@@ -238,30 +209,15 @@ class PrototypePreviewBroker:
                     handle_id,
                     cleanup_exc,
                 )
-            with self._lock:
-                failed_record = self._records.get(handle_id)
-                if failed_record is not None:
-                    failed_record.is_active = False
-                    failed_record.revoked_at = revoked_at
-                if self._active_scope_handles.get(scope_id) == handle_id:
-                    self._active_scope_handles.pop(scope_id, None)
-                    should_restore_previous = True
-                elif self._active_scope_handles.get(scope_id) is None:
-                    should_restore_previous = True
-            if should_restore_previous and previous_handle_id:
+            if previous_handle_id:
                 try:
-                    restored = await self._repo.restore_preview_handle_record_if_scope_unclaimed(
-                        previous_handle_id
-                    )
+                    await self._repo.restore_preview_handle_record_if_scope_unclaimed(previous_handle_id)
                 except Exception as cleanup_exc:  # noqa: BLE001 - preserve the publication failure
                     logger.debug(
                         "Failed to restore previous preview handle {} during rollback: {}",
                         previous_handle_id,
                         cleanup_exc,
                     )
-                else:
-                    if restored:
-                        self._sync_record_cache(self._record_from_dict(restored))
             raise
 
         token, expires_at = self._mint_grant_token(
@@ -284,29 +240,7 @@ class PrototypePreviewBroker:
         handle_id = str(preview_handle or "").strip()
         if not handle_id:
             return False
-        record = await self._load_record(handle_id, require_active=True)
-        if not record:
-            return False
-        revoked_at = _utc_now().isoformat()
-        revoked = await self._repo.revoke_preview_handle_record(handle_id, revoked_at=revoked_at)
-        with self._lock:
-            record = self._records.get(handle_id)
-            if record is not None:
-                record.is_active = False
-                record.revoked_at = revoked_at
-            if record is not None and self._active_scope_handles.get(record.scope_id) == handle_id:
-                self._active_scope_handles.pop(record.scope_id, None)
-        return revoked
-
-    def get_preview_record(self, preview_handle: str) -> dict[str, Any] | None:
-        handle_id = str(preview_handle or "").strip()
-        if not handle_id:
-            return None
-        with self._lock:
-            record = self._records.get(handle_id)
-            if not record:
-                return None
-            return self._record_to_dict(record)
+        return await self._repo.revoke_preview_handle_record(handle_id, revoked_at=_utc_now().isoformat())
 
     async def get_preview_record_async(self, preview_handle: str) -> dict[str, Any] | None:
         handle_id = str(preview_handle or "").strip()
@@ -500,36 +434,13 @@ class PrototypePreviewBroker:
         if not persisted:
             return None
         record = self._record_from_dict(persisted)
-        self._sync_record_cache(record)
         if require_active and not record.is_active:
             return None
         return record
 
-    @classmethod
-    def _sync_record_cache(cls, record: PrototypePreviewHandleRecord) -> None:
-        with cls._lock:
-            cls._records[record.handle_id] = record
-            if record.is_active:
-                cls._active_scope_handles[record.scope_id] = record.handle_id
-            elif cls._active_scope_handles.get(record.scope_id) == record.handle_id:
-                cls._active_scope_handles.pop(record.scope_id, None)
-
-    @classmethod
-    def _revoke_scope_locked(cls, *, scope_id: str, revoked_at: str) -> None:
-        existing_handle = cls._active_scope_handles.get(scope_id)
-        if not existing_handle:
-            return
-        record = cls._records.get(existing_handle)
-        if not record:
-            cls._active_scope_handles.pop(scope_id, None)
-            return
-        record.is_active = False
-        record.revoked_at = revoked_at
-        cls._active_scope_handles.pop(scope_id, None)
-
     @staticmethod
     def _active_record_matches_request(
-        row: dict[str, Any] | None,
+        row: dict[str, Any],
         *,
         actor_key: str,
         target_ref: str,
@@ -537,7 +448,7 @@ class PrototypePreviewBroker:
         snapshot_id: str,
         runtime_profile_version: str,
     ) -> bool:
-        if not row or not _coerce_bool(row.get("is_active")):
+        if not _coerce_bool(row.get("is_active")):
             return False
         metadata = row.get("metadata") or {}
         return (

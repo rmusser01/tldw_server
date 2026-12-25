@@ -16,7 +16,6 @@ from typing import Any
 
 from tldw_Server_API.app.core.Persona.visual_jobs import PERSONA_VISUAL_PACK_IMPORT_PREVIEW_JOB_TYPE
 
-
 PROVIDER_CONTRACT_VERSION = 1
 CANONICAL_PERSONA_VISUAL_ARCHIVE_MEDIA_TYPE = "application/vnd.tldw.persona.visual-pack+zip"
 COMPATIBLE_PERSONA_VISUAL_ARCHIVE_MEDIA_TYPES = {
@@ -97,7 +96,9 @@ def normalize_provider_result_envelope(raw: Any) -> dict[str, Any]:
             )
         )
 
-    diagnostics, diagnostics_valid = _normalize_diagnostics(raw.get("diagnostics"))
+    diagnostics, diagnostics_valid, diagnostics_unsafe = _normalize_diagnostics(
+        raw.get("diagnostics")
+    )
     if not diagnostics_valid:
         blockers.append(_diagnostic("malformed_diagnostics", "Diagnostics must use code/message objects."))
 
@@ -106,13 +107,11 @@ def normalize_provider_result_envelope(raw: Any) -> dict[str, Any]:
     blockers.extend(provider_blockers)
     warnings.extend(provider_warnings)
 
-    unsafe_found = False
     provider, provider_unsafe = _sanitize_section(raw.get("provider"), section_name="provider")
     pack, pack_unsafe = _sanitize_section(raw.get("pack"), section_name="pack")
     provenance, provenance_unsafe = _sanitize_section(raw.get("provenance"), section_name="provenance")
     payload, payload_unsafe = _sanitize_section(raw.get("payload"), section_name="payload")
-    unsafe_found = provider_unsafe or pack_unsafe or provenance_unsafe or payload_unsafe
-    if unsafe_found:
+    if diagnostics_unsafe or provider_unsafe or pack_unsafe or provenance_unsafe or payload_unsafe:
         blockers.append(
             _diagnostic(
                 "unsafe_provider_metadata",
@@ -284,41 +283,57 @@ def _provider_archive_from_normalized_envelope(
     }
 
 
-def _normalize_diagnostics(value: Any) -> tuple[dict[str, Any], bool]:
-    """Return normalized diagnostic status, blockers, and warnings."""
+def _normalize_diagnostics(value: Any) -> tuple[dict[str, Any], bool, bool]:
+    """Return the public diagnostics, structural validity and unsafe text flag."""
     if not isinstance(value, Mapping):
-        return {"status": "unknown", "blockers": [], "warnings": []}, False
+        return {"status": "unknown", "blockers": [], "warnings": []}, False, False
 
-    valid = True
-    status = _safe_text(value.get("status"), max_length=120) or "unknown"
-    blockers, blockers_valid = _diagnostic_list(value.get("blockers"))
-    warnings, warnings_valid = _diagnostic_list(value.get("warnings"))
-    valid = valid and blockers_valid and warnings_valid
-    return {"status": status, "blockers": blockers, "warnings": warnings}, valid
+    raw_status = value.get("status")
+    status_valid = raw_status is None or isinstance(raw_status, str)
+    status, status_unsafe = _sanitize_section(
+        raw_status if status_valid else None, section_name="diagnostics"
+    )
+    blockers, blockers_valid, blockers_unsafe = _diagnostic_list(value.get("blockers"))
+    warnings, warnings_valid, warnings_unsafe = _diagnostic_list(value.get("warnings"))
+    return (
+        {
+            "status": _safe_text(status, max_length=120) or "unknown",
+            "blockers": blockers,
+            "warnings": warnings,
+        },
+        status_valid and blockers_valid and warnings_valid,
+        status_unsafe or blockers_unsafe or warnings_unsafe,
+    )
 
 
-def _diagnostic_list(value: Any) -> tuple[list[dict[str, str]], bool]:
-    """Normalize a provider diagnostic list and report malformed entries."""
+def _diagnostic_list(value: Any) -> tuple[list[dict[str, str]], bool, bool]:
+    """Check bounded provider text before applying the shorter display limits."""
     if value is None:
-        return [], True
+        return [], True, False
     if not isinstance(value, list):
-        return [], False
+        return [], False, False
 
     out: list[dict[str, str]] = []
-    valid = True
+    valid = len(value) <= _MAX_COLLECTION_ITEMS
+    unsafe = False
     for item in value[:_MAX_COLLECTION_ITEMS]:
         if not isinstance(item, Mapping):
             valid = False
             continue
-        code = _safe_code(item.get("code"))
-        message = _safe_text(item.get("message"), max_length=300)
-        if not code or not message:
+        raw_code, raw_message = item.get("code"), item.get("message")
+        if not isinstance(raw_code, str) or not isinstance(raw_message, str):
+            valid = False
+            continue
+        code, code_unsafe = _sanitize_section(raw_code, section_name="diagnostics")
+        message, message_unsafe = _sanitize_section(raw_message, section_name="diagnostics")
+        unsafe = unsafe or code_unsafe or message_unsafe
+        if code_unsafe:
+            continue
+        if not _safe_code(code) or not message:
             valid = False
             continue
         out.append(_diagnostic(code, message))
-    if len(value) > _MAX_COLLECTION_ITEMS:
-        valid = False
-    return out, valid
+    return out, valid, unsafe
 
 
 def _sanitize_section(value: Any, *, section_name: str) -> tuple[Any, bool]:
@@ -387,9 +402,7 @@ def _is_unsafe_text(text: str, *, section_name: str) -> bool:
     lowered = text.lower()
     if "://" in lowered and not lowered.startswith(_ALLOWED_URI_SCHEME_PREFIXES):
         return True
-    if lowered.startswith("data:"):
-        return True
-    return False
+    return lowered.startswith("data:")
 
 
 def _safe_text(value: Any, *, max_length: int) -> str:

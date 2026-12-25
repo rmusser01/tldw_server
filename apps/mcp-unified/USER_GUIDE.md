@@ -405,6 +405,21 @@ recommended, then check `policy_document.allowed_tools`, path grants, external
 server registration, credential grants, and approval/session state. Use
 `patch-profile` for small policy updates after creation.
 
+### Concurrent gateway edits
+
+A PATCH to a profile, credential grant, or external server applies only to the
+document the gateway read and validated. If another edit wins, HTTP 409 with
+`profile_patch_conflict`, `credential_grant_patch_conflict`, or
+`external_server_patch_conflict` means the gateway did not apply your change.
+Reload the resource and review the current values before retrying your patch.
+A retry runs validation and any applicable governance checks again. A deleted
+resource stays deleted.
+
+Injected management stores must accept the keyword-only `expected` document
+on `upsert_profile`, `upsert_grant`, and `update_server` where implemented.
+When supplied, compare and update atomically and raise `GatewayPatchConflictError`
+if the expected revision has changed. Never insert a missing row in this mode.
+
 ### Profile Tooling Discovery
 
 `list-presets` includes compact tooling discovery metadata for role presets.
@@ -451,6 +466,18 @@ Use `fs.read` as the canonical file-inspection tool. It returns bounded UTF-8
 content plus file size, newline style, SHA-256 when available, truncation state,
 and a short-lived read receipt for complete hashed reads when the filesystem
 module has a stable `read_receipt_secret` configured.
+
+`start_line` is one-based. The `max_bytes` budget starts at that line and
+counts UTF-8 source bytes, including line endings. Optional line numbers
+are display labels and do not count toward `bytes_read`. The module setting
+`read_scan_max_bytes` limits how many bytes the reader can skip (10,000,000
+by default). If the scan reaches that limit before finding the requested
+line, the result is empty with `truncated: true` and
+`truncation_reason: "read_scan_max_bytes"`.
+
+A window starting after line 1 can reach EOF with `truncated: false`. Its
+SHA-256, when available, still identifies the whole file. Only reads from
+line 1 through EOF qualify for a read receipt.
 
 For Jupyter notebooks, use `notebook.read` instead of `fs.read` when the caller
 needs notebook structure rather than raw JSON. It returns notebook metadata,
@@ -709,6 +736,9 @@ curl -sS -X POST "$MCP_UNIFIED_GATEWAY_URL/profiles/<profile-id>/tool-preview" \
 Security notes:
 
 - These calls require the gateway admin policy-explain permission remotely.
+- The two HTTP routes share a process-local limit of 120 requests per
+  admin identity and client address in a rolling 60-second window. HTTP 429
+  responses do not extend that window.
 - Calls are audited when audit storage is configured.
 - Responses redact or sanitize sensitive subjects and do not echo raw arguments.
 - Prefer `--args-json-file` or `--args-stdin` over inline `--args-json` for
@@ -939,6 +969,12 @@ An initial discovery must complete before the gateway publishes any tools.
 Credential grants are metadata that bind a profile, external server, credential
 slot, and broker reference. Do not put secret values in a grant file.
 
+When you specify `external_server_id`, register the server first and list
+the grant's `credential_slot` in the server's `credential_slots`. An empty
+list declares no slots. Creating a grant, editing either part of the binding,
+and restoring a snapshot all require a matching slot. A rejected edit leaves
+the stored grant unchanged. Omit `external_server_id` for an unbound grant.
+
 Create `researcher-search-grant.json`:
 
 ```json
@@ -1007,8 +1043,18 @@ mcp-unified-gateway import-config \
   --config ./gateway.json
 ```
 
-Snapshots preserve profile, assignment, external server, and credential grant
-metadata. They do not store secret values.
+Snapshots preserve profiles, the effective global default, external servers,
+and credential grant metadata. They do not store secret values.
+
+Export uses the same enabled global default as the running gateway. The most
+recently updated assignment wins, with the lowest ID breaking ties. Export
+writes a copy under the required snapshot ID `gateway-default` and leaves the
+stored ID unchanged. If no global default is active, the exported
+`default_assignment` is null.
+
+Import checks references before writing. A profile or server in the snapshot
+takes precedence over the stored version. Both dry runs and imports look up
+only referenced profiles and servers missing from the snapshot, once per ID.
 
 ## 7. Use Remote Runtime Commands
 

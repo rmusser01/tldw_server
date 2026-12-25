@@ -8,9 +8,10 @@ from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.repos.managed_secret_refs_repo import (
     ManagedSecretRefsRepo,
 )
-from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import McpHubRepo
 from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import (
+    McpHubRepo,
     parse_managed_secret_ref_id,
+    select_external_server_default_slot,
 )
 from tldw_Server_API.app.core.AuthNZ.secret_backends.registry import (
     get_secret_backend,
@@ -112,23 +113,23 @@ class McpHubExternalAccessResolver:
         granted_by: str,
     ) -> None:
         managed_secret_ref_id = parse_managed_secret_ref_id(credential_ref)
-        server_state = states.setdefault(
-            server_id,
-            {
+        if server_id not in states:
+            states[server_id] = {
                 "granted_by": None,
                 "disabled_by_assignment": False,
                 "managed_ref_id": None,
                 "slots": {},
-            },
-        )
-        slots = await self.repo.list_external_server_credential_slots(server_id=server_id)
+                "inventory": await self.repo.list_external_server_credential_slots(server_id=server_id),
+            }
+        server_state = states[server_id]
+        slots = server_state["inventory"]
         normalized_slot_name = str(slot_name or "").strip().lower()
         target_slot_names: list[str] = []
         if slots:
             if normalized_slot_name:
                 target_slot_names = [normalized_slot_name]
             else:
-                default_slot = await self.repo.get_external_server_default_slot(server_id=server_id)
+                default_slot = select_external_server_default_slot(slots)
                 if default_slot is not None:
                     target_slot_names = [str(default_slot.get("slot_name") or "").strip().lower()]
         if target_slot_names:
@@ -180,8 +181,8 @@ class McpHubExternalAccessResolver:
             server = await self.repo.get_external_server(server_id)
             if not server:
                 continue
-            state = states.get(server_id) or {}
-            slots = await self.repo.list_external_server_credential_slots(server_id=server_id)
+            state = states[server_id]
+            slots = state["inventory"]
             server_source = str(server.get("server_source") or "managed")
             superseded_by = server.get("superseded_by_server_id")
             enabled = bool(server.get("enabled"))

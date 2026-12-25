@@ -5,8 +5,11 @@ import io
 import json
 import zipfile
 from pathlib import Path
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
 
 import pytest
+from bs4 import BeautifulSoup
 
 from tldw_Server_API.app.core.Slides.slides_export import (
     SlidesAssetsMissingError,
@@ -677,6 +680,66 @@ def pdf_renderer(monkeypatch):
     manager.start = AsyncMock(return_value=playwright)
     monkeypatch.setattr(slides_export, "async_playwright", lambda: manager)
     return page, browser, playwright
+
+
+@pytest.fixture(
+    ids=["supported", "markup"],
+    params=["fade", 'Slide <2> & "notes" – </script> caption\u2028next\u2029end'],
+)
+def reveal_settings(request):
+    # Direct exports can read older decks with free-form transition strings.
+    return {"transition": request.param, "controls": False, "width": 960, "margin": 0.125}
+
+
+def _assert_reveal_settings(document: str, expected: dict) -> None:
+    scripts = BeautifulSoup(document, "html5lib").select("script")
+    assert [script.get("src") for script in scripts] == [
+        "assets/reveal/reveal.js",
+        "assets/reveal/plugin/notes/notes.js",
+        None,
+    ]
+    source = scripts[-1].string
+    assert source is not None
+    _, assignment, value = source.partition("const settings =")
+    assert assignment
+    decoded, _ = json.JSONDecoder().raw_decode(value.lstrip())
+    assert decoded == expected
+    assert decoded["controls"] is False
+
+
+def test_reveal_settings_round_trip_in_bundle(tmp_path, reveal_settings):
+    bundle = export_presentation_bundle(
+        title="Deck",
+        slides=[{"title": "First slide"}],
+        theme="black",
+        settings=reveal_settings,
+        custom_css=None,
+        assets_dir=_build_assets(tmp_path),
+    )
+    with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+        _assert_reveal_settings(archive.read("index.html").decode("utf-8"), reveal_settings)
+
+
+def test_reveal_settings_round_trip_in_pdf_input(tmp_path, pdf_renderer, reveal_settings):
+    from tldw_Server_API.app.core.Slides import slides_export
+
+    page, _, _ = pdf_renderer
+    documents: list[str] = []
+
+    def capture_document(url: str, **_kwargs) -> None:
+        path = Path(url2pathname(urlsplit(url).path))
+        documents.append(path.read_text(encoding="utf-8"))
+
+    page.goto.side_effect = capture_document
+    slides_export.export_presentation_pdf(
+        title="Deck",
+        slides=[{"title": "First slide"}],
+        theme="black",
+        settings=reveal_settings,
+        custom_css=None,
+        assets_dir=_build_assets(tmp_path),
+    )
+    _assert_reveal_settings(documents[0], reveal_settings)
 
 
 def test_pdf_export_uses_public_page_contract_and_releases_browser(tmp_path, pdf_renderer):

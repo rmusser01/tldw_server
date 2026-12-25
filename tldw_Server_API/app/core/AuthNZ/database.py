@@ -33,6 +33,7 @@ from tldw_Server_API.app.core.Audit.unified_audit_service import MandatoryAuditW
 from tldw_Server_API.app.core.AuthNZ.exceptions import (
     ConnectionPoolExhaustedError,
     DatabaseConcurrencyConflict,
+    DatabaseConnectionLostError,
     DatabaseError,
     DatabaseLockError,
     RollbackSignal,
@@ -207,6 +208,15 @@ async def await_cancellation_safe_cleanup(awaitable: Awaitable[_CleanupResult]) 
             raise failure from None
         raise failure
     return outcome[1]
+
+
+_POSTGRES_CONNECTION_FAILURES = (
+    asyncpg.InterfaceError,
+    asyncpg.PostgresConnectionError,
+    asyncpg.CannotConnectNowError,
+    ConnectionError,
+    TimeoutError,  # The pool's command timeout: the server stopped answering.
+)
 
 
 def _has_postgres_concurrency_sqlstate(exc: BaseException) -> bool:
@@ -1540,6 +1550,10 @@ class DatabasePool:
                     if isinstance(primary_failure, SchemaReadinessError)
                     else None
                 )
+                if isinstance(primary_failure, _POSTGRES_CONNECTION_FAILURES) or (
+                    not acquired and isinstance(primary_failure, OSError)
+                ):
+                    raise DatabaseConnectionLostError("PostgreSQL transaction") from None
                 raise TransactionError("PostgreSQL transaction", reason) from None
             raise primary_failure from None
 
