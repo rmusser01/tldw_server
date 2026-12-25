@@ -2837,6 +2837,133 @@ def _migrate_from_v109_to_v110_postgres(ctx, conn: Any) -> None:
     postgres_schema._set_schema_version_postgres(ctx, conn, 110)
 
 
+def _migrate_from_v110_to_v111_postgres(ctx, conn: Any) -> None:
+    """Scope conversation_clusters by client_id with composite primary key and tenant RLS."""
+    if not ctx.backend.table_exists("conversation_clusters", connection=conn):
+        ctx.backend.execute(
+            """
+            CREATE TABLE IF NOT EXISTS conversation_clusters(
+              client_id TEXT NOT NULL,
+              cluster_id TEXT NOT NULL,
+              title TEXT,
+              centroid TEXT,
+              size INTEGER NOT NULL DEFAULT 0,
+              created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+              updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
+              PRIMARY KEY (client_id, cluster_id)
+            )
+            """,
+            connection=conn,
+        )
+    else:
+        has_client_id = bool(
+            ctx.backend.execute(
+                """
+                SELECT 1
+                  FROM information_schema.columns
+                 WHERE table_schema = current_schema()
+                   AND table_name = 'conversation_clusters'
+                   AND column_name = 'client_id'
+                """,
+                connection=conn,
+            ).scalar
+        )
+        if not has_client_id:
+            unforced_conversations = False
+            conv_state = ctx.backend.execute(
+                """
+                SELECT relforcerowsecurity, relowner = current_user::regrole AS is_owner
+                  FROM pg_class
+                 WHERE oid = to_regclass('conversations')
+                """,
+                connection=conn,
+            ).first
+            if conv_state and conv_state["relforcerowsecurity"] and conv_state["is_owner"]:
+                ctx.backend.execute("ALTER TABLE conversations NO FORCE ROW LEVEL SECURITY", connection=conn)
+                unforced_conversations = True
+            try:
+                ctx.backend.execute("DROP TABLE IF EXISTS conversation_clusters_v111", connection=conn)
+                ctx.backend.execute(
+                    """
+                    CREATE TABLE conversation_clusters_v111(
+                      client_id TEXT NOT NULL,
+                      cluster_id TEXT NOT NULL,
+                      title TEXT,
+                      centroid TEXT,
+                      size INTEGER NOT NULL DEFAULT 0,
+                      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+                      updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
+                      PRIMARY KEY (client_id, cluster_id)
+                    )
+                    """,
+                    connection=conn,
+                )
+                ctx.backend.execute(
+                    """
+                    INSERT INTO conversation_clusters_v111
+                      (client_id, cluster_id, title, centroid, size, created_at, updated_at)
+                    SELECT
+                      c.client_id,
+                      cc.cluster_id,
+                      cc.title,
+                      cc.centroid,
+                      SUM(CASE WHEN c.deleted = FALSE AND c.scope_type = 'global' THEN 1 ELSE 0 END)::INTEGER,
+                      cc.created_at,
+                      cc.updated_at
+                    FROM conversation_clusters cc
+                    JOIN conversations c ON c.cluster_id = cc.cluster_id
+                    WHERE c.client_id IS NOT NULL AND c.client_id <> ''
+                    GROUP BY c.client_id, cc.cluster_id, cc.title, cc.centroid, cc.created_at, cc.updated_at
+                    ON CONFLICT (client_id, cluster_id) DO NOTHING
+                    """,
+                    connection=conn,
+                )
+                fallback_owner = str(ctx.client_id or "").strip()
+                if fallback_owner:
+                    ctx.backend.execute(
+                        """
+                        INSERT INTO conversation_clusters_v111
+                          (client_id, cluster_id, title, centroid, size, created_at, updated_at)
+                        SELECT %s, cc.cluster_id, cc.title, cc.centroid, cc.size, cc.created_at, cc.updated_at
+                        FROM conversation_clusters cc
+                        WHERE NOT EXISTS (
+                          SELECT 1 FROM conversation_clusters_v111 m WHERE m.cluster_id = cc.cluster_id
+                        )
+                        ON CONFLICT (client_id, cluster_id) DO NOTHING
+                        """,
+                        (fallback_owner,),
+                        connection=conn,
+                    )
+                ctx.backend.execute("DROP TABLE conversation_clusters", connection=conn)
+                ctx.backend.execute(
+                    "ALTER TABLE conversation_clusters_v111 RENAME TO conversation_clusters",
+                    connection=conn,
+                )
+            finally:
+                if unforced_conversations:
+                    ctx.backend.execute("ALTER TABLE conversations FORCE ROW LEVEL SECURITY", connection=conn)
+
+    ctx.backend.execute(
+        "CREATE INDEX IF NOT EXISTS idx_conversation_clusters_client ON conversation_clusters(client_id)",
+        connection=conn,
+    )
+    ctx.backend.execute("ALTER TABLE conversation_clusters ENABLE ROW LEVEL SECURITY", connection=conn)
+    ctx.backend.execute("ALTER TABLE conversation_clusters FORCE ROW LEVEL SECURITY", connection=conn)
+    ctx.backend.execute(
+        "DROP POLICY IF EXISTS conversation_clusters_tenant_isolation ON conversation_clusters",
+        connection=conn,
+    )
+    ctx.backend.execute(
+        """
+        CREATE POLICY conversation_clusters_tenant_isolation ON conversation_clusters
+          USING (client_id = current_setting('app.current_user_id', true))
+          WITH CHECK (client_id = current_setting('app.current_user_id', true))
+        """,
+        connection=conn,
+    )
+    postgres_schema._set_schema_version_postgres(ctx, conn, 111)
+
+
 # Source schema version -> step name for the v72+ upgrades, in order (R3, R12). The v5 to v71 ladder stays inline in
 # `_initialize_schema_postgres`. Names are resolved on this module at call time. Pinned by test_chacha_structure_pins.py
 # (FROZEN_POSTGRES). To add a migration: write `_migrate_from_v<N>_to_v<N+1>_postgres(ctx, conn)` here, add its key below, raise
@@ -2880,4 +3007,5 @@ POSTGRES_STEPS: dict[int, str] = {
     107: "_migrate_from_v107_to_v108_postgres",
     108: "_migrate_from_v108_to_v109_postgres",
     109: "_migrate_from_v109_to_v110_postgres",
+    110: "_migrate_from_v110_to_v111_postgres",
 }

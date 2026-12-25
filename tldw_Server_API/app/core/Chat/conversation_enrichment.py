@@ -219,15 +219,18 @@ def cluster_conversations_for_user(
     client_id: str | None = None,
     allow_opt_out: bool = True,
 ) -> ClusterResult:
+    owner = db.client_id if client_id is None else client_id
     # Narrow projection: clustering only needs id/topic_label/cluster_id —
     # never full conversation rows (content-bearing columns).
     conversations = db.search_conversations(
         None,
-        client_id=client_id,
+        client_id=owner,
         projection=["id", "topic_label", "cluster_id"],
     )
     cluster_titles: dict[str, str] = {}
+    cluster_expected_labels: dict[str, str] = {}
     changed_by_cluster: dict[str, list[str]] = {}
+    expected_cluster_by_conv: dict[str, str | None] = {}
     updated = 0
 
     for conversation in conversations:
@@ -243,43 +246,55 @@ def cluster_conversations_for_user(
             normalized_label = label.strip()
             cluster_id = _cluster_id_for_label(normalized_label)
             cluster_title = normalized_label
+            expected_label = normalized_label
         else:
             cluster_id = CLUSTER_ID_UNCLUSTERED
             cluster_title = "Unclustered"
+            expected_label = ""
 
         cluster_titles.setdefault(cluster_id, cluster_title)
+        cluster_expected_labels.setdefault(cluster_id, expected_label)
 
         # A forced pass must also catch a late opt-out from the target cluster.
         if not allow_opt_out or current_cluster_id != cluster_id:
             changed_by_cluster.setdefault(cluster_id, []).append(conv_id)
+            expected_cluster_by_conv[conv_id] = current_cluster_id
 
-    # Batched writes: one chunked transactional UPDATE per cluster inside a
-    # single transaction instead of one CAS round-trip per conversation.
-    if changed_by_cluster:
-        with db.transaction() as conn:
-            for cluster_id, conv_ids in changed_by_cluster.items():
-                updated += db.conversation_store.assign_cluster_to_conversations(
-                    conv_ids,
-                    cluster_id,
-                    allow_opt_out=allow_opt_out,
-                    opt_out_value=CLUSTER_ID_OPT_OUT,
-                    conn=conn,
-                )
+    # Execute assignment, membership counting, empty-cluster retirement, and
+    # metadata upserts atomically on one transaction connection.
+    with db.transaction() as conn:
+        for cluster_id, conv_ids in changed_by_cluster.items():
+            updated += db.conversation_store.assign_cluster_to_conversations(
+                conv_ids,
+                cluster_id,
+                client_id=owner,
+                scope_type="global",
+                expected_topic_label=cluster_expected_labels[cluster_id],
+                expected_cluster_ids=expected_cluster_by_conv if allow_opt_out else None,
+                allow_opt_out=allow_opt_out,
+                opt_out_value=CLUSTER_ID_OPT_OUT,
+                conn=conn,
+            )
 
-    # The batched UPDATE respects opt-outs committed since discovery. Count actual
-    # membership once, including opt-outs from rows that needed no assignment.
-    sizes = db.conversation_store.global_cluster_sizes(client_id=client_id)
-    # The last member can leave before discovery, so its old topic has no title here.
-    empty = [
-        key for key, size in sizes.items()
-        if size == 0 and (key == CLUSTER_ID_UNCLUSTERED or key.startswith("topic-"))
-    ]
-    written = db.conversation_store.clear_empty_cluster_sizes(empty)
-    for cluster_id, title in cluster_titles.items():
-        if sizes.get(cluster_id, 0) > 0 and db.upsert_conversation_cluster(
-            cluster_id, title=title, centroid=None, size=sizes[cluster_id]
-        ):
-            written += 1
+        # Count actual membership inside the same transaction so concurrent
+        # edits cannot introduce phantom/stale counts between steps.
+        sizes = db.conversation_store.global_cluster_sizes(client_id=owner, conn=conn)
+        empty = [
+            key for key, size in sizes.items()
+            if size == 0 and (key == CLUSTER_ID_UNCLUSTERED or key.startswith("topic-"))
+        ]
+        written = db.conversation_store.clear_empty_cluster_sizes(empty, client_id=owner, conn=conn)
+        for cluster_id, title in cluster_titles.items():
+            if sizes.get(cluster_id, 0) > 0 and db.conversation_store.upsert_conversation_cluster(
+                cluster_id,
+                title=title,
+                centroid=None,
+                size=sizes[cluster_id],
+                client_id=owner,
+                preserve_existing_metadata=True,
+                conn=conn,
+            ):
+                written += 1
 
     return ClusterResult(updated, sizes.get(CLUSTER_ID_OPT_OUT, 0) if allow_opt_out else 0, written)
 

@@ -6,7 +6,7 @@ import hashlib
 import hmac
 import json
 import sqlite3
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -1732,6 +1732,10 @@ class ConversationStore:
         conversation_ids: Sequence[str],
         cluster_id: str,
         *,
+        client_id: str | None = None,
+        scope_type: str | None = None,
+        expected_topic_label: str | None = None,
+        expected_cluster_ids: Mapping[str, str | None] | None = None,
         allow_opt_out: bool = False,
         opt_out_value: str = "opt-out",
         conn: Any | None = None,
@@ -1741,7 +1745,9 @@ class ConversationStore:
         Increments ``version`` and updates ``last_modified`` on every updated row
         so optimistic concurrency and sync triggers stay consistent. When
         ``allow_opt_out`` is True, rows currently marked with ``opt_out_value``
-        are left untouched.
+        are left untouched. Optional ``expected_topic_label`` and
+        ``expected_cluster_ids`` guard against overwriting concurrent manual
+        topic or cluster edits committed between discovery and write.
         """
         unique_ids = list(dict.fromkeys(str(cid) for cid in (conversation_ids or []) if cid))
         if not unique_ids:
@@ -1759,11 +1765,38 @@ class ConversationStore:
                 f"WHERE id IN ({placeholders}) AND deleted = {deleted_false}"  # nosec B608 - placeholders only; values bound
             )
             params: list[Any] = [normalized_cluster_id, now, *chunk]
+            if client_id is not None:
+                sql += " AND client_id = ?"
+                params.append(client_id)
+            if scope_type is not None:
+                sql += " AND scope_type = ?"
+                params.append(scope_type)
+            if expected_topic_label is not None:
+                normalized_expected_label = expected_topic_label.strip().lower()
+                if normalized_expected_label:
+                    sql += " AND LOWER(TRIM(COALESCE(topic_label, ''))) = ?"
+                    params.append(normalized_expected_label)
+                else:
+                    sql += " AND TRIM(COALESCE(topic_label, '')) = ''"
+            if expected_cluster_ids is not None:
+                case_parts: list[str] = []
+                for cid in chunk:
+                    exp_cid = expected_cluster_ids.get(cid)
+                    if exp_cid is None:
+                        case_parts.append("(id = ? AND cluster_id IS NULL)")
+                        params.append(cid)
+                    else:
+                        case_parts.append("(id = ? AND cluster_id = ?)")
+                        params.extend([cid, exp_cid])
+                if case_parts:
+                    sql += " AND (" + " OR ".join(case_parts) + ")"
             # Forced passes include rows already in this cluster at discovery.
             # Avoid incrementing their versions if they still match at write time.
             if normalized_cluster_id is not None:
                 sql += " AND (cluster_id IS NULL OR cluster_id != ?)"
                 params.append(normalized_cluster_id)
+            else:
+                sql += " AND cluster_id IS NOT NULL"
             if allow_opt_out:
                 sql += " AND (cluster_id IS NULL OR cluster_id != ?)"
                 params.append(opt_out_value)
@@ -1773,57 +1806,129 @@ class ConversationStore:
                 updated += int(getattr(cursor, "rowcount", 0) or 0)
         return updated
 
-    def global_cluster_sizes(self, *, client_id: str | None = None) -> dict[str, int]:
-        """Count live global members and include stored clusters even when empty."""
+    def global_cluster_sizes(
+        self,
+        *,
+        client_id: str | None = None,
+        conn: Any | None = None,
+    ) -> dict[str, int]:
+        """Count live global members for one client and include its non-zero stored clusters."""
         owner = self._ctx.client_id if client_id is None else client_id
-        # A NULL marker keeps an existing cluster in the result without counting
-        # it as a member. A never-assigned cluster has no row at all.
-        rows = self._ctx.execute_query(
+        deleted_false = "FALSE" if self._ctx.backend_type == BackendType.POSTGRESQL else "0"
+        sql = (
             "SELECT cluster_id, COUNT(member) AS size FROM ("
             "SELECT cluster_id, 1 AS member FROM conversations "
-            "WHERE client_id = ? AND scope_type = 'global' AND deleted = FALSE AND cluster_id IS NOT NULL "
-            "UNION ALL SELECT cluster_id, NULL AS member FROM conversation_clusters"
-            ") AS memberships GROUP BY cluster_id",
-            (owner,),
-            read_only=True,
-        ).fetchall()
+            f"WHERE client_id = ? AND scope_type = 'global' AND deleted = {deleted_false} AND cluster_id IS NOT NULL "  # nosec B608 - fixed literal boolean
+            "UNION ALL SELECT cluster_id, NULL AS member FROM conversation_clusters "
+            "WHERE client_id = ? AND size <> 0"
+            ") AS memberships GROUP BY cluster_id"
+        )
+        if conn is not None:
+            rows = conn.execute(sql, (owner, owner)).fetchall()
+        else:
+            rows = self._ctx.execute_query(sql, (owner, owner), read_only=True).fetchall()
         return {row["cluster_id"]: int(row["size"]) for row in rows}
 
-    def clear_empty_cluster_sizes(self, cluster_ids: Sequence[str]) -> int:
-        """Reset only stale counts, preserving titles, centroids and other clients' live clusters."""
+    def clear_empty_cluster_sizes(
+        self,
+        cluster_ids: Sequence[str],
+        *,
+        client_id: str | None = None,
+        conn: Any | None = None,
+    ) -> int:
+        """Reset stale non-zero counts for one client, preserving titles, centroids, and other clients."""
         if not cluster_ids:
             return 0
+        owner = self._ctx.client_id if client_id is None else client_id
+        deleted_false = "FALSE" if self._ctx.backend_type == BackendType.POSTGRESQL else "0"
         updated = 0
         now = self._ctx.utc_now_iso()
-        with self._ctx.transaction(preserve_existing=True) as conn:
+        tx = nullcontext(conn) if conn is not None else self._ctx.transaction(preserve_existing=True)
+        with tx as tx_conn:
             for start in range(0, len(cluster_ids), 500):
                 chunk = cluster_ids[start : start + 500]
                 placeholders = ",".join("?" * len(chunk))
-                # Metadata is keyed by cluster alone. Recheck all clients at write time.
-                cursor = conn.execute(
+                cursor = tx_conn.execute(
                     "UPDATE conversation_clusters SET size = 0, updated_at = ? "
-                    f"WHERE size <> 0 AND cluster_id IN ({placeholders}) "  # nosec B608 - placeholders only
-                    "AND cluster_id NOT IN (SELECT cluster_id FROM conversations "
-                    "WHERE deleted = FALSE AND cluster_id IS NOT NULL)",
-                    (now, *chunk),
+                    f"WHERE client_id = ? AND size <> 0 AND cluster_id IN ({placeholders}) "  # nosec B608 - placeholders only
+                    "AND NOT EXISTS ("
+                    "SELECT 1 FROM conversations c "
+                    f"WHERE c.client_id = ? AND c.scope_type = 'global' AND c.deleted = {deleted_false} "  # nosec B608 - fixed literal boolean
+                    "AND c.cluster_id = conversation_clusters.cluster_id"
+                    ")",
+                    (now, owner, *chunk, owner),
                 )
                 updated += int(cursor.rowcount or 0)
         return updated
 
-    def get_conversation_cluster(self, cluster_id: str) -> dict[str, Any] | None:
-        query = "SELECT * FROM conversation_clusters WHERE cluster_id = ?"
+    def upsert_conversation_cluster(
+        self,
+        cluster_id: str,
+        *,
+        title: str | None = None,
+        centroid: str | None = None,
+        size: int = 0,
+        client_id: str | None = None,
+        preserve_existing_metadata: bool = False,
+        conn: Any | None = None,
+    ) -> bool:
+        """Insert or update a tenant-scoped conversation cluster metadata row."""
+        owner = self._ctx.client_id if client_id is None else client_id
+        now = self._ctx.utc_now_iso()
+        if preserve_existing_metadata:
+            update_clause = (
+                "title = COALESCE(conversation_clusters.title, excluded.title), "
+                "centroid = COALESCE(conversation_clusters.centroid, excluded.centroid), "
+                "size = excluded.size, "
+                "updated_at = excluded.updated_at"
+            )
+        else:
+            update_clause = (
+                "title = excluded.title, "
+                "centroid = excluded.centroid, "
+                "size = excluded.size, "
+                "updated_at = excluded.updated_at"
+            )
+        query = (
+            "INSERT INTO conversation_clusters "
+            "(client_id, cluster_id, title, centroid, size, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(client_id, cluster_id) DO UPDATE SET "
+            f"{update_clause}"  # nosec B608 - fixed static update clause
+        )
+        tx = nullcontext(conn) if conn is not None else self._ctx.transaction(preserve_existing=True)
+        with tx as tx_conn:
+            tx_conn.execute(query, (owner, cluster_id, title, centroid, int(size), now, now))
+        return True
+
+    def get_conversation_cluster(
+        self,
+        cluster_id: str,
+        *,
+        client_id: str | None = None,
+        conn: Any | None = None,
+    ) -> dict[str, Any] | None:
+        owner = self._ctx.client_id if client_id is None else client_id
+        query = (
+            "SELECT client_id, cluster_id, title, centroid, size, created_at, updated_at "
+            "FROM conversation_clusters WHERE client_id = ? AND cluster_id = ?"
+        )
         try:
-            cursor = self._ctx.execute_query(query, (cluster_id,))
+            if conn is not None:
+                cursor = conn.execute(query, (owner, cluster_id))
+            else:
+                cursor = self._ctx.execute_query(query, (owner, cluster_id), read_only=True)
             row = cursor.fetchone()
             if not row:
                 return None
             return dict(row) if isinstance(row, dict) else {
-                "cluster_id": row[0],
-                "title": row[1],
-                "centroid": row[2],
-                "size": row[3],
-                "created_at": row[4],
-                "updated_at": row[5],
+                "client_id": row[0],
+                "cluster_id": row[1],
+                "title": row[2],
+                "centroid": row[3],
+                "size": row[4],
+                "created_at": row[5],
+                "updated_at": row[6],
             }
         except CharactersRAGDBError as exc:
             logger.error("Failed to fetch conversation cluster {}: {}", cluster_id, exc)

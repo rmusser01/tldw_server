@@ -664,6 +664,17 @@ def build_core_chat_rls_sql() -> list[str]:
         """
     )
 
+    add("ALTER TABLE IF EXISTS conversation_clusters ENABLE ROW LEVEL SECURITY;")
+    add("ALTER TABLE IF EXISTS conversation_clusters FORCE ROW LEVEL SECURITY;")
+    add("DROP POLICY IF EXISTS conversation_clusters_tenant_isolation ON conversation_clusters;")
+    add(
+        f"""
+        CREATE POLICY conversation_clusters_tenant_isolation ON conversation_clusters
+          USING ({tenant})
+          WITH CHECK ({tenant});
+        """
+    )
+
     # chacha_keywords, not keywords. PostgreSQL creates this relation under the
     # namespaced name and renames any legacy `keywords` into it during the v55
     # migration; plain `keywords` only exists on SQLite, which needs no policy.
