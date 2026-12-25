@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import math
-import sqlite3
 from collections.abc import Callable
 from threading import Event
 from typing import Any
@@ -22,7 +21,6 @@ from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import (
 _MODEL_POOL = BoundedDaemonPool(1)
 _POLL_SECONDS = 0.1
 _CANCEL_POLL_SECONDS = 0.25
-_CANCEL_CHECK_ERRORS = (OSError, RuntimeError, TimeoutError, LookupError, ValueError, TypeError, sqlite3.Error)
 
 
 async def cancellation_requested(context: dict[str, Any]) -> bool:
@@ -32,7 +30,7 @@ async def cancellation_requested(context: dict[str, Any]) -> bool:
         return False
     try:
         return bool(await asyncio.to_thread(check))
-    except _CANCEL_CHECK_ERRORS as exc:
+    except Exception as exc:  # noqa: BLE001 - cancellation hook may raise arbitrary DB/driver errors (e.g. DatabaseError, PoolTimeout)
         logger.warning("Workflow speech cancellation check failed ({})", type(exc).__name__)
         return False
 

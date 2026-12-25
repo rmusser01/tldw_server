@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import threading
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -20,18 +21,47 @@ from tldw_Server_API.app.core.Workflows.adapters.video import subtitles
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 
-async def test_context_window_check_accepts_blank_encoding_and_null_defaults() -> None:
-    """Cleared editor encoding strings and null defaults fall back instead of failing (#4876)."""
+@pytest.fixture
+def local_tokenizers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Use real in-memory BPE encodings without downloading vocabularies."""
+    import tiktoken
+
+    from tldw_Server_API.app.core.LLM_Calls import tokenizer_resolver
+
+    ranks = {bytes([index]): index for index in range(256)}
+    ranks[b" token"] = 256
+    encodings = {
+        name: tiktoken.Encoding(
+            name=name,
+            pat_str=r" token|ab|[\s\S]",
+            mergeable_ranks=vocabulary,
+            special_tokens={"<|endoftext|>": 500},
+        )
+        for name, vocabulary in (
+            ("cl100k_base", ranks),
+            ("o200k_base", {**ranks, b"ab": 257}),
+        )
+    }
+    monkeypatch.setattr(tiktoken.registry, "ENCODINGS", encodings)
+    resolver = tokenizer_resolver._resolve_tiktoken_encoding_or_default_cached
+    monkeypatch.setattr(tokenizer_resolver, "_resolve_tiktoken_encoding_or_default_cached", resolver.__wrapped__)
+
+
+async def test_context_window_check_accepts_blank_encoding_and_null_defaults(
+    local_tokenizers: None,
+) -> None:
+    """Cleared editor encoding/model strings and null defaults fall back cleanly offline (#4876)."""
     cfg = ContextWindowCheckConfig.model_validate(
         {
             "text": "Hello workflow world",
-            "model": "gpt-4",
+            "model": "   ",
             "max_percentage": None,
             "reserve_tokens": None,
             "encoding": "   ",
         }
     )
     assert cfg.encoding is None
+    assert cfg.model == "gpt-4"
     assert cfg.max_percentage == 90.0
     assert cfg.reserve_tokens == 0
 
@@ -47,6 +77,8 @@ async def test_context_window_check_accepts_blank_encoding_and_null_defaults() -
     )
     assert "error" not in result
     assert result["fits"] is True
+    assert result["encoding"] == "cl100k_base"
+    assert result["approximate"] is False
     assert result["token_count"] > 0
     assert result["context_limit"] == 8192
 
@@ -102,10 +134,10 @@ async def test_evaluations_adapter_null_action_falls_back_to_eval_type_and_geval
     service.evaluate_geval.assert_awaited_once()
 
 
-async def test_evaluations_adapter_geval_normalizes_rubric_scores_against_threshold(
+async def test_evaluations_adapter_geval_normalizes_rubric_scores_and_fallbacks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """run_geval 1-5/1-3 metrics normalize to [0, 1] before threshold comparison (#4875)."""
+    """run_geval 1-5/1-3 metrics, legacy scores dicts, and average_score-only outputs normalize to [0, 1] (#4875)."""
     monkeypatch.setattr(eval_adapter, "is_test_mode", lambda: False)
     service = AsyncMock(spec=unified.UnifiedEvaluationService)
     monkeypatch.setattr(unified, "UnifiedEvaluationService", MagicMock(return_value=service))
@@ -135,6 +167,31 @@ async def test_evaluations_adapter_geval_normalizes_rubric_scores_against_thresh
     assert high["score"] == pytest.approx(1.0)
     assert high["metrics"] == {"coherence": pytest.approx(1.0), "fluency": pytest.approx(1.0)}
     assert high["passed"] is True
+
+    # Legacy scores key with already-normalized [0, 1) values passes through.
+    service.evaluate_geval.return_value = {
+        "evaluation_id": "geval-legacy",
+        "results": {"scores": {"coherence": 0.8}, "average_score": 0.8},
+    }
+    legacy = await eval_adapter.run_evaluations_adapter(
+        {"action": "geval", "response": "Legacy summary", "threshold": 0.6},
+        {"user_id": "7"},
+    )
+    assert legacy["score"] == pytest.approx(0.8)
+    assert legacy["metrics"] == {"coherence": pytest.approx(0.8)}
+    assert legacy["passed"] is True
+
+    # average_score-only response normalizes via normalize_judge_score (3.0 on 1-5 -> 0.5).
+    service.evaluate_geval.return_value = {
+        "evaluation_id": "geval-avg-only",
+        "results": {"average_score": 3.0},
+    }
+    avg_only = await eval_adapter.run_evaluations_adapter(
+        {"action": "geval", "response": "Average summary", "threshold": 0.6},
+        {"user_id": "7"},
+    )
+    assert avg_only["score"] == pytest.approx(0.5)
+    assert avg_only["passed"] is False
 
 
 async def test_subtitle_generate_propagates_cancel_timeout_and_timeout_seconds(
@@ -175,31 +232,59 @@ async def test_subtitle_generate_propagates_cancel_timeout_and_timeout_seconds(
         )
 
 
-async def test_audio_inference_cancellation_poll_survives_transient_error_and_stops_when_done() -> None:
-    """Transient is_cancelled DB errors do not abort inference, and completed workers skip trailing polls (#4871)."""
+async def test_audio_inference_cancellation_poll_survives_db_error_in_loop_and_stops_when_done(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Arbitrary DB/driver errors inside the active poll loop do not abort inference, and done workers skip trailing polls (#4871)."""
+    monkeypatch.setattr(_inference, "_CANCEL_POLL_SECONDS", 0.02)
+
+    class CustomDatabaseError(Exception):
+        pass
+
+    poll_errored = threading.Event()
     calls = 0
 
     def flaky_cancel() -> bool:
         nonlocal calls
         calls += 1
         if calls == 1:
-            raise RuntimeError("transient db lock")
-        return False
+            return False  # pre-dispatch check
+        poll_errored.set()
+        raise CustomDatabaseError("simulated postgres PoolTimeout")
+
+    def slow_infer(_stop: object) -> dict[str, bool]:
+        assert poll_errored.wait(2.0), "expected active poll loop to invoke is_cancelled"
+        return {"ok": True}
 
     result = await _inference.run_inference(
         {"timeout_seconds": 5},
         {"is_cancelled": flaky_cancel},
-        lambda _stop: {"ok": True},
+        slow_infer,
     )
     assert result == {"ok": True}
-    # Pre-dispatch check ran once; worker finished immediately so no post-done poll ran.
-    assert calls == 1
+    assert calls >= 2
+
+    # Fast worker completes immediately without triggering a post-completion poll.
+    fast_calls = 0
+
+    def counting_cancel() -> bool:
+        nonlocal fast_calls
+        fast_calls += 1
+        return False
+
+    fast_res = await _inference.run_inference(
+        {"timeout_seconds": 5},
+        {"is_cancelled": counting_cancel},
+        lambda _stop: {"fast": True},
+    )
+    assert fast_res == {"fast": True}
+    assert fast_calls == 1
 
 
 async def test_audio_processing_logs_ffmpeg_timeout_and_nonzero_exit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """FFmpeg TimeoutExpired and CalledProcessError log warnings with diagnostics (#4869)."""
+    """FFmpeg TimeoutExpired and CalledProcessError (with stderr=None, bounded stderr, and non-normalize steps) log warnings (#4869)."""
     monkeypatch.setenv("WORKFLOWS_FILE_BASE_DIR", str(tmp_path))
     monkeypatch.setattr(processing, "resolve_artifacts_dir", lambda _: tmp_path / "out")
     src = tmp_path / "sample.wav"
@@ -215,10 +300,23 @@ async def test_audio_processing_logs_ffmpeg_timeout_and_nonzero_exit(
         res_timeout = await processing.run_audio_normalize_adapter({"file_uri": src.as_uri()}, {})
         assert res_timeout == {"error": "ffmpeg_timeout", "normalized": False}
 
-        async def fail_exit(cmd: list[str], **_kwargs: object) -> None:
-            raise subprocess.CalledProcessError(returncode=234, cmd=cmd, stderr=b"invalid filter graph")
+        # Production discard_output=True path produces stderr=None.
+        async def fail_exit_no_stderr(cmd: list[str], **_kwargs: object) -> None:
+            raise subprocess.CalledProcessError(returncode=137, cmd=cmd, stderr=None)
 
-        monkeypatch.setattr(processing, "run_checked_async", fail_exit)
+        monkeypatch.setattr(processing, "run_checked_async", fail_exit_no_stderr)
+        res_trim = await processing.run_audio_trim_adapter(
+            {"file_uri": src.as_uri(), "start_ms": 0, "duration_ms": 500}, {}
+        )
+        assert res_trim == {"error": "audio_trim_error", "trimmed": False}
+
+        # Bounded stderr tail (last 500 chars) when stderr is present.
+        long_stderr = b"HEAD_OMITTED_" + (b"x" * 600) + b"TAIL_MARKER"
+
+        async def fail_exit_stderr(cmd: list[str], **_kwargs: object) -> None:
+            raise subprocess.CalledProcessError(returncode=234, cmd=cmd, stderr=long_stderr)
+
+        monkeypatch.setattr(processing, "run_checked_async", fail_exit_stderr)
         res_exit = await processing.run_audio_normalize_adapter({"file_uri": src.as_uri()}, {})
         assert res_exit == {"error": "ffmpeg_error", "normalized": False}
     finally:
@@ -226,5 +324,7 @@ async def test_audio_processing_logs_ffmpeg_timeout_and_nonzero_exit(
 
     joined = "\n".join(messages)
     assert "timed out after 7s" in joined
+    assert "Workflow audio trim ffmpeg failed (returncode=137)" in joined
     assert "returncode=234" in joined
-    assert "invalid filter graph" in joined
+    assert "TAIL_MARKER" in joined
+    assert "HEAD_OMITTED_" not in joined

@@ -30,6 +30,7 @@ Fix 7 Important retroactive review findings across Workflows evaluation, video s
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Verified: 242 passed, 1 deselected (postgres), 0 failed across 7 Workflows adapter pytest suites; ruff 6 files 0 new findings; guard_python_suppressions_and_todos.py PASS; mypy --base origin/dev 5 files 0 findings; bandit 0 new findings.
+Pre-push review fixes applied: offline local_tokenizers fixture verified with empty TIKTOKEN_CACHE_DIR, _inference.py catches arbitrary DB/driver errors (DatabaseError/PoolTimeout) in active poll loop, ContextWindowCheckConfig normalizes blank model, eval.py deduplicated average_score fallback, processing.py tests stderr=None/truncation/audio_trim while preserving discard_output=True. Re-verified: 272 passed, 1 deselected (postgres), 0 failed across 8 Workflows suites; ruff 6 files 0 new; guard PASS; mypy 5 files 0; bandit 0 new.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

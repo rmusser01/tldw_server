@@ -184,9 +184,9 @@ async def run_evaluations_adapter(config: dict[str, Any], context: dict[str, Any
 
             results = result.get("results") or {}
             raw_metrics = results.get("metrics") or results.get("scores")
+            numeric_scores: list[float] = []
             if isinstance(raw_metrics, dict) and raw_metrics:
                 normalized_metrics: dict[str, Any] = {}
-                numeric_scores: list[float] = []
                 for metric_name, metric_val in raw_metrics.items():
                     if isinstance(metric_val, (int, float)) and not isinstance(metric_val, bool):
                         norm = normalize_geval_metric(str(metric_name), float(metric_val))
@@ -194,16 +194,12 @@ async def run_evaluations_adapter(config: dict[str, Any], context: dict[str, Any
                         numeric_scores.append(norm)
                     else:
                         normalized_metrics[str(metric_name)] = metric_val
-                if numeric_scores:
-                    avg_score = sum(numeric_scores) / len(numeric_scores)
-                else:
-                    raw_avg = results.get("average_score")
-                    avg_score = (
-                        normalize_judge_score(float(raw_avg))
-                        if isinstance(raw_avg, (int, float)) and not isinstance(raw_avg, bool)
-                        else 0.0
-                    )
                 metrics_out: dict[str, Any] = normalized_metrics
+            else:
+                metrics_out = results
+
+            if numeric_scores:
+                avg_score = sum(numeric_scores) / len(numeric_scores)
             else:
                 raw_avg = results.get("average_score")
                 avg_score = (
@@ -211,7 +207,6 @@ async def run_evaluations_adapter(config: dict[str, Any], context: dict[str, Any
                     if isinstance(raw_avg, (int, float)) and not isinstance(raw_avg, bool)
                     else 0.0
                 )
-                metrics_out = results
             return {
                 "evaluation_id": result.get("evaluation_id"),
                 "score": avg_score,

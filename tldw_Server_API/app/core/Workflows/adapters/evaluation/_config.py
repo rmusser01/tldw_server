@@ -146,15 +146,16 @@ class ContextWindowCheckConfig(BaseAdapterConfig):
     @model_validator(mode="before")
     @classmethod
     def _omit_null_defaults(cls, data: Any) -> Any:
-        """Omit explicit null fields and normalize blank editor encoding strings."""
+        """Omit explicit null fields and normalize blank editor encoding/model strings."""
         if isinstance(data, dict):
             cleaned = {key: value for key, value in data.items() if value is not None}
-            enc = cleaned.get("encoding")
-            if isinstance(enc, str):
-                stripped = enc.strip()
-                if not stripped:
-                    cleaned.pop("encoding", None)
-                else:
-                    cleaned["encoding"] = stripped
+            for key in ("encoding", "model"):
+                val = cleaned.get(key)
+                if isinstance(val, str):
+                    stripped = val.strip()
+                    if not stripped:
+                        cleaned.pop(key, None)
+                    else:
+                        cleaned[key] = stripped
             return cleaned
         return data
