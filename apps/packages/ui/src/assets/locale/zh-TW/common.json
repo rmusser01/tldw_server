@@ -1006,5 +1006,12 @@
     "failed": "我們無法確認繼續的回覆。你原本的對話內容與草稿都已保留。請重新載入此聊天，確認是否有已儲存的回覆後再試一次。"
   },
   "saveToNotesUnavailable": "此伺服器無法使用筆記。",
-  "openNote": "開啟筆記"
+  "openNote": "開啟筆記",
+  "active": "Active",
+  "all": "All",
+  "archived": "Archived",
+  "filter": "Filter",
+  "paused": "Paused",
+  "remove": "Remove",
+  "resume": "Resume"
 }

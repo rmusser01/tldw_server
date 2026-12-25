@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from contextlib import AsyncExitStack, asynccontextmanager, suppress
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager, suppress
 from datetime import datetime
 from typing import Any
 
@@ -45,14 +45,14 @@ from tldw_Server_API.app.api.v1.schemas.embeddings_models import (
     EmbeddingsBatchRequest,
     EmbeddingsBatchResponse,
 )
-from tldw_Server_API.app.api.v1.utils.embeddings_stream import OrchestratorEventResponse
+from tldw_Server_API.app.api.v1.utils.embeddings_stream import OrchestratorEventResponse, orchestrator_samples
 from tldw_Server_API.app.core.Audit.unified_audit_service import AuditContext, AuditEventCategory, AuditEventType
 from tldw_Server_API.app.core.AuthNZ.permissions import EMBEDDINGS_ADMIN, SYSTEM_CONFIGURE
 from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.Embeddings import dlq_requeue
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 from tldw_Server_API.app.core.Embeddings.dlq_crypto import decrypt_payload_if_present
-from tldw_Server_API.app.core.Embeddings.messages import validate_schema
 from tldw_Server_API.app.core.Embeddings.provider_runtime import (
     _EMBEDDINGS_NONCRITICAL_EXCEPTIONS,
     EmbeddingProvider,
@@ -280,7 +280,7 @@ async def run_compactor_once(
     try:
         # Lazy import to avoid heavy imports on module import
         from tldw_Server_API.app.core.Embeddings.services.vector_compactor import (
-            compact_once as _compact_once,  # type: ignore
+            compact_once as _compact_once,
         )
     except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:
         logger.exception("Compactor module import failed")
@@ -1115,62 +1115,26 @@ async def requeue_dlq_item(
     live_stream = _live_stream_name(req.stage)
     client = await _requests._get_redis_client()
     try:
-        # Fetch the specific entry
-        # XCLAIM not suitable; use XRANGE and filter by ID
-        entries = await client.xrange(dlq_stream, min=req.entry_id, max=req.entry_id, count=1)
-        if not entries:
+        entry_id = req.entry_id
+        outcome = await dlq_requeue.requeue(
+            client, source=dlq_stream, live=live_stream, sidecar=_dlq_state_key(dlq_stream, entry_id),
+            entry_id=entry_id, stage=req.stage, remove=req.delete_from_dlq, overrides=req.override_fields, bulk=False,
+        )
+        dlq_requeued_total.labels(queue_name=dlq_stream, status=outcome.status.partition(":")[0]).inc()
+        if outcome.status == "not_found":
             raise HTTPException(status_code=404, detail="DLQ entry not found")
-        entry_id, fields = entries[0]
-        # Quarantine enforcement: require approved_for_requeue if any state present
-        try:
-            st_map = await client.hgetall(f"dlqstate:{dlq_stream}:{entry_id}")
-            effective_state = st_map.get("state") or fields.get("dlq_state")
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            effective_state = fields.get("dlq_state")
-        if effective_state and effective_state not in ("approved_for_requeue",):
-            dlq_requeued_total.labels(queue_name=dlq_stream, status="blocked").inc()
-            raise HTTPException(status_code=400, detail=f"DLQ entry in state '{effective_state}', not approved for requeue")
-        # Prepare requeue payload
-        requeue_fields = dict(fields)
-        warning = None
-        # Validate original payload JSON (if present) and surface warnings
-        try:
-            raw = fields.get("payload")
-            if raw:
-                try:
-                    original = json.loads(raw)
-                except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                    original = None
-                if isinstance(original, dict):
-                    try:
-                        validate_schema(req.stage, original)
-                    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as ve:
-                        logger.bind(
-                            operation="dlq_requeue",
-                            stage=req.stage.strip().lower(),
-                            stream=dlq_stream,
-                            entry_id=entry_id,
-                        ).warning("DLQ payload schema validation failed: {}", type(ve).__name__)
-                        warning = "Payload schema validation failed"
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            pass
-        # Remove DLQ-specific fields
-        for k in ["consumer_group", "worker_id", "failed_at", "failed_stage", "error", "payload"]:
-            requeue_fields.pop(k, None)
-        if req.override_fields:
-            requeue_fields.update(req.override_fields)
-        # Requeue to live stream
-        from tldw_Server_API.app.core.Embeddings.redis_pipeline import admin_requeue
-        live_id = await admin_requeue(client, live_stream, dlq_stream, entry_id, fields, requeue_fields)
-        # Optionally delete from DLQ
-        if req.delete_from_dlq:
-            with suppress(_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
-                await client.xdel(dlq_stream, entry_id)
-        dlq_requeued_total.labels(queue_name=dlq_stream, status="success").inc()
-        out = {"message": "requeued", "from": dlq_stream, "to": live_stream, "entry_id": entry_id}
-        out["live_entry_id"] = live_id
-        if fields.get("root_job_uuid"):
-            out["root_job_uuid"] = fields["root_job_uuid"]
+        if outcome.status == "conflict":
+            raise HTTPException(status_code=409, detail="DLQ entry already requeued with different options")
+        if outcome.status.startswith("blocked:"):
+            state = outcome.status.partition(":")[2]
+            raise HTTPException(status_code=400, detail=f"DLQ entry in state '{state}', not approved for requeue")
+        out = {
+            "message": "requeued", "from": dlq_stream, "to": live_stream, "entry_id": entry_id,
+            "live_entry_id": outcome.live_entry_id,
+        }
+        if outcome.root_job_uuid:
+            out["root_job_uuid"] = outcome.root_job_uuid
+        warning = outcome.warning
         if warning:
             out["warning"] = warning
         # Audit: DLQ requeue single
@@ -1194,7 +1158,6 @@ async def requeue_dlq_item(
             pass
         return out
     except HTTPException:
-        dlq_requeued_total.labels(queue_name=dlq_stream, status="not_found").inc()
         raise
     except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as e:
         dlq_requeue_errors_total.labels(queue_name=dlq_stream, error_type=type(e).__name__).inc()
@@ -1225,67 +1188,23 @@ async def requeue_dlq_bulk(
     results: list[dict[str, Any]] = []
     try:
         for eid in req.entry_ids:
-            status = "success"
-            warning = None
             try:
-                entries = await client.xrange(dlq_stream, min=eid, max=eid, count=1)
-                if not entries:
-                    status = "not_found"
-                else:
-                    eid_found, fields = entries[0]
-                    try:
-                        st_map = await client.hgetall(f"dlqstate:{dlq_stream}:{eid_found}")
-                        effective_state = st_map.get("state") or fields.get("dlq_state")
-                    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                        effective_state = fields.get("dlq_state")
-                    if effective_state and effective_state not in ("approved_for_requeue",):
-                        status = f"blocked:{effective_state}"
-                        results.append({"entry_id": eid, "status": status})
-                        continue
-                    requeue_fields = dict(fields)
-                    # Validate original payload JSON (if present) and surface warnings
-                    try:
-                        raw = fields.get("payload")
-                        if raw:
-                            try:
-                                original = json.loads(raw)
-                            except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                                original = None
-                            if isinstance(original, dict):
-                                try:
-                                    validate_schema(req.stage, original)
-                                except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as ve:
-                                    logger.bind(
-                                        operation="dlq_requeue_bulk",
-                                        stage=req.stage.strip().lower(),
-                                        stream=dlq_stream,
-                                        entry_id=eid_found,
-                                    ).warning("DLQ payload schema validation failed: {}", type(ve).__name__)
-                                    warning = "Payload schema validation failed"
-                    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                        pass
-                    for k in ["consumer_group", "worker_id", "failed_at", "failed_stage", "error"]:
-                        requeue_fields.pop(k, None)
-                    requeue_fields.pop("payload", None)
-                    if req.override_fields:
-                        requeue_fields.update(req.override_fields)
-                    from tldw_Server_API.app.core.Embeddings.redis_pipeline import admin_requeue
-                    live_id = await admin_requeue(client, live_stream, dlq_stream, eid, fields, requeue_fields)
-                    if req.delete_from_dlq:
-                        with suppress(_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
-                            await client.xdel(dlq_stream, eid)
-            except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as e:
-                status = "error"
-                dlq_requeue_errors_total.labels(queue_name=dlq_stream, error_type=type(e).__name__).inc()
-            else:
-                dlq_requeued_total.labels(queue_name=dlq_stream, status=status).inc()
-            res = {"entry_id": eid, "status": status}
-            if status == "success":
-                res["live_entry_id"] = live_id
-                if fields.get("root_job_uuid"):
-                    res["root_job_uuid"] = fields["root_job_uuid"]
-            if warning:
-                res["warning"] = warning
+                outcome = await dlq_requeue.requeue(
+                    client, source=dlq_stream, live=live_stream, sidecar=_dlq_state_key(dlq_stream, eid),
+                    entry_id=eid, stage=req.stage, remove=req.delete_from_dlq, overrides=req.override_fields, bulk=True,
+                )
+            except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:
+                dlq_requeue_errors_total.labels(queue_name=dlq_stream, error_type=type(exc).__name__).inc()
+                results.append({"entry_id": eid, "status": "error"})
+                continue
+            dlq_requeued_total.labels(queue_name=dlq_stream, status=outcome.status.partition(":")[0]).inc()
+            res = {"entry_id": eid, "status": outcome.status}
+            if outcome.live_entry_id:
+                res["live_entry_id"] = outcome.live_entry_id
+            if outcome.root_job_uuid:
+                res["root_job_uuid"] = outcome.root_job_uuid
+            if outcome.warning:
+                res["warning"] = outcome.warning
             results.append(res)
         # Audit: DLQ bulk requeue summary
         try:
@@ -1295,7 +1214,7 @@ async def requeue_dlq_bulk(
                 endpoint="/api/v1/embeddings/dlq/requeue/bulk",
                 method="POST",
             )
-            counts = {"success": 0, "not_found": 0, "blocked": 0, "error": 0}
+            counts = {"success": 0, "not_found": 0, "blocked": 0, "error": 0, "conflict": 0}
             for r in results:
                 st = str(r.get("status", "success"))
                 if st.startswith("blocked"):
@@ -1330,15 +1249,17 @@ async def get_dlq_stats(
 ):
     client = await _requests._get_redis_client()
     try:
-        queues = ["embeddings:chunking", "embeddings:embedding", "embeddings:storage", "embeddings:content"]
+        from tldw_Server_API.app.core.Embeddings.redis_pipeline import load_queues
+
+        queues = load_queues()
         depths = {}
         dlq_depths = {}
-        for q in queues:
+        for stage, q in queues.streams.items():
             try:
                 depths[q] = await client.xlen(q)
             except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
                 depths[q] = 0
-            dq = f"{q}:dlq"
+            dq = queues.dlq_stream(stage)
             try:
                 dlq_depths[dq] = await client.xlen(dq)
             except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
@@ -1346,9 +1267,7 @@ async def get_dlq_stats(
         total_dlq = sum(dlq_depths.values())
 
         # Aggregate worker metrics to summarize stage processed/failed
-        stages = {"chunking": {"processed": 0, "failed": 0},
-                  "embedding": {"processed": 0, "failed": 0},
-                  "storage": {"processed": 0, "failed": 0}}
+        stages = {stage: {"processed": 0, "failed": 0} for stage in queues.streams}
         try:
             cursor = 0
             processed = 0
@@ -1406,10 +1325,6 @@ async def set_dlq_state(req: DLQStateSetRequest, current_user: User = Depends(ge
     client = await _requests._get_redis_client()
     try:
         dlq_stream = _dlq_stream_name(req.stage)
-        # Validate entry exists
-        entries = await client.xrange(dlq_stream, min=req.entry_id, max=req.entry_id, count=1)
-        if not entries:
-            raise HTTPException(status_code=404, detail="DLQ entry not found")
         st = (req.state or "").strip().lower()
         if st not in ("quarantined", "approved_for_requeue", "ignored"):
             raise HTTPException(status_code=400, detail="Invalid state")
@@ -1421,7 +1336,10 @@ async def set_dlq_state(req: DLQStateSetRequest, current_user: User = Depends(ge
             "updated_by": getattr(current_user, "username", "admin"),
             "updated_at": datetime.utcnow().isoformat(),
         }
-        await client.hset(_dlq_state_key(dlq_stream, req.entry_id), mapping=val)
+        if not await dlq_requeue.set_state(
+            client, dlq_stream, _dlq_state_key(dlq_stream, req.entry_id), req.entry_id, val
+        ):
+            raise HTTPException(status_code=404, detail="DLQ entry not found")
         # Audit: DLQ quarantine state change
         try:
             svc = await _Audit_DB_Deps.get_audit_service_for_user(current_user)
@@ -1795,27 +1713,14 @@ async def schedule_reembed(
 # ---------------------------------------------------------------------------
 
 
-async def _sse_orchestrator_stream(client: aioredis.Redis):
-    import asyncio as _asyncio
-    import random as _random
-    while True:
-        try:
-            payload = await _requests._build_orchestrator_snapshot(client)
-            data = json.dumps(payload)
-            # Emit event type for clients that use it
-            yield f"event: summary\ndata: {data}\n\n"
-            # Optional heartbeat comment
-            yield ":\n\n"
-            # Jittered interval around 5s
-            await _asyncio.sleep(_random.uniform(4.5, 5.5))  # nosec B311 - non-cryptographic retry jitter
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            # Keep the stream alive; emit a sanitized error and log details server-side
-            try:
-                logger.exception("Orchestrator stream error")
+async def _sse_orchestrator_stream(client: aioredis.Redis, owner: tuple[object, ...] | None = None):
+    async with aclosing(orchestrator_samples(client, owner)) as samples:
+        async for payload in samples:
+            if payload is None:
                 yield f"event: error\ndata: {json.dumps({'error': 'Temporary service error'})}\n\n"
-            except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                pass
-            await _asyncio.sleep(_random.uniform(4.5, 5.5))  # nosec B311 - non-cryptographic retry jitter
+            else:
+                yield f"event: summary\ndata: {json.dumps(payload)}\n\n"
+                yield ":\n\n"
 
 
 @router.get(
@@ -1842,28 +1747,32 @@ async def orchestrator_events(_current_user: User = Depends(get_request_user)):
         pass
     client = await _requests._get_redis_client()
 
-    # Legacy path (default): keep existing SSE generator behavior
+    owner = (
+        getattr(_current_user, "id", None),
+        getattr(_current_user, "tenant_id", None),
+        getattr(_current_user, "active_org_id", None),
+        getattr(_current_user, "active_team_id", None),
+    )
+    resources = AsyncExitStack()
+    resources.push_async_callback(_redis_factory.ensure_async_client_closed, client)
+
     if os.getenv("STREAMS_UNIFIED", "0") != "1":
         async def _gen():
             try:
                 orchestrator_sse_connections.inc()
-                async for chunk in _sse_orchestrator_stream(client):
-                    yield chunk
+                async with aclosing(_sse_orchestrator_stream(client, owner)) as events:
+                    async for chunk in events:
+                        yield chunk
             finally:
-                try:
+                with suppress(*_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
                     orchestrator_sse_connections.dec()
                     orchestrator_sse_disconnects_total.inc()
-                except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                    pass
-                await _redis_factory.ensure_async_client_closed(client)
-        return StreamingResponse(_gen(), media_type="text/event-stream")
+                with CancelScope(shield=True):
+                    await resources.aclose()
 
-    # The Redis connection is established before sending response headers.
-    resources = AsyncExitStack()
-    resources.push_async_callback(_redis_factory.ensure_async_client_closed, client)
+        return OrchestratorEventResponse(_gen(), resources, {})
 
     async def _gen_unified():
-        import random as _random
         try:
             orchestrator_sse_connections.inc()
             stream = _streams.SSEStream(
@@ -1877,14 +1786,12 @@ async def orchestrator_events(_current_user: User = Depends(get_request_user)):
 
             async def _produce():
                 try:
-                    while True:
-                        try:
-                            payload = await _requests._build_orchestrator_snapshot(client)
-                            await stream.send_event("summary", payload)
-                        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                            logger.exception("Provider error during orchestrator snapshot")
-                            await stream.error("provider_error", "Temporary service error", data=None, close=False)
-                        await asyncio.sleep(_random.uniform(4.5, 5.5))  # nosec B311 - non-cryptographic retry jitter
+                    async with aclosing(orchestrator_samples(client, owner)) as samples:
+                        async for payload in samples:
+                            if payload is None:
+                                await stream.error("provider_error", "Temporary service error", data=None, close=False)
+                            else:
+                                await stream.send_event("summary", payload)
                 except Exception as error:
                     logger.error("Embeddings orchestrator SSE producer stopped ({})", type(error).__name__)
                     raise

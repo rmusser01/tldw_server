@@ -377,6 +377,32 @@ class TestVoiceCommandsCreateEndpoint:
 class TestVoiceCommandsDeleteEndpoint:
     """Tests for DELETE /api/v1/voice/commands/{command_id}."""
 
+    def test_delete_only_removes_the_matching_persona_command(self, client_with_user, mock_user):
+        from tldw_Server_API.app.core.VoiceAssistant.db_helpers import get_voice_command
+
+        client, registry, _, db = client_with_user
+        for persona in ("first", "second"):
+            cmd = VoiceCommand(
+                id=f"cmd-{persona}",
+                user_id=mock_user.id,
+                persona_id=persona,
+                name=persona,
+                phrases=[persona],
+                action_type=ActionType.LLM_CHAT,
+            )
+            save_voice_command(db, cmd)
+            registry.register_command(cmd)
+
+        url = "/api/v1/voice/commands/cmd-first"
+        assert client.delete(url, params={"persona_id": "second"}).status_code == 404
+        assert get_voice_command(db, "cmd-first", mock_user.id, "first")
+        assert registry.get_command("cmd-first", mock_user.id, persona_id="first")
+        assert client.delete(url, params={"persona_id": "first"}).status_code == 204
+        assert not get_voice_command(db, "cmd-first", mock_user.id)
+        assert not registry.get_command("cmd-first", mock_user.id, persona_id="first")
+        assert registry.get_command("cmd-second", mock_user.id, persona_id="second")
+        assert get_voice_command(db, "cmd-second", mock_user.id, "second")
+
     def test_delete_command_success(self, client_with_user, mock_user):
         """Test deleting a user command."""
         client, _, _, db = client_with_user

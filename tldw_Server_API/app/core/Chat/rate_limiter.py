@@ -18,6 +18,8 @@ import os
 import threading
 import time
 import warnings
+from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -89,7 +91,7 @@ class TokenBucket:
         self.capacity = capacity
         self.refill_rate = refill_rate
         self.tokens = capacity
-        self.last_refill = time.time()
+        self.last_refill = time.monotonic()
         self._lock = asyncio.Lock()
 
     async def consume(self, tokens: int = 1) -> bool:
@@ -104,7 +106,7 @@ class TokenBucket:
         """
         async with self._lock:
             # Refill bucket
-            now = time.time()
+            now = time.monotonic()
             elapsed = now - self.last_refill
             self.tokens = min(self.capacity, self.tokens + elapsed * self.refill_rate)
             self.last_refill = now
@@ -126,9 +128,9 @@ class TokenBucket:
         Returns:
             True if tokens obtained, False if timeout
         """
-        start_time = time.time()
+        start_time = time.monotonic()
 
-        while time.time() - start_time < timeout:
+        while time.monotonic() - start_time < timeout:
             if await self.consume(tokens):
                 return True
 
@@ -150,6 +152,63 @@ class TokenBucket:
             return
         async with self._lock:
             self.tokens = min(self.capacity, self.tokens + tokens)
+
+
+class UserCommandBuckets:
+    """Per-user command quotas with bounded cleanup after a full refill period.
+
+    A bucket at any configured RPM refills from empty within 60 seconds.
+    Each acquisition retires up to 64 such idle entries, oldest first. No
+    background tasks are needed, and consumers awaiting a token stay pinned.
+    """
+
+    def __init__(self) -> None:
+        self._idle: OrderedDict[tuple[str, str], tuple[TokenBucket, float]] = OrderedDict()
+        self._active: dict[tuple[str, str], tuple[TokenBucket, int]] = {}
+        self._lock = threading.Lock()
+
+    def __len__(self) -> int:
+        """Count both idle and actively borrowed buckets."""
+        with self._lock:
+            return len(self._idle) + len(self._active)
+
+    def clear(self) -> None:
+        """Reset idle state without splitting a quota shared by active callers."""
+        with self._lock:
+            self._idle.clear()
+
+    async def consume(self, user_id: str, command: str, get_rpm: Callable[[], int]) -> bool:
+        """Charge one token, releasing the registry lock before any await."""
+        key = (user_id or "anonymous", command)
+        with self._lock:
+            cutoff = time.monotonic() - 60.0
+            for _ in range(64):
+                if not self._idle or next(iter(self._idle.values()))[1] > cutoff:
+                    break
+                self._idle.popitem(last=False)
+
+            if key in self._active:
+                bucket, borrowers = self._active[key]
+            else:
+                borrowers = 0
+                idle = self._idle.pop(key, None)
+                if idle is None:
+                    rpm = get_rpm()
+                    bucket = TokenBucket(capacity=rpm, refill_rate=rpm / 60.0)
+                else:
+                    bucket = idle[0]
+            self._active[key] = (bucket, borrowers + 1)
+
+        try:
+            return await bucket.consume(1)
+        finally:
+            with self._lock:
+                _, borrowers = self._active[key]
+                if borrowers == 1:
+                    del self._active[key]
+                    self._idle[key] = (bucket, time.monotonic())
+                else:
+                    self._active[key] = (bucket, borrowers - 1)
 
 
 _CHAT_DEPRECATION_WARNED = False
@@ -495,6 +554,7 @@ try:  # pragma: no cover - RG is optional
         PolicyReloadConfig,
         default_policy_loader,
     )
+    from tldw_Server_API.app.core.Resource_Governance.request_context import request_governor
 except ImportError:  # pragma: no cover - safe fallback when RG not installed
     MemoryResourceGovernor = None  # type: ignore
     RedisResourceGovernor = None  # type: ignore
@@ -524,13 +584,18 @@ def _rg_chat_primary_enabled() -> bool:
 
 
 async def _get_chat_rg_governor():
-    """Lazily initialize a ResourceGovernor instance for Chat."""
+    """Use the request governor, with lazy initialization for standalone callers."""
     global _rg_chat_governor, _rg_chat_loader
     if not _rg_chat_enabled():
         return None
     if RGRequest is None or PolicyLoader is None:
         _log_rg_chat_fallback("rg_components_unavailable")
         return None
+    context = request_governor.get()
+    if context is not None:
+        return context.governor
+
+    # Only standalone callers need a private governor.
     if _rg_chat_governor is not None:
         return _rg_chat_governor
     async with _rg_chat_lock:
