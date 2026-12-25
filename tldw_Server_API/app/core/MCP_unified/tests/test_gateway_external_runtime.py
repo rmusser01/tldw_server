@@ -562,6 +562,62 @@ def _server(**overrides: Any) -> ExternalServerDefinition:
 
 
 @pytest.mark.asyncio
+async def test_federation_and_gateway_agree_on_grants_and_write_hints() -> None:
+    """Both runtime paths must apply the same grant and classification rules."""
+    server = _server(credential_slots=["search_slot"])
+    store = InMemoryExternalRegistryStore([server])
+
+    def transport(definition: ExternalServerDefinition) -> RecordingExternalTransport:
+        return RecordingExternalTransport(
+            server_id=definition.id,
+            tools=[
+                ExternalToolDefinition(name="search", metadata={"readOnly": False}),
+                ExternalToolDefinition(name="update", metadata={"annotations": {"readOnlyHint": True}}),
+                ExternalToolDefinition(name="write_result"),
+                ExternalToolDefinition(name="view"),
+            ],
+        )
+
+    shell = ExternalFederationManager(registry_store=store, transport_factory=transport)
+    gateway = GatewayExternalRuntimeManager(external_registry_store=store, transport_factory=transport)
+    await shell.start()
+    try:
+        await gateway.start_server(server.id)
+        for runtime in (shell, gateway):
+            tools = {tool.upstream_tool_name: tool for tool in await runtime.list_virtual_tools()}
+            assert {key: tool.is_write for key, tool in tools.items()} == {
+                "search": True,
+                "update": False,
+                "write_result": True,
+                "view": False,
+            }
+            tool = tools["search"]
+            policy = {
+                "external_server_grants": [{"server_id": server.id, "tools": []}],
+                "credential_grants": [{"external_server_id": server.id, "slots": ["search_slot"]}],
+            }
+            for override, expected in [
+                ({}, None),
+                ({"allowed_tools": [tool.virtual_name]}, None),
+                ({"denied_tools": ["sea*"]}, "tool_denied"),
+                ({"allowed_tools": ["view"]}, "tool_not_allowed"),
+                ({"external_server_grants": []}, "external_server_not_granted"),
+                ({"external_server_grants": [{"id": "other"}]}, "external_server_not_granted"),
+                ({"external_server_grants": [{"id": server.id, "tools": "se*"}]}, None),
+                ({"external_server_grants": [{"id": server.id, "tools": "view"}]}, "external_server_not_granted"),
+                ({"credential_grants": []}, "required_credential_grant_missing"),
+                ({"credential_grants": [{"id": server.id, "slot": "search_slot"}]}, None),
+            ]:
+                assert (
+                    runtime._deny_reason(server=server, virtual_tool=tool, effective_policy={**policy, **override})
+                    == expected
+                )
+    finally:
+        await gateway.stop_all()
+        await shell.stop()
+
+
+@pytest.mark.asyncio
 async def test_external_runtime_start_discovers_tools_and_reports_healthy_status() -> None:
     audit = RecordingAuditStore()
     store = InMemoryExternalRegistryStore([_server()])

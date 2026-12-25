@@ -233,7 +233,6 @@ async def admin_delete_shared_byok_key(
 async def admin_create_byok_validation_run(
     payload: ByokValidationRunCreateRequest,
     principal: AuthPrincipal = Depends(get_auth_principal),
-    repo: AuthnzByokValidationRunsRepo = Depends(_get_byok_validation_runs_repo),
     service: AdminByokValidationServiceProtocol = Depends(get_admin_byok_validation_service),
     enqueue_run: Callable[[dict[str, Any]], Awaitable[str]] = Depends(get_byok_validation_job_enqueuer),
 ) -> ByokValidationRunItem:
@@ -258,7 +257,7 @@ async def admin_create_byok_validation_run(
     try:
         await enqueue_run(item)
     except Exception as exc:
-        await repo.mark_failed(str(item["id"]), error_message="enqueue_failed")
+        # Jobs may have committed before the error. Leave the run for worker reconciliation.
         raise HTTPException(status_code=503, detail="byok_validation_enqueue_failed") from exc
     return ByokValidationRunItem(**item)
 

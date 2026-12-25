@@ -250,12 +250,12 @@ async def test_inactive_source_skipped():
 
 
 # ---------------------------------------------------------------------------
-# 6. Template syntax error — graceful fallback
+# 6. Template syntax error during temporary output generation
 # ---------------------------------------------------------------------------
 
 @pytest.mark.integration
 def test_output_with_broken_template(monkeypatch, tmp_path):
-    """A custom template with syntax errors is reported and saves no output."""
+    """Reject a failed temporary render without returning the raw template."""
     async def override_user():
         return User(id=925, username="tmpl-user", email="tmpl@example.com", is_active=True)
 
@@ -303,7 +303,6 @@ def test_output_with_broken_template(monkeypatch, tmp_path):
         run = client.post(f"/api/v1/watchlists/jobs/{job.json()['id']}/run")
         assert run.status_code == 200, run.text
 
-        # Generate output with broken template — should not crash
         output = client.post(
             "/api/v1/watchlists/outputs",
             json={
@@ -313,7 +312,7 @@ def test_output_with_broken_template(monkeypatch, tmp_path):
             },
         )
         assert output.status_code == 400, output.text
-        assert output.json()["detail"] == "template_render_failed"
+        assert output.json() == {"detail": "template_render_failed"}
         listing = client.get("/api/v1/watchlists/outputs")
         assert listing.status_code == 200, listing.text
         assert listing.json()["items"] == []
