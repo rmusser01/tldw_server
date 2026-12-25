@@ -127,7 +127,7 @@ source that supports the matrix.
 |`/api/v1/acp/sessions/{session_id}/updates`|GET|Poll for session updates|
 |`/api/v1/acp/sessions/{session_id}/detail`|GET|Session metadata, usage, messages, and lineage|
 |`/api/v1/acp/sessions/{session_id}/events`|GET|Persisted session event/message timeline|
-|`/api/v1/acp/sessions/{session_id}/events/stream`|GET|SSE stream of persisted ACP session events|
+|`/api/v1/acp/sessions/{session_id}/events/stream`|GET|Live SSE stream with process-local bounded replay|
 |`/api/v1/acp/sessions/{session_id}/artifacts`|GET|Artifacts emitted in session messages|
 |`/api/v1/acp/sessions/{session_id}/diagnostics`|GET|Normalized session diagnostics and reconciliation state|
 |`/api/v1/acp/sessions/{session_id}/audit`|GET|Sanitized ACP audit trail for the session|
@@ -476,6 +476,22 @@ not authenticated by user session; it relies on provider-specific HMAC
 verification and replay controls. Trigger secrets are encrypted at rest through
 `ACP_TRIGGER_ENCRYPTION_KEY`, CRUD responses strip stored encrypted secrets, and
 webhook errors are sanitized to stable public error codes.
+
+### Notification delivery
+
+A live native or sandbox session registers its event stream before the first
+update. The multiplex socket can subscribe immediately. Its stream data and
+the SSE endpoint use the same per-session sequence. Closing the session,
+expiring it or exhausting an auto-terminate budget ends subscriptions and
+discards the replay buffer. Reopening an ID starts a fresh sequence.
+
+Polling through `GET /api/v1/acp/sessions/{session_id}/updates` consumes a
+separate FIFO. `ACP_SESSION_UPDATE_QUEUE_MAXLEN` defaults to 1,000 entries per
+session. `ACP_SESSION_UPDATE_MAX_BYTES` defaults to 262,144 bytes per entry.
+Oversized updates are replaced by a `truncated` marker. When older entries
+are overwritten, the first retained entry returned by the next poll includes
+`dropped_updates`, the number lost since the previous read. This marker does
+not change live WebSocket or SSE events.
 
 ### WebSocket Endpoint
 

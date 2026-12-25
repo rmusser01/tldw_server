@@ -6,7 +6,7 @@ import hashlib
 import json
 import time
 import uuid
-from collections import defaultdict, deque
+from collections import deque
 from collections.abc import Coroutine
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,6 +17,11 @@ from loguru import logger
 from tldw_Server_API.app.core.Agent_Client_Protocol.config import (
     ACPRunnerConfig,
     load_acp_runner_config,
+)
+from tldw_Server_API.app.core.Agent_Client_Protocol.event_bus import (
+    SessionEventBus,
+    retire_session_event_bus,
+    start_session_event_bus,
 )
 from tldw_Server_API.app.core.Agent_Client_Protocol.hardening import (
     ACP_STREAM_BUFFER_MAX_BYTES,
@@ -200,6 +205,7 @@ def _exact_tool_input_hash(tool_name: str, tool_arguments: Any) -> str:
 
 
 async def _publish_acp_bus_event(
+    bus: SessionEventBus | None,
     session_id: str,
     kind_name: str,
     payload: dict[str, Any],
@@ -208,15 +214,13 @@ async def _publish_acp_bus_event(
 ) -> int:
     """Publish a live ACP runtime event onto the session's SessionEventBus."""
     try:
-        from tldw_Server_API.app.core.Agent_Client_Protocol.event_bus import (
-            get_or_create_session_event_bus,
-        )
         from tldw_Server_API.app.core.Agent_Client_Protocol.events import (
             AgentEvent,
             AgentEventKind,
         )
 
-        bus = get_or_create_session_event_bus(str(session_id))
+        if bus is None or bus.closed:
+            return 0
         kind_map = {
             "agent_thought_chunk": AgentEventKind.THINKING,
             "thought": AgentEventKind.THINKING,
@@ -410,6 +414,8 @@ def _pending_permission_to_metadata(pending: PendingPermission | None) -> dict[s
 class ACPRuntimePolicySupportMixin:
     """Shared runtime policy snapshot caching and pending-permission helpers."""
 
+    _event_buses: dict[str, SessionEventBus]
+    _updates: dict[str, deque[dict[str, Any]]]
     _runtime_policy_service: ACPRuntimePolicyService
     _runtime_policy_snapshots: dict[str, ACPRuntimePolicySnapshot]
     _runtime_policy_refresh_tasks: dict[str, asyncio.Task[ACPRuntimePolicySnapshot | None]]
@@ -471,6 +477,43 @@ class ACPRuntimePolicySupportMixin:
         registry.batch_approved_tiers.clear()
         registry.exact_approved_hashes.clear()
         return {"revoked_tiers": tiers, "revoked_exact_grants": exacts}
+
+    def _start_notifications(
+        self, session_id: str, owner_id: int | None, reader: asyncio.Task[None] | None = None,
+    ) -> None:
+        """Keep publication and teardown tied to this runner's session generation."""
+        bus = SessionEventBus(session_id, owner_id=owner_id)
+        self._event_buses[session_id] = bus
+        self._updates[session_id] = make_session_update_queue()
+
+        def reader_ended(_task: asyncio.Task[None]) -> None:
+            retire_session_event_bus(session_id, expected=bus)
+
+        def retire() -> None:
+            if reader is not None:
+                reader.remove_done_callback(reader_ended)
+            if self._event_buses.get(session_id) is bus:
+                del self._event_buses[session_id]
+                self._updates.pop(session_id, None)
+
+        start_session_event_bus(bus, retire)
+        if reader is not None:
+            reader.add_done_callback(reader_ended)
+
+    def _stop_notifications(self, session_id: str) -> None:
+        """An old runner closing late must not retire a replacement's subscriptions."""
+        bus = self._event_buses.pop(session_id, None)
+        self._updates.pop(session_id, None)
+        if bus is not None:
+            retire_session_event_bus(session_id, expected=bus)
+
+    async def _publish_event(
+        self, session_id: str, kind: str, payload: dict[str, Any], *, metadata: dict[str, Any] | None = None,
+    ) -> int:
+        """Publish only through the generation owned by this runner."""
+        return await _publish_acp_bus_event(
+            self._event_buses.get(session_id), session_id, kind, payload, metadata=metadata,
+        )
 
     async def register_websocket(
         self,
@@ -887,7 +930,8 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
         )
         self._client.set_notification_handler(self._handle_notification)
         self._client.set_request_handler(self._handle_request)
-        self._updates: dict[str, deque[dict[str, Any]]] = defaultdict(make_session_update_queue)
+        self._event_buses = {}
+        self._updates: dict[str, deque[dict[str, Any]]] = {}
         self._session_owners: dict[str, int] = {}
         self._active_prompts: dict[str, ActivePrompt] = {}
         self._session_generations: dict[str, int] = {}
@@ -1008,6 +1052,7 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
         if user_id is not None:
             self._session_owners[str(session_id)] = int(user_id)
             self._client._register_permission_session(str(session_id))
+        self._start_notifications(str(session_id), user_id, getattr(self._client, "_reader_task", None))
         return session_id
 
     async def list_agents(self) -> dict[str, Any]:
@@ -1265,7 +1310,7 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
             await asyncio.gather(operation.stop_task, return_exceptions=True)
         if self._active_prompts.get(session_id) is operation:
             self._active_prompts.pop(session_id, None)
-            await _publish_acp_bus_event(
+            await self._publish_event(
                 session_id,
                 "prompt_settled",
                 {
@@ -1364,7 +1409,7 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
         if operation is not None and operation.task is not None:
             await asyncio.gather(operation.task, return_exceptions=True)
         await self._close_session_websockets(session_id)
-        self._updates.pop(session_id, None)
+        self._stop_notifications(session_id)
         self._session_owners.pop(str(session_id), None)
         self._clear_runtime_policy_session_state(session_id)
 
@@ -1396,6 +1441,10 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
                              return_exceptions=True)
         for session_id in tuple(self._ws_registry):
             await self._close_session_websockets(session_id)
+        for session_id in tuple(self._event_buses):
+            self._stop_notifications(session_id)
+        self._updates.clear()
+        self._session_owners.clear()
 
     # -------------------------------------------------------------------------
     # WebSocket Registry Management
@@ -1459,7 +1508,7 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
         if pending.future is not None and not pending.future.done():
             pending.future.set_result({"outcome": outcome})
 
-        await _publish_acp_bus_event(
+        await self._publish_event(
             session_id,
             "permission_response",
             {
@@ -1532,6 +1581,11 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
             if isinstance(content, dict) and content.get("type") == "text" and isinstance(content.get("text"), str):
                 operation.capture_native_text(content["text"])
 
+        # An expired session must not publish a plan or rewrite the live plan snapshot.
+        queue = self._updates.get(str(session_id))
+        if queue is None:
+            return
+
         if kind in {"plan", "plan_update"}:
             try:
                 from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
@@ -1547,13 +1601,11 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
                         attempt_id=op_now.attempt_id if op_now else None,
                         generation=op_now.generation if op_now else 0,
                     )
-                    await _publish_acp_bus_event(session_id, "plan_update", plan_snap)
                     await self._broadcast_to_session(session_id, plan_snap)
             except Exception:
                 pass
 
-        # Queue update for polling clients
-        self._updates[str(session_id)].append(bounded_session_update_payload(params))
+        queue.append(bounded_session_update_payload(params))
 
         # Broadcast to WebSocket clients
         operation = self._active_prompts.get(session_id)
@@ -1569,7 +1621,7 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
             "prompt_active": prompt_active,
             "data": params,
         }
-        seq = await _publish_acp_bus_event(
+        seq = await self._publish_event(
             session_id,
             str(kind),
             update_message,
@@ -1608,7 +1660,7 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
             except ValueError as exc:
                 return ACPMessage(jsonrpc="2.0", id=msg.id, error={"code": -32602, "message": str(exc)})
             card = pending_ask.to_wire_card()
-            seq = await _publish_acp_bus_event(
+            seq = await self._publish_event(
                 session_id,
                 "ask_user_request",
                 card,
@@ -1763,7 +1815,7 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
         }
         if isinstance(governance, dict) and governance:
             permission_message["governance"] = governance
-        seq = await _publish_acp_bus_event(
+        seq = await self._publish_event(
             session_id,
             "permission_request",
             permission_message,

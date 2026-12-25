@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import fnmatch
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -23,7 +22,6 @@ from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
 from tldw_Server_API.app.core.Usage.pricing_catalog import compute_token_cost, find_model_token_rates
-
 
 # ---------------------------------------------------------------------------
 # Data structures
@@ -491,15 +489,23 @@ class ACPSessionStore:
                 logger.error("ACP session cleanup error: {}", exc)
                 await asyncio.sleep(60)
 
+    def _evict_expired_sessions_sync(self) -> int:
+        from tldw_Server_API.app.core.Agent_Client_Protocol.event_bus import retire_session_event_bus
+
+        expired = self._db.evict_expired_session_ids()
+        for session_id in expired:
+            retire_session_event_bus(session_id)
+        return len(expired)
+
     @_storage_worker()
     def _evict_expired_sessions(self) -> int:
         """Evict sessions past TTL or max duration. Returns count evicted."""
-        return self._db.evict_expired_sessions()
+        return self._evict_expired_sessions_sync()
 
     @_storage_worker()
     def run_retention_maintenance(self, *, audit_db: Any | None = None) -> dict[str, int]:
         """Enforce ACP TTL and hard-delete retention policies."""
-        sessions_evicted = self._db.evict_expired_sessions()
+        sessions_evicted = self._evict_expired_sessions_sync()
         sessions_purged = self._db.purge_retained_sessions(
             retention_days=self._session_retention_days,
         )
@@ -615,7 +621,12 @@ class ACPSessionStore:
 
         Returns True if the session was terminated due to budget exhaustion.
         """
-        return self._db.check_budget_and_terminate(session_id)
+        from tldw_Server_API.app.core.Agent_Client_Protocol.event_bus import retire_session_event_bus
+
+        terminated = self._db.check_budget_and_terminate(session_id)
+        if terminated:
+            retire_session_event_bus(session_id)
+        return terminated
 
     @_storage_worker()
     def update_policy_snapshot_state(
@@ -642,7 +653,10 @@ class ACPSessionStore:
 
     @_storage_worker()
     def close_session(self, session_id: str) -> None:
+        from tldw_Server_API.app.core.Agent_Client_Protocol.event_bus import retire_session_event_bus
+
         self._db.close_session(session_id)
+        retire_session_event_bus(session_id)
 
     async def record_prompt(
         self,
