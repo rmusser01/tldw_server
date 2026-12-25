@@ -31,7 +31,9 @@ broad question can report loosely related sources.
 
 These runs need a worker. Set `SCHEDULED_TASKS_RECURRING_QUESTION_WORKER_ENABLED=true`
 and add `scheduled-tasks-recurring-question` to `enable` under `[API-Routes]` in
-`config.txt`. Without both, runs stay queued.
+`config.txt`. Without both, runs stay queued. To start runs on their schedule, also
+set `SCHEDULED_TASKS_RECURRING_QUESTION_SCHEDULER_ENABLED=true`; without it, only
+manual runs start.
 
 For these runs, the default `findings_only` policy surfaces matching evidence as an unread
 finding in Results. In optional generation mode, the finding contains the

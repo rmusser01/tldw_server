@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import re
 from dataclasses import dataclass, field
+from itertools import islice
 from typing import Any, Callable
 
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import owns_chacha_checkouts
@@ -312,12 +313,28 @@ def _confidence_from_documents(documents: list[dict[str, Any]], finding_policy: 
 
 
 def _matching_passage(text: str, question: str) -> str:
-    """Return ``text`` from the 300-character window that holds the most words of the question."""
-    lowered = text.lower()
-    words = set(re.findall(r"\w{3,}", question.lower()))
+    """Return up to 300 characters of ``text`` where the question's most telling words meet.
+
+    A word tells more the longer it is and the rarer it is in ``text``. Both counts are capped, so a
+    very long document or question stays cheap.
+    """
+    from tldw_Server_API.app.core.RAG.rag_service.database_retrievers import _MEDIA_FALLBACK_STOP_WORDS
+
+    # "İ" is the only letter whose lower case is longer, which would shift every position after it.
+    lowered, asked = (value.replace("İ", "i").lower() for value in (text, question))
+    words = {word.removesuffix("s") if len(word) > 4 else word for word in re.findall(r"\w{3,}", asked)}
+    words |= set(re.findall(r"(?=([\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]{2}))", asked))  # no spaces between words
+    weights = {
+        word: len(word) / count
+        for word in sorted(words - _MEDIA_FALLBACK_STOP_WORDS, key=len, reverse=True)[:32]
+        if (count := lowered.count(word))
+    }
+    starts = {0}
+    for word in weights:
+        starts.update(max(hit.start() - 100, 0) for hit in islice(re.finditer(re.escape(word), lowered), 50))
     start = max(
-        range(0, max(len(text), 1), 150),
-        key=lambda index: sum(word in lowered[index : index + 300] for word in words),
+        sorted(starts),
+        key=lambda index: sum(weight for word, weight in weights.items() if word in lowered[index : index + 300]),
     )
     if start:
         start = text.find(" ", start, start + 30) + 1 or start  # do not open in the middle of a word

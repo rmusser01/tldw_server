@@ -42,6 +42,8 @@ Follow-ups: relevance of findings (TASK-17846), nightly evaluation (TASK-17847).
 Known limits: answers use the server's provider keys, not the owner's own. A definition saved earlier with mode all_searchable_library had its limits dropped at that time, so they cannot be detected now.
 
 Tests that fail with and without this change on dev a42e04542c8: 3 in test_scheduled_task_automation_service.py, 2 in test_scheduled_task_execution_certification.py, 1 in test_scheduled_task_recurring_question_scheduler.py, and 2 in test_function_size_ratchet.py for functions not touched here.
+Second Opus pass on c2669291d25: 2 important and 3 minor findings, all fixed. The passage picker now weighs words by length and rarity, handles plurals, Turkish and Chinese, and takes 0.25 s instead of 20 s in the worst case measured (5 MB text, 300-word question). The guide names the scheduler setting. A stored limit is named in the failure text. TASK-16398.4 notes that workspace scope is not searchable yet.
+Older bug fixed on the way: editing an all_searchable_library question always failed, because the editor sends back the stored resolved_sources field and the server refused it.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

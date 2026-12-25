@@ -248,6 +248,10 @@ def _persist_failure(
 ) -> None:
     failure_reason = {"code": code, "retryable": retryable, **(details or {})}
     should_finalize = surface_result or not retryable
+    summary = adapter_result.summary if adapter_result is not None else f"Run failed with {code}."
+    if code == "scope_unsupported":
+        limits = ", ".join((details or {}).get("fields", []))
+        summary = f"Scheduled questions cannot be limited by {limits} yet. Edit the question and remove that limit."
     repo.update_run(
         owner_id=owner_id,
         run_id=run.id,
@@ -273,7 +277,7 @@ def _persist_failure(
         run_id=run.id,
         kind="failure",
         title=adapter_result.title if adapter_result is not None else "Recurring Question run failed",
-        summary=adapter_result.summary if adapter_result is not None else f"Run failed with {code}.",
+        summary=summary,
         answer=None,
         answer_mode="none",
         confidence={"label": "none"},

@@ -123,3 +123,10 @@ def test_empty_limits_are_accepted():
 
     assert (errors, warnings) == ([], [])  # nosec B101
     assert scope == {"mode": "sources", "sources": ["media_db"]}  # nosec B101
+
+
+def test_stored_scope_can_be_sent_back_by_the_editor():
+    """The WebUI edits a question by sending its stored scope again."""
+    stored, _errors, _warnings = normalize_recurring_question_scope({"mode": "all_searchable_library"})
+
+    assert normalize_recurring_question_scope(stored) == (stored, [], [])  # nosec B101

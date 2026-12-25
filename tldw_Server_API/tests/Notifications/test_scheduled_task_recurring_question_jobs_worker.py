@@ -97,6 +97,24 @@ async def test_worker_refuses_a_missing_or_conflicting_owner(tmp_path, job_owner
 
 
 @pytest.mark.asyncio
+async def test_worker_says_which_stored_limit_to_remove(tmp_path):
+    repo, definition, run = _create_definition_and_run(tmp_path)
+    repo.update_run(
+        owner_id=OWNER_ID,
+        run_id=run.id,
+        patch={"scope_snapshot": {"mode": "sources", "sources": ["media_db"], "collection_ids": [7]}},
+    )
+
+    outcome = await handle_recurring_question_run_job(_job(definition.id, run.id), repository=repo)
+
+    results, _total = repo.list_results(owner_id=OWNER_ID, definition_id=definition.id, limit=10, offset=0)
+    assert outcome["failure_reason"] == {"code": "scope_unsupported"}  # nosec B101
+    assert results[0].summary == (  # nosec B101
+        "Scheduled questions cannot be limited by collection_ids yet. Edit the question and remove that limit."
+    )
+
+
+@pytest.mark.asyncio
 async def test_worker_persists_synthesized_finding(tmp_path):
     repo, definition, run = _create_definition_and_run(tmp_path)
 

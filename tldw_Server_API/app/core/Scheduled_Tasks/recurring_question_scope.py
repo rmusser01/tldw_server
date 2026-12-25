@@ -29,7 +29,8 @@ def normalize_recurring_question_scope(
     warnings: list[dict[str, Any]] = []
 
     for field in raw_scope:
-        if field not in SUPPORTED_SCOPE_FIELDS:
+        # A stored scope lists its "resolved_sources", and the editor sends it back whole.
+        if field not in SUPPORTED_SCOPE_FIELDS and field != "resolved_sources":
             errors.append(
                 {
                     "field": f"config.scope.{field}",
