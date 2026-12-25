@@ -233,8 +233,8 @@ class GovernanceStore:
                 FROM governance_rules
                 WHERE status = 'active'
                   AND LOWER(category) IN (?, 'general')
-                  AND (effective_from IS NULL OR effective_from <= CURRENT_TIMESTAMP)
-                  AND (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP)
+                  AND (effective_from IS NULL OR julianday(effective_from) <= julianday('now'))
+                  AND (expires_at IS NULL OR julianday(expires_at) > julianday('now'))
                   AND (org_id IS NULL OR org_id = ?)
                   AND (team_id IS NULL OR team_id = ?)
                   AND (persona_id IS NULL OR persona_id = ?)
