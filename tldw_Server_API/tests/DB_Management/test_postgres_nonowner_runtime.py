@@ -342,7 +342,7 @@ def test_limited_checkout_reports_an_exhausted_pool_as_a_database_error():
         raise PoolTimeout(f"couldn't get a connection after {timeout:.2f} sec")
 
     pool = PostgreSQLConnectionPool.__new__(PostgreSQLConnectionPool)
-    pool._closed = False
+    pool._close_pool = SimpleNamespace(alive=True)
     pool._pool = SimpleNamespace(getconn=exhausted)
     with pytest.raises(DatabaseError, match="PostgreSQL checkout unavailable"):
         pool.get_connection(timeout=1.0)
