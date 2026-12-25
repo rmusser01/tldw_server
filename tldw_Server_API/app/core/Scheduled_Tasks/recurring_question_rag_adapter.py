@@ -3,13 +3,21 @@
 from __future__ import annotations
 
 import inspect
+import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import owns_chacha_checkouts
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError, RecurringQuestionRAGError
 from tldw_Server_API.app.core.RAG.rag_schemas_unified import UnifiedRAGRequest, UnifiedRAGResponse
+from tldw_Server_API.app.core.Scheduled_Tasks.recurring_question_scope import unsupported_scope_limits
 
+_NO_ANSWER = "no generated answer was produced"
+_NO_ANSWER_REASONS = {
+    "llm_quota_exceeded": "the usage limit was reached, so no answer was generated",
+    "llm_policy_refused": "the content policy refused an answer",
+    "llm_unavailable": "the language model gave no answer",
+}
 _PRIVATE_KEY_PARTS = (
     "api_key",
     "apikey",
@@ -52,6 +60,9 @@ def build_rag_request_from_definition(
     sources = _sources_from_scope(scope_snapshot)
     if not sources:
         raise RecurringQuestionRAGError("scope_empty", retryable=False)
+    limits = unsupported_scope_limits(scope_snapshot)
+    if limits:
+        raise RecurringQuestionRAGError("scope_unsupported", retryable=False, details={"fields": limits})
     question = str(getattr(definition, "input", {}).get("question") or "").strip()
     if not question:
         raise RecurringQuestionRAGError("question_empty", retryable=False)
@@ -70,15 +81,6 @@ def build_rag_request_from_definition(
         # Each run must see what was added since the last one, not that run's cached result.
         "enable_cache": False,
     }
-    if scope_snapshot.get("workspace_id"):
-        request_payload["workspace_id"] = str(scope_snapshot["workspace_id"])
-    collection_ids = scope_snapshot.get("collection_ids")
-    if isinstance(collection_ids, list) and collection_ids:
-        with_context = collection_ids[0]
-        try:
-            request_payload["collection_id"] = int(with_context)
-        except (TypeError, ValueError):
-            pass
     return UnifiedRAGRequest(**request_payload)
 
 
@@ -101,13 +103,15 @@ async def execute_recurring_question_rag(
         found = rag_executor(search_request)
         return await found if inspect.isawaitable(found) else found
 
+    refusal_code: str | None = None
     try:
         try:
             response = await _search(request)
-        except (LLMQuotaExceededError, LLMPolicyRefusal):
+        except (LLMQuotaExceededError, LLMPolicyRefusal) as exc:
             if generation_mode == "required" or not request.enable_generation:
                 raise
             # An optional answer was refused: report the evidence without one.
+            refusal_code = exc.failure_code
             response = await _search(request.model_copy(update={"enable_generation": False}))
     except RecurringQuestionRAGError:
         raise
@@ -132,6 +136,7 @@ async def execute_recurring_question_rag(
         response,
         generation_mode=generation_mode,
         finding_policy=finding_policy or {},
+        refusal_code=refusal_code,
     )
 
 
@@ -140,10 +145,20 @@ def classify_rag_response(
     *,
     generation_mode: str,
     finding_policy: dict[str, Any],
+    refusal_code: str | None = None,
 ) -> RecurringQuestionRAGResult:
-    """Classify a Unified RAG response into run/result semantics."""
+    """Classify a Unified RAG response into run/result semantics.
+
+    ``refusal_code`` says why an optional answer was refused before this search ran without one.
+    """
+    if response.generated_answer and response.metadata.get("provider") == "fallback":
+        # The model call failed and the pipeline filled in a canned text. That is not an answer.
+        response = response.model_copy(update={"generated_answer": None})
+        refusal_code = "llm_unavailable"
     evidence_summary = summarize_rag_response(response)
-    source_refs = _source_refs(response.documents)
+    if refusal_code:
+        evidence_summary["answer_unavailable"] = refusal_code
+    source_refs = _source_refs(response.documents, response.query)
     if response.errors:
         return RecurringQuestionRAGResult(
             outcome="degraded",
@@ -192,7 +207,7 @@ def classify_rag_response(
     return RecurringQuestionRAGResult(
         outcome="finding",
         title="Relevant evidence found",
-        summary="Matching evidence was found, but no generated answer was produced.",
+        summary=f"Matching evidence was found, but {_NO_ANSWER_REASONS.get(refusal_code or '', _NO_ANSWER)}.",
         answer=None,
         answer_mode="evidence_only",
         confidence=confidence,
@@ -296,19 +311,34 @@ def _confidence_from_documents(documents: list[dict[str, Any]], finding_policy: 
     return {"label": label, "best_score": best}
 
 
-def _source_refs(documents: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _matching_passage(text: str, question: str) -> str:
+    """Return ``text`` from the 300-character window that holds the most words of the question."""
+    lowered = text.lower()
+    words = set(re.findall(r"\w{3,}", question.lower()))
+    start = max(
+        range(0, max(len(text), 1), 150),
+        key=lambda index: sum(word in lowered[index : index + 300] for word in words),
+    )
+    if start:
+        start = text.find(" ", start, start + 30) + 1 or start  # do not open in the middle of a word
+    return text[start : start + 300]
+
+
+def _source_refs(documents: list[dict[str, Any]], question: str) -> list[dict[str, Any]]:
     refs: list[dict[str, Any]] = []
     for index, document in enumerate(documents[:5]):
-        # The pipeline keeps the title in the metadata and the passage in "content".
+        # The pipeline keeps the title and the source's own ID in the metadata and the text in "content".
         metadata = document.get("metadata") or {}
         refs.append(
             {
                 "source_id": str(
                     document.get("source_id")
+                    or metadata.get("source_id")
                     or document.get("media_id")
                     or document.get("id")
                     or f"source-{index + 1}"
                 ),
+                "source_type": metadata.get("source_type") or document.get("source"),
                 "title": _short_text(
                     str(
                         document.get("title") or metadata.get("title") or document.get("source") or "Untitled"
@@ -321,8 +351,7 @@ def _source_refs(documents: list[dict[str, Any]]) -> list[dict[str, Any]]:
                         document.get("snippet")
                         or document.get("excerpt")
                         or document.get("summary")
-                        or document.get("content")
-                        or ""
+                        or _matching_passage(str(document.get("content") or ""), question)
                     ),
                     limit=300,
                 ),

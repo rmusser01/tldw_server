@@ -76,6 +76,27 @@ def _job(definition_id: str, run_id: str) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("job_owner", "payload_owner"),
+    [(None, None), ("0", None), (None, "0"), ("-1", "-1"), (str(OWNER_ID + 1), str(OWNER_ID)), ("x", str(OWNER_ID))],
+)
+async def test_worker_refuses_a_missing_or_conflicting_owner(tmp_path, job_owner, payload_owner):
+    """The owner decides whose library is searched, so a wrong one must stop the job for good."""
+    repo, definition, run = _create_definition_and_run(tmp_path)
+    job = _job(definition.id, run.id)
+    job["owner_user_id"] = job_owner
+    job["payload"]["owner_user_id"] = payload_owner
+
+    async def _rag_executor(_request):
+        raise AssertionError("searched without a valid owner")
+
+    with pytest.raises(RecurringQuestionRAGError, match="owner_missing|owner_mismatch") as caught:
+        await handle_recurring_question_run_job(job, repository=repo, rag_executor=_rag_executor)
+
+    assert caught.value.retryable is False  # nosec B101
+
+
+@pytest.mark.asyncio
 async def test_worker_persists_synthesized_finding(tmp_path):
     repo, definition, run = _create_definition_and_run(tmp_path)
 

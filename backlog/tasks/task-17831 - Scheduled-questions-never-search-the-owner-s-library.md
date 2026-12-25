@@ -35,6 +35,13 @@ Found while testing and fixed: (1) a repeated question returned the previous run
 Nightly RAG quality evaluation (services/quality_eval_scheduler.py): not changed. It also searches no database, but it has no owner or library setting, and its sample questions are about the tldw_server project. Giving it a library needs a product decision about whose library it reads. A query without a verification result counts as fully faithful (1.0). It is off by default.
 
 Live check on a local server (SQLite, separate scratch databases): an uploaded document was found by a manual run in evidence-only and in optional mode. The worker starts only when SCHEDULED_TASKS_RECURRING_QUESTION_WORKER_ENABLED is true and config.txt lists scheduled-tasks-recurring-question under [API-Routes] enable; with the variable alone, runs stay queued.
+Opus review of 6521a61fa2f: no critical, 3 important and 8 smaller findings; owner isolation held on SQLite and PostgreSQL.
+Fixed: a canned text after a failed model call was stored as a real answer, also when an answer was required; scope limits the search cannot apply (collections, tags, saved searches, source types, dates, workspace, advanced filters) were ignored and are now refused, at preview and for stored definitions; the passage shown is the one that matches; the reason for a missing answer is shown; source refs carry the source's own ID and type; a job whose owner is missing or differs from its payload is refused without retry; the guide names the two settings the worker needs.
+Follow-ups: relevance of findings (TASK-17846), nightly evaluation (TASK-17847).
+
+Known limits: answers use the server's provider keys, not the owner's own. A definition saved earlier with mode all_searchable_library had its limits dropped at that time, so they cannot be detected now.
+
+Tests that fail with and without this change on dev a42e04542c8: 3 in test_scheduled_task_automation_service.py, 2 in test_scheduled_task_execution_certification.py, 1 in test_scheduled_task_recurring_question_scheduler.py, and 2 in test_function_size_ratchet.py for functions not touched here.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

@@ -9,6 +9,13 @@ from tldw_Server_API.app.core.Scheduled_Tasks.recurring_question_models import (
     SUPPORTED_SCOPE_FIELDS,
 )
 
+_LIMIT_FIELDS = sorted(SUPPORTED_SCOPE_FIELDS - {"mode", "sources"})
+
+
+def unsupported_scope_limits(scope: dict[str, Any]) -> list[str]:
+    """Return the limits that are set. The library search cannot apply any of them yet."""
+    return [field for field in _LIMIT_FIELDS if _is_set(scope.get(field))]
+
 
 def normalize_recurring_question_scope(
     scope: Any,
@@ -30,6 +37,15 @@ def normalize_recurring_question_scope(
                     "message": f"Unsupported scope field: {field}",
                 }
             )
+    # Without this the question would silently search the whole library.
+    errors.extend(
+        {
+            "field": f"config.scope.{field}",
+            "code": "unsupported",
+            "message": f"Scheduled questions cannot be limited by {field} yet.",
+        }
+        for field in unsupported_scope_limits(raw_scope)
+    )
 
     mode = raw_scope.get("mode")
     if mode is not None and mode not in {"all_searchable_library", "sources"}:
@@ -61,21 +77,15 @@ def normalize_recurring_question_scope(
             warnings.append({"code": "source_unavailable", "source": source})
 
     normalized = {"mode": "sources", "sources": list(dict.fromkeys(resolved_sources))}
-    for field in (
-        "collection_ids",
-        "tag_ids",
-        "saved_search_ids",
-        "source_types",
-        "date_window",
-        "workspace_id",
-        "advanced_filters",
-    ):
-        if field in raw_scope:
-            normalized[field] = raw_scope[field]
-
     if not normalized["sources"]:
         errors.append(_scope_empty_error())
     return normalized, errors, warnings
+
+
+def _is_set(value: Any) -> bool:
+    if isinstance(value, dict):
+        return any(item not in (None, "", [], {}) for item in value.values())
+    return bool(value)
 
 
 def _string_list(value: Any) -> list[str]:

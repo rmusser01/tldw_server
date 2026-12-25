@@ -24,7 +24,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_da
 from tldw_Server_API.app.core.DB_Management.media_db.runtime import defaults as media_runtime_defaults
 from tldw_Server_API.app.core.DB_Management.Scheduled_Tasks_DB import ScheduledTasksDatabase
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
-from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError
+from tldw_Server_API.app.core.exceptions import ChatAuthenticationError, LLMPolicyRefusal, LLMQuotaExceededError
 from tldw_Server_API.app.core.RAG.rag_service import database_retrievers
 from tldw_Server_API.app.core.Scheduled_Tasks.recurring_question_rag_adapter import (
     RecurringQuestionRAGError,
@@ -61,15 +61,16 @@ def _add_document(owner: int, title: str, text: str = TEXT) -> None:
         )
 
 
-async def _add_note(owner: int, title: str) -> None:
-    (await get_chacha_db_for_owner(owner)).add_note(title=title, content=TEXT)
+async def _add_note(owner: int, title: str) -> str:
+    return (await get_chacha_db_for_owner(owner)).add_note(title=title, content=TEXT)
 
 
-async def _add_chat(owner: int, title: str) -> None:
+async def _add_chat(owner: int, title: str) -> str:
     db = await get_chacha_db_for_owner(owner)
     character_id = db.add_character_card({"name": f"Guide {owner}"})
     conversation_id = db.add_conversation({"character_id": character_id, "title": title})
     db.add_message({"conversation_id": conversation_id, "sender": "user", "content": TEXT})
+    return conversation_id
 
 
 async def _run(
@@ -78,7 +79,7 @@ async def _run(
     repo = ScheduledTasksDatabase(tmp_path / f"scheduled_{owner}.db")
     repo.ensure_schema()
     service = ScheduledTaskRecurringQuestionService(repository=repo)
-    service._create_jobs_entry = lambda **_kwargs: {"id": 1}  # type: ignore[method-assign]
+    service._create_jobs_entry = lambda **_kwargs: {"id": 1}  # type: ignore[method-assign]  # no Jobs queue here
     preview = service.create_preview(
         owner_id=owner,
         actor="test",
@@ -119,28 +120,42 @@ async def test_question_finds_the_owners_document(tmp_path: Path) -> None:
 
     assert outcome["outcome"] == "finding"
     [source] = results[0].source_refs
-    assert source["title"] == "Heron report"
+    assert (source["title"], source["source_type"]) == ("Heron report", "media_db")
     assert "forty nests" in source["snippet"]
 
 
 @pytest.mark.asyncio
+async def test_finding_quotes_the_matching_passage_of_a_long_document(tmp_path: Path) -> None:
+    _add_document(OWNER, "Annual report", "The budget for office supplies was approved. " * 60 + TEXT)
+
+    _outcome, results = await _run(tmp_path, sources=["media_db"])
+
+    snippet = results[0].source_refs[0]["snippet"]
+    assert "forty nests" in snippet
+    assert len(snippet) <= 303
+
+
+@pytest.mark.asyncio
 async def test_question_finds_the_owners_note(tmp_path: Path) -> None:
-    await _add_note(OWNER, "Heron note")
+    note_id = await _add_note(OWNER, "Heron note")
 
     outcome, results = await _run(tmp_path, sources=["notes"])
 
     assert outcome["outcome"] == "finding"
-    assert results[0].source_refs[0]["title"] == "Heron note"
+    [source] = results[0].source_refs
+    assert (source["title"], source["source_type"], source["source_id"]) == ("Heron note", "notes", note_id)
 
 
 @pytest.mark.asyncio
 async def test_question_finds_the_owners_chat(tmp_path: Path) -> None:
-    await _add_chat(OWNER, "Heron chat")
+    conversation_id = await _add_chat(OWNER, "Heron chat")
 
     outcome, results = await _run(tmp_path, sources=["chats"])
 
     assert outcome["outcome"] == "finding"
-    assert "forty nests" in results[0].source_refs[0]["snippet"]
+    [source] = results[0].source_refs
+    assert (source["source_type"], source["source_id"]) == ("chats", conversation_id)
+    assert "forty nests" in source["snippet"]
 
 
 @pytest.mark.asyncio
@@ -219,6 +234,7 @@ async def test_refused_optional_answer_keeps_the_evidence(
     assert outcome["outcome"] == "finding"
     assert (results[0].answer, results[0].answer_mode) == (None, "evidence_only")
     assert results[0].source_refs[0]["title"] == "Heron report"
+    assert ("usage limit" if refusal is _REFUSALS[0] else "content policy") in results[0].summary
 
 
 @pytest.mark.asyncio
@@ -238,6 +254,28 @@ async def test_refused_required_answer_fails_once_with_its_reason(
     assert outcome["status"] == "failed"
     assert outcome["failure_reason"] == {"code": refusal.failure_code}
     assert results[0].kind == "failure"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("generation_mode", ["optional", "required"])
+async def test_failed_model_call_is_not_reported_as_an_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, generation_mode: str
+) -> None:
+    async def _fail(**_kwargs: Any) -> Any:
+        raise ChatAuthenticationError("No key", provider="openai")
+
+    monkeypatch.setattr(chat_service, "perform_chat_api_call_async", _fail)
+    _add_document(OWNER, "Heron report")
+
+    outcome, results = await _run(tmp_path, sources=["media_db"], generation_mode=generation_mode)
+
+    assert results[0].answer is None
+    assert results[0].source_refs[0]["title"] == "Heron report"
+    if generation_mode == "required":
+        assert (outcome["status"], results[0].kind) == ("failed", "failure")
+    else:
+        assert (results[0].kind, results[0].answer_mode) == ("finding", "evidence_only")
+        assert "language model" in results[0].summary
 
 
 @pytest.mark.asyncio

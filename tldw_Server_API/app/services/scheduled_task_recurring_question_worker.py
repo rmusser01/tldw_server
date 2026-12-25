@@ -337,11 +337,17 @@ def _definition_config(*, repo: ScheduledTasksDatabase, definition: DefinitionRo
 
 
 def _owner_id_from_payload(*, job: dict[str, Any], payload: dict[str, Any]) -> int:
-    raw_owner = payload.get("owner_user_id") or job.get("owner_user_id")
+    """Return the owner that both the job and its payload name: their library is searched."""
+    named = {str(value) for value in (payload.get("owner_user_id"), job.get("owner_user_id")) if value}
+    if len(named) > 1:
+        raise RecurringQuestionRAGError("owner_mismatch", retryable=False)
     try:
-        return int(str(raw_owner))
-    except (TypeError, ValueError) as exc:
-        raise ValueError("missing recurring question owner_user_id") from exc
+        owner_id = int(named.pop()) if named else 0
+    except ValueError:
+        owner_id = 0
+    if owner_id <= 0:
+        raise RecurringQuestionRAGError("owner_missing", retryable=False)
+    return owner_id
 
 
 def _job_cancelled(job: dict[str, Any]) -> bool:

@@ -48,6 +48,18 @@ def test_build_rag_request_rejects_empty_scope():
         )
 
 
+def test_build_rag_request_refuses_a_stored_limit_the_search_cannot_apply():
+    with pytest.raises(RecurringQuestionRAGError, match="scope_unsupported") as caught:
+        build_rag_request_from_definition(
+            _definition(),
+            scope_snapshot={"mode": "sources", "sources": ["media_db"], "collection_ids": [7], "tag_ids": []},
+            finding_policy={"preset": "balanced_findings"},
+        )
+
+    assert caught.value.retryable is False  # nosec B101
+    assert caught.value.details == {"fields": ["collection_ids"]}  # nosec B101
+
+
 def test_safe_rag_request_snapshot_strips_private_and_raw_fields():
     request = build_rag_request_from_definition(
         _definition(),

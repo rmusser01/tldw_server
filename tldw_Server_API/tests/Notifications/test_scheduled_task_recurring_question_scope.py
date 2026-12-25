@@ -82,3 +82,44 @@ def test_unsupported_scope_mode_returns_field_error():
             "message": "Unsupported scope mode: github_issues",
         }
     ]
+
+
+@pytest.mark.parametrize("mode", ["sources", "all_searchable_library"])
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("collection_ids", [999]),
+        ("tag_ids", [5]),
+        ("saved_search_ids", ["search-1"]),
+        ("source_types", ["video"]),
+        ("date_window", {"start": "2001-01-01", "end": None}),
+        ("workspace_id", "ws-1"),
+        ("advanced_filters", {"language": "en"}),
+    ],
+)
+def test_limit_the_search_cannot_apply_is_refused(mode, field, value):
+    """Otherwise the question would silently search the whole library."""
+    _scope, errors, _warnings = normalize_recurring_question_scope(
+        {"mode": mode, "sources": ["media_db"], field: value},
+        available_sources=["media_db"],
+    )
+
+    assert [(error["field"], error["code"]) for error in errors] == [  # nosec B101
+        (f"config.scope.{field}", "unsupported")
+    ]
+
+
+def test_empty_limits_are_accepted():
+    scope, errors, warnings = normalize_recurring_question_scope(
+        {
+            "sources": ["media_db"],
+            "collection_ids": [],
+            "date_window": {"start": None, "end": None},
+            "workspace_id": None,
+            "advanced_filters": {},
+        },
+        available_sources=["media_db"],
+    )
+
+    assert (errors, warnings) == ([], [])  # nosec B101
+    assert scope == {"mode": "sources", "sources": ["media_db"]}  # nosec B101
