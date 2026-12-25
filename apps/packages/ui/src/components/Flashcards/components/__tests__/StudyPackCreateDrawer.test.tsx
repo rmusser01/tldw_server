@@ -506,7 +506,7 @@ describe("StudyPackCreateDrawer", () => {
     fireEvent.change(picker, { target: { value: "Lecture" } })
     expect(await screen.findByText("First lecture")).toBeInTheDocument()
 
-    fireEvent.click(await screen.findByTitle("Next Page"))
+    fireEvent.click(await screen.findByRole("button", { name: "Next Page" }))
     await waitFor(() => expect(searchMedia).toHaveBeenLastCalledWith(
       { query: "Lecture" },
       { page: 2, results_per_page: 50 },
@@ -522,7 +522,7 @@ describe("StudyPackCreateDrawer", () => {
     ))
     fireEvent.change(picker, { target: { value: "Lecture" } })
     expect(await screen.findByText("First lecture")).toBeInTheDocument()
-    fireEvent.click(await screen.findByTitle("Next Page"))
+    fireEvent.click(await screen.findByRole("button", { name: "Next Page" }))
     if (picker.getAttribute("aria-expanded") === "false") fireEvent.mouseDown(picker)
     fireEvent.click(await screen.findByText("Second lecture"))
     expect(screen.getByTestId("study-pack-source-0")).toHaveTextContent("Second lecture")
@@ -555,7 +555,7 @@ describe("StudyPackCreateDrawer", () => {
     try {
       await user.click(picker)
       expect(await screen.findByText("Recent lecture")).toBeInTheDocument()
-      await waitFor(() => expect(screen.getByTitle("Next Page")).toBeVisible())
+      await waitFor(() => expect(screen.getByRole("button", { name: "Next Page" })).toBeVisible())
       const pager = screen.getByRole("list", { name: "Media result pages" })
       expect(screen.getByRole("dialog")).toContainElement(pager)
 
@@ -564,7 +564,7 @@ describe("StudyPackCreateDrawer", () => {
       expect(screen.queryByTestId("study-pack-source-0")).not.toBeInTheDocument()
       expect(pager).toContainElement(document.activeElement as HTMLElement)
       expect(picker).toHaveAttribute("aria-expanded", "true")
-      expect(screen.getByTitle("Next Page")).toBeVisible()
+      expect(screen.getByRole("button", { name: "Next Page" })).toBeVisible()
       await user.keyboard("{Enter}")
       expect(await screen.findByText("Older lecture")).toBeVisible()
       expect(picker).toHaveFocus()
@@ -582,7 +582,7 @@ describe("StudyPackCreateDrawer", () => {
     const picker = screen.getByRole("combobox", { name: "Search media library" })
     await user.click(picker)
     expect(await screen.findByText("Recent lecture")).toBeInTheDocument()
-    await user.click(screen.getByTitle("Next Page"))
+    await user.click(screen.getByRole("button", { name: "Next Page" }))
     await waitFor(() => expect(listMedia).toHaveBeenLastCalledWith(
       { page: 2, results_per_page: 50 },
       expect.objectContaining({ signal: expect.any(AbortSignal) })
@@ -602,7 +602,7 @@ describe("StudyPackCreateDrawer", () => {
     const picker = screen.getByRole("combobox", { name: "Search media library" })
     fireEvent.mouseDown(picker)
     expect(await screen.findByText("First page")).toBeInTheDocument()
-    fireEvent.click(await screen.findByTitle("Next Page"))
+    fireEvent.click(await screen.findByRole("button", { name: "Next Page" }))
     await waitFor(() => expect(listMedia).toHaveBeenCalledTimes(3))
     expect(listMedia).toHaveBeenLastCalledWith(
       { page: 1, results_per_page: 50 },

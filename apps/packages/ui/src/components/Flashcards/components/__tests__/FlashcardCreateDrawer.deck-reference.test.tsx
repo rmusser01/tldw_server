@@ -258,7 +258,7 @@ describe("FlashcardCreateDrawer deck reference section", () => {
     fireEvent.click(deckOptions[deckOptions.length - 1] as HTMLElement)
     await waitFor(() => {
       expect(
-        screen.getAllByText(deckName, { selector: ".ant-select-content-value" }).length
+        screen.getAllByText(deckName, { selector: ".ant-select-content-has-value" }).length
       ).toBeGreaterThan(0)
     })
   }
@@ -434,7 +434,7 @@ describe("FlashcardCreateDrawer deck reference section", () => {
     )
     expect(
       screen.getByText("Cloze (Fill in the blank)", {
-        selector: ".ant-select-content-value"
+        selector: ".ant-select-content-has-value"
       })
     ).toBeInTheDocument()
   }, 15000)
@@ -521,6 +521,9 @@ describe("FlashcardCreateDrawer deck reference section", () => {
     })
 
     await selectDeck("Physics")
+    await waitFor(() =>
+      expect((screen.getByPlaceholderText("Search this deck") as HTMLInputElement).value).toBe("")
+    )
     await expandReferenceSection()
 
     expect((screen.getByPlaceholderText("Search this deck") as HTMLInputElement).value).toBe("")

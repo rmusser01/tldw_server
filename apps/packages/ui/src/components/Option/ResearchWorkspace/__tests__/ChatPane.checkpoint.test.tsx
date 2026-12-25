@@ -189,7 +189,8 @@ it.each(["local", "workspace", "note"])("checks the live %s destination before c
     expect(useWorkspaceStore.getState().currentNote.content).toContain("Captured reply")
   } else {
     expect(useWorkspaceStore.getState().currentNote).toBe(destinationNote)
-    expect(await screen.findByText("Server notes are view-only")).toBeVisible()
+    const toast = await screen.findByText("Server notes are view-only")
+    await waitFor(() => expect(toast).toBeVisible(), { timeout: 5_000 })
     expect(screen.queryByRole("button", { name: "Save reply to workspace notes" })).toBeNull()
     expect(useWorkspaceStore.getState().currentNote.content).toBe(before.content)
   }
