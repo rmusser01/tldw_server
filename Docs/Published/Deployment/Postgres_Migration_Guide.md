@@ -52,9 +52,9 @@ user's database and refuses to open when a grant below is missing. The two messa
 checked only for a role that can read or write messages. The API process itself may still start,
 so open Chat as the runtime role to confirm. As the owner, run these grants in the schema that
 contains the ChaChaNotes tables, replacing `content_runtime` with the deployment's existing
-runtime role. The first line needs the owner of the schema: by default the database owner on
-PostgreSQL 15 and later, and a superuser before that. Anyone else may get only a warning, and
-the grant is not made. Repeating a grant the role already has is harmless:
+runtime role. The first line needs the owner of the schema: by default the database owner if
+the database was created on PostgreSQL 15 or later, and usually a superuser otherwise. Anyone
+else may get only a warning, and the grant is not made. Repeating a grant the role already has is harmless:
 
 ```sql
 GRANT USAGE ON SCHEMA public TO content_runtime;

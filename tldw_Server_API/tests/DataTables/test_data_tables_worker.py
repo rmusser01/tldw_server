@@ -1,5 +1,6 @@
 import asyncio
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -95,22 +96,40 @@ def test_close_media_db_sanitizes_close_failure_log(monkeypatch):
     )
 
 
-def test_unopenable_chacha_db_gives_the_job_owner_a_fixed_code(monkeypatch, tmp_path):
-    """The job error is shown to its owner, so database details go only to the server log."""
+@pytest.mark.parametrize("failing_step", ["open", "read"])
+async def test_chat_database_failure_gives_the_job_owner_a_fixed_code(monkeypatch, tmp_path, failing_step):
+    """The owner can read the job and table errors, so database details go only to the server log."""
+    def refuse(*_args, **_kwargs):
+        raise CharactersRAGDBError("GRANT SELECT ON messages TO content_runtime")
+
     logger_stub = _LoggerStub()
     monkeypatch.setattr(jobs_worker, "logger", logger_stub)
-
-    def refuse(**_kwargs):
-        raise CharactersRAGDBError("GRANT SELECT ON notes TO content_runtime")
-
-    monkeypatch.setattr(jobs_worker, "get_user_chacha_db_path", lambda _user_id: tmp_path / "chacha.db")
-    monkeypatch.setattr(jobs_worker, "CharactersRAGDB", refuse)
+    monkeypatch.setattr(jobs_worker, "_CHACHA_DB_CACHE", type(jobs_worker._CHACHA_DB_CACHE)(maxsize=1))
+    monkeypatch.setattr(jobs_worker, "get_user_media_db_path", lambda _user_id: str(tmp_path / "media.db"))
+    monkeypatch.setattr(jobs_worker, "get_user_chacha_db_path", lambda _user_id: str(tmp_path / "chacha.db"))
+    monkeypatch.setattr(
+        jobs_worker, "CharactersRAGDB",
+        refuse if failing_step == "open" else lambda **_kwargs: SimpleNamespace(get_messages_for_conversation=refuse),
+    )
+    db = MediaDatabase(db_path=str(tmp_path / "media.db"), client_id="1")
+    table = db.create_data_table(name="Chat Table", prompt="Summarize", description="unit", status="queued", row_count=0)
+    jm = JobManager(tmp_path / "jobs.db")
+    job = _acquire_generation(jm, {
+        "job_type": "data_table_generate",
+        "owner_user_id": "1",
+        "payload": {
+            "table_id": int(table["id"]), "table_uuid": table["uuid"], "prompt": "Summarize", "max_rows": 5,
+            "sources": [{"source_type": "chat", "source_id": "conversation-1"}],
+        },
+    })
 
     with pytest.raises(DataTablesJobError) as failed:
-        jobs_worker._get_chacha_db("unopenable-user")
-    assert str(failed.value) == "chat_database_unavailable"
-    assert failed.value.retryable is True
-    assert "GRANT SELECT ON notes" in repr(logger_stub.errors)
+        await jobs_worker._handle_job(job, jm)
+
+    assert (str(failed.value), failed.value.retryable) == ("chat_database_unavailable", True)
+    refreshed = db.get_data_table(int(table["id"]), include_deleted=True)
+    assert (refreshed["status"], refreshed["last_error"]) == ("queued", "chat_database_unavailable")
+    assert "GRANT SELECT ON messages" in repr(logger_stub.errors)
 
 
 def test_close_chacha_db_sanitizes_close_failure_log(monkeypatch):

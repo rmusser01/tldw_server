@@ -3627,7 +3627,13 @@ class CharactersRAGDB:
 
     def _initialize_schema_postgres(self):
         """Bootstrap or migrate the ChaCha schema on PostgreSQL."""
-        result = schema_bootstrap._initialize_schema_postgres(self.ctx)
+        try:
+            result = schema_bootstrap._initialize_schema_postgres(self.ctx)
+        except BackendDatabaseError:
+            # Without schema access every lookup fails, so name that grant instead of the lookup.
+            with self.ctx.backend.transaction() as conn:
+                postgres_schema._require_schema_access_postgres(self.ctx, conn)
+            raise
         schema_bootstrap.ensure_chat_auxiliary_tables_postgres(self.ctx)
         self._message_metadata_table_ready = True
         self.ensure_chat_grammars_table()

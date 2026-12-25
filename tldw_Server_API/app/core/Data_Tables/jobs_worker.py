@@ -811,18 +811,24 @@ def _get_media_db(user_id: str) -> Any:
     return db
 
 
+@contextlib.contextmanager
+def _chat_database_errors():
+    """The job error is shown to its owner, so database details go only to the server log."""
+    try:
+        yield
+    except CharactersRAGDBError as exc:
+        logger.error("data_tables: chat database error: {}", exc)
+        raise DataTablesJobError("chat_database_unavailable", retryable=True) from exc
+
+
+@_chat_database_errors()
 def _get_chacha_db(user_id: str) -> CharactersRAGDB:
     with _CHACHA_DB_LOCK:
         cached = _CHACHA_DB_CACHE.get(user_id)
         if cached is not None:
             return cached
     db_path = get_user_chacha_db_path(user_id)
-    try:
-        db = CharactersRAGDB(db_path=str(db_path), client_id=str(user_id))
-    except CharactersRAGDBError as exc:
-        # The job error is shown to its owner; database details belong in the server log.
-        logger.error("data_tables: failed to open chacha db: {}", exc)
-        raise DataTablesJobError("chat_database_unavailable", retryable=True) from exc
+    db = CharactersRAGDB(db_path=str(db_path), client_id=str(user_id))
     with _CHACHA_DB_LOCK:
         cached = _CHACHA_DB_CACHE.get(user_id)
         if cached is not None:
@@ -887,6 +893,7 @@ def _extract_media_text(db: Any, media_id: int) -> str:
     return text
 
 
+@_chat_database_errors()
 def _extract_chat_text(db: CharactersRAGDB, conversation_id: str) -> str:
     messages: list[dict[str, Any]] = []
     offset = 0
