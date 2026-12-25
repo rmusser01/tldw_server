@@ -199,7 +199,6 @@ class ReadingImportRoute(NotesPublicationRoute):
 
 
 router = APIRouter(prefix="/reading", tags=["reading"], route_class=NotesPublicationRoute)
-_import_router = APIRouter(route_class=ReadingImportRoute)
 
 _READING_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -890,13 +889,6 @@ async def bulk_update_reading_items(
     )
 
 
-@_import_router.post(
-    "/import",
-    response_model=ReadingImportJobResponse,
-    status_code=202,
-    summary="Import Pocket/Instapaper export into reading list",
-    dependencies=[Depends(require_expected_user_if_present), Depends(rbac_rate_limit("reading.import"))],
-)
 async def import_reading_items(
     file: UploadFile = File(...),
     source: str = Form("auto"),
@@ -976,7 +968,16 @@ async def import_reading_items(
     )
 
 
-router.include_router(_import_router)
+router.add_api_route(
+    "/import",
+    import_reading_items,
+    methods=["POST"],
+    response_model=ReadingImportJobResponse,
+    status_code=202,
+    summary="Import Pocket/Instapaper export into reading list",
+    dependencies=[Depends(require_expected_user_if_present), Depends(rbac_rate_limit("reading.import"))],
+    route_class_override=ReadingImportRoute,
+)
 
 
 @router.get(

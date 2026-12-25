@@ -80,7 +80,7 @@ def _atomic_write_bytes(target: Path, raw_bytes: bytes | bytearray) -> None:
     try:
         with tempfile.NamedTemporaryFile(
             dir=target.parent,
-            prefix=f".tmp_{target.name}_",
+            prefix=".tmp_reading_import_",
             delete=False,
         ) as handle:
             tmp_path = Path(handle.name)

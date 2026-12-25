@@ -117,10 +117,17 @@ async def test_http_multipart_route_rejects_oversized_body_before_handler(
         assert resp.status_code == 413
         assert resp.json()["detail"] == "reading_import_too_large"
 
-        # Oversized chunked/streaming upload without Content-Length -> rejected with 413 during receive.
+        # Oversized chunked/streaming upload without Content-Length -> rejected with 413 early during receive.
+        chunks_yielded = 0
+
         async def _stream_body():
+            nonlocal chunks_yielded
+            chunks_yielded += 1
             yield b"--bound\r\nContent-Disposition: form-data; name=\"file\"; filename=\"big.csv\"\r\n\r\n"
-            yield b"z" * 200
+            for _ in range(10):
+                chunks_yielded += 1
+                yield b"z" * 200
+            chunks_yielded += 1
             yield b"\r\n--bound--\r\n"
 
         chunked_resp = await client.post(
@@ -130,6 +137,7 @@ async def test_http_multipart_route_rejects_oversized_body_before_handler(
         )
         assert chunked_resp.status_code == 413
         assert chunked_resp.json()["detail"] == "reading_import_too_large"
+        assert chunks_yielded < 12
 
 
 @pytest.mark.unit
@@ -157,6 +165,7 @@ def test_read_staged_import_chunks_reads_and_atomic_staging_cleans_on_failure(
 
     monkeypatch.setattr(Path, "open", _spy_open)
     assert jobs._read_staged_import(tiny) == b"hello world"
+    assert read_requests
     assert all(req <= jobs._READ_CHUNK_BYTES for req in read_requests)
 
     # Atomic staging failure must not leave partial target or temp files behind.
