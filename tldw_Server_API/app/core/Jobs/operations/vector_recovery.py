@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from contextlib import ExitStack
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import Any
 from uuid import uuid4
 
 from loguru import logger
@@ -15,10 +15,6 @@ from tldw_Server_API.app.core import workspace_vector_contract as vector
 
 from .resource import ResourceMutation
 from .vector_capabilities import vector_worker_available
-
-if TYPE_CHECKING:
-    from ..manager import JobManager
-
 
 _DISCOVERY_LIMIT = 32
 
@@ -58,7 +54,7 @@ def ordinary_expiry_filter(*, postgres: bool) -> tuple[str, tuple[str, ...]]:
 
 @recovery_fence.claim
 def acquire_vector_reconciliation(
-    manager: JobManager, *, worker_id: str, queue: str, deployment_id: str, lease_seconds: int = 60,
+    manager: Any, *, worker_id: str, queue: str, deployment_id: str, lease_seconds: int = 60,
 ) -> dict[str, Any] | None:
     """Replace one expired lease under Jobs authority without reopening execution."""
     from .workspace_vector import _job_payload

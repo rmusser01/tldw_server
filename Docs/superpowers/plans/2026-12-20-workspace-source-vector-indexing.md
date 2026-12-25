@@ -269,7 +269,7 @@ only where strict route enforcement needs extension.
   No provider I/O inside DB locks. Reconcile expired publishing via the
   journal and abandoned-generation fence, not by repeating embeddings.
 - [x] Run green with T/PrivilegeCatalog/test_privilege_catalog_loader.py,
-  T/Jobs/test_worker_sdk.py and T/Services/test_shutdown_media_ingest_jobs_workers.py.
+  T/Jobs/test_worker_sdk.py and T/Services/test_workspace_vector_consumer_lifecycle.py.
   Test each ceiling and ceiling + 1, UTF-8 bytes, slow calls, stale
   heartbeat, concurrent quota pressure and redelivery after commit.
 - [x] Commit: `Run authorized bounded indexing in the media ingest worker`.

@@ -5,14 +5,11 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any, Literal
 
 from ... import workspace_vector_contract as vector
 from ..resource_contracts import ResourceAttempt, canonical_settings_json
 from .resource import ResourceAdmissionStore
-
-if TYPE_CHECKING:
-    from ..manager import JobManager
 
 
 class VectorClaimUnavailable(Exception):
@@ -73,7 +70,7 @@ def validate_vector_claim(
 
 
 def read_vector_execution(
-    manager: JobManager, attempt: ResourceAttempt, *, phase: Literal["reserved", "dispatched", "reconciling"],
+    manager: Any, attempt: ResourceAttempt, *, phase: Literal["reserved", "dispatched", "reconciling"],
 ) -> tuple[dict[str, Any], float] | None:
     """Read the exact reservation and elapsed budget under the live Jobs locks.
 
@@ -130,7 +127,7 @@ def read_vector_execution(
 
 
 def advance_vector_attempt(
-    manager: JobManager, attempt: ResourceAttempt, target: Literal["dispatched", "publishing", "completed", "failed"]
+    manager: Any, attempt: ResourceAttempt, target: Literal["dispatched", "publishing", "completed", "failed"]
 ) -> bool:
     """Compare the head, exact lease and pointer in the cancellation transaction order."""
     if not isinstance(attempt, ResourceAttempt) or attempt.binding.scope.resource != vector.RESOURCE:
@@ -194,7 +191,7 @@ def advance_vector_attempt(
 
 
 def release_expired_vector_attempt(
-    manager: JobManager, *, job_id: int, domain: str, queue: str | None = None, job_type: str | None = None,
+    manager: Any, *, job_id: int, domain: str, queue: str | None = None, job_type: str | None = None,
     dry_run: bool = False, admin_user_id: int | str | None = None,
 ) -> int:
     """Let an operator end an attempt that no worker can recover, and free its owner.
