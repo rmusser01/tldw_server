@@ -9,32 +9,17 @@ and region-based sprite atlases.
 from __future__ import annotations
 
 import json
-import struct
-import zlib
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from functools import cache, partial
 from importlib import resources
-from typing import Any
+from threading import Lock
+from typing import Any, overload
 
 from tldw_Server_API.app.core.Persona.visual_artwork import ARTWORK_MANIFEST_KEY
 
 DEFAULT_PERSONA_VISUAL_STARTER_PACK_ID = "search-lens-basic"
 LEGACY_PERSONA_VISUAL_STARTER_PACK_ID = "research-buddy-starter"
-DEFAULT_PERSONA_VISUAL_STARTER_PACK_IDS: tuple[str, ...] = (
-    "search-lens-basic",
-    "index-card-basic",
-    "archive-cube-basic",
-    "paperclip-basic",
-    "terminal-tile-basic",
-    "migu-marker-basic",
-    "pixel-migu",
-    "study-desk-intermediate",
-    "tool-helper-intermediate",
-    "object-creature-intermediate",
-    "lofi-study-intricate",
-    "action-guide-intricate",
-    "elaborate-persona-intricate",
-)
-
 _REQUIRED_STATE_IDS = ("idle", "listening", "thinking", "speaking", "error")
 _BUILTIN_FALLBACKS = {
     "wake_armed": ["listening"],
@@ -150,254 +135,6 @@ class PersonaVisualStarterPack:
     production_recipe: PersonaVisualStarterProductionRecipe = field(default_factory=_default_basic_production_recipe)
 
 
-def _png_chunk(kind: bytes, payload: bytes) -> bytes:
-    """Build one PNG chunk with length and CRC fields."""
-    return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload) & 0xFFFFFFFF)
-
-
-def _png_from_rgba(width: int, height: int, pixels: bytes | bytearray) -> bytes:
-    """Return deterministic RGBA PNG bytes without requiring Pillow at runtime."""
-    if len(pixels) != width * height * 4:
-        raise ValueError("RGBA pixel buffer size does not match image dimensions")
-    raw = b"".join(
-        b"\x00" + bytes(pixels[row_start : row_start + width * 4]) for row_start in range(0, len(pixels), width * 4)
-    )
-    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        + _png_chunk(b"IHDR", ihdr)
-        + _png_chunk(b"IDAT", zlib.compress(raw))
-        + _png_chunk(b"IEND", b"")
-    )
-
-
-def _blank_canvas(width: int = 96, height: int = 96) -> bytearray:
-    """Create a transparent RGBA canvas."""
-    return bytearray(width * height * 4)
-
-
-def _blend_pixel(
-    pixels: bytearray,
-    width: int,
-    height: int,
-    x: int,
-    y: int,
-    color: tuple[int, int, int, int],
-) -> None:
-    """Alpha-blend one pixel into a flat RGBA buffer."""
-    if x < 0 or y < 0 or x >= width or y >= height:
-        return
-    src_alpha = color[3]
-    if src_alpha <= 0:
-        return
-    index = (y * width + x) * 4
-    if src_alpha >= 255 or pixels[index + 3] == 0:
-        pixels[index : index + 4] = bytes(color)
-        return
-
-    dst_alpha = pixels[index + 3]
-    out_alpha = src_alpha + (dst_alpha * (255 - src_alpha) // 255)
-    if out_alpha <= 0:
-        return
-    for channel in range(3):
-        src_value = color[channel]
-        dst_value = pixels[index + channel]
-        pixels[index + channel] = (
-            src_value * src_alpha + dst_value * dst_alpha * (255 - src_alpha) // 255
-        ) // out_alpha
-    pixels[index + 3] = out_alpha
-
-
-def _draw_rect(
-    pixels: bytearray,
-    width: int,
-    height: int,
-    x0: int,
-    y0: int,
-    x1: int,
-    y1: int,
-    color: tuple[int, int, int, int],
-) -> None:
-    """Draw a filled rectangle."""
-    for y in range(max(0, y0), min(height, y1)):
-        for x in range(max(0, x0), min(width, x1)):
-            _blend_pixel(pixels, width, height, x, y, color)
-
-
-def _draw_ellipse(
-    pixels: bytearray,
-    width: int,
-    height: int,
-    cx: int,
-    cy: int,
-    rx: int,
-    ry: int,
-    color: tuple[int, int, int, int],
-) -> None:
-    """Draw a filled ellipse."""
-    if rx <= 0 or ry <= 0:
-        return
-    for y in range(cy - ry, cy + ry + 1):
-        for x in range(cx - rx, cx + rx + 1):
-            dx = (x - cx) / rx
-            dy = (y - cy) / ry
-            if dx * dx + dy * dy <= 1:
-                _blend_pixel(pixels, width, height, x, y, color)
-
-
-def _draw_ellipse_outline(
-    pixels: bytearray,
-    width: int,
-    height: int,
-    cx: int,
-    cy: int,
-    rx: int,
-    ry: int,
-    outline: tuple[int, int, int, int],
-    fill: tuple[int, int, int, int],
-    *,
-    thickness: int = 2,
-) -> None:
-    """Draw a simple filled ellipse with an outline."""
-    _draw_ellipse(pixels, width, height, cx, cy, rx, ry, outline)
-    _draw_ellipse(
-        pixels,
-        width,
-        height,
-        cx,
-        cy,
-        max(1, rx - thickness),
-        max(1, ry - thickness),
-        fill,
-    )
-
-
-def _draw_line(
-    pixels: bytearray,
-    width: int,
-    height: int,
-    x0: int,
-    y0: int,
-    x1: int,
-    y1: int,
-    color: tuple[int, int, int, int],
-    *,
-    thickness: int = 1,
-) -> None:
-    """Draw a thick anti-aliased-enough line for small sprite art."""
-    steps = max(abs(x1 - x0), abs(y1 - y0), 1)
-    radius = max(0, thickness // 2)
-    for step in range(steps + 1):
-        x = round(x0 + (x1 - x0) * step / steps)
-        y = round(y0 + (y1 - y0) * step / steps)
-        if radius <= 0:
-            _blend_pixel(pixels, width, height, x, y, color)
-        else:
-            _draw_ellipse(pixels, width, height, x, y, radius, radius, color)
-
-
-def _draw_round_rect(
-    pixels: bytearray,
-    width: int,
-    height: int,
-    x0: int,
-    y0: int,
-    x1: int,
-    y1: int,
-    radius: int,
-    color: tuple[int, int, int, int],
-) -> None:
-    """Draw a filled rounded rectangle."""
-    _draw_rect(pixels, width, height, x0 + radius, y0, x1 - radius, y1, color)
-    _draw_rect(pixels, width, height, x0, y0 + radius, x1, y1 - radius, color)
-    _draw_ellipse(pixels, width, height, x0 + radius, y0 + radius, radius, radius, color)
-    _draw_ellipse(pixels, width, height, x1 - radius - 1, y0 + radius, radius, radius, color)
-    _draw_ellipse(pixels, width, height, x0 + radius, y1 - radius - 1, radius, radius, color)
-    _draw_ellipse(
-        pixels,
-        width,
-        height,
-        x1 - radius - 1,
-        y1 - radius - 1,
-        radius,
-        radius,
-        color,
-    )
-
-
-def _draw_round_rect_outline(
-    pixels: bytearray,
-    width: int,
-    height: int,
-    x0: int,
-    y0: int,
-    x1: int,
-    y1: int,
-    radius: int,
-    outline: tuple[int, int, int, int],
-    fill: tuple[int, int, int, int],
-    *,
-    thickness: int = 2,
-) -> None:
-    """Draw a filled rounded rectangle with an outline."""
-    _draw_round_rect(pixels, width, height, x0, y0, x1, y1, radius, outline)
-    _draw_round_rect(
-        pixels,
-        width,
-        height,
-        x0 + thickness,
-        y0 + thickness,
-        x1 - thickness,
-        y1 - thickness,
-        max(1, radius - thickness),
-        fill,
-    )
-
-
-def _draw_diamond(
-    pixels: bytearray,
-    width: int,
-    height: int,
-    cx: int,
-    cy: int,
-    rx: int,
-    ry: int,
-    color: tuple[int, int, int, int],
-) -> None:
-    """Draw a filled diamond."""
-    for y in range(cy - ry, cy + ry + 1):
-        for x in range(cx - rx, cx + rx + 1):
-            if abs(x - cx) / max(1, rx) + abs(y - cy) / max(1, ry) <= 1:
-                _blend_pixel(pixels, width, height, x, y, color)
-
-
-def _draw_diamond_outline(
-    pixels: bytearray,
-    width: int,
-    height: int,
-    cx: int,
-    cy: int,
-    rx: int,
-    ry: int,
-    outline: tuple[int, int, int, int],
-    fill: tuple[int, int, int, int],
-    *,
-    thickness: int = 3,
-) -> None:
-    """Draw a filled diamond with a simple outline."""
-    _draw_diamond(pixels, width, height, cx, cy, rx, ry, outline)
-    _draw_diamond(
-        pixels,
-        width,
-        height,
-        cx,
-        cy,
-        max(1, rx - thickness),
-        max(1, ry - thickness),
-        fill,
-    )
-
-
 def _state_loop_animation(
     state: str,
     *,
@@ -452,387 +189,7 @@ def _search_lens_art_manifest() -> dict[str, Any]:
     return _success_reaction_art_manifest("Single celebratory pose derived from the Search Lens source sheet.")
 
 
-def _buddy_state_variant(state: str, frame_index: int) -> dict[str, bool | int | str]:
-    """Return deterministic pose/expression controls for one basic state frame."""
-    bounce = 1 if frame_index % 2 else 0
-    if state == "idle":
-        return {"bounce": bounce, "mouth": "smile", "eyes": "neutral", "accent": "none"}
-    if state == "listening":
-        return {
-            "bounce": bounce,
-            "mouth": "small",
-            "eyes": "wide",
-            "accent": "listen",
-        }
-    if state == "thinking":
-        return {
-            "bounce": bounce,
-            "mouth": "flat",
-            "eyes": "focused",
-            "accent": "thought",
-        }
-    if state == "speaking":
-        return {
-            "bounce": bounce,
-            "mouth": "open" if frame_index % 2 else "smile",
-            "eyes": "happy",
-            "accent": "speak",
-        }
-    return {
-        "bounce": bounce,
-        "mouth": "worry",
-        "eyes": "worried",
-        "accent": "error",
-    }
-
-
-def _draw_research_buddy(
-    pixels: bytearray,
-    width: int,
-    height: int,
-    state: str,
-    frame_index: int,
-) -> None:
-    """Draw the clean assistant mascot basic default."""
-    variant = _buddy_state_variant(state, frame_index)
-    y_offset = int(variant["bounce"])
-    outline = (31, 42, 66, 255)
-    shell = (232, 241, 255, 255)
-    blue = (56, 116, 202, 255)
-    accent = (97, 217, 214, 255)
-    red = (218, 62, 72, 255)
-
-    _draw_line(pixels, width, height, 31, 75 + y_offset, 25, 87, outline, thickness=3)
-    _draw_line(pixels, width, height, 65, 75 + y_offset, 71, 87, outline, thickness=3)
-    _draw_round_rect_outline(
-        pixels,
-        width,
-        height,
-        35,
-        62 + y_offset,
-        61,
-        82 + y_offset,
-        7,
-        outline,
-        blue,
-        thickness=2,
-    )
-    _draw_round_rect_outline(
-        pixels,
-        width,
-        height,
-        24,
-        22 + y_offset,
-        72,
-        62 + y_offset,
-        12,
-        outline,
-        shell,
-        thickness=3,
-    )
-    _draw_rect(pixels, width, height, 32, 34 + y_offset, 64, 52 + y_offset, (198, 228, 246, 255))
-    _draw_ellipse(pixels, width, height, 38, 43 + y_offset, 3, 4, outline)
-    _draw_ellipse(pixels, width, height, 58, 43 + y_offset, 3, 4, outline)
-
-    mouth = str(variant["mouth"])
-    if mouth == "open":
-        _draw_ellipse(pixels, width, height, 48, 51 + y_offset, 5, 4, outline)
-        _draw_ellipse(pixels, width, height, 48, 50 + y_offset, 3, 2, (255, 255, 255, 255))
-    elif mouth == "flat":
-        _draw_line(pixels, width, height, 43, 51 + y_offset, 53, 51 + y_offset, outline, thickness=2)
-    elif mouth == "worry":
-        _draw_line(pixels, width, height, 43, 52 + y_offset, 48, 50 + y_offset, outline, thickness=2)
-        _draw_line(pixels, width, height, 48, 50 + y_offset, 53, 52 + y_offset, outline, thickness=2)
-    else:
-        _draw_line(pixels, width, height, 42, 50 + y_offset, 46, 53 + y_offset, outline, thickness=2)
-        _draw_line(pixels, width, height, 46, 53 + y_offset, 54, 49 + y_offset, outline, thickness=2)
-
-    _draw_line(pixels, width, height, 48, 22 + y_offset, 48, 13 + y_offset, outline, thickness=2)
-    _draw_ellipse(pixels, width, height, 48, 11 + y_offset, 4, 4, accent)
-    _draw_ellipse(pixels, width, height, 48, 11 + y_offset, 2, 2, (255, 255, 255, 255))
-
-    accent_name = str(variant["accent"])
-    if accent_name == "listen":
-        _draw_line(pixels, width, height, 17, 33, 10, 28, accent, thickness=2)
-        _draw_line(pixels, width, height, 17, 44, 9, 47, accent, thickness=2)
-        _draw_line(pixels, width, height, 79, 33, 86, 28, accent, thickness=2)
-        _draw_line(pixels, width, height, 79, 44, 87, 47, accent, thickness=2)
-    elif accent_name == "thought":
-        _draw_ellipse_outline(pixels, width, height, 76, 21, 5, 4, outline, (255, 255, 255, 255))
-        _draw_ellipse_outline(pixels, width, height, 84, 15, 3, 3, outline, (255, 255, 255, 255))
-    elif accent_name == "speak":
-        _draw_line(pixels, width, height, 75, 39, 84, 35, blue, thickness=2)
-        _draw_line(pixels, width, height, 76, 47, 86, 50, blue, thickness=2)
-    elif accent_name == "error":
-        _draw_line(pixels, width, height, 78, 22, 83, 31, red, thickness=3)
-        _draw_ellipse(pixels, width, height, 85, 35, 2, 2, red)
-
-
-def _draw_migu_marker(
-    pixels: bytearray,
-    width: int,
-    height: int,
-    state: str,
-    frame_index: int,
-) -> None:
-    """Draw the marker-line Migu basic default."""
-    variant = _buddy_state_variant(state, frame_index)
-    y_offset = int(variant["bounce"])
-    black = (24, 28, 30, 255)
-    teal = (18, 198, 206, 255)
-    magenta = (226, 42, 178, 255)
-    grey = (214, 218, 214, 255)
-    red = (220, 50, 60, 255)
-
-    _draw_line(pixels, width, height, 31, 64 + y_offset, 20, 82, black, thickness=3)
-    _draw_line(pixels, width, height, 61, 64 + y_offset, 73, 82, black, thickness=3)
-    _draw_line(pixels, width, height, 35, 80, 31, 91, black, thickness=3)
-    _draw_line(pixels, width, height, 55, 80, 62, 91, black, thickness=3)
-    _draw_round_rect_outline(
-        pixels,
-        width,
-        height,
-        31,
-        51 + y_offset,
-        62,
-        78 + y_offset,
-        6,
-        black,
-        grey,
-        thickness=2,
-    )
-
-    _draw_line(pixels, width, height, 31, 30 + y_offset, 12, 45 + y_offset, teal, thickness=5)
-    _draw_line(pixels, width, height, 14, 45 + y_offset, 7, 62 + y_offset, teal, thickness=5)
-    _draw_line(pixels, width, height, 61, 30 + y_offset, 82, 46 + y_offset, teal, thickness=5)
-    _draw_line(pixels, width, height, 80, 46 + y_offset, 88, 63 + y_offset, teal, thickness=5)
-    _draw_line(pixels, width, height, 28, 27 + y_offset, 65, 27 + y_offset, teal, thickness=7)
-    _draw_line(pixels, width, height, 31, 33 + y_offset, 62, 31 + y_offset, teal, thickness=6)
-    _draw_line(pixels, width, height, 27, 31 + y_offset, 24, 39 + y_offset, black, thickness=2)
-    _draw_line(pixels, width, height, 66, 31 + y_offset, 69, 39 + y_offset, black, thickness=2)
-    _draw_ellipse(pixels, width, height, 27, 29 + y_offset, 5, 4, magenta)
-    _draw_ellipse(pixels, width, height, 66, 29 + y_offset, 5, 4, magenta)
-
-    _draw_ellipse_outline(
-        pixels,
-        width,
-        height,
-        47,
-        42 + y_offset,
-        19,
-        16,
-        black,
-        (252, 249, 239, 255),
-        thickness=2,
-    )
-    _draw_ellipse(pixels, width, height, 40, 41 + y_offset, 2, 3, black)
-    _draw_ellipse(pixels, width, height, 55, 41 + y_offset, 2, 3, black)
-
-    mouth = str(variant["mouth"])
-    if mouth == "open":
-        _draw_ellipse(pixels, width, height, 48, 50 + y_offset, 4, 3, black)
-    elif mouth == "worry":
-        _draw_line(pixels, width, height, 43, 50 + y_offset, 48, 48 + y_offset, black, thickness=2)
-        _draw_line(pixels, width, height, 48, 48 + y_offset, 53, 50 + y_offset, black, thickness=2)
-    elif mouth == "flat":
-        _draw_line(pixels, width, height, 43, 50 + y_offset, 53, 50 + y_offset, black, thickness=2)
-    else:
-        _draw_line(pixels, width, height, 43, 48 + y_offset, 47, 51 + y_offset, black, thickness=2)
-        _draw_line(pixels, width, height, 47, 51 + y_offset, 55, 47 + y_offset, black, thickness=2)
-
-    accent_name = str(variant["accent"])
-    if accent_name == "listen":
-        _draw_line(pixels, width, height, 16, 24, 8, 20, teal, thickness=3)
-        _draw_line(pixels, width, height, 80, 24, 88, 20, teal, thickness=3)
-    elif accent_name == "thought":
-        _draw_ellipse_outline(pixels, width, height, 77, 22, 4, 4, black, (255, 255, 255, 255))
-        _draw_ellipse_outline(pixels, width, height, 84, 16, 3, 3, black, (255, 255, 255, 255))
-    elif accent_name == "speak":
-        _draw_line(pixels, width, height, 70, 44, 82, 39, teal, thickness=3)
-        _draw_line(pixels, width, height, 71, 51, 84, 55, teal, thickness=3)
-    elif accent_name == "error":
-        _draw_line(pixels, width, height, 75, 21, 82, 31, red, thickness=4)
-        _draw_ellipse(pixels, width, height, 84, 35, 2, 2, red)
-
-
-def _draw_minimal_helper(
-    pixels: bytearray,
-    width: int,
-    height: int,
-    state: str,
-    frame_index: int,
-) -> None:
-    """Draw the geometric minimal-helper basic default."""
-    variant = _buddy_state_variant(state, frame_index)
-    y_offset = int(variant["bounce"])
-    outline = (36, 51, 43, 255)
-    green = (106, 148, 76, 255)
-    lime = (190, 223, 126, 255)
-    blue = (74, 137, 191, 255)
-    red = (214, 72, 72, 255)
-
-    _draw_line(pixels, width, height, 33, 63 + y_offset, 22, 72 + y_offset, outline, thickness=4)
-    _draw_line(pixels, width, height, 63, 63 + y_offset, 74, 72 + y_offset, outline, thickness=4)
-    _draw_line(pixels, width, height, 41, 74 + y_offset, 35, 86, outline, thickness=4)
-    _draw_line(pixels, width, height, 55, 74 + y_offset, 61, 86, outline, thickness=4)
-    _draw_diamond_outline(
-        pixels,
-        width,
-        height,
-        48,
-        48 + y_offset,
-        29,
-        31,
-        outline,
-        green,
-        thickness=4,
-    )
-    _draw_diamond(pixels, width, height, 48, 44 + y_offset, 17, 17, lime)
-    _draw_ellipse(pixels, width, height, 39, 45 + y_offset, 3, 4, outline)
-    _draw_ellipse(pixels, width, height, 57, 45 + y_offset, 3, 4, outline)
-
-    mouth = str(variant["mouth"])
-    if mouth == "open":
-        _draw_rect(pixels, width, height, 44, 55 + y_offset, 53, 60 + y_offset, outline)
-    elif mouth == "flat":
-        _draw_line(pixels, width, height, 43, 56 + y_offset, 53, 56 + y_offset, outline, thickness=2)
-    elif mouth == "worry":
-        _draw_line(pixels, width, height, 43, 57 + y_offset, 48, 55 + y_offset, outline, thickness=2)
-        _draw_line(pixels, width, height, 48, 55 + y_offset, 53, 57 + y_offset, outline, thickness=2)
-    else:
-        _draw_line(pixels, width, height, 42, 54 + y_offset, 47, 57 + y_offset, outline, thickness=2)
-        _draw_line(pixels, width, height, 47, 57 + y_offset, 55, 53 + y_offset, outline, thickness=2)
-
-    accent_name = str(variant["accent"])
-    if accent_name == "listen":
-        _draw_ellipse_outline(pixels, width, height, 22, 34, 6, 8, outline, blue, thickness=2)
-        _draw_ellipse_outline(pixels, width, height, 74, 34, 6, 8, outline, blue, thickness=2)
-    elif accent_name == "thought":
-        _draw_diamond_outline(pixels, width, height, 76, 25, 7, 7, outline, (255, 255, 255, 255))
-        _draw_diamond_outline(pixels, width, height, 84, 17, 4, 4, outline, (255, 255, 255, 255))
-    elif accent_name == "speak":
-        _draw_line(pixels, width, height, 73, 43, 85, 38, blue, thickness=3)
-        _draw_line(pixels, width, height, 73, 51, 85, 56, blue, thickness=3)
-    elif accent_name == "error":
-        _draw_line(pixels, width, height, 75, 22, 83, 32, red, thickness=4)
-        _draw_ellipse(pixels, width, height, 84, 37, 2, 2, red)
-
-
-_BASIC_ART_RENDERERS = {
-    "research": _draw_research_buddy,
-    "migu": _draw_migu_marker,
-    "minimal": _draw_minimal_helper,
-}
-
-
-def _basic_art_png(style: str, state: str, frame_index: int) -> bytes:
-    """Render one deterministic reviewed basic-tier Buddy frame."""
-    pixels = _blank_canvas()
-    renderer = _BASIC_ART_RENDERERS[style]
-    renderer(pixels, 96, 96, state, frame_index)
-    return _png_from_rgba(96, 96, pixels)
-
-
-def _basic_art_asset(
-    starter_id: str,
-    style: str,
-    key: str,
-    *,
-    state: str,
-    frame_index: int,
-    role: str = "frame",
-) -> PersonaVisualStarterAsset:
-    """Create one reviewed basic-tier raster asset."""
-    return PersonaVisualStarterAsset(
-        asset_key=key,
-        filename=f"{starter_id}-{key}.png",
-        mime_type="image/png",
-        content=_basic_art_png(style, state, frame_index),
-        asset_role=role,
-    )
-
-
-_SEARCH_LENS_FRAME_FILES: tuple[tuple[str, str, str], ...] = (
-    ("neutral-anchor", "00_neutral_anchor.png", "still_pose"),
-    ("preview", "00_neutral_anchor.png", "preview"),
-    ("idle-1", "01_idle_a.png", "frame"),
-    ("idle-2", "02_idle_b.png", "frame"),
-    ("listening-1", "03_listening_a.png", "frame"),
-    ("listening-2", "04_listening_b.png", "frame"),
-    ("thinking-1", "05_thinking_a.png", "frame"),
-    ("thinking-2", "06_thinking_b.png", "frame"),
-    ("speaking-1", "07_speaking_a.png", "frame"),
-    ("speaking-2", "08_speaking_b.png", "frame"),
-    ("reaction-success-1", "09_success.png", "frame"),
-    ("error-1", "10_error_a.png", "frame"),
-    ("error-2", "11_error_b.png", "frame"),
-)
-
-_INDEX_CARD_FRAME_FILES: tuple[tuple[str, str, str], ...] = (
-    ("neutral-anchor", "00_neutral_anchor.png", "still_pose"),
-    ("preview", "00_neutral_anchor.png", "preview"),
-    ("idle-1", "01_idle_a.png", "frame"),
-    ("idle-2", "02_idle_b.png", "frame"),
-    ("listening-1", "03_listening_a.png", "frame"),
-    ("listening-2", "04_listening_b.png", "frame"),
-    ("thinking-1", "05_thinking_a.png", "frame"),
-    ("thinking-2", "06_thinking_b.png", "frame"),
-    ("speaking-1", "07_speaking_a.png", "frame"),
-    ("speaking-2", "08_speaking_b.png", "frame"),
-    ("reaction-success-1", "09_success.png", "frame"),
-    ("error-1", "10_error_a.png", "frame"),
-    ("error-2", "11_error_b.png", "frame"),
-)
-
-_ARCHIVE_CUBE_FRAME_FILES: tuple[tuple[str, str, str], ...] = (
-    ("neutral-anchor", "00_neutral_anchor.png", "still_pose"),
-    ("preview", "00_neutral_anchor.png", "preview"),
-    ("idle-1", "01_idle_a.png", "frame"),
-    ("idle-2", "02_idle_b.png", "frame"),
-    ("listening-1", "03_listening_a.png", "frame"),
-    ("listening-2", "04_listening_b.png", "frame"),
-    ("thinking-1", "05_thinking_a.png", "frame"),
-    ("thinking-2", "06_thinking_b.png", "frame"),
-    ("speaking-1", "07_speaking_a.png", "frame"),
-    ("speaking-2", "08_speaking_b.png", "frame"),
-    ("reaction-success-1", "09_success.png", "frame"),
-    ("error-1", "10_error_a.png", "frame"),
-    ("error-2", "11_error_b.png", "frame"),
-)
-
-_PAPERCLIP_FRAME_FILES: tuple[tuple[str, str, str], ...] = (
-    ("neutral-anchor", "00_neutral_anchor.png", "still_pose"),
-    ("preview", "00_neutral_anchor.png", "preview"),
-    ("idle-1", "01_idle_a.png", "frame"),
-    ("idle-2", "02_idle_b.png", "frame"),
-    ("listening-1", "03_listening_a.png", "frame"),
-    ("listening-2", "04_listening_b.png", "frame"),
-    ("thinking-1", "05_thinking_a.png", "frame"),
-    ("thinking-2", "06_thinking_b.png", "frame"),
-    ("speaking-1", "07_speaking_a.png", "frame"),
-    ("speaking-2", "08_speaking_b.png", "frame"),
-    ("reaction-success-1", "09_success.png", "frame"),
-    ("error-1", "10_error_a.png", "frame"),
-    ("error-2", "11_error_b.png", "frame"),
-)
-
-_TERMINAL_TILE_FRAME_FILES: tuple[tuple[str, str, str], ...] = (
-    ("neutral-anchor", "00_neutral_anchor.png", "still_pose"),
-    ("preview", "00_neutral_anchor.png", "preview"),
-    ("idle-1", "01_idle_a.png", "frame"),
-    ("idle-2", "02_idle_b.png", "frame"),
-    ("listening-1", "03_listening_a.png", "frame"),
-    ("listening-2", "04_listening_b.png", "frame"),
-    ("thinking-1", "05_thinking_a.png", "frame"),
-    ("thinking-2", "06_thinking_b.png", "frame"),
-    ("speaking-1", "07_speaking_a.png", "frame"),
-    ("speaking-2", "08_speaking_b.png", "frame"),
-    ("reaction-success-1", "09_success.png", "frame"),
-    ("error-1", "10_error_a.png", "frame"),
-    ("error-2", "11_error_b.png", "frame"),
-)
-
-_MIGU_MARKER_FRAME_FILES: tuple[tuple[str, str, str], ...] = (
+_BASIC_FRAME_FILES: tuple[tuple[str, str, str], ...] = (
     ("neutral-anchor", "00_neutral_anchor.png", "still_pose"),
     ("preview", "00_neutral_anchor.png", "preview"),
     ("idle-1", "01_idle_a.png", "frame"),
@@ -849,8 +206,9 @@ _MIGU_MARKER_FRAME_FILES: tuple[tuple[str, str, str], ...] = (
 )
 
 
+@cache
 def _starter_resource_bytes(starter_id: str, filename: str) -> bytes:
-    """Load one bundled starter PNG from package resources."""
+    """Share source bytes when preview and anchor refer to the same file."""
     return resources.files(__package__).joinpath("assets", "starter_packs", starter_id, "frames", filename).read_bytes()
 
 
@@ -871,9 +229,15 @@ def _resource_png_asset(
     )
 
 
-def _search_lens_basic_pack() -> PersonaVisualStarterPack:
+def _basic_frame_assets(starter_id: str) -> tuple[PersonaVisualStarterAsset, ...]:
+    """Resolve the shared 13-frame layout within one starter's own resource directory."""
+    return tuple(
+        _resource_png_asset(starter_id, key, filename, role=role) for key, filename, role in _BASIC_FRAME_FILES
+    )
+
+
+def _search_lens_basic_pack(starter_id: str) -> PersonaVisualStarterPack:
     """Create the reviewed Search Lens low-complexity starter."""
-    starter_id = "search-lens-basic"
     return PersonaVisualStarterPack(
         id=starter_id,
         title="Search Lens Basic",
@@ -883,10 +247,7 @@ def _search_lens_basic_pack() -> PersonaVisualStarterPack:
         ),
         renderer_type="sprite_frames",
         manifest=_search_lens_art_manifest(),
-        assets=tuple(
-            _resource_png_asset(starter_id, key, filename, role=role)
-            for key, filename, role in _SEARCH_LENS_FRAME_FILES
-        ),
+        assets=_basic_frame_assets(starter_id),
         tags=(
             "starter",
             "sprite_frames",
@@ -919,9 +280,8 @@ def _search_lens_basic_pack() -> PersonaVisualStarterPack:
     )
 
 
-def _index_card_basic_pack() -> PersonaVisualStarterPack:
+def _index_card_basic_pack(starter_id: str) -> PersonaVisualStarterPack:
     """Create the reviewed Index Card low-complexity starter."""
-    starter_id = "index-card-basic"
     return PersonaVisualStarterPack(
         id=starter_id,
         title="Index Card Basic",
@@ -931,9 +291,7 @@ def _index_card_basic_pack() -> PersonaVisualStarterPack:
         ),
         renderer_type="sprite_frames",
         manifest=_success_reaction_art_manifest("Single celebratory pose derived from the Index Card source sheet."),
-        assets=tuple(
-            _resource_png_asset(starter_id, key, filename, role=role) for key, filename, role in _INDEX_CARD_FRAME_FILES
-        ),
+        assets=_basic_frame_assets(starter_id),
         tags=(
             "starter",
             "sprite_frames",
@@ -966,9 +324,8 @@ def _index_card_basic_pack() -> PersonaVisualStarterPack:
     )
 
 
-def _archive_cube_basic_pack() -> PersonaVisualStarterPack:
+def _archive_cube_basic_pack(starter_id: str) -> PersonaVisualStarterPack:
     """Create the reviewed Archive Cube low-complexity starter."""
-    starter_id = "archive-cube-basic"
     return PersonaVisualStarterPack(
         id=starter_id,
         title="Archive Cube Basic",
@@ -978,10 +335,7 @@ def _archive_cube_basic_pack() -> PersonaVisualStarterPack:
         ),
         renderer_type="sprite_frames",
         manifest=_success_reaction_art_manifest("Single celebratory pose derived from the Archive Cube source sheet."),
-        assets=tuple(
-            _resource_png_asset(starter_id, key, filename, role=role)
-            for key, filename, role in _ARCHIVE_CUBE_FRAME_FILES
-        ),
+        assets=_basic_frame_assets(starter_id),
         tags=(
             "starter",
             "sprite_frames",
@@ -1014,9 +368,8 @@ def _archive_cube_basic_pack() -> PersonaVisualStarterPack:
     )
 
 
-def _paperclip_basic_pack() -> PersonaVisualStarterPack:
+def _paperclip_basic_pack(starter_id: str) -> PersonaVisualStarterPack:
     """Create the reviewed Paperclip low-complexity starter."""
-    starter_id = "paperclip-basic"
     return PersonaVisualStarterPack(
         id=starter_id,
         title="Paperclip Basic",
@@ -1026,9 +379,7 @@ def _paperclip_basic_pack() -> PersonaVisualStarterPack:
         ),
         renderer_type="sprite_frames",
         manifest=_success_reaction_art_manifest("Single celebratory pose derived from the Paperclip source sheet."),
-        assets=tuple(
-            _resource_png_asset(starter_id, key, filename, role=role) for key, filename, role in _PAPERCLIP_FRAME_FILES
-        ),
+        assets=_basic_frame_assets(starter_id),
         tags=(
             "starter",
             "sprite_frames",
@@ -1061,9 +412,8 @@ def _paperclip_basic_pack() -> PersonaVisualStarterPack:
     )
 
 
-def _terminal_tile_basic_pack() -> PersonaVisualStarterPack:
+def _terminal_tile_basic_pack(starter_id: str) -> PersonaVisualStarterPack:
     """Create the reviewed Terminal Tile low-complexity starter."""
-    starter_id = "terminal-tile-basic"
     return PersonaVisualStarterPack(
         id=starter_id,
         title="Terminal Tile Basic",
@@ -1073,10 +423,7 @@ def _terminal_tile_basic_pack() -> PersonaVisualStarterPack:
         ),
         renderer_type="sprite_frames",
         manifest=_success_reaction_art_manifest("Single celebratory pose derived from the Terminal Tile source sheet."),
-        assets=tuple(
-            _resource_png_asset(starter_id, key, filename, role=role)
-            for key, filename, role in _TERMINAL_TILE_FRAME_FILES
-        ),
+        assets=_basic_frame_assets(starter_id),
         tags=(
             "starter",
             "sprite_frames",
@@ -1110,9 +457,8 @@ def _terminal_tile_basic_pack() -> PersonaVisualStarterPack:
     )
 
 
-def _migu_marker_basic_pack() -> PersonaVisualStarterPack:
+def _migu_marker_basic_pack(starter_id: str) -> PersonaVisualStarterPack:
     """Create the reviewed Migu Marker low-complexity starter."""
-    starter_id = "migu-marker-basic"
     return PersonaVisualStarterPack(
         id=starter_id,
         title="Migu Marker Basic",
@@ -1122,10 +468,7 @@ def _migu_marker_basic_pack() -> PersonaVisualStarterPack:
         ),
         renderer_type="sprite_frames",
         manifest=_success_reaction_art_manifest("Single celebratory pose derived from the Migu Marker source sheet."),
-        assets=tuple(
-            _resource_png_asset(starter_id, key, filename, role=role)
-            for key, filename, role in _MIGU_MARKER_FRAME_FILES
-        ),
+        assets=_basic_frame_assets(starter_id),
         tags=(
             "starter",
             "sprite_frames",
@@ -1157,21 +500,21 @@ def _migu_marker_basic_pack() -> PersonaVisualStarterPack:
     )
 
 
-def _pixel_migu_pack() -> PersonaVisualStarterPack:
+def _pixel_migu_pack(starter_id: str) -> PersonaVisualStarterPack:
     """Load the user-supplied pixel-art Buddy without changing the default."""
-    root = resources.files("tldw_Server_API.app.core.Persona").joinpath("assets", "starter_packs", "pixel-migu")
+    root = resources.files(__package__).joinpath("assets", "starter_packs", starter_id)
     manifest = json.loads(root.joinpath("manifest.json").read_text(encoding="utf-8"))
     asset_keys = sorted(
         {frame["asset_id"] for animation in manifest["animations"].values() for frame in animation["frames"]}
     )
     return PersonaVisualStarterPack(
-        id="pixel-migu",
+        id=starter_id,
         title="pixel-migu",
         description="Turquoise pixel-art robot companion with twin tails, state loops and expression poses.",
         renderer_type="sprite_frames",
         manifest=manifest,
         assets=tuple(
-            _resource_png_asset("pixel-migu", key, f"{key}.png", role="preview" if key == "pose-neutral" else "frame")
+            _resource_png_asset(starter_id, key, f"{key}.png", role="preview" if key == "pose-neutral" else "frame")
             for key in asset_keys
         ),
         tags=("starter", "sprite_frames", "catalog:art-ready", "tier:basic", "pixel-art", "user-art"),
@@ -1187,73 +530,9 @@ def _pixel_migu_pack() -> PersonaVisualStarterPack:
     )
 
 
-def _basic_pack(
-    *,
-    starter_id: str,
-    title: str,
-    description: str,
-    style: str,
-    tags: tuple[str, ...],
-    identity_brief: str,
-    neutral_anchor: str,
-    static_sheet: str,
-) -> PersonaVisualStarterPack:
-    """Create a reviewed low-complexity starter with required-state loops."""
-    state_assets = tuple(
-        _basic_art_asset(
-            starter_id,
-            style,
-            f"{state}-{frame_index}",
-            state=state,
-            frame_index=frame_index,
-        )
-        for state in _REQUIRED_STATE_IDS
-        for frame_index in (1, 2)
-    )
-    assets = (
-        _basic_art_asset(
-            starter_id,
-            style,
-            "neutral-anchor",
-            state="idle",
-            frame_index=1,
-            role="still_pose",
-        ),
-        _basic_art_asset(
-            starter_id,
-            style,
-            "preview",
-            state="idle",
-            frame_index=1,
-            role="preview",
-        ),
-        *state_assets,
-    )
-    return PersonaVisualStarterPack(
-        id=starter_id,
-        title=title,
-        description=f"Bundled art-ready basic Buddy default: {description}",
-        renderer_type="sprite_frames",
-        manifest=_basic_art_manifest(),
-        assets=assets,
-        tags=("starter", "sprite_frames", "catalog:art-ready", "tier:basic", *tags),
-        complexity_tier="basic",
-        production_status="art_ready",
-        neutral_anchor_required=True,
-        expected_asset_groups=_BASIC_EXPECTED_ASSET_GROUPS,
-        animation_coverage_notes=_BASIC_ANIMATION_NOTES,
-        production_recipe=_production_recipe(
-            identity_brief=identity_brief,
-            neutral_anchor=neutral_anchor,
-            static_sheet=static_sheet,
-            animation_outputs=("required_state_loops",),
-        ),
-    )
-
-
 def _authored_sprite_pack(
-    *,
     starter_id: str,
+    *,
     title: str,
     identity: str,
     tags: tuple[str, ...],
@@ -1351,22 +630,22 @@ def _authored_sprite_pack(
     )
 
 
-DEFAULT_PERSONA_VISUAL_STARTER_PACKS: tuple[PersonaVisualStarterPack, ...] = (
-    _search_lens_basic_pack(),
-    _index_card_basic_pack(),
-    _archive_cube_basic_pack(),
-    _paperclip_basic_pack(),
-    _terminal_tile_basic_pack(),
-    _migu_marker_basic_pack(),
-    _pixel_migu_pack(),
-    _authored_sprite_pack(
-        starter_id="study-desk-intermediate",
+_STARTER_BUILDERS: dict[str, Callable[[str], PersonaVisualStarterPack]] = {
+    "search-lens-basic": _search_lens_basic_pack,
+    "index-card-basic": _index_card_basic_pack,
+    "archive-cube-basic": _archive_cube_basic_pack,
+    "paperclip-basic": _paperclip_basic_pack,
+    "terminal-tile-basic": _terminal_tile_basic_pack,
+    "migu-marker-basic": _migu_marker_basic_pack,
+    "pixel-migu": _pixel_migu_pack,
+    "study-desk-intermediate": partial(
+        _authored_sprite_pack,
         title="Study Desk Intermediate",
         identity="Bespectacled study companion with an open book on a walnut desk.",
         tags=("study", "desk"),
     ),
-    _authored_sprite_pack(
-        starter_id="tool-helper-intermediate",
+    "tool-helper-intermediate": partial(
+        _authored_sprite_pack,
         title="Tool Helper Intermediate",
         identity="Teal utility toolbox with two rubber feet and a notes-search magnifier.",
         tags=("tool", "variant"),
@@ -1390,8 +669,8 @@ DEFAULT_PERSONA_VISUAL_STARTER_PACKS: tuple[PersonaVisualStarterPack, ...] = (
         ],
         fallbacks={"tool.notes_search": ["tool_running", "thinking", "idle"]},
     ),
-    _authored_sprite_pack(
-        starter_id="object-creature-intermediate",
+    "object-creature-intermediate": partial(
+        _authored_sprite_pack,
         title="Object Creature Intermediate",
         identity="Coral enamel teapot with a cream lid and a small celebration pose.",
         tags=("object", "creature"),
@@ -1405,8 +684,8 @@ DEFAULT_PERSONA_VISUAL_STARTER_PACKS: tuple[PersonaVisualStarterPack, ...] = (
         },
         fallbacks={"reaction.success": ["speaking", "idle"]},
     ),
-    _authored_sprite_pack(
-        starter_id="lofi-study-intricate",
+    "lofi-study-intricate": partial(
+        _authored_sprite_pack,
         title="Lo-fi Study Intricate",
         identity="Amber fox student in violet headphones and an indigo hoodie.",
         tags=("atlas", "lofi", "study"),
@@ -1431,8 +710,8 @@ DEFAULT_PERSONA_VISUAL_STARTER_PACKS: tuple[PersonaVisualStarterPack, ...] = (
         ],
         fallbacks={"tool.research": ["tool_running", "thinking", "idle"]},
     ),
-    _authored_sprite_pack(
-        starter_id="action-guide-intricate",
+    "action-guide-intricate": partial(
+        _authored_sprite_pack,
         title="Action Guide Intricate",
         identity="Moss-green lizard guide in an orange neckerchief with anticipation and success poses.",
         tags=("atlas", "action", "reaction"),
@@ -1456,8 +735,8 @@ DEFAULT_PERSONA_VISUAL_STARTER_PACKS: tuple[PersonaVisualStarterPack, ...] = (
             "reaction.success": ["speaking", "idle"],
         },
     ),
-    _authored_sprite_pack(
-        starter_id="elaborate-persona-intricate",
+    "elaborate-persona-intricate": partial(
+        _authored_sprite_pack,
         title="Elaborate Persona Intricate",
         identity="Cloaked stargazer with a gold star clasp, focused expression and floating media cards.",
         tags=("atlas", "fantasy", "sci-fi"),
@@ -1491,7 +770,44 @@ DEFAULT_PERSONA_VISUAL_STARTER_PACKS: tuple[PersonaVisualStarterPack, ...] = (
             "tool.media_import": ["tool_running", "thinking", "idle"],
         },
     ),
-)
+}
+DEFAULT_PERSONA_VISUAL_STARTER_PACK_IDS = tuple(_STARTER_BUILDERS)
+
+
+class _BundledStarterPacks(Sequence[PersonaVisualStarterPack]):
+    """Read-only, ordered fixture access without loading unrelated packs."""
+
+    def __init__(self) -> None:
+        self._loaded: dict[str, PersonaVisualStarterPack] = {}
+        self._lock = Lock()
+
+    def __len__(self) -> int:
+        return len(DEFAULT_PERSONA_VISUAL_STARTER_PACK_IDS)
+
+    @overload
+    def __getitem__(self, index: int) -> PersonaVisualStarterPack: ...
+
+    @overload
+    def __getitem__(self, index: slice) -> tuple[PersonaVisualStarterPack, ...]: ...
+
+    def __getitem__(self, index: int | slice) -> PersonaVisualStarterPack | tuple[PersonaVisualStarterPack, ...]:
+        if isinstance(index, slice):
+            return tuple(self._load(key) for key in DEFAULT_PERSONA_VISUAL_STARTER_PACK_IDS[index])
+        return self._load(DEFAULT_PERSONA_VISUAL_STARTER_PACK_IDS[index])
+
+    def get(self, starter_id: str) -> PersonaVisualStarterPack | None:
+        """Look up a known ID without walking the catalog or caching misses."""
+        return self._load(starter_id) if starter_id in _STARTER_BUILDERS else None
+
+    def _load(self, starter_id: str) -> PersonaVisualStarterPack:
+        # Serialize cold requests so concurrent calls cannot read the same PNG twice.
+        with self._lock:
+            if starter_id not in self._loaded:
+                self._loaded[starter_id] = _STARTER_BUILDERS[starter_id](starter_id)
+            return self._loaded[starter_id]
+
+
+DEFAULT_PERSONA_VISUAL_STARTER_PACKS = _BundledStarterPacks()
 
 
 __all__ = [

@@ -436,35 +436,29 @@ def _apply_mmr(scored: list[ScoredExemplar], mmr_lambda: float) -> list[ScoredEx
     if not scored:
         return []
 
-    terms_cache = {
-        _exemplar_key(item.exemplar): _tokenize(str(item.exemplar.get("text") or ""))
-        for item in scored
-    }
+    terms_cache = {_exemplar_key(item.exemplar): _tokenize(str(item.exemplar.get("text") or "")) for item in scored}
 
-    selected: list[ScoredExemplar] = []
-    remaining = scored.copy()
-
-    first = remaining.pop(0)
+    first = scored[0]
     first.mmr_score = first.base_score
-    selected.append(first)
+    selected = [first]
+    # Keep each running maximum with its row, including duplicate IDs and ties.
+    remaining = [(item, 0.0) for item in scored[1:]]
 
     while remaining:
         best_idx = 0
         best_score = float("-inf")
 
-        for idx, candidate in enumerate(remaining):
-            max_similarity = 0.0
-            for chosen in selected:
-                max_similarity = max(
-                    max_similarity,
-                    _text_similarity(candidate.exemplar, chosen.exemplar, terms_cache=terms_cache),
-                )
+        latest = selected[-1].exemplar
+        for idx, (candidate, previous_max) in enumerate(remaining):
+            similarity = _text_similarity(candidate.exemplar, latest, terms_cache=terms_cache)
+            max_similarity = max(previous_max, similarity)
+            remaining[idx] = (candidate, max_similarity)
             mmr_score = mmr_lambda * candidate.base_score - (1.0 - mmr_lambda) * max_similarity
             if mmr_score > best_score:
                 best_score = mmr_score
                 best_idx = idx
 
-        chosen = remaining.pop(best_idx)
+        chosen, _ = remaining.pop(best_idx)
         chosen.mmr_score = round(best_score, 6)
         selected.append(chosen)
 
