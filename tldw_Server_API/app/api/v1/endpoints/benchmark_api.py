@@ -251,9 +251,20 @@ async def run_benchmark(
                 detail=f"Evaluator not implemented for benchmark type: {config.evaluation_type}"
             )
 
-        dataset = await _benchmark_loaders.load_benchmark_dataset_async(
-            benchmark_name, config=config, limit=request.limit, filter_categories=request.filter_categories
-        )
+        try:
+            dataset = await _benchmark_loaders.load_benchmark_dataset_async(
+                benchmark_name, config=config, limit=request.limit, filter_categories=request.filter_categories
+            )
+        except DaemonCapacityError as e:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Benchmark loader is currently at capacity; please retry",
+            ) from e
+        except TimeoutError as e:
+            raise HTTPException(
+                status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                detail="Benchmark dataset load timed out",
+            ) from e
         if not dataset:
             if request.filter_categories:
                 raise HTTPException(
@@ -371,16 +382,6 @@ async def run_benchmark(
 
     except HTTPException:
         raise
-    except DaemonCapacityError as e:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Benchmark loader is currently at capacity; please retry",
-        ) from e
-    except TimeoutError as e:
-        raise HTTPException(
-            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-            detail="Benchmark dataset load timed out",
-        ) from e
     except Exception as e:
         logger.error("Failed to run benchmark")
         raise HTTPException(

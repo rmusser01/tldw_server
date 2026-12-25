@@ -130,6 +130,7 @@ def test_shutdown_does_not_retry_a_failed_constructor(monkeypatch: pytest.Monkey
 def test_warm_lazy_evaluations_managers_logs_and_reraises_guard_failures(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "sqlite")
     warmup = _import_startup_evaluations_warmup()
     logger = _FakeLogger()
 

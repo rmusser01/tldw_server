@@ -155,7 +155,7 @@ def test_automatic_cleanup_preserves_status_results_export_and_replay(db, vector
     svc = SimpleNamespace(db=db)
     monkeypatch.setattr(worker, "get_unified_evaluation_service_for_user", lambda owner: svc)
     monkeypatch.setattr(unified_evaluation_service, "get_unified_evaluation_service_for_user", lambda owner: svc)
-    async def built(*args):
+    async def built(*args, **kwargs):
         return [{"arm_id": arm, "collection_name": name}, {"arm_id": second_arm, "collection_name": "second_collection"}]
 
     jobs = JobManager(db_path=tmp_path / "jobs.db", backend="sqlite")
@@ -469,7 +469,7 @@ def test_immediate_failure_queues_only_cleanup_and_replays_after_reopen(db, vect
     def offline(name):
         raise OSError("vector store temporarily unavailable")
 
-    async def built(*args):
+    async def built(*args, **kwargs):
         return [{"arm_id": arm, "collection_name": "retry_collection"}]
 
     monkeypatch.setattr(vectors, "delete_collection", offline)
@@ -523,7 +523,7 @@ def test_live_chroma_remains_queryable_until_the_last_reference(db, tmp_path, mo
 def test_cleanup_enqueue_db_error_preserves_completed_status(db, vectors, monkeypatch, policy, jobs_exc):
     test, arm = ready(db, vectors, "enqueue_error_collection", seed_result=False)
 
-    async def built(*args):
+    async def built(*args, **kwargs):
         return [{"arm_id": arm, "collection_name": "enqueue_error_collection"}]
 
     def fail_create_job(**_kwargs):
@@ -553,7 +553,7 @@ def test_run_abtest_full_blank_user_id_normalizes_created_by_to_none(db, vectors
         seen_created_by.append(kwargs.get("created_by"))
         return real_cleanup(*args, **kwargs)
 
-    async def built(*args):
+    async def built(*args, **kwargs):
         return [{"arm_id": arm, "collection_name": "blank_owner_collection"}]
 
     enqueued = []

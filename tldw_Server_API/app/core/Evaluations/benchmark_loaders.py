@@ -91,6 +91,8 @@ def _open_source(source: str, stop: threading.Event | None = None) -> Iterator[A
 
 def _json_document(source: str, stop: threading.Event | None = None) -> Any:
     """JSON envelopes require the complete document. Cap these separately from record streams."""
+    if stop and stop.is_set():
+        return []
     chunks = bytearray()
     with _open_source(source, stop) as raw:
         while not (stop and stop.is_set()):

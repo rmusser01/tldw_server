@@ -26,6 +26,7 @@ Fix 10 Important retroactive review findings across Evaluations, Benchmarks, A/B
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Pre-push review 48ef4bd7 fixes applied: updated 7 A/B build_collections_vector_only monkeypatch stubs to accept **kwargs (164/164 non-PG tests pass including all 46 previously failing A/B replay/retention tests), moved qa_recipe_runner limit<=0 short-circuit before filtering/shuffling, scoped benchmark_api/evaluations_benchmarks 503/504 catches tightly around load_benchmark_dataset_async, added stop.is_set() check before _open_source, failed closed on malformed pinned entries in preflight_abtest_score_inputs, pinned sqlite backend in test_warm_lazy_evaluations_managers_logs_and_reraises_guard_failures, ruff/mypy/guard/bandit 0.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

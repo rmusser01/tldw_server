@@ -47,10 +47,19 @@ def test_benchmark_loaders_unwraps_simple_bench_eval_data_and_streams_json_chunk
 
 
 def test_qa_recipe_select_questions_limit_zero_returns_empty() -> None:
-    """#4888: select_questions(..., limit=0) returns [] instead of scanning all rows."""
-    recipe = QARecipe(sampling=CategorySampling(stratified=False, random_sample=False))
-    rows = [{"question": "Q1", "category": "a"}, {"question": "Q2", "category": "b"}]
-    assert qa_recipe_runner.select_questions(rows, recipe, limit=0) == []
+    """#4888: select_questions(..., limit=0) returns [] without consuming rows even with random_sample=True."""
+    for random_sample in (False, True):
+        pulled = 0
+
+        def _gen():
+            nonlocal pulled
+            for row in ({"question": "Q1", "category": "a"}, {"question": "Q2", "category": "b"}):
+                pulled += 1
+                yield row
+
+        recipe = QARecipe(sampling=CategorySampling(stratified=False, random_sample=random_sample))
+        assert qa_recipe_runner.select_questions(_gen(), recipe, limit=0) == []
+        assert pulled == 0
 
 
 @pytest.mark.asyncio
@@ -206,6 +215,7 @@ async def test_unified_evaluation_service_uses_is_test_context_for_completion_we
     """#4935: unified_evaluation_service awaits completion webhook under is_test_context() even when TEST_MODE unset."""
     monkeypatch.delenv("TEST_MODE", raising=False)
     monkeypatch.delenv("TESTING", raising=False)
+    monkeypatch.delenv("TLDW_TEST_MODE", raising=False)
     svc = UnifiedEvaluationService(db_path=str(tmp_path / "evals.db"), enable_webhooks=True)
     send_mock = AsyncMock(return_value=None)
     svc.webhook_manager = SimpleNamespace(send_webhook=send_mock)

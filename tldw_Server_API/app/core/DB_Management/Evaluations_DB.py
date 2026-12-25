@@ -2165,6 +2165,8 @@ class EvaluationsDatabase:
                     for entry in pinned
                     if isinstance(entry, list) and len(entry) >= 2
                 ]
+                if len(pinned_hashes) != len(pinned):
+                    return False
                 return pinned_hashes == arm_hashes
             partial = conn.execute(
                 "SELECT 1 FROM embedding_abtest_results WHERE test_id = ? AND substr(result_id, 1, ?) = ? LIMIT 1",
