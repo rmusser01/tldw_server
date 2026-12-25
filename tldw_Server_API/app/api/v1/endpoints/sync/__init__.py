@@ -2237,7 +2237,7 @@ def purge_personal_context_everywhere(
         raise _safe_sync_v2_http_error(exc, user_id=user_id, dataset_id=request.dataset_id) from exc
     except Exception as exc:  # noqa: BLE001 - sanitize unexpected canonical/store errors
         raise _safe_sync_v2_http_error(exc, user_id=user_id, dataset_id=request.dataset_id) from exc
-    return SyncPersonalContextPurgeResponse(receipt=asdict(receipt))
+    return SyncPersonalContextPurgeResponse.model_validate({"receipt": asdict(receipt)})
 
 
 @router.get(

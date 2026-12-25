@@ -1525,7 +1525,7 @@ class SyncV2Service:
             else None
         )
         try:
-            if not isinstance(state, Mapping):
+            if not isinstance(state, Mapping) or device_id is None:
                 raise ValueError("Personal Context activation state is unavailable")
             if (
                 type(state.get("ongoing_sync_version")) is not int
@@ -1548,7 +1548,7 @@ class SyncV2Service:
             )
             canonical = self._personal_context_service_for_user(user_id)
             persisted = canonical._repository.validate_activation_exchange(
-                profile_id=state.get("profile_id"),
+                profile_id=state["profile_id"],
                 dataset_id=dataset.dataset_id,
                 device_id=device_id,
                 activation_epoch=supplied.activation_epoch,
@@ -2264,6 +2264,7 @@ class SyncV2Service:
                                 profile_id, purge_generation=purge_generation
                             ) is not None
                         )
+                    outcome: AdapterAccepted | AdapterRejected | AdapterConflict | AdapterDeferred
                     if signed_matches or direct_matches:
                         # Explicit purge has already fenced the destination generation.
                         if (
@@ -3397,6 +3398,7 @@ class SyncV2Service:
             )
             if (
                 control is None
+                or control[2].object_id is None
                 or ack.adapter_version != 1
                 or ack.through_server_sequence != control[2].server_cursor
             ):
@@ -3407,7 +3409,7 @@ class SyncV2Service:
             canonical = self._personal_context_service_for_user(user_id)
             generation = envelope.routing_metadata["purge_generation"]
             signed = canonical.current_signed_purge_barrier(
-                envelope.object_id, purge_generation=generation,
+                control[2].object_id, purge_generation=generation,
             )
             if signed is not None:
                 public_key, fingerprint = self._require_signed_purge_ack(
