@@ -147,4 +147,47 @@ async def test_cancelled_waiter_does_not_cancel_batch_or_peer(tmp_path: Path) ->
         result = await peer
         assert result is not None and result.status == TaskStatus.CANCELLED
     finally:
+        if not peer.done():
+            peer.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await peer
         await scheduler.stop()
+
+
+async def test_wait_for_task_wakes_when_write_buffer_abandons_after_failed_close(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.core.Scheduler.base.exceptions import BufferFlushError, SchedulerError
+
+    scheduler = queue(tmp_path, capacity=4)
+    with pytest.raises(SchedulerError, match="not started"):
+        await scheduler.wait_for_task("unstarted")
+
+    await scheduler.start(start_workers=False)
+    try:
+        tid = await submit(scheduler)
+        waiter = asyncio.create_task(scheduler.wait_for_task(tid, timeout=None))
+        await asyncio.sleep(0.02)
+        assert not waiter.done()
+
+        async def fail_bulk(_batch):
+            raise RuntimeError("disk offline")
+
+        async def fast_sleep(_delay):
+            return None
+
+        monkeypatch.setattr(scheduler.backend, "bulk_enqueue", fail_bulk)
+        monkeypatch.setattr(
+            "tldw_Server_API.app.core.Scheduler.core.write_buffer.asyncio.sleep",
+            fast_sleep,
+        )
+        with pytest.raises(BufferFlushError):
+            await scheduler.write_buffer.close()
+
+        # In-flight waiter must wake cleanly instead of hanging indefinitely
+        assert await asyncio.wait_for(waiter, timeout=1.0) is None
+        # Subsequent wait_for_task on the abandoned buffer must also return None immediately
+        assert await asyncio.wait_for(scheduler.wait_for_task(tid, timeout=None), timeout=1.0) is None
+    finally:
+        await scheduler.backend.disconnect()

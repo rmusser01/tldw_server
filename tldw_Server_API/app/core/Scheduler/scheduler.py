@@ -467,6 +467,8 @@ class Scheduler:
         Returns:
             Completed task or None if timeout
         """
+        if not self._started or self.backend is None:
+            raise SchedulerError("Scheduler not started")
         deadline = asyncio.timeout(timeout)
         try:
             async with deadline:

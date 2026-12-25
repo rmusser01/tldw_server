@@ -36,6 +36,7 @@ class SafeWriteBuffer:
         self._batch_persisted = asyncio.Event()
         self._flush_task: Optional[asyncio.Task] = None
         self._closing = False
+        self._abandoned = False
         self._wake_timer = asyncio.Event()
         self._needs_reconciliation = False
         self._flush_failures = 0
@@ -48,6 +49,8 @@ class SafeWriteBuffer:
 
     def pending_flush(self, task_id: str) -> asyncio.Event | None:
         """Capture this batch's notification before a backend lookup can race its commit."""
+        if self._abandoned:
+            return None
         # All mutations run on this loop and retain the batch during I/O. A
         # synchronous snapshot never has to wait behind a slow database write.
         if any(task.id == task_id for task in self.buffer):
@@ -187,6 +190,9 @@ class SafeWriteBuffer:
             except BufferFlushError:
                 if attempt == 2:
                     await self._emergency_backup()
+                    self._abandoned = True
+                    self._batch_persisted.set()
+                    self._batch_persisted = asyncio.Event()
                     raise
                 logger.warning("Final flush attempt {} failed, retrying", attempt + 1)
                 await asyncio.sleep(1)

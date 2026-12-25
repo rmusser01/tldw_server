@@ -22,6 +22,7 @@ import hashlib
 import hmac
 import json
 import os
+import sqlite3
 import time
 import uuid
 from typing import Any
@@ -294,7 +295,12 @@ class ACPTriggerManager:
     def _delivery_hash(source_type: str, headers: dict[str, str]) -> str:
         """Hash the delivery ID or authenticated signature without storing raw headers."""
         if source_type == "github":
-            identity = headers.get("x-github-delivery") or headers["x-hub-signature-256"]
+            delivery_id = (headers.get("x-github-delivery") or "").strip()
+            if not delivery_id:
+                logger.warning("GitHub webhook missing X-GitHub-Delivery header; falling back to signature hash")
+                identity = headers["x-hub-signature-256"]
+            else:
+                identity = delivery_id
         elif source_type == "slack":
             identity = headers["x-slack-signature"]
         else:
@@ -437,38 +443,23 @@ class ACPTriggerManager:
             logger.info("Webhook for trigger_id={} refused: owner account is locked", trigger_id)
             return {"error": "account_locked", "status": "rejected"}
 
-        # 5. Build acp_run payload
-        agent_config = trigger.get("agent_config", {})
-        prompt_template = trigger.get("prompt_template", "")
-
-        if prompt_template:
-            prompt_text = self._render_prompt(prompt_template, payload_body, norm_headers)
-        else:
-            # Default prompt: pass the payload as context
-            try:
-                payload_str = payload_body.decode("utf-8", errors="replace")
-            except Exception:
-                payload_str = "<binary payload>"
-            prompt_text = f"Process the following webhook event:\n\n{payload_str}"
-
-        acp_payload: dict[str, Any] = {
-            "user_id": trigger["owner_user_id"],
-            "prompt": prompt_text,
-        }
-        # Merge agent_config fields into the payload
-        for key in ("cwd", "agent_type", "persona_id", "workspace_id",
-                     "workspace_group_id", "scope_snapshot_id", "model",
-                     "token_budget"):
-            if key in agent_config and agent_config[key] is not None:
-                acp_payload[key] = agent_config[key]
-
-        # 6. Verify every request before disclosing a receipt or using a rate slot.
-        claim = await asyncio.to_thread(
-            self._db.claim_webhook_delivery,
-            trigger_id,
-            self._delivery_hash(source_type, norm_headers),
-            max_per_minute=webhook_max_per_minute(),
-        )
+        # 5. Verify admission/dedup/rate slot before decoding payloads or rendering prompts.
+        try:
+            claim = await asyncio.to_thread(
+                self._db.claim_webhook_delivery,
+                trigger_id,
+                self._delivery_hash(source_type, norm_headers),
+                max_per_minute=webhook_max_per_minute(),
+            )
+        except sqlite3.Error as exc:
+            logger.warning(
+                "Failed to claim webhook delivery for trigger_id={} ({})",
+                trigger_id,
+                type(exc).__name__,
+            )
+            return {"error": "submission_pending", "status": "error"}
+        if claim.status == "missing":
+            return {"error": "trigger_not_found", "status": "rejected"}
         if claim.status == "accepted":
             return {"task_id": claim.task_id, "status": "accepted"}
         if claim.status == "limited":
@@ -476,15 +467,48 @@ class ACPTriggerManager:
         if claim.status != "claimed" or not claim.handoff_key:
             return {"error": "submission_pending", "status": "error"}
 
-        # 7. Never hold an ACP database transaction across Scheduler I/O.
+        # 6. Build acp_run payload & 7. Submit without holding an ACP DB transaction across Scheduler I/O.
         task_id = None
+        recorded = False
         try:
+            agent_config = trigger.get("agent_config", {})
+            prompt_template = trigger.get("prompt_template", "")
+
+            if prompt_template:
+                prompt_text = self._render_prompt(prompt_template, payload_body, norm_headers)
+            else:
+                # Default prompt: pass the payload as context
+                try:
+                    payload_str = payload_body.decode("utf-8", errors="replace")
+                except Exception:
+                    payload_str = "<binary payload>"
+                prompt_text = f"Process the following webhook event:\n\n{payload_str}"
+
+            acp_payload: dict[str, Any] = {
+                "user_id": trigger["owner_user_id"],
+                "prompt": prompt_text,
+            }
+            # Merge agent_config fields into the payload
+            for key in ("cwd", "agent_type", "persona_id", "workspace_id",
+                         "workspace_group_id", "scope_snapshot_id", "model",
+                         "token_budget"):
+                if key in agent_config and agent_config[key] is not None:
+                    acp_payload[key] = agent_config[key]
+
             task_id = await self._submit_acp_run(acp_payload, handoff_key=claim.handoff_key)
         except Exception:
             logger.exception("Failed to submit acp_run for trigger_id={}", trigger_id)
             return {"error": "submission_failed", "status": "error"}
         finally:
-            recorded = await asyncio.to_thread(self._db.finish_webhook_delivery, claim, task_id=task_id)
+            try:
+                recorded = await asyncio.to_thread(self._db.finish_webhook_delivery, claim, task_id=task_id)
+            except sqlite3.Error as exc:
+                logger.warning(
+                    "Failed to finalize webhook delivery for trigger_id={} ({})",
+                    trigger_id,
+                    type(exc).__name__,
+                )
+                recorded = False
 
         if not recorded:
             return {"error": "submission_pending", "status": "error"}
@@ -511,15 +535,8 @@ class ACPTriggerManager:
             metadata={"user_id": user_id},
             idempotency_key=handoff_key,
         )
-        if handoff_key and not scheduler.config.is_postgresql:
-            # SQLite can acknowledge a buffered ID. Publish only the durable task ID.
-            buffer, backend = scheduler.write_buffer, scheduler.backend
-            if buffer is None or backend is None:
-                raise RuntimeError("ACP webhook handoff not confirmed")
-            await buffer.flush()
-            task_id = await backend.get_task_by_idempotency_key(handoff_key)
-            if not task_id:
-                raise RuntimeError("ACP webhook handoff not confirmed")
+        if not task_id:
+            raise RuntimeError("ACP webhook handoff not confirmed")
         return task_id
 
     # ------------------------------------------------------------------

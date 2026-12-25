@@ -2382,18 +2382,27 @@ class ACPSessionsDB:
 
             handoff_key = row["handoff_key"] if row else f"acp-webhook:{uuid.uuid4().hex}"
             claim_id = uuid.uuid4().hex
-            conn.execute(
-                """
-                INSERT INTO webhook_deliveries
-                    (trigger_id, delivery_hash, handoff_key, claim_id, admitted_at, expires_at)
-                VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(trigger_id, delivery_hash) DO UPDATE SET
-                    claim_id = excluded.claim_id,
-                    admitted_at = excluded.admitted_at,
-                    expires_at = excluded.expires_at
-                """,
-                (trigger_id, delivery_hash, handoff_key, claim_id, current, current + _WEBHOOK_RECEIPT_SECONDS),
-            )
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO webhook_deliveries
+                        (trigger_id, delivery_hash, handoff_key, claim_id, admitted_at, expires_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(trigger_id, delivery_hash) DO UPDATE SET
+                        claim_id = excluded.claim_id,
+                        admitted_at = excluded.admitted_at,
+                        expires_at = excluded.expires_at
+                    """,
+                    (trigger_id, delivery_hash, handoff_key, claim_id, current, current + _WEBHOOK_RECEIPT_SECONDS),
+                )
+            except sqlite3.IntegrityError:
+                exists = conn.execute(
+                    "SELECT 1 FROM webhook_triggers WHERE id = ?",
+                    (trigger_id,),
+                ).fetchone()
+                if exists is None:
+                    return WebhookAdmission("missing")
+                raise
             return WebhookAdmission("claimed", handoff_key=handoff_key, claim_id=claim_id)
 
     def finish_webhook_delivery(
