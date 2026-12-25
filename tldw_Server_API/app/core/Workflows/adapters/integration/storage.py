@@ -82,11 +82,11 @@ def _validate_s3_endpoint_and_credentials(
                 allowed = is_url_allowed(endpoint_str)
             if not allowed:
                 raise _S3PolicyError("blocked_egress")
-            access_key = str(config.get("access_key") or "").strip()
-            secret_key = str(config.get("secret_key") or "").strip()
-            if not access_key or not secret_key:
+            explicit_access_key = str(config.get("access_key") or "").strip()
+            explicit_secret_key = str(config.get("secret_key") or "").strip()
+            if not explicit_access_key or not explicit_secret_key:
                 raise _S3PolicyError("missing_credentials")
-            return endpoint_str, access_key, secret_key, True
+            return endpoint_str, explicit_access_key, explicit_secret_key, True
 
     endpoint_url = os.getenv("S3_ENDPOINT_URL")
     access_key = config.get("access_key") or os.getenv("AWS_ACCESS_KEY_ID")
