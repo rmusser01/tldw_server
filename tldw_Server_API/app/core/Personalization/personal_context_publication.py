@@ -607,8 +607,8 @@ class PersonalContextPublicationRelayStore:
                     SET owner_token = ?, expires_at_ns = ?
                     WHERE profile_id = ? AND expires_at_ns <= ?
                     """,
-                    # Pull recovery bounds every held external stage to 100 ms;
-                    # retain the durable fence long enough to cover it safely.
+                    # Every retired or staged row renews this, so it only has to
+                    # outlast one step, not the whole recovery pass.
                     (owner_token, now + 1_000_000_000, profile_id, now),
                 ).rowcount == 1
             try:
@@ -1403,16 +1403,21 @@ class PersonalContextPublicationRelayStore:
         *,
         lease: PublicationRelayLease,
     ) -> None:
-        """Durably retire one exactly reconciled shredded terminal source identity."""
+        """Durably retire one exactly reconciled shredded terminal source identity.
 
+        Retiring also renews the lease, so a long run of old rows cannot outlast it.
+        """
+
+        now = time.time_ns()
         with self._database.transaction(immediate=True) as connection:
-            lease_row = connection.execute(
-                """SELECT 1 FROM personal_context_publication_relay_leases
+            renewed = connection.execute(
+                """UPDATE personal_context_publication_relay_leases
+                   SET expires_at_ns = ?
                    WHERE profile_id = ? AND owner_token = ? AND expires_at_ns > ?""",
-                (lease.profile_id, lease.owner_token, time.time_ns()),
-            ).fetchone()
+                (now + 1_000_000_000, lease.profile_id, lease.owner_token, now),
+            ).rowcount
             if (
-                lease_row is None
+                renewed != 1
                 or lease.profile_id != identity.profile_id
                 or identity.relay_owner_token != lease.owner_token
             ):

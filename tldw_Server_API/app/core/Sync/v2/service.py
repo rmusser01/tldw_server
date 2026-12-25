@@ -4437,6 +4437,7 @@ class SyncV2Service:
             receipt = canonical.read_verified_purge_request(identity, signature_digest)
         except PurgeIdentityConflictError:
             receipt = None  # A changed proof must still pass fresh device authorization.
+        replayed = receipt is not None
         if receipt is None:
             device = self._require_registered_device(user_id, identity.device_id)
             if dataset.archived_at is not None:
@@ -4503,6 +4504,7 @@ class SyncV2Service:
             canonical=canonical, user_id=user_id, dataset=dataset,
             integrity_key_id=state["integrity_key_id"], barrier=signed,
             identity=identity, signature_digest=signature_digest,
+            relay_seconds=_SIGNED_PURGE_RESUME_SECONDS if replayed else 0,
         )
         return replace(receipt, state="acknowledged") if complete else receipt
 
@@ -4544,11 +4546,19 @@ class SyncV2Service:
                 relayed = canonical.current_signed_purge_barrier(
                     barrier.profile_id, purge_generation=barrier.purge_generation,
                 )
-                if relayed is not None and relayed.server_cursor is not None:
+                # A cursor alone is not enough: the relay may still have to apply the barrier it staged.
+                # An attempt that cannot succeed must not hold the claim a concurrent one needs.
+                if (
+                    relayed is not None
+                    and relayed.server_cursor is not None
+                    and self.store.db._signed_personal_context_purge_ready(
+                        user_id=user_id, dataset_id=dataset_id, barrier=relayed,
+                    )
+                ):
                     break
                 # No device can acknowledge a barrier that is not out yet, so stop for any active one.
                 if not relay_seconds or self.store.db._signed_personal_context_purge_waits_for_device(
-                    user_id=user_id, dataset_id=dataset_id, barrier=barrier,
+                    user_id=user_id, dataset_id=dataset_id, barrier=relayed or barrier,
                 ):
                     return False
                 continuation = recovery.relay.continuation if recovery.relay is not None else "unavailable"
@@ -4557,14 +4567,9 @@ class SyncV2Service:
                         "Signed Personal Context purge barrier is not relayed yet"
                     )
                     raise SyncStoreError("personal_context_purge_retention_pending")
-                sleep(0.01)  # Another request may briefly own the relay lease.
+                sleep(0.1)  # Another request may own the relay lease; do not compete with it.
                 # On a slow host a short pass can end before its first row, and repeating it never progresses.
                 pass_ns = max(deadline - monotonic_ns(), _RECOVERY_PASS_NS)
-            # An attempt that cannot succeed must not hold the claim a concurrent one needs.
-            if not self.store.db._signed_personal_context_purge_ready(
-                user_id=user_id, dataset_id=dataset_id, barrier=relayed,
-            ):
-                return False
         return self._finish_signed_personal_context_purge(
             canonical=canonical, user_id=user_id, dataset_id=dataset_id, barrier=relayed,
             identity=identity, signature_digest=signature_digest,

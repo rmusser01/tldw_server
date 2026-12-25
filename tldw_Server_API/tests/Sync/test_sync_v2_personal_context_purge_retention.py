@@ -7,6 +7,7 @@ import hashlib
 import json
 import sqlite3
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
@@ -35,6 +36,7 @@ from tldw_Server_API.app.core.DB_Management.Personalization_DB import (
 )
 from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
 from tldw_Server_API.app.core.exceptions import PersonalContextError, ProfileUnsupportedOperationError
+from tldw_Server_API.app.core.Personalization import personal_context_publication as publication_module
 from tldw_Server_API.app.core.Personalization.personal_context_crypto import (
     EnvelopeAuthenticationError,
 )
@@ -2599,8 +2601,9 @@ def test_revocation_finishes_a_purge_behind_a_long_publication_history(
     assert purge.fence_released()
 
 
-def test_revocation_finishes_a_purge_when_each_relay_step_is_slow(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("trigger", ["revocation", "replay"])
+def test_signed_purge_finishes_when_each_relay_step_is_slow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trigger: str,
 ) -> None:
     """On an overloaded host a 100 ms pass ends before its first row, so repeating it never progresses."""
 
@@ -2619,10 +2622,77 @@ def test_revocation_finishes_a_purge_when_each_relay_step_is_slow(
     runtime.service.revoke_device(user_id="user-a", device_id="second")
     assert purge.history_is_readable()
 
-    runtime.service.revoke_device(user_id="user-a", device_id="signer")
+    if trigger == "revocation":
+        runtime.service.revoke_device(user_id="user-a", device_id="signer")
+    else:
+        runtime.store.revoke_device(user_id="user-a", device_id="signer")
+        assert purge.submit().state == "acknowledged"
 
     assert not purge.history_is_readable()
     assert purge.fence_released()
+
+
+def test_revocation_retries_a_barrier_that_was_staged_but_not_applied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    purge = _SignedPurge(tmp_path, monkeypatch, devices=("signer",))
+    runtime = purge.runtime
+    monkeypatch.setattr(sync_service_module, "_SIGNED_PURGE_RESUME_SECONDS", 60)
+    relay = runtime.service.personal_context_relay
+    finalize = relay.finalize_authority
+    failures = 1_000
+
+    def fail_the_barrier(row: object, *args: object) -> object:
+        nonlocal failures
+        if row.role == "purge_barrier" and failures:
+            failures -= 1
+            raise RuntimeError("synthetic finalize failure")
+        return finalize(row, *args)
+
+    monkeypatch.setattr(relay, "finalize_authority", fail_the_barrier)
+    assert purge.submit().state == "barrier_pending"
+    failures = 1
+
+    runtime.service.revoke_device(user_id="user-a", device_id="signer")
+
+    assert failures == 0
+    assert not purge.history_is_readable()
+    assert purge.fence_released()
+
+
+def test_retiring_old_rows_keeps_the_relay_lease_alive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A slow run of old rows may outlast the one-second lease it started with."""
+
+    purge = _SignedPurge(tmp_path, monkeypatch, devices=("signer",))
+    runtime = purge.runtime
+    with monkeypatch.context() as scoped:
+        scoped.setattr(
+            runtime.service, "_coordinate_personal_context_recovery",
+            lambda **_kwargs: SimpleNamespace(relay=None),
+        )
+        assert purge.submit().state == "barrier_pending"
+    retire = runtime.publications.retire_terminal_stage_identity
+    now = time.time_ns()
+    retired = 0
+
+    def retire_slowly(*args: object, **kwargs: object) -> None:
+        nonlocal now, retired
+        now += 600_000_000
+        retire(*args, **kwargs)
+        retired += 1
+
+    monkeypatch.setattr(publication_module, "time", SimpleNamespace(time_ns=lambda: now))
+    monkeypatch.setattr(runtime.publications, "retire_terminal_stage_identity", retire_slowly)
+
+    result = runtime.service.personal_context_relay.relay_profile(
+        user_id="user-a", profile_id=purge.manifest.profile_id, dataset_id="dataset-a",
+        after_server_cursor=None, wall_time_ms=60_000,
+    )
+
+    assert retired > 1
+    assert result.continuation == "complete"
 
 
 @pytest.mark.parametrize("trigger", ["acknowledgment", "replay", "confirmation"])
