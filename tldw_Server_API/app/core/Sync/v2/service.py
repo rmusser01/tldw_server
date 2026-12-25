@@ -212,6 +212,7 @@ if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.Personal_Context_Repository import (
         PurgeRequestIdentity,
         PurgeRequestReceipt,
+        SignedPurgeBarrierState,
     )
     from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncRetentionDevice
     from tldw_Server_API.app.core.Personalization.personal_context_publication import (
@@ -220,6 +221,7 @@ if TYPE_CHECKING:
         PersonalContextPublicationRelayStore,
         PublicationSourceRow,
     )
+    from tldw_Server_API.app.core.Personalization.personal_context_service import PersonalContextService
     from tldw_Server_API.app.core.Sync_Contracts.native_note_edits import NativeNoteProduct
 
 from .store import PersonalContextAuthorityScan, SyncRetentionAcknowledgments, SyncV2Store
@@ -1441,7 +1443,7 @@ class SyncV2Service:
         notes_attachment_bootstrapper: object | None = None,
         notes_task_bootstrapper: object | None = None,
         notes_task_activity_bootstrapper: object | None = None,
-        personal_context_service_resolver: Callable[[str], object] | None = None,
+        personal_context_service_resolver: Callable[[str], PersonalContextService] | None = None,
         personal_context_key_wrapper: Callable[..., str] | None = None,
         personal_context_key_fingerprint: Callable[..., str] | None = None,
         personal_context_authority_id: str = "tldw-server",
@@ -3310,14 +3312,25 @@ class SyncV2Service:
         reason: str | None = None,
         revoke_key_records: bool = False,
     ) -> SyncDevice:
-        """Revoke a device from future sync operations."""
+        """Revoke a device from future sync operations.
 
-        return self.store.revoke_device(
+        A signed Personal Context purge waits for every active device, so revoking
+        the last one that owes an acknowledgment also finishes that purge.
+        """
+
+        device = self.store.revoke_device(
             user_id=user_id,
             device_id=device_id,
             reason=reason,
             revoke_key_records=revoke_key_records,
         )
+        try:
+            self.resume_signed_personal_context_purge(user_id=user_id)
+        except Exception as exc:  # noqa: BLE001 - revocation is committed; the purge stays resumable.
+            logger.bind(error_type=type(exc).__name__).warning(
+                "Signed Personal Context purge could not resume after device revocation"
+            )
+        return device
 
     def pause_device(self, *, user_id: str, device_id: str) -> SyncDevice:
         """Pause a device so it cannot perform device-scoped sync calls."""
@@ -3426,22 +3439,11 @@ class SyncV2Service:
                     user_id=user_id, dataset_id=dataset_id, barrier=signed,
                 )
             ):
-                from tldw_Server_API.app.core.exceptions import PersonalContextError
-
-                try:
-                    result = canonical.finish_signed_purge_cleanup(
-                        None, verified_signature_digest=None, barrier=signed,
-                        user_id=user_id, dataset_id=dataset_id,
-                        store=self.store, database=self.store.db,
-                        cleanup=self.shred_authorized_personal_context_history,
-                    )
-                except (PermissionError, PersonalContextError) as exc:
-                    raise SyncStoreError("personal_context_purge_retention_pending") from exc
+                result = self._finish_signed_personal_context_purge(
+                    canonical=canonical, user_id=user_id, dataset_id=dataset_id, barrier=signed,
+                )
                 if result.state != "acknowledged":
                     raise SyncStoreError("personal_context_purge_retention_pending")
-                self.store.db._release_completed_signed_personal_context_fence(
-                    user_id=user_id, dataset_id=dataset_id, barrier=signed,
-                )
             return SyncDeviceAcknowledgmentSummary(
                 dataset_id=dataset_id,
                 device_id=device_id,
@@ -4398,9 +4400,10 @@ class SyncV2Service:
             device = self._require_registered_device(user_id, identity.device_id)
             if dataset.archived_at is not None:
                 raise SyncStoreError("personal_context_purge_dataset_invalid")
+            if state.get("purge_generation") != identity.expected_purge_generation:
+                raise SyncStoreError("personal_context_purge_generation_stale")
             if (
                 state.get("link_state") != "complete"
-                or state.get("purge_generation") != identity.expected_purge_generation
                 or not self.store.has_personal_context_link_receipt(
                     user_id=user_id, dataset_id=dataset.dataset_id, device_id=device.device_id,
                     profile_id=profile_id, integrity_key_id=state["integrity_key_id"],
@@ -4432,7 +4435,10 @@ class SyncV2Service:
             except PurgeIdentityConflictError as exc:
                 raise SyncIdempotencyConflictError("personal_context_purge_identity_conflict") from exc
             except (ProfileConflictError, ProfileUnsupportedOperationError) as exc:
-                if str(exc) == "personal_context_purge_reconfirmation_required":
+                if str(exc) in {
+                    "personal_context_purge_reconfirmation_required",
+                    "personal_context_purge_relay_active",
+                }:
                     raise SyncStoreError(str(exc)) from exc
                 raise SyncStoreError("personal_context_purge_generation_stale") from exc
         else:
@@ -4449,39 +4455,109 @@ class SyncV2Service:
             or signed.envelope_id != receipt.barrier_envelope_id
         ):
             raise SyncStoreError("personal_context_purge_barrier_unavailable")
-        if signed.cleanup_completed:
-            self.store.db._release_completed_signed_personal_context_fence(
-                user_id=user_id, dataset_id=dataset.dataset_id, barrier=signed,
-            )
-            return replace(receipt, state="acknowledged")
-        self.store.db._fence_signed_personal_context_purge(
-            user_id=user_id, dataset_id=dataset.dataset_id,
+        complete = self._advance_signed_personal_context_purge(
+            canonical=canonical, user_id=user_id, dataset=dataset,
             integrity_key_id=state["integrity_key_id"], barrier=signed,
+            identity=identity, signature_digest=signature_digest,
+        )
+        return replace(receipt, state="acknowledged") if complete else receipt
+
+    def _advance_signed_personal_context_purge(
+        self,
+        *,
+        canonical: PersonalContextService,
+        user_id: str,
+        dataset: SyncDataset,
+        integrity_key_id: str,
+        barrier: SignedPurgeBarrierState,
+        identity: PurgeRequestIdentity | None = None,
+        signature_digest: str | None = None,
+    ) -> bool:
+        """Move one committed signed purge as far as its acknowledgments allow."""
+
+        dataset_id = dataset.dataset_id
+        if barrier.cleanup_completed:
+            self.store.db._release_completed_signed_personal_context_fence(
+                user_id=user_id, dataset_id=dataset_id, barrier=barrier,
+            )
+            return True
+        self.store.db._fence_signed_personal_context_purge(
+            user_id=user_id, dataset_id=dataset_id, integrity_key_id=integrity_key_id, barrier=barrier,
         )
         self._coordinate_personal_context_recovery(
             dataset=dataset, user_id=user_id, after_server_cursor=None, enabled=True,
         )
-        signed = canonical.current_signed_purge_barrier(
-            profile_id, purge_generation=receipt.purge_generation
+        relayed = canonical.current_signed_purge_barrier(
+            barrier.profile_id, purge_generation=barrier.purge_generation,
         )
-        if signed is None or signed.server_cursor is None:
-            return receipt
+        if relayed is None or relayed.server_cursor is None:
+            return False
+        return self._finish_signed_personal_context_purge(
+            canonical=canonical, user_id=user_id, dataset_id=dataset_id, barrier=relayed,
+            identity=identity, signature_digest=signature_digest,
+        ).state == "acknowledged"
+
+    def _finish_signed_personal_context_purge(
+        self,
+        *,
+        canonical: PersonalContextService,
+        user_id: str,
+        dataset_id: str,
+        barrier: SignedPurgeBarrierState,
+        identity: PurgeRequestIdentity | None = None,
+        signature_digest: str | None = None,
+    ) -> PurgeRequestReceipt:
+        """Run the ACK-gated cleanup; every storage failure stays durable and retryable."""
+
         from tldw_Server_API.app.core.exceptions import PersonalContextError
 
         try:
             result = canonical.finish_signed_purge_cleanup(
-                identity, verified_signature_digest=signature_digest, barrier=signed,
-                user_id=user_id, dataset_id=dataset.dataset_id,
+                identity, verified_signature_digest=signature_digest, barrier=barrier,
+                user_id=user_id, dataset_id=dataset_id,
                 store=self.store, database=self.store.db,
                 cleanup=self.shred_authorized_personal_context_history,
             )
-        except (PermissionError, PersonalContextError) as exc:
+        except (PermissionError, PersonalContextError, SyncStoreError) as exc:
             raise SyncStoreError("personal_context_purge_retention_pending") from exc
         if result.state == "acknowledged":
             self.store.db._release_completed_signed_personal_context_fence(
-                user_id=user_id, dataset_id=dataset.dataset_id, barrier=signed,
+                user_id=user_id, dataset_id=dataset_id, barrier=barrier,
             )
         return result
+
+    def resume_signed_personal_context_purge(self, *, user_id: str) -> bool:
+        """Finish the owner's committed signed purge if no active device still owes its ACK.
+
+        Returns:
+            True when the current signed purge is complete, False when none exists
+            or it must stay pending.
+        """
+
+        for dataset in self.store.list_datasets_for_user(user_id, include_archived=True):
+            state = dataset.metadata.get("personal_context")
+            if not isinstance(state, Mapping) or not isinstance(state.get("integrity_key_id"), str):
+                continue
+            canonical = self._personal_context_service_for_user(user_id)
+            manifest = canonical.get_manifest()
+            if state.get("profile_id") != manifest.profile_id or manifest.purge_generation < 1:
+                continue
+            signed = canonical.current_signed_purge_barrier(
+                manifest.profile_id, purge_generation=manifest.purge_generation,
+            )
+            if signed is None or signed.initiating_dataset_id != dataset.dataset_id:
+                continue
+            try:
+                return self._advance_signed_personal_context_purge(
+                    canonical=canonical, user_id=user_id, dataset=dataset,
+                    integrity_key_id=state["integrity_key_id"], barrier=signed,
+                )
+            except SyncStoreError as exc:
+                logger.bind(error_type=type(exc).__name__).warning(
+                    "Signed Personal Context purge cleanup is still pending"
+                )
+                return False
+        return False
 
     def _signed_purge_replica_fingerprint(self, device: SyncDevice) -> str:
         from .personal_context_purge_signature import purge_signing_key_fingerprint
@@ -11762,7 +11838,7 @@ class SyncV2Service:
             notes_attachment_bootstrapper=self.notes_attachment_bootstrapper,
         )
 
-    def _personal_context_service_for_user(self, user_id: str) -> object:
+    def _personal_context_service_for_user(self, user_id: str) -> PersonalContextService:
         """Resolve the canonical Personal Context service after Sync auth checks."""
 
         resolver = self.personal_context_service_resolver

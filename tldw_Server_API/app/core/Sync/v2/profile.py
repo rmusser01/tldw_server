@@ -606,8 +606,9 @@ class SyncV2ProfileManager:
                     )
                     if purge_generation > 0 else None
                 )
-                pending_purge = signed is not None and not signed.cleanup_completed
-                if pending_purge:
+                pending_purge = False
+                if signed is not None and not signed.cleanup_completed:
+                    pending_purge = True
                     if signed.initiating_dataset_id != dataset.dataset_id:
                         raise PersonalContextBootstrapError("personal_context_purge_acknowledgment_required")
                     bootstrap_store._fence_signed_personal_context_purge(
@@ -617,7 +618,6 @@ class SyncV2ProfileManager:
                 else:
                     if (
                         signed is not None
-                        and signed.cleanup_completed
                         and signed.initiating_dataset_id == dataset.dataset_id
                     ):
                         bootstrap_store._release_completed_signed_personal_context_fence(

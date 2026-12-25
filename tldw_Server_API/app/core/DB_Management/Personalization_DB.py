@@ -355,9 +355,8 @@ CREATE TABLE IF NOT EXISTS personal_context_purge_requests (
     UNIQUE (profile_id, idempotency_digest),
     UNIQUE (profile_id, purge_generation),
     CHECK ((cleanup_owner_token IS NULL) = (cleanup_claim_expires_at_ns IS NULL)),
-    CHECK (cleanup_completed_at IS NULL OR cleanup_owner_token IS NULL),
-    FOREIGN KEY (profile_id, barrier_envelope_id)
-        REFERENCES personal_context_publication_rows(profile_id, deterministic_envelope_id)
+    -- No foreign key to the barrier publication: the relay retires that row after a later purge.
+    CHECK (cleanup_completed_at IS NULL OR cleanup_owner_token IS NULL)
 );
 
 CREATE TABLE IF NOT EXISTS personal_context_ingress_receipts (

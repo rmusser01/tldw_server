@@ -38,7 +38,7 @@ def purge_ack_signature_message(
 ) -> bytes:
     """Return the exact, domain-separated acknowledgment bytes for this barrier."""
 
-    return _ACK_MESSAGE_PREFIX + canonical_json_bytes({
+    body: bytes = canonical_json_bytes({
         "dataset_id": dataset_id,
         "device_id": device_id,
         "client_envelope_id": client_envelope_id,
@@ -46,6 +46,7 @@ def purge_ack_signature_message(
         "idempotency_key": idempotency_key,
         "applied_at": applied_at,
     })
+    return _ACK_MESSAGE_PREFIX + body
 
 
 def purge_signing_key_fingerprint(public_key_pem: str) -> str:

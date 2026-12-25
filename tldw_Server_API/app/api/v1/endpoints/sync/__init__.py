@@ -355,12 +355,22 @@ def _safe_sync_v2_http_error(exc: Exception, **context: object) -> HTTPException
             return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail={"code": lowered})
         if lowered in {
             "personal_context_purge_barrier_unavailable",
+            "personal_context_purge_relay_active",
             "personal_context_purge_retention_pending",
         }:
             return HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail={"code": lowered, "retryable": True},
             )
+        purge_refusals = {
+            "personal context purge acknowledgment does not match a barrier": (409, "personal_context_purge_ack_mismatch"),
+            "personal context purge acknowledgment identity changed": (409, "personal_context_purge_ack_identity_changed"),
+            "personal context purge requires an isolated acknowledgment": (400, "personal_context_purge_ack_not_isolated"),
+            "personal_context_purge_backend_unsupported": (409, "personal_context_purge_backend_unsupported"),
+        }
+        if lowered in purge_refusals:
+            status_code, code = purge_refusals[lowered]
+            return HTTPException(status_code=status_code, detail={"code": code})
         if lowered in {
             "personal_context_ongoing_sync_unavailable",
             "personal_context_purge_acknowledgment_required",
@@ -2164,6 +2174,7 @@ def _require_ascii_purge_signature(payload: Any) -> Any:
     responses={
         403: {"description": "Device authorization or signature verification failed."},
         409: {"description": "Purge lineage is stale or the signed request identity conflicts."},
+        503: {"description": "Relay or retention cleanup is busy; retry the exact request."},
     },
     dependencies=[Depends(check_rate_limit)],
 )

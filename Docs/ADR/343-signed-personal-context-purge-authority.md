@@ -46,6 +46,14 @@ upgraded or revoked before accepting a new signed request. The exact purge
 control ACK may resume the already authorized request; an ordinary
 receipt, pull or ACK does not confer erase authority.
 Existing confirmed server deletion keeps its current cleanup behavior.
+
+A linked device that stays offline without being revoked therefore keeps the
+old encrypted Sync history on the server indefinitely; there is no timeout.
+Revoking the last device that still owes an acknowledgment finishes the
+cleanup. If that attempt is interrupted, the owner's typed confirmation on the
+confirmed deletion endpoint, or an exact retry of the signed request, resumes
+it. Neither can bypass an active device's missing acknowledgment.
+
 Ordinary ongoing Personal Context Sync remains v0.
 
 Signed cleanup currently qualifies one retained Sync binding, including a

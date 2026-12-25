@@ -93,7 +93,17 @@ def personal_context_service_for_user(
             after_server_cursor=None,
         )
 
+    def resume_signed_purge() -> bool:
+        """Let the owner's typed confirmation finish a signed purge no device still blocks."""
+
+        from tldw_Server_API.app.core.Sync.v2.factory import sync_v2_service_for_user
+
+        return sync_v2_service_for_user(str(user_id)).resume_signed_personal_context_purge(
+            user_id=str(user_id)
+        )
+
     service.set_after_commit_purge_cleanup(purge_cleanup_after_commit)
+    service.set_signed_purge_resume(resume_signed_purge)
     service.set_after_commit_relay(relay_after_commit)
     return service
 

@@ -8122,7 +8122,8 @@ class SyncDatabase:
         fence = state.get("signed_purge_fence") if isinstance(state, dict) else None
         authority = envelope.routing_metadata.get("personal_context_authority")
         return (
-            isinstance(fence, dict)
+            isinstance(state, dict)
+            and isinstance(fence, dict)
             and fence.get("barrier_envelope_id") == envelope.client_envelope_id
             and state.get("profile_id") == envelope.object_id
             and state.get("purge_generation") == envelope.routing_metadata.get("purge_generation")
@@ -10058,7 +10059,7 @@ class SyncDatabase:
 
     def _require_signed_personal_context_purge_backend(self) -> None:
         if self.backend_type != BackendType.SQLITE:
-            raise SyncStoreError("Personal Context cleanup needs a reviewed backend retention policy")
+            raise SyncStoreError("personal_context_purge_backend_unsupported")
 
     @staticmethod
     def _require_single_signed_purge_binding(

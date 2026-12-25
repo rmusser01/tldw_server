@@ -154,6 +154,7 @@ class PersonalContextService:
         self._workspace_access = workspace_access or (lambda _workspace_id: False)
         self._after_commit_relay = after_commit_relay
         self._after_commit_purge_cleanup = after_commit_purge_cleanup
+        self._resume_signed_purge: Callable[[], bool] | None = None
 
     def set_after_commit_relay(self, callback: Callable[[str], None] | None) -> None:
         """Install the best-effort relay hook after authenticated wiring exists."""
@@ -167,6 +168,11 @@ class PersonalContextService:
         """Install the direct-purge-only cleanup worker after authenticated wiring."""
 
         self._after_commit_purge_cleanup = callback
+
+    def set_signed_purge_resume(self, callback: Callable[[], bool] | None) -> None:
+        """Install the Sync hook that finishes an already signed purge when it is allowed to."""
+
+        self._resume_signed_purge = callback
 
     def _run_direct_purge_cleanup(
         self,
@@ -1538,6 +1544,18 @@ class PersonalContextService:
         if confirmation != "DELETE EVERYWHERE":
             raise ValueError("confirmation must be exactly 'DELETE EVERYWHERE'")
         manifest = self._manifest()
+        no_content = not self._repository.list_scopes(manifest.profile_id, limit=1)
+        if (
+            no_content
+            and manifest.purge_generation in (expected_purge_generation, expected_purge_generation + 1)
+            and self._repository.current_signed_purge_barrier(
+                manifest.profile_id, purge_generation=manifest.purge_generation,
+            ) is not None
+        ):
+            # A signed purge already advanced the barrier; confirming again only resumes it.
+            if self._resume_signed_purge is not None and self._resume_signed_purge():
+                return manifest
+            raise ProfileUnsupportedOperationError("profile_purge_pending")
         if manifest.purge_generation != expected_purge_generation:
             existing_intent = self._repository.direct_purge_cleanup(
                 manifest.profile_id,
@@ -1555,7 +1573,7 @@ class PersonalContextService:
                 self._relay_after_commit(manifest.profile_id)
                 return manifest
             raise ProfileConflictError("Personal context purge generation changed")
-        if not self._repository.list_scopes(manifest.profile_id, limit=1):
+        if no_content:
             raise ProfileUnsupportedOperationError("profile_purge_pending")
         next_manifest = self._next_manifest(manifest)
         barrier = ProfileManifest.model_validate(

@@ -99,7 +99,8 @@ class PurgeRequestIdentity:
     def canonical_bytes(self) -> bytes:
         """Serialize the version-one signature fields in canonical order."""
 
-        return canonical_json_bytes(asdict(self))
+        body: bytes = canonical_json_bytes(asdict(self))
+        return body
 
 
 @dataclass(frozen=True, slots=True)
@@ -3655,7 +3656,7 @@ class PersonalContextRepository:
         ).fetchall()
         if not rows:
             return None
-        row = rows[0]
+        row: sqlite3.Row = rows[0]
         if (
             len(rows) != 1
             or row["dataset_id"] != identity.dataset_id
@@ -3782,7 +3783,7 @@ class PersonalContextRepository:
                 (manifest.profile_id, time.time_ns()),
             ).fetchone()
             if lease is not None:
-                raise ConcurrentProfileUpdateError("Personal context relay is active")
+                raise ConcurrentProfileUpdateError("personal_context_purge_relay_active")
             keys = self._keys.load(manifest.profile_id, connection=connection)
             if request_identity is None:
                 _, current = self._read_manifest_for_update(
