@@ -693,7 +693,9 @@ class TestRunner:
         if expected is None:
             expected = test_case.get("expected_outputs") or {}
         fields = expected if isinstance(expected, dict) else {}
-        inputs = test_case.get("inputs") or result.get("inputs") or {}
+        inputs = result.get("inputs")
+        if inputs is None:
+            inputs = test_case.get("inputs") or {}
         runner_hint = fields.get("runner") or fields.get("_runner") or inputs.get("runner") or inputs.get("_runner")
 
         eval_res = None

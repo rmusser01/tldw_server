@@ -838,7 +838,7 @@ async def run_evaluation_async(
 
             prompt_id = record.get("prompt_id")
             # The repository decodes SQLite JSON text once; psycopg returns native JSONB.
-            test_case_ids = stored_case_ids(record.get("test_case_ids"))
+            test_case_ids = stored_case_ids(record.get("test_case_ids"), require_unique=True)
             configs = record.get("model_configs")
             if isinstance(configs, dict):
                 configs = [configs]

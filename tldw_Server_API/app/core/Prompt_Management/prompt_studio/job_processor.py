@@ -466,6 +466,22 @@ class JobProcessor:
         evaluation = self.db.get_evaluation(evaluation_id)
         if not evaluation:
             raise _StaleEvaluationJob(f"Evaluation {evaluation_id} not found")
+        if queued_project is not None and queued_project != self._positive_id(
+            evaluation.get("project_id"), label="project"
+        ):
+            raise _StaleEvaluationJob("Queued project does not match the persisted evaluation project")
+        if queued_prompt is not None and queued_prompt != self._positive_id(
+            evaluation.get("prompt_id"), label="prompt"
+        ):
+            raise _StaleEvaluationJob("Queued prompt does not match the persisted evaluation prompt")
+        if queued_cases is not None and queued_cases != self._positive_id_list(
+            evaluation.get("test_case_ids"), label="test case"
+        ):
+            raise _StaleEvaluationJob("Queued test case snapshot does not match the persisted evaluation")
+        if queued_models is not None and queued_models != self._model_config_list(
+            evaluation.get("model_configs"), label="model config"
+        ):
+            raise _StaleEvaluationJob("Queued model config snapshot does not match the persisted evaluation")
         if evaluation.get("status") in {"completed", "cancelled"}:
             return {
                 "evaluation_id": evaluation_id,
