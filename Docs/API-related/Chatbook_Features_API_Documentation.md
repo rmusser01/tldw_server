@@ -577,6 +577,8 @@ Creates structured documents from conversations. Supports multiple document type
 #### 1. Generate Document
 POST `/api/v1/chat/documents/generate`
 
+Both document generation endpoints accept a nonempty conversation ID string (including a UUID) or a positive JSON integer. Strings keep their spelling after surrounding whitespace is trimmed. Send numeric IDs as integers or quoted strings. Boolean and floating-point values, including `1.0`, return HTTP 422. Bulk generation validates every ID before creating any jobs.
+
 Request body (GenerateDocumentRequest):
 ```json
 {
@@ -592,6 +594,8 @@ Request body (GenerateDocumentRequest):
 }
 ```
 
+A synchronous response identifies the row saved by that request, including its provider, model and creation time. Document history lists newer timestamps first and breaks ties by descending document ID.
+
 Response (synchronous):
 ```json
 {
@@ -606,6 +610,10 @@ Response (synchronous):
   "created_at": "2024-01-01T00:00:00Z"
 }
 ```
+
+With `"stream": true`, the response uses server-sent events. Each text event carries one assistant text fragment. Clients should join consecutive fragments in order. Leading spaces and trailing newlines are part of the document. Role, usage and provider completion frames do not contribute text.
+
+A nonblank document appears in conversation history after upstream completion and a successful save. Empty output, a disconnect before completion, and an unsuccessful generation leave history unchanged. A provider refusal emits `llm_policy_refused`. Hitting the output token limit emits `provider_output_limit`, and a finish that still requires a tool result emits `document_incomplete`. A failed save emits `storage_error`. Unified streaming closes with `[DONE]`, including after an error. Classic streaming forwards the explicit completion marker on success and otherwise closes at the end of the iterator or on error.
 
 Response (asynchronous):
 ```json
@@ -624,6 +632,8 @@ GET `/api/v1/chat/documents/{document_id}`
 
 #### 3. List Documents
 GET `/api/v1/chat/documents`
+
+List and detail responses return an empty `metadata` object for historical documents whose metadata cannot be decoded as a JSON object. Their content and other fields remain available. A successful read with no matches returns an empty list, and a missing document or generation job returns HTTP 404. A database failure returns a server error.
 
 #### 4. Delete Document
 DELETE `/api/v1/chat/documents/{document_id}`
@@ -705,6 +715,8 @@ GET `/api/v1/chat/documents/prompts/{document_type}`
 
 #### 10. Get Statistics
 GET `/api/v1/chat/documents/statistics`
+
+Statistics cover all generated documents in the user's database. The response includes counts by type and provider, mean recorded generation time, total tokens when positive, the latest creation time, and the most frequently used model. Tied models are ordered by ascending model name. An empty database returns zero documents, empty count maps, a zero mean, and null values for tokens, timestamp, and model.
 
 ---
 

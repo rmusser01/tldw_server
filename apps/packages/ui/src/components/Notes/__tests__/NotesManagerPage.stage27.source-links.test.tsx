@@ -200,6 +200,8 @@ const configureCommonRequests = (neighborsPayload: Record<string, any>) => {
 
 describe("NotesManagerPage stage 27 source link surfacing", () => {
   beforeEach(() => {
+    // These tests read the Inspector: start with it open, as a user who opened it once (R2-WRI-04).
+    localStorage.setItem("notes-inspector-open", "true")
     vi.clearAllMocks()
     authority.scope = "alice-notes"
     authority.online = true
@@ -294,7 +296,8 @@ describe("NotesManagerPage stage 27 source link surfacing", () => {
     authority.scope = "bob-notes"
     view.rerenderPage()
     await act(async () => { resolveGraph({ nodes: [{ id: "source:web:private", type: "source", label: "Private source" }], edges: [] }) })
-    await waitFor(() => expect(view.queryClient.getQueryData(["note-graph-neighbors", "alice-notes", "note-source-1", 0])).toBeNull())
+    // The authority change aborts the request, so the late response is never stored.
+    await waitFor(() => expect(view.queryClient.getQueryData(["note-graph-neighbors", "alice-notes", "note-source-1", 0])).toBeUndefined())
     expect(screen.queryByText("Private source")).toBeNull()
     fireEvent.click(await screen.findByTestId("notes-open-button-note-source-1"))
     await screen.findByDisplayValue("Source note")

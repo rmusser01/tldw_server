@@ -2,16 +2,19 @@
 
 import React from "react"
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest"
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { fireEvent, screen, waitFor, within } from "@testing-library/react"
+import { render } from "@/components/Option/Watchlists/shared/__tests__/render-with-watchlists-query"
 import { ItemsTab } from "../ItemsTab/ItemsTab"
 import { useWatchlistsStore } from "@/store/watchlists"
 
 const serviceMocks = vi.hoisted(() => ({
   createWatchlistOutput: vi.fn(),
   fetchScrapedItemSmartCounts: vi.fn(),
+  fetchWatchlistGroups: vi.fn(),
   fetchWatchlistSources: vi.fn(),
   fetchWatchlistRuns: vi.fn(),
   fetchScrapedItems: vi.fn(),
+  saveWatchlistItemToReadingList: vi.fn(),
   updateScrapedItem: vi.fn()
 }))
 
@@ -65,7 +68,13 @@ vi.mock("react-i18next", () => ({
 vi.mock("antd", async () => {
   const actual = await vi.importActual<typeof import("antd")>("antd")
   const mockedModal = Object.assign(actual.Modal, {
-    confirm: (config: Record<string, unknown>) => uiMocks.modalConfirm(config)
+    confirm: (config: Record<string, unknown>) => uiMocks.modalConfirm(config),
+    useModal: () => [
+      {
+        confirm: (config: Record<string, unknown>) => uiMocks.modalConfirm(config)
+      },
+      null
+    ]
   })
   return {
     ...actual,
@@ -93,9 +102,12 @@ vi.mock("@/services/watchlists", () => ({
   createWatchlistOutput: (...args: unknown[]) => serviceMocks.createWatchlistOutput(...args),
   fetchScrapedItemSmartCounts: (...args: unknown[]) =>
     serviceMocks.fetchScrapedItemSmartCounts(...args),
+  fetchWatchlistGroups: (...args: unknown[]) => serviceMocks.fetchWatchlistGroups(...args),
   fetchWatchlistSources: (...args: unknown[]) => serviceMocks.fetchWatchlistSources(...args),
   fetchWatchlistRuns: (...args: unknown[]) => serviceMocks.fetchWatchlistRuns(...args),
   fetchScrapedItems: (...args: unknown[]) => serviceMocks.fetchScrapedItems(...args),
+  saveWatchlistItemToReadingList: (...args: unknown[]) =>
+    serviceMocks.saveWatchlistItemToReadingList(...args),
   updateScrapedItem: (...args: unknown[]) => serviceMocks.updateScrapedItem(...args)
 }))
 
@@ -146,11 +158,43 @@ const makeItems = () => [
     summary: null,
     content: null,
     tags: ["tech"],
-    status: "filtered",
+    status: "ingested",
     reviewed: true,
     queued_for_briefing: false,
     created_at: "2026-02-18T08:20:00Z",
     published_at: "2026-02-18T08:20:00Z"
+  },
+  {
+    id: 104,
+    run_id: 1,
+    job_id: 1,
+    source_id: 1,
+    url: "https://example.com/filtered-noise",
+    title: "Filtered Noise Item",
+    summary: "Should be excluded by default",
+    content: "Filtered out content",
+    tags: ["tech"],
+    status: "filtered",
+    reviewed: false,
+    queued_for_briefing: false,
+    created_at: "2026-02-18T08:25:00Z",
+    published_at: "2026-02-18T08:25:00Z"
+  },
+  {
+    id: 105,
+    run_id: 1,
+    job_id: 1,
+    source_id: 1,
+    url: "https://example.com/dup-noise",
+    title: "Duplicate Noise Item",
+    summary: "Duplicate summary",
+    content: "Duplicate content",
+    tags: ["tech"],
+    status: "duplicate",
+    reviewed: false,
+    queued_for_briefing: false,
+    created_at: "2026-02-18T08:26:00Z",
+    published_at: "2026-02-18T08:26:00Z"
   }
 ]
 
@@ -242,6 +286,18 @@ describe("ItemsTab chat handoff", () => {
       })
     }
 
+    serviceMocks.fetchWatchlistGroups.mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      size: 200,
+      has_more: false
+    })
+    serviceMocks.saveWatchlistItemToReadingList.mockResolvedValue({
+      id: 777,
+      url: "https://example.com/one",
+      title: "Item One"
+    })
     serviceMocks.fetchWatchlistSources.mockResolvedValue({
       items: [
         {
@@ -381,7 +437,13 @@ describe("ItemsTab chat handoff", () => {
     dispatchSpy.mockRestore()
   })
 
-  it("navigates to root on Chat click", async () => {
+  it("navigates to /chat with returnPath and strips HTML on Chat click", async () => {
+    setupFetchScrapedItemsMock([
+      {
+        ...makeItems()[0],
+        content: "<p>Hello <strong>analyst</strong></p><script>alert(1)</script>"
+      }
+    ])
     render(<ItemsTab />)
 
     await waitFor(() => {
@@ -394,8 +456,71 @@ describe("ItemsTab chat handoff", () => {
     fireEvent.click(chatButton)
 
     await waitFor(() => {
-      expect(navigationMocks.navigate).toHaveBeenCalledWith("/")
+      expect(navigationMocks.navigate).toHaveBeenCalledWith("/chat")
     })
+
+    const setSettingCall = settingsMocks.setSetting.mock.calls[0]
+    const payload = setSettingCall[1]
+    expect(payload.returnPath).toBe("/watchlists?tab=updates")
+    expect(payload.articles[0].content).toBe("Hello analyst")
+    expect(payload.articles[0].content).not.toContain("<p>")
+    expect(payload.articles[0].content).not.toContain("<script>")
+  })
+
+  it("enforces WATCHLIST_CHAT_CONTENT_WARN_THRESHOLD on single-item chat handoff", async () => {
+    setupFetchScrapedItemsMock([
+      {
+        ...makeItems()[0],
+        content: "x".repeat(85_000)
+      }
+    ])
+    render(<ItemsTab />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId("watchlists-item-row-101")).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByTestId("watchlists-item-chat-about"))
+
+    await waitFor(() => {
+      expect(uiMocks.modalConfirm).toHaveBeenCalled()
+    })
+    await waitFor(() => {
+      expect(navigationMocks.navigate).toHaveBeenCalledWith("/chat")
+    })
+  })
+
+  it("excludes filtered and duplicate noise items from the default readable stream", async () => {
+    render(<ItemsTab />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId("watchlists-item-row-101")).toBeInTheDocument()
+    })
+
+    expect(screen.queryByTestId("watchlists-item-row-104")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("watchlists-item-row-105")).not.toBeInTheDocument()
+  })
+
+  it("saves the selected article to Reading List and shows a confirmation toast", async () => {
+    render(<ItemsTab />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId("watchlists-item-row-101")).toBeInTheDocument()
+    })
+
+    const saveButton = screen.getByTestId("watchlists-item-save-reading-list")
+    fireEvent.click(saveButton)
+
+    await waitFor(() => {
+      expect(serviceMocks.saveWatchlistItemToReadingList).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 101,
+          url: "https://example.com/one",
+          title: "Item One"
+        })
+      )
+    })
+    expect(uiMocks.messageSuccess).toHaveBeenCalled()
   })
 
   it("shows Chat about selected with count when items are checked", async () => {

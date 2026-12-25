@@ -84,10 +84,24 @@ describe("ComposerStyleSettings", () => {
     expect(container.querySelector('[data-variant-option="v5"]')).toBeTruthy()
   })
 
-  it("renders description copy for each variant", () => {
+  // CC-11 (#3112): '@' mentions are browser tabs, which only the extension
+  // reads and only when tab mentions are on; the settings must not promise them.
+  it("does not promise @ mentions", () => {
     render(<ComposerStyleSettings />)
-    expect(screen.getByText(/cleaned-up take/i)).toBeTruthy()
-    expect(screen.getByText(/labelled field chips/i)).toBeTruthy()
-    expect(screen.getByText(/single line with a/i)).toBeTruthy()
+    const section = screen.getByTestId("composer-style-settings")
+    expect(section.textContent).not.toMatch(/@|mention/i)
+  })
+
+  it("uses shared typography for descriptions, help, and labels", () => {
+    render(<ComposerStyleSettings />)
+    expect(screen.getByText(/cleaned-up take/i)).toHaveClass("text-caption")
+    expect(screen.getByText(/labelled field chips/i)).toHaveClass("text-caption")
+    expect(screen.getByText(/single line with a/i)).toHaveClass("text-caption")
+    expect(screen.getByText(/^Experimental · equivalent to/)).toHaveClass(
+      "text-caption"
+    )
+    expect(screen.getByText(/Source chip \+ toggle pills/)).toHaveClass("text-caption")
+    expect(screen.getByText("V1", { exact: true })).toHaveClass("text-label")
+    expect(screen.getByTestId("composer-variant-active-badge")).toHaveClass("text-label")
   })
 })

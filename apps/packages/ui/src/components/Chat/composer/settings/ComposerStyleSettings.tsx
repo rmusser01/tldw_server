@@ -58,7 +58,9 @@ const VARIANTS: VariantOption[] = [
     highlights: [
       "240px brief panel with labelled fields",
       "Token meter with cost estimate",
-      "@ mentions + / slash commands inline",
+      // No "@ mentions": they are browser tabs, which only the extension
+      // reads, and only with tab mentions on (CC-11).
+      "/ slash commands inline",
     ],
   },
   {
@@ -98,8 +100,7 @@ export const ComposerStyleSettings: React.FC = () => {
         <p className="text-sm text-text-muted leading-relaxed">
           Pick a layout for the chat composer. Your selection applies to the
           main chat and the extension sidepanel; individual features
-          (slash commands, mentions, voice, attachments) work the same in
-          all three.
+          (slash commands, voice, attachments) work the same in all three.
         </p>
 
         <div className="mt-3 flex items-center gap-3 rounded-md border border-border/60 bg-surface2/40 px-3 py-2">
@@ -118,7 +119,7 @@ export const ComposerStyleSettings: React.FC = () => {
           </label>
           <span
             id="composer-enabled-hint"
-            className="text-[11px] text-text-subtle"
+            className="text-caption text-text-subtle"
           >
             Experimental · equivalent to{" "}
             <span className="font-mono text-primary">?nextgenComposer=1</span>
@@ -162,7 +163,7 @@ export const ComposerStyleSettings: React.FC = () => {
               <div className="flex items-baseline gap-2 mb-2">
                 <span
                   className={
-                    "font-mono text-[11px] tracking-wider " +
+                    "font-mono text-label tracking-wider " +
                     (selected ? "text-primary" : "text-text-subtle")
                   }
                 >
@@ -173,7 +174,7 @@ export const ComposerStyleSettings: React.FC = () => {
                 </span>
                 <span
                   className={
-                    "ml-auto font-mono text-[10px] uppercase tracking-wider " +
+                    "ml-auto font-mono text-label uppercase tracking-wider " +
                     (selected
                       ? "text-primary font-semibold"
                       : "text-text-subtle")
@@ -185,14 +186,14 @@ export const ComposerStyleSettings: React.FC = () => {
                   {selected ? "✓ Active" : opt.tag}
                 </span>
               </div>
-              <p className="text-xs text-text-muted leading-relaxed mb-2.5">
+              <p className="text-caption text-text-muted leading-relaxed mb-2.5">
                 {opt.description}
               </p>
               <ul className="flex flex-col gap-0.5">
                 {opt.highlights.map((h) => (
                   <li
                     key={h}
-                    className="font-mono text-[10px] text-text-subtle"
+                    className="font-mono text-caption text-text-subtle"
                   >
                     · {h}
                   </li>

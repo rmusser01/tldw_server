@@ -26,6 +26,8 @@ async def test_hf_loaded_model_cache_respects_configured_limit(monkeypatch, tmp_
         model_dir = models_dir / name
         model_dir.mkdir(parents=True)
         (model_dir / "config.json").write_text("{}", encoding="utf-8")
+        (model_dir / "tokenizer.json").write_text("{}")
+        (model_dir / "model.safetensors").write_bytes(b"fixture weights")
 
     cfg = HuggingFaceConfig(models_dir=models_dir, max_loaded_models=1)
     handler = HuggingFaceHandler(cfg, global_app_config={})

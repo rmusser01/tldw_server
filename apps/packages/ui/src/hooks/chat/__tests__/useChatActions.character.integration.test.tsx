@@ -946,10 +946,11 @@ describe("useChatActions character integration", () => {
   const configureActualAuthority = async (
     overrides: Record<string, unknown> = {}
   ) => {
+    // Quickstart sends requests to the WebUI origin and only uses a key saved for it.
     const config = {
-      serverUrl: "http://127.0.0.1:8000", authMode: "single-user",
+      serverUrl: window.location.origin, authMode: "single-user",
       apiKey: "synthetic-test-key", credentialSource: "manual",
-      apiKeyPersistence: "device", apiKeyServerOrigin: "http://127.0.0.1:8000",
+      apiKeyPersistence: "device", apiKeyServerOrigin: window.location.origin,
       ...overrides
     }
     actualAuthority.config = config

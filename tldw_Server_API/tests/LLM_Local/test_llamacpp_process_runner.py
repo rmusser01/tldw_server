@@ -267,7 +267,8 @@ async def test_failed_snapshot_restart_removes_only_unspawned_launch(tmp_path, m
 
 
 @requires_posix_snapshots
-async def test_failed_snapshot_cleanup_still_closes_startup_log(tmp_path, monkeypatch):
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_failed_snapshot_cleanup_still_closes_startup_log(tmp_path, monkeypatch, cancel):
     from tldw_Server_API.app.core.Local_LLM.llamacpp_snapshot_store import (
         SnapshotStorageUnavailableError,
         SnapshotStore,
@@ -279,20 +280,34 @@ async def test_failed_snapshot_cleanup_still_closes_startup_log(tmp_path, monkey
     monkeypatch.setattr(runner, "_is_port_free", lambda *args: True)
     root = tmp_path / "snapshots"
     handles = []
+    entered, release = asyncio.Event(), asyncio.Event()
 
     async def fail_spawn(*args, **kwargs):
         handles.append(kwargs["stdout"])
         root.rename(tmp_path / "original-snapshots")
         root.mkdir()
+        if cancel:
+            entered.set()
+            await release.wait()
         raise ServerError("injected spawn failure")
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fail_spawn)
     with SnapshotStore(root) as store:
         runner.snapshot_store = store
         enabled = profile("one").model_copy(update={"snapshots_enabled": True})
-        with pytest.raises(SnapshotStorageUnavailableError):
-            await runner.start(model, enabled)
+        if cancel:
+            task = asyncio.create_task(runner.start(model, enabled))
+            await asyncio.wait_for(entered.wait(), 2)
+            task.cancel("injected spawn cancellation")
+            release.set()
+            with pytest.raises(asyncio.CancelledError, match="injected spawn cancellation") as raised:
+                await task
+            assert isinstance(raised.value.__cause__, SnapshotStorageUnavailableError)
+        else:
+            with pytest.raises(SnapshotStorageUnavailableError):
+                await runner.start(model, enabled)
         assert handles[0].closed
+        assert runner.status().state != LlamaCppRuntimeState.STARTING
 
 
 @pytest.mark.parametrize("phase", ["directory", "fingerprint", "spawn", "readiness"])
@@ -361,9 +376,11 @@ async def test_snapshot_start_cancellation_keeps_only_child_owned_directory(tmp_
                 await task
             if phase in {"spawn", "readiness"}:
                 assert directories[0].exists()
-                assert runner.status().pid == child.pid
-                await runner.stop()
+                # Retain the generation directory and reaped child for supervisor cleanup.
+                assert runner.snapshot_process is child
+                assert runner.status().pid is None
                 assert child.returncode is not None
+                await runner.stop()
             else:
                 assert not directories[0].exists()
         finally:

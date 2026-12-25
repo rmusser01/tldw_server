@@ -4,34 +4,69 @@
 from __future__ import annotations
 
 import base64
+import re
 from typing import Any, BinaryIO
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from loguru import logger
 
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.schemas.document_figures import (
     DocumentFiguresResponse,
     Figure,
 )
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
-from tldw_Server_API.app.core.Storage import get_storage_backend
 from tldw_Server_API.app.core.Storage.storage_interface import StorageError
+from tldw_Server_API.app.services.media_pdf_original import MAX_PDF_FILE_SIZE as MAX_FIGURES_FILE_SIZE
+from tldw_Server_API.app.services.media_pdf_original import (
+    OriginalLookupError,
+    OriginalTooLarge,
+    load_pdf_original,
+)
+from tldw_Server_API.app.services.media_pdf_original import pymupdf_available as _check_pymupdf_available
 
 router = APIRouter(tags=["Document Workspace"])
 
-# Maximum file size for figure extraction (500 MB)
-MAX_FIGURES_FILE_SIZE = 500 * 1024 * 1024
+
+_CAPTION_PATTERN = re.compile(r"^\s*(?:fig(?:ure)?\.?|table|chart|diagram|plate)\s*[0-9A-Za-z.\-]*\s*[:.\-–—]?\s*.+", re.IGNORECASE)
 
 
-def _check_pymupdf_available() -> bool:
-    """Check if PyMuPDF is available for import."""
-    try:
-        import pymupdf  # noqa: F401
-
-        return True
-    except ImportError:
-        return False
+def _find_nearest_caption(
+    img_rect: Any,
+    text_blocks: list[tuple[Any, ...]],
+) -> str | None:
+    """Find the closest caption-like text block immediately below or above an image rect."""
+    if not text_blocks:
+        return None
+    best_caption: str | None = None
+    best_distance: float | None = None
+    for block in text_blocks:
+        if len(block) < 5:
+            continue
+        bx0, by0, bx1, by1, text = block[0], block[1], block[2], block[3], str(block[4] or "").strip()
+        if not text:
+            continue
+        compact = " ".join(text.split())
+        if len(compact) > 400 or not _CAPTION_PATTERN.match(compact):
+            continue
+        if img_rect is None:
+            return compact[:280]
+        # Prefer captions within ~120pt vertically of the image and horizontally overlapping.
+        overlap_x = min(float(img_rect.x1), float(bx1)) - max(float(img_rect.x0), float(bx0))
+        if overlap_x < -40:
+            continue
+        if by0 >= img_rect.y1 - 8:
+            dist = float(by0 - img_rect.y1)
+        elif img_rect.y0 >= by1 - 8:
+            dist = float(img_rect.y0 - by1) + 12.0  # slight preference for captions below figure
+        else:
+            continue
+        if dist > 140.0:
+            continue
+        if best_distance is None or dist < best_distance:
+            best_distance = dist
+            best_caption = compact[:280]
+    return best_caption
 
 
 def _extract_pdf_figures(
@@ -46,7 +81,7 @@ def _extract_pdf_figures(
         min_size: Minimum width/height in pixels for images to include (filters icons/bullets).
 
     Returns:
-        List of Figure objects containing image data.
+        List of Figure objects containing image data, optional caption, and normalized bbox.
 
     Raises:
         RuntimeError: If PyMuPDF is not installed
@@ -61,16 +96,21 @@ def _extract_pdf_figures(
 
     figures: list[Figure] = []
 
+    doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
     try:
-        doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
-
-        for page_num in range(doc.page_count):
+        total_pages = doc.page_count
+        for page_num in range(total_pages):
             page = doc[page_num]
             image_list = page.get_images(full=True)
+            pw = float(page.rect.width) if page.rect.width else 0.0
+            ph = float(page.rect.height) if page.rect.height else 0.0
+            try:
+                text_blocks = page.get_text("blocks") or []
+            except Exception:
+                text_blocks = []
 
             for img_index, img_info in enumerate(image_list):
                 xref = img_info[0]
-                image = None
                 try:
                     image = doc.extract_image(xref)
                 except Exception:
@@ -79,7 +119,8 @@ def _extract_pdf_figures(
                         xref,
                         page_num + 1,
                     )
-                if image is None:
+                    continue
+                if not image:
                     continue
 
                 # Filter out small images (icons, bullets, etc.)
@@ -94,6 +135,24 @@ def _extract_pdf_figures(
                 mime_type = f"image/{ext}" if ext != "jpg" else "image/jpeg"
                 data_url = f"data:{mime_type};base64,{b64_data}"
 
+                img_rect = None
+                bbox: list[float] | None = None
+                try:
+                    rects = page.get_image_rects(xref)
+                    if rects:
+                        img_rect = rects[0]
+                        if pw > 0 and ph > 0:
+                            bbox = [
+                                round(max(0.0, min(1.0, float(img_rect.x0) / pw)), 4),
+                                round(max(0.0, min(1.0, float(img_rect.y0) / ph)), 4),
+                                round(max(0.0, min(1.0, float(img_rect.x1) / pw)), 4),
+                                round(max(0.0, min(1.0, float(img_rect.y1) / ph)), 4),
+                            ]
+                except Exception:
+                    img_rect = None
+
+                caption = _find_nearest_caption(img_rect, text_blocks)
+
                 figures.append(
                     Figure(
                         id=f"fig_{page_num + 1}_{img_index}",
@@ -102,20 +161,19 @@ def _extract_pdf_figures(
                         height=image["height"],
                         format=ext,
                         data_url=data_url,
+                        caption=caption,
+                        bbox=bbox,
                     )
                 )
 
-        doc.close()
         logger.debug(
             "Extracted {} figures from PDF with {} pages",
             len(figures),
-            doc.page_count,
+            total_pages,
         )
         return figures
-
-    except Exception:
-        logger.error("Error extracting PDF figures")
-        return []
+    finally:
+        doc.close()
 
 
 @router.get(
@@ -181,7 +239,7 @@ async def get_document_figures(
 
     # 1. Verify media item exists
     try:
-        media = db.get_media_by_id(media_id, include_deleted=False, include_trash=False)
+        media = db.get_media_status_by_id(media_id, include_deleted=False, include_trash=False)
     except Exception as e:
         logger.error("Database error fetching media item")
         raise HTTPException(
@@ -200,110 +258,19 @@ async def get_document_figures(
             detail="Media not found or is inactive/trashed",
         )
 
-    # 2. Check media type - only PDFs supported
-    media_type = media.get("type", "").lower()
-    if media_type not in ("pdf", "document"):
-        # Non-PDF types return empty gracefully
-        logger.debug(
-            "Media type '{}' does not support figure extraction (media_id={})",
-            media_type,
-            media_id,
-        )
-        return DocumentFiguresResponse(
-            media_id=media_id,
-            has_figures=False,
-            figures=[],
-            total_count=0,
-        )
-
-    # 3. Get original file from storage
-    file_record = db.get_media_file(media_id, "original")
-    if not file_record:
-        logger.debug(
-            "No original file found for figure extraction (media_id={})",
-            media_id,
-        )
-        return DocumentFiguresResponse(
-            media_id=media_id,
-            has_figures=False,
-            figures=[],
-            total_count=0,
-        )
-
-    storage_path = file_record.get("storage_path")
-    mime_type = file_record.get("mime_type", "")
-
-    if not storage_path:
-        logger.error(
-            "File record exists but storage_path is empty for media_id={}",
-            media_id,
-        )
-        return DocumentFiguresResponse(
-            media_id=media_id,
-            has_figures=False,
-            figures=[],
-            total_count=0,
-        )
-
-    # Verify it's a PDF
-    is_pdf_mime = mime_type.lower() == "application/pdf"
-    is_pdf_extension = storage_path.lower().endswith(".pdf")
-    if not is_pdf_mime and not is_pdf_extension:
-        logger.debug(
-            "File is not a PDF for figure extraction (media_id={}, mime={})",
-            media_id,
-            mime_type,
-        )
-        return DocumentFiguresResponse(
-            media_id=media_id,
-            has_figures=False,
-            figures=[],
-            total_count=0,
-        )
-
-    # 4. Retrieve file from storage
-    storage = get_storage_backend()
     try:
-        file_exists = await storage.exists(storage_path)
-        if not file_exists:
-            logger.warning(
-                "File missing from storage for figure extraction: {} (media_id={})",
-                storage_path,
-                media_id,
-            )
-            return DocumentFiguresResponse(
-                media_id=media_id,
-                has_figures=False,
-                figures=[],
-                total_count=0,
-            )
-
-        # Check file size
-        try:
-            file_size = await storage.get_size(storage_path)
-            if file_size > MAX_FIGURES_FILE_SIZE:
-                logger.warning(
-                    "File too large for figure extraction: {} bytes (max: {}) (media_id={})",
-                    file_size,
-                    MAX_FIGURES_FILE_SIZE,
-                    media_id,
-                )
-                raise HTTPException(
-                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                    detail=f"File too large for figure extraction. Maximum size is {MAX_FIGURES_FILE_SIZE // (1024 * 1024)} MB.",
-                )
-        except FileNotFoundError:
-            # Race condition - file deleted between exists() and get_size()
-            return DocumentFiguresResponse(
-                media_id=media_id,
-                has_figures=False,
-                figures=[],
-                total_count=0,
-            )
-
-        # Read file
-        pdf_file = await storage.retrieve(storage_path)
-
+        pdf_file = await load_pdf_original(db, media_id, media)
+    except OriginalLookupError as exc:
+        logger.error("Database error fetching original file for figure extraction")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Database error while fetching media item",
+        ) from exc
+    except OriginalTooLarge as exc:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"File too large for figure extraction. Maximum size is {MAX_FIGURES_FILE_SIZE // (1024 * 1024)} MB.",
+        ) from exc
     except StorageError as e:
         logger.error("Storage error retrieving file for figures")
         raise HTTPException(
@@ -311,9 +278,12 @@ async def get_document_figures(
             detail="Error accessing file storage",
         ) from e
 
-    # 5. Extract figures
+    if pdf_file is None:
+        return DocumentFiguresResponse(media_id=media_id, has_figures=False, figures=[], total_count=0)
+
     try:
-        figures = _extract_pdf_figures(pdf_file, min_size)
+        with pdf_file:
+            figures = _extract_pdf_figures(pdf_file, min_size)
 
         return DocumentFiguresResponse(
             media_id=media_id,

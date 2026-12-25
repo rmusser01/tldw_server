@@ -35,5 +35,11 @@ describe("sidepanel route registry persona parity", () => {
       canonicalPath: "/agents",
       surface: "extension_sidepanel"
     })
+    expect(getRouteMetadata("/chat/agent")).toMatchObject({
+      canonicalPath: "/chat",
+      redirectsTo: "/chat?mode=agent",
+      surface: "redirect",
+      availability: ["web"]
+    })
   })
 })

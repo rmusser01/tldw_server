@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 
-from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.exceptions import InvalidStoragePathError, LLMQuotaExceededError
 from tldw_Server_API.app.core.LLM_Calls import Summarization_General_Lib as summarization
 from tldw_Server_API.app.services import outputs_service
 
@@ -206,6 +209,15 @@ def test_summarize_single_article_returns_the_model_summary_and_sends_the_text_o
 
 
 @pytest.mark.unit
+async def test_blank_full_article_uses_the_existing_feed_summary(adapter: _Adapter) -> None:
+    items = await outputs_service.summarize_items_for_output(
+        [{"content": " \n", "summary": "Feed excerpt.", "title": "Headline"}], **_LLM
+    )
+    assert items[0]["llm_summary"] == "Model summary."
+    assert adapter.sent().count("Feed excerpt.") == 1
+
+
+@pytest.mark.unit
 def test_summarize_text_block_returns_the_model_summary_and_sends_the_text_once(adapter: _Adapter) -> None:
     assert outputs_service._summarize_text_block("- Cedar story", **_LLM) == "Model summary."
     assert adapter.sent().count("- Cedar story") == 1
@@ -279,6 +291,49 @@ async def test_summarize_items_for_output_lets_a_quota_refusal_through(adapter: 
 
 
 @pytest.mark.unit
+async def test_summaries_run_on_the_handle_they_are_given(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Over the limit, every summary request carries the user's own-key handle, so the check at each call lets it
+    run: their key, recorded as theirs (TASK-15426)."""
+    from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import users_own_key_credentials
+    from tldw_Server_API.app.core.LLM_Calls.adapter_registry import ChatProviderRegistry
+    from tldw_Server_API.app.core.LLM_Calls.providers.base import ChatProvider
+    from tldw_Server_API.app.core.Usage.llm_call_context import bind_llm_call_user, call_credential_source
+    from tldw_Server_API.app.core.Usage.llm_roots import ensure_llm_state_executor
+    from tldw_Server_API.tests.helpers.llm_quota import refuse_llm_calls, users_own_key
+
+    requests: list[dict] = []
+
+    class _Provider(ChatProvider):
+        """A provider below the usage-accounting wrapper, which checks each call."""
+
+        name = "openai"
+
+        def capabilities(self) -> dict:
+            return {}
+
+        def chat(self, request: dict, *, timeout: float | None = None) -> dict:
+            requests.append(request)
+            return {"choices": [{"message": {"content": "Model summary."}}]}
+
+        def stream(self, request: dict, *, timeout: float | None = None):
+            return iter(())
+
+    registry = ChatProviderRegistry(include_defaults=False)
+    registry.register_adapter("openai", _Provider)
+    monkeypatch.setattr(summarization, "get_registry", lambda: registry)
+    users_own_key(monkeypatch, "openai")
+    handle = await users_own_key_credentials(1, "openai")
+    refuse_llm_calls(monkeypatch)
+    bind_llm_call_user(1)
+    ensure_llm_state_executor()  # the server's default executor, which carries the call state to each summary
+    items = [{"id": 1, "content": "Cedar article body."}, {"id": 2, "content": "Birch article body."}]
+
+    await outputs_service.summarize_items_for_output(items, provider_credentials=handle, **_LLM)
+
+    assert [(r["api_key"], call_credential_source(r)) for r in requests] == [("sk-users-own-key", "user")] * 2
+
+
+@pytest.mark.unit
 async def test_generate_group_summaries_sends_text_with_braces_once(adapter: _Adapter) -> None:
     groups = [{"name": "Rust", "items": [{"title": "Rust {macros} and {}"}]}]
     result = await outputs_service.generate_group_summaries(groups, **_LLM)
@@ -318,3 +373,25 @@ def test_custom_exact_tag_rules_match_tag_identities() -> None:
     groups = {group["name"]: [item["id"] for item in group["items"]] for group in outputs_service.group_items(items, group_by="custom", custom_rules=rules)}
 
     assert groups == {"AI": [1], "Streets": [2], "Uncategorized": [3]}
+
+
+@pytest.mark.unit
+def test_output_paths_are_confined_to_each_owner(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from tldw_Server_API.app.core.Collections.output_files import resolve_output_path_for_user
+
+    monkeypatch.setattr(DatabasePaths, "get_user_outputs_dir", lambda owner: tmp_path / str(owner))
+    first, second = tmp_path / "11", tmp_path / "22"
+    first.mkdir()
+    second.mkdir()
+    report = first / "report.md"
+    report.write_text("first owner's report", encoding="utf-8")
+    (second / "linked.md").symlink_to(report)
+
+    assert resolve_output_path_for_user(11, "report.md") == report.resolve()
+    assert outputs_service._resolve_output_path_for_user(22, Path("report.md")) == second.resolve() / "report.md"
+    for name in (report, second / "report.md", "../11/report.md", "nested/report.md", "report..md", "linked.md"):
+        with pytest.raises(InvalidStoragePathError):
+            resolve_output_path_for_user(22, name)
+        with pytest.raises(HTTPException) as error:
+            outputs_service._resolve_output_path_for_user(22, name)
+        assert (error.value.status_code, error.value.detail) == (400, "invalid_path")

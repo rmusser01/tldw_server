@@ -362,30 +362,46 @@ def test_pg_tools_follow_decoded_target_and_required_ssl(storage_scope, monkeypa
 
     monkeypatch.setenv(
         "DATABASE_URL",
-        "postgresql://auth%5Fuser:fixture%2Fpassword@localhost:15492/ignored?host=127.0.0.1&dbname=c09%5Fauth&sslmode=require",
+        "postgresql://auth%5Fuser:fixture%2Fpassword@localhost:15492/ignored?"
+        "host=127.0.0.1&dbname=c09%5Fauth&sslmode=verify-full&sslrootcert=%2Fcerts%2Froot%20CA.pem&connect_timeout=4",
     )
     reset_settings()
     monkeypatch.setattr(DB_Backups.shutil, "which", lambda tool: "/fixture/bin/" + tool)
-    commands = []
+    steps = []
 
-    def tool_boundary(command, *, env, capture_output, text):
-        commands.append((command, env.get("PGSSLMODE"), env.get("PGPASSWORD") == "fixture/password"))
-        if command[0].endswith("pg_dump"):
+    def tool_boundary(command, *, env, timeout_seconds, allow_legacy_auth=False):
+        tool = Path(command[0]).name
+        bounded = timeout_seconds is not None and timeout_seconds > 0
+        if "--list" in command:
+            # The archive listing is bounded and must receive no connection credentials.
+            offline = not any(key.startswith("PG") for key in env)
+            steps.append((f"{tool} --list", bounded and offline))
+            return SimpleNamespace(returncode=0, stdout="1; 1259 1 TABLE public ordinary owner\n", stderr="")
+
+        database = command[-1] if tool == "pg_dump" else command[command.index("-d") + 1]
+        matches = (
+            command[command.index("-h") + 1] == "127.0.0.1"
+            and command[command.index("-p") + 1] == "15492"
+            and command[command.index("-U") + 1] == "auth_user"
+            and database == "c09_auth"
+            and "fixture" not in " ".join(command[1:])
+            and env.get("PGSSLMODE") == "verify-full"
+            and env.get("PGSSLROOTCERT") == "/certs/root CA.pem"
+            and env.get("PGCONNECT_TIMEOUT") == "4"
+            and env.get("PGPASSWORD") == "fixture/password"
+        )
+        steps.append((tool, matches and (tool != "psql" or bounded)))
+        if tool == "pg_dump":
             Path(command[command.index("-f") + 1]).write_bytes(b"PGDMP synthetic tool boundary")
+        if tool == "psql":
+            return SimpleNamespace(returncode=0, stdout="f\n", stderr="")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr(DB_Backups.subprocess, "run", tool_boundary)
+    monkeypatch.setattr(DB_Backups, "_run_postgres_tool", tool_boundary)
     snapshot = data_ops.create_backup_snapshot(dataset="authnz", user_id=None, backup_type="full", max_backups=None)
     data_ops.restore_backup_file(dataset="authnz", user_id=None, backup_path=snapshot.path)
-    correct = len(commands) == 2 and all(
-        command[command.index("-h") + 1] == "127.0.0.1"
-        and command[command.index("-U") + 1] == "auth_user"
-        and sslmode == "require"
-        and password_ok
-        for command, sslmode, password_ok in commands
-    )
+    correct = steps == [("pg_dump", True), ("pg_restore --list", True), ("psql", True), ("pg_restore", True)]
     assert correct  # nosec B101 -- command targeting and transport security must match admission; no credential output.
-    assert commands[0][0][-1] == "c09_auth" and commands[1][0][commands[1][0].index("-d") + 1] == "c09_auth"  # nosec B101 -- dump and restore use the same decoded database.
 
 
 @pytest.mark.parametrize("datasets", [["prompts", "prompts"], ["prompts", " PROMPTS "]])

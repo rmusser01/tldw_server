@@ -7,6 +7,7 @@ import copy
 import pytest
 
 from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as search
+from tldw_Server_API.app.core.Web_Scraping.search import dispatch, workflow
 
 
 @pytest.mark.parametrize("engine", ["searx", "GOOGLE"])
@@ -28,10 +29,10 @@ def test_normalized_results_respect_each_requested_budget(
         }
     )
     original = copy.deepcopy(raw)
-    monkeypatch.setattr(search, "search_web_searx", lambda *args, **kwargs: raw)
-    monkeypatch.setattr(search, "search_web_google", lambda **kwargs: raw)
+    monkeypatch.setattr(dispatch, "search_web_searx", lambda *args, **kwargs: raw)
+    monkeypatch.setattr(dispatch, "search_web_google", lambda **kwargs: raw)
     monkeypatch.setattr(
-        search,
+        dispatch,
         "get_loaded_config",
         lambda: {
             "search_engines": {"google_search_api_key": None, "google_search_engine_id": None},
@@ -65,10 +66,10 @@ def test_normalized_results_respect_each_requested_budget(
 def test_subqueries_keep_individual_budgets_and_report_the_combined_returned_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(search, "analyze_question", lambda *args: {"sub_questions": ["follow"]})
-    monkeypatch.setattr(search.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(workflow, "analyze_question", lambda *args: {"sub_questions": ["follow"]})
+    monkeypatch.setattr(workflow.time, "sleep", lambda seconds: None)
     monkeypatch.setattr(
-        search,
+        dispatch,
         "search_web_searx",
         lambda query, **kwargs: {
             "results": [
@@ -103,10 +104,10 @@ def test_subqueries_keep_individual_budgets_and_report_the_combined_returned_cou
 @pytest.mark.parametrize("engine", ["searx", "google"])
 def test_result_budget_preserves_provider_errors(monkeypatch: pytest.MonkeyPatch, engine: str) -> None:
     raw = {"error": "provider unavailable"}
-    monkeypatch.setattr(search, "search_web_searx", lambda *args, **kwargs: raw)
-    monkeypatch.setattr(search, "search_web_google", lambda **kwargs: raw)
+    monkeypatch.setattr(dispatch, "search_web_searx", lambda *args, **kwargs: raw)
+    monkeypatch.setattr(dispatch, "search_web_google", lambda **kwargs: raw)
     monkeypatch.setattr(
-        search,
+        dispatch,
         "get_loaded_config",
         lambda: {
             "search_engines": {"google_search_api_key": None, "google_search_engine_id": None},

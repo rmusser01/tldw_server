@@ -5,7 +5,7 @@ import {
   normalizeWatchlistRunStatus
 } from "../shared/runStatus"
 
-type NotificationKind = "completed" | "failed"
+type NotificationKind = "completed" | "partial" | "failed"
 export type RunNotificationKind = NotificationKind | "stalled"
 export type RunFailureKind =
   | "auth"
@@ -43,7 +43,8 @@ type Translator = (...args: any[]) => unknown
 const RUN_NOTIFICATION_PRIORITY: Record<RunNotificationKind, number> = {
   failed: 0,
   stalled: 1,
-  completed: 2
+  partial: 2,
+  completed: 3
 }
 const DEFAULT_RUN_NOTIFICATIONS_PAGE_SIZE = 25
 const DEFAULT_RUN_NOTIFICATIONS_REDUCED_PAGE_SIZE = 10
@@ -209,6 +210,10 @@ export const resolveRunTransitionNotification = (
 
   if (current === "completed" && isWatchlistRunActive(previous)) {
     return { kind: "completed" }
+  }
+
+  if (current === "partial" && isWatchlistRunActive(previous)) {
+    return { kind: "partial", hint: run.error_msg || null }
   }
 
   if (current === "failed" && (isWatchlistRunActive(previous) || previous === "completed")) {

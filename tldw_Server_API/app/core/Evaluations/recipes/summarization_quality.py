@@ -12,6 +12,10 @@ from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
     RecommendationSlot,
 )
 from tldw_Server_API.app.core.Evaluations.recipes.base import RecipeDefinition
+from tldw_Server_API.app.core.Evaluations.recipes.reporting import (
+    candidates_with_judgments,
+    record_unavailable_judgments,
+)
 from tldw_Server_API.app.core.Evaluations.scoring import normalize_geval_metric, normalize_likert
 
 _RECOMMENDATION_SLOTS = ("best_overall", "best_cheap", "best_local")
@@ -27,7 +31,7 @@ class SummarizationQualityRecipe(RecipeDefinition):
 
     manifest = RecipeManifest(
         recipe_id="summarization_quality",
-        recipe_version="1",
+        recipe_version="2",
         name="Summarization Quality",
         description="Compare summarization candidates with a weighted grounding-focused rubric.",
         supported_modes=["labeled", "unlabeled"],
@@ -85,9 +89,10 @@ class SummarizationQualityRecipe(RecipeDefinition):
         weights: dict[str, float] | None = None,
     ) -> dict[str, Any]:
         normalized_weights = self._normalize_weights(weights)
+        eligible, unavailable = candidates_with_judgments(candidate_results)
         candidate_summaries = [
             self._summarize_candidate(candidate_result, normalized_weights)
-            for candidate_result in candidate_results
+            for candidate_result in eligible
         ]
         candidate_summaries = [summary for summary in candidate_summaries if summary is not None]
         candidate_summaries.sort(
@@ -148,7 +153,9 @@ class SummarizationQualityRecipe(RecipeDefinition):
                 self._build_slot(slot_name, None, reason_code="not_available"),
             )
 
+        record_unavailable_judgments(unavailable, confidence_summary, recommendation_slots)
         return {
+            "unavailable_judgments": unavailable,
             "dataset_mode": dataset_mode,
             "review_sample": review_sample,
             "weights": normalized_weights,
@@ -270,7 +277,7 @@ class SummarizationQualityRecipe(RecipeDefinition):
                     "coverage": self._normalize_unit_score(metrics.get("coverage")),
                     "usefulness": self._normalize_unit_score(metrics.get("usefulness")),
                 }
-            except (TypeError, ValueError):
+            except (OverflowError, TypeError, ValueError):
                 return None
 
         try:
@@ -278,7 +285,7 @@ class SummarizationQualityRecipe(RecipeDefinition):
             coverage = self._normalize_geval_score("relevance", metrics.get("relevance"))
             coherence = self._normalize_geval_score("coherence", metrics.get("coherence"))
             fluency = self._normalize_geval_score("fluency", metrics.get("fluency"))
-        except (TypeError, ValueError):
+        except (OverflowError, TypeError, ValueError):
             return None
         usefulness = (coherence + fluency) / 2.0
         return {
@@ -290,8 +297,8 @@ class SummarizationQualityRecipe(RecipeDefinition):
     @staticmethod
     def _non_negative(value: Any) -> float:
         score = float(value)
-        if score < 0:
-            raise ValueError("Scores must be non-negative.")
+        if isinstance(value, bool) or not math.isfinite(score) or score < 0:
+            raise ValueError("Scores must be finite, non-negative numbers.")
         return score
 
     def _normalize_unit_score(self, value: Any) -> float:

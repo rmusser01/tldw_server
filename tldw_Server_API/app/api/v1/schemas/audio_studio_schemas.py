@@ -7,7 +7,45 @@ from enum import Enum
 from typing import Any
 from urllib.parse import urlparse
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
+
+from tldw_Server_API.app.core.Audio_Studio import contracts as _contracts
+from tldw_Server_API.app.core.Audio_Studio.contracts import (
+    AudioStudioArtifactResponse,
+    AudioStudioResourceKind,
+    _BaseAudioStudioModel,
+)
+from tldw_Server_API.app.core.Audio_Studio.section_editor import (
+    SectionAudioSource as SectionAudioSource,
+)
+from tldw_Server_API.app.core.Audio_Studio.section_editor import (
+    SectionEditManifest as SectionEditManifest,
+)
+from tldw_Server_API.app.core.Audio_Studio.section_editor import (
+    WavInfo as WavInfo,
+)
+
+# Keep the public schema imports stable for API consumers.
+ChangeSectionReady = _contracts.ChangeSectionReady
+PublishSectionMix = _contracts.PublishSectionMix
+ReadyAudioArtifactType = _contracts.ReadyAudioArtifactType
+ReadyAudioHash = _contracts.ReadyAudioHash
+ReadyAudioId = _contracts.ReadyAudioId
+ReadyAudioProvenance = _contracts.ReadyAudioProvenance
+ReadyExportCreate = _contracts.ReadyExportCreate
+ReadyExportReview = _contracts.ReadyExportReview
+ReadyExportReviewRequest = _contracts.ReadyExportReviewRequest
+ReadyExportSection = _contracts.ReadyExportSection
+SaveSectionEdit = _contracts.SaveSectionEdit
+SavedSectionEdit = _contracts.SavedSectionEdit
+SectionAudioReceipt = _contracts.SectionAudioReceipt
+SectionAudioReceiptOperation = _contracts.SectionAudioReceiptOperation
+SectionAudioRequestKey = _contracts.SectionAudioRequestKey
+SectionAudioStage = _contracts.SectionAudioStage
+SectionAudioStageId = _contracts.SectionAudioStageId
+SectionEditorRead = _contracts.SectionEditorRead
+SectionReady = _contracts.SectionReady
+StageAudioRequest = _contracts.StageAudioRequest
 
 
 class AudioStudioWorkflow(str, Enum):
@@ -26,17 +64,6 @@ class AudioStudioProjectStatus(str, Enum):
     ACTIVE = "active"
     ARCHIVED = "archived"
     ERROR = "error"
-
-
-class AudioStudioResourceKind(str, Enum):
-    """Project resource kinds that can participate in revisions and jobs."""
-
-    SECTION = "section"
-    TRACK = "track"
-    CLIP = "clip"
-    ARTIFACT = "artifact"
-    RENDER = "render"
-    EXPORT = "export"
 
 
 class AudioStudioTrackKind(str, Enum):
@@ -154,10 +181,6 @@ def _reject_secret_payload(value: Any, *, path: str = "payload") -> None:
             _reject_secret_payload(nested, path=f"{path}[{index}]")
     elif isinstance(value, str) and _is_forbidden_url_value(value):
         raise ValueError(f"{path} must not include external URL values")
-
-
-class _BaseAudioStudioModel(BaseModel):
-    model_config = {"use_enum_values": False, "extra": "forbid"}
 
 
 class _SecretFreePayloadMixin(_BaseAudioStudioModel):
@@ -328,6 +351,9 @@ class AudioStudioProjectDetailResponse(AudioStudioProjectResponse):
     sections: list[AudioStudioSectionResponse] = Field(default_factory=list)
     tracks: list[AudioStudioTrackResponse] = Field(default_factory=list)
     clips: list[AudioStudioClipResponse] = Field(default_factory=list)
+    section_editing_enabled: bool = False
+    has_section_audio: bool = False
+    ready_export_enabled: bool = False
 
 
 class _AudioStudioJobCreate(_SecretFreePayloadMixin):
@@ -395,21 +421,6 @@ class AudioStudioJobListResponse(_BaseAudioStudioModel):
     jobs: list[AudioStudioJobStateResponse]
     next_before_id: int | None = None
     next_created_before: str | None = None
-
-
-class AudioStudioArtifactResponse(_BaseAudioStudioModel):
-    """Audio Studio artifact index response."""
-
-    artifact_id: str
-    artifact_type: str
-    provider: str | None = None
-    mime_type: str | None = None
-    size_bytes: int | None = None
-    source_resource_kind: AudioStudioResourceKind | None = None
-    source_resource_id: str | None = None
-    source_revision_id: str | None = None
-    metadata: dict[str, Any] = Field(default_factory=dict)
-    created_at: str
 
 
 class AudioStudioArtifactListResponse(_BaseAudioStudioModel):

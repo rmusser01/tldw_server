@@ -261,6 +261,22 @@ describe("CharacterSelect persona avatar", () => {
     })
   })
 
+  it("uses the shared background for an inactive persona option", async () => {
+    mocks.useQuery.mockImplementation(({ queryKey }: { queryKey: string[] }) => ({
+      data: queryKey[0] === "persona-profiles" ? [{ id: "persona-2", name: "Archive guide" }] : [],
+      isLoading: false
+    }))
+    render(
+      <CharacterSelect
+        selectedCharacterId={null}
+        setSelectedCharacterId={vi.fn()}
+        openRequest={{ id: 1, tab: "persona" }}
+      />
+    )
+
+    expect(await screen.findByRole("button", { name: /Archive guide/ })).toHaveClass("bg-bg")
+  })
+
   it("renders the selected persona avatar from current persona data in the trigger button", () => {
     render(
       <CharacterSelect

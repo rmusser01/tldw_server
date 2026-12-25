@@ -88,12 +88,18 @@ describe("notes option route identity", () => {
       expect(registry).toMatch(/path: "\/notes",\s*element: <OptionNotes \/>/)
     }
     expect(hostedPage).toContain('import("@/routes/option-notes")')
+    expect(sharedOption).toContain("initialViewMode={routeViewMode}")
+    expect(sharedOption).toContain("onViewModeChange={onRouteViewModeChange}")
     for (const optionModule of [sharedOption, extensionOption]) {
       expect(optionModule).toContain(
         'import NotesManagerPage from "@/components/Notes/NotesManagerPage"'
       )
       // The route supplies the router-aware leave guard (#3102 NS-01).
-      expect(optionModule).toContain('<NotesManagerPage sourceNoteId={sourceNoteId} onNoteSelectionChange={onNoteSelectionChange} LeaveGuard={RouteLeaveGuard} />')
+      const page = optionModule.match(/<NotesManagerPage\s[^>]*\/>/)?.[0]
+      for (const prop of ["sourceNoteId", "onNoteSelectionChange", "newNoteRequestKey", "onNewNoteRequestHandled"]) {
+        expect(page).toContain(`${prop}={${prop}}`)
+      }
+      expect(page).toContain("LeaveGuard={RouteLeaveGuard}")
       // The address names the open note (XP-05).
       expect(optionModule).toContain('import { useNotesRouteAddress } from "@/routes/hooks/useNotesRouteAddress"')
       expect(optionModule).toContain('import { RouteLeaveGuard } from "@/entries/shared/route-leave-guard"')

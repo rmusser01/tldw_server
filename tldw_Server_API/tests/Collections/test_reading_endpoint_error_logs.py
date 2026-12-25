@@ -1,8 +1,9 @@
 from unittest.mock import MagicMock
 from types import SimpleNamespace
+from pathlib import Path
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, UploadFile
 
 from tldw_Server_API.app.api.v1.endpoints import reading
 
@@ -10,16 +11,19 @@ from tldw_Server_API.app.api.v1.endpoints import reading
 pytestmark = pytest.mark.unit
 
 
-@pytest.mark.asyncio
-async def test_create_saved_search_sanitizes_backend_log(monkeypatch):
+@pytest.fixture
+def saved_search_logger(monkeypatch):
     logger_stub = MagicMock()
+    monkeypatch.setattr(reading, "logger", logger_stub)
+    monkeypatch.setattr(reading, "_ensure_reading_saved_searches_enabled", lambda: None)
+    return logger_stub
 
+
+@pytest.mark.asyncio
+async def test_create_saved_search_sanitizes_backend_log(saved_search_logger):
     class _FailingDB:
         def create_saved_search(self, **_kwargs):
             raise RuntimeError("saved search create exploded at /private/collections.db")
-
-    monkeypatch.setattr(reading, "logger", logger_stub)
-    monkeypatch.setattr(reading, "_ensure_reading_saved_searches_enabled", lambda: None)
 
     with pytest.raises(HTTPException) as excinfo:
         await reading.create_reading_saved_search(
@@ -29,38 +33,28 @@ async def test_create_saved_search_sanitizes_backend_log(monkeypatch):
 
     assert excinfo.value.status_code == 400
     assert excinfo.value.detail == "reading_saved_search_create_failed"
-    logger_stub.error.assert_called_once_with("reading_saved_search_create_failed")
+    saved_search_logger.error.assert_called_once_with("reading_saved_search_create_failed")
 
 
 @pytest.mark.asyncio
-async def test_list_saved_searches_sanitizes_backend_log(monkeypatch):
-    logger_stub = MagicMock()
-
+async def test_list_saved_searches_sanitizes_backend_log(saved_search_logger):
     class _FailingDB:
         def list_saved_searches(self, **_kwargs):
             raise RuntimeError("saved search list exploded at /private/collections.db")
-
-    monkeypatch.setattr(reading, "logger", logger_stub)
-    monkeypatch.setattr(reading, "_ensure_reading_saved_searches_enabled", lambda: None)
 
     with pytest.raises(HTTPException) as excinfo:
         await reading.list_reading_saved_searches(limit=10, offset=0, collections_db=_FailingDB())
 
     assert excinfo.value.status_code == 400
     assert excinfo.value.detail == "reading_saved_search_list_failed"
-    logger_stub.error.assert_called_once_with("reading_saved_search_list_failed")
+    saved_search_logger.error.assert_called_once_with("reading_saved_search_list_failed")
 
 
 @pytest.mark.asyncio
-async def test_update_saved_search_sanitizes_backend_log(monkeypatch):
-    logger_stub = MagicMock()
-
+async def test_update_saved_search_sanitizes_backend_log(saved_search_logger):
     class _FailingDB:
         def update_saved_search(self, *_args, **_kwargs):
             raise RuntimeError("saved search update exploded at /private/collections.db")
-
-    monkeypatch.setattr(reading, "logger", logger_stub)
-    monkeypatch.setattr(reading, "_ensure_reading_saved_searches_enabled", lambda: None)
 
     with pytest.raises(HTTPException) as excinfo:
         await reading.update_reading_saved_search(
@@ -71,26 +65,21 @@ async def test_update_saved_search_sanitizes_backend_log(monkeypatch):
 
     assert excinfo.value.status_code == 400
     assert excinfo.value.detail == "reading_saved_search_update_failed"
-    logger_stub.error.assert_called_once_with("reading_saved_search_update_failed")
+    saved_search_logger.error.assert_called_once_with("reading_saved_search_update_failed")
 
 
 @pytest.mark.asyncio
-async def test_delete_saved_search_sanitizes_backend_log(monkeypatch):
-    logger_stub = MagicMock()
-
+async def test_delete_saved_search_sanitizes_backend_log(saved_search_logger):
     class _FailingDB:
         def delete_saved_search(self, *_args, **_kwargs):
             raise RuntimeError("saved search delete exploded at /private/collections.db")
-
-    monkeypatch.setattr(reading, "logger", logger_stub)
-    monkeypatch.setattr(reading, "_ensure_reading_saved_searches_enabled", lambda: None)
 
     with pytest.raises(HTTPException) as excinfo:
         await reading.delete_reading_saved_search(search_id=123, collections_db=_FailingDB())
 
     assert excinfo.value.status_code == 400
     assert excinfo.value.detail == "reading_saved_search_delete_failed"
-    logger_stub.error.assert_called_once_with("reading_saved_search_delete_failed")
+    saved_search_logger.error.assert_called_once_with("reading_saved_search_delete_failed")
 
 
 @pytest.mark.asyncio
@@ -274,7 +263,7 @@ async def test_import_reading_items_sanitizes_file_read_log(monkeypatch):
     class _UnreadableUpload:
         filename = "reading.csv"
 
-        async def read(self):
+        async def read(self, size: int = -1) -> bytes:
             raise RuntimeError("import read exploded at /private/uploads/reading.csv")
 
     monkeypatch.setattr(reading, "logger", logger_stub)
@@ -293,15 +282,16 @@ async def test_import_reading_items_sanitizes_file_read_log(monkeypatch):
     logger_stub.error.assert_called_once_with("reading_import_read_failed")
 
 
+def _reading_upload() -> UploadFile:
+    """Give each enqueue test a fresh, seekable FastAPI upload."""
+    from io import BytesIO
+
+    return UploadFile(file=BytesIO(b"url,title\nhttps://example.test,Example"), filename="reading.csv")
+
+
 @pytest.mark.asyncio
 async def test_import_reading_items_sanitizes_job_create_log(monkeypatch):
     logger_stub = MagicMock()
-
-    class _Upload:
-        filename = "reading.csv"
-
-        async def read(self):
-            return b"url,title\nhttps://example.test,Example"
 
     class _StagedPath:
         name = "reading-import-token.csv"
@@ -313,12 +303,15 @@ async def test_import_reading_items_sanitizes_job_create_log(monkeypatch):
         def create_job(self, **_kwargs):
             raise RuntimeError("job create exploded at /private/jobs.db")
 
+        def get_job_or_archived_by_uuid(self, *_args, **_kwargs):
+            return None
+
     monkeypatch.setattr(reading, "logger", logger_stub)
-    monkeypatch.setattr(reading, "stage_reading_import_file", lambda **_kwargs: _StagedPath())
+    monkeypatch.setattr("tldw_Server_API.app.core.Collections.reading_import_jobs.stage_reading_import_file", lambda **_kwargs: _StagedPath())
 
     with pytest.raises(HTTPException) as excinfo:
         await reading.import_reading_items(
-            file=_Upload(),
+            file=_reading_upload(),
             source="auto",
             merge_tags=True,
             current_user=SimpleNamespace(id=42),
@@ -334,12 +327,6 @@ async def test_import_reading_items_sanitizes_job_create_log(monkeypatch):
 async def test_import_reading_items_sanitizes_staged_cleanup_log(monkeypatch):
     logger_stub = MagicMock()
 
-    class _Upload:
-        filename = "reading.csv"
-
-        async def read(self):
-            return b"url,title\nhttps://example.test,Example"
-
     class _StagedPath:
         name = "reading-import-token.csv"
 
@@ -350,12 +337,15 @@ async def test_import_reading_items_sanitizes_staged_cleanup_log(monkeypatch):
         def create_job(self, **_kwargs):
             raise RuntimeError("job create exploded at /private/jobs.db")
 
+        def get_job_or_archived_by_uuid(self, *_args, **_kwargs):
+            return None
+
     monkeypatch.setattr(reading, "logger", logger_stub)
-    monkeypatch.setattr(reading, "stage_reading_import_file", lambda **_kwargs: _StagedPath())
+    monkeypatch.setattr("tldw_Server_API.app.core.Collections.reading_import_jobs.stage_reading_import_file", lambda **_kwargs: _StagedPath())
 
     with pytest.raises(HTTPException) as excinfo:
         await reading.import_reading_items(
-            file=_Upload(),
+            file=_reading_upload(),
             source="auto",
             merge_tags=True,
             current_user=SimpleNamespace(id=42),
@@ -513,7 +503,7 @@ async def test_summarize_reading_item_sanitizes_backend_log(monkeypatch):
 
     monkeypatch.setattr(reading, "logger", logger_stub)
     monkeypatch.setattr(reading, "_service_for_user", lambda _user: _Service())
-    monkeypatch.setattr(reading, "summarize_analyze", _failing_summarize)
+    monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib.analyze", _failing_summarize)
 
     with pytest.raises(HTTPException) as excinfo:
         await reading.summarize_reading_item(
@@ -537,7 +527,7 @@ async def test_summarize_reading_item_sanitizes_error_string_log(monkeypatch):
 
     monkeypatch.setattr(reading, "logger", logger_stub)
     monkeypatch.setattr(reading, "_service_for_user", lambda _user: _Service())
-    monkeypatch.setattr(reading, "summarize_analyze", lambda *_args, **_kwargs: "Error: /private/llm.key")
+    monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib.analyze", lambda *_args, **_kwargs: "Error: /private/llm.key")
 
     with pytest.raises(HTTPException) as excinfo:
         await reading.summarize_reading_item(
@@ -592,7 +582,7 @@ async def test_create_reading_archive_sanitizes_outputs_dir_log(monkeypatch):
 
     monkeypatch.setattr(reading, "logger", logger_stub)
     monkeypatch.setattr(reading, "_service_for_user", lambda _user: _ArchiveService(collections=object()))
-    monkeypatch.setattr(reading, "_outputs_dir_for_user", lambda _user_id: _FailingDir())
+    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service._outputs_dir_for_user", lambda _user_id: _FailingDir())
 
     with pytest.raises(HTTPException) as excinfo:
         await reading.create_reading_archive(
@@ -607,21 +597,18 @@ async def test_create_reading_archive_sanitizes_outputs_dir_log(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_create_reading_archive_sanitizes_write_log(monkeypatch):
+async def test_create_reading_archive_sanitizes_write_log(monkeypatch, tmp_path):
     logger_stub = MagicMock()
 
-    class _OutputDir:
-        def mkdir(self, **_kwargs):
-            return None
+    def fail_file_operation(*args, **kwargs):
+        raise OSError("write exploded at /private/reading-outputs/archive.md")
 
-    class _FailingPath:
-        def write_text(self, *_args, **_kwargs):
-            raise OSError("write exploded at /private/reading-outputs/archive.md")
+    monkeypatch.setattr(Path, "write_text", fail_file_operation)
 
     monkeypatch.setattr(reading, "logger", logger_stub)
-    monkeypatch.setattr(reading, "_service_for_user", lambda _user: _ArchiveService(collections=object()))
-    monkeypatch.setattr(reading, "_outputs_dir_for_user", lambda _user_id: _OutputDir())
-    monkeypatch.setattr(reading, "_resolve_output_path_for_user", lambda *_args, **_kwargs: _FailingPath())
+    monkeypatch.setattr(reading, "_service_for_user", lambda _user: _ArchiveService(collections=MagicMock()))
+    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service._outputs_dir_for_user", lambda _user_id: tmp_path)
+    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service._resolve_output_path_for_user", lambda _user, name: tmp_path / name)
 
     with pytest.raises(HTTPException) as excinfo:
         await reading.create_reading_archive(
@@ -636,19 +623,8 @@ async def test_create_reading_archive_sanitizes_write_log(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_create_reading_archive_sanitizes_db_insert_log(monkeypatch):
+async def test_create_reading_archive_sanitizes_db_insert_log(monkeypatch, tmp_path):
     logger_stub = MagicMock()
-
-    class _OutputDir:
-        def mkdir(self, **_kwargs):
-            return None
-
-    class _Path:
-        def write_text(self, *_args, **_kwargs):
-            return None
-
-        def unlink(self, **_kwargs):
-            return None
 
     class _FailingCollections:
         def create_output_artifact(self, **_kwargs):
@@ -656,8 +632,8 @@ async def test_create_reading_archive_sanitizes_db_insert_log(monkeypatch):
 
     monkeypatch.setattr(reading, "logger", logger_stub)
     monkeypatch.setattr(reading, "_service_for_user", lambda _user: _ArchiveService(_FailingCollections()))
-    monkeypatch.setattr(reading, "_outputs_dir_for_user", lambda _user_id: _OutputDir())
-    monkeypatch.setattr(reading, "_resolve_output_path_for_user", lambda *_args, **_kwargs: _Path())
+    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service._outputs_dir_for_user", lambda _user_id: tmp_path)
+    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service._resolve_output_path_for_user", lambda _user, name: tmp_path / name)
 
     with pytest.raises(HTTPException) as excinfo:
         await reading.create_reading_archive(
@@ -672,28 +648,23 @@ async def test_create_reading_archive_sanitizes_db_insert_log(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_create_reading_archive_sanitizes_cleanup_log(monkeypatch):
+async def test_create_reading_archive_sanitizes_cleanup_log(monkeypatch, tmp_path):
     logger_stub = MagicMock()
 
-    class _OutputDir:
-        def mkdir(self, **_kwargs):
-            return None
+    def fail_file_operation(*args, **kwargs):
+        raise OSError("cleanup exploded at /private/reading-outputs/archive.md")
 
-    class _Path:
-        def write_text(self, *_args, **_kwargs):
-            return None
-
-        def unlink(self, **_kwargs):
-            raise OSError("cleanup exploded at /private/reading-outputs/archive.md")
+    monkeypatch.setattr(Path, "unlink", fail_file_operation)
 
     class _FailingCollections:
         def create_output_artifact(self, **_kwargs):
             raise RuntimeError("output insert exploded at /private/collections.db")
 
+    monkeypatch.setattr("tldw_Server_API.app.core.Collections.output_files.logger", logger_stub)
     monkeypatch.setattr(reading, "logger", logger_stub)
     monkeypatch.setattr(reading, "_service_for_user", lambda _user: _ArchiveService(_FailingCollections()))
-    monkeypatch.setattr(reading, "_outputs_dir_for_user", lambda _user_id: _OutputDir())
-    monkeypatch.setattr(reading, "_resolve_output_path_for_user", lambda *_args, **_kwargs: _Path())
+    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service._outputs_dir_for_user", lambda _user_id: tmp_path)
+    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service._resolve_output_path_for_user", lambda _user, name: tmp_path / name)
 
     with pytest.raises(HTTPException) as excinfo:
         await reading.create_reading_archive(
@@ -704,7 +675,7 @@ async def test_create_reading_archive_sanitizes_cleanup_log(monkeypatch):
 
     assert excinfo.value.status_code == 500
     assert excinfo.value.detail == "reading_archive_db_failed"
-    logger_stub.warning.assert_called_once_with("reading_archive_cleanup_failed")
+    logger_stub.warning.assert_called_once_with("output candidate cleanup failed")
 
 
 @pytest.mark.asyncio

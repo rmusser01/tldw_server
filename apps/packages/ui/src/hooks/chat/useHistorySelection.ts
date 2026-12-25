@@ -10,7 +10,8 @@ import {
   allowNewForkOperation
 } from "@/db/dexie/fork-operations"
 import type { ForkOperation } from "@/db/dexie/types"
-import { latestHistoryTipId } from "@/utils/history-selection"
+import { latestHistoryTipId, parseHistorySelectionHandoff, type HistorySelectionHandoff } from "@/utils/history-selection"
+export { parseHistorySelectionHandoff, type HistorySelectionHandoff } from "@/utils/history-selection"
 import type { ChatSettingsRecord } from "@/types/chat-session-settings"
 import type { ChatScope } from "@/types/chat-scope"
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
@@ -29,6 +30,7 @@ import {
   ensureLocalProfileId,
   loadHistoryTurnRecoveries,
   dismissHistoryTurnRecovery,
+  saveHistoryTurnRecovery,
   loadHistoryBookmark,
   saveHistoryBookmark
 } from "@/db/dexie/history-selection"
@@ -50,6 +52,7 @@ import {
   confirmLegacyHistoryProjection,
   type HistoryOwnerV1
 } from "@/services/chat-history-selection"
+import { inspectHistoryDurableRecovery } from "@/services/history-durable-turn"
 import type {
   HistoryCaptureRequestV1,
   HistoryCaptureResultV1,
@@ -71,13 +74,22 @@ export type HistorySelectionReference = HistoryBookmarkScope & {
 type HistoryLoadTarget = {
   historyId?: string | null
   serverChatId?: string | null
+  documentTarget?: import("@/services/tldw/domains/media").DocumentChatTarget
+  documentRequestScope?: ServicePromptRequestScope
   temporary?: boolean
   scope?: ChatScope
   bindUnbound?: boolean
-  isCurrent?: () => boolean
+  isCurrent?: (openingOwner?: HistoryOwnerV1) => boolean
+  resetOnCancel?: boolean
   onDeviceScope?: import("@/db/dexie/history-selection").OnDeviceHistoryScope
   qualifyCapture?: (capture: HistoryCaptureResultV1, owner: HistoryOwnerV1) => void
   resumeAfterBind?: () => Promise<boolean>
+  /**
+   * A new chat's first load from its first send (CM-14): the send renders its
+   * own question, so the empty capture is installed without onCapture and the
+   * load shows no loading panel.
+   */
+  quietLoad?: true
 }
 type PendingConfirmation = {
   scope: HistoryBookmarkScope
@@ -105,6 +117,8 @@ type SelectionState = {
     | "unsupported_history_capability"
   error: string | null
   pending: PendingConfirmation | null
+  /** Marks the loading state of a quiet load (HistoryLoadTarget.quietLoad). */
+  quietLoad?: true
 }
 const initialState = (): SelectionState => ({
   settingsQualified: false,
@@ -175,12 +189,16 @@ const historyRecoveryAvailable = () => {
 /** One controller per mounted view. Reopen references initialize a fresh writer. */
 export function useHistorySelection(
   options: {
+    active?: boolean
     storageKey?: string
     onCapture?: (
       capture: import("@/types/history-selection").HistorySelectionCaptureV1
     ) => void
   } = {}
 ) {
+  const active = options.active !== false
+  const wasActiveRef = useRef(active)
+  const activationEpochRef = useRef(active ? 1 : 0)
   const onCapture = useRef(options.onCapture)
   onCapture.current = options.onCapture
   const [state, setState] = useState<SelectionState>(initialState)
@@ -206,6 +224,20 @@ export function useHistorySelection(
     >()
   )
   const activeLogicalView = useRef("default")
+  if (active !== wasActiveRef.current) {
+    if (active) {
+      activationEpochRef.current += 1
+      identity.current = {
+        client: crypto.randomUUID(),
+        view: crypto.randomUUID(),
+        revision: -1
+      }
+      logicalViews.current.clear()
+      activeLogicalView.current = "default"
+    }
+    wasActiveRef.current = active
+  }
+  const activationEpoch = activationEpochRef.current
   const releaseOwnerLease = useRef<(() => void) | null>(null)
   const bindCandidate = useRef<{ target: HistoryLoadTarget; reference?: HistorySelectionReference | null; epoch: number } | null>(null)
   const epoch = useRef(0)
@@ -253,6 +285,13 @@ export function useHistorySelection(
       releaseOwnerLease.current?.()
     }
   }, [invalidate])
+  useEffect(() => {
+    if (active) return
+    invalidate()
+    releaseOwnerLease.current?.()
+    releaseOwnerLease.current = null
+    publish(initialState())
+  }, [active, invalidate, publish])
   const reset = useCallback(() => {
     invalidate()
     releaseOwnerLease.current?.()
@@ -260,7 +299,7 @@ export function useHistorySelection(
     publish(initialState())
     if (storageKey.current) sessionStorage.removeItem(storageKey.current)
   }, [invalidate, publish])
-  const retireCancelledLoad = useCallback((token: number, owner: HistoryOwnerV1, view?: HistoryViewSelectionV1) => {
+  const retireCancelledLoad = useCallback((token: number, owner: HistoryOwnerV1, view?: HistoryViewSelectionV1, resetOnCancel = false) => {
     if (token !== epoch.current || live.current.owner !== owner || (view && live.current.view !== view)) return
     invalidate()
     releaseOwnerLease.current?.()
@@ -275,7 +314,7 @@ export function useHistorySelection(
         sessionStorage.removeItem(storageKey.current)
     }
     // Retiring provisional ownership is not consent to replay the old load.
-    publish({ ...initialState(), status: "stale_selection" })
+    publish(resetOnCancel ? initialState() : { ...initialState(), status: "stale_selection" })
   }, [invalidate, publish])
   const persist = useCallback(
     async (scope: HistoryBookmarkScope, view: HistoryViewSelectionV1, isCurrent: () => boolean) => {
@@ -297,7 +336,8 @@ export function useHistorySelection(
       token: number,
       pending: PendingConfirmation | null = null,
       isCurrentLoad: () => boolean = () => true,
-      retainedView?: HistoryViewSelectionV1
+      retainedView?: HistoryViewSelectionV1,
+      quietLoad = false
     ) => {
       const current = () =>
         mounted.current &&
@@ -349,7 +389,8 @@ export function useHistorySelection(
           pending_confirmation_reference: pendingReference(pending)
         }))
       }
-      if (!retainedView && result.status === "captured") onCapture.current?.(result)
+      // A quiet load's turn renders its own display (CM-14).
+      if (!retainedView && !quietLoad && result.status === "captured") onCapture.current?.(result)
       return current()
     },
     [persist, publish]
@@ -362,7 +403,8 @@ export function useHistorySelection(
       onOpened?: (receipt: HistoryLoadReceipt) => void,
       isCurrentLoad: () => boolean = () => true,
       qualification?: { profileId: string | null; installLease: () => void },
-      qualifyCapture?: (capture: HistoryCaptureResultV1, owner: HistoryOwnerV1) => void
+      qualifyCapture?: (capture: HistoryCaptureResultV1, owner: HistoryOwnerV1) => void,
+      { quietLoad, resetOnCancel }: Pick<HistoryLoadTarget, "quietLoad" | "resetOnCancel"> = {}
     ) => {
       let qualifiedProfile: string | undefined
       if (qualification) {
@@ -380,8 +422,9 @@ export function useHistorySelection(
         releaseOwnerLease.current?.()
         releaseOwnerLease.current = null
       }
-      publish({ ...initialState(), owner, status: "loading" })
+      publish({ ...initialState(), owner, status: "loading", ...(quietLoad ? { quietLoad: true as const } : {}) })
       try {
+        if (!isCurrentLoad()) return false
         // Unsupported temporary owners must not create even a profile/bookmark.
         if (owner.kind === "unavailable") throw new Error(owner.code)
         const profile = qualifiedProfile ?? (await ensureLocalProfileId())
@@ -540,7 +583,8 @@ export function useHistorySelection(
           isCurrentLoad,
           retainedStaleView && bookmark
             ? { ...view, owner_key: bookmark.view.owner_key }
-            : undefined
+            : undefined,
+          quietLoad
         )
         if (
           installed &&
@@ -555,6 +599,7 @@ export function useHistorySelection(
         if (operation.epoch !== epoch.current || !isCurrentLoad() || !ownerLeaseValid(owner)) return false
         publish({
           ...live.current,
+          quietLoad: undefined,
           status:
             errorCode(error) === "stale_bookmark"
               ? "stale_selection"
@@ -565,16 +610,16 @@ export function useHistorySelection(
       } finally {
         // Only this opening epoch may retire its provisional candidate.
         // A newer load of the same ID owns a different epoch and owner.
-        if (!isCurrentLoad()) retireCancelledLoad(operation.epoch, owner)
+        if (!isCurrentLoad()) retireCancelledLoad(operation.epoch, owner, undefined, resetOnCancel)
       }
     },
     [install, invalidate, publish, retireCancelledLoad]
   )
 
   const choose = useCallback(
-    async (cursor: HistoryCursorV1) => {
+    async (cursor: HistoryCursorV1, isCurrentLoad: () => boolean = () => true) => {
       const current = live.current
-      if (!current.owner || !current.view || !current.bookmarkScope || !ownerLeaseValid(current.owner))
+      if (!current.owner || !current.view || !current.bookmarkScope || !ownerLeaseValid(current.owner) || !isCurrentLoad())
         return false
       const operation = invalidate()
       const view = {
@@ -601,10 +646,11 @@ export function useHistorySelection(
           current.owner,
           current.bookmarkScope,
           operation.epoch,
-          current.pending
+          current.pending,
+          isCurrentLoad
         )
       } catch (error) {
-        if (operation.epoch === epoch.current)
+        if (operation.epoch === epoch.current && isCurrentLoad())
           publish({ ...live.current, status: "error", error: errorCode(error) })
         return false
       }
@@ -980,7 +1026,8 @@ export function useHistorySelection(
       reference?: HistorySelectionReference | null,
       onLoaded?: (receipt: HistoryLoadReceipt) => void
     ) => {
-      const isCurrent = () => target.isCurrent?.() !== false
+      const isCurrent = (openingOwner?: HistoryOwnerV1) => target.isCurrent?.(openingOwner) !== false
+      const openingIsCurrent = (owner: HistoryOwnerV1) => () => isCurrent(owner)
       if (!isCurrent()) return false
       let openedReceipt: HistoryLoadReceipt | undefined
       let openedEpoch: number | undefined
@@ -1073,10 +1120,10 @@ export function useHistorySelection(
           if (target.onDeviceScope && owner.profile_id !== target.onDeviceScope.profileId) return false
           // Profile qualification can await before open advances its operation epoch.
           const captureEpoch = epoch.current + 1
-          const opening = open(owner, reference, opened, isCurrent,
+          const opening = open(owner, reference, opened, openingIsCurrent(owner),
             target.onDeviceScope ? { profileId: target.onDeviceScope.profileId, installLease: () => {
               releaseOwnerLease.current?.(); releaseOwnerLease.current = null
-            } } : undefined, target.qualifyCapture)
+            } } : undefined, target.qualifyCapture, target)
           const result = await opening
           if (!result || captureEpoch !== epoch.current || live.current.owner !== owner || !isCurrent()) return false
           // Unsupported external assets are readable; resume the loader's metadata too.
@@ -1120,7 +1167,7 @@ export function useHistorySelection(
         // verified. Failed preflight cleans B's subscriptions and leaves A usable.
         if (target.onDeviceScope) releaseCandidateLease = releaseLease
         else releaseOwnerLease.current = releaseLease
-        const requestScope = await resolveServicePromptScope({
+        const requestScope = target.documentRequestScope ?? await resolveServicePromptScope({
           signal: operation.signal
         })
         if (!valid || operation.epoch !== epoch.current || !isCurrent()) return false
@@ -1145,7 +1192,7 @@ export function useHistorySelection(
           if (!valid || operation.epoch !== epoch.current || !isCurrent()) return false
           if (target.onDeviceScope && owner.profile_id !== target.onDeviceScope.profileId) return false
           capturedOwner = owner
-          return completed(await open(owner, reference, opened, isCurrent,
+          return completed(await open(owner, reference, opened, openingIsCurrent(owner),
             target.onDeviceScope ? {
               profileId: target.onDeviceScope.profileId,
               installLease: () => {
@@ -1153,7 +1200,9 @@ export function useHistorySelection(
                 releaseOwnerLease.current = releaseCandidateLease
                 releaseCandidateLease = null
               }
-            } : undefined
+            } : undefined,
+            undefined,
+            target
           ))
         }
         const owner: HistoryOwnerV1 = {
@@ -1161,10 +1210,11 @@ export function useHistorySelection(
           conversation_id: String(chatId),
           request_scope: requestScope,
           scope: target.scope,
+          ...(target.documentTarget ? { documentTarget: target.documentTarget } : {}),
           validate_lease: () => valid && isCurrent()
         }
         capturedOwner = owner
-        const result = await open(owner, reference, opened, isCurrent, undefined, target.qualifyCapture)
+        const result = await open(owner, reference, opened, openingIsCurrent(owner), undefined, target.qualifyCapture, target)
         // Only an explicit action plus an authorized owner capture can bind an old mirror.
         if (
           target.bindUnbound &&
@@ -1200,10 +1250,11 @@ export function useHistorySelection(
         return completed(result)
       } catch (error) {
         if (operation.epoch !== epoch.current || !isCurrent() || target.onDeviceScope) return false
-        return open({ kind: "unavailable", code: errorCode(error) })
+        const owner = { kind: "unavailable" as const, code: errorCode(error) }
+        return await open(owner, null, undefined, openingIsCurrent(owner), undefined, undefined, target)
       } finally {
         if (!isCurrent()) {
-          if (openedReceipt && openedEpoch != null) retireCancelledLoad(openedEpoch, openedReceipt.owner, openedReceipt.view)
+          if (openedReceipt && openedEpoch != null) retireCancelledLoad(openedEpoch, openedReceipt.owner, openedReceipt.view, target.resetOnCancel)
           if (releaseLoadLease && releaseOwnerLease.current === releaseLoadLease) {
             releaseLoadLease()
             releaseOwnerLease.current = null
@@ -1236,6 +1287,7 @@ export function useHistorySelection(
       : null
   }, [])
   const getReference = useCallback((): HistorySelectionReference | null => {
+    void activationEpoch
     const current = live.current
     return current.view && current.bookmarkScope
       ? {
@@ -1245,7 +1297,7 @@ export function useHistorySelection(
           pending_confirmation_reference: pendingReference(current.pending)
         }
       : null
-  }, [])
+  }, [activationEpoch])
   const prepareExpansionPath = useCallback(async (): Promise<string | null> => {
     const current = live.current
     if (current.status === "pending") return null
@@ -1593,6 +1645,45 @@ export function useHistorySelection(
     },
     [refreshRecovery]
   )
+  const inspectRecovery = useCallback(async (entry: { scope: HistoryBookmarkScope; turn: HistoryTurnRecovery }) => {
+    const { owner, view, bookmarkScope, settingsQualified } = live.current
+    const { scope, turn } = entry
+    const origin = turn.origin_view
+    if (!mounted.current || !view || !bookmarkScope || owner?.kind !== "native" ||
+        !settingsQualified || !ownerLeaseValid(owner) || turn.persistence !== "server" ||
+        !turn.logical_user_message_id || !turn.finalized_selection ||
+        bookmarkScope.profile_id !== scope.profile_id ||
+        view.owner_key !== turn.owner_key || view.conversation_id !== turn.conversation_id ||
+        origin?.owner_key !== turn.owner_key || origin.conversation_id !== turn.conversation_id)
+      return
+    const token = epoch.current
+    const signal = request.current?.signal
+    const stillCurrent = () => mounted.current && token === epoch.current && live.current.owner === owner &&
+      live.current.bookmarkScope === bookmarkScope && sameView(live.current.view, view) &&
+      live.current.settingsQualified && ownerLeaseValid(owner)
+    try {
+      const inspected = await inspectHistoryDurableRecovery(
+        { ...owner, owner_key: view.owner_key }, turn, signal
+      )
+      if (!stillCurrent()) return
+      await saveHistoryTurnRecovery(scope, origin, inspected)
+      if (!stillCurrent()) return
+      if (inspected.persistence === "server" && inspected.observed_result) {
+        const committed = await dismissHistoryTurnRecovery(scope, origin, turn.operation_id, "completed", {
+          signal, validate_lease: stillCurrent
+        })
+        if (!stillCurrent()) return
+        if (!committed) {
+          setRecoveryError("recovery_dismissal_not_committed")
+          return
+        }
+      }
+      await refreshRecovery()
+    } catch (error) {
+      if (stillCurrent()) setRecoveryError(errorCode(error))
+    }
+  }, [refreshRecovery])
+
   const openRecoveryResult = useCallback(
     async (
       entry: { scope: HistoryBookmarkScope; turn: HistoryTurnRecovery },
@@ -1636,6 +1727,7 @@ export function useHistorySelection(
           !saved ||
           (saved.turn.action !== 'edit_resend' &&
             saved.turn.action !== 'regenerate' &&
+            saved.turn.action !== 'continue' &&
             !saved.turn.roleplay_resume &&
             !(
               saved.turn.action === undefined &&
@@ -2025,6 +2117,7 @@ export function useHistorySelection(
     recoveryError,
     refreshRecovery,
     dismissRecovery,
+    inspectRecovery,
     openRecoveryResult,
     reference,
     getReference,
@@ -2066,10 +2159,6 @@ export const HistorySelectionContext =
 export const useHistorySelectionContext = () =>
   useContext(HistorySelectionContext)
 
-/** Only a scoped address crosses the extension full-page URL. */
-export type HistorySelectionHandoff = HistorySelectionReference & {
-  owner_kind: "local" | "native"
-}
 export const historySelectionExpansionPath = (
   selection: Pick<HistorySelectionController, "reference" | "owner">
 ): string => {
@@ -2081,75 +2170,34 @@ export const historySelectionExpansionPath = (
     return "/chat"
   return `/chat?historySelection=${encodeURIComponent(JSON.stringify({ ...selection.reference, owner_kind: selection.owner.kind }))}`
 }
-export const parseHistorySelectionHandoff = (
-  search: string
-): HistorySelectionHandoff | null => {
-  const value = new URLSearchParams(search.replace(/^.*\?/, "")).get(
-    "historySelection"
-  )
-  if (!value) return null
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(value)
-  } catch {
-    throw new Error("invalid_history_reference")
-  }
-  const keys = [
-    "profile_id",
-    "client_session_id",
-    "owner_key",
-    "conversation_id",
-    "owner_kind"
-  ]
-  if (
-    !parsed ||
-    typeof parsed !== "object" ||
-    Array.isArray(parsed) ||
-    Object.keys(parsed).some(
-      (key) => !keys.includes(key) && key !== "pending_confirmation_reference"
-    ) ||
-    keys.some(
-      (key) =>
-        typeof (parsed as any)[key] !== "string" || !(parsed as any)[key].length
-    ) ||
-    !["local", "native"].includes((parsed as any).owner_kind)
-  )
-    throw new Error("invalid_history_reference")
-  const pointer = (parsed as HistorySelectionReference)
-    .pending_confirmation_reference
-  if (
-    pointer !== undefined &&
-    (!pointer ||
-      typeof pointer !== "object" ||
-      Array.isArray(pointer) ||
-      Object.keys(pointer).length !== 3 ||
-      ["client_session_id", "view_session_id", "projection_id"].some(
-        (key) => typeof pointer[key] !== "string" || !pointer[key]
-      ))
-  )
-    throw new Error("invalid_history_reference")
-  return parsed as HistorySelectionHandoff
-}
 
 /** Reuses an ancestor controller; a standalone surface allocates exactly one. */
 export function HistorySelectionProvider({
   children,
+  active = true,
   ...options
-}: Parameters<typeof useHistorySelection>[0] & { children: ReactNode }) {
+}: Parameters<typeof useHistorySelection>[0] & {
+  children: ReactNode
+  active?: boolean
+}) {
   const existing = useHistorySelectionContext()
   return existing
     ? createElement(Fragment, null, children)
-    : createElement(HistorySelectionOwner, options, children)
+    : createElement(HistorySelectionOwner, { ...options, active }, children)
 }
 function HistorySelectionOwner({
   children,
+  active = true,
   ...options
-}: Parameters<typeof useHistorySelection>[0] & { children?: ReactNode }) {
-  const selection = useHistorySelection(options)
+}: Parameters<typeof useHistorySelection>[0] & {
+  children?: ReactNode
+  active?: boolean
+}) {
+  const selection = useHistorySelection({ ...options, active })
   const draftAccount = useChatDraftOwner(() => {})
   return createElement(
     HistorySelectionContext.Provider,
-    { value: { ...selection, draftAccount } },
+    { value: active ? { ...selection, draftAccount } : null },
     children
   )
 }

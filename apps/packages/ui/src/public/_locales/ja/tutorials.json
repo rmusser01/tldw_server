@@ -1,0 +1,692 @@
+{
+  "controls_back": {
+    "message": "戻る"
+  },
+  "controls_close": {
+    "message": "閉じる"
+  },
+  "controls_finish": {
+    "message": "完了"
+  },
+  "controls_next": {
+    "message": "次へ"
+  },
+  "controls_skip": {
+    "message": "ツアーをスキップ"
+  },
+  "controls_open": {
+    "message": "ダイアログを開く"
+  },
+  "status_completed": {
+    "message": "完了"
+  },
+  "status_inProgress": {
+    "message": "進行中"
+  },
+  "status_notStarted": {
+    "message": "未開始"
+  },
+  "actions_start": {
+    "message": "開始"
+  },
+  "actions_replay": {
+    "message": "もう一度見る"
+  },
+  "actions_locked": {
+    "message": "ロック中"
+  },
+  "actions_resetProgress": {
+    "message": "進捗をリセット"
+  },
+  "actions_resetProgressConfirm": {
+    "message": "すべてのチュートリアルの完了状態がクリアされます。初回訪問時の案内が再び表示されます。"
+  },
+  "steps": {
+    "message": "{count, plural, other {# ステップ}}"
+  },
+  "empty_noTutorials": {
+    "message": "このページで利用できるチュートリアルはありません。"
+  },
+  "empty_noTutorialsDescription": {
+    "message": "ガイドツアーのあるページに移動すると、ここにチュートリアルが表示されます。"
+  },
+  "prompt_title": {
+    "message": "このページは初めてですか？"
+  },
+  "prompt_description": {
+    "message": "簡単なツアーで主な機能を確認しましょう。"
+  },
+  "prompt_dismiss": {
+    "message": "後で"
+  },
+  "prompt_startTour": {
+    "message": "ツアーを開始"
+  },
+  "playground_basics_label": {
+    "message": "チャットの基本"
+  },
+  "playground_basics_description": {
+    "message": "モデルを選択して最初のメッセージを送信する方法を学びます"
+  },
+  "playground_basics_modelTitle": {
+    "message": "モデルを選択"
+  },
+  "playground_basics_modelContent": {
+    "message": "チャットする AI モデルを選択します。モデルによって機能が異なるので、「ビジョン」や「高速」などのタグを目安にしてください。お気に入りにスターを付けるとすばやくアクセスできます。"
+  },
+  "playground_basics_inputTitle": {
+    "message": "会話を始める"
+  },
+  "playground_basics_inputContent": {
+    "message": "ここにメッセージを入力し、Enter キーで送信します。質問したり、作業の手伝いを頼んだり、会話を楽しんだりできます。"
+  },
+  "playground_basics_slashTitle": {
+    "message": "スラッシュコマンド"
+  },
+  "playground_basics_slashContent": {
+    "message": "/ を入力すると利用可能なコマンドが表示されます。/search でナレッジベース内のコンテンツを検索したり、/web でインターネットを検索したりしてみましょう。"
+  },
+  "playground_basics_promptTitle": {
+    "message": "システムプロンプト"
+  },
+  "playground_basics_promptContent": {
+    "message": "システムプロンプトを選択して、AI の応答方法を方向付けます。カスタムプロンプトはプロンプトワークスペースで作成できます。"
+  },
+  "playground_basics_newChatTitle": {
+    "message": "新しく始める"
+  },
+  "playground_basics_newChatContent": {
+    "message": "ここをクリックすると新しい会話を開始します。以前のチャットはサイドバーに保存されているので、すぐに開けます。"
+  },
+  "playground_basics_customizeTitle": {
+    "message": "応答をカスタマイズ"
+  },
+  "playground_basics_customizeContent": {
+    "message": "システムプロンプトはアシスタントの返信方法を方向付けます。チャットのカスタマイズ機能でプロンプトを選んだり応答を調整したりできます。再利用できるプロンプトはプロンプトワークスペースで作成します。"
+  },
+  "playground_basics_newChatContentV2": {
+    "message": "サイドバーから、またはキーボードヘルプに記載されている「新しいチャット」ショートカットで新しい会話を開始します。保存された会話は「会話を検索」で再び開けます。一時的な会話は、破棄する前に確認が表示されます。"
+  },
+  "playground_tools_label": {
+    "message": "ツールと添付ファイル"
+  },
+  "playground_tools_description": {
+    "message": "検索とコンテキスト、ファイルのアップロード、高度なツールを紹介します"
+  },
+  "playground_tools_toolsButtonTitle": {
+    "message": "ツールと添付ファイル"
+  },
+  "playground_tools_toolsButtonContent": {
+    "message": "ここから検索とコンテキストを開いたり、ファイルをアップロードしたり、MCP ツールを設定したりと、さまざまな高度な機能を利用できます。"
+  },
+  "playground_tools_knowledgeTitle": {
+    "message": "検索とコンテキスト"
+  },
+  "playground_tools_knowledgeContent": {
+    "message": "ドキュメント、ノート、メディアを検索し、見つかった内容をコンテキストとしてチャットに追加します。調査やファクトチェックに便利です。"
+  },
+  "playground_tools_webSearchTitle": {
+    "message": "ウェブ検索"
+  },
+  "playground_tools_webSearchContent": {
+    "message": "ウェブ検索をオンにすると、AI がインターネットで最新情報を検索できます。最近のニュースやナレッジベースにないトピックに最適です。"
+  },
+  "playground_tools_uploadTitle": {
+    "message": "ファイルを添付"
+  },
+  "playground_tools_uploadContent": {
+    "message": "画像やドキュメントをアップロードして AI と話し合えます。ビジョン対応モデルは画像を直接分析できます。"
+  },
+  "playground_tools_ingestTitle": {
+    "message": "クイックインジェスト"
+  },
+  "playground_tools_ingestContent": {
+    "message": "クイックインジェストを使って、ウェブページ、PDF、その他のコンテンツをナレッジベースに追加し、後で参照できるようにします。"
+  },
+  "playground_tools_mcpTitle": {
+    "message": "MCP ツール"
+  },
+  "playground_tools_mcpContent": {
+    "message": "MCP（Model Context Protocol）ツールを使うと、AI が外部サービスと連携し、あなたの代わりに操作を実行できます。"
+  },
+  "playground_voice_label": {
+    "message": "ボイスチャット"
+  },
+  "playground_voice_description": {
+    "message": "音声入力の使い方と音声での会話方法を学びます"
+  },
+  "playground_voice_voiceChatTitle": {
+    "message": "ボイスチャット"
+  },
+  "playground_voice_voiceChatContent": {
+    "message": "ハンズフリーの音声会話を開始します。自然に話しかけると、AI の応答が読み上げられます。"
+  },
+  "playground_voice_dictationTitle": {
+    "message": "音声入力"
+  },
+  "playground_voice_dictationContent": {
+    "message": "音声入力を使うと、タイプする代わりに話してメッセージを入力できます。長い入力や手がふさがっているときに便利です。"
+  },
+  "playground_voice_ttsTitle": {
+    "message": "テキスト読み上げ"
+  },
+  "playground_voice_ttsContent": {
+    "message": "AI の応答をクリックすると読み上げられます。音声と速度は設定でカスタマイズできます。"
+  },
+  "playground_voice_settingsTitle": {
+    "message": "音声設定"
+  },
+  "playground_voice_settingsContent": {
+    "message": "音声モデル、自動送信のタイミング、トリガーフレーズなど、ボイスチャットの設定を行います。"
+  },
+  "researchWorkspace_basics_label": {
+    "message": "リサーチワークスペースの基本"
+  },
+  "researchWorkspace_basics_description": {
+    "message": "ソース、チャット、スタジオ出力からなる 3 ペイン構成のワークスペースの流れを学びます"
+  },
+  "researchWorkspace_basics_headerTitle": {
+    "message": "ワークスペースのヘッダー"
+  },
+  "researchWorkspace_basics_headerContent": {
+    "message": "ヘッダーでは、システムの状態を確認しながら、ワークスペースの名前変更、切り替え、インポート、管理ができます。"
+  },
+  "researchWorkspace_basics_sourcesTitle": {
+    "message": "ソースペイン"
+  },
+  "researchWorkspace_basics_sourcesContent": {
+    "message": "ここでソースを追加・選択します。選択したソースのセットによって、チャットとスタジオで使われる内容が決まります。"
+  },
+  "researchWorkspace_basics_chatTitle": {
+    "message": "チャットワークスペース"
+  },
+  "researchWorkspace_basics_chatContent": {
+    "message": "選択したソースに対して質問し、出力を生成する前に根拠に基づいた回答を確認します。"
+  },
+  "researchWorkspace_basics_studioTitle": {
+    "message": "スタジオ出力"
+  },
+  "researchWorkspace_basics_studioContent": {
+    "message": "ソースのコンテキストを、要約、レポート、クイズ、フラッシュカード、その他の成果物に変換します。"
+  },
+  "researchWorkspace_basics_switcherTitle": {
+    "message": "ワークスペースの切り替え"
+  },
+  "researchWorkspace_basics_switcherContent": {
+    "message": "ワークスペースの切り替えを開くと、保存済みのワークスペース間を移動して、別のプロジェクトを続けられます。"
+  },
+  "media_basics_label": {
+    "message": "メディアの基本"
+  },
+  "media_basics_description": {
+    "message": "保存済みのアイテムを開いて内容を確認します。"
+  },
+  "media_basics_searchTitle": {
+    "message": "メディアを検索"
+  },
+  "media_basics_searchContent": {
+    "message": "ここにクエリを入力して、タイトルや内容でアイテムを検索します。"
+  },
+  "media_basics_filtersTitle": {
+    "message": "フィルターと範囲"
+  },
+  "media_basics_filtersContent": {
+    "message": "検索を実行する前に、メディアの種類、メタデータ、キーワード、コレクションのフィルターで絞り込みます。"
+  },
+  "media_basics_submitTitle": {
+    "message": "検索を実行"
+  },
+  "media_basics_submitContent": {
+    "message": "フィルターを調整したらクエリを送信して、結果を更新します。"
+  },
+  "media_basics_resultsTitle": {
+    "message": "結果一覧"
+  },
+  "media_basics_resultsContent": {
+    "message": "アイテムを選択して内容を確認します。一覧が空の場合は、「メディアを追加」からファイルや URL を追加してください。"
+  },
+  "media_basics_viewerTitle": {
+    "message": "コンテンツビューアー"
+  },
+  "media_basics_viewerContent": {
+    "message": "メインのビューアーペインで、選択したコンテンツ、メタデータ、ナビゲーションの詳細を確認します。"
+  },
+  "media_basics_toolsTitle": {
+    "message": "ライブラリツール"
+  },
+  "media_basics_toolsContent": {
+    "message": "ライブラリツールを開いて、取り込みジョブの監視やストレージ・使用状況の統計を確認します。"
+  },
+  "knowledge_basics_label": {
+    "message": "ナレッジの基本"
+  },
+  "knowledge_basics_description": {
+    "message": "インデックス化したソースを検索し、引用付きの根拠に基づいた回答を確認します"
+  },
+  "knowledge_basics_searchTitle": {
+    "message": "質問する"
+  },
+  "knowledge_basics_searchContent": {
+    "message": "「前回の会議で何が決まった？」のように、保存したソースで答えられる質問をしてみましょう。"
+  },
+  "knowledge_basics_sourcesTitle": {
+    "message": "ソースを選択"
+  },
+  "knowledge_basics_sourcesContent": {
+    "message": "問い合わせるソースグループを選択して、回答の範囲を関心のある内容に絞り込みます。"
+  },
+  "knowledge_basics_contextTitle": {
+    "message": "検索コンテキストバー"
+  },
+  "knowledge_basics_contextContent": {
+    "message": "検索を実行する前に、検索プリセットとコンテキストのオプションを調整します。"
+  },
+  "knowledge_basics_historyTitle": {
+    "message": "履歴と復元"
+  },
+  "knowledge_basics_historyContent": {
+    "message": "履歴から以前のスレッドやクエリを再利用して、調査をすばやく再開できます。"
+  },
+  "knowledge_basics_resultsTitle": {
+    "message": "結果ワークスペース"
+  },
+  "knowledge_basics_resultsContent": {
+    "message": "検索が完了したら、回答、引用されたソース、根拠を確認します。"
+  },
+  "characters_basics_label": {
+    "message": "キャラクターの基本"
+  },
+  "characters_basics_description": {
+    "message": "チャットで再利用できるキャラクターアシスタントを作成、絞り込み、管理します"
+  },
+  "characters_basics_newTitle": {
+    "message": "キャラクターを作成"
+  },
+  "characters_basics_newContent": {
+    "message": "ここから、ペルソナ、プロンプト、挨拶、メタデータを備えた新しいキャラクターを作成します。"
+  },
+  "characters_basics_searchTitle": {
+    "message": "キャラクターを検索"
+  },
+  "characters_basics_searchContent": {
+    "message": "名前、説明、タグ、プロンプトの内容でキャラクターライブラリを絞り込みます。"
+  },
+  "characters_basics_scopeTitle": {
+    "message": "有効と削除済み"
+  },
+  "characters_basics_scopeContent": {
+    "message": "有効なキャラクターと削除済みのキャラクターを切り替えて、復元したり完全に削除したりできます。"
+  },
+  "characters_basics_viewTitle": {
+    "message": "表とギャラリー表示"
+  },
+  "characters_basics_viewContent": {
+    "message": "細かい操作が必要か、視覚的に閲覧したいかに応じて、表とギャラリーのレイアウトを切り替えます。"
+  },
+  "characters_basics_libraryTitle": {
+    "message": "キャラクターライブラリ"
+  },
+  "characters_basics_libraryContent": {
+    "message": "キャラクターの操作メニューを開いて、チャット、クイックチャット、編集、複製、エクスポート、バージョン履歴の確認を行います。"
+  },
+  "prompts_basics_label": {
+    "message": "プロンプトの基本"
+  },
+  "prompts_basics_description": {
+    "message": "チャットで再利用できる指示を保存します。"
+  },
+  "prompts_basics_segmentedTitle": {
+    "message": "プロンプトワークスペース"
+  },
+  "prompts_basics_segmentedContent": {
+    "message": "カスタム、Copilot、スタジオ、ゴミ箱を切り替えて、さまざまなプロンプトのソースを管理します。"
+  },
+  "prompts_basics_createTitle": {
+    "message": "プロンプトを作成"
+  },
+  "prompts_basics_createContent": {
+    "message": "「新しいプロンプト」を選び、よく使う指示を保存します。必要なときに、保存したプロンプトをチャットに挿入できます。"
+  },
+  "prompts_basics_searchTitle": {
+    "message": "プロンプトを検索"
+  },
+  "prompts_basics_searchContent": {
+    "message": "プロンプトの名前、内容、キーワードを検索して、適切なテンプレートをすばやく見つけます。"
+  },
+  "prompts_basics_filtersTitle": {
+    "message": "フィルターと範囲"
+  },
+  "prompts_basics_filtersContent": {
+    "message": "種類とタグのフィルターでプロンプト一覧を絞り込んでから、編集や実行を行います。"
+  },
+  "prompts_basics_transferTitle": {
+    "message": "インポートとエクスポート"
+  },
+  "prompts_basics_transferContent": {
+    "message": "バックアップや共有のためにプロンプトをエクスポートしたり、プロンプトセットをインポートして新しいワークフローをすぐに始めたりできます。"
+  },
+  "evaluations_basics_label": {
+    "message": "評価の基本"
+  },
+  "evaluations_basics_description": {
+    "message": "評価の作成、最近の実行の確認、評価タブの移動を行います"
+  },
+  "evaluations_basics_headerTitle": {
+    "message": "評価ワークスペース"
+  },
+  "evaluations_basics_headerContent": {
+    "message": "このワークスペースで評価仕様を定義し、品質の推移を監視します。"
+  },
+  "evaluations_basics_tabsTitle": {
+    "message": "タブナビゲーション"
+  },
+  "evaluations_basics_tabsContent": {
+    "message": "ワークフローの段階に応じて、評価、実行、データセット、Webhook、履歴を切り替えます。"
+  },
+  "evaluations_basics_createTitle": {
+    "message": "評価を作成"
+  },
+  "evaluations_basics_createContent": {
+    "message": "ここから新しい評価を定義し、データセットまたはインラインサンプルを関連付けます。"
+  },
+  "evaluations_basics_listTitle": {
+    "message": "最近の評価"
+  },
+  "evaluations_basics_listContent": {
+    "message": "一覧から評価を選択して、詳細の確認、編集、実行を行います。"
+  },
+  "evaluations_basics_detailTitle": {
+    "message": "評価の詳細"
+  },
+  "evaluations_basics_detailContent": {
+    "message": "選択した評価のメタデータを確認し、自動化やデバッグに必要な ID をコピーします。"
+  },
+  "notes_basics_label": {
+    "message": "ノートの基本"
+  },
+  "notes_basics_quickStartDescription": {
+    "message": "ノートの作成、編集、保存の方法を学びます。"
+  },
+  "notes_basics_createTitle": {
+    "message": "ノートを作成"
+  },
+  "notes_basics_quickStartCreate": {
+    "message": "+ または「ノートを作成」を選びます。ノート一覧が閉じている場合は、先に開いてください。タイトルと本文を入力し、「保存」を選びます。"
+  },
+  "notes_basics_quickStartEditTitle": {
+    "message": "タイトルと本文を追加"
+  },
+  "notes_basics_quickStartEdit": {
+    "message": "後で見分けがつくタイトルを付け、下のエディターに本文を入力します。"
+  },
+  "notes_basics_quickStartSaveTitle": {
+    "message": "ノートを保存"
+  },
+  "notes_basics_quickStartSave": {
+    "message": "「保存」を選んでノートを保存します。Ctrl+S または ⌘S も使えます。"
+  },
+  "flashcards_basics_label": {
+    "message": "フラッシュカードの基本"
+  },
+  "flashcards_basics_description": {
+    "message": "学習・管理・転送の各フローで間隔反復デッキを管理します"
+  },
+  "flashcards_basics_tabsTitle": {
+    "message": "学習・管理・転送"
+  },
+  "flashcards_basics_tabsContent": {
+    "message": "タブを切り替えて、カードの学習、デッキ内容の管理、カードデータのインポート・エクスポートを行います。"
+  },
+  "flashcards_basics_reviewTitle": {
+    "message": "学習タブ"
+  },
+  "flashcards_basics_reviewContent": {
+    "message": "ここで復習セッションを行い、想起の質を採点して間隔反復のスケジュールを更新します。"
+  },
+  "flashcards_basics_manageTitle": {
+    "message": "管理タブ"
+  },
+  "flashcards_basics_manageContent": {
+    "message": "管理タブを開いて、カードの検索、デッキやタグでの絞り込み、一括更新を行います。"
+  },
+  "flashcards_basics_transferTitle": {
+    "message": "転送タブ"
+  },
+  "flashcards_basics_transferContent": {
+    "message": "転送タブでは、CSV/JSON/APKG のインポートとエクスポートを行います。"
+  },
+  "flashcards_basics_quizTitle": {
+    "message": "クイズへの連携"
+  },
+  "flashcards_basics_quizContent": {
+    "message": "選択したデッキからクイズモードに移動し、テストで定着度を確認します。"
+  },
+  "moderation_basics_label": {
+    "message": "コンテンツルールの基本"
+  },
+  "moderation_basics_description": {
+    "message": "モデレーションポリシー、ブロックリスト、オーバーライド、テストの設定方法を学びます。"
+  },
+  "moderation_basics_heroTitle": {
+    "message": "コンテンツルール"
+  },
+  "moderation_basics_heroContent": {
+    "message": "ここはルール設定のハブです。ステータスバッジには、サーバーに接続されているかどうかが表示されます。"
+  },
+  "moderation_basics_policyTitle": {
+    "message": "ポリシーと設定"
+  },
+  "moderation_basics_policyContent": {
+    "message": "まずはここから。基本となるコンテンツ安全ポリシー（どのカテゴリをどの程度厳しくフィルタリングするか）を設定します。"
+  },
+  "moderation_basics_blocklistTitle": {
+    "message": "ブロックリストスタジオ"
+  },
+  "moderation_basics_blocklistContent": {
+    "message": "常にブロックまたはフラグ付けしたい特定の単語、フレーズ、パターンを追加します。"
+  },
+  "moderation_basics_testTitle": {
+    "message": "テストサンドボックス"
+  },
+  "moderation_basics_testContent": {
+    "message": "ルールをリアルタイムで試せます。メッセージを入力すると、許可されるかブロックされるかを確認できます。"
+  },
+  "worldBooks_basics_label": {
+    "message": "ワールドブックの基本"
+  },
+  "worldBooks_basics_description": {
+    "message": "ワールドブックを作成し、状態で絞り込み、再利用できる設定エントリを管理します"
+  },
+  "worldBooks_basics_headerTitle": {
+    "message": "ワールドブックワークスペース"
+  },
+  "worldBooks_basics_headerContent": {
+    "message": "ワールドブックには、キャラクターやチャットセッションに関連付けられる、再利用可能な設定資料と構造化されたコンテキストが含まれます。"
+  },
+  "worldBooks_basics_searchTitle": {
+    "message": "ワールドブックを検索"
+  },
+  "worldBooks_basics_searchContent": {
+    "message": "タイトル、メタデータ、内容で検索して、目的のワールドブックをすばやく見つけます。"
+  },
+  "worldBooks_basics_filtersTitle": {
+    "message": "ステータスフィルター"
+  },
+  "worldBooks_basics_filtersContent": {
+    "message": "編集やエクスポートの前に、ステータスと関連付けで絞り込みます。小さな画面では「フィルター」を開くとこれらの操作が表示されます。"
+  },
+  "worldBooks_basics_tableTitle": {
+    "message": "ワールドブックライブラリ"
+  },
+  "worldBooks_basics_tableContent": {
+    "message": "保存済みのワールドブックを選択して、エントリと関連付けを管理します。ライブラリが空の場合は、最初のワールドブックを作成またはインポートしてください。"
+  },
+  "worldBooks_basics_actionsTitle": {
+    "message": "作成とインポート"
+  },
+  "worldBooks_basics_actionsContent": {
+    "message": "新しいワールドブックを作成するか、既存の JSON バンドルをインポートしてナレッジベースの土台にします。"
+  },
+  "mcpHub_basics_label": {
+    "message": "MCP ハブの基本"
+  },
+  "mcpHub_basics_description": {
+    "message": "ツールの閲覧、サーバーの接続、権限の管理方法を学びます。"
+  },
+  "mcpHub_basics_welcomeTitle": {
+    "message": "MCP ハブへようこそ"
+  },
+  "mcpHub_basics_welcomeContent": {
+    "message": "MCP ハブでは外部の AI ツールを管理します。まずはここで利用可能なツールを確認し、新しいサーバーを接続しましょう。"
+  },
+  "mcpHub_basics_catalogTitle": {
+    "message": "ツールカタログ"
+  },
+  "mcpHub_basics_catalogContent": {
+    "message": "登録されているすべてのツールをここで閲覧できます。各ツールには機能とリスクレベルが表示されます。"
+  },
+  "mcpHub_basics_credentialsTitle": {
+    "message": "サーバーと認証情報"
+  },
+  "mcpHub_basics_credentialsContent": {
+    "message": "ここで外部の MCP サーバーを接続します。各サーバーは AI アシスタントに追加のツールを提供します。"
+  },
+  "mcpHub_basics_profilesTitle": {
+    "message": "アクセスのワークフロー"
+  },
+  "mcpHub_basics_profilesContent": {
+    "message": "「アクセス」でプロファイルを作成し、各ユーザーやペルソナが使えるツールを割り当てます。"
+  },
+  "mcpHub_basics_auditTitle": {
+    "message": "ガバナンス監査"
+  },
+  "mcpHub_basics_auditContent": {
+    "message": "MCP ハブのすべての設定にわたって、ポリシーの検出事項と構成の問題を確認します。"
+  },
+  "quiz_basics_label": {
+    "message": "クイズの基本"
+  },
+  "quiz_basics_description": {
+    "message": "メディアコンテンツからクイズを生成し、受験し、結果を確認する方法を学びます。"
+  },
+  "quiz_basics_tabsTitle": {
+    "message": "クイズプレイグラウンド"
+  },
+  "quiz_basics_tabsContent": {
+    "message": "クイズプレイグラウンドには 5 つのタブがあります。メディアからクイズを生成したり、手動で作成したり、クイズを受けたり、ライブラリを管理したり、結果を確認したりできます。"
+  },
+  "quiz_basics_generateTitle": {
+    "message": "メディアから生成"
+  },
+  "quiz_basics_generateContent": {
+    "message": "まずはここから。メディアライブラリから動画、記事、ドキュメントを選ぶと、AI がクイズの問題を生成します。"
+  },
+  "quiz_basics_createTitle": {
+    "message": "手動で作成"
+  },
+  "quiz_basics_createContent": {
+    "message": "自分で作りたい場合は、多肢選択、正誤、穴埋め、組み合わせの問題でクイズを作成できます。"
+  },
+  "quiz_basics_takeTitle": {
+    "message": "クイズを受ける"
+  },
+  "quiz_basics_takeContent": {
+    "message": "クイズができたら、ここで受けましょう。回答は自動的に保存・採点されます。"
+  },
+  "quiz_basics_resultsTitle": {
+    "message": "結果を確認"
+  },
+  "quiz_basics_resultsContent": {
+    "message": "スコアの確認、間違えた回答の見直し、進捗の推移の把握ができます。"
+  },
+  "watchlists_basics_label": {
+    "message": "ウォッチリストの基本"
+  },
+  "watchlists_basics_description": {
+    "message": "フィードの追加、モニターの作成、収集された更新の確認方法を学びます"
+  },
+  "watchlists_basics_setupTitle": {
+    "message": "ウォッチリスト"
+  },
+  "watchlists_basics_setupContent": {
+    "message": "ここでウォッチリストを選択します。「ウォッチリストを作成」では、ソース、スケジュール、形式、配信を順に設定できます。"
+  },
+  "watchlists_basics_feedsTitle": {
+    "message": "フィードを追加"
+  },
+  "watchlists_basics_feedsContent": {
+    "message": "フィードとは、RSS フィードやウェブサイトなど、モニターが新しいコンテンツを確認するソースです。"
+  },
+  "watchlists_basics_monitorsTitle": {
+    "message": "モニターを作成"
+  },
+  "watchlists_basics_monitorsContent": {
+    "message": "モニターはスケジュールに従って実行され、フィードからコンテンツを取得・処理します。モニターはフィードの横にあり、毎日や毎時などのプリセットスケジュールを選べます。"
+  },
+  "watchlists_basics_articlesTitle": {
+    "message": "更新を確認"
+  },
+  "watchlists_basics_articlesContent": {
+    "message": "更新とは、モニターが収集した内容です。「更新」を開いて閲覧・仕分けします。"
+  },
+  "monitoring_basics_label": {
+    "message": "モニタリングの基本"
+  },
+  "monitoring_basics_description": {
+    "message": "サーバーの状態を監視し、アラートルールを設定する方法を学びます"
+  },
+  "monitoring_basics_overviewTitle": {
+    "message": "システム概要"
+  },
+  "monitoring_basics_overviewContent": {
+    "message": "このセクションには、サーバーの現在の状態指標とセキュリティ状況が表示されます。更新ボタンを使うか自動更新を有効にして、最新の状態に保ちましょう。"
+  },
+  "monitoring_basics_createRuleTitle": {
+    "message": "アラートルールを作成"
+  },
+  "monitoring_basics_createRuleContent": {
+    "message": "指標がしきい値を超えたときに通知されるようルールを設定します。指標名を選び、しきい値と継続時間を設定してから、重要度を選択します。"
+  },
+  "monitoring_basics_historyTitle": {
+    "message": "アラート履歴"
+  },
+  "monitoring_basics_historyContent": {
+    "message": "アラートが発生すると、ここに表示されます。アラートを自分に割り当てたり、スヌーズしたり、重大にエスカレーションしたりできます。"
+  },
+  "settings_basics_label": {
+    "message": "設定の基本"
+  },
+  "settings_basics_description": {
+    "message": "必要な設定を見つけ、各セクションで何を管理しているかを確認します。"
+  },
+  "settings_basics_overviewTitle": {
+    "message": "セクション別の設定"
+  },
+  "settings_basics_overviewContent": {
+    "message": "セクションを切り替えたら見出しを確認し、変更がどの設定に影響するかを把握しましょう。"
+  },
+  "settings_basics_navigationTitle": {
+    "message": "設定を探す"
+  },
+  "settings_basics_navigationContent": {
+    "message": "デスクトップではセクションを検索し、モバイルでは設定メニューからセクションを選びます。"
+  },
+  "collections_basics_label": {
+    "message": "コレクションの基本"
+  },
+  "collections_basics_description": {
+    "message": "保存した記事、ハイライト、読書ダイジェストを整理します。"
+  },
+  "collections_basics_overviewTitle": {
+    "message": "保存した読み物"
+  },
+  "collections_basics_overviewContent": {
+    "message": "コレクションでは、読書リスト、ハイライト、テンプレート、ダイジェストのスケジュールをまとめて管理できます。"
+  },
+  "collections_basics_tabsTitle": {
+    "message": "ツールを選択"
+  },
+  "collections_basics_tabsContent": {
+    "message": "記事の管理には「読書リスト」、パッセージの見直しには「ハイライト」、読書リストの移行には「インポート/エクスポート」を使います。"
+  }
+}

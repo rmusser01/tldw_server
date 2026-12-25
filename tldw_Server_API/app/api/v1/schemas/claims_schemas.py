@@ -848,6 +848,8 @@ class FVASettingsResponse(BaseModel):
     enabled: bool = Field(..., description="Whether FVA is enabled globally.")
     confidence_threshold: float = Field(..., description="Default confidence threshold.")
     contested_threshold: float = Field(..., description="Default contested threshold.")
+    max_budget_ratio: float = Field(default=0.3, description="Maximum share of the verification budget allocated to FVA.")
+    min_confidence_for_skip: float = Field(default=0.9, description="Minimum confidence at which falsification may be skipped.")
     max_concurrent_falsifications: int = Field(..., description="Default max concurrent ops.")
     timeout_seconds: float = Field(..., description="Default timeout.")
     force_claim_types: list[str] = Field(default_factory=list)

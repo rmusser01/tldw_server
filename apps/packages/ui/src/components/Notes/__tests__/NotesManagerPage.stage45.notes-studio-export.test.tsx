@@ -518,6 +518,9 @@ describe("NotesManagerPage stage 45 notes studio export", () => {
     renderPage()
 
     await screen.findByPlaceholderText("Write your note here... (Markdown supported)")
+    await waitFor(() => {
+      expect((screen.getByPlaceholderText("Title") as HTMLInputElement).value).toBe("Plain note")
+    })
     fireEvent.click(screen.getByTestId("print-note-action"))
 
     await waitFor(() => {

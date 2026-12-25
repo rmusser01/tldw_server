@@ -1,7 +1,7 @@
 # Persona Buddy — setup, live voice, approvals, and troubleshooting
 
-For the independent Buddy opened from the composer or workspace's **Buddy &
-Persona** control, see [Buddy and Persona management](../WebUI/Buddy_And_Persona_Management.md).
+For the independent avatar opened from the composer or workspace's **Avatar**
+control, see [Avatar settings](../WebUI/Buddy_And_Persona_Management.md).
 This guide covers the Persona-backed shell and its separate full Live session.
 
 Persona Buddy is the floating companion on supported Persona-aware WebUI and
@@ -60,6 +60,36 @@ or activating a pack.
 The server's Migu UAT used a selected Persona and activated Migu pack. It does
 not establish that every existing account already contains that Persona. Your
 catalog, saved names, and active pack can differ.
+
+## Link reactions to a character chat
+
+1. In WebUI or extension Options, open a saved personal character chat. Expand **Buddy reactions** in Playground.
+2. If you already attached an independent Buddy, it takes priority. To use a Persona instead, detach that Buddy in Avatar settings. Enable the Persona shell and choose a Persona with an active reviewed pack under **Persona artwork**.
+3. Choose **Link Persona**. The link lasts only in this open chat. **Unlink Persona**, leaving the chat or reloading clears it. A fork needs its own link.
+4. Send a new message. A matching expression can briefly appear after the reply is saved. Busy, hidden or unavailable artwork can suppress it. Reduced motion uses a checked static PNG. Opening old replies can restore the portrait without replaying Buddy reactions.
+
+### Optional streaming expressions
+
+By default, saved Roleplay uses text cues. To let a model request an
+expression directly, select a supported OpenAI GPT-4o or GPT-4.1 model and
+review the expression names shown under **Buddy reactions**. Names may
+contain private information. Leave sharing off if you would not send those
+names to your server and its configured model provider.
+
+**Use native streaming and share expressions** switches new eligible messages
+to native Chat with the selected model. This can change the prompt, provider
+and cost compared with saved Roleplay. The server receives up to 16 names
+with the request. An enabled server can supply them as allowed arguments
+for a single presentation function. This feature sends no artwork or asset
+URLs to the model. Clear the checkbox to return to saved Roleplay.
+Changing the model or closing the view clears the choice.
+
+Server operators must explicitly enable `TLDW_VISUAL_STATE_TOOL_ENABLED=true`
+for compatible OpenAI Chat Completions streams. Leave it unset to keep the
+tool disabled. Older servers and unsupported turns use text cues. On a turn
+that accepts the tool, no valid call means no live reaction. Text cues still
+record the saved portrait. Disabling the setting for new turns requires no
+change to saved conversations or packs.
 
 ## Open, move, and send a text message
 

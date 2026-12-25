@@ -1,5 +1,8 @@
 """MediaFiles must preserve its contract on SQLite and official PostgreSQL."""
 
+import asyncio
+from hashlib import sha256
+from threading import Barrier
 from types import SimpleNamespace
 
 import pytest
@@ -52,7 +55,7 @@ async def test_rich_detail_without_original_preserves_content(media_db, monkeypa
     assert detail["content"]["text"] == "Public synthetic source one."
     assert detail["has_original_file"] is False
     assert detail["original_file_url"] is None
-    monkeypatch.setattr(item_endpoint, "is_test_mode", lambda: False)
+    monkeypatch.setattr("tldw_Server_API.app.core.testing.is_test_mode", lambda: False)
     response = Response()
     payload = await item_endpoint.get_media_item(
         request=Request({"type": "http", "method": "GET", "path": f"/api/v1/media/{media_id}", "headers": []}),
@@ -64,6 +67,28 @@ async def test_rich_detail_without_original_preserves_content(media_db, monkeypa
     assert payload["content"]["text"] == "Public synthetic source one."
     assert payload["has_original_file"] is False
     assert response.headers["etag"]
+
+
+@pytest.mark.asyncio
+async def test_rich_detail_returns_author_and_bibliographic_metadata(media_db, monkeypatch):
+    """2026-12-11 /media review F2: a saved author must be readable from the detail API."""
+    media_id, _, _ = media_db.add_media_with_keywords(
+        title="Synthetic bibliographic source", content="Public synthetic text.",
+        media_type="document", url="file:///synthetic-bib.txt", keywords=[],
+        author="Synthetic Author", safe_metadata='{"doi": "10.1234/synthetic"}',
+    )
+    detail = get_full_media_details_rich(media_db, media_id)
+    assert detail["author"] == "Synthetic Author"
+    assert detail["safe_metadata"] == {"doi": "10.1234/synthetic"}
+    monkeypatch.setattr("tldw_Server_API.app.core.testing.is_test_mode", lambda: False)
+    payload = await item_endpoint.get_media_item(
+        request=Request({"type": "http", "method": "GET", "path": f"/api/v1/media/{media_id}", "headers": []}),
+        response=Response(), media_id=media_id, db=media_db,
+        current_user=SimpleNamespace(id="1"), include_content=False,
+        include_versions=False, include_version_content=False, if_none_match=None,
+    )
+    assert payload["author"] == "Synthetic Author"
+    assert payload["safe_metadata"] == {"doi": "10.1234/synthetic"}
 
 
 def test_registration_latest_type_deletion_and_rich_detail(media_db):
@@ -169,3 +194,50 @@ def test_lookup_inside_a_transaction_reads_its_uncommitted_row(media_db):
             assert repo.get_for_media(media_id)["uuid"] == pending_uuid
             raise RuntimeError("rollback requested")
     assert repo.get_for_media(media_id) is None
+
+
+@pytest.mark.parametrize("media_db", ["sqlite-file", "postgresql"], indirect=True)
+@pytest.mark.asyncio
+async def test_two_publishers_retire_only_older_originals(media_db, tmp_path):
+    """Concurrent connections to the same media converge on one physical original."""
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.persistence import cleanup_superseded_original_files
+    from tldw_Server_API.app.core.Storage.filesystem_storage import FileSystemStorage
+
+    media_id = add_media(media_db)
+    store = FileSystemStorage(tmp_path / "blobs")
+    paths = {k: await store.store("1", media_id, k, k.encode()) for k in ("old", "left", "right", "thumbnail")}
+    media_db.insert_media_file(media_id, "original", paths["old"])
+    media_db.insert_media_file(media_id, "thumbnail", paths["thumbnail"])
+    ready = Barrier(2)
+
+    def publish(name):
+        ready.wait(timeout=10)
+        media_db.insert_media_file(
+            media_id, "original", paths[name], original_filename=name, file_size=len(name),
+            checksum=sha256(name.encode()).hexdigest(), replace_original=True,
+        )
+
+    await asyncio.gather(*(asyncio.to_thread(publish, name) for name in ("left", "right")))
+    originals = [r for r in media_db.get_media_files(media_id, include_deleted=True) if r["file_type"] == "original"]
+    assert [bool(r["deleted"]) for r in originals] == [True, True, False]  # nosec B101
+    current = media_db.get_media_file(media_id)
+    assert current["id"] == originals[-1]["id"]  # nosec B101
+    assert await cleanup_superseded_original_files(media_db, store, media_id) == []  # nosec B101
+    present = {p for p in paths.values() if await store.exists(p)}
+    assert present == {current["storage_path"], paths["thumbnail"]}  # nosec B101
+    body = (await store.retrieve(current["storage_path"])).read()
+    assert (len(body), sha256(body).hexdigest()) == (current["file_size"], current["checksum"])  # nosec B101
+
+
+def test_original_quota_counts_only_active_owned_bytes(media_db):
+    """Postgres and SQLite apply identical owner, type and retirement filters."""
+    first, other = add_media(media_db), add_media(media_db, "other")
+    for target, name, size in ((first, "old", 90), (first, "new", 13), (other, "second", 11)):
+        media_db.insert_media_file(
+            target, "original", f"1/media/{target}/{name}.pdf", file_size=size, replace_original=True,
+        )
+    media_db.insert_media_file(first, "thumbnail", "1/media/1/preview.png", file_size=40)
+    media_db.insert_media_file(other, "original", "10/media/2/foreign.pdf", file_size=29)
+    repo = MediaFilesRepository.from_legacy_db(media_db)
+    assert repo.original_usage_bytes(1, first) == (24, 13)
+    assert repo.original_usage_bytes(10, first) == (29, 0)

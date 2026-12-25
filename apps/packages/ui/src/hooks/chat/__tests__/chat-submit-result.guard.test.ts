@@ -109,7 +109,13 @@ describe("chat submit result contract", () => {
     expect(source).toContain("shouldUseRagForTurn")
     expect(source).toContain("const characterResult = await characterChatMode")
     expect(source).toContain("aggregateChatSubmitResults(compareResults)")
-    expect(source).toContain("return chatSubmitFailed(errorMessage)")
+    expect(source).toContain("return chatSubmitFailed(errorMessage, { recoveryMessage })")
+    expect(source).toContain(
+      "const failure = chatSubmitFailed(errorMessage, { recoveryMessage: notice.description, restoreDraftIsCurrent })"
+    )
+    expect(source).toContain(
+      "return identityPreflightRefused ? { ...failure, restoreDraft: true } : failure"
+    )
     expect(source).toContain("return chatSubmitSkipped(")
   })
 

@@ -2,7 +2,7 @@ import React, { useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Button, Empty, Input, Popconfirm, Tooltip, Tag } from "antd"
 import { Plus, Folder, Trash2, X, ChevronRight, Bot, Copy, GitFork, RefreshCw } from "lucide-react"
-import { useACPSessionsStore } from "@/store/acp-sessions"
+import { useACPSessionsStore, useACPSessionsStoreApi } from "@/store/acp-sessions"
 import { useCanonicalConnectionConfig } from "@/hooks/useCanonicalConnectionConfig"
 import { ACPRestClient } from "@/services/acp/client"
 import { buildACPClientConfig } from "@/services/acp/connection"
@@ -26,6 +26,7 @@ export const ACPSessionPanel: React.FC<ACPSessionPanelProps> = ({
   isRefreshing = false,
   acpHealthy,
 }) => {
+  const sessionStore = useACPSessionsStoreApi()
   const { t } = useTranslation(["playground", "option", "common"])
 
   const [showCreateModal, setShowCreateModal] = useState(false)
@@ -151,7 +152,7 @@ export const ACPSessionPanel: React.FC<ACPSessionPanelProps> = ({
       scopeSnapshotId: sourceSession.scopeSnapshotId ?? undefined,
     })
 
-    useACPSessionsStore.setState((state) => {
+    sessionStore.setState((state) => {
       const forkSession = state.sessions[forkSessionId]
       if (!forkSession) {
         return state

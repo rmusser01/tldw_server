@@ -177,6 +177,16 @@ def test_latest_projection_separates_artifact_and_delivery_state(projection_case
     assert body["recovery"]["can_retry_delivery"] is True
 
 
+def test_projection_hides_next_run_of_paused_monitor(projection_case):
+    client, seeded, watchlists_db, _collections_db = projection_case
+    url, params = "/api/v1/watchlists/briefings/latest", {"watchlist_id": seeded.watchlist_id}
+    assert client.get(url, params=params).json()["next_run_at"] == "2026-07-11T08:00:00+00:00"
+
+    watchlists_db.update_job(int(seeded.job_id), {"active": False})
+
+    assert client.get(url, params=params).json()["next_run_at"] is None
+
+
 def test_projection_scrubs_untyped_contract_and_private_values(projection_case):
     from tldw_Server_API.app.api.v1.schemas.watchlists_schemas import WatchlistBriefingProjection
     from tldw_Server_API.app.core.Watchlists.briefing_projection import build_briefing_projection
@@ -303,7 +313,7 @@ def test_briefing_stage_retry_passes_resolved_target_tenant(projection_case, mon
     retry = AsyncMock()
     tenant = AsyncMock(return_value="tenant-target")
     monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.watchlists.retry_briefing_stage",
+        "tldw_Server_API.app.core.Watchlists.briefing_fulfillment.retry_briefing_stage",
         retry,
     )
     monkeypatch.setattr(
@@ -337,7 +347,7 @@ def test_unknown_delivery_retry_requires_duplicate_risk_confirmation(projection_
     )
     submit = AsyncMock(return_value="delivery-task-2")
     monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.watchlists.schedule_briefing_delivery",
+        "tldw_Server_API.app.core.Watchlists.briefing_delivery.schedule_briefing_delivery",
         submit,
     )
 
@@ -374,7 +384,7 @@ def test_sending_delivery_retry_requires_duplicate_risk_confirmation(projection_
     )
     submit = AsyncMock(return_value="delivery-task-sending")
     monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.watchlists.schedule_briefing_delivery",
+        "tldw_Server_API.app.core.Watchlists.briefing_delivery.schedule_briefing_delivery",
         submit,
     )
 
@@ -421,7 +431,7 @@ def test_successful_attempt_ledger_blocks_retry_when_stage_is_stale_sending(proj
     )
     submit = AsyncMock(return_value="must-not-submit")
     monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.watchlists.schedule_briefing_delivery",
+        "tldw_Server_API.app.core.Watchlists.briefing_delivery.schedule_briefing_delivery",
         submit,
     )
 
@@ -646,6 +656,20 @@ def test_failed_audio_with_script_artifact_marks_generation_stage_failed(project
     assert projection["stages"]["persist_audio_script"]["status"] == "ready"
     assert projection["stages"]["generate_audio"]["status"] == "failed"
     assert projection["stages"]["generate_audio"]["code"] == "audio_final_artifact_missing"
+
+
+def test_briefing_rejects_linked_output_path(projection_case, tmp_path):
+    client, seeded, _watchlists_db, _collections_db = projection_case
+    path = _resolve_output_path_for_user(USER_ID, "signal-check.md")
+    outside = tmp_path / "not-an-output.md"
+    outside.write_text("private", encoding="utf-8")
+    path.unlink()
+    path.symlink_to(outside)
+
+    response = client.get(f"/api/v1/watchlists/runs/{seeded.run_id}/briefing")
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "invalid_path"}
 
 
 def test_missing_report_file_projects_failed_without_mutating_occurrence(projection_case):

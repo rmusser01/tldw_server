@@ -154,6 +154,17 @@ test.describe("Collections playground", () => {
           return { status: "deleted", item_id: Number(itemId), hard: true }
         }
 
+        if (pathname === "/api/v1/reading/highlights" && method === "GET") {
+          const page = Number(query.get("page") || 1)
+          const size = Number(query.get("size") || 20)
+          const color = query.get("color")
+          const search = (query.get("q") || "").toLowerCase()
+          const matches = highlights.filter(row =>
+            (!color || row.color === color) && `${row.quote} ${row.note}`.toLowerCase().includes(search)
+          )
+          return { items: matches.slice((page - 1) * size, page * size), total: matches.length, page, size }
+        }
+
         if (pathname?.endsWith("/highlights") && pathname.includes("/api/v1/reading/items/") && method === "GET") {
           const itemId = pathname.split("/")[5]
           return highlights.filter((highlight) => String(highlight.item_id) === String(itemId))

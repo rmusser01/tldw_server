@@ -3,18 +3,24 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from tldw_Server_API.app.api.v1.endpoints import scheduler_workflows as routes
+from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
+from tldw_Server_API.app.core.DB_Management.backends.base import TransientContentionError
+from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
 from tldw_Server_API.app.core.Scheduler import Scheduler, SchedulerConfig
 from tldw_Server_API.app.core.Scheduler.base.exceptions import SchedulerError
 from tldw_Server_API.app.core.Scheduler.handlers import workflows as handler
 from tldw_Server_API.app.core.Usage import quota_checks
+from tldw_Server_API.app.core.Watchlists import briefing_delivery
 from tldw_Server_API.app.core.Workflows.engine import WorkflowEngine, WorkflowScheduler
 from tldw_Server_API.app.services import workflows_scheduler as recurring
 
@@ -43,7 +49,7 @@ def service(tmp_path, monkeypatch):
     monkeypatch.setenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", str(tmp_path / "schedules.db"))
     monkeypatch.delenv("WORKFLOWS_MINT_VIRTUAL_KEYS", raising=False)
     svc = recurring._WFRecurringScheduler()
-    monkeypatch.setattr(routes, "get_workflows_scheduler", lambda: svc)
+    monkeypatch.setattr("tldw_Server_API.app.services.workflows_scheduler.get_workflows_scheduler", lambda: svc)
     yield svc
     for db in svc._db_cache.values():
         db.backend.get_pool().close_all()
@@ -231,7 +237,7 @@ async def test_run_now_uses_same_real_worker_admission(service, owned_db, tmp_pa
     await core.start()
     async def existing_core():
         return core
-    monkeypatch.setattr(routes, "get_global_scheduler", existing_core)
+    monkeypatch.setattr("tldw_Server_API.app.core.Scheduler.get_global_scheduler", existing_core)
     workflow_id = saved_definition(owned_db)
     schedule_id = create_schedule(service, workflow_id, enabled=False)
     user = User(id=1, username="owner", is_active=True, tenant_id="default")
@@ -251,3 +257,333 @@ async def test_run_now_uses_same_real_worker_admission(service, owned_db, tmp_pa
             assert await core.get_task(response["task_id"]) is not None  # nosec B101 # pytest actual task oracle
     finally:
         await core.stop()
+
+
+def _blocked_seven(monkeypatch) -> None:
+    monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset({7}))
+
+
+async def test_workflow_run_skips_a_blocked_owner(owned_db, monkeypatch) -> None:
+    _blocked_seven(monkeypatch)
+    payload = {
+        "user_id": "7", "tenant_id": "default", "mode": "sync",
+        "definition_snapshot": DEFINITION, "inputs": {"marker": MARKER},
+    }
+    assert await handler.workflow_run(payload) == {"status": "skipped", "reason": "owner_blocked"}
+    assert owned_db.list_runs(tenant_id="default", user_id="7") == []
+
+
+def _audio_occurrence(db):
+    """A finished watchlist run of user 7 with an audio briefing occurrence: (job, run, occurrence)."""
+    job = db.create_job(
+        name="blocked owner job", description=None, scope_json=json.dumps({}), schedule_expr=None,
+        schedule_timezone="UTC", active=True, max_concurrency=1, per_host_delay_ms=0,
+        retry_policy_json=json.dumps({}), output_prefs_json=json.dumps({}), job_filters_json=None,
+    )
+    run = db.create_run(int(job.id), status="finished")
+    occurrence = db.create_or_get_briefing_occurrence(
+        run_id=int(run.id), occurrence_key="blocked-audio",
+        contract_json=json.dumps({"audio": {"enabled": True}, "delivery": {}}),
+    )
+    return job, run, occurrence
+
+
+def _queued_audio_attempt(db):
+    """A queued audio attempt of blocked user 7: (run, occurrence, attempt id, the audio workflow's payload)."""
+    job, run, occurrence = _audio_occurrence(db)
+    claimed = db.claim_briefing_attempt(occurrence_id=int(occurrence.id), artifact_version=1, adapter="audio")
+    attempt_id = int(db.transition_briefing_attempt(int(claimed.id), expected_states={"intent"}, state="queued").id)
+    metadata = {
+        "source": "watchlist_audio_briefing", "briefing_occurrence_id": int(occurrence.id),
+        "briefing_attempt_id": attempt_id, "watchlist_job_id": int(job.id), "watchlist_run_id": int(run.id),
+    }
+    payload = {
+        "user_id": "7", "tenant_id": "default", "mode": "sync",
+        "definition_snapshot": DEFINITION, "inputs": {}, "metadata": metadata,
+    }
+    return run, occurrence, attempt_id, payload
+
+
+async def test_skipped_audio_briefing_closes_its_attempt_and_shows_on_the_run(owned_db, monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    db = WatchlistsDatabase.for_user(7)
+    run, occurrence, attempt_id, payload = _queued_audio_attempt(db)
+    _blocked_seven(monkeypatch)
+    assert await handler.workflow_run(payload) == {"status": "skipped", "reason": "owner_blocked"}
+    attempt = db.get_briefing_attempt(attempt_id)
+    stage = briefing_delivery._read_stages(db.get_briefing_occurrence(int(occurrence.id)))[
+        attempt.requested_stage or "generate_audio"
+    ]
+    assert (attempt.state, stage["status"], stage["code"]) == ("failed", "failed", "owner_blocked")
+    # What GET /watchlists/runs/{run_id}/audio reads: the run says failed, and why.
+    stats = json.loads(db.get_run(int(run.id)).stats_json or "{}")
+    assert (stats.get("audio"), stats.get("audio_briefing_status")) == (
+        {"run_id": int(run.id), "status": "failed", "fallback_reason": "owner_blocked", "audio_request_id": None},
+        "failed",
+    )
+
+
+async def test_a_skip_never_overwrites_a_finished_audio_projection(owned_db, monkeypatch, tmp_path) -> None:
+    # A guard: a skipped task that is delivered after the briefing really finished changes nothing on the run.
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    db = WatchlistsDatabase.for_user(7)
+    run, _occurrence, attempt_id, payload = _queued_audio_attempt(db)
+    db.transition_briefing_attempt(attempt_id, expected_states={"queued"}, state="successful")
+    finished = {"audio": {"status": "completed", "download_url": "/audio/1"}}
+    db.update_run(int(run.id), stats_json=json.dumps(finished))
+    _blocked_seven(monkeypatch)
+    assert await handler.workflow_run(payload) == {"status": "skipped", "reason": "owner_blocked"}
+    assert db.get_briefing_attempt(attempt_id).state == "successful"
+    assert json.loads(db.get_run(int(run.id)).stats_json) == finished
+
+
+async def test_a_skip_whose_projection_cannot_be_written_still_skips(owned_db, monkeypatch, tmp_path) -> None:
+    # A guard: the Scheduler task must still complete as skipped, or the dependent delivery task never runs.
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    db = WatchlistsDatabase.for_user(7)
+    _run, _occurrence, attempt_id, payload = _queued_audio_attempt(db)
+    _blocked_seven(monkeypatch)
+
+    def _busy(self, *_args, **_kwargs):  # what the content stores raise for a locked SQLite file
+        raise TransientContentionError("database is locked")
+
+    monkeypatch.setattr(WatchlistsDatabase, "update_run", _busy)
+    assert await handler.workflow_run(payload) == {"status": "skipped", "reason": "owner_blocked"}
+    assert db.get_briefing_attempt(attempt_id).state == "failed"
+
+
+async def test_a_skip_still_skips_when_the_collections_store_cannot_be_opened(owned_db, monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    db = WatchlistsDatabase.for_user(7)
+    _run, _occurrence, attempt_id, payload = _queued_audio_attempt(db)
+    _blocked_seven(monkeypatch)
+
+    def _no_collections_db(_user_id):
+        raise sqlite3.OperationalError("unable to open database file")
+
+    monkeypatch.setattr(CollectionsDatabase, "for_user", _no_collections_db)
+    assert await handler.workflow_run(payload) == {"status": "skipped", "reason": "owner_blocked"}
+    assert db.get_briefing_attempt(attempt_id).state == "failed"
+
+
+async def test_skipped_audio_workflow_with_a_missing_attempt_row_still_skips(owned_db, monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    db = WatchlistsDatabase.for_user(7)
+    job, run, occurrence = _audio_occurrence(db)  # the occurrence exists; attempt 999 does not
+    stages = briefing_delivery._read_stages(occurrence)
+    _blocked_seven(monkeypatch)
+    metadata = {
+        "source": "watchlist_audio_briefing", "briefing_occurrence_id": int(occurrence.id),
+        "briefing_attempt_id": 999, "watchlist_job_id": int(job.id), "watchlist_run_id": int(run.id),
+    }
+    payload = {
+        "user_id": "7", "tenant_id": "default", "mode": "sync",
+        "definition_snapshot": DEFINITION, "inputs": {}, "metadata": metadata,
+    }
+    assert await handler.workflow_run(payload) == {"status": "skipped", "reason": "owner_blocked"}
+    assert owned_db.list_runs(tenant_id="default", user_id="7") == []
+    assert briefing_delivery._read_stages(db.get_briefing_occurrence(int(occurrence.id))) == stages  # nothing written
+
+
+@pytest.fixture
+def virtual_key(monkeypatch):
+    """Observe issuance time without generating or logging a real token."""
+    from tldw_Server_API.app.core.AuthNZ import jwt_service
+
+    clock = SimpleNamespace(now=0, issued=[])
+
+    class Issuer:
+        def __init__(self, settings):
+            self.settings = settings
+
+        def create_virtual_access_token(self, **claims):
+            clock.issued.append((clock.now, claims))
+            return f"scheduled-canary-{clock.now}"
+
+    monkeypatch.setenv("WORKFLOWS_MINT_VIRTUAL_KEYS", "true")
+    monkeypatch.setenv("WORKFLOWS_VIRTUAL_KEY_TTL_MIN", "2")
+    monkeypatch.setattr(jwt_service, "JWTService", Issuer)
+    return clock
+
+
+async def queued_workflow(service, db, *, mode="async", inputs=None):
+    """Use the real schedule dispatcher and capture its durable task boundary."""
+    service._core_scheduler = SimpleNamespace(
+        worker_pool=SimpleNamespace(get_status=lambda: {"workers_by_queue": {"workflows": 1}}),
+        submit=AsyncMock(return_value="submitted"),
+    )
+    sid = service.create(
+        tenant_id="default", user_id="1", workflow_id=saved_definition(db), name="virtual",
+        cron="* * * * *", timezone="UTC", inputs=inputs or {"marker": MARKER}, run_mode=mode,
+        validation_mode="block", enabled=True,
+    )
+    await service._run_schedule(sid, user_id=1)
+    return sid, service._core_scheduler.submit.await_args.kwargs
+
+
+@pytest.mark.parametrize("backend_name", ["sqlite", "postgres"])
+async def test_no_virtual_key_in_scheduler_storage(
+    service, owned_db, virtual_key, tmp_path, backend_name, request,
+):
+    """Inspect the queued task, compressed payload, diagnostics and actual DLQ row."""
+    from loguru import logger
+
+    from tldw_Server_API.app.core.Scheduler.backends.factory import create_backend
+    from tldw_Server_API.app.core.Scheduler.base import Task
+    from tldw_Server_API.app.core.Scheduler.services.payload_service import PayloadService
+
+    url = (request.getfixturevalue("pg_temp_db")["dsn"] if backend_name == "postgres"
+           else f"sqlite:///{tmp_path}/tasks.db")
+    config = SchedulerConfig(
+        database_url=url, base_path=tmp_path, payload_threshold_bytes=1024, payload_compression=True,
+    )
+    backend = create_backend(config)
+    await backend.connect()
+    messages = []
+    sink = logger.add(messages.append, format="{message} {extra}")
+    try:
+        sid, submission = await queued_workflow(service, owned_db, inputs={"marker": "a" * 2048})
+        # Scheduler.submit also accepts admission controls that never enter Task.
+        task = Task(
+            handler=submission["handler"], payload=submission["payload"],
+            queue_name=submission["queue_name"], metadata=submission["metadata"],
+        )
+        await backend.enqueue(task)
+        persisted = await backend.get_task(task.id)
+        blobs = PayloadService(backend, config)
+        ref = await blobs.store_payload(task.id, task.payload)
+        assert ref
+        header, _ = blobs._read_payload_file(blobs._get_payload_path(ref))
+        assert header["compressed"] is True
+        restored = await blobs.load_payload(ref)
+        assert restored == persisted.payload == task.payload
+        assert await backend.move_to_dlq(task.id, "test delivery failure")
+        dead = await backend.fetch("SELECT * FROM dead_letter_queue")
+        assert len(dead) == 1
+        assert "scheduled-canary-" not in repr((submission, persisted.to_dict(), header, restored, dead, messages))
+        assert virtual_key.issued == []
+        assert restored["virtual_key_schedule_id"] == sid
+        assert "secrets" not in restored
+    finally:
+        logger.remove(sink)
+        await backend.disconnect()
+
+
+@pytest.mark.parametrize("mode", ["async", "sync"])
+async def test_virtual_key_minted_after_both_queues(service, owned_db, virtual_key, mode, monkeypatch):
+    """An engine concurrency wait must not consume the bearer lifetime either."""
+    sid, task = await queued_workflow(service, owned_db, mode=mode)
+    payload = task["payload"]
+    original = json.dumps(payload)
+    virtual_key.now += 600
+    scheduler = WorkflowScheduler.instance()
+    scheduler.tenant_limit = 1
+    scheduler._active_tenant["default"] = 1
+    scheduler._active_runs["prior"] = ("default", None)
+    seen = []
+    execute = WorkflowEngine._run_step_adapter
+
+    async def observe(self, kind, config, context, *args, **kwargs):
+        seen.append(context.get("secrets"))
+        return await execute(self, kind, config, context, *args, **kwargs)
+
+    monkeypatch.setattr(WorkflowEngine, "_run_step_adapter", observe)
+    dispatch = asyncio.create_task(handler.workflow_run(payload))
+    await wait_for(lambda: scheduler._queue)
+    issued_while_queued = list(virtual_key.issued)
+    virtual_key.now += 600
+    scheduler.notify_finished("default", None, run_id="prior")
+    result = await asyncio.wait_for(dispatch, 5)
+    assert result["status"] == ("queued" if mode == "async" else "succeeded")
+    rid = result["run_id"]
+    await wait_for(lambda: owned_db.get_run(rid).status == "succeeded")
+    assert issued_while_queued == []
+    assert virtual_key.issued == [(1200, {
+        "user_id": 1, "username": "1", "role": "user", "scope": "workflows",
+        "ttl_minutes": 2, "schedule_id": sid,
+    })]
+    assert seen == [{"jwt": "scheduled-canary-1200"}]
+    assert rid not in WorkflowEngine._RUN_SECRETS
+    assert json.dumps(payload) == original
+    assert "scheduled-canary-" not in repr((result, owned_db.get_run(rid), owned_db.get_events(rid)))
+
+
+@pytest.mark.parametrize("change", ["deleted", "disabled", "tenant", "owner", "workflow", "inputs"])
+async def test_stale_virtual_key_authority_cannot_mint(service, owned_db, virtual_key, change):
+    sid, task = await queued_workflow(service, owned_db, mode="sync")
+    if change == "deleted":
+        service.delete(sid)
+    elif change == "disabled":
+        service.update(sid, {"enabled": False})
+    elif change == "inputs":
+        task["payload"]["inputs"] = {"marker": "different"}
+    elif change == "workflow":
+        service._get_db(1).update_schedule(sid, {"workflow_id": task["payload"]["workflow_id"] + 1})
+    else:
+        service._get_db(1).update_schedule(sid, {"user_id" if change == "owner" else "tenant_id": "2"})
+    result = await handler.workflow_run(task["payload"])
+    assert result["status"] == "failed"
+    assert virtual_key.issued == []
+
+
+@pytest.mark.parametrize("phase", ["enqueue", "worker"])
+async def test_worker_respects_disabled_virtual_keys(service, owned_db, virtual_key, phase, monkeypatch):
+    if phase == "enqueue":
+        monkeypatch.delenv("WORKFLOWS_MINT_VIRTUAL_KEYS")
+    _, task = await queued_workflow(service, owned_db, mode="sync")
+    monkeypatch.setenv("WORKFLOWS_MINT_VIRTUAL_KEYS", "true" if phase == "enqueue" else "false")
+    assert (await handler.workflow_run(task["payload"]))["status"] == "succeeded"
+    assert virtual_key.issued == []
+
+
+@pytest.mark.parametrize("field, value", [
+    ("secrets", {"jwt": "caller-provided"}), ("definition_snapshot", DEFINITION),
+    ("metadata", {"source": "other"}), ("user_id", None), ("virtual_key_schedule_id", " "),
+])
+async def test_virtual_key_intent_rejects_ambiguous_task(service, owned_db, virtual_key, field, value):
+    _, task = await queued_workflow(service, owned_db, mode="sync")
+    task["payload"][field] = value
+    with pytest.raises(ValueError):
+        await handler.workflow_run(task["payload"])
+    assert virtual_key.issued == []
+    assert owned_db.list_runs(tenant_id="default", user_id="1") == []
+
+
+async def test_virtual_key_failure_is_sanitized(service, owned_db, virtual_key, monkeypatch):
+    from loguru import logger
+
+    from tldw_Server_API.app.core.AuthNZ import jwt_service
+
+    _, task = await queued_workflow(service, owned_db, mode="sync")
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("scheduled-canary-error")
+
+    monkeypatch.setattr(jwt_service.JWTService, "create_virtual_access_token", fail)
+    messages = []
+    sink = logger.add(messages.append, format="{message} {extra}", diagnose=True)
+    try:
+        result = await handler.workflow_run(task["payload"])
+        rid = result["run_id"]
+        assert result["status"] == "failed"
+        assert "scheduled-canary-" not in repr((messages, result, owned_db.get_run(rid), owned_db.get_events(rid)))
+    finally:
+        logger.remove(sink)
+
+
+async def test_scheduled_virtual_key_postgres_authority(pg_temp_db, owned_db, virtual_key, monkeypatch):
+    """A worker can validate the shared PostgreSQL schedule without redoing schema setup."""
+    monkeypatch.delenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", raising=False)
+    monkeypatch.setenv("WORKFLOWS_SCHEDULER_DATABASE_URL", pg_temp_db["dsn"])
+    service = recurring._WFRecurringScheduler()
+    try:
+        sid, task = await queued_workflow(service, owned_db, mode="sync")
+
+        def unexpected_bootstrap(*args):
+            pytest.fail("Worker cannot initialize the schedule schema")
+
+        monkeypatch.setattr(recurring.WorkflowsSchedulerDB, "_ensure_schema", unexpected_bootstrap)
+        assert (await handler.workflow_run(task["payload"]))["status"] == "succeeded"
+        assert virtual_key.issued[0][1]["schedule_id"] == sid
+    finally:
+        service._db.backend.get_pool().close_all()

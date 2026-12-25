@@ -8,12 +8,13 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from fastapi.exceptions import RequestValidationError
-from fastapi.routing import APIRoute
 from loguru import logger
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import Response
 
+import tldw_Server_API.app.core.Sync.v2.notes_link_coordinator as _notes_link_coordinator
+import tldw_Server_API.app.services.notes_semantic_audit as _notes_semantic_audit
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
     TokenScopeGuard,
@@ -24,6 +25,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
 )
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import try_get_job_manager
+from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesRecoveryRoute, require_product_notes_admission
 from tldw_Server_API.app.api.v1.schemas.notes_semantic_index import (
     SemanticCapabilitiesResponse,
     SemanticDisableRequest,
@@ -50,9 +52,7 @@ from tldw_Server_API.app.core.Notes_Graph.semantic_observability import (
 from tldw_Server_API.app.core.Sync.v2.notes_link_coordinator import (
     NotesLinkDatasetConflictError,
     NotesLinkSyncInactiveDatasetError,
-    resolve_notes_link_dataset_authority,
 )
-from tldw_Server_API.app.services.notes_semantic_audit import emit_semantic_audit_event
 
 SEMANTIC_ERROR_MESSAGES = {
     "notes_semantic_active_generation_required": "An active semantic generation is required.",
@@ -84,7 +84,7 @@ def _invalid_request() -> HTTPException:
     )
 
 
-class _SemanticAPIRoute(APIRoute):
+class _SemanticAPIRoute(NotesRecoveryRoute):
     """Translate framework validation and permission failures to feature errors."""
 
     def get_route_handler(self) -> Callable[[Request], Any]:
@@ -112,6 +112,7 @@ class _SemanticAPIRoute(APIRoute):
 
 
 router = APIRouter(
+    dependencies=[Depends(require_product_notes_admission)],
     tags=["notes", "notes-semantic-index"],
     responses=_ERROR_RESPONSES,
     route_class=_SemanticAPIRoute,
@@ -132,7 +133,7 @@ _T = TypeVar("_T")
 
 def _dataset_key(*, owner_user_id: str, dataset_id: str | None) -> str:
     try:
-        authority = resolve_notes_link_dataset_authority(
+        authority = _notes_link_coordinator.resolve_notes_link_dataset_authority(
             user_id=owner_user_id,
             dataset_id=dataset_id,
         )
@@ -226,7 +227,7 @@ async def _audit_command(
     """Durably audit an accepted command without changing its HTTP semantics."""
 
     try:
-        await emit_semantic_audit_event(
+        await _notes_semantic_audit.emit_semantic_audit_event(
             owner_user_id=str(api.owner_user_id),
             dataset_id=str(getattr(api, "_dataset_id", "notes")),
             event=event,

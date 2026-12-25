@@ -46,6 +46,8 @@ next-env.d.ts
 # Generated files
 # PDF.js worker is copied from node_modules during postinstall
 /public/pdf.worker.min.mjs
+/public/audiomass/
+!/vendor/audiomass/runtime-assets.json
 
 # OpenAPI codegen artifacts (regenerated via `bun run generate:api-types`,
 # owned by apps/packages/api-types since ADR-065);

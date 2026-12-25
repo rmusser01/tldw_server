@@ -7,9 +7,9 @@ import hashlib
 import json
 import os
 import time
-from collections import deque
+from collections import Counter, deque
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 
 from loguru import logger
 
@@ -27,8 +27,10 @@ from tldw_Server_API.app.core.Notes_Graph.graph_models import (
     GraphEdge,
     GraphLimits,
     GraphNode,
+    GraphTimeFilter,
     NoteGraphRequest,
     NoteGraphResponse,
+    as_utc,
 )
 from tldw_Server_API.app.core.Notes_Graph.semantic_settings import (
     DEFAULT_SEMANTIC_INDEX_SETTINGS,
@@ -62,10 +64,36 @@ def _env_bool(name: str, default: bool) -> bool:
 
 
 NOTES_GRAPH_ENABLED = lambda: _env_bool("NOTES_GRAPH_ENABLED", True)  # noqa: E731
-MAX_NODES = lambda: _env_int("NOTES_GRAPH_MAX_NODES", 300)  # noqa: E731
-MAX_EDGES = lambda: _env_int("NOTES_GRAPH_MAX_EDGES", 1200)  # noqa: E731
+
+
+# An operator's own limits; 0 when unset, so a library graph can tell a lowered
+# limit from the default (NL-11 review).
+def _CONFIGURED_MAX_NODES() -> int:
+    return max(0, _env_int("NOTES_GRAPH_MAX_NODES", 0))
+
+
+def _CONFIGURED_MAX_EDGES() -> int:
+    return max(0, _env_int("NOTES_GRAPH_MAX_EDGES", 0))
+
+
+def MAX_NODES() -> int:
+    return _CONFIGURED_MAX_NODES() or 300
+
+
+def MAX_EDGES() -> int:
+    return _CONFIGURED_MAX_EDGES() or 1200
+
+
 MAX_DEGREE = lambda: _env_int("NOTES_GRAPH_MAX_DEGREE", 40)  # noqa: E731
-ALL_NOTES_NOTE_CAP = lambda: _env_int("NOTES_GRAPH_ALL_NOTES_NOTE_CAP", 100)  # noqa: E731
+
+
+# The largest library, in active notes, that the All-notes graph shows (NL-11).
+# It sets the All-notes eligibility, the guard on graphs with no focus note and
+# the node budget of those graphs; see _all_notes_note_cap.
+def ALL_NOTES_NOTE_CAP() -> int:
+    return _env_int("NOTES_GRAPH_ALL_NOTES_NOTE_CAP", 500)
+
+
 POPULAR_TAG_CUTOFF = lambda: _env_float("NOTES_GRAPH_POPULAR_TAG_CUTOFF", 0.15)  # noqa: E731
 POPULAR_TAG_ABSOLUTE_MIN = lambda: _env_int("NOTES_GRAPH_POPULAR_TAG_ABSOLUTE_MIN", 25)  # noqa: E731
 
@@ -83,6 +111,27 @@ _CURSOR_MAX_ENCODED_BYTES = 8 * 1024
 _CURSOR_MAX_DECODED_BYTES = 4 * 1024
 _LINK_CURSOR_MAX_BYTES = 4 * 1024
 _SEMANTIC_ADMISSION_ALLOWANCE = DEFAULT_SEMANTIC_INDEX_SETTINGS.max_query_neighbors
+
+
+def _bounded_by_operator(budget: int, configured: int) -> int:
+    """An operator who set a lower limit keeps it; the default limit does not apply here."""
+    return min(budget, configured) if configured else budget
+
+
+def _all_notes_note_cap() -> int:
+    """The All-notes cap: room left for tag and source nodes, under a lowered NOTES_GRAPH_MAX_NODES."""
+    cap = min(max(1, ALL_NOTES_NOTE_CAP()), _PROJECTION_QUERY_MAX_NOTES - _TAG_CAP - _SOURCE_CAP)
+    return _bounded_by_operator(cap, _CONFIGURED_MAX_NODES())
+
+
+def _library_node_budget() -> int:
+    """Nodes a graph with no focus note may hold: every note under the cap, its tags and sources."""
+    return _bounded_by_operator(_all_notes_note_cap() + _TAG_CAP + _SOURCE_CAP, _CONFIGURED_MAX_NODES())
+
+
+def _library_edge_budget() -> int:
+    """Links a graph with no focus note may hold: four per node, as a focused graph asks for."""
+    return _bounded_by_operator(4 * _library_node_budget(), _CONFIGURED_MAX_EDGES())
 
 
 class GraphProjectionNotReadyError(InputError):
@@ -353,6 +402,25 @@ def _source_node_id(source: str, external_ref: str | None) -> str:
 # NoteGraphService
 # ---------------------------------------------------------------------------
 
+def set_retained_edge_metadata(nodes: list[GraphNode], edges: list[GraphEdge]) -> None:
+    """Set display metadata from the final edge set on response-owned nodes."""
+    degrees: Counter[str] = Counter()
+    tags: Counter[str] = Counter()
+    sources: dict[str, str] = {}
+    for edge in edges:
+        degrees[edge.source] += 1
+        degrees[edge.target] += 1
+        if edge.type == EdgeType.tag_membership:
+            tags[edge.source] += 1
+        elif edge.type == EdgeType.source_membership:
+            sources.setdefault(edge.source, edge.target)
+
+    for node in nodes:
+        node.degree = degrees[node.id]
+        node.tag_count = tags.get(node.id)
+        node.primary_source_id = sources.get(node.id)
+
+
 class NoteGraphService:
     """Stateless-per-request graph service.
 
@@ -496,7 +564,7 @@ class NoteGraphService:
             else max_edges_override
         )
         active_note_count = self._db.count_user_notes(include_deleted=False)
-        all_notes_note_cap = min(max(1, ALL_NOTES_NOTE_CAP()), eff_max_nodes)
+        all_notes_note_cap = _all_notes_note_cap()
         ordinary_edge_types = [
             edge_type.value
             for edge_type in resolved_edge_types
@@ -515,6 +583,8 @@ class NoteGraphService:
             "max_degree": eff_max_degree,
             "allow_heavy": req.allow_heavy and self._allow_heavy_limits,
         }
+        if req.include_link_status:  # only when asked, so older request hashes and cursors hold
+            normalized_query["include_link_status"] = True
         dataset_hash = hashlib.sha256(self._dataset_id.encode()).hexdigest()
         request_hash = hashlib.sha256(
             json.dumps(normalized_query, sort_keys=True, separators=(",", ":")).encode()
@@ -546,18 +616,32 @@ class NoteGraphService:
         else:
             cache_key = None
 
-        # 3. Determine seed set
-        seed_ids = self._determine_seed_set(req, eff_max_nodes)
+        # 3. Determine seed set. With no focus note, tag or source, a time
+        # window selects its newest notes in the database (#3558).
+        window_note_limit = self._time_window_note_limit(req, eff_max_nodes, all_notes_note_cap)
+        if window_note_limit is None:
+            seed_ids = self._determine_seed_set(req, eff_max_nodes)
+        else:
+            seed_ids = self._time_window_seed_ids(req, window_note_limit)
 
-        # 4. BFS expand — collects note IDs and manual edges
+        # 4. BFS expand — collects note IDs and manual edges. A tag, source or
+        # time-window filter with no focus note shows exactly its notes (NL-11 review).
+        note_cap = _NOTE_CAP if req.center_note_id else max(_NOTE_CAP, all_notes_note_cap)
+        bfs_max_nodes = min(eff_max_nodes, note_cap)
+        if window_note_limit is not None:
+            bfs_max_nodes = min(bfs_max_nodes, window_note_limit)
+        filtered_library = req.center_note_id is None and (
+            req.tag or req.source or window_note_limit is not None
+        )
         note_ids, manual_edges, truncated, truncated_by, cursor_info = self._bfs_expand(
             seed_ids,
             req.radius,
-            eff_max_nodes,
+            bfs_max_nodes,
             eff_max_degree,
             req,
             wanted,
             cursor_binding,
+            admit=set(seed_ids) if filtered_library else None,
         )
 
         # 5. Fetch note data
@@ -631,44 +715,18 @@ class NoteGraphService:
                 primary_source_id=None,
             )
 
-        # 10. Compute degree & tag counts
-        for edge in edges:
-            if edge.source in note_node_map and note_node_map[edge.source].degree is not None:
-                note_node_map[edge.source].degree += 1
-            if edge.target in note_node_map and note_node_map[edge.target].degree is not None:
-                note_node_map[edge.target].degree += 1
-            if edge.source in tag_nodes:
-                tag_nodes[edge.source].degree = (tag_nodes[edge.source].degree or 0) + 1
-            if edge.target in tag_nodes:
-                tag_nodes[edge.target].degree = (tag_nodes[edge.target].degree or 0) + 1
-            if edge.source in source_nodes:
-                source_nodes[edge.source].degree = (source_nodes[edge.source].degree or 0) + 1
-            if edge.target in source_nodes:
-                source_nodes[edge.target].degree = (source_nodes[edge.target].degree or 0) + 1
+        if req.include_link_status:
+            self._mark_note_link_status(note_node_map)
 
-        # Tag counts per note
-        if tag_nodes:
-            tag_edge_note_counts: dict[str, int] = {}
-            for edge in edges:
-                if edge.type == EdgeType.tag_membership and edge.source in note_node_map:
-                    tag_edge_note_counts[edge.source] = tag_edge_note_counts.get(edge.source, 0) + 1
-            for nid, cnt in tag_edge_note_counts.items():
-                note_node_map[nid].tag_count = cnt
-
-        # Source info for notes
-        if source_nodes:
-            for edge in edges:
-                if edge.type == EdgeType.source_membership and edge.source in note_node_map:
-                    if note_node_map[edge.source].primary_source_id is None:
-                        note_node_map[edge.source].primary_source_id = edge.target
-
-        # 11. Pruning
+        # Apply limits before computing metadata about the returned graph.
         edges = self._order_edges(edges)
         all_nodes: list[GraphNode] = list(note_node_map.values()) + list(tag_nodes.values()) + list(source_nodes.values())
         all_nodes, edges, truncated, truncated_by = self._apply_pruning(
             all_nodes, edges, eff_max_nodes, eff_max_edges, eff_max_degree,
             truncated, truncated_by,
         )
+
+        set_retained_edge_metadata(all_nodes, edges)
 
         # 12. Build cursor
         cursor_str = None
@@ -701,6 +759,7 @@ class NoteGraphService:
             active_note_count=active_note_count,
             all_notes_note_cap=all_notes_note_cap,
             all_notes_eligible=active_note_count <= all_notes_note_cap,
+            time_filter=self._time_filter(req),
         )
 
         # 13. Cache & metrics
@@ -802,6 +861,28 @@ class NoteGraphService:
             )
         return notes, has_more, next_cursor
 
+    def most_linked_note_id(self) -> str | None:
+        """The live note with the most note relationships, or None while the projection rebuilds.
+
+        Seeds the graph when no note is open (R2-LNK-04). A stale count only
+        changes which neighbourhood opens first, so dirty notes are tolerated.
+        """
+        projection_store = self._projection_store()
+        if not isinstance(projection_store, NoteGraphProjectionStore):
+            return None
+        if projection_store.get_projection_status().rebuild_state != "ready":
+            return None
+        return projection_store.most_linked_note_id()
+
+    def _mark_note_link_status(self, note_node_map: dict[str, GraphNode]) -> None:
+        """Set ``has_note_links`` from the whole library, before degree pruning (NL-11 review)."""
+        projection_store = self._projection_store()
+        if projection_store is None or not note_node_map:
+            return
+        linked = projection_store.note_ids_with_note_links(list(note_node_map))
+        for note_id, node in note_node_map.items():
+            node.has_note_links = note_id in linked
+
     # ------------------------------------------------------------------
     # Limit resolution
     # ------------------------------------------------------------------
@@ -815,6 +896,10 @@ class NoteGraphService:
         heavy_allowed = bool(req.allow_heavy and self._allow_heavy_limits)
         hard_max_nodes = default_max_nodes * 2 if heavy_allowed else default_max_nodes
         hard_max_edges = default_max_edges * 2 if heavy_allowed else default_max_edges
+        if req.center_note_id is None:
+            # All notes, or a tag or source filter: room for every note under the cap (NL-11).
+            hard_max_nodes = max(hard_max_nodes, _library_node_budget())
+            hard_max_edges = max(hard_max_edges, _library_edge_budget())
         hard_max_degree = default_max_degree * 2 if heavy_allowed else default_max_degree
 
         requested_max_nodes = req.max_nodes if req.max_nodes is not None else default_max_nodes
@@ -866,15 +951,72 @@ class NoteGraphService:
         total = self._db.count_user_notes(include_deleted=False)
         if total == 0:
             return []
-        if total <= max_nodes:
+        cap = _all_notes_note_cap()
+        if total <= min(max_nodes, cap):
             return self._db.get_all_note_ids_for_graph(include_deleted=False, limit=max_nodes)
 
         if req.allow_heavy and self._allow_heavy_limits:
             return self._db.get_all_note_ids_for_graph(include_deleted=False, limit=max_nodes)
 
+        if total <= cap:
+            raise InputError(
+                f"max_nodes={max_nodes} is below this library's {total} notes. "
+                f"Ask for at least {total} nodes, or provide center_note_id, tag, or source filter."
+            )
         raise InputError(  # noqa: TRY003
-            f"Too many notes ({total}) for seedless graph. "
+            f"Too many notes ({total}) for a graph without a focus note: the All-notes cap of {cap} applies. "
             f"Provide center_note_id, tag, or source filter, or request allow_heavy with elevated graph permission."
+        )
+
+    def _window_seed_query(self):
+        """The projection store's window seed query, when this database has one."""
+        query = getattr(self._projection_store(), "list_live_note_ids_in_window", None)
+        return query if callable(query) else None
+
+    def _time_window_note_limit(
+        self,
+        req: NoteGraphRequest,
+        max_nodes: int,
+        all_notes_note_cap: int,
+    ) -> int | None:
+        """How many notes a time window may seed, or None when it seeds nothing.
+
+        A window seeds the graph only when nothing else does: no focus note,
+        tag or source. It shows its newest notes up to the All-notes cap, so a
+        library over the cap can still be graphed by time (#3558). Without the
+        store query, the window filters the ordinary seedless gather.
+        """
+        if req.time_range is None or req.center_note_id or req.tag or req.source:
+            return None
+        if self._window_seed_query() is None:
+            return None
+        return min(max_nodes, all_notes_note_cap)
+
+    def _time_window_seed_ids(self, req: NoteGraphRequest, limit: int) -> list[str]:
+        """The window's newest notes, one past ``limit`` so the graph can report truncation."""
+        window = req.time_range
+        query = self._window_seed_query()
+        if window is None or query is None:
+            return []
+        return list(
+            query(
+                time_field=req.time_range_field,
+                start=as_utc(window.start) if window.start else None,
+                end=as_utc(window.end) if window.end else None,
+                limit=limit + 1,
+            )
+        )
+
+    @staticmethod
+    def _time_filter(req: NoteGraphRequest) -> GraphTimeFilter | None:
+        """The window this graph applied, echoed so a client can tell it was honored."""
+        window = req.time_range
+        if window is None:
+            return None
+        return GraphTimeFilter(
+            field=req.time_range_field,
+            start=as_utc(window.start) if window.start else None,
+            end=as_utc(window.end) if window.end else None,
         )
 
     # ------------------------------------------------------------------
@@ -890,8 +1032,14 @@ class NoteGraphService:
         req: NoteGraphRequest,
         wanted: set[EdgeType],
         cursor_binding: dict[str, object],
+        *,
+        admit: set[str] | None = None,
     ) -> tuple[list[str], list[dict], bool, list[str], dict | None]:
-        """Layer-by-layer BFS from seeds, collecting note IDs and manual edges."""
+        """Layer-by-layer BFS from seeds, collecting note IDs and manual edges.
+
+        With ``admit``, only those notes join the graph; edges to others are
+        still collected and dropped later with the notes they lead to.
+        """
         seen: set[str] = set()
         page_seen: set[str] = set()
         page_order: list[str] = []
@@ -930,6 +1078,7 @@ class NoteGraphService:
                 page_order.append(sid)
                 frontier.append(sid)
 
+        page_can_expand = len(page_order) < max_nodes
         for layer in range(radius):
             if not frontier:
                 break
@@ -999,19 +1148,22 @@ class NoteGraphService:
 
                 for neighbor_idx, nb in enumerate(neighbors):
                     replaying = neighbor_idx < replay_neighbor_count
-                    if nb in seen:
+                    if nb in seen or (admit is not None and nb not in admit):
                         continue
                     if not replaying and len(page_order) >= max_nodes:
                         truncated = True
                         if "max_nodes" not in truncated_by:
                             truncated_by.append("max_nodes")
-                        cursor_info = {
-                            "layer": layer,
-                            "pos": idx,
-                            "last_id": nid,
-                            "neighbor_pos": neighbor_idx,
-                            "has_more": True,
-                        }
+                        # Keep the earliest unreturned neighbor even if the next
+                        # layer also runs into the limit while collecting edges.
+                        if page_can_expand and cursor_info is None:
+                            cursor_info = {
+                                "layer": layer,
+                                "pos": idx,
+                                "last_id": nid,
+                                "neighbor_pos": neighbor_idx,
+                                "has_more": True,
+                            }
                         break
                     seen.add(nb)
                     if not replaying and nb not in page_seen:
@@ -1195,7 +1347,11 @@ class NoteGraphService:
         note_map: dict[str, dict],
         req: NoteGraphRequest,
     ) -> list[str]:
-        """Filter notes by time range. Maps updated_at → last_modified."""
+        """Filter notes by time range. Maps updated_at → last_modified.
+
+        The focus note stays: a graph without its own center has nothing to
+        hang the remaining notes on.
+        """
         tr = req.time_range
         if not tr:
             return note_ids
@@ -1204,52 +1360,39 @@ class NoteGraphService:
         field = "last_modified" if req.time_range_field == "updated_at" else "created_at"
 
         filtered: list[str] = []
-        start_naive = self._to_utc_naive(tr.start) if tr.start else None
-        end_naive = self._to_utc_naive(tr.end) if tr.end else None
         for nid in note_ids:
             row = note_map.get(nid)
             if not row:
                 continue
-            val = row.get(field)
-            if val is None:
+            if nid == req.center_note_id:
                 filtered.append(nid)
                 continue
-            ts_naive = self._to_utc_naive(val)
-            if ts_naive is None:
-                filtered.append(nid)
-                continue
-
-            if start_naive:
-                if ts_naive < start_naive:
+            instant = self._stored_utc(row.get(field))
+            if instant is not None:
+                if tr.start is not None and instant < tr.start:
                     continue
-            if end_naive:
-                if ts_naive > end_naive:
+                if tr.end is not None and instant > tr.end:
                     continue
             filtered.append(nid)
         return filtered
 
     @staticmethod
-    def _to_utc_naive(value: str | datetime | None) -> datetime | None:
-        """Normalize datetimes to UTC-naive values for consistent comparisons."""
-        if value is None:
-            return None
-        if isinstance(value, str):
-            try:
+    def _stored_utc(value: str | datetime | None) -> datetime | None:
+        """Use the request's UTC convention, retaining legacy notes with unusable timestamps."""
+        try:
+            if isinstance(value, str):
                 value = datetime.fromisoformat(value.replace("Z", "+00:00"))
-            except (ValueError, TypeError):
-                return None
-        if not isinstance(value, datetime):
+            return as_utc(value) if isinstance(value, datetime) else None
+        except (TypeError, ValueError):
             return None
-        if value.tzinfo is not None:
-            return value.astimezone(timezone.utc).replace(tzinfo=None)
-        return value
 
     def _order_note_ids(self, note_ids: list[str], note_map: dict[str, dict]) -> list[str]:
         """Order note IDs by updated timestamp descending, then ID ascending."""
+
         def _sort_key(note_id: str) -> tuple[float, str]:
             row = note_map.get(note_id, {})
-            ts = self._to_utc_naive(row.get("last_modified"))
-            sort_ts = ts.replace(tzinfo=timezone.utc).timestamp() if ts is not None else 0.0
+            ts = self._stored_utc(row.get("last_modified"))
+            sort_ts = ts.timestamp() if ts is not None else 0.0
             return (-sort_ts, note_id)
 
         return sorted(dict.fromkeys(note_ids), key=_sort_key)
@@ -1276,19 +1419,13 @@ class NoteGraphService:
         truncated: bool,
         truncated_by: list[str],
     ) -> tuple[list[GraphNode], list[GraphEdge], bool, list[str]]:
-        """Apply per-type caps and global limits."""
+        """Apply tag, source and global limits after paging the note nodes."""
         truncated_by = list(truncated_by)  # copy
 
         # Per-type node caps
         note_nodes = [n for n in nodes if n.type == "note"]
         tag_nodes = [n for n in nodes if n.type == "tag"]
         source_nodes = [n for n in nodes if n.type == "source"]
-
-        if len(note_nodes) > _NOTE_CAP:
-            note_nodes = note_nodes[:_NOTE_CAP]
-            truncated = True
-            if "max_nodes" not in truncated_by:
-                truncated_by.append("max_nodes")
 
         if len(tag_nodes) > _TAG_CAP:
             tag_nodes = tag_nodes[:_TAG_CAP]

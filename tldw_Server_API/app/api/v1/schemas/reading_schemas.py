@@ -2,31 +2,15 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, HttpUrl, model_validator, validator
+from pydantic import BaseModel, ConfigDict, HttpUrl, model_validator, validator
 
 from tldw_Server_API.app.api.v1.schemas._compat import Field
 from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta
-
-_READING_SAVED_SEARCH_ALLOWED_QUERY_KEYS = {
-    "q",
-    "status",
-    "tags",
-    "favorite",
-    "domain",
-    "date_from",
-    "date_to",
-    "sort",
-}
-_READING_SAVED_SEARCH_ALLOWED_STATUSES = {"saved", "reading", "read", "archived"}
-_READING_SAVED_SEARCH_ALLOWED_SORTS = {
-    "updated_desc",
-    "updated_asc",
-    "created_desc",
-    "created_asc",
-    "title_asc",
-    "title_desc",
-    "relevance",
-}
+from tldw_Server_API.app.core.Utils.reading_saved_search import (
+    _normalize_nonempty_string,
+    _normalize_saved_search_query,
+    _normalize_saved_search_sort,
+)
 
 
 def _default_offset_pagination_aliases(response):
@@ -45,75 +29,6 @@ def _default_offset_pagination_aliases(response):
             f"pagination.next_offset={response.pagination.next_offset}"
         )
     return response
-
-
-def _normalize_nonempty_string(value: Any, *, field_name: str) -> str:
-    if not isinstance(value, str):
-        raise ValueError(f"{field_name}_must_be_string")
-    normalized = value.strip()
-    if not normalized:
-        raise ValueError(f"{field_name}_must_not_be_blank")
-    return normalized
-
-
-def _normalize_saved_search_sort(value: Any) -> str:
-    normalized = _normalize_nonempty_string(value, field_name="sort").lower()
-    if normalized not in _READING_SAVED_SEARCH_ALLOWED_SORTS:
-        raise ValueError("sort_invalid")
-    return normalized
-
-
-def _normalize_saved_search_query(value: Any) -> dict[str, Any]:
-    if value is None:
-        return {}
-    if not isinstance(value, dict):
-        raise ValueError("query_must_be_object")
-
-    normalized: dict[str, Any] = {}
-    for key, raw in value.items():
-        if key not in _READING_SAVED_SEARCH_ALLOWED_QUERY_KEYS:
-            raise ValueError(f"unsupported_query_key:{key}")
-        if key in {"q", "domain", "date_from", "date_to"}:
-            normalized[key] = _normalize_nonempty_string(raw, field_name=key)
-            continue
-        if key == "favorite":
-            if not isinstance(raw, bool):
-                raise ValueError("favorite_must_be_boolean")
-            normalized[key] = raw
-            continue
-        if key == "status":
-            if isinstance(raw, str):
-                status = raw.strip().lower()
-                if status not in _READING_SAVED_SEARCH_ALLOWED_STATUSES:
-                    raise ValueError("status_invalid")
-                normalized[key] = status
-                continue
-            if isinstance(raw, list):
-                statuses = []
-                for entry in raw:
-                    if not isinstance(entry, str):
-                        raise ValueError("status_values_must_be_strings")
-                    status = entry.strip().lower()
-                    if status not in _READING_SAVED_SEARCH_ALLOWED_STATUSES:
-                        raise ValueError("status_invalid")
-                    statuses.append(status)
-                if not statuses:
-                    raise ValueError("status_values_must_not_be_empty")
-                normalized[key] = statuses
-                continue
-            raise ValueError("status_must_be_string_or_list")
-        if key == "tags":
-            if not isinstance(raw, list):
-                raise ValueError("tags_must_be_list")
-            tags = []
-            for entry in raw:
-                tags.append(_normalize_nonempty_string(entry, field_name="tag"))
-            normalized[key] = tags
-            continue
-        if key == "sort":
-            normalized[key] = _normalize_saved_search_sort(raw)
-            continue
-    return normalized
 
 
 class ReadingSaveRequest(BaseModel):
@@ -508,6 +423,22 @@ class ReadingArchiveResponse(BaseModel):
     created_at: str | None = None
     retention_until: str | None = None
     download_url: str
+
+
+class ReadingArchiveSelectRequest(BaseModel):
+    """Deliberately keep an existing output for the inspected native item."""
+
+    model_config = ConfigDict(extra="forbid")
+    output_id: int = Field(ge=1, strict=True)
+    expected_item_created_at: str = Field(min_length=1, max_length=64)
+
+
+class ReadingArchiveSelectResponse(BaseModel):
+    output_id: int
+    download_url: str
+    media_type: str
+    size: int
+    digest: str
 
 
 class ReadingDeleteResponse(BaseModel):

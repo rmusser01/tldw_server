@@ -9,17 +9,25 @@ responses until the stream has been consumed.
 
 import contextlib
 import tempfile
+from collections.abc import AsyncIterable
 from pathlib import Path
-from typing import AsyncIterable, AsyncIterator, Optional
+from typing import Optional
 
+from anyio import CancelScope
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import Response, StreamingResponse
 from loguru import logger
 from starlette import status
+from starlette.types import Receive, Scope, Send
 
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import check_rate_limit, get_request_user, TokenScopeGuard, User
-from tldw_Server_API.app.api.v1.endpoints.audio.audio_tts import _AUDIO_CONTENT_TYPE_MAP, get_tts_service
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import TokenScopeGuard, User, check_rate_limit, get_request_user
+from tldw_Server_API.app.api.v1.endpoints.audio.audio_tts import (
+    _AUDIO_CONTENT_TYPE_MAP,
+    _close_speech_iterator,
+    get_tts_service,
+)
 from tldw_Server_API.app.core.Audio.error_payloads import _http_error_detail
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id
 from tldw_Server_API.app.core.TTS.tts_exceptions import (
     TTSError,
@@ -118,12 +126,12 @@ def _resolve_audio_suffix(filename: Optional[str], content_type: Optional[str] =
 
 
 async def _materialize_upload(upload: UploadFile, *, prefix: str, request_id: str) -> str:
-    """Persist one upload to a temporary file and return its path."""
+    """Own the partial file until a complete, closed upload can be handed off."""
     upload_role = _upload_label(prefix)
     empty_detail = f"{upload_role} audio upload is empty"
     tmp_path: Optional[str] = None
     total_bytes = 0
-    wrote_payload = False
+    handed_off = False
     try:
         suffix = _resolve_audio_suffix(upload.filename, upload.content_type)
         # lgtm[py/path-injection] suffix is selected from _ALLOWED_UPLOAD_SUFFIXES.
@@ -147,16 +155,12 @@ async def _materialize_upload(upload: UploadFile, *, prefix: str, request_id: st
                         ),
                     )
                 tmp_file.write(chunk)
-                wrote_payload = True
-    except HTTPException:
-        if tmp_path:
-            with contextlib.suppress(OSError):
-                Path(tmp_path).unlink(missing_ok=True)
-        raise
+
+        if not total_bytes:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=empty_detail)
+        handed_off = True
+        return tmp_path
     except _VOICE_CONVERSION_NONCRITICAL_EXCEPTIONS as exc:
-        if tmp_path:
-            with contextlib.suppress(OSError):
-                Path(tmp_path).unlink(missing_ok=True)
         logger.bind(
             request_id=request_id,
             upload_role=upload_role,
@@ -170,15 +174,9 @@ async def _materialize_upload(upload: UploadFile, *, prefix: str, request_id: st
             detail=_http_error_detail("Failed to prepare voice conversion upload", request_id, exc=exc),
         ) from exc
 
-    if not wrote_payload:
-        if tmp_path:
-            with contextlib.suppress(OSError):
-                Path(tmp_path).unlink(missing_ok=True)
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=empty_detail,
-        )
-    return tmp_path
+    finally:
+        if not handed_off:
+            _cleanup_upload_paths((tmp_path,))
 
 
 def _materialize_audio_bytes(
@@ -292,16 +290,24 @@ def _cleanup_upload_paths(paths: tuple[Optional[str], ...]) -> None:
                 Path(raw_path).unlink(missing_ok=True)
 
 
-async def _stream_with_upload_cleanup(
-    stream: AsyncIterable[bytes],
-    paths: tuple[Optional[str], ...],
-) -> AsyncIterator[bytes]:
-    """Yield a stream while deferring temporary upload cleanup until consumption ends."""
-    try:
-        async for chunk in stream:
-            yield chunk
-    finally:
-        _cleanup_upload_paths(paths)
+class _VoiceConversionStream(StreamingResponse):
+    """Hold the inputs through provider finalization, including a failed ASGI send."""
+
+    def __init__(
+        self, stream: AsyncIterable[bytes], paths: tuple[Optional[str], ...], *, media_type: str, headers: dict[str, str]
+    ) -> None:
+        super().__init__(stream.__aiter__(), media_type=media_type, headers=headers)
+        self._upload_paths = paths
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            try:
+                with CancelScope(shield=True):
+                    await await_owned_worker(_close_speech_iterator(self.body_iterator))
+            finally:
+                _cleanup_upload_paths(self._upload_paths)
 
 
 @router.post(
@@ -387,13 +393,12 @@ async def create_voice_conversion(
         headers = _voice_conversion_headers(resolved_format, sample_rate, request_id)
 
         if response.audio_stream is not None:
-            stream_with_cleanup = _stream_with_upload_cleanup(
-                response.audio_stream,
-                (source_path, target_path),
+            streaming_response = _VoiceConversionStream(
+                response.audio_stream, (source_path, target_path), media_type=content_type, headers=headers
             )
             source_path = None
             target_path = None
-            return StreamingResponse(stream_with_cleanup, media_type=content_type, headers=headers)
+            return streaming_response
 
         audio_bytes = response.audio_data or response.audio_content
         if not audio_bytes:

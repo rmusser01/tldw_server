@@ -94,9 +94,14 @@ export const useSetupReadiness = (options: UseSetupReadinessOptions = {}) => {
   const [provisioning, setProvisioning] = React.useState(false)
   const [verifying, setVerifying] = React.useState(false)
 
+  const selectedOperation = React.useRef<{ mode: SetupReadinessClientMode; id: string } | null>(null)
+  const statusRequest = React.useRef(0)
+
   const refreshStatus = React.useCallback(async () => {
-    const nextStatus = await getSetupReadinessStatus({ mode })
-    setStatus(nextStatus)
+    const request = ++statusRequest.current
+    const operationId = selectedOperation.current?.mode === mode ? selectedOperation.current.id : undefined
+    const nextStatus = await getSetupReadinessStatus({ mode, operationId })
+    if (request === statusRequest.current) setStatus(nextStatus)
     return nextStatus
   }, [mode])
 
@@ -105,10 +110,9 @@ export const useSetupReadiness = (options: UseSetupReadinessOptions = {}) => {
       setLoading(true)
       const [nextProfiles, nextStatus] = await Promise.all([
         getSetupReadinessProfiles({ mode }),
-        getSetupReadinessStatus({ mode })
+        refreshStatus()
       ])
       setProfiles(nextProfiles)
-      setStatus(nextStatus)
       setGuard(null)
       setError(null)
       setErrorKey(null)
@@ -121,14 +125,15 @@ export const useSetupReadiness = (options: UseSetupReadinessOptions = {}) => {
     } finally {
       setLoading(false)
     }
-  }, [mode])
+  }, [mode, refreshStatus])
 
   React.useEffect(() => {
     void refresh()
   }, [refresh])
 
+  const polling = isActiveStatus(status)
   React.useEffect(() => {
-    if (!isActiveStatus(status)) return
+    if (!polling) return
 
     let cancelled = false
     let timeout: number | null = null
@@ -151,7 +156,7 @@ export const useSetupReadiness = (options: UseSetupReadinessOptions = {}) => {
       cancelled = true
       if (timeout !== null) window.clearTimeout(timeout)
     }
-  }, [refreshStatus, status?.operation_status, status?.readiness_status])
+  }, [refreshStatus, polling, status?.operation_id])
 
   const previewSelection = React.useCallback(
     async (request: SetupReadinessPreviewRequest) => {
@@ -183,6 +188,15 @@ export const useSetupReadiness = (options: UseSetupReadinessOptions = {}) => {
           { ...request, confirmed: request.confirmed ?? true },
           { mode }
         )
+        selectedOperation.current = { mode, id: result.operation_id }
+        // The previous receipt may contain an unrelated failure if this refresh fails.
+        setStatus({
+          operation_id: result.operation_id,
+          operation_status: result.operation_status,
+          readiness_status: result.status,
+          lanes: result.lanes,
+          overlays: result.overlays
+        })
         setProvisionResult(result)
         setVerification(null)
         setGuard(null)

@@ -120,7 +120,9 @@ describe("VoicePreviewButton", () => {
           voice: "narrator",
           responseFormat: "mp3",
           backend: "gateway:primary",
-          allowFallback: false
+          requireExplicitBackend: true,
+          allowFallback: false,
+          signal: expect.any(AbortSignal)
         }
       )
     })

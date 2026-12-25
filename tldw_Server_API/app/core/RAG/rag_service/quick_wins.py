@@ -194,39 +194,32 @@ class ResultHighlighter:
         Returns:
             Highlighted document with metadata
         """
-        highlighted = document
-        matches: list[dict[str, Any]] = []
+        terms = sorted({term for term in query_terms if term}, key=len, reverse=True)
+        if not terms:
+            return {"highlighted_text": document, "matches": 0, "snippets": []}
 
-        for term in query_terms:
-            # Find all occurrences
-            pattern = re.escape(term)
-            flags = 0 if self.case_sensitive else re.IGNORECASE
+        # A lookahead keeps overlapping starts visible. At a shared start only
+        # the longest literal can extend the highlighted range.
+        pattern = "|".join(re.escape(term) for term in terms)
+        flags = 0 if self.case_sensitive else re.IGNORECASE
+        spans: list[tuple[int, int]] = []
+        for match in re.finditer(f"(?=({pattern}))", document, flags):
+            start, end = match.span(1)
+            if spans and start < spans[-1][1]:
+                spans[-1] = (spans[-1][0], max(end, spans[-1][1]))
+            else:
+                spans.append((start, end))
 
-            for re_match in re.finditer(pattern, document, flags):
-                matches.append({
-                    "term": term,
-                    "start": re_match.start(),
-                    "end": re_match.end(),
-                    "context": self._extract_context(document, re_match.start(), re_match.end(), context_window)
-                })
-
-        # Sort matches by position (reverse for replacement)
-        matches.sort(key=lambda x: int(x["start"]), reverse=True)
-
-        # Apply highlights
-        for match_info in matches:
-            start = int(match_info["start"])
-            end = int(match_info["end"])
-            highlighted = (
-                highlighted[:start] +
-                f"{self.highlight_tag}{highlighted[start:end]}{self.highlight_tag}" +
-                highlighted[end:]
-            )
-
+        parts: list[str] = []
+        previous = 0
+        for start, end in spans:
+            parts.extend((document[previous:start], self.highlight_tag, document[start:end], self.highlight_tag))
+            previous = end
+        parts.append(document[previous:])
         return {
-            "highlighted_text": highlighted,
-            "matches": len(matches),
-            "snippets": self._extract_snippets(document, matches, context_window)
+            "highlighted_text": "".join(parts),
+            "matches": len(spans),
+            "snippets": self._extract_snippets(document, spans, context_window),
         }
 
     def _extract_context(
@@ -253,16 +246,14 @@ class ResultHighlighter:
     def _extract_snippets(
         self,
         document: str,
-        matches: list[dict],
+        spans: list[tuple[int, int]],
         window: int
     ) -> list[str]:
         """Extract relevant snippets from document."""
         snippets: list[str] = []
         seen_ranges: list[tuple[int, int]] = []
 
-        for match in matches[:5]:  # Limit to 5 snippets
-            start = match["start"]
-            end = match["end"]
+        for start, end in reversed(spans[-5:]):
 
             # Check if this range overlaps with seen ranges
             overlap = False
@@ -843,7 +834,7 @@ async def highlight_results(context: Any, **kwargs) -> Any:
     highlighter = get_highlighter()
 
     # Extract query terms
-    query_terms = context.query.lower().split()
+    query_terms = context.query.split()
 
     # Highlight each document
     for doc in context.documents:

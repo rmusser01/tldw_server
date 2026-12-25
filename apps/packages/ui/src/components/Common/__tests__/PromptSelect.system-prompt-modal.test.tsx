@@ -43,6 +43,12 @@ vi.mock("wxt/browser", () => ({
         return mocks.runtimeId
       },
       sendMessage: (...args: unknown[]) => mocks.sendMessage(...args)
+    },
+    storage: {
+      onChanged: {
+        addListener: vi.fn(),
+        removeListener: vi.fn()
+      }
     }
   }
 }))

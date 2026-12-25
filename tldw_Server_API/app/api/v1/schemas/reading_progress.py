@@ -5,8 +5,9 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
+from typing import Self
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class ViewMode(str, Enum):
@@ -31,6 +32,13 @@ class ReadingProgressUpdate(BaseModel):
         None, ge=0, le=100, description="Reading progress percentage for EPUB"
     )
 
+    @model_validator(mode="after")
+    def validate_page_range(self) -> Self:
+        """Validate the page position before replacing the saved progress."""
+        if self.current_page > self.total_pages:
+            raise ValueError("current_page cannot exceed total_pages")
+        return self
+
 
 class ReadingProgressResponse(BaseModel):
     """Response containing reading progress for a document."""
@@ -54,9 +62,30 @@ class ReadingProgressNotFound(BaseModel):
     has_progress: bool = Field(default=False, description="Whether progress exists")
 
 
+class BatchReadingProgressRequest(BaseModel):
+    """Request body for batch reading progress lookup."""
+
+    media_ids: list[int] = Field(
+        ...,
+        max_length=200,
+        description="List of media IDs to retrieve reading progress for (max 200)",
+    )
+
+
+class BatchReadingProgressResponse(BaseModel):
+    """Response mapping media_id to saved reading progress (omits items without progress)."""
+
+    progress: dict[int, ReadingProgressResponse] = Field(
+        default_factory=dict,
+        description="Map of media_id to reading progress",
+    )
+
+
 __all__ = [
     "ViewMode",
     "ReadingProgressUpdate",
     "ReadingProgressResponse",
     "ReadingProgressNotFound",
+    "BatchReadingProgressRequest",
+    "BatchReadingProgressResponse",
 ]

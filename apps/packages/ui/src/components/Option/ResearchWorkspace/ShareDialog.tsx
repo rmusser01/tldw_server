@@ -16,6 +16,7 @@ import {
   Tabs,
   DatePicker,
 } from "antd"
+import { writeClipboardText } from "@/utils/write-clipboard-text"
 import { Copy, Link2, Trash2 } from "lucide-react"
 import {
   useWorkspaceShares,
@@ -242,12 +243,8 @@ const LinkShareTab: React.FC<{
 
   const copyLink = async () => {
     if (generatedLink) {
-      if (!navigator.clipboard?.writeText) {
-        messageApi.error("Clipboard access is not supported in this browser context")
-        return
-      }
       try {
-        await navigator.clipboard.writeText(generatedLink)
+        await writeClipboardText(generatedLink)
         messageApi.success("Share link copied to clipboard")
       } catch (err) {
         messageApi.error(

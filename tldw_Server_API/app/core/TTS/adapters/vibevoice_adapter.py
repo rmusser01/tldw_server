@@ -6,6 +6,7 @@ import asyncio
 import gc
 import importlib
 import importlib.util
+import math
 import os
 import re
 from collections.abc import AsyncGenerator
@@ -23,6 +24,8 @@ from ..tts_exceptions import (
     TTSGenerationError,
     TTSGPUError,
     TTSInsufficientMemoryError,
+    TTSInvalidInputError,
+    TTSInvalidVoiceReferenceError,
     TTSModelLoadError,
     TTSModelNotFoundError,
     TTSProviderInitializationError,
@@ -491,14 +494,13 @@ class VibeVoiceAdapter(TTSAdapter):
                 self.model.eval()
 
                 # Register model with resource manager
-                register_result = resource_manager.register_model(
+                await self._register_managed_model(
+                    resource_manager,
                     provider=self.provider_name.lower(),
                     model_instance=self.model,
-                    cleanup_callback=self._cleanup_resources,
+                    cleanup_callback=self._model_slot_cleanup("model", self._release_evicted_model),
                     model_key=f"{self.variant}:{self.model_path}",
                 )
-                if asyncio.iscoroutine(register_result):
-                    await register_result
 
             # Warm up the model
             await self._warmup_model()
@@ -775,21 +777,32 @@ class VibeVoiceAdapter(TTSAdapter):
             await self._ensure_model_variant(requested_variant)
         effective_variant = requested_variant or self.variant
 
-        # Extract generation parameters
-        cfg_scale = request.cfg_scale or request.extra_params.get("cfg_scale", self.default_cfg_scale)
-        diffusion_steps = request.diffusion_steps or request.extra_params.get("diffusion_steps", self.default_diffusion_steps)
-        temperature = request.temperature or request.extra_params.get("temperature", self.default_temperature)
-        top_p = request.top_p or request.extra_params.get("top_p", self.default_top_p)
-        top_k = request.extra_params.get("top_k", self.default_top_k)  # New parameter
-        seed = request.seed or request.extra_params.get("seed")
-        attention_type = request.attention_type or request.extra_params.get("attention_type", self.default_attention_type)
+        # Resolve request fields first, then provider overrides and adapter defaults.
+        def control(name: str, default: float | int, minimum: float | int, maximum: float | int) -> float | int:
+            value = getattr(request, name, None)
+            if value is None:
+                value = request.extra_params.get(name, default)
+            if name == "top_k" and value is None:
+                return 0
+            if isinstance(value, bool) or not isinstance(value, (float, int)):
+                raise TTSInvalidInputError(f"VibeVoice {name} must be numeric", provider=self.provider_key)
+            if isinstance(value, float) and not math.isfinite(value):
+                raise TTSInvalidInputError(f"VibeVoice {name} must be finite", provider=self.provider_key)
+            if name in {"diffusion_steps", "top_k"} and not isinstance(value, int):
+                raise TTSInvalidInputError(f"VibeVoice {name} must be an integer", provider=self.provider_key)
+            return max(minimum, min(maximum, value))
 
-        # Validate parameters with extended ranges from ComfyUI
-        cfg_scale = max(1.0, min(2.0, cfg_scale))
-        diffusion_steps = max(5, min(100, diffusion_steps))
-        temperature = max(0.1, min(2.0, temperature))
-        top_p = max(0.1, min(1.0, top_p))
-        top_k = max(0, min(100, top_k)) if top_k else 0  # 0 means disabled
+        cfg_scale = control("cfg_scale", self.default_cfg_scale, 1.0, 2.0)
+        diffusion_steps = control("diffusion_steps", self.default_diffusion_steps, 5, 100)
+        temperature = control("temperature", self.default_temperature, 0.1, 2.0)
+        top_p = control("top_p", self.default_top_p, 0.1, 1.0)
+        top_k = control("top_k", self.default_top_k, 0, 100)
+        seed = request.seed if request.seed is not None else request.extra_params.get("seed")
+        if seed is not None and (
+            isinstance(seed, bool) or not isinstance(seed, int) or not -(2**63) <= seed < 2**64
+        ):
+            raise TTSInvalidInputError("VibeVoice seed is outside the supported integer range", provider=self.provider_key)
+        attention_type = request.attention_type or request.extra_params.get("attention_type", self.default_attention_type)
 
         # Parse text for multi-speaker support
         text, speaker_mapping = self._parse_multi_speaker_text(request.text)
@@ -830,8 +843,12 @@ class VibeVoiceAdapter(TTSAdapter):
         # Otherwise check if voice reference bytes provided
         elif request.voice_reference:
             voice_reference_path = await self._prepare_voice_reference(request.voice_reference)
+            if not voice_reference_path:
+                raise TTSInvalidVoiceReferenceError(
+                    "Voice reference preparation failed", provider=self.provider_name,
+                )
             # Use "cloned" as voice identifier when using reference
-            voice = "cloned" if voice_reference_path else voice
+            voice = "cloned"
         # If no voice reference, generate synthetic voice
         elif not voice_reference_path and voice.startswith("speaker_"):
             voice_reference_path = await self._generate_synthetic_voice(speaker_id)
@@ -940,6 +957,7 @@ class VibeVoiceAdapter(TTSAdapter):
 
         # Import StreamingAudioWriter
         from tldw_Server_API.app.core.TTS.streaming_audio_writer import AudioNormalizer, StreamingAudioWriter
+        from tldw_Server_API.app.core.TTS.waveform_streamer import stream_audio_chunks
 
         normalizer = AudioNormalizer()
         writer = StreamingAudioWriter(
@@ -1030,6 +1048,9 @@ class VibeVoiceAdapter(TTSAdapter):
                     """Run VibeVoice generation with cancellation and bounded token output."""
                     with torch_mod.no_grad():
                         self._check_cancellation()
+                        self.model.set_ddpm_inference_steps(
+                            num_steps=gen_config.get("diffusion_steps", self.default_diffusion_steps),
+                        )
                         return self.model.generate(
                             **inputs,
                             # Bound generation to prevent runaway
@@ -1069,13 +1090,11 @@ class VibeVoiceAdapter(TTSAdapter):
                     normalized_chunk = normalizer.normalize(chunk, target_dtype=np.int16)
 
                     # Encode to target format
-                    encoded_bytes = writer.write_chunk(normalized_chunk)
-                    if encoded_bytes:
+                    async for encoded_bytes in stream_audio_chunks(writer, normalized_chunk):
                         yield encoded_bytes
 
             # Finalize stream
-            final_bytes = writer.write_chunk(finalize=True)
-            if final_bytes:
+            async for final_bytes in stream_audio_chunks(writer, finalize=True):
                 yield final_bytes
 
             logger.info(f"{self.provider_name}: Successfully generated audio with speaker={speaker_id}")
@@ -1153,9 +1172,6 @@ class VibeVoiceAdapter(TTSAdapter):
         try:
             import tempfile
 
-            import librosa
-            import soundfile as sf
-
             from tldw_Server_API.app.core.TTS.audio_utils import process_voice_reference_async
 
             # Process voice reference for VibeVoice requirements
@@ -1163,7 +1179,9 @@ class VibeVoiceAdapter(TTSAdapter):
                 voice_reference,
                 provider='vibevoice',
                 validate=True,
-                convert=True
+                convert=True,
+                target_sample_rate=24000,
+                trim_seconds=10,
             )
 
             if error:
@@ -1178,32 +1196,6 @@ class VibeVoiceAdapter(TTSAdapter):
             ) as tmp_file:
                 tmp_file.write(processed_audio)
                 tmp_path = tmp_file.name
-
-            # Validate duration (3-10 seconds recommended)
-            try:
-                # Load audio to check duration
-                audio_data, sr = sf.read(tmp_path)
-                duration = len(audio_data) / sr
-
-                if duration < 3.0:
-                    logger.warning(f"Voice reference is {duration:.1f}s, recommended minimum is 3s for better quality")
-                elif duration > 10.0:
-                    logger.info(f"Voice reference is {duration:.1f}s, truncating to 10s for optimal performance")
-                    # Truncate to 10 seconds
-                    max_samples = int(10.0 * sr)
-                    audio_data = audio_data[:max_samples]
-                    sf.write(tmp_path, audio_data, sr)
-                else:
-                    logger.info(f"Voice reference duration: {duration:.1f}s (optimal)")
-
-                # Resample to 24kHz if needed (VibeVoice standard)
-                if sr != 24000:
-                    logger.info(f"Resampling voice reference from {sr}Hz to 24000Hz")
-                    audio_resampled = librosa.resample(audio_data, orig_sr=sr, target_sr=24000)
-                    sf.write(tmp_path, audio_resampled, 24000)
-
-            except _VIBEVOICE_NONCRITICAL_EXCEPTIONS as e:
-                logger.warning(f"Could not validate voice reference duration: {e}")
 
             logger.info("Voice reference prepared for VibeVoice")
             return tmp_path
@@ -1332,8 +1324,17 @@ class VibeVoiceAdapter(TTSAdapter):
         if variant not in self.MODEL_VARIANTS:
             raise ValueError(f"Invalid variant: {variant}. Must be one of {list(self.MODEL_VARIANTS.keys())}")
 
-        # Clean up existing model
+        previous_model_key = f"{self.variant}:{self.model_path}"
+        previous_model = self.model
+
+        # Clean up existing model and detach its superseded cache entry before loading the next variant.
         await self._cleanup_resources()
+        await self._unregister_managed_model(
+            self.provider_name.lower(),
+            previous_model_key,
+            model_instance=previous_model,
+        )
+        del previous_model
 
         # Update configuration for new variant
         self.variant = variant

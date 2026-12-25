@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -207,3 +208,17 @@ def derive_companion_knowledge_cards(
         )
 
     return sorted(cards, key=lambda card: (-float(card["score"]), str(card["card_type"])))
+
+
+def refresh_companion_knowledge_cards(
+    db: PersonalizationDB,
+    conn: sqlite3.Connection,
+    *,
+    user_id: str,
+    now: datetime | None = None,
+) -> tuple[int, int]:
+    """Derive and publish one owner's snapshot. Return obsolete and rebuilt counts."""
+    # The caller holds the write transaction before reading activity and goals.
+    cards = derive_companion_knowledge_cards(db, user_id=user_id, now=now)
+    deleted = db.reconcile_companion_knowledge_cards(conn, user_id=user_id, cards=cards)
+    return deleted, len(cards)

@@ -24,10 +24,12 @@ const HOSTED_PLACEHOLDER_ROUTES = [
   {
     path: "/auth/reset-password",
     title: /Password Reset Is Not Active Here/i,
+    realPageInSelfHost: true,
   },
   {
     path: "/auth/magic-link",
     title: /Magic Link Sign-In Is Not Active Here/i,
+    realPageInSelfHost: true,
   },
   {
     path: "/auth/verify-email",
@@ -40,7 +42,9 @@ const hostedMode =
   "hosted"
 
 test.describe("Hosted placeholder routes", () => {
-  for (const route of HOSTED_PLACEHOLDER_ROUTES) {
+  for (const route of HOSTED_PLACEHOLDER_ROUTES.filter(
+    (entry) => hostedMode || !entry.realPageInSelfHost
+  )) {
     test(`${route.path} renders its OSS placeholder`, async ({
       authedPage,
       diagnostics,
@@ -54,7 +58,8 @@ test.describe("Hosted placeholder routes", () => {
         authedPage.getByRole("heading", { name: route.title })
       ).toBeVisible({ timeout: 15_000 })
 
-      await expect(authedPage.getByText(route.path, { exact: true })).toHaveCount(2)
+      // Requested and planned routes are the same path, so it shows once (#2897).
+      await expect(authedPage.getByText(route.path, { exact: true })).toHaveCount(1)
 
       const primaryLink = authedPage.getByTestId("route-placeholder-primary")
       await expect(primaryLink).toHaveText(

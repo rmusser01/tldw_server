@@ -7,7 +7,9 @@ import re
 import sqlite3
 import threading
 import time
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -230,6 +232,12 @@ class ClusterStoreUnavailable(RuntimeError):
 class SandboxStore:
     """Abstract store for runs, idempotency, and usage counters."""
 
+    mode: str
+
+    def check_health(self) -> None:
+        """Raise if the configured store is unavailable without initializing it."""
+        raise NotImplementedError
+
     def check_idempotency(self, endpoint: str, user_id: Any, key: str | None, body: dict[str, Any]) -> dict[str, Any] | None:
         raise NotImplementedError
 
@@ -246,6 +254,10 @@ class SandboxStore:
         raise NotImplementedError
 
     # Durable claim fencing helpers for run execution dispatch.
+    def cancel_queued_run(self, run_id: str) -> bool:
+        """Cancel only if execution has not atomically left the queue."""
+        raise NotImplementedError
+
     def try_claim_run(self, run_id: str, *, worker_id: str, lease_seconds: int = 30) -> RunStatus | None:
         raise NotImplementedError
 
@@ -385,6 +397,14 @@ class SandboxStore:
         raise NotImplementedError
 
     def delete_vz_session_control(self, session_id: str) -> bool:
+        raise NotImplementedError
+
+    def list_vz_session_controls_with_activity(self) -> list[dict[str, Any]]:
+        """Return repair fields and active run counts from one snapshot."""
+        raise NotImplementedError
+
+    def delete_idle_vz_session_control(self, session_id: str, vm_id: str) -> bool | None:
+        """Return None for active work, False for a missing or replaced VM, True on deletion."""
         raise NotImplementedError
 
     def list_vz_session_controls(self) -> list[dict[str, Any]]:
@@ -537,6 +557,11 @@ class SandboxStore:
 
 
 class InMemoryStore(SandboxStore):
+    mode = "memory"
+
+    def check_health(self) -> None:
+        """An initialized in-process store needs no connectivity check."""
+
     def __init__(self, idem_ttl_sec: int = 600) -> None:
         self.idem_ttl_sec = idem_ttl_sec
         self._idem: dict[tuple[str, str, str], tuple[float, str, dict[str, Any], str]] = {}
@@ -601,19 +626,40 @@ class InMemoryStore(SandboxStore):
 
     def put_run(self, user_id: Any, st: RunStatus) -> None:
         with self._lock:
-            self._runs[st.id] = st
+            self._runs[st.id] = replace(st)
             self._owners[st.id] = self._user_key(user_id)
 
     def get_run(self, run_id: str) -> RunStatus | None:
         with self._lock:
-            return self._runs.get(run_id)
+            status = self._runs.get(run_id)
+            return replace(status) if status is not None else None
 
     def update_run(self, st: RunStatus) -> None:
+        st = replace(st)
         if st.phase in (RunPhase.completed, RunPhase.failed, RunPhase.killed, RunPhase.timed_out):
             st.claim_owner = None
             st.claim_expires_at = None
         with self._lock:
+            current = self._runs.get(st.id)
+            if current is not None:
+                if current.phase == RunPhase.killed and st.phase != RunPhase.killed:
+                    return
+                st.backend_id = st.backend_id or current.backend_id
+                st.backend_owner = st.backend_owner or current.backend_owner
             self._runs[st.id] = st
+
+    def cancel_queued_run(self, run_id: str) -> bool:
+        """Cancel only if execution has not atomically left the queue."""
+        with self._lock:
+            status = self._runs.get(str(run_id))
+            if status is None or status.phase != RunPhase.queued:
+                return False
+            status.phase = RunPhase.killed
+            status.message = "canceled_by_user"
+            status.finished_at = datetime.utcnow()
+            status.claim_owner = None
+            status.claim_expires_at = None
+            return True
 
     def try_claim_run(self, run_id: str, *, worker_id: str, lease_seconds: int = 30) -> RunStatus | None:
         wid = str(worker_id or "").strip()
@@ -633,7 +679,7 @@ class InMemoryStore(SandboxStore):
             st.claim_owner = wid
             st.claim_expires_at = expires
             self._runs[st.id] = st
-            return st
+            return replace(st)
 
     def renew_run_claim(self, run_id: str, *, worker_id: str, lease_seconds: int = 30) -> bool:
         wid = str(worker_id or "").strip()
@@ -709,23 +755,10 @@ class InMemoryStore(SandboxStore):
             active_workspace = 0
             active_workspace_group = 0
             for rs in self._runs.values():
-                is_active = False
-                if rs.phase == RunPhase.running:
-                    is_active = True
-                elif rs.phase == RunPhase.starting and getattr(rs, "started_at", None) is not None:
-                    is_active = True
+                is_active = rs.phase == RunPhase.running or (
+                    rs.phase == RunPhase.starting and rs.started_at is not None
+                )
                 if not is_active:
-                    continue
-                if not str(getattr(rs, "claim_owner", "") or "").strip():
-                    continue
-                active_exp = getattr(rs, "claim_expires_at", None)
-                if isinstance(active_exp, str):
-                    active_exp = _parse_optional_iso_datetime(active_exp)
-                if not isinstance(active_exp, datetime):
-                    continue
-                if active_exp.tzinfo is None:
-                    active_exp = active_exp.replace(tzinfo=timezone.utc)
-                if active_exp <= now:
                     continue
                 active += 1
                 if target_user and self._owners.get(rs.id) == target_user:
@@ -752,7 +785,7 @@ class InMemoryStore(SandboxStore):
             st.exit_code = None
             st.claim_expires_at = now + timedelta(seconds=ttl)
             self._runs[st.id] = st
-            return st
+            return replace(st)
 
     def get_run_owner(self, run_id: str) -> str | None:
         with self._lock:
@@ -1010,6 +1043,30 @@ class InMemoryStore(SandboxStore):
     def delete_vz_session_control(self, session_id: str) -> bool:
         with self._lock:
             return self._vz_sessions.pop(str(session_id), None) is not None
+
+    def list_vz_session_controls_with_activity(self) -> list[dict[str, Any]]:
+        """Count active work in a single pass over runs under the store lock."""
+        with self._lock:
+            counts = dict.fromkeys(self._vz_sessions, 0)
+            for run in self._runs.values():
+                if run.session_id in counts and run.phase in (RunPhase.queued, RunPhase.starting, RunPhase.running):
+                    counts[run.session_id] += 1
+            return [
+                {"id": sid, "vm_id": row["vm_id"], "template_id": row["template_id"], "active_runs": counts[sid]}
+                for sid, row in self._vz_sessions.items()
+            ]
+
+    def delete_idle_vz_session_control(self, session_id: str, vm_id: str) -> bool | None:
+        """Exclude new runs and VM replacements until the deletion is complete."""
+        with self._lock:
+            if any(
+                run.session_id == session_id and run.phase in (RunPhase.queued, RunPhase.starting, RunPhase.running)
+                for run in self._runs.values()
+            ):
+                return None
+            if self._vz_sessions.get(session_id, {}).get("vm_id") != vm_id:
+                return False
+            return self.delete_vz_session_control(session_id)
 
     def list_vz_session_controls(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -1285,15 +1342,17 @@ class InMemoryStore(SandboxStore):
 
 
 class SQLiteStore(SandboxStore):
+    mode = "sqlite"
+
+    def check_health(self) -> None:
+        """Check the existing database without opening a writable connection."""
+        from tldw_Server_API.app.core.DB_Management.Sandbox_Health_DB import check_sqlite
+
+        check_sqlite(self.db_path)
+
     def __init__(self, db_path: str | None = None, idem_ttl_sec: int = 600) -> None:
         self.idem_ttl_sec = idem_ttl_sec
-        if not db_path:
-            try:
-                proj = getattr(app_settings, "PROJECT_ROOT", ".")
-            except _SANDBOX_STORE_NONCRITICAL_EXCEPTIONS:
-                proj = "."
-            db_path = str(Path(str(proj)) / "tmp_dir" / "sandbox" / "meta" / "sandbox_store.db")
-        self.db_path = db_path
+        self.db_path = db_path or _default_store_path()
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._init_db()
@@ -1314,7 +1373,8 @@ class SQLiteStore(SandboxStore):
 
         Creates the tables used by the store: `sandbox_runs` (run metadata, including `resource_usage`), `sandbox_idempotency` (idempotency records keyed by endpoint, user_key, and key), and `sandbox_usage` (per-user artifact byte usage). After creating tables, attempts to add the `resource_usage` column to `sandbox_runs` for backfill compatibility; ignores only the specific "column already exists" error and re-raises any other migration failure.
         """
-        with self._conn() as con:
+        # A sqlite3 connection context ends the transaction but leaves the handle open.
+        with contextlib.closing(self._conn()) as con, con:
             con.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS sandbox_runs (
@@ -1331,6 +1391,8 @@ class SQLiteStore(SandboxStore):
                     scope_snapshot_id TEXT,
                     claim_owner TEXT,
                     claim_expires_at TEXT,
+                    backend_id TEXT,
+                    backend_owner TEXT,
                     phase TEXT,
                     exit_code INTEGER,
                     started_at TEXT,
@@ -1463,6 +1525,8 @@ class SQLiteStore(SandboxStore):
             _ensure_sqlite_column("sandbox_runs", "workspace_id", "TEXT")
             _ensure_sqlite_column("sandbox_runs", "workspace_group_id", "TEXT")
             _ensure_sqlite_column("sandbox_runs", "scope_snapshot_id", "TEXT")
+            _ensure_sqlite_column("sandbox_runs", "backend_id", "TEXT")
+            _ensure_sqlite_column("sandbox_runs", "backend_owner", "TEXT")
             _ensure_sqlite_column("sandbox_runs", "claim_owner", "TEXT")
             _ensure_sqlite_column("sandbox_runs", "claim_expires_at", "TEXT")
             _ensure_sqlite_column("sandbox_sessions", "cpu_limit", "REAL")
@@ -1605,9 +1669,9 @@ class SQLiteStore(SandboxStore):
                     "REPLACE INTO sandbox_runs("
                     "id,user_id,spec_version,runtime,runtime_version,base_image,"
                     "session_id,persona_id,workspace_id,workspace_group_id,scope_snapshot_id,"
-                    "claim_owner,claim_expires_at,"
+                    "claim_owner,claim_expires_at,backend_id,backend_owner,"
                     "phase,exit_code,started_at,finished_at,message,image_digest,policy_hash,resource_usage"
-                    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
                 ),
                 (
                     st.id,
@@ -1623,6 +1687,8 @@ class SQLiteStore(SandboxStore):
                     (str(st.scope_snapshot_id) if getattr(st, "scope_snapshot_id", None) is not None else None),
                     (str(st.claim_owner) if getattr(st, "claim_owner", None) is not None else None),
                     _coerce_optional_iso_datetime(getattr(st, "claim_expires_at", None)),
+                    st.backend_id,
+                    st.backend_owner,
                     st.phase.value,
                     st.exit_code,
                     (st.started_at.isoformat() if st.started_at else None),
@@ -1674,6 +1740,8 @@ class SQLiteStore(SandboxStore):
                     workspace_id=row_dict.get("workspace_id"),
                     workspace_group_id=row_dict.get("workspace_group_id"),
                     scope_snapshot_id=row_dict.get("scope_snapshot_id"),
+                    backend_id=row_dict.get("backend_id"),
+                    backend_owner=row_dict.get("backend_owner"),
                     claim_owner=row_dict.get("claim_owner"),
                     claim_expires_at=_parse_optional_iso_datetime(row_dict.get("claim_expires_at")),
                 )
@@ -1693,9 +1761,9 @@ class SQLiteStore(SandboxStore):
                     "UPDATE sandbox_runs SET "
                     "spec_version=?, runtime=?, runtime_version=?, base_image=?, phase=?, exit_code=?, "
                     "session_id=?, persona_id=?, workspace_id=?, workspace_group_id=?, scope_snapshot_id=?, "
-                    "claim_owner=?, claim_expires_at=?, "
+                    "claim_owner=?, claim_expires_at=?, backend_id=COALESCE(?,backend_id), backend_owner=COALESCE(?,backend_owner), "
                     "started_at=?, finished_at=?, message=?, image_digest=?, policy_hash=?, resource_usage=? "
-                    "WHERE id=?"
+                    "WHERE id=? AND (phase <> 'killed' OR ? = 'killed')"
                 ),
                 (
                     st.spec_version,
@@ -1711,6 +1779,8 @@ class SQLiteStore(SandboxStore):
                     (str(st.scope_snapshot_id) if getattr(st, "scope_snapshot_id", None) is not None else None),
                     claim_owner,
                     claim_expires_at,
+                    st.backend_id,
+                    st.backend_owner,
                     (st.started_at.isoformat() if st.started_at else None),
                     (st.finished_at.isoformat() if st.finished_at else None),
                     st.message,
@@ -1718,6 +1788,7 @@ class SQLiteStore(SandboxStore):
                     st.policy_hash,
                     (json.dumps(st.resource_usage) if isinstance(st.resource_usage, dict) else None),
                     st.id,
+                    st.phase.value,
                 ),
             )
             try:
@@ -1726,6 +1797,16 @@ class SQLiteStore(SandboxStore):
                 updated = 0
             if updated <= 0:
                 logger.debug("SQLiteStore.update_run skipped missing run_id={}", st.id)
+
+    def cancel_queued_run(self, run_id: str) -> bool:
+        """Cancel only if execution has not atomically left the queue."""
+        with self._lock, self._conn() as con:
+            cur = con.execute(
+                "UPDATE sandbox_runs SET phase='killed', message='canceled_by_user', "
+                "finished_at=?, claim_owner=NULL, claim_expires_at=NULL WHERE id=? AND phase='queued'",
+                (datetime.utcnow().isoformat(), str(run_id)),
+            )
+            return bool(cur.rowcount == 1)
 
     def try_claim_run(self, run_id: str, *, worker_id: str, lease_seconds: int = 30) -> RunStatus | None:
         wid = str(worker_id or "").strip()
@@ -1837,11 +1918,9 @@ class SQLiteStore(SandboxStore):
                 cur_active = con.execute(
                     (
                         "SELECT COUNT(*) AS c FROM sandbox_runs "
-                        "WHERE (phase=? OR (phase=? AND started_at IS NOT NULL)) "
-                        "AND claim_owner IS NOT NULL AND claim_owner <> '' "
-                        "AND claim_expires_at IS NOT NULL AND claim_expires_at > ?"
+                        "WHERE (phase=? OR (phase=? AND started_at IS NOT NULL))"
                     ),
-                    (RunPhase.running.value, RunPhase.starting.value, now_iso),
+                    (RunPhase.running.value, RunPhase.starting.value),
                 )
                 row = cur_active.fetchone()
                 active = int(row["c"]) if row and row["c"] is not None else 0
@@ -1856,11 +1935,9 @@ class SQLiteStore(SandboxStore):
                     cur_user = con.execute(
                         (
                             "SELECT COUNT(*) AS c FROM sandbox_runs "
-                            "WHERE user_id=? AND (phase=? OR (phase=? AND started_at IS NOT NULL)) "
-                            "AND claim_owner IS NOT NULL AND claim_owner <> '' "
-                            "AND claim_expires_at IS NOT NULL AND claim_expires_at > ?"
+                            "WHERE user_id=? AND (phase=? OR (phase=? AND started_at IS NOT NULL))"
                         ),
-                        (target_user, RunPhase.running.value, RunPhase.starting.value, now_iso),
+                        (target_user, RunPhase.running.value, RunPhase.starting.value),
                     )
                     row_user = cur_user.fetchone()
                     active_user = int(row_user["c"]) if row_user and row_user["c"] is not None else 0
@@ -1871,11 +1948,9 @@ class SQLiteStore(SandboxStore):
                     cur_persona = con.execute(
                         (
                             "SELECT COUNT(*) AS c FROM sandbox_runs "
-                            "WHERE persona_id=? AND (phase=? OR (phase=? AND started_at IS NOT NULL)) "
-                            "AND claim_owner IS NOT NULL AND claim_owner <> '' "
-                            "AND claim_expires_at IS NOT NULL AND claim_expires_at > ?"
+                            "WHERE persona_id=? AND (phase=? OR (phase=? AND started_at IS NOT NULL))"
                         ),
-                        (target_persona, RunPhase.running.value, RunPhase.starting.value, now_iso),
+                        (target_persona, RunPhase.running.value, RunPhase.starting.value),
                     )
                     row_persona = cur_persona.fetchone()
                     active_persona = int(row_persona["c"]) if row_persona and row_persona["c"] is not None else 0
@@ -1886,11 +1961,9 @@ class SQLiteStore(SandboxStore):
                     cur_workspace = con.execute(
                         (
                             "SELECT COUNT(*) AS c FROM sandbox_runs "
-                            "WHERE workspace_id=? AND (phase=? OR (phase=? AND started_at IS NOT NULL)) "
-                            "AND claim_owner IS NOT NULL AND claim_owner <> '' "
-                            "AND claim_expires_at IS NOT NULL AND claim_expires_at > ?"
+                            "WHERE workspace_id=? AND (phase=? OR (phase=? AND started_at IS NOT NULL))"
                         ),
-                        (target_workspace, RunPhase.running.value, RunPhase.starting.value, now_iso),
+                        (target_workspace, RunPhase.running.value, RunPhase.starting.value),
                     )
                     row_workspace = cur_workspace.fetchone()
                     active_workspace = int(row_workspace["c"]) if row_workspace and row_workspace["c"] is not None else 0
@@ -1901,11 +1974,9 @@ class SQLiteStore(SandboxStore):
                     cur_workspace_group = con.execute(
                         (
                             "SELECT COUNT(*) AS c FROM sandbox_runs "
-                            "WHERE workspace_group_id=? AND (phase=? OR (phase=? AND started_at IS NOT NULL)) "
-                            "AND claim_owner IS NOT NULL AND claim_owner <> '' "
-                            "AND claim_expires_at IS NOT NULL AND claim_expires_at > ?"
+                            "WHERE workspace_group_id=? AND (phase=? OR (phase=? AND started_at IS NOT NULL))"
                         ),
-                        (target_workspace_group, RunPhase.running.value, RunPhase.starting.value, now_iso),
+                        (target_workspace_group, RunPhase.running.value, RunPhase.starting.value),
                     )
                     row_workspace_group = cur_workspace_group.fetchone()
                     active_workspace_group = int(row_workspace_group["c"]) if row_workspace_group and row_workspace_group["c"] is not None else 0
@@ -2419,6 +2490,18 @@ class SQLiteStore(SandboxStore):
                 deleted = 0
             return deleted > 0
 
+    def list_vz_session_controls_with_activity(self) -> list[dict[str, Any]]:
+        from tldw_Server_API.app.core.DB_Management.Sandbox_VZ_DB import list_vz_session_controls_with_activity
+
+        with self._lock, self._conn() as con:
+            return list_vz_session_controls_with_activity(con)
+
+    def delete_idle_vz_session_control(self, session_id: str, vm_id: str) -> bool | None:
+        from tldw_Server_API.app.core.DB_Management.Sandbox_VZ_DB import delete_idle_vz_control_sqlite
+
+        with self._lock, self._conn() as con:
+            return delete_idle_vz_control_sqlite(con, session_id, vm_id)
+
     def list_vz_session_controls(self) -> list[dict[str, Any]]:
         with self._lock, self._conn() as con:
             cur = con.execute(
@@ -2786,6 +2869,14 @@ class PostgresStore(SandboxStore):
     - Stores datetimes as ISO-8601 TEXT for parity with SQLite paths.
     """
 
+    mode = "cluster"
+
+    def check_health(self) -> None:
+        """Check the configured cluster without running schema migrations."""
+        from tldw_Server_API.app.core.DB_Management.Sandbox_Health_DB import check_postgres
+
+        check_postgres(self.dsn)
+
     def __init__(self, dsn: str, idem_ttl_sec: int = 600) -> None:
         self.idem_ttl_sec = int(idem_ttl_sec)
         self.dsn = dsn
@@ -2824,6 +2915,8 @@ class PostgresStore(SandboxStore):
                         scope_snapshot_id TEXT,
                         claim_owner TEXT,
                         claim_expires_at TEXT,
+                        backend_id TEXT,
+                        backend_owner TEXT,
                         phase TEXT,
                         exit_code INTEGER,
                         started_at TEXT,
@@ -2952,10 +3045,8 @@ class PostgresStore(SandboxStore):
             )
             cur.execute("DROP INDEX IF EXISTS idx_workspace_volumes_idempotency")
             cur.execute(
-                (
-                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_workspace_volumes_idempotency "
-                    "ON workspace_volumes(workspace_id, user_id, idempotency_key) WHERE idempotency_key IS NOT NULL"
-                )
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_workspace_volumes_idempotency "
+                "ON workspace_volumes(workspace_id, user_id, idempotency_key) WHERE idempotency_key IS NOT NULL"
             )
             # Migrations: ensure new columns exist
             def _ensure_column(table: str, col: str, coltype: str) -> None:
@@ -2983,6 +3074,8 @@ class PostgresStore(SandboxStore):
             _ensure_column("sandbox_runs", "workspace_id", "TEXT")
             _ensure_column("sandbox_runs", "workspace_group_id", "TEXT")
             _ensure_column("sandbox_runs", "scope_snapshot_id", "TEXT")
+            _ensure_column("sandbox_runs", "backend_id", "TEXT")
+            _ensure_column("sandbox_runs", "backend_owner", "TEXT")
             _ensure_column("sandbox_runs", "claim_owner", "TEXT")
             _ensure_column("sandbox_runs", "claim_expires_at", "TEXT")
             _ensure_column("sandbox_sessions", "cpu_limit", "DOUBLE PRECISION")
@@ -3100,10 +3193,10 @@ class PostgresStore(SandboxStore):
                     INSERT INTO sandbox_runs (
                         id,user_id,spec_version,runtime,runtime_version,base_image,
                         session_id,persona_id,workspace_id,workspace_group_id,scope_snapshot_id,
-                        claim_owner,claim_expires_at,
+                        claim_owner,claim_expires_at,backend_id,backend_owner,
                         phase,exit_code,started_at,finished_at,message,image_digest,policy_hash,resource_usage
                     )
-                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                     ON CONFLICT (id) DO UPDATE SET
                         user_id=EXCLUDED.user_id,
                         spec_version=EXCLUDED.spec_version,
@@ -3117,6 +3210,8 @@ class PostgresStore(SandboxStore):
                         scope_snapshot_id=EXCLUDED.scope_snapshot_id,
                         claim_owner=EXCLUDED.claim_owner,
                         claim_expires_at=EXCLUDED.claim_expires_at,
+                        backend_id=EXCLUDED.backend_id,
+                        backend_owner=EXCLUDED.backend_owner,
                         phase=EXCLUDED.phase,
                         exit_code=EXCLUDED.exit_code,
                         started_at=EXCLUDED.started_at,
@@ -3140,6 +3235,8 @@ class PostgresStore(SandboxStore):
                         (str(st.scope_snapshot_id) if getattr(st, "scope_snapshot_id", None) is not None else None),
                         (str(st.claim_owner) if getattr(st, "claim_owner", None) is not None else None),
                         _coerce_optional_iso_datetime(getattr(st, "claim_expires_at", None)),
+                        st.backend_id,
+                        st.backend_owner,
                         st.phase.value,
                         st.exit_code,
                         (st.started_at.isoformat() if st.started_at else None),
@@ -3182,6 +3279,8 @@ class PostgresStore(SandboxStore):
                     workspace_id=row.get("workspace_id"),
                     workspace_group_id=row.get("workspace_group_id"),
                     scope_snapshot_id=row.get("scope_snapshot_id"),
+                    backend_id=row.get("backend_id"),
+                    backend_owner=row.get("backend_owner"),
                     claim_owner=row.get("claim_owner"),
                     claim_expires_at=_parse_optional_iso_datetime(row.get("claim_expires_at")),
                 )
@@ -3214,6 +3313,8 @@ class PostgresStore(SandboxStore):
                         scope_snapshot_id=%s,
                         claim_owner=%s,
                         claim_expires_at=%s,
+                        backend_id=COALESCE(%s,backend_id),
+                        backend_owner=COALESCE(%s,backend_owner),
                         phase=%s,
                         exit_code=%s,
                         started_at=%s,
@@ -3222,7 +3323,7 @@ class PostgresStore(SandboxStore):
                         image_digest=%s,
                         policy_hash=%s,
                         resource_usage=%s
-                    WHERE id=%s
+                    WHERE id=%s AND (phase <> 'killed' OR %s = 'killed')
                     """,
                     (
                         st.spec_version,
@@ -3236,6 +3337,8 @@ class PostgresStore(SandboxStore):
                         (str(st.scope_snapshot_id) if getattr(st, "scope_snapshot_id", None) is not None else None),
                         claim_owner,
                         claim_expires_at,
+                        st.backend_id,
+                        st.backend_owner,
                         st.phase.value,
                         st.exit_code,
                         (st.started_at.isoformat() if st.started_at else None),
@@ -3245,6 +3348,7 @@ class PostgresStore(SandboxStore):
                         st.policy_hash,
                         (json.dumps(st.resource_usage) if isinstance(st.resource_usage, dict) else None),
                         st.id,
+                        st.phase.value,
                     ),
                 )
                 try:
@@ -3253,6 +3357,16 @@ class PostgresStore(SandboxStore):
                     updated = 0
                 if updated <= 0:
                     logger.debug("PostgresStore.update_run skipped missing run_id={}", st.id)
+
+    def cancel_queued_run(self, run_id: str) -> bool:
+        """Cancel only if execution has not atomically left the queue."""
+        with self._lock, self._conn() as con, con.cursor() as cur:
+            cur.execute(
+                "UPDATE sandbox_runs SET phase='killed', message='canceled_by_user', "
+                "finished_at=%s, claim_owner=NULL, claim_expires_at=NULL WHERE id=%s AND phase='queued'",
+                (datetime.utcnow().isoformat(), str(run_id)),
+            )
+            return bool(cur.rowcount == 1)
 
     def try_claim_run(self, run_id: str, *, worker_id: str, lease_seconds: int = 30) -> RunStatus | None:
         wid = str(worker_id or "").strip()
@@ -3368,12 +3482,9 @@ class PostgresStore(SandboxStore):
                 cur.execute(
                     (
                         "SELECT COUNT(*) AS c FROM sandbox_runs "
-                        "WHERE (phase=%s OR (phase=%s AND started_at IS NOT NULL)) "
-                        "AND claim_owner IS NOT NULL AND claim_owner <> '' "
-                        "AND claim_expires_at IS NOT NULL "
-                        "AND claim_expires_at::timestamptz > %s::timestamptz"
+                        "WHERE (phase=%s OR (phase=%s AND started_at IS NOT NULL))"
                     ),
-                    (RunPhase.running.value, RunPhase.starting.value, now_iso),
+                    (RunPhase.running.value, RunPhase.starting.value),
                 )
                 row = cur.fetchone() or {}
                 active = int(row.get("c") or 0)
@@ -3388,12 +3499,9 @@ class PostgresStore(SandboxStore):
                     cur.execute(
                         (
                             "SELECT COUNT(*) AS c FROM sandbox_runs "
-                            "WHERE user_id=%s AND (phase=%s OR (phase=%s AND started_at IS NOT NULL)) "
-                            "AND claim_owner IS NOT NULL AND claim_owner <> '' "
-                            "AND claim_expires_at IS NOT NULL "
-                            "AND claim_expires_at::timestamptz > %s::timestamptz"
+                            "WHERE user_id=%s AND (phase=%s OR (phase=%s AND started_at IS NOT NULL))"
                         ),
-                        (target_user, RunPhase.running.value, RunPhase.starting.value, now_iso),
+                        (target_user, RunPhase.running.value, RunPhase.starting.value),
                     )
                     row_user = cur.fetchone() or {}
                     active_user = int(row_user.get("c") or 0)
@@ -3404,12 +3512,9 @@ class PostgresStore(SandboxStore):
                     cur.execute(
                         (
                             "SELECT COUNT(*) AS c FROM sandbox_runs "
-                            "WHERE persona_id=%s AND (phase=%s OR (phase=%s AND started_at IS NOT NULL)) "
-                            "AND claim_owner IS NOT NULL AND claim_owner <> '' "
-                            "AND claim_expires_at IS NOT NULL "
-                            "AND claim_expires_at::timestamptz > %s::timestamptz"
+                            "WHERE persona_id=%s AND (phase=%s OR (phase=%s AND started_at IS NOT NULL))"
                         ),
-                        (target_persona, RunPhase.running.value, RunPhase.starting.value, now_iso),
+                        (target_persona, RunPhase.running.value, RunPhase.starting.value),
                     )
                     row_persona = cur.fetchone() or {}
                     active_persona = int(row_persona.get("c") or 0)
@@ -3420,12 +3525,9 @@ class PostgresStore(SandboxStore):
                     cur.execute(
                         (
                             "SELECT COUNT(*) AS c FROM sandbox_runs "
-                            "WHERE workspace_id=%s AND (phase=%s OR (phase=%s AND started_at IS NOT NULL)) "
-                            "AND claim_owner IS NOT NULL AND claim_owner <> '' "
-                            "AND claim_expires_at IS NOT NULL "
-                            "AND claim_expires_at::timestamptz > %s::timestamptz"
+                            "WHERE workspace_id=%s AND (phase=%s OR (phase=%s AND started_at IS NOT NULL))"
                         ),
-                        (target_workspace, RunPhase.running.value, RunPhase.starting.value, now_iso),
+                        (target_workspace, RunPhase.running.value, RunPhase.starting.value),
                     )
                     row_workspace = cur.fetchone() or {}
                     active_workspace = int(row_workspace.get("c") or 0)
@@ -3436,12 +3538,9 @@ class PostgresStore(SandboxStore):
                     cur.execute(
                         (
                             "SELECT COUNT(*) AS c FROM sandbox_runs "
-                            "WHERE workspace_group_id=%s AND (phase=%s OR (phase=%s AND started_at IS NOT NULL)) "
-                            "AND claim_owner IS NOT NULL AND claim_owner <> '' "
-                            "AND claim_expires_at IS NOT NULL "
-                            "AND claim_expires_at::timestamptz > %s::timestamptz"
+                            "WHERE workspace_group_id=%s AND (phase=%s OR (phase=%s AND started_at IS NOT NULL))"
                         ),
-                        (target_workspace_group, RunPhase.running.value, RunPhase.starting.value, now_iso),
+                        (target_workspace_group, RunPhase.running.value, RunPhase.starting.value),
                     )
                     row_workspace_group = cur.fetchone() or {}
                     active_workspace_group = int(row_workspace_group.get("c") or 0)
@@ -3945,6 +4044,18 @@ class PostgresStore(SandboxStore):
                 deleted = 0
             return deleted > 0
 
+    def list_vz_session_controls_with_activity(self) -> list[dict[str, Any]]:
+        from tldw_Server_API.app.core.DB_Management.Sandbox_VZ_DB import list_vz_session_controls_with_activity
+
+        with self._lock, self._conn() as con:
+            return list_vz_session_controls_with_activity(con)
+
+    def delete_idle_vz_session_control(self, session_id: str, vm_id: str) -> bool | None:
+        from tldw_Server_API.app.core.DB_Management.Sandbox_VZ_DB import delete_idle_vz_control_postgres
+
+        with self._lock, self._conn() as con:
+            return delete_idle_vz_control_postgres(con, session_id, vm_id)
+
     def list_vz_session_controls(self) -> list[dict[str, Any]]:
         with self._lock, self._conn() as con, con.cursor() as cur:
             cur.execute(
@@ -4352,26 +4463,54 @@ def _require_cluster_ready() -> str:
     return dsn
 
 
-def get_store() -> SandboxStore:
-    backend = None
-    try:
-        backend = str(os.getenv("SANDBOX_STORE_BACKEND") or getattr(app_settings, "SANDBOX_STORE_BACKEND", "memory")).strip().lower()
-    except _SANDBOX_STORE_NONCRITICAL_EXCEPTIONS:
-        backend = "memory"
-    if backend == "memory":
-        ttl = int(getattr(app_settings, "SANDBOX_IDEMPOTENCY_TTL_SEC", 600))
+def _default_store_path() -> str:
+    """Resolve the default SQLite location before selecting a cached store."""
+    root = Path(str(getattr(app_settings, "PROJECT_ROOT", ".")))
+    return str(root / "tmp_dir" / "sandbox" / "meta" / "sandbox_store.db")
+
+
+_factory_lock = threading.Lock()
+
+
+@lru_cache(maxsize=1)
+def _configured_store(pid: int, mode: str, location: str, ttl: int) -> SandboxStore:
+    """Own only the active worker configuration. Failed starts never enter the cache."""
+    if mode == "memory":
         return InMemoryStore(idem_ttl_sec=ttl)
-    if backend == "cluster":
-        ttl = int(getattr(app_settings, "SANDBOX_IDEMPOTENCY_TTL_SEC", 600))
-        dsn = _require_cluster_ready()
-        return PostgresStore(dsn=dsn, idem_ttl_sec=ttl)
-    # Default sqlite
+    if mode == "cluster":
+        return PostgresStore(dsn=location, idem_ttl_sec=ttl)
+    return SQLiteStore(db_path=location, idem_ttl_sec=ttl)
+
+
+def clear_store_cache() -> None:
+    """Clear the cached SandboxStore instance (primarily for test isolation)."""
+    with _factory_lock:
+        _configured_store.cache_clear()
+
+
+def get_store() -> SandboxStore:
+    """Reuse the active store across requests and services, including memory volumes."""
+    backend = _configured_backend()
     ttl = int(getattr(app_settings, "SANDBOX_IDEMPOTENCY_TTL_SEC", 600))
+    if backend == "memory":
+        location = ""
+    elif backend == "cluster":
+        location = _require_cluster_ready()
+    else:
+        path = os.getenv("SANDBOX_STORE_DB_PATH") or getattr(app_settings, "SANDBOX_STORE_DB_PATH", None)
+        location = os.path.abspath(path or _default_store_path())
+    # lru_cache alone can run the constructor twice for simultaneous first callers.
+    with _factory_lock:
+        return _configured_store(os.getpid(), backend, location, ttl)
+
+
+def _configured_backend() -> str:
+    """Use the same configuration precedence for discovery and initialization."""
     try:
-        db_path = os.getenv("SANDBOX_STORE_DB_PATH") or getattr(app_settings, "SANDBOX_STORE_DB_PATH", None)
+        value = os.getenv("SANDBOX_STORE_BACKEND") or getattr(app_settings, "SANDBOX_STORE_BACKEND", "memory")
+        return str(value).strip().lower()
     except _SANDBOX_STORE_NONCRITICAL_EXCEPTIONS:
-        db_path = None
-    return SQLiteStore(db_path=db_path, idem_ttl_sec=ttl)
+        return "memory"
 
 
 def get_store_mode() -> str:
@@ -4379,10 +4518,7 @@ def get_store_mode() -> str:
 
     Values: memory | sqlite | cluster | unknown
     """
-    try:
-        backend = str(os.getenv("SANDBOX_STORE_BACKEND") or getattr(app_settings, "SANDBOX_STORE_BACKEND", "memory")).strip().lower()
-    except _SANDBOX_STORE_NONCRITICAL_EXCEPTIONS:
-        backend = "memory"
+    backend = _configured_backend()
     if backend == "cluster":
         _ = _require_cluster_ready()
         return "cluster"

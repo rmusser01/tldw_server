@@ -81,8 +81,8 @@ class DatabaseAdapter(ABC):
 
     @abstractmethod
     @contextmanager
-    def transaction(self):
-        """Context manager for database transactions."""
+    def transaction(self, *, write: bool = False):
+        """Pin one transaction, reserving a SQLite writer before reads when requested."""
         pass
 
     @abstractmethod
@@ -113,6 +113,8 @@ class SQLiteAdapter(DatabaseAdapter):
         """Initialize SQLite adapter."""
         self.config = config
         self.db_path = config.connection_string
+        self._transaction_lock = threading.RLock()
+        self._transaction_open = False
 
         # Ensure database directory exists
         db_path = Path(self.db_path)
@@ -171,24 +173,32 @@ class SQLiteAdapter(DatabaseAdapter):
         return None
 
     @contextmanager
-    def transaction(self):
-        """Context manager for database transactions."""
-        try:
-            yield self
-            self.conn.commit()
-        except Exception:
-            self.conn.rollback()
-            raise
+    def transaction(self, *, write: bool = False):
+        """Serialize threads sharing the connection and leave commit to the outer caller."""
+        with self._transaction_lock:
+            if write and not self.conn.in_transaction:
+                self.conn.execute("BEGIN IMMEDIATE")
+            if self._transaction_open:
+                yield self
+                return
+            self._transaction_open = True
+            try:
+                yield self
+                self.conn.commit()
+            except BaseException:
+                self.conn.rollback()
+                raise
+            finally:
+                self._transaction_open = False
 
     def init_schema(self, schema_sql: str):
         """Initialize database schema."""
         # Split schema into individual statements
-        statements = schema_sql.split(';')
-        for statement in statements:
-            statement = statement.strip()
-            if statement:
-                self.execute(statement)
-        self.conn.commit()
+        with self.transaction():
+            for statement in schema_sql.split(';'):
+                statement = statement.strip()
+                if statement:
+                    self.execute(statement)
 
     def insert(self, query: str, params: Optional[tuple] = None) -> int:
         """Execute an insert query and return the last inserted row id."""
@@ -282,7 +292,8 @@ class BackendAdapter(DatabaseAdapter):
 
 
     @contextmanager
-    def transaction(self):
+    def transaction(self, *, write: bool = False):
+        # The unified SQLite backend already starts transactions with BEGIN IMMEDIATE.
         existing = self._active_connection()
         if existing is not None:
             yield self
@@ -380,7 +391,7 @@ class PostgreSQLAdapter(DatabaseAdapter):
         raise NotImplementedError()
 
     @contextmanager
-    def transaction(self):
+    def transaction(self, *, write: bool = False):
         """Context manager for database transactions."""
         raise NotImplementedError()
 

@@ -82,6 +82,16 @@ describe("sidebar shortcut defaults", () => {
     expect(normalized).toEqual(REQUESTED_DEFAULT_SELECTION)
   })
 
+  it("preserves a custom list without the retired chat-workspace shortcut", () => {
+    const custom = [
+      "quick-ingest", "chat", "prompts", "characters", "deep-research",
+      "world-books", "knowledge-qa", "media", "watchlists", "document-workspace",
+      "flashcards", "moderation-review", "tts-playground", "stt-playground"
+    ]
+
+    expect(normalizeSettingValue(SIDEBAR_SHORTCUT_SELECTION_SETTING, custom)).toEqual(custom)
+  })
+
   it("maps stored moderation playground shortcuts to content rules", () => {
     const normalized = normalizeSettingValue(SIDEBAR_SHORTCUT_SELECTION_SETTING, [
       "quick-ingest",

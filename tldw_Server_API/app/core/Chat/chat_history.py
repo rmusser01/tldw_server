@@ -27,6 +27,7 @@ from typing import Any, Optional, Union
 from loguru import logger  # noqa: F401 - retained for future use/debug parity
 
 from tldw_Server_API.app.core.Character_Chat.constants import DEFAULT_CHARACTER_NAME
+from tldw_Server_API.app.core.Chat.chat_helpers import lookup_default_character_card_cached
 from tldw_Server_API.app.core.Chat.message_utils import should_persist_message_role
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
@@ -109,7 +110,7 @@ def save_chat_history_to_db_wrapper(
         else:
             logging.info("No specific character name for chat. Using %s.", DEFAULT_CHARACTER_NAME)
             try:
-                default_char = db.get_character_card_by_name(DEFAULT_CHARACTER_NAME)
+                default_char = lookup_default_character_card_cached(db)
                 if default_char:
                     associated_character_id = default_char["id"]
                     final_character_name_for_title = default_char["name"]
@@ -135,9 +136,8 @@ def save_chat_history_to_db_wrapper(
             return conversation_id, "Critical internal error: Could not determine character for chat."
 
         current_conversation_id = conversation_id
-        is_new_conversation = not current_conversation_id
-
-        if is_new_conversation:
+        if not current_conversation_id:
+            is_new_conversation = True
             conv_title_base = f"Chat with {final_character_name_for_title}"
             timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
             conversation_title = f"{conv_title_base} ({timestamp_str})"
@@ -161,6 +161,7 @@ def save_chat_history_to_db_wrapper(
                 logging.error("Error creating new conversation: %s", exc, exc_info=True)
                 return None, f"Error creating conversation: {exc}"
         else:
+            is_new_conversation = False
             logging.info(
                 "Resaving history for existing conv ID: %s. Char context ID: %s ('%s')",
                 current_conversation_id,

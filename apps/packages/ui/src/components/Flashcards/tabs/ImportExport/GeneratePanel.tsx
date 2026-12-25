@@ -2,7 +2,7 @@ import React from "react"
 import { extractFlashcardsErrorStatus, mapFlashcardsUiError, type FlashcardsGroundingDiagnostics } from "../../utils/error-taxonomy"
 import { Link } from "react-router-dom"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { Button, Card, Form, Input, Select, Space, Switch, Tooltip, Typography } from "antd"
+import { AutoComplete, Button, Card, Collapse, Form, Input, Select, Space, Switch, Tooltip, Typography } from "antd"
 import { useTranslation } from "react-i18next"
 
 import { Alert, type AlertVariant } from "@/components/ui/primitives"
@@ -14,6 +14,7 @@ import { NewDeckConfigurationFields } from "../../components/NewDeckConfiguratio
 import {
   useCreateDeckMutation,
   useCreateFlashcardMutation,
+  useCreateFlashcardsBulkMutation,
   useDecksQuery,
   useGenerateFlashcardsMutation
 } from "../../hooks"
@@ -85,6 +86,7 @@ export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporter
   const { isError: deckListFailed, refetch: refetchDecks } = decksQuery
   const generateMutation = useGenerateFlashcardsMutation()
   const createMutation = useCreateFlashcardMutation()
+  const createBulkMutation = useCreateFlashcardsBulkMutation()
   const createDeckMutation = useCreateDeckMutation()
   const [createdDeck, setCreatedDeck] = React.useState<{ scope: typeof generationScope; deck: Deck; listUpdatedAt: number } | null>(null)
   const decks = React.useMemo(() => {
@@ -123,15 +125,39 @@ export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporter
     retry: 1
   })
 
-  const hasLlmProviders = React.useMemo(() => {
-    if (llmProvidersQuery.isLoading || llmProvidersQuery.isError) return true // optimistic while loading or on error
-    if (llmProvidersQuery.data == null) return true // no data yet — assume available
-    // Unwrap ApiSendResponse envelope: actual payload is in .data
+  const { hasLlmProviders, providerOptions, modelsByProvider } = React.useMemo(() => {
     const raw = llmProvidersQuery.data as any
     const data = raw?.data ?? raw
-    if (Array.isArray(data?.providers)) return data.providers.length > 0
-    if (typeof data?.total_configured === "number") return data.total_configured > 0
-    return true // fallback: assume available if shape unknown
+    const providersList: Array<any> = Array.isArray(data?.providers) ? data.providers : []
+    const pOptions: Array<{ value: string; label: string }> = []
+    const mMap = new Map<string, string[]>()
+    providersList.forEach((entry) => {
+      if (typeof entry === "string") {
+        pOptions.push({ value: entry, label: entry })
+        return
+      }
+      const name = String(entry?.name ?? entry?.id ?? entry?.provider ?? "").trim()
+      if (!name) return
+      pOptions.push({ value: name, label: String(entry?.display_name ?? name) })
+      const models: string[] = Array.isArray(entry?.models)
+        ? entry.models
+            .map((m: any) => (typeof m === "string" ? m : String(m?.id ?? m?.name ?? "")))
+            .filter(Boolean)
+        : []
+      if (models.length > 0) {
+        mMap.set(name, models)
+      }
+    })
+    let available = true
+    if (!llmProvidersQuery.isLoading && !llmProvidersQuery.isError && llmProvidersQuery.data != null) {
+      if (Array.isArray(data?.providers)) available = data.providers.length > 0
+      else if (typeof data?.total_configured === "number") available = data.total_configured > 0
+    }
+    return {
+      hasLlmProviders: available,
+      providerOptions: pOptions,
+      modelsByProvider: mMap
+    }
   }, [llmProvidersQuery.data, llmProvidersQuery.isLoading, llmProvidersQuery.isError])
 
   const sourceContext = React.useMemo<GenerateSourceContext | null>(() => {
@@ -182,7 +208,26 @@ export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporter
   const [difficulty, setDifficulty] = React.useState<"easy" | "medium" | "hard" | "mixed">("mixed")
   const [provider, setProvider] = React.useState("")
   const [model, setModel] = React.useState("")
+  const [claimsVerificationProvider, setClaimsVerificationProvider] = React.useState("")
+  const [claimsVerificationModel, setClaimsVerificationModel] = React.useState("")
+  const [draftTagTextById, setDraftTagTextById] = React.useState<Record<string, string>>({})
   const [focusTopicsInput, setFocusTopicsInput] = React.useState("")
+
+  const modelOptions = React.useMemo(() => {
+    const selectedKey = provider.trim()
+    const list = selectedKey
+      ? modelsByProvider.get(selectedKey) ?? []
+      : Array.from(new Set(Array.from(modelsByProvider.values()).flat()))
+    return list.map((m) => ({ value: m, label: m }))
+  }, [modelsByProvider, provider])
+
+  const verifierModelOptions = React.useMemo(() => {
+    const selectedKey = claimsVerificationProvider.trim()
+    const list = selectedKey
+      ? modelsByProvider.get(selectedKey) ?? []
+      : Array.from(new Set(Array.from(modelsByProvider.values()).flat()))
+    return list.map((m) => ({ value: m, label: m }))
+  }, [claimsVerificationProvider, modelsByProvider])
   const [targetDeckId, setTargetDeckId] = React.useState<DeckSelectionValue>(undefined)
   const [newDeckName, setNewDeckName] = React.useState(() =>
     t("option:flashcards.generatedDeckName", {
@@ -329,12 +374,17 @@ export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporter
           .map((topic) => topic.trim())
           .filter((topic) => topic.length > 0),
         provider: provider.trim() || undefined,
-        model: model.trim() || undefined
+        model: model.trim() || undefined,
+        claimsVerificationProvider: claimsVerificationProvider.trim() || undefined,
+        claimsVerificationModel: claimsVerificationModel.trim() || undefined
       })
       assertCurrentScope()
       if (generationAttempt.current !== attempt) return
       const drafts = normalizeGeneratedCards(result.flashcards)
       setGeneratedCards(drafts)
+      setDraftTagTextById(
+        Object.fromEntries(drafts.map((draft) => [draft.id, draft.tags.join(", ")]))
+      )
       if (drafts.length === 0) {
         const warningCopy = t("option:flashcards.generateEmptyResult", {
           defaultValue:
@@ -384,6 +434,8 @@ export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporter
     activeCardPlan,
     advancedMixEnabled,
     cardType,
+    claimsVerificationModel,
+    claimsVerificationProvider,
     difficulty,
     focusTopicsInput,
     generateMutation,
@@ -467,33 +519,62 @@ export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporter
       let created = 0
       let failed = 0
       const successfulDraftIds = new Set<string>()
-      for (const card of generatedCards) {
+      const buildCardPayload = (card: GeneratedCardDraft) => ({
+        deck_id: deckId,
+        front: card.front,
+        back: card.back,
+        tags: card.tags,
+        notes: card.notes || undefined,
+        extra: card.extra || undefined,
+        model_type: card.model_type,
+        reverse: card.model_type === "basic_reverse",
+        is_cloze: card.model_type === "cloze",
+        ...(sourceContext?.sourceType && sourceContext.sourceId
+          ? {
+              source_ref_type: sourceContext.sourceType,
+              source_ref_id: sourceContext.sourceId
+            }
+          : {})
+      })
+
+      let bulkHandled = false
+      if (generatedCards.length > 1) {
         try {
           assertCurrentScope()
-          await createMutation.mutateAsync({
-            requestOptions,
-            deck_id: deckId,
-            front: card.front,
-            back: card.back,
-            tags: card.tags,
-            notes: card.notes || undefined,
-            extra: card.extra || undefined,
-            model_type: card.model_type,
-            reverse: card.model_type === "basic_reverse",
-            is_cloze: card.model_type === "cloze",
-            ...(sourceContext?.sourceType && sourceContext.sourceId
-              ? {
-                  source_ref_type: sourceContext.sourceType,
-                  source_ref_id: sourceContext.sourceId
-                }
-              : {})
+          const bulkResult = await createBulkMutation.mutateAsync({
+            cards: generatedCards.map(buildCardPayload),
+            requestOptions
           })
           assertCurrentScope()
-          created += 1
-          successfulDraftIds.add(card.id)
+          if (bulkResult && Array.isArray(bulkResult.items) && bulkResult.items.length > 0) {
+            created = bulkResult.items.length
+            generatedCards.slice(0, bulkResult.items.length).forEach((card) => {
+              successfulDraftIds.add(card.id)
+            })
+            failed = Math.max(0, generatedCards.length - created)
+            bulkHandled = true
+          }
         } catch {
           assertCurrentScope()
-          failed += 1
+          bulkHandled = false
+        }
+      }
+
+      if (!bulkHandled) {
+        for (const card of generatedCards) {
+          try {
+            assertCurrentScope()
+            await createMutation.mutateAsync({
+              requestOptions,
+              ...buildCardPayload(card)
+            })
+            assertCurrentScope()
+            created += 1
+            successfulDraftIds.add(card.id)
+          } catch {
+            assertCurrentScope()
+            failed += 1
+          }
         }
       }
 
@@ -603,6 +684,7 @@ export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporter
     assertCurrentScope,
     generationScope,
     requestOptions,
+    createBulkMutation,
     createMutation,
     generatedCards,
     message,
@@ -613,7 +695,11 @@ export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporter
     t
   ])
 
-  const saveInProgress = isSaving || createMutation.isPending || createDeckMutation.isPending
+  const saveInProgress =
+    isSaving ||
+    createMutation.isPending ||
+    createBulkMutation.isPending ||
+    createDeckMutation.isPending
 
   return (
     <div className="flex flex-col gap-3">
@@ -825,11 +911,23 @@ export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporter
           })}
           className="!mb-2"
         >
-          <Input
+          <AutoComplete
             value={provider}
-            onChange={(event) => setProvider(event.target.value)}
-            data-testid="flashcards-generate-provider"
-          />
+            options={providerOptions}
+            onChange={(val) => setProvider(val)}
+            filterOption={(inputValue, option) =>
+              String(option?.label ?? option?.value ?? "")
+                .toLowerCase()
+                .includes(inputValue.toLowerCase())
+            }
+          >
+            <Input
+              placeholder={t("option:flashcards.generateProviderPlaceholder", {
+                defaultValue: "Default configured provider"
+              })}
+              data-testid="flashcards-generate-provider"
+            />
+          </AutoComplete>
         </Form.Item>
         <Form.Item
           label={t("option:flashcards.generateModel", {
@@ -837,13 +935,79 @@ export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporter
           })}
           className="!mb-2"
         >
-          <Input
+          <AutoComplete
             value={model}
-            onChange={(event) => setModel(event.target.value)}
-            data-testid="flashcards-generate-model"
-          />
+            options={modelOptions}
+            onChange={(val) => setModel(val)}
+            filterOption={(inputValue, option) =>
+              String(option?.label ?? option?.value ?? "")
+                .toLowerCase()
+                .includes(inputValue.toLowerCase())
+            }
+          >
+            <Input
+              placeholder={t("option:flashcards.generateModelPlaceholder", {
+                defaultValue: "Default model for provider"
+              })}
+              data-testid="flashcards-generate-model"
+            />
+          </AutoComplete>
         </Form.Item>
       </div>
+      <Collapse
+        size="small"
+        ghost
+        items={[
+          {
+            key: "grounding-verifier",
+            label: t("option:flashcards.groundingVerifierOptions", {
+              defaultValue: "Grounding verifier overrides (optional)"
+            }),
+            children: (
+              <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                <Form.Item
+                  label={t("option:flashcards.verifierProvider", {
+                    defaultValue: "Verifier provider (optional)"
+                  })}
+                  className="!mb-1"
+                >
+                  <AutoComplete
+                    value={claimsVerificationProvider}
+                    options={providerOptions}
+                    onChange={(val) => setClaimsVerificationProvider(val)}
+                  >
+                    <Input
+                      placeholder={t("option:flashcards.verifierProviderPlaceholder", {
+                        defaultValue: "Same as generator"
+                      })}
+                      data-testid="flashcards-generate-verifier-provider"
+                    />
+                  </AutoComplete>
+                </Form.Item>
+                <Form.Item
+                  label={t("option:flashcards.verifierModel", {
+                    defaultValue: "Verifier model (optional)"
+                  })}
+                  className="!mb-1"
+                >
+                  <AutoComplete
+                    value={claimsVerificationModel}
+                    options={verifierModelOptions}
+                    onChange={(val) => setClaimsVerificationModel(val)}
+                  >
+                    <Input
+                      placeholder={t("option:flashcards.verifierModelPlaceholder", {
+                        defaultValue: "Default verifier model"
+                      })}
+                      data-testid="flashcards-generate-verifier-model"
+                    />
+                  </AutoComplete>
+                </Form.Item>
+              </div>
+            )
+          }
+        ]}
+      />
       <Form.Item
         label={t("option:flashcards.generateFocusTopics", {
           defaultValue: "Focus topics (comma-separated)"
@@ -978,34 +1142,57 @@ export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporter
                 <Typography.Text type="secondary" className="text-xs">
                   {CARD_PLAN_LABELS[card.generation_type || card.model_type]}
                 </Typography.Text>
-                <Input.TextArea
-                  value={card.front}
-                  rows={2}
-                  onChange={(event) =>
-                    updateGeneratedCard(card.id, { front: event.target.value })
-                  }
-                />
-                <Input.TextArea
-                  value={card.back}
-                  rows={3}
-                  onChange={(event) =>
-                    updateGeneratedCard(card.id, { back: event.target.value })
-                  }
-                />
-                <Input
-                  value={card.tags.join(", ")}
-                  onChange={(event) =>
-                    updateGeneratedCard(card.id, {
-                      tags: event.target.value
-                        .split(",")
-                        .map((tag) => tag.trim())
-                        .filter((tag) => tag.length > 0)
-                    })
-                  }
-                  placeholder={t("option:flashcards.tagsPlaceholder", {
-                    defaultValue: "tag-1, tag-2"
-                  })}
-                />
+                <label className="block text-xs font-medium text-text-muted">
+                  {t("option:flashcards.front", { defaultValue: "Front" })}
+                  <Input.TextArea
+                    className="mt-1"
+                    value={card.front}
+                    rows={2}
+                    placeholder={t("option:flashcards.frontPlaceholder", {
+                      defaultValue: "Question or prompt..."
+                    })}
+                    aria-label={`${t("option:flashcards.front", { defaultValue: "Front" })} — Card ${index + 1}`}
+                    onChange={(event) =>
+                      updateGeneratedCard(card.id, { front: event.target.value })
+                    }
+                  />
+                </label>
+                <label className="block text-xs font-medium text-text-muted">
+                  {t("option:flashcards.back", { defaultValue: "Back" })}
+                  <Input.TextArea
+                    className="mt-1"
+                    value={card.back}
+                    rows={3}
+                    placeholder={t("option:flashcards.backPlaceholder", {
+                      defaultValue: "Answer..."
+                    })}
+                    aria-label={`${t("option:flashcards.back", { defaultValue: "Back" })} — Card ${index + 1}`}
+                    onChange={(event) =>
+                      updateGeneratedCard(card.id, { back: event.target.value })
+                    }
+                  />
+                </label>
+                <label className="block text-xs font-medium text-text-muted">
+                  {t("option:flashcards.tags", { defaultValue: "Tags" })}
+                  <Input
+                    className="mt-1"
+                    value={draftTagTextById[card.id] ?? card.tags.join(", ")}
+                    aria-label={`${t("option:flashcards.tags", { defaultValue: "Tags" })} — Card ${index + 1}`}
+                    onChange={(event) => {
+                      const rawText = event.target.value
+                      setDraftTagTextById((prev) => ({ ...prev, [card.id]: rawText }))
+                      updateGeneratedCard(card.id, {
+                        tags: rawText
+                          .split(",")
+                          .map((tag) => tag.trim())
+                          .filter((tag) => tag.length > 0)
+                      })
+                    }}
+                    placeholder={t("option:flashcards.tagsPlaceholder", {
+                      defaultValue: "tag-1, tag-2"
+                    })}
+                  />
+                </label>
               </Space>
             </Card>
           ))}

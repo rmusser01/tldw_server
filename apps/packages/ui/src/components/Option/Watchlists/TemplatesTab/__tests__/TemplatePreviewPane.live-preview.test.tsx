@@ -113,6 +113,7 @@ vi.mock("antd", async () => {
       Button: RadioButton
     },
     Select,
+    Space: ({ children }: any) => <div>{children}</div>,
     Spin
   }
 })
@@ -319,5 +320,66 @@ describe("TemplatePreviewPane preview clarity", () => {
         .getByText("Flow-check service unavailable")
         .closest('[data-ds-component="Alert"]')
     ).not.toBeNull()
+  })
+
+  it("snapshots prior sections before auto_apply and restores them when Revert is clicked", async () => {
+    const onApplyFlowSections = vi.fn()
+    const originalSections = [
+      { id: "intro-1", content: "Original intro text." },
+      { id: "body-1", content: "Original body text." }
+    ]
+    const autoAppliedSections = [
+      { id: "intro-1", content: "Rewritten intro text." },
+      { id: "body-1", content: "Rewritten body text." }
+    ]
+    serviceMocks.flowCheckWatchlistTemplateSections.mockResolvedValueOnce({
+      issues: [{ severity: "warning", message: "Smoothed transition" }],
+      diff: "--- original\n+++ rewritten\n-Original intro text.\n+Rewritten intro text.",
+      sections: autoAppliedSections,
+      mode: "auto_apply"
+    })
+
+    render(
+      <TemplatePreviewPane
+        content="# Heading"
+        format="md"
+        runs={[{ id: 44, label: "Run #44" }]}
+        sections={originalSections}
+        onApplyFlowSections={onApplyFlowSections}
+      />
+    )
+
+    fireEvent.change(screen.getByTestId("template-preview-run-select"), {
+      target: { value: "44" }
+    })
+    fireEvent.click(screen.getByRole("radio", { name: "Auto apply" }))
+    fireEvent.click(screen.getByRole("button", { name: "Run flow-check" }))
+
+    await waitFor(() => {
+      expect(onApplyFlowSections).toHaveBeenCalledWith(autoAppliedSections)
+    })
+
+    // Ensure no duplicate Final flow-check header is rendered
+    expect(screen.getAllByText("Final flow-check")).toHaveLength(1)
+
+    fireEvent.click(screen.getByRole("button", { name: "Revert" }))
+    expect(onApplyFlowSections).toHaveBeenLastCalledWith(originalSections)
+  })
+
+  it("renders built-in sample data preview when no completed runs exist", async () => {
+    render(
+      <TemplatePreviewPane
+        content={"# {{ title }}\n{% for item in items %}- {{ item.title }}\n{% endfor %}"}
+        format="md"
+        runs={[]}
+      />
+    )
+
+    fireEvent.click(screen.getByRole("radio", { name: "Live (render with run data)" }))
+    fireEvent.click(screen.getByRole("button", { name: "Preview with sample data" }))
+
+    expect(await screen.findByText("Weekly AI & Security Briefing")).toBeInTheDocument()
+    expect(screen.getByText("Open-Weight Reasoning Model v2 Released")).toBeInTheDocument()
+    expect(serviceMocks.previewWatchlistTemplate).not.toHaveBeenCalled()
   })
 })

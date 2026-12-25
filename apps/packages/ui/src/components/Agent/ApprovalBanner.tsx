@@ -2,7 +2,7 @@
  * ApprovalBanner - Sticky banner for pending tool approvals
  */
 
-import { FC, useMemo, useCallback } from "react"
+import { FC, useMemo, useCallback, useLayoutEffect, useRef, type MouseEvent } from "react"
 import { useTranslation } from "react-i18next"
 import { Button, Tooltip, Modal } from "antd"
 import {
@@ -27,6 +27,7 @@ interface ApprovalBannerProps {
   className?: string
   expanded?: boolean
   onToggleExpanded?: () => void
+  onLastApprovalResolved?: () => void
 }
 
 // Categorize approvals by type
@@ -111,7 +112,8 @@ export const ApprovalBanner: FC<ApprovalBannerProps> = ({
   onViewDetails,
   className = "",
   expanded = false,
-  onToggleExpanded
+  onToggleExpanded,
+  onLastApprovalResolved
 }) => {
   const { t } = useTranslation("common")
 
@@ -211,6 +213,33 @@ export const ApprovalBanner: FC<ApprovalBannerProps> = ({
     [pendingApprovals]
   )
   const pendingCount = pendingApprovals.length
+  const banner = useRef<HTMLDivElement>(null)
+  const keyboardAction = useRef<{
+    id: string
+    index: number
+    action: "approve" | "reject"
+    source: HTMLElement
+  } | null>(null)
+
+  const resolveOne = (
+    event: MouseEvent<HTMLElement>, id: string, index: number, action: "approve" | "reject"
+  ) => {
+    keyboardAction.current = event.detail === 0 && document.activeElement === event.currentTarget
+      ? { id, index, action, source: event.currentTarget } : null
+    if (action === "approve") onApprove([id])
+    else onReject([id])
+  }
+
+  useLayoutEffect(() => {
+    const request = keyboardAction.current
+    if (!request || pendingApprovals.some(item => item.toolCallId === request.id)) return
+    keyboardAction.current = null
+    if (document.activeElement !== document.body && document.activeElement !== request.source) return
+    const buttons = banner.current?.querySelectorAll<HTMLButtonElement>(`[data-approval-action="${request.action}"]`)
+    const next = buttons?.[Math.min(request.index, buttons.length - 1)]
+    if (next) next.focus()
+    else onLastApprovalResolved?.()
+  }, [pendingApprovals, onLastApprovalResolved])
 
   // Confirm before rejecting all pending actions
   const handleRejectAll = useCallback(() => {
@@ -233,8 +262,9 @@ export const ApprovalBanner: FC<ApprovalBannerProps> = ({
     return null
   }
 
-    return (
-      <div
+  return (
+    <div
+      ref={banner}
       className={`border-t border-warn/30 bg-warn/10 ${className}`}
       role="region"
       aria-label={t("pendingApprovalsRegion", "Pending approvals requiring your action")}
@@ -326,7 +356,7 @@ export const ApprovalBanner: FC<ApprovalBannerProps> = ({
       {/* Expanded view with individual items */}
       {expanded && (
         <div className="max-h-48 space-y-2 overflow-y-auto border-t border-warn/30 px-4 py-2">
-          {pendingApprovals.map((approval) => {
+          {pendingApprovals.map((approval, index) => {
             const Icon = getToolIcon(approval.toolName)
             const isRisky = approval.tier === "individual"
 
@@ -370,7 +400,8 @@ export const ApprovalBanner: FC<ApprovalBannerProps> = ({
                     <Button
                       size="small"
                       type="text"
-                      onClick={() => onApprove([approval.toolCallId])}
+                      data-approval-action="approve"
+                      onClick={event => resolveOne(event, approval.toolCallId, index, "approve")}
                       aria-label={t("approve", "Approve")}
                       icon={<Check className="size-4 text-success" />}
                       className="hover:bg-success/10"
@@ -380,7 +411,8 @@ export const ApprovalBanner: FC<ApprovalBannerProps> = ({
                     <Button
                       size="small"
                       type="text"
-                      onClick={() => onReject([approval.toolCallId])}
+                      data-approval-action="reject"
+                      onClick={event => resolveOne(event, approval.toolCallId, index, "reject")}
                       aria-label={t("reject", "Reject")}
                       icon={<X className="size-4 text-danger" />}
                       className="hover:bg-danger/10"

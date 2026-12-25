@@ -1,7 +1,7 @@
-import React, { useCallback, useEffect, useState } from "react"
-import { Collapse, Form, Input, Select } from "antd"
+import React, { useCallback, useEffect, useRef, useState } from "react"
+import { Collapse, Form, Input, Modal, Segmented, Select } from "antd"
 import { useTranslation } from "react-i18next"
-import { ArrowLeft, Save } from "lucide-react"
+import { ArrowLeft, History, Play, Save, Sparkles } from "lucide-react"
 import { Alert } from "@/components/ui/primitives"
 import type { PromptFormat, StructuredPromptDefinition } from "@/db/dexie/types"
 import {
@@ -9,8 +9,16 @@ import {
   type StructuredPromptPreviewResponse
 } from "@/services/prompts-api"
 import { PromptEditorPreview } from "./PromptEditorPreview"
+import { PromptEditorAssistTab } from "./PromptEditorAssistTab"
+import {
+  PromptFewShotEditor,
+  normalizeFewShotPairs,
+  pairsToStudioFewShotExamples,
+  type FewShotPair
+} from "./PromptFewShotEditor"
 import { StructuredPromptEditor } from "./Structured/StructuredPromptEditor"
 import { SingleFieldRecipeEditor } from "@/components/Common/PromptAssist/recipes/SingleFieldRecipeEditor"
+import { CLEAR_TASK_RECIPE } from "@/components/Common/PromptAssist/recipes/built-in-recipes"
 import type {
   RecipeSource,
   RecipeTarget,
@@ -57,6 +65,8 @@ type PromptFullPageEditorProps = {
     savedSourceId: string,
     definition: SingleTextRecipeDefinition
   ) => void | Promise<void>
+  onQuickTest?: () => void
+  onViewHistory?: () => void
 }
 
 const DRAFT_KEY_PREFIX = "tldw-prompt-fullpage-draft-"
@@ -90,7 +100,44 @@ const normalizePromptDraftSnapshot = (
         ? values.structuredPromptDefinition
         : null,
     keywords,
+    fewShotPairs: normalizeFewShotPairs(
+      values?.fewShotPairs ?? values?.fewShotExamples ?? values?.few_shot_examples
+    ),
     changeDescription: normalizeString(values?.changeDescription)
+  }
+}
+
+const applyRoleTextToStructuredDefinition = (
+  definition: StructuredPromptDefinition,
+  role: "system" | "user",
+  nextText: string
+): StructuredPromptDefinition => {
+  const trimmed = nextText.trim()
+  const roleGroup = role === "system" ? ["system", "developer"] : ["user"]
+  const existingBlocks = Array.isArray(definition.blocks) ? definition.blocks : []
+  const keptBlocks = existingBlocks.filter((block) => !roleGroup.includes(block.role))
+  const matchingBlocks = existingBlocks.filter((block) => roleGroup.includes(block.role))
+  const nextOrder = matchingBlocks[0]?.order ?? (role === "system" ? 10 : 20)
+  const updatedBlocks = trimmed
+    ? [
+        ...keptBlocks,
+        {
+          id: matchingBlocks[0]?.id ?? (role === "system" ? "legacy_system" : "legacy_user"),
+          name:
+            matchingBlocks[0]?.name ??
+            (role === "system" ? "System Instructions" : "User Prompt"),
+          role,
+          kind: matchingBlocks[0]?.kind ?? (role === "system" ? "instructions" : "task"),
+          content: trimmed,
+          enabled: true,
+          order: nextOrder,
+          is_template: trimmed.includes("{{")
+        }
+      ].sort((a, b) => a.order - b.order)
+    : keptBlocks
+  return {
+    ...definition,
+    blocks: updatedBlocks.length > 0 ? updatedBlocks : existingBlocks
   }
 }
 
@@ -109,18 +156,45 @@ export const PromptFullPageEditor: React.FC<PromptFullPageEditorProps> = ({
   onApplyRecipe,
   onSaveRecipeAsNew,
   onUpdateRecipe,
+  onQuickTest,
+  onViewHistory,
 }) => {
   const { t } = useTranslation(["settings", "common"])
   const [form] = Form.useForm()
   const [dirty, setDirty] = useState(false)
   const saveInFlightRef = React.useRef(false)
-  const [showMobilePreview, setShowMobilePreview] = useState(false)
+  const previousFocusRef = useRef<HTMLElement | null>(null)
+  const [mobilePane, setMobilePane] = useState<"edit" | "preview" | "improve">("edit")
+  const [contextPaneTab, setContextPaneTab] = useState<"preview" | "improve">("preview")
+  const [assistInitialTarget, setAssistInitialTarget] = useState<"system" | "user_message">("system")
+  const [unsavedModalOpen, setUnsavedModalOpen] = useState(false)
   const [promptFormat, setPromptFormat] = useState<PromptFormat>("legacy")
+  const [structuredTarget, setStructuredTarget] = useState<
+    "conversation" | "system" | "user_message"
+  >("conversation")
+  const [hasStructuredDraft, setHasStructuredDraft] = useState(false)
+  const projectedLegacySnapshotRef = useRef<{
+    system_prompt: string
+    user_prompt: string
+  } | null>(null)
+  const [fewShotPairs, setFewShotPairs] = useState<FewShotPair[]>([])
   const [structuredPromptDefinition, setStructuredPromptDefinition] =
     useState<StructuredPromptDefinition>(createDefaultStructuredPromptDefinition())
   const [structuredPreviewResult, setStructuredPreviewResult] =
     useState<StructuredPromptPreviewResponse | null>(null)
   const [structuredPreviewLoading, setStructuredPreviewLoading] = useState(false)
+
+  useEffect(() => {
+    if (open) {
+      previousFocusRef.current =
+        document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null
+    } else if (previousFocusRef.current) {
+      previousFocusRef.current.focus?.()
+      previousFocusRef.current = null
+    }
+  }, [open])
 
   const draftKey = `${DRAFT_KEY_PREFIX}${JSON.stringify([draftScopeKey, mode, mode === "edit" ? initialValues?.id || "new" : "new"])}`
   const { hasDraft, draftData, clearDraft, saveDraft, applyDraft, lastSaved } = useFormDraft({
@@ -190,12 +264,25 @@ export const PromptFullPageEditor: React.FC<PromptFullPageEditorProps> = ({
         initialValues.structuredPromptDefinition ||
           createDefaultStructuredPromptDefinition()
       )
+      setHasStructuredDraft(initialValues.promptFormat === "structured")
+      setFewShotPairs(
+        normalizeFewShotPairs(
+          initialValues.fewShotExamples ?? initialValues.few_shot_examples
+        )
+      )
     } else {
       form.resetFields()
       setPromptFormat("legacy")
       setStructuredPromptDefinition(createDefaultStructuredPromptDefinition())
+      setHasStructuredDraft(false)
+      setFewShotPairs([])
     }
 
+    projectedLegacySnapshotRef.current = null
+    setStructuredTarget("conversation")
+    setContextPaneTab("preview")
+    setMobilePane("edit")
+    setUnsavedModalOpen(false)
     setStructuredPreviewResult(null)
     setDirty(false)
   }, [open, initialValues, form])
@@ -212,6 +299,13 @@ export const PromptFullPageEditor: React.FC<PromptFullPageEditorProps> = ({
         setStructuredPromptDefinition(
           recovered.structuredPromptDefinition ||
             createDefaultStructuredPromptDefinition()
+        )
+        setFewShotPairs(
+          normalizeFewShotPairs(
+            recovered.fewShotPairs ??
+              recovered.fewShotExamples ??
+              recovered.few_shot_examples
+          )
         )
         setStructuredPreviewResult(null)
         setDirty(true)
@@ -236,8 +330,8 @@ export const PromptFullPageEditor: React.FC<PromptFullPageEditorProps> = ({
 
   useEffect(() => {
     if (!open || !dirty) return
-    saveDraft(form.getFieldsValue(true))
-  }, [open, dirty, promptFormat, structuredPromptDefinition, form, saveDraft])
+    saveDraft({ ...form.getFieldsValue(true), fewShotPairs })
+  }, [open, dirty, promptFormat, structuredPromptDefinition, fewShotPairs, form, saveDraft])
 
   useEffect(() => {
     if (!open || !dirty) return
@@ -249,24 +343,30 @@ export const PromptFullPageEditor: React.FC<PromptFullPageEditorProps> = ({
   }, [open, dirty])
 
   const handleRequestClose = useCallback(() => {
-    const currentSnapshot = normalizePromptDraftSnapshot(form.getFieldsValue(true))
+    const currentSnapshot = normalizePromptDraftSnapshot({
+      ...form.getFieldsValue(true),
+      fewShotPairs
+    })
     const hasDirtyValues =
       dirty ||
       stableSerializePromptSnapshot(currentSnapshot) !==
         stableSerializePromptSnapshot(initialSnapshot)
 
     if (hasDirtyValues) {
-      const ok = window.confirm(
-        t("managePrompts.drawer.unsavedChanges", {
-          defaultValue: "You have unsaved changes. Discard them?",
-        })
-      )
-      if (!ok) return
+      setUnsavedModalOpen(true)
+      return
     }
 
     clearDraft()
     onClose()
-  }, [clearDraft, dirty, form, initialSnapshot, onClose, t])
+  }, [clearDraft, dirty, fewShotPairs, form, initialSnapshot, onClose])
+
+  const handleConfirmDiscard = useCallback(() => {
+    setUnsavedModalOpen(false)
+    clearDraft()
+    setDirty(false)
+    onClose()
+  }, [clearDraft, onClose])
 
   useEffect(() => {
     if (!open) return
@@ -305,6 +405,7 @@ export const PromptFullPageEditor: React.FC<PromptFullPageEditorProps> = ({
         promptSchemaVersion: promptFormat === "structured" ? 1 : null,
         structuredPromptDefinition:
           promptFormat === "structured" ? structuredPromptDefinition : null,
+        fewShotExamples: pairsToStudioFewShotExamples(fewShotPairs),
         keywords,
         name: (values.name || "").trim(),
         author: (values.author || "").trim(),
@@ -329,16 +430,45 @@ export const PromptFullPageEditor: React.FC<PromptFullPageEditorProps> = ({
 
   const handleConvertToStructured = useCallback(() => {
     const currentValues = form.getFieldsValue(true)
-    setPromptFormat("structured")
-    setStructuredPromptDefinition(
-      convertLegacyPromptToStructuredDefinition(
-        currentValues?.system_prompt,
-        currentValues?.user_prompt
+    const matchesProjectedLegacy =
+      projectedLegacySnapshotRef.current !== null &&
+      currentValues?.system_prompt ===
+        projectedLegacySnapshotRef.current.system_prompt &&
+      currentValues?.user_prompt ===
+        projectedLegacySnapshotRef.current.user_prompt
+
+    if (!hasStructuredDraft || !matchesProjectedLegacy) {
+      setStructuredPromptDefinition(
+        convertLegacyPromptToStructuredDefinition(
+          currentValues?.system_prompt,
+          currentValues?.user_prompt
+        )
       )
-    )
+    }
+    projectedLegacySnapshotRef.current = null
+    setHasStructuredDraft(true)
+    setPromptFormat("structured")
     setStructuredPreviewResult(null)
     setDirty(true)
-  }, [form])
+  }, [form, hasStructuredDraft])
+
+  const handleSwitchToPlain = useCallback(() => {
+    const legacySnapshot = renderStructuredPromptLegacySnapshot(
+      structuredPromptDefinition
+    )
+    projectedLegacySnapshotRef.current = {
+      system_prompt: legacySnapshot.systemPrompt,
+      user_prompt: legacySnapshot.userPrompt
+    }
+    form.setFieldsValue({
+      system_prompt: legacySnapshot.systemPrompt,
+      user_prompt: legacySnapshot.userPrompt
+    })
+    setPromptFormat("legacy")
+    setStructuredTarget("conversation")
+    setStructuredPreviewResult(null)
+    setDirty(true)
+  }, [form, structuredPromptDefinition])
 
   const handleStructuredPreview = useCallback(
     async (variables: Record<string, string>) => {
@@ -390,16 +520,16 @@ export const PromptFullPageEditor: React.FC<PromptFullPageEditorProps> = ({
   const sysBudget = getPromptTokenBudgetState(sysTokens)
   const userBudget = getPromptTokenBudgetState(userTokens)
 
-  const tokenLabel = (count: number, budget: string) => {
+  const tokenLabel = (count: number, tokens: number, budget: string) => {
     const color =
       budget === "danger"
         ? "text-danger"
         : budget === "warning"
-        ? "text-warning"
+        ? "text-warn-text"
         : "text-text-muted"
     return (
       <span className={`text-xs ${color}`}>
-        {count} chars / ~{Math.round(count / 4)} tokens
+        {count} chars / ~{tokens} tokens
       </span>
     )
   }
@@ -494,32 +624,76 @@ export const PromptFullPageEditor: React.FC<PromptFullPageEditorProps> = ({
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="prompt-full-editor-title"
       className="fixed inset-0 z-50 flex flex-col bg-bg"
       data-testid="prompt-full-page-editor"
     >
-      <div className="flex items-center justify-between border-b border-border px-4 py-2">
-        <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2 sm:px-4">
+        <div className="flex min-w-0 items-center gap-2 sm:gap-3">
           <button
             type="button"
             onClick={handleRequestClose}
-            className="flex items-center gap-1 rounded px-2 py-1 text-sm text-text-muted hover:bg-surface2 hover:text-text"
+            aria-label="Back to Prompts"
+            className="inline-flex min-h-9 shrink-0 items-center gap-1 rounded px-2 py-1 text-sm text-text-muted hover:bg-surface2 hover:text-text"
             data-testid="full-editor-back"
           >
-            <ArrowLeft className="size-4" />
-            Back to Prompts
+            <ArrowLeft className="size-4" aria-hidden="true" />
+            <span className="hidden sm:inline">Back to Prompts</span>
+            <span className="sm:hidden">Back</span>
           </button>
-          <span className="text-sm font-medium text-text">{title}</span>
+          <span
+            id="prompt-full-editor-title"
+            className="truncate text-sm font-medium text-text"
+          >
+            {title}
+          </span>
           {lastSaved && (
-            <span className="text-xs text-text-muted">
+            <span className="hidden text-xs text-text-muted lg:inline">
               Draft saved {formatDraftAge(lastSaved)}
             </span>
           )}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setContextPaneTab("improve")
+              setMobilePane("improve")
+            }}
+            className="inline-flex min-h-9 items-center gap-1 rounded border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-text hover:bg-surface2 sm:text-sm"
+            data-testid="full-editor-improve-btn"
+          >
+            <Sparkles className="size-3.5 text-primary-text" />
+            <span className="hidden sm:inline">Improve</span>
+          </button>
+          {onQuickTest && (
+            <button
+              type="button"
+              onClick={onQuickTest}
+              className="inline-flex min-h-9 items-center gap-1 rounded border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-text hover:bg-surface2 sm:text-sm"
+              data-testid="full-editor-quick-test"
+            >
+              <Play className="size-3.5" />
+              <span className="hidden sm:inline">Test</span>
+            </button>
+          )}
+          {onViewHistory && (
+            <button
+              type="button"
+              onClick={onViewHistory}
+              className="inline-flex min-h-9 items-center gap-1 rounded border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-text hover:bg-surface2 sm:text-sm"
+              data-testid="full-editor-history"
+            >
+              <History className="size-3.5" />
+              <span className="hidden sm:inline">History</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={handleRequestClose}
-            className="rounded px-3 py-1.5 text-sm text-text-muted hover:bg-surface2"
+            className="hidden min-h-9 rounded px-3 py-1.5 text-sm text-text-muted hover:bg-surface2 sm:inline-flex sm:items-center"
             data-testid="full-editor-cancel"
           >
             Cancel
@@ -528,7 +702,7 @@ export const PromptFullPageEditor: React.FC<PromptFullPageEditorProps> = ({
             type="button"
             onClick={() => form.submit()}
             disabled={isLoading}
-            className="flex items-center gap-1 rounded bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primaryStrong disabled:opacity-50"
+            className="inline-flex min-h-9 items-center gap-1 rounded bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primaryStrong disabled:opacity-50"
             data-testid="full-editor-save"
           >
             <Save className="size-3.5" />
@@ -537,8 +711,35 @@ export const PromptFullPageEditor: React.FC<PromptFullPageEditorProps> = ({
         </div>
       </div>
 
+      {/* Mobile sticky pane switcher — keeps header/save always accessible without obstructive FABs */}
+      <div className="flex items-center justify-center border-b border-border bg-surface px-3 py-1.5 md:hidden">
+        <Segmented
+          size="small"
+          block
+          className="w-full"
+          value={mobilePane}
+          onChange={(val) => {
+            const next = val as "edit" | "preview" | "improve"
+            setMobilePane(next)
+            if (next === "preview" || next === "improve") {
+              setContextPaneTab(next)
+            }
+          }}
+          options={[
+            { label: "Edit", value: "edit" },
+            { label: "Preview", value: "preview" },
+            { label: "Improve", value: "improve" }
+          ]}
+        />
+      </div>
+
       <div className="flex flex-1 min-h-0">
-        <fieldset disabled={isLoading} className="min-w-0 flex-[55] overflow-y-auto border-r border-border p-6">
+        <fieldset
+          disabled={isLoading}
+          className={`${
+            mobilePane === "edit" ? "block" : "hidden md:block"
+          } min-w-0 flex-1 overflow-y-auto border-r border-border p-4 sm:p-6 md:flex-[55]`}
+        >
           <Form
             form={form}
             disabled={isLoading}
@@ -546,19 +747,20 @@ export const PromptFullPageEditor: React.FC<PromptFullPageEditorProps> = ({
             onFinish={handleFinish}
             onValuesChange={(_changed, values) => {
               setDirty(true)
-              saveDraft(values)
+              saveDraft({ ...values, fewShotPairs })
             }}
             className="mx-auto max-w-2xl space-y-6"
           >
             <div>
               <h3 className="mb-3 text-sm font-semibold text-text">Identity</h3>
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <Form.Item
                   name="name"
                   label="Title"
                   rules={[{ required: true, message: "Title is required" }]}
                 >
                   <Input
+                    autoFocus
                     placeholder="e.g. Code Review Assistant"
                     data-testid="full-editor-name"
                   />
@@ -570,20 +772,46 @@ export const PromptFullPageEditor: React.FC<PromptFullPageEditorProps> = ({
             </div>
 
             <div>
-              <h3 className="mb-3 text-sm font-semibold text-text">
-                Prompt Content
-              </h3>
-              {promptFormat === "legacy" && (
-                <div className="mb-4">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-text">
+                  Prompt Content
+                </h3>
+                {promptFormat === "legacy" ? (
                   <button
                     type="button"
                     onClick={handleConvertToStructured}
-                    className="rounded-md border border-border bg-surface px-3 py-2 text-sm font-medium text-text hover:border-primary/40 hover:text-primary"
+                    className="rounded-md border border-border bg-surface px-3 py-1.5 text-xs font-medium text-text hover:border-primary/40 hover:text-primary-text"
                   >
                     Convert to structured
                   </button>
-                </div>
-              )}
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Segmented
+                      size="small"
+                      value={structuredTarget}
+                      onChange={(val) =>
+                        setStructuredTarget(
+                          val as "conversation" | "system" | "user_message"
+                        )
+                      }
+                      options={[
+                        { label: "Full Conversation", value: "conversation" },
+                        { label: "System Recipe", value: "system" },
+                        { label: "User Recipe", value: "user_message" }
+                      ]}
+                      data-testid="structured-target-selector"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleSwitchToPlain}
+                      className="rounded-md border border-border bg-surface px-2.5 py-1 text-xs font-medium text-text-muted hover:bg-surface2 hover:text-text"
+                      data-testid="switch-to-plain-btn"
+                    >
+                      Switch to Plain
+                    </button>
+                  </div>
+                )}
+              </div>
               {promptFormat === "structured" && (
                 <Alert
                   variant="info"
@@ -600,7 +828,25 @@ export const PromptFullPageEditor: React.FC<PromptFullPageEditorProps> = ({
               )}
               <Form.Item
                 name="system_prompt"
-                label="AI Instructions (System Prompt)"
+                label={
+                  <span className="inline-flex items-center gap-2">
+                    <span>AI Instructions (System Prompt)</span>
+                    {promptFormat === "legacy" && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAssistInitialTarget("system")
+                          setContextPaneTab("improve")
+                          setMobilePane("improve")
+                        }}
+                        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-primary-text hover:bg-primary/10"
+                      >
+                        <Sparkles className="size-3" />
+                        Improve
+                      </button>
+                    )}
+                  </span>
+                }
                 rules={[{ validator: templateFieldValidator }]}
               >
                 <TextArea
@@ -611,12 +857,30 @@ export const PromptFullPageEditor: React.FC<PromptFullPageEditorProps> = ({
                 />
               </Form.Item>
               <div className="mb-4 -mt-2">
-                {tokenLabel(previewSystemPrompt.length, sysBudget)}
+                {tokenLabel(previewSystemPrompt.length, sysTokens, sysBudget)}
               </div>
 
               <Form.Item
                 name="user_prompt"
-                label="Message Template (User Prompt)"
+                label={
+                  <span className="inline-flex items-center gap-2">
+                    <span>Message Template (User Prompt)</span>
+                    {promptFormat === "legacy" && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAssistInitialTarget("user_message")
+                          setContextPaneTab("improve")
+                          setMobilePane("improve")
+                        }}
+                        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-primary-text hover:bg-primary/10"
+                      >
+                        <Sparkles className="size-3" />
+                        Improve
+                      </button>
+                    )}
+                  </span>
+                }
                 rules={[{ validator: templateFieldValidator }]}
               >
                 <TextArea
@@ -627,21 +891,44 @@ export const PromptFullPageEditor: React.FC<PromptFullPageEditorProps> = ({
                 />
               </Form.Item>
               <div className="-mt-2">
-                {tokenLabel(previewUserPrompt.length, userBudget)}
+                {tokenLabel(previewUserPrompt.length, userTokens, userBudget)}
               </div>
 
-              {promptFormat === "structured" && (
+              {promptFormat === "structured" && structuredTarget === "conversation" && (
                 <div className="mt-4">
                   <StructuredPromptEditor
                     value={structuredPromptDefinition}
                     onChange={(nextValue) => {
                       setStructuredPromptDefinition(nextValue)
+                      setHasStructuredDraft(true)
                       setStructuredPreviewResult(null)
                       setDirty(true)
                     }}
                     previewResult={structuredPreviewResult}
                     previewLoading={structuredPreviewLoading}
                     onPreview={handleStructuredPreview}
+                  />
+                </div>
+              )}
+
+              {promptFormat === "structured" && structuredTarget !== "conversation" && (
+                <div className="mt-4">
+                  <SingleFieldRecipeEditor
+                    target={structuredTarget}
+                    initialSource={CLEAR_TASK_RECIPE}
+                    savedRecipes={savedRecipes}
+                    persistenceAvailable={recipePersistenceAvailable}
+                    persistenceUnavailableReason={recipePersistenceUnavailableReason}
+                    onApply={(compiledText) => {
+                      if (structuredTarget === "system") {
+                        form.setFieldValue("system_prompt", compiledText)
+                      } else {
+                        form.setFieldValue("user_prompt", compiledText)
+                      }
+                      onApplyRecipe?.(compiledText, structuredTarget)
+                    }}
+                    onSaveAsNew={onSaveRecipeAsNew}
+                    onUpdate={onUpdateRecipe}
                   />
                 </div>
               )}
@@ -672,6 +959,24 @@ export const PromptFullPageEditor: React.FC<PromptFullPageEditorProps> = ({
               ghost
               items={[
                 {
+                  key: "few-shot",
+                  label: (
+                    <span className="text-sm font-medium text-text-muted">
+                      Few-Shot Examples ({fewShotPairs.length})
+                    </span>
+                  ),
+                  children: (
+                    <PromptFewShotEditor
+                      value={fewShotPairs}
+                      disabled={isLoading}
+                      onChange={(next) => {
+                        setFewShotPairs(next)
+                        setDirty(true)
+                      }}
+                    />
+                  ),
+                },
+                {
                   key: "advanced",
                   label: (
                     <span className="text-sm font-medium text-text-muted">
@@ -694,31 +999,125 @@ export const PromptFullPageEditor: React.FC<PromptFullPageEditorProps> = ({
           </Form>
         </fieldset>
 
-        <div className="hidden flex-[45] md:flex flex-col bg-surface">
-          <PromptEditorPreview
-            systemPrompt={previewSystemPrompt}
-            userPrompt={previewUserPrompt}
-          />
+        <div
+          className={`${
+            mobilePane === "edit" ? "hidden md:flex" : "flex flex-1"
+          } min-w-0 flex-col bg-surface md:flex-[45]`}
+        >
+          <div className="hidden items-center justify-between border-b border-border px-4 py-2 md:flex">
+            <Segmented
+              size="small"
+              value={contextPaneTab}
+              onChange={(val) => setContextPaneTab(val as "preview" | "improve")}
+              options={[
+                { label: "Live Preview", value: "preview" },
+                { label: "AI Improve", value: "improve" }
+              ]}
+              data-testid="full-editor-context-tabs"
+            />
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            {contextPaneTab === "preview" ? (
+              <PromptEditorPreview
+                systemPrompt={previewSystemPrompt}
+                userPrompt={previewUserPrompt}
+              />
+            ) : (
+              <PromptEditorAssistTab
+                open={open && contextPaneTab === "improve"}
+                systemPrompt={previewSystemPrompt}
+                userPrompt={previewUserPrompt}
+                initialTarget={assistInitialTarget}
+                contextKey={`${draftScopeKey}:${initialValues?.id || "new"}`}
+                onApplySystemPrompt={(next) => {
+                  form.setFieldValue("system_prompt", next)
+                  if (promptFormat === "structured") {
+                    const updatedDef = applyRoleTextToStructuredDefinition(
+                      structuredPromptDefinition,
+                      "system",
+                      next
+                    )
+                    setStructuredPromptDefinition(updatedDef)
+                    setStructuredPreviewResult(null)
+                    saveDraft({
+                      ...form.getFieldsValue(true),
+                      structuredPromptDefinition: updatedDef,
+                      fewShotPairs
+                    })
+                  } else {
+                    saveDraft({ ...form.getFieldsValue(true), fewShotPairs })
+                  }
+                  setDirty(true)
+                }}
+                onApplyUserPrompt={(next) => {
+                  form.setFieldValue("user_prompt", next)
+                  if (promptFormat === "structured") {
+                    const updatedDef = applyRoleTextToStructuredDefinition(
+                      structuredPromptDefinition,
+                      "user",
+                      next
+                    )
+                    setStructuredPromptDefinition(updatedDef)
+                    setStructuredPreviewResult(null)
+                    saveDraft({
+                      ...form.getFieldsValue(true),
+                      structuredPromptDefinition: updatedDef,
+                      fewShotPairs
+                    })
+                  } else {
+                    saveDraft({ ...form.getFieldsValue(true), fewShotPairs })
+                  }
+                  setDirty(true)
+                }}
+              />
+            )}
+          </div>
         </div>
       </div>
 
-      <div className="md:hidden">
-        <button
-          type="button"
-          onClick={() => setShowMobilePreview(!showMobilePreview)}
-          className="fixed bottom-4 right-4 z-50 rounded-full bg-primary px-4 py-2 text-sm font-medium text-white shadow-lg"
-        >
-          {showMobilePreview ? "Editor" : "Preview"}
-        </button>
-        {showMobilePreview && (
-          <div className="fixed inset-0 z-40 bg-bg pt-12">
-            <PromptEditorPreview
-              systemPrompt={previewSystemPrompt}
-              userPrompt={previewUserPrompt}
-            />
+      <Modal
+        open={unsavedModalOpen}
+        onCancel={() => setUnsavedModalOpen(false)}
+        title={t("managePrompts.drawer.unsavedTitle", {
+          defaultValue: "Unsaved changes"
+        })}
+        footer={
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setUnsavedModalOpen(false)}
+              className="rounded border border-border px-3 py-1.5 text-sm text-text hover:bg-surface2"
+            >
+              {t("common:cancel", { defaultValue: "Cancel" })}
+            </button>
+            <button
+              type="button"
+              onClick={handleConfirmDiscard}
+              className="rounded border border-danger/40 px-3 py-1.5 text-sm text-danger hover:bg-danger/10"
+              data-testid="full-editor-discard-changes"
+            >
+              {t("managePrompts.drawer.discard", { defaultValue: "Discard" })}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setUnsavedModalOpen(false)
+                form.submit()
+              }}
+              className="rounded bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primaryStrong"
+              data-testid="full-editor-save-before-close"
+            >
+              {t("common:save", { defaultValue: "Save" })}
+            </button>
           </div>
-        )}
-      </div>
+        }
+      >
+        <p className="text-sm text-text-muted">
+          {t("managePrompts.drawer.unsavedChanges", {
+            defaultValue: "You have unsaved changes. Would you like to save or discard them?"
+          })}
+        </p>
+      </Modal>
     </div>
   )
 }

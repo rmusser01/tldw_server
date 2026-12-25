@@ -16,7 +16,7 @@ from pydantic import ValidationError
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.endpoints import character_chat_sessions as sessions
-from tldw_Server_API.app.api.v1.endpoints.workspace_chat_startup_transport import WorkspaceStartupRoute
+from tldw_Server_API.app.api.v1.utils.workspace_chat_startup_transport import WorkspaceStartupRoute
 from tldw_Server_API.app.api.v1.schemas.chat_session_schemas import ChatSessionCreate
 from tldw_Server_API.app.core import feature_flags
 from tldw_Server_API.app.core.Character_Chat.character_rate_limiter import CharacterRateLimiter
@@ -91,7 +91,7 @@ def test_startup_storage_failure_logs_safe_context_without_private_content(monke
         """Emulate a driver error that embeds private receipt/request values."""
         raise BackendDatabaseError(_PRIVATE)
 
-    monkeypatch.setattr(sessions, "start_workspace_chat", fail)
+    monkeypatch.setattr("tldw_Server_API.app.core.Workspaces.chat_startup.start_workspace_chat", fail)
     app, _, _ = _app(object(), monkeypatch)
     logs: list[str] = []
     sink = sessions.logger.add(logs.append, format="{message}", level="ERROR")
@@ -204,7 +204,7 @@ def test_accept_replay_current_metadata_capacity_and_quota(
         creation_db.workspace_chat_startups.require_outermost()
         return result
 
-    monkeypatch.setattr(sessions, "start_workspace_chat", observe, raising=False)
+    monkeypatch.setattr("tldw_Server_API.app.core.Workspaces.chat_startup.start_workspace_chat", observe, raising=False)
     with TestClient(app) as client:
         first = client.post(_PATH, json=_payload(), headers={"Idempotency-Key": "private-key-accepted"})
         assert first.status_code == 201
@@ -216,7 +216,7 @@ def test_accept_replay_current_metadata_capacity_and_quota(
         assert _counts(creation_db) == (1, 1)
         with creation_db.transaction():
             creation_db.update_conversation(row["id"], {"title": "Edited"}, row["version"])
-            creation_db.update_workspace("ws", {"assistant_defaults_json": None, "archived": True}, 2)
+            creation_db.workspace_store.update_workspace("ws", {"assistant_defaults_json": None, "archived": True}, 2)
         limiter._limits = replace(limiter._limits, max_chats_per_user=0)
         replay = client.post(_PATH, json=_payload(), headers={"Idempotency-Key": "private-key-accepted"})
         assert replay.status_code == 200
@@ -331,7 +331,7 @@ def test_replay_rechecks_original_persona_after_default_change(
         first = client.post(_PATH, json=_payload(), headers={"Idempotency-Key": "accepted"})
         assert first.status_code == 201
         with creation_db.transaction() as conn:
-            creation_db.update_workspace("ws", {"assistant_defaults_json": None}, 2)
+            creation_db.workspace_store.update_workspace("ws", {"assistant_defaults_json": None}, 2)
             if gate != "disabled":
                 field = "is_active" if gate == "inactive" else "deleted"
                 conn.execute(f"UPDATE persona_profiles SET {field} = ? WHERE id = ?",  # nosec B608
@@ -357,7 +357,7 @@ def test_explicit_none_does_not_lookup_unavailable_persona_or_seed_sync(
 
     monkeypatch.setattr(creation_db, "get_persona_profile", unexpected)
     monkeypatch.setattr(sessions, "_active_chat_sync_service", unexpected)
-    monkeypatch.setattr(sessions, "post_message_to_conversation", unexpected)
+    monkeypatch.setattr("tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade.post_message_to_conversation", unexpected)
     monkeypatch.setattr(sessions, "ProviderCredentialRuntime", unexpected)
     app, _, _ = _app(creation_db, monkeypatch)
     with TestClient(app) as client:

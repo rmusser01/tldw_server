@@ -218,7 +218,7 @@ class TestListSkills:
 
     def test_cached_service_does_not_outlive_database_owner(self, tmp_path, monkeypatch):
         """Service reuse must not keep an evicted ChaCha database alive globally."""
-        from tldw_Server_API.app.api.v1.endpoints import skills as skills_endpoint
+        from tldw_Server_API.app.api.v1.API_Deps import skills_deps
 
         class StubDatabase:
             pass
@@ -229,13 +229,13 @@ class TestListSkills:
                 self.base_path = base_path
                 self.db = db
 
-        clear_cache = getattr(skills_endpoint._get_cached_skills_service, "cache_clear", None)
+        clear_cache = getattr(skills_deps._get_cached_skills_service, "cache_clear", None)
         if clear_cache is not None:
             clear_cache()
-        monkeypatch.setattr(skills_endpoint, "SkillsService", StubService)
+        monkeypatch.setattr("tldw_Server_API.app.core.Skills.skills_service.SkillsService", StubService)
         db = StubDatabase()
-        service = skills_endpoint._get_cached_skills_service(42, tmp_path, db)
-        assert skills_endpoint._get_cached_skills_service(42, tmp_path, db) is service
+        service = skills_deps._get_cached_skills_service(42, tmp_path, db)
+        assert skills_deps._get_cached_skills_service(42, tmp_path, db) is service
         db_ref = weakref.ref(db)
         service_ref = weakref.ref(service)
 
@@ -1742,6 +1742,43 @@ class TestImportExport:
 
 
 class TestExecuteSkill:
+    def test_fork_budget_exhaustion_is_not_an_empty_success(self, client, monkeypatch):
+        from unittest.mock import AsyncMock
+
+        from tldw_Server_API.app.core.Chat import chat_service
+        from tldw_Server_API.app.core.Skills.skill_executor import SkillExecutor
+
+        client.post(
+            f"{SKILLS_PREFIX}/",
+            json={"name": "greet", "content": "---\ncontext: fork\nallowed-tools: [Echo]\n---\nSay hello"},
+        )
+        call = {"id": "1", "function": {"name": "Echo", "arguments": "{}"}}
+        turns = []
+
+        async def provider(**kwargs):
+            turns.append(kwargs["tools"])
+            return {"choices": [{"message": {"tool_calls": [call]}}]}
+
+        monkeypatch.setattr(chat_service, "perform_chat_api_call_async", provider)
+        original = SkillExecutor.execute
+        tools = AsyncMock()
+        tools.execute.return_value = {"text": "hello"}
+
+        async def no_budget(self, **kwargs):
+            ctx = kwargs["context"]
+            ctx.max_tool_calls = 0
+            ctx.tool_executor = tools
+            ctx.available_tools = ["Echo"]
+            ctx.tool_definitions = [{"name": "Echo"}]
+            return await original(self, **kwargs)
+
+        monkeypatch.setattr(SkillExecutor, "execute", no_budget)
+        response = client.post(f"{SKILLS_PREFIX}/greet/execute", json={})
+        assert response.status_code == 502
+        assert response.json()["detail"] == "skill_tool_budget_exhausted"
+        assert turns == [None]
+        tools.execute.assert_not_awaited()
+
     def test_execute_skill_inline(self, client):
         client.post(
             f"{SKILLS_PREFIX}/",

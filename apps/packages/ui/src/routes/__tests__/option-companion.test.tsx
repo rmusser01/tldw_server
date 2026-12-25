@@ -17,9 +17,9 @@ vi.mock("@/components/Common/RouteErrorBoundary", () => ({
   RouteErrorBoundary: ({ children }: { children: React.ReactNode }) => <>{children}</>
 }))
 
-vi.mock("@/components/Option/CompanionHome", () => ({
-  CompanionHomeShell: ({ surface }: { surface: "options" | "sidepanel" }) => (
-    <div data-testid="companion-home-shell">{surface}</div>
+vi.mock("@/components/Option/Companion/CompanionPage", () => ({
+  CompanionPage: ({ surface }: { surface?: "options" | "sidepanel" }) => (
+    <div data-testid="companion-memory-goals-page">{surface}</div>
   )
 }))
 
@@ -54,11 +54,13 @@ describe("option companion route", () => {
     vi.clearAllMocks()
   })
 
-  it("renders the shared Companion Home shell inside the option layout", async () => {
+  it("renders the Companion Memory & Goals spoke inside the option layout", async () => {
     renderRoute()
 
     expect(screen.getByTestId("option-layout")).toBeInTheDocument()
-    expect(await screen.findByTestId("companion-home-shell")).toBeInTheDocument()
+    expect(
+      await screen.findByTestId("companion-memory-goals-page")
+    ).toBeInTheDocument()
     expect(screen.getByText("options")).toBeInTheDocument()
   })
 

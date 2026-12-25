@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.requests import Request
 
+from tldw_Server_API.app.api.v1.API_Deps import vector_store_deps
 from tldw_Server_API.app.api.v1.API_Deps import auth_deps
 from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as vs_mod
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
@@ -92,7 +93,7 @@ def _build_app_with_overrides(principal: AuthPrincipal, monkeypatch: pytest.Monk
     async def _fake_get_adapter_for_user(_user, _dim):
         return _FakeAdapter()
 
-    monkeypatch.setattr(vs_mod, "_get_adapter_for_user", _fake_get_adapter_for_user)
+    monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", _fake_get_adapter_for_user)
     return app
 
 
@@ -136,7 +137,7 @@ async def test_vector_stores_batches_non_admin_cannot_override_user_id(monkeypat
         captured["user_id"] = user_id
         return [{"id": "b1", "user_id": user_id, "status": status or "completed"}]
 
-    monkeypatch.setattr(vs_mod, "db_list_batches", _fake_list_batches)
+    monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.vector_store_batches_db.list_batches", _fake_list_batches)
 
     with TestClient(app) as client:
         # Without override: should succeed and use the current user's id.
@@ -176,7 +177,7 @@ async def test_vector_stores_batches_admin_can_override_user_id(monkeypatch):
         captured["user_id"] = user_id
         return [{"id": "b2", "user_id": user_id, "status": status or "completed"}]
 
-    monkeypatch.setattr(vs_mod, "db_list_batches", _fake_list_batches)
+    monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.vector_store_batches_db.list_batches", _fake_list_batches)
 
     with TestClient(app) as client:
         resp = client.get("/vector_stores/batches", params={"user_id": "42"})

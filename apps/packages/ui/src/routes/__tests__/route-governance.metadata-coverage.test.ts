@@ -51,7 +51,7 @@ describe("route governance metadata coverage", () => {
   it("requires every active smoke inventory route to have metadata", () => {
     const missingMetadata = PAGES
       .filter((entry) => !entry.skip)
-      .filter((entry) => !getRouteMetadata(entry.path))
+      .filter((entry) => !getRouteMetadata(entry.metadataPath ?? entry.path))
       .map((entry) => entry.path)
 
     expect(sorted(missingMetadata)).toEqual([])
@@ -61,7 +61,7 @@ describe("route governance metadata coverage", () => {
     const invalidSkippedRoutes = PAGES
       .filter((entry) => entry.skip)
       .filter((entry) => {
-        const metadata = getRouteMetadata(entry.path)
+        const metadata = getRouteMetadata(entry.metadataPath ?? entry.path)
 
         return !metadata || !entry.skip?.trim() || metadata.smoke === "include"
       })
@@ -87,7 +87,7 @@ describe("route governance metadata coverage", () => {
   it("does not run smoke-excluded routes as active page inventory entries", () => {
     const activeExcludedRoutes = PAGES
       .filter((entry) => !entry.skip)
-      .filter((entry) => getRouteMetadata(entry.path)?.smoke === "exclude")
+      .filter((entry) => getRouteMetadata(entry.metadataPath ?? entry.path)?.smoke === "exclude")
       .map((entry) => entry.path)
 
     expect(sorted(activeExcludedRoutes)).toEqual([])

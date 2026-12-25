@@ -7,11 +7,12 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from loguru import logger
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, RequireRole, User
 
-from tldw_Server_API.app.api.v1.endpoints._chatops import ingress as _chatops_ingress
-from tldw_Server_API.app.api.v1.endpoints._chatops import policy as _chatops_policy
-from tldw_Server_API.app.api.v1.endpoints.discord_oauth_admin import (
+import tldw_Server_API.app.api.v1.utils.chatops.discord_support as _discord_support
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequireRole, User, get_request_user
+from tldw_Server_API.app.api.v1.utils.chatops import ingress as _chatops_ingress
+from tldw_Server_API.app.api.v1.utils.chatops import policy as _chatops_policy
+from tldw_Server_API.app.api.v1.utils.chatops.discord_oauth_admin import (
     discord_admin_delete_installation_impl,
     discord_admin_get_policy_impl,
     discord_admin_list_installations_impl,
@@ -20,22 +21,17 @@ from tldw_Server_API.app.api.v1.endpoints.discord_oauth_admin import (
     discord_oauth_callback_impl,
     discord_oauth_start_impl,
 )
-from tldw_Server_API.app.api.v1.endpoints.discord_support import (
+from tldw_Server_API.app.api.v1.utils.chatops.discord_support import (
     _INTERACTION_RECEIPTS,
     _RATE_LIMITER,
     _coerce_nonempty_string,
-    _decrypt_discord_payload,
     _dedupe_ttl_seconds,
-    _discord_oauth_token_exchange,
     _discord_policy_error_response,
     _discord_policy_for_guild,
     _discord_response_mode,
-    _encrypt_discord_payload,
     _error_response,
     _evaluate_discord_policy,
     _get_job_manager,
-    _get_oauth_state_repo,
-    _get_user_secret_repo,
     _ingress_rate_limit_per_minute,
     _interaction_dedupe_key,
     _normalize_installations_payload,
@@ -50,11 +46,16 @@ from tldw_Server_API.app.api.v1.endpoints.discord_support import (
     _parse_discord_interaction_command,
     _public_installation_record,
     _rate_limit_key,
-    _reset_discord_state_for_tests,
     _resolve_discord_actor_id,
     _safe_int,
     _set_discord_policy,
     _verify_discord_signature,
+)
+from tldw_Server_API.app.api.v1.utils.chatops.discord_support import (
+    _discord_oauth_token_exchange as _discord_oauth_token_exchange,
+)
+from tldw_Server_API.app.api.v1.utils.chatops.discord_support import (
+    _reset_discord_state_for_tests as _reset_discord_state_for_tests,
 )
 from tldw_Server_API.app.core.AuthNZ.orgs_teams import list_org_memberships_for_user
 from tldw_Server_API.app.core.AuthNZ.repos import (
@@ -176,6 +177,10 @@ async def discord_interactions(request: Request) -> JSONResponse:
         if mapping_error:
             return _discord_policy_error_response(mapping_error, guild_id=guild_id, action=action)
 
+        locked_error = await _chatops_policy.locked_actor_error(actor_user_id)
+        if locked_error:
+            return _discord_policy_error_response(locked_error, guild_id=guild_id, action=action)
+
         policy_error = _evaluate_discord_policy(
             policy=policy,
             guild_id=guild_id,
@@ -269,8 +274,8 @@ async def discord_oauth_start(
         oauth_client_id=_oauth_client_id,
         oauth_redirect_uri=_oauth_redirect_uri,
         oauth_state_ttl_seconds=_oauth_state_ttl_seconds,
-        get_oauth_state_repo=_get_oauth_state_repo,
-        encrypt_discord_payload=_encrypt_discord_payload,
+        get_oauth_state_repo=_discord_support._get_oauth_state_repo,
+        encrypt_discord_payload=_discord_support._encrypt_discord_payload,
         oauth_auth_url=_oauth_auth_url,
         oauth_scope=_oauth_scope,
         oauth_permissions=_oauth_permissions,
@@ -291,17 +296,17 @@ async def discord_oauth_callback(
         guild_id=guild_id,
         guild_name=guild_name,
         coerce_nonempty_string=_coerce_nonempty_string,
-        get_oauth_state_repo=_get_oauth_state_repo,
+        get_oauth_state_repo=_discord_support._get_oauth_state_repo,
         oauth_client_id=_oauth_client_id,
         oauth_client_secret=_oauth_client_secret,
         oauth_token_url=_oauth_token_url,
-        discord_oauth_token_exchange=_discord_oauth_token_exchange,
-        get_user_secret_repo=_get_user_secret_repo,
+        discord_oauth_token_exchange=_discord_support._discord_oauth_token_exchange,
+        get_user_secret_repo=_discord_support._get_user_secret_repo,
         get_workspace_provider_installations_repo=_get_workspace_provider_installations_repo,
         resolve_workspace_org_id=lambda user_id: _resolve_workspace_org_id(None, user_id),
-        decrypt_discord_payload=_decrypt_discord_payload,
+        decrypt_discord_payload=_discord_support._decrypt_discord_payload,
         normalize_installations_payload=_normalize_installations_payload,
-        encrypt_discord_payload=_encrypt_discord_payload,
+        encrypt_discord_payload=_discord_support._encrypt_discord_payload,
     )
 
 
@@ -340,8 +345,8 @@ async def discord_admin_list_installations(
 ):
     return await discord_admin_list_installations_impl(
         user=user,
-        get_user_secret_repo=_get_user_secret_repo,
-        decrypt_discord_payload=_decrypt_discord_payload,
+        get_user_secret_repo=_discord_support._get_user_secret_repo,
+        decrypt_discord_payload=_discord_support._decrypt_discord_payload,
         normalize_installations_payload=_normalize_installations_payload,
         public_installation_record=_public_installation_record,
     )
@@ -357,12 +362,12 @@ async def discord_admin_delete_installation(
         guild_id=guild_id,
         user=user,
         coerce_nonempty_string=_coerce_nonempty_string,
-        get_user_secret_repo=_get_user_secret_repo,
+        get_user_secret_repo=_discord_support._get_user_secret_repo,
         get_workspace_provider_installations_repo=_get_workspace_provider_installations_repo,
         resolve_workspace_org_id=lambda resolved_user_id: _resolve_workspace_org_id(request, resolved_user_id),
-        decrypt_discord_payload=_decrypt_discord_payload,
+        decrypt_discord_payload=_discord_support._decrypt_discord_payload,
         normalize_installations_payload=_normalize_installations_payload,
-        encrypt_discord_payload=_encrypt_discord_payload,
+        encrypt_discord_payload=_discord_support._encrypt_discord_payload,
     )
 
 
@@ -378,10 +383,10 @@ async def discord_admin_set_installation_state(
         payload=payload,
         user=user,
         coerce_nonempty_string=_coerce_nonempty_string,
-        get_user_secret_repo=_get_user_secret_repo,
+        get_user_secret_repo=_discord_support._get_user_secret_repo,
         get_workspace_provider_installations_repo=_get_workspace_provider_installations_repo,
         resolve_workspace_org_id=lambda resolved_user_id: _resolve_workspace_org_id(request, resolved_user_id),
-        decrypt_discord_payload=_decrypt_discord_payload,
+        decrypt_discord_payload=_discord_support._decrypt_discord_payload,
         normalize_installations_payload=_normalize_installations_payload,
-        encrypt_discord_payload=_encrypt_discord_payload,
+        encrypt_discord_payload=_discord_support._encrypt_discord_payload,
     )

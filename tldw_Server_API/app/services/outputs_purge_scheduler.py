@@ -21,15 +21,17 @@ import os
 import sqlite3
 
 from loguru import logger
+from starlette.concurrency import run_in_threadpool
 
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
-from tldw_Server_API.app.core.exceptions import StoragePathValidationError
+from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
 from tldw_Server_API.app.core.testing import env_flag_enabled
-from tldw_Server_API.app.services.outputs_service import normalize_output_storage_path
+from tldw_Server_API.app.core.Utils.iso_datetime import utc_now_iso
+from tldw_Server_API.app.services.output_cleanup import purge_candidates
 
 _OUTPUTS_PURGE_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -101,22 +103,18 @@ def _enumerate_user_ids() -> list[int]:
 
 async def _purge_for_user(user_id: int, delete_files: bool, grace_days: int) -> tuple[int, int]:
     """Return (removed, files_deleted)."""
-    cdb = CollectionsDatabase.for_user(user_id)
-    media_db = None
-    # Build candidate set similar to /outputs/purge endpoint
-    from datetime import datetime, timezone
-    now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
-    ids: set[int] = set()
+    def run() -> tuple[int, int]:
+        with scoped_context(user_id=int(user_id), is_admin=False), CollectionsDatabase.for_user(user_id) as cdb:
+            return _purge_outputs(cdb, user_id, delete_files, grace_days)
+
+    return await run_in_threadpool(run)
+
+
+def _purge_outputs(cdb: CollectionsDatabase, user_id: int, delete_files: bool, grace_days: int) -> tuple[int, int]:
+    now = utc_now_iso()
     paths: dict[int, str] = {}
     try:
-        cur = cdb.backend.execute(
-            "SELECT id, storage_path FROM outputs WHERE user_id = ? AND retention_until IS NOT NULL AND retention_until <= ?",
-            (str(user_id), now),
-        )
-        for row in cur.rows:
-            rid = int(row["id"]) if isinstance(row, dict) else int(row[0])
-            ids.add(rid)
-            paths[rid] = row["storage_path"] if isinstance(row, dict) else row[1]
+        paths.update(cdb.list_due_output_paths(now_iso=now))
     except _OUTPUTS_PURGE_NONCRITICAL_EXCEPTIONS as e:
         logger.bind(error_type=type(e).__name__).warning(
             f"outputs_purge: error selecting retention candidates for user {user_id}"
@@ -129,14 +127,7 @@ async def _purge_for_user(user_id: int, delete_files: bool, grace_days: int) -> 
         except _OUTPUTS_PURGE_NONCRITICAL_EXCEPTIONS:
             logger.debug("metrics increment failed for select_retention_candidates_failed")
     try:
-        cur2 = cdb.backend.execute(
-            "SELECT id, storage_path FROM outputs WHERE user_id = ? AND deleted = 1 AND deleted_at IS NOT NULL AND julianday(?) - julianday(deleted_at) >= ?",
-            (str(user_id), now, grace_days),
-        )
-        for row in cur2.rows:
-            rid = int(row["id"]) if isinstance(row, dict) else int(row[0])
-            ids.add(rid)
-            paths[rid] = row["storage_path"] if isinstance(row, dict) else row[1]
+        paths.update(cdb.list_due_output_paths(now_iso=now, soft_deleted_grace_days=grace_days))
     except _OUTPUTS_PURGE_NONCRITICAL_EXCEPTIONS as e:
         logger.bind(error_type=type(e).__name__).warning(
             f"outputs_purge: error selecting deleted candidates for user {user_id}"
@@ -148,77 +139,10 @@ async def _purge_for_user(user_id: int, delete_files: bool, grace_days: int) -> 
             )
         except _OUTPUTS_PURGE_NONCRITICAL_EXCEPTIONS:
             logger.debug("metrics increment failed for select_deleted_candidates_failed")
-    files_deleted = 0
-    if delete_files and ids:
-        for rid, pth in list(paths.items()):
-            try:
-                relative_name = normalize_output_storage_path(user_id, pth)
-                outputs_dir = DatabasePaths.get_user_outputs_dir(user_id)
-                p = outputs_dir / relative_name
-                if p.exists():
-                    p.unlink()
-                    files_deleted += 1
-            except StoragePathValidationError as e:
-                logger.bind(error_type=type(e).__name__).warning(
-                    f"outputs_purge: invalid output path for output {rid}"
-                )
-            except (OSError, PermissionError) as e:
-                logger.bind(error_type=type(e).__name__).warning(
-                    f"outputs_purge: failed to delete file for output {rid}"
-                )
-                try:
-                    get_metrics_registry().increment(
-                        "app_warning_events_total",
-                        labels={"component": "outputs_purge", "event": "file_delete_failed"},
-                    )
-                except _OUTPUTS_PURGE_NONCRITICAL_EXCEPTIONS:
-                    logger.debug("metrics increment failed for file_delete_failed")
-    if ids:
-        try:
-            with managed_media_database(
-                "outputs_purge",
-                db_path=str(DatabasePaths.get_media_db_path(user_id)),
-                initialize=False,
-            ) as media_db:
-                for rid in ids:
-                    try:
-                        media_db.mark_tts_history_artifacts_deleted_for_output(
-                            user_id=str(user_id),
-                            output_id=int(rid),
-                        )
-                    except _OUTPUTS_PURGE_NONCRITICAL_EXCEPTIONS as exc:
-                        logger.bind(error_type=type(exc).__name__).debug(
-                            f"outputs_purge: failed to update tts_history for output {rid}"
-                        )
-        except _OUTPUTS_PURGE_NONCRITICAL_EXCEPTIONS as exc:
-            logger.bind(error_type=type(exc).__name__).debug(
-                "outputs_purge: failed to open Media DB for history update"
-            )
-    removed = 0
-    if ids:
-        placeholders = ",".join(["?"] * len(ids))
-        try:
-            output_ids_clause = f"({placeholders})"
-            purge_sql_template = "DELETE FROM outputs WHERE user_id = ? AND id IN {output_ids_clause}"
-            purge_sql = purge_sql_template.format_map(locals())  # nosec B608
-            cdb.backend.execute(
-                purge_sql,
-                tuple([str(user_id)] + list(ids)),
-            )
-            removed = len(ids)
-        except _OUTPUTS_PURGE_NONCRITICAL_EXCEPTIONS as e:
-            logger.bind(error_type=type(e).__name__).warning(
-                f"outputs_purge: DB delete failed for user {user_id}"
-            )
-            try:
-                get_metrics_registry().increment(
-                    "app_exception_events_total",
-                    labels={"component": "outputs_purge", "event": "db_delete_failed"},
-                )
-            except _OUTPUTS_PURGE_NONCRITICAL_EXCEPTIONS:
-                logger.debug("metrics increment failed for db_delete_failed")
-            removed = 0
-    return removed, files_deleted
+    return purge_candidates(
+        cdb, paths, now_iso=now, grace_days=grace_days, include_retention=True,
+        delete_files=delete_files, media_context=managed_media_database,
+    )
 
 
 async def start_outputs_purge_scheduler() -> asyncio.Task | None:

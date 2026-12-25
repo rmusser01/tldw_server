@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from tldw_Server_API.app.core.Notes.wikilinks import (
@@ -597,6 +598,104 @@ class NoteGraphProjectionStore:
                 results.add((str(row["source_note_id"]), str(row["target_note_id"])))
         return tuple(WikilinkProjectionEdge(*edge) for edge in sorted(results))
 
+    def note_ids_with_note_links(
+        self,
+        note_ids: tuple[str, ...] | list[str],
+    ) -> set[str]:
+        """Return the given live notes that have a live manual or projected note relationship.
+
+        The complement of ``list_orphan_note_ids`` for a bounded set: a manual
+        link or a [[link]], either way, with another live note. Tags, sources
+        and semantic similarity do not count.
+        """
+
+        normalized = tuple(dict.fromkeys(str(note_id) for note_id in note_ids))
+        if not normalized:
+            return set()
+        if len(normalized) > 1_000:
+            raise ValueError("note graph projection query is limited to 1000 note IDs")
+        live = False if self._postgres else 0
+        owner = " AND other.client_id = ?" if self._postgres else ""
+        derived_owner = " AND derived.owner_user_id = ?" + owner if self._postgres else ""
+        linked: set[str] = set()
+        for offset in range(0, len(normalized), 400):
+            batch = normalized[offset : offset + 400]
+            placeholders = ",".join("?" for _ in batch)
+            query = (
+                f"SELECT note.id AS note_id FROM notes note WHERE note.id IN ({placeholders}) "  # nosec B608
+                f"AND note.deleted = ?{' AND note.client_id = ?' if self._postgres else ''} AND ("
+                "EXISTS (SELECT 1 FROM note_edges manual JOIN notes other ON other.id = manual.to_note_id "
+                f"WHERE manual.deleted = ? AND other.deleted = ? AND manual.from_note_id = note.id "
+                f"AND manual.user_id = ?{owner}) "
+                "OR EXISTS (SELECT 1 FROM note_edges manual JOIN notes other ON other.id = manual.from_note_id "
+                f"WHERE manual.deleted = ? AND other.deleted = ? AND manual.to_note_id = note.id "
+                f"AND manual.user_id = ?{owner}) "
+                "OR EXISTS (SELECT 1 FROM note_wikilink_edges derived "
+                "JOIN notes other ON other.id = derived.target_note_id "
+                f"WHERE other.deleted = ? AND derived.source_note_id = note.id{derived_owner}) "
+                "OR EXISTS (SELECT 1 FROM note_wikilink_edges derived "
+                "JOIN notes other ON other.id = derived.source_note_id "
+                f"WHERE other.deleted = ? AND derived.target_note_id = note.id{derived_owner}))"
+            )
+            params: list[object] = [*batch, live]
+            if self._postgres:
+                params.append(self._db.client_id)
+            for _ in range(2):
+                params.extend((live, live, self._db.client_id))
+                if self._postgres:
+                    params.append(self._db.client_id)
+            for _ in range(2):
+                params.append(live)
+                if self._postgres:
+                    params.extend((self._db.client_id, self._db.client_id))
+            linked.update(
+                str(row["note_id"]) for row in self._db.execute_query(query, tuple(params)).fetchall()
+            )
+        return linked
+
+    _WINDOW_COLUMNS = {"created_at": "created_at", "updated_at": "last_modified"}
+    _WINDOW_MAX_LIMIT = 1_001
+
+    def list_live_note_ids_in_window(
+        self,
+        *,
+        time_field: str,
+        start: datetime | None,
+        end: datetime | None,
+        limit: int,
+    ) -> tuple[str, ...]:
+        """List the owner's live notes whose timestamp is in ``[start, end]``, newest first.
+
+        Seeds a Notes graph with no focus note, tag or source by time (#3558).
+        ``time_field`` is ``created_at`` or ``updated_at`` (``last_modified``).
+        Bounds are inclusive; a bound without an offset is UTC. SQLite keeps
+        timestamps as text in more than one form, so it compares instants.
+        """
+
+        column = self._WINDOW_COLUMNS.get(time_field)
+        if column is None:
+            raise ValueError("time_field must be created_at or updated_at")
+        if not 1 <= limit <= self._WINDOW_MAX_LIMIT:
+            raise ValueError(f"window limit must be between 1 and {self._WINDOW_MAX_LIMIT}")
+        if self._postgres:
+            timestamp, bound = column, "CAST(? AS TIMESTAMPTZ)"
+        else:
+            timestamp, bound = f"julianday({column})", "julianday(?)"
+        query = "SELECT id FROM notes WHERE deleted = ?"
+        params: list[object] = [False if self._postgres else 0]
+        if self._postgres:
+            query += " AND client_id = ?"
+            params.append(self._db.client_id)
+        for value, operator in ((start, ">="), (end, "<=")):
+            if value is None:
+                continue
+            utc_value = value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+            query += f" AND {timestamp} {operator} {bound}"  # nosec B608 - fixed column and operator; values stay bound.
+            params.append(utc_value.isoformat())
+        query += f" ORDER BY {timestamp} DESC, id ASC LIMIT ?"  # nosec B608 - fixed column expression.
+        params.append(limit)
+        return tuple(str(row["id"]) for row in self._db.execute_query(query, tuple(params)).fetchall())
+
     def list_orphan_note_ids(
         self,
         *,
@@ -659,6 +758,43 @@ class NoteGraphProjectionStore:
         query += ") ORDER BY note.id LIMIT ?"
         params.append(limit)
         return tuple(str(row["note_id"]) for row in self._db.execute_query(query, tuple(params)).fetchall())
+
+    def most_linked_note_id(self) -> str | None:
+        """Return the live note with the most live note relationships, or None.
+
+        Counts manual links and projected [[links]] whose other end is a live
+        note, in either direction; ties go to the lowest note ID. Tags, sources
+        and semantic similarity do not count.
+        """
+
+        live = False if self._postgres else 0
+        client_id = self._db.client_id
+        other_owner = " AND other.client_id = ?" if self._postgres else ""
+        branches: list[str] = []
+        params: list[object] = []
+        for mine, theirs in (("from_note_id", "to_note_id"), ("to_note_id", "from_note_id")):
+            branches.append(
+                f"SELECT manual.{mine} AS note_id FROM note_edges manual "  # nosec B608 - fixed column names
+                f"JOIN notes other ON other.id = manual.{theirs} "
+                f"WHERE manual.deleted = ? AND other.deleted = ? AND manual.user_id = ?{other_owner}"
+            )
+            params.extend((live, live, client_id, *((client_id,) if self._postgres else ())))
+        derived_owner = " AND derived.owner_user_id = ?" + other_owner if self._postgres else ""
+        for mine, theirs in (("source_note_id", "target_note_id"), ("target_note_id", "source_note_id")):
+            branches.append(
+                f"SELECT derived.{mine} AS note_id FROM note_wikilink_edges derived "  # nosec B608 - fixed column names
+                f"JOIN notes other ON other.id = derived.{theirs} "
+                f"WHERE other.deleted = ?{derived_owner}"
+            )
+            params.extend((live, *((client_id, client_id) if self._postgres else ())))
+        query = (
+            "SELECT links.note_id AS note_id FROM (" + " UNION ALL ".join(branches) + ") links "  # nosec B608
+            f"JOIN notes note ON note.id = links.note_id WHERE note.deleted = ?{' AND note.client_id = ?' if self._postgres else ''} "
+            "GROUP BY links.note_id ORDER BY COUNT(*) DESC, links.note_id LIMIT 1"
+        )
+        params.extend((live, *((client_id,) if self._postgres else ())))
+        row = self._db.execute_query(query, tuple(params)).fetchone()
+        return str(row["note_id"]) if row else None
 
     def get_projection_source(
         self,

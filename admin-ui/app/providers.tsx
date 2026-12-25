@@ -1,6 +1,8 @@
 'use client';
 
-import { ReactNode } from 'react';
+import { ReactNode, useEffect, useState } from 'react';
+import { subscribeAuthChange } from '@/lib/auth';
+import { getStorageNamespace } from '@/lib/scoped-storage';
 import ErrorBoundary from '@/components/ErrorBoundary';
 import { PermissionProvider } from '@/components/PermissionGuard';
 import { OrgContextProvider } from '@/components/OrgContextSwitcher';
@@ -14,9 +16,19 @@ interface ProvidersProps {
 }
 
 export function Providers({ children }: ProvidersProps) {
+  const [sessionRevision, setSessionRevision] = useState(0);
+  useEffect(() => {
+    let current = getStorageNamespace();
+    return subscribeAuthChange(() => {
+      const next = getStorageNamespace();
+      if (current === next) return;
+      current = next;
+      setSessionRevision(revision => revision + 1);
+    });
+  }, []);
   return (
     <ErrorBoundary>
-      <ToastProvider>
+      <ToastProvider key={sessionRevision}>
         <ConfirmProvider>
           <PrivilegedActionDialogProvider>
             <PermissionProvider>

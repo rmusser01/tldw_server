@@ -111,7 +111,7 @@ Fields that can be swept accept a single value or list; validators normalize to 
   - Acceptable formats:
     - Array of strings: `["doc text 1", "doc text 2", ...]` (auto IDs assigned)
     - Array of objects: `[{"id": "doc_1", "text": "..."}, ...]`
-- When `index_namespace` is set, the runner creates ephemeral collections per configuration: `{index_namespace}_{cfg_id}`.
+- With `index_namespace` set, each configuration build gets a new physical collection, including retries of the same run. The registry retains the requested namespace and run ID. Each successful build reports its physical `collection_name` alongside `config_id` in `by_config`.
 - Set `cleanup_collections: true` to delete these collections after the run.
 
 ### Sample Dataset with Corpus
@@ -169,7 +169,7 @@ Fields that can be swept accept a single value or list; validators normalize to 
 
 Notes:
 - Presets are stored in `pipeline_presets` table and keyed by `name`.
-- Ephemeral collections are tracked in `ephemeral_collections` with `ttl_seconds`.
+- Per-user SQLite files record lifetimes in `ephemeral_collections`. Shared PostgreSQL stores use `owned_ephemeral_collections`, keyed by owner and physical collection name. Historical entries qualify for cleanup when their completed run proves ownership.
 - Set `rag_pipeline.ephemeral_ttl_seconds` and `rag_pipeline.cleanup_collections` in the run spec to control immediate or deferred cleanup.
 
 ## Runner Flow

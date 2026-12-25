@@ -2,9 +2,6 @@ import { useStoreMessageOption } from "@/store/option";
 import { captureChatDraftSource } from "./chat-draft-transition";
 import type { NativeHistoryEditResend, NativeHistoryRegenerate } from "@/types/chat-modes";
 import { isAbortLikeError } from "@/hooks/chat/abort-turn-cleanup";
-import {
-  isImageGenerationMessageType,
-} from "@/utils/image-generation-chat";
 import type { ImageGenerationEventSyncPolicy } from "@/utils/image-generation-chat";
 import type { Knowledge, Message, MessageMetadataExtra, ToolChoice } from "@/store/option";
 import type { UploadedFile } from "@/db/dexie/types";
@@ -13,8 +10,8 @@ import type { SaveMessageData } from "@/types/chat-modes";
 import type { ChatModelSettings } from "@/store/model";
 import type { ChatResearchContext } from "@/services/tldw/TldwApiClient";
 import type { DynamicUIRequest } from "@/types/dynamic-ui";
-import { isGreetingMessageType } from "@/utils/character-greetings";
-import { parseProviderQualifiedModelSelection } from "@/utils/resolve-api-provider";
+import { QueuedRequestBlockedError } from "@/utils/chat-request-queue";
+import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -36,6 +33,7 @@ export type ChatModeOverrides = {
   researchContext?: ChatResearchContext;
   dynamicUIRequest?: DynamicUIRequest;
   userMetadataExtra?: MessageMetadataExtra;
+  requestScope?: ServicePromptRequestScope;
   ragMediaIds?: number[] | null;
   fileRetrievalEnabled?: boolean;
   contextFiles?: UploadedFile[];
@@ -75,7 +73,8 @@ export type TldwChatMeta =
 export type ChatSubmitResult =
   | { status: "submitted" }
   // Only a refusal before any input admission may restore the composer.
-  | { status: "failed"; errorMessage: string; restoreDraft?: true; restoreDraftIsCurrent?: () => boolean }
+  // The recovery message is user-facing. The error message retains action diagnostics.
+  | { status: "failed"; errorMessage: string; recoveryMessage?: string; restoreDraft?: true; restoreDraftIsCurrent?: () => boolean }
   // questionKept: the question stays in the transcript (a Stop before the
   // first token), so the composer must not get it back as well (CM-02).
   | { status: "skipped"; reason: string; questionKept?: true };
@@ -117,9 +116,14 @@ export const chatSubmitSubmitted = (): ChatSubmitResult => ({
   status: "submitted",
 });
 
-export const chatSubmitFailed = (errorMessage: string): ChatSubmitResult => ({
+export const chatSubmitFailed = (
+  errorMessage: string,
+  { recoveryMessage, restoreDraftIsCurrent }: { recoveryMessage?: string; restoreDraftIsCurrent?: () => boolean } = {},
+): Extract<ChatSubmitResult, { status: "failed" }> => ({
   status: "failed",
   errorMessage,
+  ...(recoveryMessage ? { recoveryMessage } : {}),
+  ...(restoreDraftIsCurrent ? { restoreDraft: true as const, restoreDraftIsCurrent } : {}),
 });
 
 export const chatSubmitSkipped = (
@@ -134,7 +138,7 @@ export const chatSubmitSkipped = (
 /** Whether a send that did not complete should put its text back in the composer. */
 export const shouldRestoreDraftAfterSubmit = (result: ChatSubmitResult) =>
   (result.status === "skipped" && !result.questionKept) ||
-  (result.status === "failed" && result.restoreDraft === true);
+  (result.status === "failed" && result.restoreDraft === true && (result.restoreDraftIsCurrent?.() ?? true));
 
 export const isChatSubmitSuccess = (result: ChatSubmitResult) =>
   result.status === "submitted";
@@ -149,7 +153,7 @@ export const normalizeChatSubmitResult = (
 };
 
 export const getChatSubmitIssueMessage = (result: ChatSubmitResult): string => {
-  if (result.status === "failed") return result.errorMessage;
+  if (result.status === "failed") return result.recoveryMessage ?? result.errorMessage;
   if (result.status === "skipped") return result.reason;
   return "";
 };
@@ -159,6 +163,8 @@ export const throwIfChatSubmitUnsuccessful = (
 ) => {
   const normalized = normalizeChatSubmitResult(result);
   if (isChatSubmitSuccess(normalized)) return;
+  if (normalized.status === "failed" && normalized.recoveryMessage)
+    throw new QueuedRequestBlockedError(normalized.recoveryMessage);
   throw new Error(getChatSubmitIssueMessage(normalized));
 };
 
@@ -338,89 +344,6 @@ export const getLastThreadMessageId = (
   return lastThreadMessage?.id || getCompareUserMessageId(items, clusterId);
 };
 
-export const getCompareBranchMessageIds = (
-  items: Message[],
-  clusterId: string,
-  modelId: string,
-) => {
-  const userIndex = items.findIndex(
-    (message) =>
-      message.messageType === "compare:user" &&
-      message.clusterId === clusterId,
-  );
-  if (userIndex === -1) {
-    return [];
-  }
-
-  const messageIds: string[] = [];
-  items.forEach((message, index) => {
-    if (!message.id) {
-      return;
-    }
-    if (index < userIndex) {
-      if (shouldIncludeMessageForModel(message, modelId)) {
-        messageIds.push(message.id);
-      }
-      return;
-    }
-    if (message.clusterId !== clusterId) {
-      return;
-    }
-    if (message.messageType === "compare:user") {
-      messageIds.push(message.id);
-      return;
-    }
-    if (shouldIncludeMessageForModel(message, modelId)) {
-      messageIds.push(message.id);
-    }
-  });
-
-  return messageIds;
-};
-
-export const buildHistoryFromMessagesFactory = (greetingEnabled: boolean) => {
-  return (items: Message[]) =>
-    items
-      .filter(
-        (message) =>
-          !isImageGenerationMessageType(message.messageType) &&
-          (greetingEnabled
-            ? true
-            : !isGreetingMessageType(message.messageType)),
-      )
-      .map((message) => ({
-        role: (message.isBot ? "assistant" : "user") as "assistant" | "user",
-        content: message.message,
-        image: message.images?.[0],
-        messageType: message.messageType,
-      }));
-};
-
-export const buildHistoryForModel = (
-  items: Message[],
-  modelId: string,
-  buildHistoryFromMessages: (items: Message[]) => any[],
-) =>
-  buildHistoryFromMessages(
-    items.filter((message) => shouldIncludeMessageForModel(message, modelId)),
-  );
-
-export const resolveCompareModelSelection = (modelKey: string) => {
-  const rawModelKey = String(modelKey || "").trim();
-  const modelSelection = parseProviderQualifiedModelSelection(rawModelKey);
-  const selectedModel = modelSelection.modelId || rawModelKey;
-  const historyModelKey =
-    modelSelection.provider && selectedModel
-      ? `${modelSelection.provider}:${selectedModel}`
-      : selectedModel;
-
-  return {
-    selectedModel,
-    historyModelKey,
-    provider: modelSelection.provider,
-  };
-};
-
 /** Capture a clicked stable boundary before asynchronous preparation; UI rows never certify ownership. */
 export const createSelectedForkAction =
   (
@@ -433,6 +356,11 @@ export const createSelectedForkAction =
     historyId: string | null,
     notification?: {
       error: (options: { message: string; description: string }) => void;
+    },
+    options?: {
+      nativeForkCapabilities?:
+        | import("@/services/native-fork-client").NativeForkCapabilitiesV1
+        | null;
     },
   ) =>
   async (
@@ -484,6 +412,95 @@ export const createSelectedForkAction =
         await import("@/db/dexie/branch");
       if (origin.owner.kind === "native" && comparison)
         return report({...binding, state: "blocked", code: "native_comparison_fork_unsupported"});
+      if (origin.owner.kind === "native") {
+        const plainForkSupported =
+          origin.capture?.status === "captured" &&
+          origin.capture.snapshot.native_fork_context?.supported === true;
+        let useAtomicNativeFork =
+          options?.nativeForkCapabilities?.protocol === "native_atomic_v1";
+        if (
+          !useAtomicNativeFork &&
+          !plainForkSupported &&
+          options?.nativeForkCapabilities === undefined
+        ) {
+          const { fetchNativeForkCapabilities } = await import(
+            "@/services/native-fork-client"
+          );
+          const caps = await fetchNativeForkCapabilities();
+          useAtomicNativeFork = caps?.protocol === "native_atomic_v1";
+        }
+        if (useAtomicNativeFork) {
+          const { captureAtomicNativeFork, toNativeForkScope } = await import(
+            "@/services/native-fork-client"
+          );
+          const atomicCapture = await captureAtomicNativeFork(
+            {
+              ...view,
+              cursor: { kind: "after_message", message_id: messageId },
+            },
+            {
+              scope: toNativeForkScope(origin.owner.scope),
+            },
+          );
+          if (!current())
+            return report({
+              ...binding,
+              state: "rejected",
+              code: "stale_selection",
+            });
+          const captureSelection = atomicCapture.input.selection;
+          const rawFences = captureSelection.fences as
+            | import("@/types/history-selection").HistoryFencesV1
+            | undefined;
+          const fences: import("@/types/history-selection").HistoryFencesV1 =
+            rawFences &&
+            typeof rawFences.conversation === "string" &&
+            typeof rawFences.history === "string" &&
+            typeof rawFences.settings === "string"
+              ? rawFences
+              : origin.capture?.status === "captured"
+                ? origin.capture.snapshot.fences
+                : { conversation: "", history: "", settings: "" };
+          const ownerKey = atomicCapture.owner_key || binding.owner_key;
+          const atomicInput: import("@/types/history-selection").ForkRequestV1["input"] = {
+            kind: "normal",
+            selection: {
+              version: 1,
+              owner_key: ownerKey,
+              conversation_id: atomicCapture.source_conversation_id,
+              interpretation:
+                captureSelection.interpretation as import("@/types/history-selection").HistoryInterpretationV1,
+              cursor:
+                captureSelection.cursor as import("@/types/history-selection").HistoryCursorV1,
+              selection_revision:
+                typeof captureSelection.selection_revision === "number"
+                  ? captureSelection.selection_revision
+                  : Number(captureSelection.selection_revision) ||
+                    view.selection_revision,
+              purpose: "fork",
+              messages: captureSelection.messages,
+              fences,
+              storage_context_digest: atomicCapture.retained_context_digest,
+              request_context_digest: atomicCapture.retained_context_digest,
+              selection_digest: captureSelection.selection_digest,
+            },
+          };
+          const atomicRequest = {
+            operation_id: binding.operation_id,
+            owner_key: ownerKey,
+            destination_owner_key: ownerKey,
+            atomic_native_capture: atomicCapture,
+            input: atomicInput,
+            request_digest: "",
+          };
+          return report(
+            await handler({
+              ...atomicRequest,
+              request_digest: forkRequestDigest(atomicRequest),
+            }),
+          );
+        }
+      }
       const input = origin.owner.kind === "native"
         ? await (await import("@/services/chat-history-selection")).captureNativeForkSelection(origin.owner,
           {...view, cursor: {kind: "after_message", message_id: messageId}}, {validate_lease: current})

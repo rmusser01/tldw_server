@@ -10,9 +10,10 @@ from typing import Any, Optional
 
 from loguru import logger
 
-from tldw_Server_API.app.core.Chat.Chat_Deps import ChatConfigurationError
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import DatabaseError, PromptStudioDatabase
-from tldw_Server_API.app.core.LLM_Calls.adapter_registry import get_registry
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.gateway_call import call_prompt_studio_llm
+from tldw_Server_API.app.core.Prompt_Management.structured_prompts.conversion import render_legacy_prompt_template
 
 ########################################################################################################################
 # Enums and Data Classes
@@ -67,14 +68,16 @@ class PromptTemplate:
 
 
 def _call_openai_adapter(request: dict[str, Any]) -> dict[str, Any]:
-    registry = get_registry()
-    adapter = registry.get_adapter("openai")
-    if adapter is None:
-        raise ChatConfigurationError(provider="openai", message="OpenAI adapter unavailable.")
-    return adapter.chat(request)
+    response: dict[str, Any] = call_prompt_studio_llm("openai", request)
+    return response
 
 ########################################################################################################################
 # Generation Templates
+
+_SECTION_HEADING = re.compile(
+    r"^[ \t]*(?:#{1,6}[ \t]+)?(?P<bold>\*\*|__)?"
+    r"(?P<section>SYSTEM_PROMPT|USER_PROMPT|INSTRUCTIONS):(?P=bold)?"
+)
 
 GENERATION_TEMPLATES = {
     "default": {
@@ -212,6 +215,8 @@ INSTRUCTIONS:
                 "template_used": template_name
             }
 
+        except LLMPolicyRefusal:
+            raise  # moderation refusals reach the caller as 400, not as a database error
         except Exception as e:
             logger.error(f"Failed to generate prompt: {e}")
             raise DatabaseError(f"Failed to generate prompt: {e}") from e
@@ -237,12 +242,8 @@ INSTRUCTIONS:
             if not template:
                 raise ValueError(f"Template {template_name} not found")
 
-            # Fill template
-            system_prompt = template["system"]
-            user_prompt = template["user"]
-
-            for key, value in variables.items():
-                user_prompt = user_prompt.replace(f"{{{key}}}", value)
+            system_prompt = render_legacy_prompt_template(template["system"], variables, preserve_xml_tags=True)
+            user_prompt = render_legacy_prompt_template(template["user"], variables, preserve_xml_tags=True)
 
             record = self.db.create_prompt(
                 project_id=project_id,
@@ -344,44 +345,25 @@ INSTRUCTIONS:
 
         raise ValueError("LLM response did not contain any assistant content.")
 
-    def _parse_generation_response(self, response: str) -> tuple:
-        """
-        Parse the LLM generation response.
+    def _parse_generation_response(self, response: str) -> tuple[str, str, str]:
+        """Read the generated sections and require both prompt bodies before storage."""
+        sections: dict[str, list[str]] = {"SYSTEM_PROMPT": [], "USER_PROMPT": [], "INSTRUCTIONS": []}
+        current = None
+        for line in response.splitlines():
+            heading = _SECTION_HEADING.match(line)
+            if heading:
+                current = sections[heading["section"]]
+                inline = line[heading.end():].lstrip()
+                if inline:
+                    current.append(inline)
+            elif current is not None:
+                current.append(line)
 
-        Args:
-            response: LLM response text
-
-        Returns:
-            Tuple of (system_prompt, user_prompt, instructions)
-        """
-        lines = response.split('\n')
-
-        system_prompt = ""
-        user_prompt = ""
-        instructions = ""
-
-        current_section = None
-
-        for line in lines:
-            if "SYSTEM_PROMPT:" in line:
-                current_section = "system"
-            elif "USER_PROMPT:" in line:
-                current_section = "user"
-            elif "INSTRUCTIONS:" in line:
-                current_section = "instructions"
-            elif current_section:
-                if current_section == "system":
-                    system_prompt += line + "\n"
-                elif current_section == "user":
-                    user_prompt += line + "\n"
-                elif current_section == "instructions":
-                    instructions += line + "\n"
-
-        return (
-            system_prompt.strip(),
-            user_prompt.strip(),
-            instructions.strip()
-        )
+        bodies = {section: "\n".join(lines).strip() for section, lines in sections.items()}
+        for section in ("SYSTEM_PROMPT", "USER_PROMPT"):
+            if not bodies[section]:
+                raise ValueError(f"Missing or empty {section} section in generated prompt.")
+        return bodies["SYSTEM_PROMPT"], bodies["USER_PROMPT"], bodies["INSTRUCTIONS"]
 
     def get_available_templates(self) -> list[dict[str, Any]]:
         """
@@ -534,24 +516,17 @@ Thought:"""
                 system = "You are a helpful AI assistant."
                 user = task_description or "{input}"
 
-        # Check for required variables in template
-        import re
-        required_vars = set(re.findall(r'\{(\w+)\}', user + system))
-        if required_vars and not variables:
-            raise ValueError(f"Missing required variables: {', '.join(required_vars)}")
-
-        # Apply variables
+        # Only authored brace variables were required by this generator. Never
+        # reinterpret braces that came from a supplied value as missing inputs.
+        required = set(re.findall(r"\{(\w+)\}", user + "\n" + system))
+        missing = required.difference(variables or {})
         if variables:
-            for key, value in variables.items():
-                user = user.replace(f"{{{key}}}", value)
-                system = system.replace(f"{{{key}}}", value)
-
-        # Check if any variables are still missing
-        remaining_vars = set(re.findall(r'\{(\w+)\}', user + system))
-        if remaining_vars and remaining_vars != {'input'}:  # Allow {input} as placeholder
-            missing = remaining_vars - (set(variables.keys()) if variables else set())
-            if missing and missing != {'input'}:
-                raise ValueError(f"Missing required variables: {', '.join(missing)}")
+            missing.discard("input")
+        if missing:
+            raise ValueError(f"Missing required variables: {', '.join(sorted(missing))}")
+        if variables:
+            user = render_legacy_prompt_template(user, variables, preserve_xml_tags=True)
+            system = render_legacy_prompt_template(system, variables, preserve_xml_tags=True)
 
         # Apply persona
         if persona:
@@ -605,13 +580,6 @@ Thought:"""
             user += "\n\nBe concise and to the point."
         elif strategy == GenerationStrategy.ANALYTICAL:
             user += "\n\nAnalyze systematically and provide data-driven insights."
-
-        # Handle template composition (for test_template_composition)
-        if effective_type == PromptType.CHAIN_OF_THOUGHT and few_shot_examples:
-            if self.enable_chain_of_thought:
-                user = f"{examples_str}\n\n{task_description}\n\nLet's think step by step:"
-            else:
-                user = f"{examples_str}\n\n{task_description}"
 
         # Add modules
         if modules:

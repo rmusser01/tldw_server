@@ -242,7 +242,7 @@
                 "title": "Openalex Legacy Result"
               },
               "source_id": "openalex",
-              "source_rank": 10,
+              "source_rank": null,
               "status": "ok",
               "url": "https://records.example/openalex",
               "warnings": []
@@ -334,7 +334,7 @@
                 "title": "Semantic Scholar Legacy Result"
               },
               "source_id": "semantic_scholar",
-              "source_rank": 20,
+              "source_rank": null,
               "status": "ok",
               "url": "https://records.example/semantic_scholar",
               "warnings": []
@@ -426,7 +426,7 @@
                 "title": "Crossref Legacy Result"
               },
               "source_id": "crossref",
-              "source_rank": 30,
+              "source_rank": null,
               "status": "ok",
               "url": "https://records.example/crossref",
               "warnings": []
@@ -518,7 +518,7 @@
                 "title": "Arxiv Legacy Result"
               },
               "source_id": "arxiv",
-              "source_rank": 40,
+              "source_rank": null,
               "status": "ok",
               "url": "https://records.example/arxiv",
               "warnings": []
@@ -610,7 +610,7 @@
                 "title": "Pubmed Legacy Result"
               },
               "source_id": "pubmed",
-              "source_rank": 50,
+              "source_rank": null,
               "status": "ok",
               "url": "https://records.example/pubmed",
               "warnings": []
@@ -702,7 +702,7 @@
                 "title": "Zenodo Legacy Result"
               },
               "source_id": "zenodo",
-              "source_rank": 60,
+              "source_rank": null,
               "status": "ok",
               "url": "https://records.example/zenodo",
               "warnings": []
@@ -794,7 +794,7 @@
                 "title": "Figshare Legacy Result"
               },
               "source_id": "figshare",
-              "source_rank": 70,
+              "source_rank": null,
               "status": "ok",
               "url": "https://records.example/figshare",
               "warnings": []
@@ -886,7 +886,7 @@
                 "title": "Osf Legacy Result"
               },
               "source_id": "osf",
-              "source_rank": 80,
+              "source_rank": null,
               "status": "ok",
               "url": "https://records.example/osf",
               "warnings": []

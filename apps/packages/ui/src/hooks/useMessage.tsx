@@ -12,11 +12,13 @@ import {
   chatSubmitSkipped,
   chatSubmitSubmitted,
   createSelectedForkAction,
-  withDetachedHistoryResponse
+  withDetachedHistoryResponse,
 } from "@/hooks/chat/chat-action-utils";
-import { NativeHistoryBranchRefusal, NativeHistoryContextRefusal, NativeHistorySettingsReadError, NativeHistoryRoleplaySendError, nativeCharacterPreflightMessage, nativeRegenerationFeedback } from "./chat/native-character-preflight";
+import { isStoppedNativeSettingsRead, nativeCharacterPreflightMessage, nativeHistoryFailureSourceGuard, nativeRegenerationFeedback, nativeSettingsDraftRestoreGuard } from "./chat/native-character-preflight";
 import { sendNativeHistoryCharacter } from "./chat/native-history-character-send";
-import { loadHistoryRecoveryRetryContext, retryHistoryTurnRecovery, type HistoryRecoveryRetryContext } from "@/services/history-turn-retry";
+import { isPlainSavedQuestion } from "@/utils/saved-question-retry";
+import { useSidepanelReplyActions } from "./chat/sidepanel-reply-actions";
+import { continueChatMode } from "./chat-modes/continueChatMode";
 import type { HistoryTurnRecoveryEntry } from "@/services/history-turn-keep";
 import type { HistoryAdmissionReferenceV1 } from "@/types/history-selection";
 import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection";
@@ -39,7 +41,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { usePageAssist } from "@/context";
 import { buildAssistantErrorContent } from "@/utils/chat-error-message";
-import { buildCharacterChatAssistantErrorContent, classifyCharacterChatFailureRecovery } from "@/hooks/chat/useCharacterChatMode";
+import { buildCharacterChatAssistantErrorContent, formatCharacterChatFailureToast, formatNativeCharacterFailureToast } from "@/hooks/chat/useCharacterChatMode";
 import { createCharacterEmoteStream } from "@/hooks/chat/character-emote-stream";
 import { detectCharacterMood } from "@/utils/character-mood";
 import { useStorage } from "@plasmohq/storage/hook";
@@ -83,6 +85,7 @@ type CompactModeOptions = {
   sourceIsCurrent: () => boolean;
   publishIdentity?: CommandIdentityPublication;
   scopeInvalidatedSignal?: AbortSignal;
+  restoreDraftIsCurrent?: () => boolean;
   historyParams?: Pick<Parameters<typeof normalChatMode>[6],
     "surface" | "historyPreparation" | "historySelection" | "selectionSource" |
     "ownsAbortController" | "releaseAbortControllerIfOwned" | "onServerChatMutated">;
@@ -153,7 +156,8 @@ import {
   renderServicePromptPart,
   type ServicePromptSnapshot,
 } from "@/services/service-prompts";
-import { isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error";
+import { createServicePromptScopeChangedError, isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error";
+import { describeChatRequestError, describeChatRequestScopeChange } from "@/utils/server-error-message";
 import { requestSettingsNavigation } from "@/utils/settings-return";
 
 const extractToolCalls = (generationInfo: unknown): ToolCall[] | undefined => {
@@ -562,6 +566,9 @@ export const useMessage = () => {
     }
   }
 
+  const notifyChatRequestFailure = (error: unknown) =>
+    notification.error({ message: t("error"), description: describeChatRequestError(error, t) });
+
   const chatWithWebsiteMode = async (
     message: string,
     image: string,
@@ -853,6 +860,7 @@ export const useMessage = () => {
     }
     let fullText = "";
     let contentToSave = "";
+    let replyDispatched = false;
     setMessages(newMessage);
     // Declared before the try so the catch can drop any pending trailing
     // flush when the turn is restored after an error.
@@ -866,6 +874,13 @@ export const useMessage = () => {
           !scopeInvalidatedSignal.aborted,
       }
     )
+    const restorePreviousTurn = () => {
+      setMessages(messages);
+      setHistory(history);
+      setIsProcessing(false);
+      setStreaming(false);
+      setIsEmbedding(false);
+    };
     try {
       const { chatHistory: applicationChatHistory, humanMessage, sources: source } = await prepareWebsitePrompt({
         message, messages, history, selectedModel: model, useOCR: options.useOCR,
@@ -879,7 +894,11 @@ export const useMessage = () => {
 
       let generationInfo: any | undefined = undefined;
 
-      if (!preparationIsCurrent()) return chatSubmitSkipped("Conversation changed");
+      if (!preparationIsCurrent()) {
+        restorePreviousTurn();
+        return chatSubmitSkipped(signal.aborted ? "Request cancelled" : "Conversation changed");
+      }
+      replyDispatched = true;
       const chunks = await ollama.stream(
         [...applicationChatHistory, humanMessage],
         {
@@ -1004,14 +1023,20 @@ export const useMessage = () => {
       // restored or error state written below.
       streamingScheduler.cancel();
       if (!options.sourceIsCurrent()) return chatSubmitSkipped("Conversation changed");
-      const scopeAborted = shouldAbortForScopeChange();
-      if (scopeAborted || isRequestConfigScopeChangedError(e)) {
-        setMessages(messages);
-        setHistory(history);
-        setIsProcessing(false);
-        setStreaming(false);
-        setIsEmbedding(false);
+      if (shouldAbortForScopeChange()) {
+        restorePreviousTurn();
         return;
+      }
+      if (!replyDispatched && !preparationIsCurrent()) {
+        restorePreviousTurn();
+        return chatSubmitSkipped(signal.aborted ? "Request cancelled" : "Conversation changed");
+      }
+      const restoreDraftIsCurrent = replyDispatched ? undefined : options.restoreDraftIsCurrent;
+      const scopeFeedback = describeChatRequestScopeChange(e, t, restoreDraftIsCurrent !== undefined);
+      if (scopeFeedback) {
+        restorePreviousTurn();
+        if (options.sourceIsCurrent() && !signal.aborted) notification.error({ message: t("error"), description: scopeFeedback });
+        return chatSubmitFailed(scopeFeedback, { restoreDraftIsCurrent });
       }
       if (
         discardAbortedTurnIfRequested({
@@ -1066,31 +1091,18 @@ export const useMessage = () => {
           shouldAbortForScopeChange() ||
           isRequestConfigScopeChangedError(persistenceError)
         ) {
-          setMessages(messages);
-          setHistory(history);
-          setIsProcessing(false);
-          setStreaming(false);
-          setIsEmbedding(false);
+          restorePreviousTurn();
           return;
         }
         throw persistenceError;
       }
 
       if (shouldAbortForScopeChange()) {
-        setMessages(messages);
-        setHistory(history);
-        setIsProcessing(false);
-        setStreaming(false);
-        setIsEmbedding(false);
+        restorePreviousTurn();
         return;
       }
 
-      if (!errorSave) {
-        notification.error({
-          message: t("error"),
-          description: e?.message || t("somethingWentWrong"),
-        });
-      }
+      if (!errorSave && options.sourceIsCurrent()) notifyChatRequestFailure(e);
       setIsProcessing(false);
       setStreaming(false);
       setIsEmbedding(false);
@@ -1447,12 +1459,7 @@ export const useMessage = () => {
         scopeInvalidatedSignal: options.scopeInvalidatedSignal,
       });
 
-      if (!errorSave) {
-        notification.error({
-          message: t("error"),
-          description: e?.message || t("somethingWentWrong"),
-        });
-      }
+      if (!errorSave && options.sourceIsCurrent()) notifyChatRequestFailure(e);
       setIsProcessing(false);
       setStreaming(false);
       setIsEmbedding(false);
@@ -2304,16 +2311,7 @@ export const useMessage = () => {
       });
 
       if (!errorSave) {
-        const isInactivityTimeout =
-          e instanceof Error && (e as any).name === "StreamInactivityTimeout";
-        notification.error({
-          message: isInactivityTimeout
-            ? t("playground:streamTimeout", {
-                defaultValue: "Stream timed out",
-              })
-            : t("error"),
-          description: e?.message || t("somethingWentWrong"),
-        });
+        notification.error(formatCharacterChatFailureToast(e, t));
       }
       setIsProcessing(false);
       setStreaming(false);
@@ -2663,12 +2661,7 @@ export const useMessage = () => {
         scopeInvalidatedSignal: options.scopeInvalidatedSignal,
       });
 
-      if (!errorSave) {
-        notification.error({
-          message: t("error"),
-          description: e?.message || t("somethingWentWrong"),
-        });
-      }
+      if (!errorSave && options.sourceIsCurrent()) notifyChatRequestFailure(e);
       setIsProcessing(false);
       setStreaming(false);
     } finally {
@@ -2680,7 +2673,7 @@ export const useMessage = () => {
   const submitResponse = async ({
     message,
     image,
-    isRegenerate,
+    isRegenerate, isContinue,
     controller,
     memory,
     messages: chatHistory,
@@ -2710,7 +2703,7 @@ export const useMessage = () => {
   }: {
     message: string;
     image: string;
-    isRegenerate?: boolean;
+    isRegenerate?: boolean; isContinue?: boolean;
     messages?: Message[];
     memory?: ChatHistory;
     controller?: AbortController;
@@ -2766,6 +2759,9 @@ export const useMessage = () => {
       return chatSubmitSkipped("native_history_persona_unsupported");
     }
     const greetingSeed = requestedGreetingSeed ? structuredClone(requestedGreetingSeed) : undefined;
+    const isComposerQuestion = !isRegenerate && !isContinue && !greetingSeed && !historyServerExistingInput &&
+      !historyRetryAdmission && !historyRecoveryRetry && !historyEditResend && !historyRegenerate &&
+      !historyEditBoundary && !historyRegenerateBoundary;
     const historyOriginIsCurrent = historySelection?.fence();
     const commandSession = usePlaygroundSessionStore.getState();
     const commandSessionIsCurrent = () => {
@@ -2773,7 +2769,8 @@ export const useMessage = () => {
       return (
         actionsMountedRef.current &&
         session.restoreRevision === commandSession.restoreRevision &&
-        session.sourceSelectionRevision === commandSession.sourceSelectionRevision
+        session.sourceSelectionRevision === commandSession.sourceSelectionRevision &&
+        (!assertQueuedDispatchCurrent || assertQueuedDispatchCurrent.isSourceCurrent?.() === true)
       )
     }
     const commandState = useStoreMessageOption.getState();
@@ -2835,6 +2832,11 @@ export const useMessage = () => {
     if (requestedActorSceneSend?.isCurrent() === false || sceneCapture?.isCurrent() === false) return chatSubmitSkipped("Conversation changed");
     assertQueuedDispatchCurrent?.();
     assertCurrent?.();
+    const setTurnServerChatId: typeof setServerChatId = (id, options) => {
+      if (assertQueuedDispatchCurrent)
+        assertQueuedDispatchCurrent.publishServerChatId(id, value => setServerChatId(value, options));
+      else setServerChatId(id, options);
+    };
     const identityPublication = publishCommandIdentity;
     const setTurnHistoryId = historySetterForQueuedTurn(assertQueuedDispatchCurrent, () => turnSourceIsCurrent(), identityPublication);
     const saveMessageOnSuccess = saveSuccessForQueuedTurn(assertQueuedDispatchCurrent, () => turnSourceIsCurrent(), identityPublication);
@@ -2908,10 +2910,7 @@ export const useMessage = () => {
           controller: historySelection!,
           signal: activeController.signal,
           originIsCurrent: historyOriginIsCurrent!,
-          sourceIsCurrent: () =>
-            resumeSource.isCurrent() &&
-            (!assertQueuedDispatchCurrent ||
-              assertQueuedDispatchCurrent.isSourceCurrent?.() === true),
+          sourceIsCurrent: resumeSource.isCurrent,
           serverChatId: serverChatIdOverride || serverChatId,
           historyId: historyIdOverride ?? historyId,
           message,
@@ -2932,31 +2931,15 @@ export const useMessage = () => {
         })
         return chatSubmitSubmitted()
       } catch (error) {
-        if (
-          resumeSource.isCurrent() &&
-          historyOriginIsCurrent?.() === true &&
-          currentHistorySelection?.owner?.kind === "native" &&
-          currentHistorySelection.owner.validate_lease() &&
-          !(
-            (error instanceof NativeHistoryBranchRefusal ||
-              error instanceof NativeHistoryContextRefusal ||
-              error instanceof NativeHistorySettingsReadError) &&
-            !error.isCurrent()
-          )
-        ) {
-          const preflightMessage = nativeCharacterPreflightMessage(error, t)
-          const recovery = preflightMessage ? null : classifyCharacterChatFailureRecovery(error, t)
-          notification.error({
-            message: recovery?.summary ?? t("error"),
-            description: preflightMessage ?? recovery?.message ??
-              (error instanceof Error ? error.message : "Saved roleplay could not be continued.")
-          })
-        }
-        return chatSubmitFailed(
-          error instanceof Error
-            ? error.message
-            : "Saved roleplay could not be continued."
-        )
+        if (isStoppedNativeSettingsRead(error, activeController.signal)) return chatSubmitSkipped("Request cancelled");
+        const originIsCurrent = () => resumeSource.isCurrent() && historyOriginIsCurrent?.() === true &&
+          currentHistorySelection?.owner?.kind === "native" && currentHistorySelection.owner.validate_lease();
+        const restoreDraftIsCurrent = nativeSettingsDraftRestoreGuard(error, isComposerQuestion ? originIsCurrent : undefined);
+        const notice = formatNativeCharacterFailureToast(error, t, restoreDraftIsCurrent !== undefined);
+        if (originIsCurrent() && nativeHistoryFailureSourceGuard(error)?.() !== false) notification.error(notice);
+        return chatSubmitFailed(error instanceof Error ? error.message : notice.description, {
+          recoveryMessage: notice.description, restoreDraftIsCurrent,
+        });
       } finally {
         if (
           activeNormalControllerRef.current === activeController &&
@@ -2994,7 +2977,7 @@ export const useMessage = () => {
         : null
     );
     if (historyRegenerate && (!isRegenerate || historyEditResend || !selectedHistoryTurn))
-      throw new Error("unsupported_history_regeneration");
+      throw new Error(historyRegenerate.action === "continue" ? "unsupported_history_continuation" : "unsupported_history_regeneration");
     if (historyServerExistingInput && (!historySelection || temporaryChat || resolvedChatMode !== "normal" ||
       image || uploadedFiles?.length || docs?.length || messageType || hasExplicitImageBackend ||
       imageBackendCandidates.length || isRegenerate)) return chatSubmitFailed("unsupported_history_action_context");
@@ -3005,7 +2988,7 @@ export const useMessage = () => {
       throw new Error("unsupported_history_action_context");
     if (
       selectedHistoryTurn &&
-      ((isRegenerate && !historyRegenerate) ||
+      ((isRegenerate && !historyRegenerate) || isContinue ||
         hasExplicitImageBackend ||
         imageBackendCandidates.length ||
         messageType ||
@@ -3036,6 +3019,10 @@ export const useMessage = () => {
         notification.error({ message: t("error"), description: nativeCharacterPreflightMessage(error, t) ?? t("playground:composer.sceneLoadError", "Scene settings could not be loaded. Existing chat setup was left unchanged.") });
       return chatSubmitFailed(error instanceof Error ? error.message : "actor_settings_unavailable");
     }
+    const restoreDraftIsCurrent = isComposerQuestion
+      ? () => commandViewSource.isCurrent() && (historyOriginIsCurrent?.() ?? true) &&
+        actorSceneSend.scene.target.account?.isCurrent() === true
+      : undefined;
     const usesLegacyScopeLease = usesLegacySidepanelRag ||
       (!hasExplicitImageBackend && !imageBackendCandidates.length &&
         !uploadedFiles?.length && !docs?.length && (Boolean(messageType) || resolvedChatMode === "vision"));
@@ -3049,7 +3036,7 @@ export const useMessage = () => {
         );
         if (chatDraftOwnerKey(servicePromptSnapshot.requestScope) !== chatDraftOwnerKey(actorSceneSend.requestScope)) {
           servicePromptSnapshot.release();
-          throw new Error("request_config_scope_changed");
+          throw createServicePromptScopeChangedError();
         }
       } catch (error) {
         releaseActiveController();
@@ -3060,6 +3047,11 @@ export const useMessage = () => {
             : undefined;
         if (signal.aborted || errorName === "AbortError") {
           return chatSubmitSkipped("Submission preparation cancelled");
+        }
+        const scopeFeedback = describeChatRequestScopeChange(error, t, restoreDraftIsCurrent !== undefined);
+        if (scopeFeedback) {
+          notification.error({ message: t("error"), description: scopeFeedback });
+          return chatSubmitFailed(scopeFeedback, { restoreDraftIsCurrent });
         }
         if (
           typeof error === "object" &&
@@ -3087,17 +3079,10 @@ export const useMessage = () => {
           });
           return chatSubmitSkipped("service_prompt_migration_required");
         }
-        notification.error({
-          message: t(
-            "workflowPromptsUnavailable",
-            "Workflow prompts unavailable",
-          ),
-          description: t(
-            "workflowPromptsUnavailableDescription",
-            "Unable to load workflow prompts from your tldw server. Check the connection and try again.",
-          ),
-        });
-        return chatSubmitFailed(error instanceof Error ? error.message : "Workflow prompts unavailable");
+        const recoveryMessage = t("workflowPromptsUnavailableDescription",
+          "Unable to load workflow prompts from your tldw server. Check the connection and try again.");
+        notification.error({ message: t("workflowPromptsUnavailable", "Workflow prompts unavailable"), description: recoveryMessage });
+        return chatSubmitFailed(error instanceof Error ? error.message : recoveryMessage, { recoveryMessage });
       }
     }
 
@@ -3157,11 +3142,7 @@ export const useMessage = () => {
     }
 
     const commandLifetimeIsCurrent = () => {
-      const session = usePlaygroundSessionStore.getState();
-      return actionsMountedRef.current && actorSceneSend.scene.target.account?.isCurrent() === true &&
-        session.restoreRevision === commandSession.restoreRevision &&
-        session.sourceSelectionRevision === commandSession.sourceSelectionRevision &&
-        (!assertQueuedDispatchCurrent || assertQueuedDispatchCurrent.isSourceCurrent?.() === true);
+      return commandSessionIsCurrent() && actorSceneSend.scene.target.account?.isCurrent() === true;
     };
     ownIdentityIsCurrent = () => {
       const state = useStoreMessageOption.getState();
@@ -3205,10 +3186,12 @@ export const useMessage = () => {
       selectedSystemPrompt: resolvedSelectedSystemPrompt, actorSceneSend, sourceIsCurrent,
       publishIdentity: identityPublication,
       scopeInvalidatedSignal: servicePromptSnapshot?.scopeInvalidatedSignal,
+      restoreDraftIsCurrent,
     };
 
+    const plainSavedQuestion = contextSendMode === "plain" && isPlainSavedQuestion(historyServerExistingInput); // 8B
     const nativeServerTurn = Boolean(historySelection) && resolvedChatMode === "normal" &&
-      (Boolean(historyRegenerate) || resolveUseMessageSendMode({ effectiveMode: effectiveAssistantState.mode,
+      (Boolean(historyRegenerate) || plainSavedQuestion || resolveUseMessageSendMode({ effectiveMode: effectiveAssistantState.mode,
         hasEffectiveAssistant: Boolean(effectiveSelectedAssistant), draftAssistantKind: selectedAssistant?.kind ?? null,
         draftAssistantSelectionMode: getAssistantSelectionMode(selectedAssistant) }) === "tracked_character");
     if (nativeServerTurn) {
@@ -3270,7 +3253,7 @@ export const useMessage = () => {
         })()
       : {};
 
-      if (historyRegenerate) {
+      if (historyRegenerate || plainSavedQuestion) {
         try {
           await sendNativeHistoryCharacter({
             surface: "sidepanel", t, controller: selectedHistoryTurn!, originIsCurrent: historyOriginIsCurrent!,
@@ -3278,8 +3261,9 @@ export const useMessage = () => {
             sourceIsCurrent: commandSessionIsCurrent,
             signal, temporary: temporaryChat, historyId, serverChatId: serverChatIdOverride || serverChatId,
             model, currentModel: selectedModel, toolChoice: resolvedToolChoice, settings: currentChatModelSettings,
-            message, image, historyRegenerate, setServerChatId, setMessages,
-            unsupportedContext: Boolean(resolvedWebSearch || resolvedSelectedSystemPrompt || replyActive ||
+            message, image, historyRegenerate, existingInput: historyServerExistingInput,
+            setServerChatId: setTurnServerChatId, setMessages,
+            unsupportedContext: Boolean(resolvedWebSearch || (!plainSavedQuestion && resolvedSelectedSystemPrompt) || replyActive ||
               conversationContextOverrides.historyForModel || conversationContextOverrides.messageForModel ||
               (effectiveAssistantState.mode === "overlay" && effectiveSelectedAssistant)),
             releaseActivity: () => {
@@ -3290,14 +3274,21 @@ export const useMessage = () => {
           });
           return chatSubmitSubmitted();
         } catch (error) {
-          if (historyRegenerate.isOriginCurrent()) notification.error({ message: t("error"),
-            description: nativeRegenerationFeedback(error, t) });
+          const recoveryMessage = historyRegenerate
+            ? nativeRegenerationFeedback(error, t, historyRegenerate.action === "continue" ? "continue" : "regenerate")
+            : formatNativeCharacterFailureToast(error, t).description;
+          if (historyRegenerate?.isOriginCurrent()) notification.error({ message: t("error"),
+            description: recoveryMessage });
           if (releaseNormalControllerIfOwned()) {
             setAbortController(null); setIsProcessing(false); setStreaming(false);
           }
-          return chatSubmitFailed(error instanceof Error ? error.message : "Native history completion failed");
+          return chatSubmitFailed(error instanceof Error ? error.message : recoveryMessage, { recoveryMessage });
         }
       }
+      if (isContinue) return await continueChatMode(chatHistory || messages, memory || history, signal, { selectedModel: model,
+        useOCR: resolvedUseOCR, selectedSystemPrompt: resolvedSelectedSystemPrompt, currentChatModelSettings, toolChoice: resolvedToolChoice,
+        setMessages, saveMessageOnSuccess, saveMessageOnError, setHistory, setIsProcessing, setStreaming, setAbortController, historyId,
+        setHistoryId: setTurnHistoryId, ...turnSetters, actorSettings: actorSceneSend.scene.settings });
       if (hasExplicitImageBackend || imageBackendCandidates.length > 0) {
         return await normalChatMode(
           message,
@@ -3476,7 +3467,7 @@ export const useMessage = () => {
                   image,
                   greetingSeed,
                   historyEditResend,
-                  setServerChatId,
+                  setServerChatId: setTurnServerChatId,
                   setMessages,
                   unsupportedContext: Boolean(
                     resolvedWebSearch || resolvedSelectedSystemPrompt || replyActive ||
@@ -3503,20 +3494,18 @@ export const useMessage = () => {
                   description: t("sidepanel:greetingPicker.changedHelp", "The saved opening differs from the preview. Review the opening shown in this chat before sending your message.")
                 });
               } catch (error) {
-                if (!greetingSeed && !((error instanceof NativeHistoryBranchRefusal || error instanceof NativeHistoryContextRefusal || error instanceof NativeHistorySettingsReadError || error instanceof NativeHistoryRoleplaySendError) && !error.isCurrent())) {
-                  const preflightMessage = nativeCharacterPreflightMessage(error, t)
-                  const recovery = !preflightMessage && error instanceof NativeHistoryRoleplaySendError ? classifyCharacterChatFailureRecovery(error, t) : null
-                  notification.error({
-                    message: recovery?.summary ?? t("error"),
-                    description: preflightMessage ?? recovery?.message ?? (error instanceof Error ? error.message : "Native history completion failed")
-                  })
-                }
+                if (isStoppedNativeSettingsRead(error, signal)) return chatSubmitSkipped("Request cancelled");
+                const restoreDraftIsCurrent = nativeSettingsDraftRestoreGuard(error, isComposerQuestion ? sourceIsCurrent : undefined);
+                const notice = formatNativeCharacterFailureToast(error, t, restoreDraftIsCurrent !== undefined);
+                if (!greetingSeed && nativeHistoryFailureSourceGuard(error)?.() !== false) notification.error(notice);
                 if (releaseNormalControllerIfOwned()) {
                   setAbortController(null);
                   setIsProcessing(false);
                   setStreaming(false);
                 }
-                return chatSubmitFailed(error instanceof Error ? error.message : "Native history completion failed");
+                return chatSubmitFailed(error instanceof Error ? error.message : notice.description, {
+                  recoveryMessage: notice.description, restoreDraftIsCurrent,
+                });
               }
               return chatSubmitSubmitted();
             }
@@ -3574,8 +3563,7 @@ export const useMessage = () => {
                 // Only this Persona operation can acknowledge its own reset or created ID.
                 commandIdentity.serverChatId = id
                 try {
-                  if (assertQueuedDispatchCurrent) assertQueuedDispatchCurrent.publishServerChatId(id, value => setServerChatId(value, options))
-                  else setServerChatId(id, options)
+                  setTurnServerChatId(id, options)
                 } catch (error) {
                   identityRetired = true
                   throw error
@@ -3675,7 +3663,7 @@ export const useMessage = () => {
                     }
                   : undefined,
                 serverChatId,
-                setServerChatId,
+                setServerChatId: setTurnServerChatId,
                 surface: "sidepanel",
                 onServerChatMutated: invalidateServerChatHistory,
                 selectionSource,
@@ -3754,7 +3742,7 @@ export const useMessage = () => {
                     }
                   : undefined,
                 serverChatId,
-                setServerChatId,
+                setServerChatId: setTurnServerChatId,
                 surface: "sidepanel",
                 onServerChatMutated: invalidateServerChatHistory,
                 selectionSource,
@@ -4098,24 +4086,9 @@ export const useMessage = () => {
     onSubmit,
   });
 
-  const recoveryRetrySource = React.useRef({ model: "", selectedSystemPrompt, systemPrompt: currentChatModelSettings.systemPrompt });
-  recoveryRetrySource.current = { model: selectedModel || "", selectedSystemPrompt, systemPrompt: currentChatModelSettings.systemPrompt };
-  const getRecoveryRetryContext = () => {
-    const source = { ...recoveryRetrySource.current };
-    return loadHistoryRecoveryRetryContext(source, () => JSON.stringify(source) === JSON.stringify(recoveryRetrySource.current));
-  };
-  const retryRecoveredHistoryTurn = (entry: HistoryTurnRecoveryEntry, review: { contextReviewed: boolean; context: HistoryRecoveryRetryContext }) =>
-    retryHistoryTurnRecovery(historySelection, entry, review, onSubmit, getRecoveryRetryContext);
-
-  const getSavedQuestionReview = async () => {
-    const {reviewServerSavedQuestion} = await import("@/services/history-turn-retry");
-    return reviewServerSavedQuestion(historySelection, await getRecoveryRetryContext());
-  };
-  const retrySavedQuestion = async (review: import("@/services/history-turn-retry").SavedQuestionReview) => {
-    if (!review.isCurrent()) return chatSubmitFailed("history_selection_changed");
-    return (await onSubmit({message: review.text, image: "", historyServerExistingInput: review})) ??
-      chatSubmitFailed("native_history_existing_input_not_submitted");
-  };
+  const { continueLastMessage, getRecoveryRetryContext, retryRecoveredHistoryTurn, getSavedQuestionReview, retrySavedQuestion } =
+    useSidepanelReplyActions({ historySelection, onSubmit, actionsMountedRef, t, notification,
+      retrySource: { model: selectedModel || "", selectedSystemPrompt, systemPrompt: currentChatModelSettings.systemPrompt } });
 
   return {
     conversationMetadata,
@@ -4144,11 +4117,11 @@ export const useMessage = () => {
     setChatMode,
     isEmbedding,
     setIsEmbedding,
-    regenerateLastMessage,
+    regenerateLastMessage, continueLastMessage,
     getRecoveryRetryContext,
     retryRecoveredHistoryTurn,
-    getSavedQuestionReview: serverChatCharacterId ? getSavedQuestionReview : undefined,
-    retrySavedQuestion: serverChatCharacterId ? retrySavedQuestion : undefined,
+    getSavedQuestionReview,
+    retrySavedQuestion,
     webSearch,
     setWebSearch,
     isSearchingInternet,

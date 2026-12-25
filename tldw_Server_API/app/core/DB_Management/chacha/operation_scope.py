@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from threading import RLock, get_ident
-from typing import Any, TypeVar
+from typing import Any, TypeVar, overload
 
 from loguru import logger
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -40,6 +40,12 @@ class ConnectionState:
     retiring: bool = False
     tx_owner: tuple[int, Any] | None = None
     _uses: dict[tuple[int, Any], int] = field(default_factory=dict)
+    _return_pin: Callable[[], None] | None = None
+
+    @property
+    def prepared_checkout(self) -> bool:
+        """A preview checkout has its own return path and must not be replaced in-place."""
+        return self._return_pin is not None
 
     @staticmethod
     def _execution_key() -> tuple[int, Any]:
@@ -116,7 +122,11 @@ class ConnectionState:
         connection, backend = self.conn, self.backend_ref
         self.conn = self.backend_ref = None
         self.tx_depth = 0
-        backend.get_pool().return_connection(connection)
+        return_pin, self._return_pin = self._return_pin, None
+        if return_pin is not None:
+            return_pin()
+        else:
+            backend.get_pool().return_connection(connection)
 
     def release(self) -> None:
         """Return an owned checkout at most once, leaving borrowed state intact."""
@@ -191,6 +201,31 @@ def current_connection_state(database: Any) -> ConnectionState | None:
     """Return explicit state, or let legacy callers keep their current behavior."""
     owner = _current_operation.get()
     return owner.state_for(database) if owner is not None else None
+
+
+def attach_prepared_checkout(
+    database: Any, state: ConnectionState, backend: Any, connection: Any, *, return_pin: Callable[[], None],
+) -> bool:
+    """Hand a prepared checkout to the original live, empty operation state without waiting for other I/O."""
+    owner = _current_operation.get()
+    if owner is None or not state.allocation_lock.acquire(blocking=False):
+        return False
+    try:
+        if not state.lock.acquire(blocking=False):
+            return False
+        try:
+            with owner._lock:
+                if (
+                    owner._closed or owner._states.get(database) is not state or state.retiring or state.borrowed
+                    or state.conn is not None or state.tx_depth or state.tx_owner is not None or state._uses
+                ):
+                    return False
+                state.conn, state.backend_ref, state._return_pin = connection, backend, return_pin
+                return True
+        finally:
+            state.lock.release()
+    finally:
+        state.allocation_lock.release()
 
 
 def current_operation_holds_connection(database: Any) -> bool:
@@ -271,6 +306,14 @@ def current_operation_is_open() -> bool:
     """Whether an open ChaCha operation owns this context's PostgreSQL checkouts."""
     owner = _current_operation.get()
     return owner is not None and not owner._closed
+
+
+@overload
+def owns_chacha_checkouts(func: _F, *, independent: bool = False) -> _F: ...
+
+
+@overload
+def owns_chacha_checkouts(func: None = None, *, independent: bool = False) -> Callable[[_F], _F]: ...
 
 
 def owns_chacha_checkouts(func: _F | None = None, *, independent: bool = False) -> Any:

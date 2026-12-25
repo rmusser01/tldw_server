@@ -1,11 +1,29 @@
+import fs from 'fs';
+import { createRequire } from 'module';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { validateNetworkingConfig } from './scripts/validate-networking-config.mjs';
+import { readAudioMassRuntime } from './scripts/prepare-audiomass.mjs';
 
 /** @type {import('next').NextConfig} */
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const paTesseractPath = path.resolve(__dirname, 'node_modules/pa-tesseract.js');
+const realDirname = fs.realpathSync(__dirname);
+const require = createRequire(import.meta.url);
+const resolvePackageDir = (pkgName) =>
+  path.dirname(require.resolve(`${pkgName}/package.json`));
+const toTurbopackRelativeAlias = (absPath) => {
+  const rel = path
+    .relative(realDirname, fs.realpathSync(absPath))
+    .split(path.sep)
+    .join('/');
+  return rel.startsWith('.') ? rel : `./${rel}`;
+};
+const reactPath = resolvePackageDir('react');
+const reactDomPath = resolvePackageDir('react-dom');
+const tanstackReactVirtualPath = resolvePackageDir('@tanstack/react-virtual');
+const antdPath = resolvePackageDir('antd');
+const paTesseractPath = resolvePackageDir('pa-tesseract.js');
 const repoWorkspaceRoot = path.resolve(__dirname, '../..');
 const backendRuntimeWatchIgnoreRoots = [
   'Databases',
@@ -87,6 +105,19 @@ const contentSecurityPolicy = [
   "frame-src 'self' blob: data: https: http:"
 ].join('; ');
 
+const audioMassContentSecurityPolicy = (scriptHash) => [
+  'sandbox allow-scripts',
+  "frame-ancestors 'self'",
+  "default-src 'none'",
+  "script-src 'sha256-" + scriptHash + "'",
+  "style-src 'unsafe-inline'",
+  "connect-src 'none'",
+  "frame-src 'none'",
+  "worker-src 'none'",
+  "form-action 'none'",
+  "base-uri 'none'",
+].join('; ');
+
 const nextConfig = {
   reactStrictMode: true,
   reactCompiler: false,
@@ -101,6 +132,9 @@ const nextConfig = {
   // Support loopback-origin access during local dev, e.g. 127.0.0.1 -> localhost.
   allowedDevOrigins: ['localhost', '127.0.0.1', '[::1]'],
   async headers() {
+    // Safari releases that evaluate 'self' against the opaque frame origin
+    // need the packaged script's exact hash to run it.
+    const { scriptHash } = await readAudioMassRuntime();
     return [
       {
         source: '/:path*',
@@ -132,6 +166,21 @@ const nextConfig = {
             value: 'camera=(), microphone=(self), geolocation=()',
           },
         ],
+      },
+      {
+        source: '/audiomass/v1/index.html',
+        headers: [
+          { key: 'Content-Security-Policy', value: audioMassContentSecurityPolicy(scriptHash) },
+          { key: 'X-Frame-Options', value: 'SAMEORIGIN' },
+          { key: 'Referrer-Policy', value: 'no-referrer' },
+          { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
+        ],
+      },
+      // Mailed links put a token in the /auth page URL: no request the page
+      // makes may carry it in Referer. The last matching rule wins for a key.
+      {
+        source: '/auth/:path*',
+        headers: [{ key: 'Referrer-Policy', value: 'no-referrer' }],
       },
     ];
   },
@@ -183,7 +232,11 @@ const nextConfig = {
   experimental: {
     // Generation already allows 180s on the client. Next's 30s rewrite default
     // otherwise drops valid backend responses before that budget expires.
-    ...(deploymentMode === 'quickstart' ? { proxyTimeout: 180000 } : {}),
+    ...(deploymentMode === 'quickstart' ? {
+      proxyTimeout: 180000,
+      // A complete 68 MiB Buddy archive needs room for multipart metadata.
+      proxyClientMaxBodySize: 69 * 1024 * 1024,
+    } : {}),
     // Isolated UAT runs rebuild from fresh state; avoid multi-GB dev caches.
     ...(liveTierDistDir ? { turbopackFileSystemCacheForDev: false } : {}),
   },
@@ -195,7 +248,11 @@ const nextConfig = {
       '@': '../packages/ui/src',
       '~': '../packages/ui/src',
       '@web': '.',
-      'pa-tesseract.js': './node_modules/pa-tesseract.js',
+      'react': toTurbopackRelativeAlias(reactPath),
+      'react-dom': toTurbopackRelativeAlias(reactDomPath),
+      '@tanstack/react-virtual': toTurbopackRelativeAlias(tanstackReactVirtualPath),
+      'antd': toTurbopackRelativeAlias(antdPath),
+      'pa-tesseract.js': toTurbopackRelativeAlias(paTesseractPath),
       'react-router-dom': './extension/shims/react-router-dom.tsx',
       '@plasmohq/storage': './extension/shims/plasmo-storage.ts',
       '@plasmohq/storage/hook': './extension/shims/plasmo-storage-hook.tsx',
@@ -207,7 +264,7 @@ const nextConfig = {
   outputFileTracingIncludes: {
     '/api/documentation/*': [
       '../../Docs/Published/**/*.{md,mdx}',
-      '../../Docs/User_Documentation/**/*.{md,mdx}',
+      '../extension/docs/User_Documentation/**/*.{md,mdx}',
     ],
   },
   transpilePackages: ['@tldw/ui'],
@@ -217,6 +274,11 @@ const nextConfig = {
     config.resolve.alias['@'] = path.resolve(__dirname, '../packages/ui/src');
     config.resolve.alias['~'] = path.resolve(__dirname, '../packages/ui/src');
     config.resolve.alias['@web'] = path.resolve(__dirname, '.');
+    // Force a single React + TanStack Virtual instance across @tldw/ui and Next.js
+    config.resolve.alias['react'] = reactPath;
+    config.resolve.alias['react-dom'] = reactDomPath;
+    config.resolve.alias['@tanstack/react-virtual'] = tanstackReactVirtualPath;
+    config.resolve.alias['antd'] = antdPath;
     config.resolve.alias['pa-tesseract.js'] = paTesseractPath;
     config.resolve.alias['react-router-dom'] = path.resolve(
       __dirname,

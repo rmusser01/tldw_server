@@ -173,7 +173,7 @@ async def test_get_shared_byok_repo_sanitizes_infrastructure_failure_log(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_touch_shared_last_used_sanitizes_decryption_failure_log(monkeypatch) -> None:
+async def test_validate_shared_key_sanitizes_decryption_failure(monkeypatch) -> None:
     sentinel = "shared-decrypt-failure-sk-secret-/private/shared-credential.json"
     logger_stub = _LoggerStub()
 
@@ -184,15 +184,20 @@ async def test_touch_shared_last_used_sanitizes_decryption_failure_log(monkeypat
     monkeypatch.setattr(service, "decrypt_byok_payload", fail_decrypt)
     monkeypatch.setattr(service, "logger", logger_stub)
 
-    await service.touch_shared_last_used_if_match(
-        _SharedRepo(),
-        scope_type="org",
-        scope_id=42,
-        provider="openai",
-        api_key="sk-test",
-    )
+    async def get_repo():
+        return _SharedRepo()
 
-    assert logger_stub.debugs == ["BYOK: failed to decrypt shared secret"]
+    _allow_byok(monkeypatch)
+    monkeypatch.setattr(service, "get_shared_byok_repo", get_repo)
+    with pytest.raises(HTTPException) as exc_info:
+        await service.test_shared_key(
+            _principal(),
+            SharedProviderKeyTestRequest(scope_type="org", scope_id=42, provider="openai"),
+        )
+
+    assert exc_info.value.status_code == 404
+    assert exc_info.value.detail == "Key not found"
+    assert not logger_stub.debugs
     assert sentinel not in repr(logger_stub.debugs)
     assert "/private/" not in repr(logger_stub.debugs)
 
@@ -724,7 +729,7 @@ async def test_delete_shared_key_sanitizes_backend_failure_log(monkeypatch):
     monkeypatch.setattr(service, "get_shared_byok_repo", get_shared_repo)
 
     await _assert_byok_operation_log_sanitized(
-        lambda: service.delete_shared_key(_principal(), "org", 42, "openai"),
+        lambda: service.delete_shared_key(_principal(), "org", 42, "openai", audit_reason="Retire test key"),
         expected_detail="Failed to delete shared BYOK key",
         expected_log="Failed to delete shared BYOK key",
         raw_marker="shared BYOK delete failed",
@@ -792,8 +797,9 @@ async def test_delete_shared_key_supplies_platform_admin_authorization_context(
     _allow_byok(monkeypatch)
     monkeypatch.setattr(service, "get_shared_byok_repo", get_shared_repo)
 
-    await service.delete_shared_key(_principal(), "org", 42, "openai")
+    await service.delete_shared_key(_principal(), "org", 42, "openai", audit_reason="Retire test key")
 
+    assert captured["audit_reason"] == "Retire test key"
     assert captured["authorization_context"].actor_user_id == 7
     assert (
         captured["authorization_context"].required_authority
@@ -828,6 +834,7 @@ async def test_delete_shared_key_preserves_invalid_actor_as_forbidden(
             "org",
             42,
             "openai",
+            audit_reason="Retire test key",
         )
 
     assert exc_info.value.status_code == 403
@@ -903,7 +910,7 @@ async def test_shared_key_mutations_preserve_bounded_control_failures(
                 api_key="sk-test",
             ),
         ),
-        lambda: service.delete_shared_key(_principal(), "org", 42, "openai"),
+        lambda: service.delete_shared_key(_principal(), "org", 42, "openai", audit_reason="Retire test key"),
     )
     for operation in operations:
         with pytest.raises(HTTPException) as exc_info:

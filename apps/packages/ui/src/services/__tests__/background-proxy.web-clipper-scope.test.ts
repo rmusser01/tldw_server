@@ -187,7 +187,7 @@ describe("captured web clip save through its scoped client and transport", () =>
     expect(boundary.sendMessage).not.toHaveBeenCalled()
   })
 
-  it.each(["GET", "PUT", "PATCH", "DELETE"])(
+  it.each(["GET", "PUT", "PATCH", "DELETE"] as const)(
     "rejects scoped save method %s before dispatch",
     async (method) => {
       expect(
@@ -200,7 +200,7 @@ describe("captured web clip save through its scoped client and transport", () =>
         bgRequest({
           ...requestScopeFields(requestScope),
           path: "/api/v1/web-clipper/save",
-          method: method as never
+          method
         })
       ).rejects.toThrow(/Service Prompt config/)
       expect(boundary.fetch).not.toHaveBeenCalled()
@@ -408,17 +408,27 @@ describe("public article capture through actual scoped direct transport", () => 
     await expect(pending).rejects.toMatchObject({ name: "AbortError" })
   })
 
-  it("dispatches a canonical media version write with the captured principal", async () => {
-    const body = { content: "Edited capture", prompt: "", analysis_content: "" }
+  it.each([
+    ["/api/v1/media/71/versions", { content: "Edited capture", prompt: "", analysis_content: "" }],
+    [
+      "/api/v1/workspaces/ws/sources",
+      {
+        id: "web-clipper:925871f6-30fa-470b-a2c4-2272051f2373",
+        media_id: 71,
+        title: "Story",
+        source_type: "web_clip"
+      }
+    ]
+  ] as const)("dispatches a canonical write to %s with the captured principal", async (path, body) => {
     await bgRequest({
       ...requestScopeFields(options().requestScope),
-      path: "/api/v1/media/71/versions" as never,
+      path,
       method: "POST",
       body
     })
     expect(boundary.fetch).toHaveBeenCalledTimes(1)
     const [url, init] = boundary.fetch.mock.calls[0]
-    expect(String(url)).toBe("https://clips.example/api/v1/media/71/versions")
+    expect(String(url)).toBe(`https://clips.example${path}`)
     expect(init.method).toBe("POST")
     expect(new Headers(init.headers).get("X-TLDW-Expected-User-ID")).toBe("7")
     expect(new Headers(init.headers).get("Authorization")).toBe(`Bearer ${config().accessToken}`)
@@ -434,7 +444,8 @@ describe("public article capture through actual scoped direct transport", () => 
     ["/api/v1/media/71/versions/-1", "GET"],
     ["/api/v1/media/71/versions/advanced", "GET"],
     ["/api/v1/media/71/versions/7/metadata", "GET"],
-    ["/api/v1/workspaces/ws/sources", "POST"],
+    ["/api/v1/workspaces/ws/sources", "DELETE"],
+    ["/api/v1/workspaces/ws/sources", "PUT"],
     ["/api/v1/workspaces/ws/sources/src/preview", "PUT"],
     ["/api/v1/workspaces/ws/sources/src", "GET"],
     ["/api/v1/workspaces/ws/sources/status", "GET"],
@@ -447,14 +458,14 @@ describe("public article capture through actual scoped direct transport", () => 
     ["/api/v1/web-clipper/clip/enrichments", "GET"],
     ["/api/v1/web-clipper/clip", "DELETE"],
     ["https://clips.example/api/v1/media/ingest-web-content", "POST"]
-  ])(
+  ] as const)(
     "rejects unsupported capture route %s %s before dispatch",
     async (path, method) => {
       await expect(
         bgRequest({
           ...requestScopeFields(options().requestScope),
-          path: path as never,
-          method: method as never
+          path,
+          method
         })
       ).rejects.toThrow(/Service Prompt config/)
       expect(boundary.fetch).not.toHaveBeenCalled()
@@ -469,11 +480,11 @@ describe("public article capture through actual scoped direct transport", () => 
         `/api/v1/workspaces/${control}../sources`,
         `/api/v1/web-clipper/${control}..`,
         `/api/v1/workspaces/ws/sources/${control}../preview`
-      ]) {
+      ] as const) {
         await expect(
           bgRequest({
             ...requestScopeFields(options().requestScope),
-            path: path as never,
+            path,
             method: "GET"
           })
         ).rejects.toThrow(/Service Prompt config/)
@@ -574,7 +585,7 @@ describe("saved source views through scoped client transport", () => {
     ["POST", "/api/v1/workspaces/ws/source-views%2fextra"],
     ["POST", "/api/v1/workspaces/ws/source-views\n"],
     ["POST", "/api/v1/workspaces/ws/source-views\t"]
-  ])(
+  ] as const)(
     "denies raw scoped %s %s before either transport",
     async (method, path) => {
       for (const runtimeId of [null, "extension-fixture"]) {

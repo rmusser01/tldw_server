@@ -85,6 +85,7 @@ Goal: Provide a configurable, privacy-respecting content monitoring feature that
 - Rules: use `rule_id` when provided; otherwise compute a stable `rule_id` hash from `(pattern, category, severity, note, tags)` to prevent duplicates on reload.
 - Managed scope: reload only touches watchlists with `managed_by=config` unless a request flag opts in to unmanaged items.
 - Optional flags (request body or query): `delete_missing=true` (delete config-managed watchlists absent from config), `disable_missing=true` (set `enabled=false` instead of deleting). Flags are mutually exclusive.
+- A reload commits the validated configuration, replacement rules and requested removals together. An explicitly empty list can prune all eligible watchlists. A malformed configuration returns HTTP 400. An unavailable pruning source or failed database operation returns HTTP 500 and the previous definitions remain active. Startup can use the stored definitions when the optional seed fails.
 
 ## Integration (Phase 1)
 At moderation/processing sites in endpoints, MonitoringService is called for:

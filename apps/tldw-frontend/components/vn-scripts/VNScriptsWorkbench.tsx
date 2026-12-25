@@ -3,6 +3,7 @@ import { Badge } from '@web/components/ui/Badge';
 import { Button } from '@web/components/ui/Button';
 import { Input } from '@web/components/ui/Input';
 import JsonEditor from '@web/components/ui/JsonEditor';
+import { useVNScriptPages, type CatalogContinuation } from './useVNScriptPages';
 import { apiClient } from '@web/lib/api';
 import {
   applyVNScriptSnippet,
@@ -329,13 +330,36 @@ function GraphSummary({
   );
 }
 
+function CatalogPageButton({ list, continuation, onClick }: {
+  list: 'scripts' | 'versions';
+  continuation: CatalogContinuation | null;
+  onClick: () => void;
+}) {
+  if (!continuation) return null;
+  const failed = continuation.status === 'failed';
+  return (
+    <div className="mt-2 space-y-1">
+      {failed && <p role="alert" className="text-sm text-danger">Could not load more {list}.</p>}
+      <Button type="button" size="sm" variant="secondary" loading={continuation.status === 'loading'} onClick={onClick}>
+        {failed ? `Retry loading ${list}` : `Load more ${list}`}
+      </Button>
+    </div>
+  );
+}
+
 export default function VNScriptsWorkbench() {
-  const [scripts, setScripts] = useState<VNScriptResponse[]>([]);
+  const {
+    items: scripts, setItems: setScripts, beginFirstPage: beginScripts,
+    continuation: scriptPage, loadMore: loadMoreScripts,
+  } = useVNScriptPages<VNScriptResponse>();
   const [templates, setTemplates] = useState<VNScriptTemplateSummary[]>([]);
   const [selectedScript, setSelectedScript] = useState<VNScriptResponse | null>(null);
   const [draft, setDraft] = useState<VNScriptDraftResponse | null>(null);
   const [draftText, setDraftText] = useState('{}');
-  const [versions, setVersions] = useState<VNScriptVersionResponse[]>([]);
+  const {
+    items: versions, setItems: setVersions, beginFirstPage: beginVersions,
+    continuation: versionPage, loadMore: loadMoreVersions,
+  } = useVNScriptPages<VNScriptVersionResponse>();
   const [validation, setValidation] = useState<VNScriptValidationResponse | null>(null);
   const [diagnostics, setDiagnostics] = useState<VNScriptDiagnosticsResponse | null>(null);
   const [manifestSnapshots, setManifestSnapshots] = useState<Record<number, unknown>>({});
@@ -490,11 +514,14 @@ export default function VNScriptsWorkbench() {
   }, [templates]);
 
   const refreshVersions = useCallback(async (scriptId: number) => {
-    const nextVersions = await listVNScriptVersions(scriptId);
-    if (selectedScriptIdRef.current === scriptId) {
-      setVersions(nextVersions.items ?? []);
+    if (selectedScriptIdRef.current !== scriptId) return;
+    const request = beginVersions();
+    try {
+      request.receive(await listVNScriptVersions(scriptId));
+    } catch (refreshError) {
+      if (request.isCurrent()) throw refreshError;
     }
-  }, []);
+  }, [beginVersions]);
 
   useEffect(() => {
     let cancelled = false;
@@ -554,15 +581,15 @@ export default function VNScriptsWorkbench() {
   useEffect(() => {
     let cancelled = false;
 
+    const request = beginScripts();
     async function loadScripts() {
       setIsLoadingScripts(true);
       setError(null);
       try {
         const response = await listVNScripts({ limit: 25, offset: 0 });
         if (cancelled) return;
-        const nextScripts = response.items ?? [];
-        setScripts(nextScripts);
-        setSelectedScript(nextScripts[0] ?? null);
+        request.receive(response);
+        setSelectedScript(response.items?.[0] ?? null);
       } catch (loadError) {
         if (!cancelled) setError(errorMessage(loadError, 'Failed to load VN scripts'));
       } finally {
@@ -574,9 +601,10 @@ export default function VNScriptsWorkbench() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [beginScripts]);
 
   useEffect(() => {
+    const request = beginVersions();
     if (!selectedScript) {
       setDraft(null);
       setDraftText('{}');
@@ -609,9 +637,9 @@ export default function VNScriptsWorkbench() {
         clearGraphState();
         try {
           const nextVersions = await listVNScriptVersions(selectedScript.id);
-          if (!cancelled) setVersions(nextVersions.items ?? []);
+          if (!cancelled) request.receive(nextVersions);
         } catch {
-          if (!cancelled) setVersions([]);
+          if (!cancelled && request.isCurrent()) setVersions([]);
         }
         return;
       }
@@ -635,7 +663,7 @@ export default function VNScriptsWorkbench() {
         if (cancelled) return;
         setDraft(nextDraft);
         setDraftText(formatJson(nextDraft.draft));
-        setVersions(nextVersions.items ?? []);
+        request.receive(nextVersions);
       } catch (loadError) {
         if (!cancelled) {
           setDraft(null);
@@ -650,7 +678,7 @@ export default function VNScriptsWorkbench() {
     return () => {
       cancelled = true;
     };
-  }, [selectedScript]);
+  }, [selectedScript, beginVersions, setVersions]);
 
   const parseDraftText = useCallback((): Record<string, unknown> | null => {
     try {
@@ -883,6 +911,8 @@ export default function VNScriptsWorkbench() {
     primaryAssetPackId,
     selectedTemplate,
     selectedTemplateId,
+    setScripts,
+    setVersions,
     title,
   ]);
 
@@ -1069,7 +1099,7 @@ export default function VNScriptsWorkbench() {
     } finally {
       setIsPublishing(false);
     }
-  }, [draft, publishLabel, refreshVersions, selectedScript]);
+  }, [draft, publishLabel, refreshVersions, selectedScript, setVersions]);
 
   const handleManifestSnapshot = useCallback(async (version: VNScriptVersionResponse) => {
     if (!selectedScript) return;
@@ -1165,6 +1195,7 @@ export default function VNScriptsWorkbench() {
                   </button>
                 ))}
               </div>
+              <CatalogPageButton list="scripts" continuation={scriptPage} onClick={() => void loadMoreScripts(listVNScripts)} />
             </section>
 
             <form onSubmit={handleCreateScript} className="rounded-md border border-border bg-surface p-3">
@@ -1693,6 +1724,10 @@ export default function VNScriptsWorkbench() {
                   </article>
                 ))}
               </div>
+              {selectedScript && (
+                <CatalogPageButton list="versions" continuation={versionPage}
+                  onClick={() => void loadMoreVersions((query) => listVNScriptVersions(selectedScript.id, query))} />
+              )}
             </section>
           </aside>
         </div>

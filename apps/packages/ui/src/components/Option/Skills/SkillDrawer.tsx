@@ -1,7 +1,6 @@
 import React from "react"
 import { useMutation } from "@tanstack/react-query"
 import {
-  Alert,
   Button,
   Collapse,
   Drawer,
@@ -16,6 +15,7 @@ import {
 import type { RadioChangeEvent } from "antd"
 import { useTranslation } from "react-i18next"
 import { Plus, Trash2 } from "lucide-react"
+import { Alert } from "@/components/ui/primitives/Alert"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import { useAntdNotification } from "@/hooks/useAntdNotification"
 import { sanitizeServerErrorMessage } from "@/utils/server-error-message"
@@ -742,38 +742,54 @@ export const SkillDrawer: React.FC<SkillDrawerProps> = ({
       {recoveredDraft && (
         <Alert
           className="mb-4"
-          type="info"
-          showIcon
-          title={t("option:skills.draftRecovered", {
-            defaultValue: "Recovered your unsaved draft from this session."
-          })}
-          action={(
-            <Button size="small" onClick={discardRecoveredDraft}>
-              {t("option:skills.discardRecovered", { defaultValue: "Discard recovered draft" })}
-            </Button>
+          variant="info"
+          role="status"
+          aria-live="off"
+          title={(
+            <span role="alert" className="text-text">
+              {t("option:skills.draftRecovered", {
+                defaultValue: "Recovered your unsaved draft from this session."
+              })}
+            </span>
           )}
+          action={{
+            label: t("option:skills.discardRecovered", { defaultValue: "Discard recovered draft" }),
+            onClick: discardRecoveredDraft,
+            variant: "outline"
+          }}
         />
       )}
 
       {hasVersionConflict && (
         <Alert
           className="mb-4"
-          type="warning"
-          showIcon
-          title={t("option:skills.versionConflict", {
-            defaultValue:
-              "This skill changed elsewhere. Review the latest version before choosing whether to overwrite it."
-          })}
-          action={(
-            <Button
-              size="small"
-              loading={reloadVersionMutation.isPending}
-              onClick={() => reloadVersionMutation.mutate()}
-            >
-              {t("option:skills.reviewLatest", { defaultValue: "Review latest" })}
-            </Button>
+          variant="warning"
+          role="status"
+          aria-live="off"
+          title={(
+            <span role="alert" className="text-text">
+              {t("option:skills.versionConflict", {
+                defaultValue:
+                  "This skill changed elsewhere. Review the latest version before choosing whether to overwrite it."
+              })}
+            </span>
           )}
-        />
+        >
+          {/* Keep an AntD Button instead of Alert's action prop (Common/Button sets disabled while loading, which drops keyboard focus). */}
+          <Button
+            size="small"
+            className="min-h-7"
+            aria-busy={reloadVersionMutation.isPending}
+            loading={reloadVersionMutation.isPending}
+            onClick={() => {
+              if (!reloadVersionMutation.isPending) {
+                reloadVersionMutation.mutate()
+              }
+            }}
+          >
+            {t("option:skills.reviewLatest", { defaultValue: "Review latest" })}
+          </Button>
+        </Alert>
       )}
 
       <Segmented<AuthoringMode>

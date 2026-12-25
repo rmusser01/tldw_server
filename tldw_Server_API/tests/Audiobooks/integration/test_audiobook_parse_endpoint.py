@@ -27,6 +27,53 @@ SAMPLE_EPUB_PATH = TEST_MEDIA_DIR / "sample.epub"
 SAMPLE_PDF_PATH = TEST_MEDIA_DIR / "sample.pdf"
 
 
+@pytest.mark.parametrize("limit", [2, 3, 4, None])
+def test_tagged_preview_has_only_markers_with_visible_narration(client_user_only, limit):
+    raw = (
+        "[[chapter:id=intro]]\n[[voice=first]]\n[[speed=1.5]]\n[[ts=0:00:01.1]]\n"
+        "[[speed=nope]]\n雪🙂\n"
+        "[[chapter:id=second]]\n[[voice=later]]\n[[speed=2]]\n[[ts=0:00:03.23]]\n"
+        "[[speed=later-invalid]]\nФин."
+    )
+    payload = {"source": {"input_type": "txt", "raw_text": raw}}
+    if limit is not None:
+        payload["max_chars"] = limit
+    response = _post_parse(client_user_only, payload)
+    assert response.status_code == 200
+    data = response.json()
+    expected_text = "雪🙂\nФин."[:limit]
+    assert data["normalized_text"] == expected_text
+    offsets = [0, 3] if len(expected_text) > 3 else [0]
+    markers = data["metadata"]["tag_markers"]
+    for key in ("chapter_markers", "voice_markers", "speed_markers", "ts_markers"):
+        assert [marker["offset"] for marker in markers[key]] == offsets
+    assert markers["warnings"] == ["invalid_speed:nope", "invalid_speed:later-invalid"][:len(offsets)]
+    assert [ch["start_offset"] for ch in data["chapters"]] == offsets
+    assert [ch["end_offset"] for ch in data["chapters"]] == [*offsets[1:], len(expected_text)]
+
+
+def test_tag_after_preview_does_not_suppress_visible_chapter_detection(client_user_only):
+    raw = "Chapter 1\nVisible.\n[[chapter:id=later]]\nHidden."
+    payload = {"source": {"input_type": "txt", "raw_text": raw}, "max_chars": len("Chapter 1\nVisible.\n")}
+    response = _post_parse(client_user_only, payload)
+    assert response.status_code == 200
+    data = response.json()
+    assert data["chapters"][0]["title"] == "Chapter 1"
+    assert "tag_markers" not in data["metadata"]
+
+
+def test_clipped_chapter_keeps_its_full_source_id(client_user_only):
+    raw = "[[chapter:title=Opening]]\nA\n[[chapter:id=ch_001]]\nB"
+    payload = {"source": {"input_type": "txt", "raw_text": raw}}
+    full = _post_parse(client_user_only, payload)
+    preview = _post_parse(client_user_only, {**payload, "max_chars": 1})
+    assert full.status_code == preview.status_code == 200
+    chapter, = preview.json()["chapters"]
+    assert chapter["chapter_id"] == full.json()["chapters"][0]["chapter_id"]
+    assert chapter["end_offset"] == 1
+
+
+
 def _post_parse(client, payload):
     return client.post("/api/v1/audiobooks/parse", json=payload)
 

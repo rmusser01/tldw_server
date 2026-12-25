@@ -1,4 +1,6 @@
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from tldw_Server_API.app.core.Audiobooks.tag_parser import (
     ChapterMarker,
@@ -92,6 +94,46 @@ def test_generated_chapter_collision_warnings_do_not_cascade_from_generated_ids(
 
     assert [chapter.chapter_id for chapter in chapters] == ["ch_002", "ch_003", "ch_004", "ch_005"]
     assert warnings == ["generated_chapter_id_collision:ch_002"]
+
+
+def test_future_explicit_ids_survive_generated_and_duplicate_chapters():
+    text = "ABCDEF"
+    markers = [
+        ChapterMarker(offset=i, chapter_id=value, title=None)
+        for i, value in enumerate([None, "ch_001", "part", "part", "part_2", "part_3"])
+    ]
+    warnings = []
+    chapters = build_chapters_from_markers(text, markers, warnings=warnings)
+    assert [c.chapter_id for c in chapters] == ["ch_002", "ch_001", "part", "part_4", "part_2", "part_3"]
+    assert [text[c.start_offset:c.end_offset] for c in chapters] == list(text)
+    assert warnings == ["generated_chapter_id_collision:ch_001", "duplicate_chapter_id:part"]
+
+
+@given(st.lists(
+    st.sampled_from([None, "ch_001", "ch_002", "part", "part_2", "x" * 64, "x" * 62 + "_2"]),
+    min_size=1,
+    max_size=32,
+))
+def test_allocated_ids_preserve_explicit_names_ranges_and_tag_length(source_ids):
+    markers = [ChapterMarker(i, chapter_id, None) for i, chapter_id in enumerate(source_ids)]
+    text = "x" * len(markers)
+    chapters = build_chapters_from_markers(text, markers)
+    ids = [chapter.chapter_id for chapter in chapters]
+    assert len(set(ids)) == len(markers)
+    for i, chapter in enumerate(chapters):
+        assert (chapter.start_offset, chapter.end_offset) == (i, i + 1)
+        assert len(chapter.chapter_id) <= 64
+        if source_ids[i] is not None and source_ids.index(source_ids[i]) == i:
+            assert chapter.chapter_id == source_ids[i]
+
+
+def test_generated_collisions_with_later_ids_are_reported_once():
+    source_ids = [None, None, None, "ch_001", "ch_002", "ch_003"]
+    markers = [ChapterMarker(i, chapter_id, None) for i, chapter_id in enumerate(source_ids)]
+    warnings = []
+    chapters = build_chapters_from_markers("abcdef", markers, warnings=warnings)
+    assert [c.chapter_id for c in chapters] == ["ch_004", "ch_005", "ch_006", *source_ids[3:]]
+    assert warnings == [f"generated_chapter_id_collision:{c}" for c in source_ids[3:]]
 
 
 def test_parse_tagged_text_rejects_invalid_speed_markers():

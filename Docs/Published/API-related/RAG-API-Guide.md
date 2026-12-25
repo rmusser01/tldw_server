@@ -56,6 +56,19 @@ Content-Type: application/json
 - `GET /regression/check`
 - `POST /regression/check`
 
+## Implicit feedback
+
+When enabled, `POST /feedback/implicit` returns `{"ok": true}` after the per-user
+personalization update is saved. When disabled, the response also includes
+`"disabled": true` and no event is saved. Optional analytics runs independently.
+
+HTTP 503 means the event could not be saved. Wait for the `Retry-After`
+interval before retrying. Persistent failures can indicate an unreadable or
+malformed `rag_personalization.json`. The service leaves damaged history in
+place so an operator can restore it from a backup. Each user keeps the most
+recent 200 events with up to 50 chunk IDs and 50 impression IDs per event.
+Aggregate counts and document preferences outlive that window.
+
 ## Core Request Options
 
 `POST /search` accepts `UnifiedRAGRequest`.
@@ -113,6 +126,42 @@ curl -X POST http://localhost:8000/api/v1/rag/search \
   }'
 ```
 
+### Saved conversation citations
+
+`GET /api/v1/chat/conversations/{conversation_id}/citations` returns the saved
+bibliography for the entire active conversation. The response includes
+`conversation_id`, `citations` and `total_count`. Each document keeps its
+first recorded fields, `first_cited_at` and the ordered list of distinct
+`message_ids` that cited it. Deleted messages are excluded.
+
+An empty bibliography has a count of zero. A missing or deleted conversation
+returns HTTP 404. A failed citation read returns HTTP 500 so clients can retry
+without replacing a previously saved bibliography with an empty one.
+
+### Evidence and OCR confidence
+
+With `require_hard_citations`, the service reports the number of supported
+answer sentences and their share of the examined sentences in
+`metadata.hard_citations`. Each citation identifies a returned document and a
+half-open character range. Slicing its content from `start` to `end` gives the
+exact evidence. Numeric citation annotations such as `[1]` and `[1][3]` at a
+sentence boundary are excluded from the source-text match. A standalone
+annotation does not count as a sentence. A verified claim can cite a
+paraphrase's source passage when the verifier identifies that passage. The standard pipeline checks the final
+candidate after any answer repair. A contrary or neutral source cannot
+supply supporting evidence. Quotes require a complete literal match.
+
+For answers over 10,000 characters, the service examines the head and tail and
+sets `truncated` to true. When coverage is incomplete or text was omitted, `low_confidence_behavior="ask"` appends a request
+for clarification. The `decline` setting replaces the answer with an
+insufficient-evidence message.
+
+`ocr_confidence_threshold` filters documents before generation. The first
+finite numeric score from `metadata.ocr_confidence` or the legacy
+`metadata.ocr.confidence` is compared with the threshold. Zero is a valid
+score. Scores equal to the threshold and documents with unknown confidence
+remain eligible.
+
 ## Agentic Strategy
 
 Agentic mode is selected through the unified search route.
@@ -131,7 +180,18 @@ curl -X POST http://localhost:8000/api/v1/rag/search \
   }'
 ```
 
+When all selected sources complete successfully and find no matches, agentic search returns HTTP 200 with empty document and citation lists and `generated_answer: null`. If retrieval fails and leaves no usable evidence, `POST /search` returns HTTP 503 with `detail.error_code` set to `document_retrieval_failed`. If another selected source supplies evidence, the response keeps those documents and identifies failed sources in `metadata.source_status`.
+
 ## Streaming Answers
+
+With `strict_extractive`, the server selects sentences directly from the retrieved
+sources. With `require_hard_citations`, it checks the entire answer against the
+returned sources before sending any answer text. A verified answer arrives as
+a `hard_citations` event with sentence offsets followed by one `delta`. Missing
+evidence, incomplete coverage or an answer longer than the 10,000-character
+verification window produces a terminal `insufficient_evidence` error without
+answer text. Retrieval and provider failures can also end the stream with an
+error. Respect `allow_non_stream_fallback` before retrying.
 
 `POST /search/stream` streams NDJSON and requires `enable_generation: true`.
 
@@ -274,6 +334,10 @@ curl http://localhost:8000/api/v1/rag/cache/stats \
   "citations": []
 }
 ```
+
+With `enable_research_loop`, read `metadata.research.terminal_reason` to see why planning stopped. A planner decision to finish returns `done`. Reaching the configured step limit returns `iteration_limit`. Both set `completed` to true. A provider error, timeout, empty reply, invalid decision or moderation refusal sets `completed` to false and returns `provider_unavailable`, `planner_timeout`, `empty_response`, `invalid_response` or `llm_policy_refused` respectively. Earlier successful steps keep their evidence. When research progress is enabled, the final `research_complete` event carries the same status and completed step count.
+
+Image and video searches use the research planner’s selected provider and model to reformulate queries. Repeating the same media search within a run reuses its results.
 
 ## Client Tips
 

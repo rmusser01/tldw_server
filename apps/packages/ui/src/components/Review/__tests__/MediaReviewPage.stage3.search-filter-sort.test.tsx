@@ -640,4 +640,39 @@ describe("MediaReviewPage stage3 search/filter/sort", () => {
       ).not.toBeInTheDocument()
     })
   })
+
+  it("preserves initialFilters passed from Inspector when entering Compare mode", async () => {
+    render(
+      <MediaReviewPage
+        initialFilters={{
+          query: "alpha",
+          types: ["pdf"],
+          keywordTokens: ["ml"],
+          excludeKeywordTokens: ["draft"],
+          sortBy: "title_asc",
+          dateRange: { startDate: "2026-01-01", endDate: "2026-01-31" },
+          collectionId: 9
+        }}
+      />
+    )
+
+    await waitFor(() => {
+      expect(mocks.searchBodies.length).toBeGreaterThan(0)
+    })
+
+    expect(screen.getByLabelText(/search media/i)).toHaveValue("alpha")
+    const lastBody = mocks.searchBodies[mocks.searchBodies.length - 1]
+    expect(lastBody).toMatchObject({
+      query: "alpha",
+      media_types: ["pdf"],
+      must_have: ["ml"],
+      must_not_have: ["draft"],
+      sort_by: "title_asc",
+      collection_id: 9,
+      date_range: {
+        start: "2026-01-01",
+        end: "2026-01-31"
+      }
+    })
+  })
 })

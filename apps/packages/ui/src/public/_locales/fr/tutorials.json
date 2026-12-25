@@ -1,0 +1,692 @@
+{
+  "controls_back": {
+    "message": "Retour"
+  },
+  "controls_close": {
+    "message": "Fermer"
+  },
+  "controls_finish": {
+    "message": "Terminer"
+  },
+  "controls_next": {
+    "message": "Suivant"
+  },
+  "controls_skip": {
+    "message": "Passer la visite"
+  },
+  "controls_open": {
+    "message": "Ouvrir la boîte de dialogue"
+  },
+  "status_completed": {
+    "message": "Terminé"
+  },
+  "status_inProgress": {
+    "message": "En cours"
+  },
+  "status_notStarted": {
+    "message": "Non commencé"
+  },
+  "actions_start": {
+    "message": "Commencer"
+  },
+  "actions_replay": {
+    "message": "Revoir"
+  },
+  "actions_locked": {
+    "message": "Verrouillé"
+  },
+  "actions_resetProgress": {
+    "message": "Réinitialiser la progression"
+  },
+  "actions_resetProgressConfirm": {
+    "message": "Cette action effacera l’état d’achèvement de tous les tutoriels. Les invitations de première visite s’afficheront à nouveau."
+  },
+  "steps": {
+    "message": "{count, plural, one {# étape} other {# étapes}}"
+  },
+  "empty_noTutorials": {
+    "message": "Aucun tutoriel disponible pour cette page."
+  },
+  "empty_noTutorialsDescription": {
+    "message": "Les tutoriels apparaîtront ici lorsque vous accéderez à des pages proposant des visites guidées."
+  },
+  "prompt_title": {
+    "message": "Nouveau sur cette page ?"
+  },
+  "prompt_description": {
+    "message": "Faites une visite rapide pour découvrir les fonctionnalités clés."
+  },
+  "prompt_dismiss": {
+    "message": "Pas maintenant"
+  },
+  "prompt_startTour": {
+    "message": "Commencer la visite"
+  },
+  "playground_basics_label": {
+    "message": "Bases du chat"
+  },
+  "playground_basics_description": {
+    "message": "Apprenez à sélectionner des modèles et à envoyer votre premier message"
+  },
+  "playground_basics_modelTitle": {
+    "message": "Choisir un modèle"
+  },
+  "playground_basics_modelContent": {
+    "message": "Sélectionnez un modèle d’IA avec lequel discuter. Les modèles ont des capacités différentes : repérez des étiquettes comme « Vision » ou « Rapide ». Marquez vos favoris d’une étoile pour y accéder rapidement."
+  },
+  "playground_basics_inputTitle": {
+    "message": "Démarrer une conversation"
+  },
+  "playground_basics_inputContent": {
+    "message": "Saisissez votre message ici et appuyez sur Entrée pour l’envoyer. Vous pouvez poser des questions, demander de l’aide pour des tâches ou simplement discuter."
+  },
+  "playground_basics_slashTitle": {
+    "message": "Commandes slash"
+  },
+  "playground_basics_slashContent": {
+    "message": "Tapez / pour voir les commandes disponibles. Essayez /search pour trouver du contenu dans votre base de connaissances, ou /web pour effectuer une recherche sur Internet."
+  },
+  "playground_basics_promptTitle": {
+    "message": "Prompts système"
+  },
+  "playground_basics_promptContent": {
+    "message": "Sélectionnez un prompt système pour orienter les réponses de l’IA. Vous pouvez créer des prompts personnalisés dans l’espace de travail Prompts."
+  },
+  "playground_basics_newChatTitle": {
+    "message": "Repartir de zéro"
+  },
+  "playground_basics_newChatContent": {
+    "message": "Cliquez ici pour démarrer une nouvelle conversation. Vos chats précédents sont enregistrés dans la barre latérale pour un accès facile."
+  },
+  "playground_basics_customizeTitle": {
+    "message": "Personnaliser les réponses"
+  },
+  "playground_basics_customizeContent": {
+    "message": "Un prompt système oriente la façon dont l’assistant répond. Utilisez les options de personnalisation du chat pour en choisir un ou ajuster la réponse ; créez des prompts réutilisables dans l’espace de travail Prompts."
+  },
+  "playground_basics_newChatContentV2": {
+    "message": "Démarrez une nouvelle conversation depuis la barre latérale ou avec le raccourci « Nouveau chat » indiqué dans l’aide clavier. Les conversations enregistrées peuvent être rouvertes avec « Trouver des conversations ». Une conversation temporaire demande confirmation avant d’être supprimée."
+  },
+  "playground_tools_label": {
+    "message": "Outils et pièces jointes"
+  },
+  "playground_tools_description": {
+    "message": "Découvrez Recherche et contexte, l’envoi de fichiers et les outils avancés"
+  },
+  "playground_tools_toolsButtonTitle": {
+    "message": "Outils et pièces jointes"
+  },
+  "playground_tools_toolsButtonContent": {
+    "message": "Ouvrez Recherche et contexte, envoyez des fichiers, configurez les outils MCP et accédez à d’autres fonctionnalités avancées ici."
+  },
+  "playground_tools_knowledgeTitle": {
+    "message": "Recherche et contexte"
+  },
+  "playground_tools_knowledgeContent": {
+    "message": "Recherchez dans vos documents, notes et médias, puis ajoutez ce que vous trouvez au chat comme contexte. Idéal pour la recherche et la vérification des faits."
+  },
+  "playground_tools_webSearchTitle": {
+    "message": "Recherche web"
+  },
+  "playground_tools_webSearchContent": {
+    "message": "Activez la recherche web pour permettre à l’IA de chercher des informations à jour sur Internet. Parfait pour l’actualité récente ou les sujets absents de votre base de connaissances."
+  },
+  "playground_tools_uploadTitle": {
+    "message": "Joindre des fichiers"
+  },
+  "playground_tools_uploadContent": {
+    "message": "Envoyez des images ou des documents pour en discuter avec l’IA. Les modèles dotés de vision peuvent analyser directement les images."
+  },
+  "playground_tools_ingestTitle": {
+    "message": "Ingestion rapide"
+  },
+  "playground_tools_ingestContent": {
+    "message": "Utilisez l’ingestion rapide pour ajouter des pages web, des PDF ou d’autres contenus à votre base de connaissances afin de les consulter plus tard."
+  },
+  "playground_tools_mcpTitle": {
+    "message": "Outils MCP"
+  },
+  "playground_tools_mcpContent": {
+    "message": "Les outils MCP (Model Context Protocol) permettent à l’IA d’interagir avec des services externes et d’exécuter des actions en votre nom."
+  },
+  "playground_voice_label": {
+    "message": "Chat vocal"
+  },
+  "playground_voice_description": {
+    "message": "Apprenez à utiliser la saisie vocale et à avoir des conversations parlées"
+  },
+  "playground_voice_voiceChatTitle": {
+    "message": "Chat vocal"
+  },
+  "playground_voice_voiceChatContent": {
+    "message": "Démarrez une conversation vocale mains libres. Parlez naturellement et écoutez les réponses de l’IA à voix haute."
+  },
+  "playground_voice_dictationTitle": {
+    "message": "Dictée"
+  },
+  "playground_voice_dictationContent": {
+    "message": "Utilisez la dictée pour énoncer vos messages au lieu de les taper. Idéal pour les saisies longues ou lorsque vous avez les mains occupées."
+  },
+  "playground_voice_ttsTitle": {
+    "message": "Synthèse vocale"
+  },
+  "playground_voice_ttsContent": {
+    "message": "Cliquez sur une réponse de l’IA pour la faire lire à voix haute. Personnalisez la voix et la vitesse dans les Paramètres."
+  },
+  "playground_voice_settingsTitle": {
+    "message": "Paramètres vocaux"
+  },
+  "playground_voice_settingsContent": {
+    "message": "Configurez les paramètres du chat vocal, notamment le modèle de voix, le délai d’envoi automatique et les phrases de déclenchement."
+  },
+  "researchWorkspace_basics_label": {
+    "message": "Bases de l’espace de recherche"
+  },
+  "researchWorkspace_basics_description": {
+    "message": "Découvrez le fonctionnement de l’espace à trois volets : sources, chat et productions du studio"
+  },
+  "researchWorkspace_basics_headerTitle": {
+    "message": "En-tête de l’espace de travail"
+  },
+  "researchWorkspace_basics_headerContent": {
+    "message": "Utilisez l’en-tête pour renommer, changer, importer et gérer les espaces de travail tout en suivant l’état du système."
+  },
+  "researchWorkspace_basics_sourcesTitle": {
+    "message": "Volet Sources"
+  },
+  "researchWorkspace_basics_sourcesContent": {
+    "message": "Ajoutez et sélectionnez des sources ici. L’ensemble de sources sélectionné détermine ce qu’utilisent le chat et le studio."
+  },
+  "researchWorkspace_basics_chatTitle": {
+    "message": "Espace de chat"
+  },
+  "researchWorkspace_basics_chatContent": {
+    "message": "Posez des questions sur les sources sélectionnées et examinez les réponses étayées avant de générer des productions."
+  },
+  "researchWorkspace_basics_studioTitle": {
+    "message": "Productions du studio"
+  },
+  "researchWorkspace_basics_studioContent": {
+    "message": "Transformez le contexte des sources en résumés, rapports, quiz, cartes mémoire et autres artefacts."
+  },
+  "researchWorkspace_basics_switcherTitle": {
+    "message": "Sélecteur d’espace de travail"
+  },
+  "researchWorkspace_basics_switcherContent": {
+    "message": "Ouvrez le sélecteur d’espace de travail pour passer d’un espace enregistré à l’autre et poursuivre différents projets."
+  },
+  "media_basics_label": {
+    "message": "Bases des médias"
+  },
+  "media_basics_description": {
+    "message": "Ouvrez un élément enregistré et examinez son contenu."
+  },
+  "media_basics_searchTitle": {
+    "message": "Rechercher des médias"
+  },
+  "media_basics_searchContent": {
+    "message": "Commencez par saisir une requête ici pour trouver des éléments par titre ou par contenu."
+  },
+  "media_basics_filtersTitle": {
+    "message": "Filtrer et cibler"
+  },
+  "media_basics_filtersContent": {
+    "message": "Affinez par types de médias, métadonnées, mots-clés et filtres de collection avant de lancer une recherche."
+  },
+  "media_basics_submitTitle": {
+    "message": "Lancer la recherche"
+  },
+  "media_basics_submitContent": {
+    "message": "Envoyez votre requête après avoir ajusté les filtres pour actualiser les résultats."
+  },
+  "media_basics_resultsTitle": {
+    "message": "Liste des résultats"
+  },
+  "media_basics_resultsContent": {
+    "message": "Sélectionnez un élément pour l’examiner. Si cette liste est vide, ajoutez un fichier ou une URL avec « Ajouter un média »."
+  },
+  "media_basics_viewerTitle": {
+    "message": "Visionneuse de contenu"
+  },
+  "media_basics_viewerContent": {
+    "message": "Examinez le contenu sélectionné, ses métadonnées et ses détails de navigation dans le volet principal de la visionneuse."
+  },
+  "media_basics_toolsTitle": {
+    "message": "Outils de la bibliothèque"
+  },
+  "media_basics_toolsContent": {
+    "message": "Ouvrez les outils de la bibliothèque pour suivre les tâches d’ingestion et consulter les statistiques de stockage et d’utilisation."
+  },
+  "knowledge_basics_label": {
+    "message": "Bases des connaissances"
+  },
+  "knowledge_basics_description": {
+    "message": "Recherchez dans vos sources indexées et examinez des réponses étayées avec citations"
+  },
+  "knowledge_basics_searchTitle": {
+    "message": "Poser une question"
+  },
+  "knowledge_basics_searchContent": {
+    "message": "Posez une question à laquelle vos sources enregistrées peuvent répondre, par exemple « Quelles décisions ont été prises lors de la dernière réunion ? »"
+  },
+  "knowledge_basics_sourcesTitle": {
+    "message": "Choisir les sources"
+  },
+  "knowledge_basics_sourcesContent": {
+    "message": "Sélectionnez les groupes de sources à interroger pour que les réponses restent centrées sur ce qui vous intéresse."
+  },
+  "knowledge_basics_contextTitle": {
+    "message": "Barre de contexte de recherche"
+  },
+  "knowledge_basics_contextContent": {
+    "message": "Ajustez le préréglage de récupération et les options de contexte avant de lancer votre recherche."
+  },
+  "knowledge_basics_historyTitle": {
+    "message": "Historique et reprise"
+  },
+  "knowledge_basics_historyContent": {
+    "message": "Réutilisez les fils et requêtes précédents de l’historique pour reprendre rapidement vos recherches."
+  },
+  "knowledge_basics_resultsTitle": {
+    "message": "Espace des résultats"
+  },
+  "knowledge_basics_resultsContent": {
+    "message": "Examinez la réponse, les sources citées et les éléments probants une fois la recherche terminée."
+  },
+  "characters_basics_label": {
+    "message": "Bases des personnages"
+  },
+  "characters_basics_description": {
+    "message": "Créez, filtrez et gérez des personnages assistants réutilisables pour vos flux de chat"
+  },
+  "characters_basics_newTitle": {
+    "message": "Créer un personnage"
+  },
+  "characters_basics_newContent": {
+    "message": "Commencez ici pour créer un nouveau personnage avec persona, prompt, message d’accueil et métadonnées."
+  },
+  "characters_basics_searchTitle": {
+    "message": "Rechercher des personnages"
+  },
+  "characters_basics_searchContent": {
+    "message": "Filtrez votre bibliothèque de personnages par nom, description, étiquettes ou contenu du prompt."
+  },
+  "characters_basics_scopeTitle": {
+    "message": "Actifs ou supprimés"
+  },
+  "characters_basics_scopeContent": {
+    "message": "Basculez entre les personnages actifs et supprimés pour récupérer ou supprimer définitivement des entrées."
+  },
+  "characters_basics_viewTitle": {
+    "message": "Vues tableau et galerie"
+  },
+  "characters_basics_viewContent": {
+    "message": "Basculez entre les dispositions tableau et galerie selon que vous avez besoin de commandes denses ou d’une navigation visuelle."
+  },
+  "characters_basics_libraryTitle": {
+    "message": "Bibliothèque de personnages"
+  },
+  "characters_basics_libraryContent": {
+    "message": "Ouvrez les actions d’un personnage pour discuter, lancer un chat rapide, modifier, dupliquer, exporter ou consulter l’historique des versions."
+  },
+  "prompts_basics_label": {
+    "message": "Bases des prompts"
+  },
+  "prompts_basics_description": {
+    "message": "Enregistrez des instructions réutilisables dans le chat."
+  },
+  "prompts_basics_segmentedTitle": {
+    "message": "Espaces de prompts"
+  },
+  "prompts_basics_segmentedContent": {
+    "message": "Basculez entre Personnalisés, Copilot, Studio et Corbeille pour gérer différentes sources de prompts."
+  },
+  "prompts_basics_createTitle": {
+    "message": "Créer un prompt"
+  },
+  "prompts_basics_createContent": {
+    "message": "Choisissez « Nouveau prompt » et enregistrez un ensemble d’instructions que vous utilisez souvent. Insérez le prompt enregistré dans le chat lorsque vous en avez besoin."
+  },
+  "prompts_basics_searchTitle": {
+    "message": "Rechercher des prompts"
+  },
+  "prompts_basics_searchContent": {
+    "message": "Recherchez par nom, contenu et mots-clés pour trouver rapidement le bon modèle."
+  },
+  "prompts_basics_filtersTitle": {
+    "message": "Filtrer et cibler"
+  },
+  "prompts_basics_filtersContent": {
+    "message": "Utilisez les filtres de type et d’étiquette pour affiner votre liste de prompts avant de les modifier ou de les exécuter."
+  },
+  "prompts_basics_transferTitle": {
+    "message": "Importer et exporter"
+  },
+  "prompts_basics_transferContent": {
+    "message": "Exportez des prompts pour les sauvegarder ou les partager, et importez des ensembles de prompts pour amorcer de nouveaux flux de travail."
+  },
+  "evaluations_basics_label": {
+    "message": "Bases des évaluations"
+  },
+  "evaluations_basics_description": {
+    "message": "Créez des évaluations, examinez les exécutions récentes et naviguez entre les onglets d’évaluation"
+  },
+  "evaluations_basics_headerTitle": {
+    "message": "Espace des évaluations"
+  },
+  "evaluations_basics_headerContent": {
+    "message": "Utilisez cet espace pour définir des spécifications d’évaluation et suivre la qualité dans le temps."
+  },
+  "evaluations_basics_tabsTitle": {
+    "message": "Navigation par onglets"
+  },
+  "evaluations_basics_tabsContent": {
+    "message": "Basculez entre Évaluations, Exécutions, Jeux de données, Webhooks et Historique selon l’étape de votre flux de travail."
+  },
+  "evaluations_basics_createTitle": {
+    "message": "Créer une évaluation"
+  },
+  "evaluations_basics_createContent": {
+    "message": "Commencez ici pour définir une nouvelle évaluation et y associer un jeu de données ou des exemples intégrés."
+  },
+  "evaluations_basics_listTitle": {
+    "message": "Évaluations récentes"
+  },
+  "evaluations_basics_listContent": {
+    "message": "Sélectionnez une évaluation dans cette liste pour en voir les détails, la modifier ou l’exécuter."
+  },
+  "evaluations_basics_detailTitle": {
+    "message": "Détails de l’évaluation"
+  },
+  "evaluations_basics_detailContent": {
+    "message": "Consultez les métadonnées de l’évaluation sélectionnée et copiez les identifiants nécessaires à l’automatisation et au débogage."
+  },
+  "notes_basics_label": {
+    "message": "Bases des notes"
+  },
+  "notes_basics_quickStartDescription": {
+    "message": "Apprenez à créer, modifier et enregistrer une note."
+  },
+  "notes_basics_createTitle": {
+    "message": "Créer une note"
+  },
+  "notes_basics_quickStartCreate": {
+    "message": "Choisissez + ou « Créer une note ». Si la liste des notes est fermée, ouvrez-la d’abord. Ajoutez un titre et du texte, puis choisissez « Enregistrer »."
+  },
+  "notes_basics_quickStartEditTitle": {
+    "message": "Ajouter un titre et du texte"
+  },
+  "notes_basics_quickStartEdit": {
+    "message": "Donnez à votre note un titre facile à reconnaître, puis ajoutez votre texte dans l’éditeur ci-dessous."
+  },
+  "notes_basics_quickStartSaveTitle": {
+    "message": "Enregistrer votre note"
+  },
+  "notes_basics_quickStartSave": {
+    "message": "Choisissez « Enregistrer » pour conserver votre note. Vous pouvez aussi utiliser Ctrl+S ou ⌘S."
+  },
+  "flashcards_basics_label": {
+    "message": "Bases des cartes mémoire"
+  },
+  "flashcards_basics_description": {
+    "message": "Utilisez les parcours d’étude, de gestion et de transfert pour entretenir vos paquets à répétition espacée"
+  },
+  "flashcards_basics_tabsTitle": {
+    "message": "Étudier, Gérer, Transférer"
+  },
+  "flashcards_basics_tabsContent": {
+    "message": "Changez d’onglet pour étudier des cartes, gérer le contenu des paquets et importer ou exporter des données de cartes."
+  },
+  "flashcards_basics_reviewTitle": {
+    "message": "Onglet Étudier"
+  },
+  "flashcards_basics_reviewContent": {
+    "message": "Lancez des sessions de révision ici et notez la qualité de votre mémorisation pour mettre à jour la planification de répétition espacée."
+  },
+  "flashcards_basics_manageTitle": {
+    "message": "Onglet Gérer"
+  },
+  "flashcards_basics_manageContent": {
+    "message": "Ouvrez l’onglet Gérer pour rechercher des cartes, filtrer par paquet/étiquettes et effectuer des mises à jour groupées."
+  },
+  "flashcards_basics_transferTitle": {
+    "message": "Onglet Transférer"
+  },
+  "flashcards_basics_transferContent": {
+    "message": "Utilisez Transférer pour importer et exporter au format CSV/JSON/APKG."
+  },
+  "flashcards_basics_quizTitle": {
+    "message": "Passerelle vers le quiz"
+  },
+  "flashcards_basics_quizContent": {
+    "message": "Passez en mode Quiz depuis le paquet sélectionné pour vérifier votre mémorisation avec des évaluations."
+  },
+  "moderation_basics_label": {
+    "message": "Bases des règles de contenu"
+  },
+  "moderation_basics_description": {
+    "message": "Apprenez à configurer les politiques de modération, les listes de blocage, les dérogations et les tests."
+  },
+  "moderation_basics_heroTitle": {
+    "message": "Règles de contenu"
+  },
+  "moderation_basics_heroContent": {
+    "message": "Voici votre centre de configuration des règles. Le badge d’état indique si votre serveur est connecté."
+  },
+  "moderation_basics_policyTitle": {
+    "message": "Politique et paramètres"
+  },
+  "moderation_basics_policyContent": {
+    "message": "Commencez ici. Définissez votre politique de sécurité de contenu de base : quelles catégories filtrer et avec quelle rigueur."
+  },
+  "moderation_basics_blocklistTitle": {
+    "message": "Studio de liste de blocage"
+  },
+  "moderation_basics_blocklistContent": {
+    "message": "Ajoutez des mots, expressions ou motifs précis que vous voulez toujours bloquer ou signaler."
+  },
+  "moderation_basics_testTitle": {
+    "message": "Bac à sable de test"
+  },
+  "moderation_basics_testContent": {
+    "message": "Essayez vos règles en temps réel. Tapez un message et voyez s’il serait autorisé ou bloqué."
+  },
+  "worldBooks_basics_label": {
+    "message": "Bases des Livres du monde"
+  },
+  "worldBooks_basics_description": {
+    "message": "Créez des livres du monde, filtrez-les par état et gérez des entrées de lore réutilisables"
+  },
+  "worldBooks_basics_headerTitle": {
+    "message": "Espace des Livres du monde"
+  },
+  "worldBooks_basics_headerContent": {
+    "message": "Les Livres du monde contiennent du lore réutilisable et un contexte structuré qui peuvent être associés à des personnages et à des sessions de chat."
+  },
+  "worldBooks_basics_searchTitle": {
+    "message": "Rechercher des Livres du monde"
+  },
+  "worldBooks_basics_searchContent": {
+    "message": "Recherchez par titre, métadonnées et contenu pour trouver rapidement le bon livre du monde."
+  },
+  "worldBooks_basics_filtersTitle": {
+    "message": "Filtres d’état"
+  },
+  "worldBooks_basics_filtersContent": {
+    "message": "Filtrez par état et par association avant de modifier ou d’exporter. Sur les petits écrans, ouvrez « Filtres » pour afficher ces commandes."
+  },
+  "worldBooks_basics_tableTitle": {
+    "message": "Bibliothèque de Livres du monde"
+  },
+  "worldBooks_basics_tableContent": {
+    "message": "Sélectionnez un livre du monde enregistré pour gérer ses entrées et associations. Si la bibliothèque est vide, créez ou importez votre premier livre du monde."
+  },
+  "worldBooks_basics_actionsTitle": {
+    "message": "Créer et importer"
+  },
+  "worldBooks_basics_actionsContent": {
+    "message": "Créez un nouveau livre du monde ou importez un lot JSON existant pour alimenter votre base de connaissances."
+  },
+  "mcpHub_basics_label": {
+    "message": "Bases du MCP Hub"
+  },
+  "mcpHub_basics_description": {
+    "message": "Apprenez à parcourir les outils, connecter des serveurs et gérer les autorisations."
+  },
+  "mcpHub_basics_welcomeTitle": {
+    "message": "Bienvenue dans MCP Hub"
+  },
+  "mcpHub_basics_welcomeContent": {
+    "message": "MCP Hub gère les outils d’IA externes. Commencez ici pour voir quels outils sont disponibles et connecter de nouveaux serveurs."
+  },
+  "mcpHub_basics_catalogTitle": {
+    "message": "Catalogue d’outils"
+  },
+  "mcpHub_basics_catalogContent": {
+    "message": "Parcourez ici tous les outils enregistrés. Chaque outil affiche ses capacités et son niveau de risque."
+  },
+  "mcpHub_basics_credentialsTitle": {
+    "message": "Serveurs et identifiants"
+  },
+  "mcpHub_basics_credentialsContent": {
+    "message": "Connectez ici des serveurs MCP externes. Chaque serveur fournit des outils supplémentaires à votre assistant IA."
+  },
+  "mcpHub_basics_profilesTitle": {
+    "message": "Gestion des accès"
+  },
+  "mcpHub_basics_profilesContent": {
+    "message": "Utilisez « Accès » pour créer des profils et définir les outils auxquels chaque utilisateur ou persona peut accéder."
+  },
+  "mcpHub_basics_auditTitle": {
+    "message": "Audit de gouvernance"
+  },
+  "mcpHub_basics_auditContent": {
+    "message": "Examinez les constats de politique et les problèmes de configuration dans tous vos paramètres MCP Hub."
+  },
+  "quiz_basics_label": {
+    "message": "Bases des quiz"
+  },
+  "quiz_basics_description": {
+    "message": "Apprenez à générer, passer et examiner des quiz à partir de vos contenus multimédias."
+  },
+  "quiz_basics_tabsTitle": {
+    "message": "Atelier de quiz"
+  },
+  "quiz_basics_tabsContent": {
+    "message": "L’Atelier de quiz comporte cinq onglets. Générez des quiz à partir de vos médias, créez-les manuellement, passez des quiz, gérez votre bibliothèque et examinez les résultats."
+  },
+  "quiz_basics_generateTitle": {
+    "message": "Générer à partir de médias"
+  },
+  "quiz_basics_generateContent": {
+    "message": "Commencez ici. Sélectionnez une vidéo, un article ou un document dans votre médiathèque, et l’IA générera des questions de quiz pour vous."
+  },
+  "quiz_basics_createTitle": {
+    "message": "Créer manuellement"
+  },
+  "quiz_basics_createContent": {
+    "message": "Vous préférez rédiger vos propres questions ? Créez des quiz avec des questions à choix multiples, vrai/faux, à compléter et d’association."
+  },
+  "quiz_basics_takeTitle": {
+    "message": "Passer un quiz"
+  },
+  "quiz_basics_takeContent": {
+    "message": "Une fois que vous avez des quiz, venez ici pour les passer. Vos réponses sont enregistrées et notées automatiquement."
+  },
+  "quiz_basics_resultsTitle": {
+    "message": "Examiner les résultats"
+  },
+  "quiz_basics_resultsContent": {
+    "message": "Consultez vos scores, revoyez les réponses incorrectes et suivez vos progrès dans le temps."
+  },
+  "watchlists_basics_label": {
+    "message": "Bases des listes de veille"
+  },
+  "watchlists_basics_description": {
+    "message": "Apprenez à ajouter des flux, créer des moniteurs et examiner les mises à jour collectées"
+  },
+  "watchlists_basics_setupTitle": {
+    "message": "Votre liste de veille"
+  },
+  "watchlists_basics_setupContent": {
+    "message": "Choisissez une liste de veille ici. « Créer une liste de veille » vous guide à travers les sources, la planification, le format et la diffusion."
+  },
+  "watchlists_basics_feedsTitle": {
+    "message": "Ajouter des flux"
+  },
+  "watchlists_basics_feedsContent": {
+    "message": "Les flux sont des sources, comme des flux RSS ou des sites web, que vos moniteurs vérifient pour trouver du nouveau contenu."
+  },
+  "watchlists_basics_monitorsTitle": {
+    "message": "Créer des moniteurs"
+  },
+  "watchlists_basics_monitorsContent": {
+    "message": "Les moniteurs s’exécutent selon une planification pour récupérer et traiter le contenu de vos flux. Vous les trouverez à côté de vos flux ; choisissez une planification prédéfinie, par exemple quotidienne ou horaire."
+  },
+  "watchlists_basics_articlesTitle": {
+    "message": "Examiner les mises à jour"
+  },
+  "watchlists_basics_articlesContent": {
+    "message": "Les mises à jour correspondent à ce que vos moniteurs ont collecté. Ouvrez « Mises à jour » pour les lire et les trier."
+  },
+  "monitoring_basics_label": {
+    "message": "Bases de la surveillance"
+  },
+  "monitoring_basics_description": {
+    "message": "Apprenez à surveiller l’état du serveur et à configurer des règles d’alerte"
+  },
+  "monitoring_basics_overviewTitle": {
+    "message": "Vue d’ensemble du système"
+  },
+  "monitoring_basics_overviewContent": {
+    "message": "Cette section affiche les indicateurs d’état actuels de votre serveur et son état de sécurité. Utilisez le bouton d’actualisation ou activez l’actualisation automatique pour la garder à jour."
+  },
+  "monitoring_basics_createRuleTitle": {
+    "message": "Créer des règles d’alerte"
+  },
+  "monitoring_basics_createRuleContent": {
+    "message": "Configurez des règles pour être averti lorsque des indicateurs franchissent des seuils. Choisissez un nom d’indicateur, définissez un seuil et une durée, puis choisissez un niveau de gravité."
+  },
+  "monitoring_basics_historyTitle": {
+    "message": "Historique des alertes"
+  },
+  "monitoring_basics_historyContent": {
+    "message": "Lorsque des alertes se déclenchent, elles apparaissent ici. Vous pouvez vous attribuer des alertes, les mettre en sourdine ou les faire passer au niveau critique."
+  },
+  "settings_basics_label": {
+    "message": "Bases des paramètres"
+  },
+  "settings_basics_description": {
+    "message": "Trouvez les paramètres dont vous avez besoin et voyez ce que contrôle chaque section."
+  },
+  "settings_basics_overviewTitle": {
+    "message": "Paramètres par section"
+  },
+  "settings_basics_overviewContent": {
+    "message": "Vérifiez le titre après avoir changé de section pour savoir quels paramètres vos modifications affecteront."
+  },
+  "settings_basics_navigationTitle": {
+    "message": "Trouver un paramètre"
+  },
+  "settings_basics_navigationContent": {
+    "message": "Recherchez une section sur ordinateur, ou choisissez une section dans le menu Paramètres sur mobile."
+  },
+  "collections_basics_label": {
+    "message": "Bases des collections"
+  },
+  "collections_basics_description": {
+    "message": "Organisez vos articles enregistrés, surlignages et synthèses de lecture."
+  },
+  "collections_basics_overviewTitle": {
+    "message": "Vos lectures enregistrées"
+  },
+  "collections_basics_overviewContent": {
+    "message": "Collections regroupe votre liste de lecture, vos surlignages, vos modèles et vos planifications de synthèses."
+  },
+  "collections_basics_tabsTitle": {
+    "message": "Choisir un outil"
+  },
+  "collections_basics_tabsContent": {
+    "message": "Utilisez « Liste de lecture » pour gérer les articles, « Surlignages » pour revoir des passages, ou « Import/Export » pour déplacer votre liste de lecture."
+  }
+}

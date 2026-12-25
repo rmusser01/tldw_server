@@ -65,6 +65,22 @@ def _sandbox_clear_config_cache():
 
 
 @pytest.fixture(autouse=True)
+def _sandbox_clear_store_cache():
+    """Reset cached SandboxStore instances between tests to prevent memory-store state leaks."""
+    try:
+        from tldw_Server_API.app.core.Sandbox.store import clear_store_cache
+        clear_store_cache()
+    except Exception:
+        pass
+    yield
+    try:
+        from tldw_Server_API.app.core.Sandbox.store import clear_store_cache
+        clear_store_cache()
+    except Exception:
+        pass
+
+
+@pytest.fixture(autouse=True)
 def _sandbox_reset_stream_hub():
     """Clear stale event loop references from the stream hub between tests."""
     yield
@@ -221,6 +237,24 @@ def sandbox_ws_signed_defaults(monkeypatch: pytest.MonkeyPatch, request: pytest.
         return
     monkeypatch.setenv("SANDBOX_WS_SIGNED_URLS", "false")
     monkeypatch.delenv("SANDBOX_WS_SIGNING_SECRET", raising=False)
+
+
+@pytest.fixture
+def fake_host_process_groups(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give Popen doubles private POSIX APIs so synthetic PIDs never reach the host."""
+    from tldw_Server_API.app.core.Sandbox.runners import seatbelt_runner, worktree_runner
+
+    def gone(pid: int, sig: int) -> None:
+        if sig != 0:
+            pytest.fail("unexpected signal to a completed test process")
+        raise ProcessLookupError(pid)
+
+    for runner in (seatbelt_runner, worktree_runner):
+        api = types.SimpleNamespace(**vars(runner.os))
+        api.killpg = gone
+        monkeypatch.setattr(runner, "os", api)
+        signals = types.SimpleNamespace(SIGTERM=runner.signal.SIGTERM, SIGKILL=getattr(runner.signal, "SIGKILL", 9))
+        monkeypatch.setattr(runner, "signal", signals)
 
 
 @pytest.fixture

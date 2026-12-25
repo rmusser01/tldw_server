@@ -1,6 +1,7 @@
-import { useState, useEffect, useCallback, useRef } from "react"
+import { useState, useEffect, useLayoutEffect, useRef } from "react"
 
 interface UseQuizTimerOptions {
+  attemptId?: number | null
   timeLimitSeconds: number | null | undefined
   startedAt: string | null | undefined
   onExpire?: () => void
@@ -25,80 +26,55 @@ const DANGER_THRESHOLD = 60       // 1 minute in seconds
  * Updates every second and provides warning states.
  */
 export function useQuizTimer({
+  attemptId,
   timeLimitSeconds,
   startedAt,
   onExpire,
   enabled = true
 }: UseQuizTimerOptions): TimerState | null {
   const [timerState, setTimerState] = useState<TimerState | null>(null)
-  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
-  const hasExpiredRef = useRef(false)
-
-  const calculateRemainingTime = useCallback(() => {
-    if (!timeLimitSeconds || !startedAt) return null
-
-    const startTime = new Date(startedAt).getTime()
-    const elapsed = Math.floor((Date.now() - startTime) / 1000)
-    const remaining = Math.max(0, timeLimitSeconds - elapsed)
-
-    return remaining
-  }, [timeLimitSeconds, startedAt])
-
-  const updateTimer = useCallback(() => {
-    const remaining = calculateRemainingTime()
-
-    if (remaining === null) {
-      setTimerState(null)
-      return
-    }
-
-    const minutes = Math.floor(remaining / 60)
-    const seconds = remaining % 60
-    const isExpired = remaining <= 0
-    const isWarning = remaining <= WARNING_THRESHOLD && remaining > DANGER_THRESHOLD
-    const isDanger = remaining <= DANGER_THRESHOLD && remaining > 0
-
-    const formattedTime = `${minutes}:${seconds.toString().padStart(2, "0")}`
-
-    setTimerState({
-      minutes,
-      seconds,
-      totalSeconds: remaining,
-      isWarning,
-      isDanger,
-      isExpired,
-      formattedTime
-    })
-
-    // Trigger onExpire callback only once
-    if (isExpired && !hasExpiredRef.current) {
-      hasExpiredRef.current = true
-      onExpire?.()
-    }
-  }, [calculateRemainingTime, onExpire])
+  const latestOnExpire = useRef(onExpire)
+  const expiredAttempt = useRef<{ attemptId?: number | null; deadline: number } | null>(null)
+  useLayoutEffect(() => {
+    latestOnExpire.current = onExpire
+  }, [onExpire])
 
   useEffect(() => {
-    if (!enabled || !timeLimitSeconds || !startedAt) {
+    const deadline = startedAt && timeLimitSeconds
+      ? Date.parse(startedAt) + timeLimitSeconds * 1000
+      : null
+    if (!enabled || deadline === null || !Number.isFinite(deadline)) {
       setTimerState(null)
       return
     }
 
-    // Reset expired flag when timer is re-enabled
-    hasExpiredRef.current = false
-
-    // Initial update
-    updateTimer()
-
-    // Set up interval to update every second
-    intervalRef.current = setInterval(updateTimer, 1000)
-
-    return () => {
-      if (intervalRef.current) {
-        clearInterval(intervalRef.current)
-        intervalRef.current = null
+    let timeout: ReturnType<typeof setTimeout> | undefined
+    const tick = () => {
+      const millisecondsLeft = deadline - Date.now()
+      const remaining = Math.max(0, Math.ceil(millisecondsLeft / 1000))
+      const minutes = Math.floor(remaining / 60)
+      const seconds = remaining % 60
+      setTimerState({
+        minutes,
+        seconds,
+        totalSeconds: remaining,
+        isWarning: remaining <= WARNING_THRESHOLD && remaining > DANGER_THRESHOLD,
+        isDanger: remaining <= DANGER_THRESHOLD && remaining > 0,
+        isExpired: remaining === 0,
+        formattedTime: `${minutes}:${seconds.toString().padStart(2, "0")}`
+      })
+      if (remaining > 0) {
+        // Align the next displayed second to the server's deadline, including on resume.
+        timeout = setTimeout(tick, millisecondsLeft % 1000 || 1000)
+      } else if (expiredAttempt.current?.attemptId !== attemptId || expiredAttempt.current?.deadline !== deadline) {
+        expiredAttempt.current = { attemptId, deadline }
+        latestOnExpire.current?.()
       }
     }
-  }, [enabled, timeLimitSeconds, startedAt, updateTimer])
+
+    tick()
+    return () => clearTimeout(timeout)
+  }, [attemptId, enabled, startedAt, timeLimitSeconds])
 
   return timerState
 }

@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   clearManualSingleUserCredentials: vi.fn(),
   getConfig: vi.fn(),
   isHostedMode: vi.fn(),
+  resolveOwner: vi.fn().mockResolvedValue(null),
   updateConfig: vi.fn()
 }))
 
@@ -18,6 +19,11 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
     clearManualSingleUserCredentials: mocks.clearManualSingleUserCredentials,
     updateConfig: mocks.updateConfig
   }
+}))
+
+vi.mock("@plasmohq/storage", () => import("../../../../../tldw-frontend/extension/shims/plasmo-storage"))
+vi.mock("@/services/recipe-persistence-uncertainty", () => ({
+  resolveRecipePersistenceOwnerView: mocks.resolveOwner
 }))
 
 vi.mock("@/services/background-proxy", () => ({
@@ -183,11 +189,18 @@ describe("TldwAuthService logout", () => {
   })
 
   afterEach(() => {
+    localStorage.clear()
     sessionStorage.clear()
     vi.restoreAllMocks()
   })
 
-  it("reports unconfirmed remote revocation after completing local sign-out", async () => {
+  it.each([true, false])("reports unconfirmed remote revocation after local sign-out (verified owner: %s)", async (verified) => {
+    mocks.resolveOwner.mockResolvedValueOnce(verified
+      ? {
+          ownerId: "recipe-owner:sha256:" + "a".repeat(64),
+          authorizationRevision: "recipe-authorization:sha256:" + "b".repeat(64)
+        }
+      : null)
     mocks.bgRequest.mockRejectedValue(
       new TypeError("Failed to fetch (POST /api/v1/auth/logout)"),
     );
@@ -203,7 +216,12 @@ describe("TldwAuthService logout", () => {
     const onBoundary = () => boundaries.push(tokensCleared);
     window.addEventListener("tldw:auth-principal-changed", onBoundary);
     try {
-      await expect(new TldwAuthService().logout()).resolves.toBe("unconfirmed");
+      const result = await new TldwAuthService().logout()
+      if (verified) {
+        expect(result).toBe("unconfirmed")
+      } else {
+        expect(result).toEqual({ remoteLogoutConfirmed: false, speechPreferencesCleared: false })
+      }
     } finally {
       window.removeEventListener("tldw:auth-principal-changed", onBoundary);
     }
@@ -216,6 +234,7 @@ describe("TldwAuthService logout", () => {
       accessToken: undefined,
       refreshToken: undefined,
     });
+    expect(mocks.resolveOwner).toHaveBeenCalledOnce()
     expect(boundaries).toEqual([true]);
     expect(consoleError).not.toHaveBeenCalled();
   });

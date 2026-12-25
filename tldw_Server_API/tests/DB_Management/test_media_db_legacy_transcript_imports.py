@@ -1,4 +1,6 @@
+import ast
 import importlib
+import inspect
 
 from tldw_Server_API.app.core.DB_Management.media_db import legacy_transcripts
 from tldw_Server_API.tests.DB_Management._media_db_legacy_stub import (
@@ -34,4 +36,11 @@ def test_audio_streaming_imports_upsert_transcript_from_legacy_transcripts(
     )
 
     reloaded = importlib.reload(audio_streaming)
-    assert reloaded.upsert_transcript is legacy_transcripts.upsert_transcript
+    assert reloaded.legacy_transcripts is legacy_transcripts
+    calls = [
+        ast.unparse(node.func)
+        for node in ast.walk(ast.parse(inspect.getsource(reloaded)))
+        if isinstance(node, ast.Call) and ast.unparse(node.func).split(".")[-1] == "upsert_transcript"
+    ]
+    if calls != ["legacy_transcripts.upsert_transcript"]:
+        raise AssertionError(f"Unexpected transcript dispatch: {calls}")

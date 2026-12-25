@@ -12,7 +12,7 @@ export const PromptsWorkspace: React.FC = () => {
   )
   const pageShellMaxWidthClassName = chatSidebarCollapsed
     ? "max-w-none"
-    : "max-w-7xl"
+    : "max-w-[1440px]"
 
   return (
     <PageShell

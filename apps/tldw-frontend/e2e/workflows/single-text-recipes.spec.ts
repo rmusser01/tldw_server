@@ -154,12 +154,18 @@ async function prepareChat(page: Page, mode: CapabilityMode = 'supported') {
   return api;
 }
 
-async function openComposerRecipe(page: Page) {
-  const trigger = page.getByRole('button', { name: 'Improve prompt' }).first();
-  await trigger.click();
-  const actions = page.getByRole('group', { name: 'Prompt improvement actions' }).first();
-  await expect(actions).toBeVisible();
-  await actions.getByRole('button', { name: /Build from recipe/ }).click();
+// Improve sits beside Send only while there is a draft; an empty draft reaches recipes from the attach menu.
+async function openComposerRecipe(page: Page, via: 'improve' | 'attach-menu') {
+  if (via === 'attach-menu') {
+    await page.getByRole('button', { name: 'More attachments' }).first().click();
+    await page.getByRole('button', { name: 'Build from recipe…' }).click();
+  } else {
+    const trigger = page.getByRole('button', { name: 'Improve prompt' }).first();
+    await trigger.click();
+    const actions = page.getByRole('group', { name: 'Prompt improvement actions' }).first();
+    await expect(actions).toBeVisible();
+    await actions.getByRole('button', { name: /Build from recipe/ }).click();
+  }
   const builder = page.getByRole('region', {
     name: 'Structured recipe builder',
   });
@@ -315,7 +321,7 @@ test.describe('WebUI single-text structured recipes', () => {
     page,
   }) => {
     await prepareChat(page);
-    const builder = await openComposerRecipe(page);
+    const builder = await openComposerRecipe(page, 'attach-menu');
     const source = builder.getByRole('combobox', { name: 'Recipe source' });
 
     for (const [name, blockCount, variableLabel] of [
@@ -378,7 +384,7 @@ test.describe('WebUI single-text structured recipes', () => {
     const api = await prepareChat(page);
     const composer = page.getByTestId('chat-input').first();
     await composer.fill(ORIGINAL_USER_DRAFT);
-    const builder = await openComposerRecipe(page);
+    const builder = await openComposerRecipe(page, 'improve');
     await fillCurrentValue(builder, 'Task', RUNTIME_SENTINEL);
     await builder
       .getByRole('checkbox', {
@@ -459,17 +465,13 @@ test.describe('WebUI single-text structured recipes', () => {
     );
     await page.reload({ waitUntil: 'domcontentloaded' });
 
-    const promptTrigger = page.getByTestId('chat-prompt-select').first();
-    await expect(promptTrigger).toContainText('Recipe E2E System Template');
-    await promptTrigger.click();
-    await page
-      .getByRole('menuitem', { name: /Edit system prompt/i })
-      .last()
-      .click();
-    const editor = page.getByPlaceholder('Enter system prompt');
+    await page.getByTestId('composer-instructions-button').first().click();
+    const sheet = page.getByRole('dialog', { name: 'Instructions' });
+    const source = sheet.getByTestId('instructions-source');
+    const editor = sheet.getByRole('textbox', { name: 'Instructions text' });
+    await expect(source).toContainText('Library · Recipe E2E System Template');
     await expect(editor).toHaveValue(ORIGINAL_SYSTEM_DRAFT);
-    const dialog = page.getByRole('dialog', { name: 'Edit system prompt' });
-    await dialog.getByRole('button', { name: 'Improve prompt' }).click();
+    await sheet.getByRole('button', { name: 'Improve instructions' }).click();
     await page.getByRole('button', { name: /Build from recipe/ }).click();
     const builder = page.getByRole('region', {
       name: 'Structured recipe builder',
@@ -480,10 +482,10 @@ test.describe('WebUI single-text structured recipes', () => {
       .inputValue();
     await builder.getByRole('button', { name: 'Apply to system prompt' }).click();
     await expect(editor).toHaveValue(compiled);
-    await expect(promptTrigger).toContainText('Recipe E2E System Template');
-    await page.getByRole('button', { name: 'Undo recipe' }).click();
+    await expect(source).toContainText('Recipe E2E System Template');
+    await sheet.getByRole('button', { name: 'Undo recipe' }).click();
     await expect(editor).toHaveValue(ORIGINAL_SYSTEM_DRAFT);
-    await expect(promptTrigger).toContainText('Recipe E2E System Template');
+    await expect(source).not.toContainText('(edited)');
   });
 
   test('groups, badges, searches, and safely quarantines an unknown v3 record', async ({
@@ -520,7 +522,7 @@ test.describe('WebUI single-text structured recipes', () => {
       await prepareChat(page, mode);
       const composer = page.getByTestId('chat-input').first();
       await composer.fill(`${mode} exact draft`);
-      const builder = await openComposerRecipe(page);
+      const builder = await openComposerRecipe(page, 'improve');
       await fillCurrentValue(builder, 'Task', `${mode} local compile`);
       await expect(builder.getByRole('button', { name: 'Save as new recipe' })).toBeDisabled();
       await expect(builder).toContainText(
@@ -545,10 +547,11 @@ test.describe('WebUI single-text structured recipes', () => {
     await prepareChat(page);
     const visitedThemes = new Set<string>();
     for (let index = 0; index < 2; index += 1) {
-      const trigger = page.getByRole('button', { name: 'Improve prompt' }).first();
+      // An empty draft: Improve is hidden, so recipes open from the attach menu.
+      const trigger = page.getByRole('button', { name: 'More attachments' }).first();
       await trigger.focus();
       await trigger.press('Enter');
-      const action = page.getByRole('button', { name: /Build from recipe/ });
+      const action = page.getByRole('button', { name: 'Build from recipe…' });
       await action.focus();
       await action.press('Enter');
       const builder = page.getByRole('region', {
@@ -594,7 +597,8 @@ test.describe('WebUI single-text structured recipes', () => {
       expect(results.violations, `${theme} recipe accessibility violations`).toEqual([]);
       await page.keyboard.press('Escape');
       await expect(builder).not.toBeVisible();
-      await expect(trigger).toBeFocused();
+      // The menu item that opened it has closed; focus returns to the draft the recipe fills.
+      await expect(page.getByTestId('chat-input').first()).toBeFocused();
       if (index === 0) {
         const nextTheme = theme === 'dark' ? 'light' : 'dark';
         await page.evaluate((value) => localStorage.setItem('theme', value), nextTheme);

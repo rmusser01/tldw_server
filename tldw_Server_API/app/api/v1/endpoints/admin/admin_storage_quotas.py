@@ -12,12 +12,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from loguru import logger
 from pydantic import BaseModel, Field, model_validator
 
+import tldw_Server_API.app.services.storage_quota_service as _storage_quota_service
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
-from tldw_Server_API.app.api.v1.endpoints._pagination_utils import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.pagination import (
     OffsetPaginationMeta,
     default_offset_pagination_aliases,
 )
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.exceptions import StorageError, UserNotFoundError
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
@@ -27,7 +28,6 @@ from tldw_Server_API.app.core.AuthNZ.repos.storage_quotas_repo import (
     AuthnzStorageQuotasRepo,
 )
 from tldw_Server_API.app.services.admin_audit_service import emit_storage_quota_audit_event
-from tldw_Server_API.app.services.storage_quota_service import get_storage_service
 
 router = APIRouter(prefix="/storage-quotas", tags=["admin-storage-quotas"])
 
@@ -123,7 +123,7 @@ async def _get_repo() -> AuthnzStorageQuotasRepo:
 async def get_user_storage_quota(user_id: int) -> StorageQuotaResponse:
     """Get a user's storage quota status (limits.storage_quota_mb; read-only)."""
     try:
-        service = await get_storage_service()
+        service = await _storage_quota_service.get_storage_service()
         quota_status = await service.user_quota_status(user_id)
         return StorageQuotaResponse(**quota_status)
     except UserNotFoundError as exc:
@@ -148,7 +148,7 @@ async def update_user_storage_quota(
 ) -> StorageQuotaResponse:
     """Set (or, with null, remove) a user's own storage quota (limits.storage_quota_mb)."""
     try:
-        service = await get_storage_service()
+        service = await _storage_quota_service.get_storage_service()
         await service.set_user_quota(user_id, body.quota_mb, updated_by=principal.user_id)
         await emit_storage_quota_audit_event(actor_id=principal.user_id, target_user_id=user_id, quota_mb=body.quota_mb)
         return StorageQuotaResponse(**await service.user_quota_status(user_id))

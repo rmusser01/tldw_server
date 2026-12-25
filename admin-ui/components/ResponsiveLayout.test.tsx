@@ -110,6 +110,16 @@ describe('ResponsiveLayout mobile navigation', () => {
     expect(screen.queryByRole('dialog', { name: 'Main navigation' })).toBeNull();
   });
 
+  it('keeps focus on the link chosen immediately after opening the mobile menu', async () => {
+    render(<ResponsiveLayout>Page content</ResponsiveLayout>);
+    fireEvent.click(screen.getByRole('button', { name: 'Open navigation menu' }));
+    const dialog = screen.getByRole('dialog', { name: 'Main navigation' });
+    const link = within(dialog).getByRole('link', { name: 'Registration', exact: true });
+    link.focus();
+    await new Promise(resolve => window.setTimeout(resolve, 0));
+    expect(document.activeElement).toBe(link);
+  });
+
   it('shows no-results state when nav search has no match', () => {
     render(
       <ResponsiveLayout>

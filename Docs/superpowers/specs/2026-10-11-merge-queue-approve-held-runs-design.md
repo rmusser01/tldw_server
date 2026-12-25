@@ -62,6 +62,11 @@ approved, so a queue rebase never re-runs the full suite; that keeps old 4.5's d
 
 ## 4. What changes, by section of the old spec
 
+(2026-11-30, TASK-15788: the gates below are now lanes of one workflow, `required-checks.yml`, whose aggregate is
+the one required check. After a rebase the queue approves that one held run; its `queue-tick` sends the kick; a
+retry re-runs the run's failed jobs and a cancelled run is restarted in full. The kick still lives in
+`security-required.yml`, which keeps only that job. See `2026-11-30-single-required-check-design.md`, section 5.)
+
 **4.1, how each context is started.**
 
 | Context | Today | After |
@@ -96,6 +101,9 @@ gate's `await_license` job runs in a `pull_request` run and, when `LICENSE_FIRST
 minutes for that status on the head. With the variable unset, as it is today, the wait passes at once. Re-enabling
 it also needs a gate the license refused to be re-run in full, not by failed jobs: a failed-jobs re-run keeps the old
 `await_license` verdict.
+(2026-11-29, TASK-15735: in five of the seven gates the wait is now a step of the `changes` job rather than an
+`await_license` job, to save a runner-queue wait per workflow. The failed-jobs caveat is unchanged: that job also
+succeeds with a negative verdict.)
 
 **4.5, non-required workflows.** Still not run on the rebased head. Their six held runs are deleted, as the queue already
 does for every held run today (`cleanup_approval_runs`); the function now skips the six gate workflows. Deleting removes

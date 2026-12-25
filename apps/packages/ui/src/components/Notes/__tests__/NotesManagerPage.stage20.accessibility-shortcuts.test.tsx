@@ -220,12 +220,28 @@ describe("NotesManagerPage stage 20 accessibility shortcut discovery", () => {
     fireEvent.click(screen.getByTestId("notes-shortcuts-help-button"))
 
     expect(await screen.findByRole("dialog", {}, { timeout: 10_000 })).toBeInTheDocument()
-    expect(await screen.findByTestId("notes-shortcuts-modal")).toHaveTextContent(
-      "Ctrl/Cmd + S"
-    )
-    expect(screen.getByTestId("notes-shortcuts-modal")).toHaveTextContent(
-      "Alt + Shift + D"
-    )
+    const shortcuts = await screen.findByTestId("notes-shortcuts-modal")
+    expect(shortcuts).toHaveTextContent("Ctrl/Cmd + S")
+    expect(shortcuts).toHaveTextContent("Alt + Shift + D")
+    expect(within(shortcuts).getByText("General")).toHaveClass("text-label")
+  })
+
+  it("keeps the shortcuts button on the title row as an icon, named for its purpose (R2-WRI-02)", () => {
+    renderPage()
+
+    const button = screen.getByRole("button", { name: "Keyboard shortcuts" })
+    expect(button).toHaveTextContent(/^$/)
+    expect(screen.getByTestId("notes-title-row")).toContainElement(button)
+  })
+
+  // jsdom has no layout; ux-audit spec 32 measures the result on a 390px touch screen.
+  it("wraps the formatting toolbar on phones and drops the shortcuts button on touch (R2-WRI-08)", () => {
+    renderPage()
+
+    const toolbar = screen.getByRole("toolbar", { name: "Note formatting and AI assist" })
+    expect(toolbar).toHaveClass("flex-wrap")
+    expect(toolbar).not.toHaveClass("overflow-x-auto")
+    expect(screen.getByRole("button", { name: "Keyboard shortcuts" })).toHaveClass("[@media(pointer:coarse)]:!hidden")
   })
 
   // AX-03 took the row checkbox and pin out of the Tab order; their keys must
@@ -307,46 +323,19 @@ describe("NotesManagerPage stage 20 accessibility shortcut discovery", () => {
     expect(searchInput).toHaveFocus()
   })
 
-  it("persists tutorial state through shared storage on first visit", async () => {
+  it("leaves the Notes tour closed on an idle first visit", async () => {
     vi.useFakeTimers()
     renderPage()
 
     await act(async () => {
       await Promise.resolve()
-    })
-    expect(mockStorageGet).toHaveBeenCalledWith("notes-tutorial-shown")
-
-    await act(async () => {
-      vi.advanceTimersByTime(1000)
-      await Promise.resolve()
-      await Promise.resolve()
+      await vi.advanceTimersByTimeAsync(3500)
     })
 
-    expect(mockStorageSet).toHaveBeenCalledWith("notes-tutorial-shown", "1")
-    expect(mockStartTutorial).toHaveBeenCalledWith("notes-basics")
-  })
-
-  it("suppresses the first-visit tutorial when the user starts interacting before the timer fires", async () => {
-    vi.useFakeTimers()
-    renderPage()
-
-    await act(async () => {
-      await Promise.resolve()
-    })
-
-    fireEvent.pointerDown(window)
-
-    await act(async () => {
-      vi.advanceTimersByTime(1000)
-      await Promise.resolve()
-      await Promise.resolve()
-    })
-
-    expect(mockStorageSet).toHaveBeenCalledWith("notes-tutorial-shown", "1")
     expect(mockStartTutorial).not.toHaveBeenCalled()
   })
 
-  it("removes tutorial state from shared storage when restarting the tutorial", async () => {
+  it("starts the Notes tour from shortcuts help with a return-focus target", async () => {
     renderPage()
 
     const opener = screen.getByTestId("notes-shortcuts-help-button")
@@ -354,9 +343,6 @@ describe("NotesManagerPage stage 20 accessibility shortcut discovery", () => {
     fireEvent.click(opener)
     fireEvent.click(await screen.findByTestId("notes-restart-tutorial"))
 
-    await waitFor(() => {
-      expect(mockStorageRemove).toHaveBeenCalledWith("notes-tutorial-shown")
-    })
     expect(mockStartTutorial).toHaveBeenCalledWith("notes-basics", opener)
   })
   // AX-09 (#3122): closing the shortcuts dialog must return focus to the

@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestRegisteredAgentParsesACPEntrypointFields(t *testing.T) {
@@ -129,5 +131,59 @@ func TestOptionalConfigMissingStillUsesDefaults(t *testing.T) {
 	}
 	if _, err := LoadFromRequired(path); !os.IsNotExist(err) {
 		t.Fatalf("Explicit missing file must return its read error: %v", err)
+	}
+}
+
+func TestACPPromptOnlyConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name, yaml string
+		want       bool
+		invalid    bool
+	}{
+		{name: "omitted", yaml: "agent: {command: stub}\n"},
+		{name: "false", yaml: "acp_prompt_only: false\n"},
+		{name: "true", yaml: "acp_prompt_only: true\n", want: true},
+		{name: "null", yaml: "acp_prompt_only: null\n", invalid: true},
+		{name: "empty value", yaml: "acp_prompt_only:\n", invalid: true},
+		{name: "quoted true", yaml: "acp_prompt_only: \"true\"\n", invalid: true},
+		{name: "legacy boolean", yaml: "acp_prompt_only: on\n", invalid: true},
+		{name: "number", yaml: "acp_prompt_only: 1\n", invalid: true},
+		{name: "collection", yaml: "acp_prompt_only: [true]\n", invalid: true},
+		{name: "merged malformed option", yaml: "defaults: &d {acp_prompt_only: null}\n<<: *d\n", invalid: true},
+		{name: "duplicate", yaml: "acp_prompt_only: true\nacp_prompt_only: false\n", invalid: true},
+		{name: "extra document", yaml: "{}\n---\nacp_prompt_only: true\n", invalid: true},
+		{name: "malformed trailing YAML", yaml: "{}\n---\nacp_prompt_only: [\n", invalid: true},
+		{name: "empty document", yaml: "# No configuration\n", invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(tc.yaml), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := LoadFromRequired(path)
+			if tc.invalid {
+				if err == nil || cfg != nil {
+					t.Fatalf("malformed explicit config was accepted: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved := filepath.Join(t.TempDir(), "saved.yaml")
+			if err := cfg.SaveTo(saved); err != nil {
+				t.Fatal(err)
+			}
+			var flags struct {
+				ACPPromptOnly bool `yaml:"acp_prompt_only"`
+			}
+			data, err := os.ReadFile(saved)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := yaml.Unmarshal(data, &flags); err != nil || flags.ACPPromptOnly != tc.want {
+				t.Fatalf("saved acp_prompt_only = %t, want %t (error: %v)", flags.ACPPromptOnly, tc.want, err)
+			}
+		})
 	}
 }

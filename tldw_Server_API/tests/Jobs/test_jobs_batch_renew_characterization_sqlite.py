@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import os
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
 
 import pytest
 
+import tldw_Server_API.app.core.Jobs.manager as manager_module
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.migrations import ensure_jobs_tables
 
@@ -147,14 +146,10 @@ def test_batch_renew_empty_batch_skips_clock_and_lease_cap_lookup_sqlite(
     monkeypatch: pytest.MonkeyPatch,
     db_path: Path,
 ) -> None:
-    original_getenv = os.getenv
+    def unexpected_cap_read() -> int:
+        raise AssertionError("empty batch must not read the lease cap")
 
-    def guarded_getenv(key: str, default: Any = None) -> Any:
-        if key == "JOBS_LEASE_MAX_SECONDS":
-            raise AssertionError("empty batch must not read the lease cap")
-        return original_getenv(key, default)
-
-    monkeypatch.setattr(os, "getenv", guarded_getenv)
+    monkeypatch.setattr(manager_module, "jobs_lease_max_seconds", unexpected_cap_read)
     clock = RecordingClock(NOW)
 
     assert _manager(db_path, clock).batch_renew_leases([], enforce=True) == 0

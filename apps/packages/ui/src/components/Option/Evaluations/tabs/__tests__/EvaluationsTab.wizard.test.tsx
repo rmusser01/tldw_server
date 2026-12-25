@@ -25,6 +25,7 @@ vi.mock("../../hooks/useEvaluations", async (importOriginal) => ({
   useDeleteEvaluation: () => ({ mutateAsync: vi.fn(), isPending: false }),
 }))
 vi.mock("../../hooks/useDatasets", () => ({
+  useWizardDatasetOptions: () => ({ datasets: [], loading: false }),
   useDatasetsList: () => ({ data: { data: { data: [] } }, isLoading: false }),
   useCreateDataset: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useDeleteDataset: () => ({ mutateAsync: vi.fn(), isPending: false }),

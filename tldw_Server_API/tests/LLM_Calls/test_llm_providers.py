@@ -680,6 +680,7 @@ class TestHuggingFaceAPI:
         mock_client = _mock_async_client()
         mock_response = Mock()
         mock_response.json = Mock(return_value=mock_files)
+        mock_response.links = {}
         mock_response.raise_for_status = Mock()
         mock_client.get = AsyncMock(return_value=mock_response)
 
@@ -697,12 +698,12 @@ class TestHuggingFaceAPI:
 
         mock_client = _mock_async_client()
         # Mock HEAD request for file size
-        mock_head_response = Mock()
+        mock_head_response = Mock(status_code=200)
         mock_head_response.headers = {"content-length": str(len(test_content))}
         mock_client.head = AsyncMock(return_value=mock_head_response)
 
         # Mock streaming download
-        mock_stream_response = Mock()
+        mock_stream_response = Mock(status_code=200, headers={})
         mock_stream_response.raise_for_status = Mock()
         async def _aiter_bytes(chunk_size=65536):
             yield test_content
@@ -735,11 +736,11 @@ class TestHuggingFaceAPI:
             progress_calls.append((downloaded, total))
 
         mock_client = _mock_async_client()
-        mock_head_response = Mock()
+        mock_head_response = Mock(status_code=200)
         mock_head_response.headers = {"content-length": "1000"}
         mock_client.head = AsyncMock(return_value=mock_head_response)
 
-        mock_stream_response = Mock()
+        mock_stream_response = Mock(status_code=200, headers={})
         mock_stream_response.raise_for_status = Mock()
         # Simulate chunked download
         async def _aiter_bytes2(chunk_size=65536):

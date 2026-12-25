@@ -36,4 +36,5 @@ class ProfileUpdatePlanner:
             db_conn=db_conn,
             updated_by=command.actor_user_id,
             scope=scope,
+            own_email_authorized=True,  # the command's apply runs the own-email check before it writes
         )

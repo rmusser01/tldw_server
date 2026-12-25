@@ -8,7 +8,6 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from tldw_Server_API.app.core.AuthNZ.exceptions import TransactionError
 from tldw_Server_API.app.core.Resource_Governance.governor import MemoryResourceGovernor, RGRequest
 from tldw_Server_API.app.core.Usage import concurrency_quota
 
@@ -100,9 +99,9 @@ def test_a_policy_resolution_failure_leaves_no_heartbeat_task(client: TestClient
         calls.append(True)
         raise RuntimeError("policy failed")
 
-    monkeypatch.setattr(audio_tx, "resolve_effective_stt_policy", _broken)
-    # The route's get_db_transaction rolls back and re-raises endpoint errors as TransactionError.
-    with pytest.raises(TransactionError):
+    monkeypatch.setattr("tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_policy.resolve_effective_stt_policy", _broken)
+    # The route holds no request transaction (TASK-15682), so the policy error reaches the client unchanged.
+    with pytest.raises(RuntimeError, match="policy failed"):
         _post(client)
     assert calls
     assert client.portal.call(_heartbeat_loops) == []

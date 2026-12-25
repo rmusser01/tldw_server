@@ -22,6 +22,19 @@ billing disabled.
 
 ## Responsibilities
 
+Organization budget routes report the free/self-host defaults on an OSS deployment.
+A configured billing repository implements `get_budget_plan_contexts_on_connection`
+to read one page of visible organizations on the caller's AuthNZ connection. Each
+subscription keeps its stored plan name, display name and custom overrides. An
+unsubscribed organization displays the implicit Free label. Active, trialing and
+canceling subscriptions use their plan and custom limits. All other organizations
+use the free tier's effective limits, including overrides on the stored free plan.
+
+Organization budget writes merge changed settings under the organization lock.
+The canonical `org_budgets` row takes precedence over budgets in historical
+subscription overrides. Clearing settings leaves a row with a null budget
+payload, so the cleared values stay cleared on subsequent reads and updates.
+
 - Decide whether OSS limit enforcement is enabled and whether payment billing
   is disabled at runtime.
 - Resolve free/self-host plan limits and overage behavior for

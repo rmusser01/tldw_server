@@ -5,7 +5,9 @@ import { describe, expect, it } from "vitest"
 describe("Playground responsive parity guard", () => {
   it("keeps compact-device compare/branch notice and artifact indicators", () => {
     const sourcePath = path.resolve(__dirname, "../Playground.tsx")
+    const workbenchPath = path.resolve(__dirname, "../PlaygroundWorkbenchSlot.tsx")
     const source = fs.readFileSync(sourcePath, "utf8")
+    const combinedSource = source + "\n" + fs.readFileSync(workbenchPath, "utf8")
 
     expect(source).toContain("playground-mobile-parity-notice")
     expect(source).toContain("playground:regions.compactFeatureNotice")
@@ -13,11 +15,11 @@ describe("Playground responsive parity guard", () => {
     expect(source).toContain("playground-artifacts-unread")
     expect(source).toContain("playground:regions.artifactsPinned")
     expect(source).toContain("playground:regions.artifactsCount")
-    expect(source).toContain("playground-mobile-artifacts-sheet")
-    expect(source).toContain("playground-mobile-artifacts-return")
+    expect(combinedSource).toContain("playground-mobile-artifacts-sheet")
+    expect(combinedSource).toContain("playground-mobile-artifacts-return")
     expect(source).toContain("closeArtifactsWithFocusReturn")
-    expect(source).toContain("playground:regions.returnToTimeline")
-    expect(source).toContain("playground:regions.closeArtifactsDrawer")
+    expect(combinedSource).toContain("playground:regions.returnToTimeline")
+    expect(combinedSource).toContain("playground:regions.closeArtifactsDrawer")
     expect(source).toContain("resolvePlaygroundShortcutAction")
     expect(source).toContain("artifactsTriggerRef")
     expect(source).toContain("tldw:focus-artifacts-trigger")
@@ -50,7 +52,7 @@ describe("Playground responsive parity guard", () => {
     expect(playgroundSource).toContain("hidden sm:inline-flex")
     expect(playgroundSource).toContain("border-b border-border/60 px-2 py-1 sm:px-4")
     expect(playgroundSource).toContain("px-2 sm:px-4")
-    expect(playgroundSource).toContain('!isMobileViewport && !focusModeActive ? (')
+    expect(playgroundSource).not.toContain('"playground:regions.composer"')
     const toolbarSource = fs.readFileSync(path.resolve(__dirname, "../ComposerToolbar.tsx"), "utf8")
     expect(formSource).toContain("flex w-full min-w-0 flex-col")
     expect(formSource).toContain("rounded-2xl border border-border bg-surface p-3")
@@ -114,13 +116,14 @@ describe("Playground responsive parity guard", () => {
     expect(cockpitShellSource).not.toContain("statusStrip")
     expect(cockpitShellSource).not.toContain("playground-cockpit-status-strip")
 
-    expect(playgroundSource).toContain("composerMessageCount")
-    expect(formSource).toContain("composerMessageCount")
+    // The at-rest message count left the composer with the readout chips (Stage 4, Task 19).
+    expect(formSource).not.toContain("composerMessageCount")
     expect(formSource).toContain("optionsLoading={composerOptionsLoading}")
     expect(toolbarSource).toContain('data-testid="composer-bottom-bar"')
-    expect(contextItemsSource).toContain('id: "messageCount"')
+    expect(contextItemsSource).not.toContain('id: "messageCount"')
     expect(contextItemsSource).toContain('id: "sessionStatus"')
-    expect(toolbarSource).toContain("neutralContextItems.map")
+    // The at-rest readouts left Tools (Stage 4); the session status chip keeps cockpit status in the composer.
+    expect(toolbarSource).not.toContain("neutralContextItems")
     expect(toolbarSource).toContain("composer-session-status-chip")
   })
 })

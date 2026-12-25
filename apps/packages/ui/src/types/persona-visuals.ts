@@ -96,6 +96,7 @@ export type PersonaVisualRendererType =
   | "sprite_sheet"
   | "static_image"
   | "live2d"
+  | "video_clips"
 
 export type PersonaAmbientMode = "off" | "expressive" | "roaming"
 
@@ -150,6 +151,7 @@ export type PersonaVisualAssetRole =
   | "sprite_sheet"
   | "preview"
   | "generated_candidate"
+  | "video_clip"
 
 export type PersonaVisualCandidateStatus =
   | "review"
@@ -223,6 +225,22 @@ export interface PersonaVisualManifest {
   fallbacks?: Partial<Record<PersonaVisualStateId, PersonaVisualStateId[]>>
   state_catalog?: Record<PersonaVisualCustomStateId, PersonaVisualStateCatalogEntry>
   authored_triggers?: PersonaVisualAuthoredTrigger[]
+}
+
+export interface PersonaVideoAnimation {
+  asset_id: string
+  loop: boolean
+  mirror_safe?: boolean
+  alignment: { baseline: number }
+  preview_asset_id?: string
+  poster_asset_id?: string
+}
+
+export interface PersonaVideoManifest extends Pick<PersonaVisualManifest, "states"> {
+  manifest_version: 1
+  renderer_type: "video_clips"
+  animations: Record<string, PersonaVideoAnimation>
+  fallback_manifest: PersonaVisualManifest & { renderer_type: "sprite_frames" }
 }
 
 export type PersonaCompanionBehaviorEntry = {
@@ -483,6 +501,7 @@ export interface PersonaVisualPackExportRequest {
   strict?: boolean
   include_full_provenance?: boolean
   warn_for_sharing?: boolean
+  chatbook_fallback?: boolean
 }
 
 export interface PersonaVisualPortabilityJobResponse {

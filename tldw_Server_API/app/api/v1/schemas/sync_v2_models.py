@@ -2,6 +2,7 @@ from __future__ import annotations
 
 """Pydantic schemas for the Sync v2 M1 protocol API."""
 
+import re
 from typing import Annotated, Any, Literal
 
 from pydantic import (
@@ -39,6 +40,7 @@ from tldw_Server_API.app.core.Sync.v2.personal_context_ongoing_contract import (
     PersonalContextRelayContinuation,
     validate_client_personal_context_metadata,
 )
+from tldw_Server_API.app.core.Sync_Contracts.models import is_server_chat_snapshot
 
 SyncDomain = Literal[
     "notes.note",
@@ -386,6 +388,8 @@ class PersonalContextSyncCapabilitiesResponse(BaseModel):
 
 class SyncCapabilitiesResponse(BaseModel):
     """Server-supported Sync v2 M1 protocol capabilities."""
+
+    features: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
     protocol_version: str = "sync-v2-m1"
     min_supported_protocol_version: str = "sync-v2-m1"
@@ -1408,6 +1412,97 @@ class SyncPersonalContextPurgeResponse(BaseModel):
     receipt: PersonalContextPurgeReceipt
 
 
+class SyncChatFirstLinkCaptureRequest(BaseModel):
+    """Explicitly capture one keyset page of retained personal Chat."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    dataset_id: str = Field(min_length=1)
+    device_id: str = Field(min_length=1)
+    phase: Literal["conversations", "messages"] = "conversations"
+    after_id: str | None = Field(default=None, min_length=1)
+    limit: int = Field(default=50, ge=1, le=100)
+
+
+class SyncChatFirstLinkCounts(BaseModel):
+    captured: int = Field(ge=0)
+    projected: int = Field(ge=0)
+    held: int = Field(ge=0)
+    waiting: int = Field(ge=0)
+
+
+class SyncChatFrontier(BaseModel):
+    dataset_id: str
+    device_id: str
+    through_server_cursor: int = Field(ge=0)
+    witness_envelope_id: str | None = None
+    initial_pull_cursor: str | None = None
+
+
+class SyncChatFirstLinkCapturePage(SyncChatFrontier):
+    """Content-free product coverage and the continuation keys for both domains."""
+
+    counts: SyncChatFirstLinkCounts
+    next_phase: Literal["conversations", "messages"] | None
+    next_after_id: str | None
+    scan_complete: bool
+
+
+class SyncNotesFirstLinkCounts(BaseModel):
+    """Exclusive product coverage categories plus the overlapping Trash count."""
+
+    untracked: int = Field(ge=0)
+    divergent: int = Field(ge=0)
+    projected: int = Field(ge=0)
+    held: int = Field(ge=0)
+    trashed: int = Field(ge=0)
+
+
+class SyncNotesFirstLinkPage(BaseModel):
+    """Read-only observations of the personal product store and Notes journal."""
+
+    dataset_id: str
+    device_id: str
+    through_server_cursor: int = Field(ge=0)
+    retired_through_server_cursor: int | None = Field(default=None, gt=0)
+    counts: SyncNotesFirstLinkCounts
+    next_offset: int | None
+    scan_complete: bool
+
+
+class SyncNotesFirstLinkCaptureRequest(BaseModel):
+    """Explicitly capture one keyset page from this device's bound Notes library."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    dataset_id: str = Field(min_length=1)
+    device_id: str = Field(min_length=1)
+    after_note_id: str | None = Field(default=None, min_length=1)
+    limit: int = Field(default=50, ge=1, le=100)
+
+
+class SyncNotesFirstLinkCaptureCounts(BaseModel):
+    """One outcome per scanned product row. Trash overlaps those outcomes."""
+
+    captured: int = Field(ge=0)
+    projected: int = Field(ge=0)
+    held: int = Field(ge=0)
+    divergent: int = Field(ge=0)
+    trashed: int = Field(ge=0)
+
+
+class SyncNotesFirstLinkCapturePage(BaseModel):
+    """Content-free capture receipts and the key for continuing this scan."""
+
+    dataset_id: str
+    device_id: str
+    counts: SyncNotesFirstLinkCaptureCounts
+    through_server_cursor: int = Field(ge=0)
+    retired_through_server_cursor: int | None = Field(default=None, gt=0)
+    next_after_note_id: str | None
+    scan_complete: bool
+
+
 class SyncRestoreManifestDataset(BaseModel):
     """Metadata-only dataset entry in a restore manifest."""
 
@@ -1618,7 +1713,7 @@ class SyncBlobUploadCreateRequest(BaseModel):
     object_id: str = Field(..., min_length=1, validation_alias=AliasChoices("object_id", "entity_id"))
     attachment_id: str = Field(..., min_length=1)
     content_type: str = Field(..., min_length=1)
-    size_bytes: int = Field(..., ge=1)
+    size_bytes: int = Field(..., ge=0)
     payload_hash: str
     chunk_size: int = Field(..., ge=1)
     chunk_count: int = Field(..., ge=1)
@@ -1953,7 +2048,15 @@ class SyncV2Envelope(BaseModel):
             raise ValueError("payload_hash is required by the Sync v2 M1 envelope contract")
         if has_any_base and not has_all_base:
             raise ValueError("base metadata must be supplied as a complete set")
-        if self.domain in _WHOLE_OBJECT_DOMAINS:
+        source_snapshot = (
+            not has_any_base and isinstance(self, SyncV2EnvelopeResponse)
+            and (self.is_retained_note_snapshot() or (
+                self.apply_status == "applied" and self.status == "accepted"
+                and bool(self.server_cursor and self.object_revision)
+                and is_server_chat_snapshot(self.domain, self.operation, self.device_id, self.routing_metadata)
+            ))
+        )
+        if self.domain in _WHOLE_OBJECT_DOMAINS and not source_snapshot:
             if self.operation == "tombstone" and not has_all_base:
                 raise ValueError(f"{self.domain} tombstone envelopes require base metadata")
             if (
@@ -1969,7 +2072,7 @@ class SyncV2Envelope(BaseModel):
         ):
             raise ValueError("chat.message append envelopes require object_id and payload_hash")
 
-        if self.domain == "notes.note" and self.operation == "upsert":
+        if self.domain == "notes.note" and (self.operation == "upsert" or source_snapshot):
             validate_notes_note_upsert_payload(self.payload)
 
         if self.domain == "attachment.ref":
@@ -2053,6 +2156,27 @@ class SyncV2EnvelopeResponse(SyncV2Envelope):
     mutation_step: int | None = Field(None, ge=0)
     mutation_step_count: int | None = Field(None, ge=1)
     mutation_plan_hash: str | None = None
+
+    def is_retained_note_snapshot(self) -> bool:
+        """Recognize a source-verified initial revision in a server response."""
+        meta = self.routing_metadata
+        return (
+            self.domain == "notes.note"
+            and self.device_id == "server-origin"
+            and bool(self.server_cursor and self.object_revision)
+            and bool(self.mutation_group_id and self.mutation_group_id.strip())
+            and self.mutation_step is not None and self.mutation_step_count is not None
+            and 0 <= self.mutation_step < self.mutation_step_count
+            and re.fullmatch(r"[0-9a-f]{64}", self.mutation_plan_hash or "") is not None
+            and meta.get("source") == "notes-provenance-bootstrap"
+            and meta.get("origin") == "server"
+            and meta.get("server_device_id") == self.device_id
+            and isinstance(meta.get("server_owner_user_id"), str) and bool(meta["server_owner_user_id"].strip())
+            and isinstance(meta.get("bootstrap_id"), str) and bool(meta["bootstrap_id"].strip())
+            and type(meta.get("notes_provenance_parent_version")) is int
+            and meta["notes_provenance_parent_version"] == self.object_revision
+            and "restore_intent" not in meta
+        )
 
 
 class SyncPushOptions(BaseModel):

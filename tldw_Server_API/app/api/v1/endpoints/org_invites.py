@@ -10,13 +10,13 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from loguru import logger
 
+import tldw_Server_API.app.services.org_invite_service as _org_invite_service
 from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import (
     get_or_create_audit_service_for_user_id,
 )
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     _authnz_busy_http_exception,
     get_auth_principal,
-    get_db_transaction,
 )
 from tldw_Server_API.app.api.v1.schemas.org_team_schemas import (
     OrgInvitePreviewResponse,
@@ -30,8 +30,6 @@ from tldw_Server_API.app.core.AuthNZ.exceptions import (
     DatabaseLockError,
 )
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
-from tldw_Server_API.app.services.auth_service import fetch_active_user_by_id
-from tldw_Server_API.app.services.org_invite_service import get_invite_service
 
 router = APIRouter(
     prefix="/invites",
@@ -55,7 +53,7 @@ async def preview_invite(
     This allows users to see what organization/team they would join before
     logging in or signing up.
     """
-    invite_service = await get_invite_service()
+    invite_service = await _org_invite_service.get_invite_service()
     preview = await invite_service.preview_invite(code)
 
     if preview is None:
@@ -88,7 +86,6 @@ async def redeem_invite(
     body: OrgInviteRedeemRequest,
     request: Request,
     principal: AuthPrincipal = Depends(get_auth_principal),
-    db=Depends(get_db_transaction),
 ):
     """
     Redeem an invite code to join an organization.
@@ -98,23 +95,17 @@ async def redeem_invite(
 
     The user's IP address and user agent are recorded for audit purposes.
     """
-    invite_service = await get_invite_service()
+    invite_service = await _org_invite_service.get_invite_service()
 
     # Extract client info for audit logging
     ip_address = request.client.host if request.client else None
     user_agent = request.headers.get("user-agent")
-    user_record = await fetch_active_user_by_id(db, principal.user_id)
-    if not user_record:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="User not found",
-        )
-
+    # Pattern 1: the service owns one transaction, including the active-user read.
     try:
         result = await invite_service.redeem_invite(
             code=body.code,
             user_id=principal.user_id,
-            user_email=user_record.get("email"),
+            require_active_user=True,
             ip_address=ip_address,
             user_agent=user_agent,
         )
@@ -145,18 +136,10 @@ async def redeem_invite(
             detail=result.message or "Failed to redeem invite",
         )
 
-    if result.was_already_member:
-        logger.info(
-            f"User {principal.user_id} attempted to redeem invite {body.code[:8]}... "
-            f"but was already a member of org {result.org_id}"
-        )
-    else:
-        logger.info(
-            f"User {principal.user_id} redeemed invite {body.code[:8]}... "
-            f"and joined org {result.org_id}"
-            f"{f' team {result.team_id}' if result.team_id else ''} "
-            f"with role {result.role}"
-        )
+    logger.info(
+        f"User {principal.user_id} redeemed invite {result.invite_id} for org {result.org_id}"
+        f"{f' team {result.team_id}' if result.team_id else ''} with role {result.role}"
+    )
 
     async def _safe_audit_log_invite_redeem() -> None:
         try:

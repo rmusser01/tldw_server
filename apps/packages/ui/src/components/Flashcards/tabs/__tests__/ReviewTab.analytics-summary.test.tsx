@@ -98,6 +98,9 @@ vi.mock("@/hooks/useSpeechRecognition", () => ({
 }))
 
 vi.mock("../../hooks", () => ({
+  useUndoLastReviewMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useFlashcardStateMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+
   useDecksQuery: vi.fn(),
   useCramQueueQuery: vi.fn(),
   useReviewQuery: vi.fn(),
@@ -237,10 +240,7 @@ describe("ReviewTab analytics summary", () => {
     expect(screen.getByText("12.5%")).toBeInTheDocument()
     expect(screen.getByText("1.9s")).toBeInTheDocument()
     expect(screen.getByText("6 days")).toBeInTheDocument()
-    expect(within(analyticsSummary).getByText("Deck progress")).toBeInTheDocument()
-    expect(screen.getAllByText("Biology").length).toBeGreaterThan(0)
-    expect(within(analyticsSummary).getByText("Due: 6")).toBeInTheDocument()
-    expect(within(analyticsSummary).getByText("Mature: 22")).toBeInTheDocument()
+    expect(within(analyticsSummary).queryByText("Deck progress")).not.toBeInTheDocument()
   })
 
   it("renders a fallback for missing lapse rate", () => {
@@ -328,13 +328,15 @@ describe("ReviewTab analytics summary", () => {
       )
     ).toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: "Why these ratings?" }))
-    expect(screen.getByText("Again = 0: forgot it, repeat very soon.")).toBeInTheDocument()
-    expect(screen.getByText("Hard = 2: remembered with strain, keep gap short.")).toBeInTheDocument()
+    expect(screen.getByText(/Again \(1\):/i)).toBeInTheDocument()
     expect(
-      screen.getByText("Good = 3: normal recall, use the default schedule step.")
+      screen.getByText("Hard (2): Remembered with effort — shorter review gap.")
     ).toBeInTheDocument()
     expect(
-      screen.getByText("Easy = 5: effortless recall, jump to a longer gap.")
+      screen.getByText("Good (3): Normal recall — standard spaced interval.")
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText("Easy (4): Effortless recall — longest interval jump.")
     ).toBeInTheDocument()
   })
 })

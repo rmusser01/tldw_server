@@ -69,16 +69,29 @@ class AuthnzOrgProviderSecretsRepo:
     db_pool: DatabasePool
 
     async def ensure_tables(self) -> None:
+        """Verify storage once per pool generation."""
+        from tldw_Server_API.app.core.AuthNZ.repository_readiness import ensure_repository_ready
+
+        await ensure_repository_ready(self.db_pool, "org_provider_secrets", self._check_schema)
+
+    async def _check_schema(self) -> None:
         """Ensure org_provider_secrets schema exists."""
         try:
             if getattr(self.db_pool, "pool", None) is not None:
                 from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import (
                     ensure_org_provider_secrets_pg,
                 )
+                from tldw_Server_API.app.core.AuthNZ.repository_readiness import ensure_postgres_repository
 
-                ok = await ensure_org_provider_secrets_pg(self.db_pool)
-                if not ok:
-                    raise RuntimeError("PostgreSQL org_provider_secrets schema ensure failed")
+                await ensure_postgres_repository(
+                    self.db_pool,
+                    ensure_org_provider_secrets_pg,
+                    (
+                        """SELECT id, scope_type, scope_id, provider, encrypted_blob, key_hint, metadata,
+                           created_at, updated_at, last_used_at, created_by, updated_by, revoked_by, revoked_at
+                    FROM public.org_provider_secrets LIMIT 0""",
+                    ),
+                )
                 return
 
             row = await self.db_pool.fetchone(
@@ -1113,6 +1126,7 @@ class AuthnzOrgProviderSecretsRepo:
         revoked_by: int | None = None,
         revoked_at: datetime | None = None,
         authorization_context: ActorMembershipWriteContext | None = None,
+        audit_reason: str | None = None,
     ) -> bool:
         """Revoke credentials, retaining the actor-less internal storage API.
 
@@ -1160,31 +1174,35 @@ class AuthnzOrgProviderSecretsRepo:
                         int(scope_id),
                         provider_norm,
                     )
-                    if isinstance(result, str):
-                        parts = result.split()
-                        if parts and parts[-1].isdigit():
-                            return int(parts[-1]) > 0
-                    return True
-
-                cursor = await conn.execute(
+                    parts = result.split() if isinstance(result, str) else []
+                    deleted = int(parts[-1]) > 0 if parts and parts[-1].isdigit() else True
+                else:
+                    cursor = await conn.execute(
+                        """
+                        UPDATE org_provider_secrets
+                        SET revoked_at = ?, revoked_by = ?, updated_at = ?, updated_by = ?
+                        WHERE scope_type = ? AND scope_id = ? AND provider = ?
+                          AND revoked_at IS NULL
+                        """,
+                        (
+                            revoked_ts.isoformat(), revoked_by, revoked_ts.isoformat(),
+                            revoked_by, scope_norm, int(scope_id), provider_norm,
+                        ),
+                    )
+                    deleted = getattr(cursor, "rowcount", 0) > 0
+                if deleted and audit_reason is not None:
+                    audit_sql = """
+                        INSERT INTO audit_logs (user_id, action, resource_type, resource_id, status, details)
+                        VALUES (?, 'admin_byok_shared_key_revoked', 'shared_provider_key', ?, 'success', ?)
                     """
-                    UPDATE org_provider_secrets
-                    SET revoked_at = ?, revoked_by = ?, updated_at = ?, updated_by = ?
-                    WHERE scope_type = ? AND scope_id = ? AND provider = ?
-                      AND revoked_at IS NULL
-                    """,
-                    (
-                        revoked_ts.isoformat(),
-                        revoked_by,
-                        revoked_ts.isoformat(),
-                        revoked_by,
-                        scope_norm,
-                        int(scope_id),
-                        provider_norm,
-                    ),
-                )
-                rowcount = getattr(cursor, "rowcount", 0)
-                return rowcount > 0
+                    args = (revoked_by, int(scope_id), json.dumps({
+                        "scope_type": scope_norm, "provider": provider_norm, "reason": audit_reason,
+                    }))
+                    if postgres:
+                        await conn.execute(dollar(audit_sql), *args)
+                    else:
+                        await conn.execute(audit_sql, args)
+                return deleted
         except TransactionError as exc:
             if isinstance(exc.__cause__, ProviderCredentialAliasConflictError):
                 raise exc.__cause__ from None
@@ -1198,35 +1216,41 @@ class AuthnzOrgProviderSecretsRepo:
             )
             raise
 
-    async def touch_last_used(self, scope_type: str, scope_id: int, provider: str, used_at: datetime) -> None:
+    async def touch_last_used(
+        self, scope_type: str, scope_id: int, provider: str, used_at: datetime,
+        expected_blob: str | None = None,
+    ) -> None:
+        """Stamp usage only while the selected stored provider and envelope are active."""
         scope_norm = _normalize_scope_type(scope_type)
         try:
-            row = await self.fetch_secret(scope_norm, scope_id, provider)
-            if row is None:
-                return
-            stored_provider = str(row.get("provider") or "")
+            if expected_blob is None:
+                # Older callers supply a canonical name without a selected row.
+                row = await self.fetch_secret(scope_norm, scope_id, provider)
+                if row is None:
+                    return
+                provider = str(row["provider"])
+                expected_blob = row["encrypted_blob"]
             if getattr(self.db_pool, "pool", None) is not None:
-                ts = self._normalize_datetime_for_postgres(used_at)
                 await self.db_pool.execute(
                     """
                     UPDATE public.org_provider_secrets
-                    SET last_used_at = $1, updated_at = $1
-                    WHERE scope_type = $2 AND scope_id = $3 AND provider = $4 AND revoked_at IS NULL
+                    SET last_used_at = $1
+                    WHERE scope_type = $2 AND scope_id = $3 AND provider = $4 AND encrypted_blob = $5
+                      AND revoked_at IS NULL
                     """,
-                    ts,
-                    scope_norm,
-                    int(scope_id),
-                    stored_provider,
+                    used_at,
+                    scope_norm, int(scope_id), provider, expected_blob,
                 )
                 return
 
             await self.db_pool.execute(
                 """
                 UPDATE org_provider_secrets
-                SET last_used_at = ?, updated_at = ?
-                WHERE scope_type = ? AND scope_id = ? AND provider = ? AND revoked_at IS NULL
+                SET last_used_at = ?
+                WHERE scope_type = ? AND scope_id = ? AND provider = ? AND encrypted_blob = ?
+                  AND revoked_at IS NULL
                 """,
-                (used_at.isoformat(), used_at.isoformat(), scope_norm, int(scope_id), stored_provider),
+                (used_at.isoformat(), scope_norm, int(scope_id), provider, expected_blob),
             )
         except Exception as exc:
             logger.bind(error_type=type(exc).__name__).error(

@@ -19,7 +19,6 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, R
 from fastapi.encoders import jsonable_encoder
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
-from fastapi.routing import APIRoute
 from loguru import logger
 from pydantic import ValidationError
 from starlette.responses import JSONResponse
@@ -29,7 +28,6 @@ from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.Slides_DB_Deps import get_slides_db_for_user
-from tldw_Server_API.app.api.v1.endpoints._pagination_utils import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.slides_schemas import (
     ExportFormat,
     GenerateFromChatRequest,
@@ -64,6 +62,7 @@ from tldw_Server_API.app.api.v1.schemas.slides_schemas import (
     VisualStyleResponse,
 )
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_CREATE, MEDIA_DELETE, MEDIA_READ, MEDIA_UPDATE
 from tldw_Server_API.app.core.Chat.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Claims_Extraction.artifact_verification import (
@@ -77,14 +76,12 @@ from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDat
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     MediaDbSession,
-    get_document_version,
     get_latest_transcription,
 )
 from tldw_Server_API.app.core.Jobs.manager import JobManager
-from tldw_Server_API.app.core.Metrics.metrics_manager import get_metrics_registry
 from tldw_Server_API.app.core.RAG.rag_service.types import Document
-from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import unified_rag_pipeline
 from tldw_Server_API.app.core.Slides.generation_disconnect import generation_disconnected
+from tldw_Server_API.app.core.Slides.presentation_rendering import PresentationRenderError, validate_render_duration_ms
 from tldw_Server_API.app.core.Slides.presentation_service import (
     CONTENT_KIND_HEADER,
     STANDALONE_HTML,
@@ -99,7 +96,6 @@ from tldw_Server_API.app.core.Slides.presentation_service import (
 )
 from tldw_Server_API.app.core.Slides.slides_assets import (
     MAX_RESOLVED_SLIDE_ASSET_BYTES,
-    resolve_slide_asset,
 )
 from tldw_Server_API.app.core.Slides.slides_db import (
     ConflictError,
@@ -113,16 +109,12 @@ from tldw_Server_API.app.core.Slides.slides_export import (
     SlidesAssetsMissingError,
     SlidesExportError,
     SlidesExportInputError,
-    export_presentation_bundle,
     export_presentation_json,
-    export_presentation_markdown,
-    export_presentation_pdf,
 )
 from tldw_Server_API.app.core.Slides.slides_generator import (
     SlidesGenerationError,
     SlidesGenerationInputError,
     SlidesGenerationOutputError,
-    SlidesGenerator,
     SlidesSourceTooLargeError,
 )
 from tldw_Server_API.app.core.Slides.slides_images import (
@@ -134,8 +126,6 @@ from tldw_Server_API.app.core.Slides.slides_templates import (
     SlidesTemplate,
     SlidesTemplateInvalidError,
     SlidesTemplateNotFoundError,
-    get_slide_template,
-    list_slide_templates,
 )
 from tldw_Server_API.app.core.Slides.standalone_html_contracts import (
     StandaloneHtmlValidationError,
@@ -147,9 +137,9 @@ from tldw_Server_API.app.core.Slides.standalone_html_validation_pool import (
     StandaloneHtmlValidationPool,
     get_app_standalone_html_validation_pool,
 )
+from tldw_Server_API.app.core.Slides.visual_style_generation import slide_body_with_visuals, visual_blocks
 from tldw_Server_API.app.core.Slides.visual_style_resolver import (
     ResolvedBuiltinVisualStyle,
-    resolve_builtin_visual_style,
 )
 from tldw_Server_API.app.core.Slides.visual_styles import (
     get_builtin_visual_style,
@@ -162,7 +152,10 @@ _VALIDATION_POOL_LOCK_ATTR = VALIDATION_POOL_LOCK_ATTR
 _VALIDATION_POOL_WORKER_OWNED_ATTR = VALIDATION_POOL_WORKER_OWNED_ATTR
 
 
-class _SlidesRoute(APIRoute):
+from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesPublicationRoute
+
+
+class _SlidesRoute(NotesPublicationRoute):
     """Preserve content-kind cache variation through downstream HTTP errors."""
 
     def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
@@ -441,18 +434,6 @@ def _normalize_presentation_studio_transition(value: Any) -> str:
     return normalized if normalized in _PRESENTATION_STUDIO_TRANSITIONS else "fade"
 
 
-def _normalize_presentation_studio_manual_duration_ms(value: Any) -> int | None:
-    if value is None or value == "":
-        return None
-    try:
-        numeric_value = float(value)
-    except (TypeError, ValueError):
-        return None
-    if numeric_value <= 0:
-        return None
-    return int(round(numeric_value))
-
-
 def _normalize_presentation_studio_timing_mode(value: Any, *, has_manual_duration: bool) -> str:
     normalized = str(value or "").strip().lower()
     if normalized not in _PRESENTATION_STUDIO_TIMING_MODES:
@@ -462,23 +443,30 @@ def _normalize_presentation_studio_timing_mode(value: Any, *, has_manual_duratio
     return normalized
 
 
-def _normalize_slide_studio_metadata(metadata: dict[str, Any]) -> None:
+def _normalize_slide_studio_metadata(metadata: dict[str, Any], *, validate_timing: bool) -> None:
     studio = metadata.get("studio")
     if studio is None:
         return
     if not isinstance(studio, dict):
         raise HTTPException(status_code=422, detail="slide_studio_metadata_invalid")
 
-    manual_duration_ms = _normalize_presentation_studio_manual_duration_ms(studio.get("manual_duration_ms"))
+    if validate_timing:
+        try:
+            manual_duration_ms = validate_render_duration_ms(studio.get("manual_duration_ms"))
+            audio = studio.get("audio")
+            if isinstance(audio, dict):
+                validate_render_duration_ms(audio.get("duration_ms"))
+        except PresentationRenderError as exc:
+            raise HTTPException(status_code=422, detail=exc.code) from exc
+        studio["manual_duration_ms"] = round(manual_duration_ms) if manual_duration_ms is not None else None
     studio["transition"] = _normalize_presentation_studio_transition(studio.get("transition"))
-    studio["manual_duration_ms"] = manual_duration_ms
     studio["timing_mode"] = _normalize_presentation_studio_timing_mode(
         studio.get("timing_mode"),
-        has_manual_duration=manual_duration_ms is not None,
+        has_manual_duration=studio.get("manual_duration_ms") not in (None, ""),
     )
 
 
-def _normalize_slides(slides: list[Slide]) -> list[Slide]:
+def _normalize_slides(slides: list[Slide], *, validate_timing: bool = True) -> list[Slide]:
     orders = [slide.order for slide in slides]
     if any(order < 0 for order in orders):
         raise HTTPException(status_code=422, detail="slide_order_negative")
@@ -491,7 +479,7 @@ def _normalize_slides(slides: list[Slide]) -> list[Slide]:
             slide.metadata = {}
         if not isinstance(slide.metadata, dict):
             raise HTTPException(status_code=422, detail="slide_metadata_invalid")
-        _normalize_slide_studio_metadata(slide.metadata)
+        _normalize_slide_studio_metadata(slide.metadata, validate_timing=validate_timing)
         _validate_slide_images(slide.metadata)
     return ordered
 
@@ -512,8 +500,9 @@ def _flatten_slides_text(slides: list[Slide]) -> str:
     for slide in slides:
         if slide.title:
             parts.append(slide.title)
-        if slide.content:
-            parts.append(slide.content)
+        body = slide_body_with_visuals(slide.content, visual_blocks(slide.metadata))
+        if body:
+            parts.append(body)
         if slide.speaker_notes:
             parts.append(slide.speaker_notes)
         metadata = slide.metadata if isinstance(slide.metadata, dict) else None
@@ -776,7 +765,7 @@ def _resolve_template(template_id: str | None) -> SlidesTemplate | None:
     if not template_id:
         return None
     try:
-        return get_slide_template(template_id)
+        return _slides_templates.get_slide_template(template_id)
     except SlidesTemplateNotFoundError as exc:
         raise HTTPException(status_code=404, detail="template_not_found") from exc
     except SlidesTemplateInvalidError as exc:
@@ -886,7 +875,7 @@ def _template_to_response(template: SlidesTemplate) -> SlidesTemplateResponse:
     slides: list[Slide] | None = None
     if slides_payload:
         try:
-            slides = _normalize_slides([_slide_from_obj(item) for item in slides_payload])
+            slides = _normalize_slides([_slide_from_obj(item) for item in slides_payload], validate_timing=False)
         except HTTPException as exc:
             raise HTTPException(status_code=500, detail="template_slides_invalid") from exc
     return SlidesTemplateResponse(
@@ -1003,7 +992,7 @@ def _visual_style_response_from_row(row: VisualStyleRow) -> VisualStyleResponse:
 def _resolve_visual_style_response(style_id: str, db: SlidesDatabase) -> VisualStyleResponse:
     """Resolve either a builtin or stored style into the public API response shape."""
 
-    resolved_builtin = resolve_builtin_visual_style(style_id, include_custom_css=False)
+    resolved_builtin = _visual_style_resolver.resolve_builtin_visual_style(style_id, include_custom_css=False)
     if resolved_builtin is not None:
         return _visual_style_response_from_builtin(resolved_builtin)
     try:
@@ -1055,7 +1044,7 @@ def _resolve_presentation_visual_style_application(
 
     resolved_scope = visual_style_scope.strip().lower()
     if resolved_scope == "builtin":
-        resolved_builtin = resolve_builtin_visual_style(resolved_id)
+        resolved_builtin = _visual_style_resolver.resolve_builtin_visual_style(resolved_id)
         if resolved_builtin is None:
             raise HTTPException(status_code=404, detail="visual_style_not_found")
         return _visual_style_application_from_builtin(resolved_builtin)
@@ -1071,7 +1060,7 @@ def _resolve_presentation_visual_style_application(
 
 def _normalize_template_slides(slides_payload: list[Any]) -> list[Slide]:
     try:
-        return _normalize_slides([_slide_from_obj(item) for item in slides_payload])
+        return _normalize_slides([_slide_from_obj(item) for item in slides_payload], validate_timing=False)
     except HTTPException as exc:
         raise HTTPException(status_code=500, detail="template_slides_invalid") from exc
 
@@ -1117,7 +1106,7 @@ def _restore_structured_snapshot(
     studio_data = (
         restored.studio_data if isinstance(restored.studio_data, dict) or restored.studio_data is None else None
     )
-    slides = _normalize_slides(restored.slides)
+    slides = _normalize_slides(restored.slides, validate_timing=False)
     title = restored.title.strip()
     if not title:
         raise HTTPException(status_code=422, detail="title_required")
@@ -1169,16 +1158,14 @@ def _build_summary(row, *, additive: bool = False) -> dict[str, Any]:
 
 
 def _parse_sort(sort: str | None) -> tuple[str, str]:
-    if not sort:
+    parts = (sort or "").split()
+    if not parts:
         return "created_at", "DESC"
-    parts = sort.strip().split()
     col = parts[0]
-    direction = parts[1] if len(parts) > 1 else "DESC"
-    if col not in {"created_at", "last_modified", "title"}:
+    direction = parts[1].upper() if len(parts) > 1 else "DESC"
+    if len(parts) > 2 or col not in {"created_at", "last_modified", "title"} or direction not in {"ASC", "DESC"}:
         raise HTTPException(status_code=400, detail="invalid_sort")
-    if direction.upper() not in {"ASC", "DESC"}:
-        raise HTTPException(status_code=400, detail="invalid_sort")
-    return col, direction.upper()
+    return col, direction
 
 
 def _resolve_provider(request_provider: str | None) -> str:
@@ -1197,7 +1184,7 @@ def _resolve_media_source_text(
         return transcript.strip()
 
     try:
-        latest_document = get_document_version(
+        latest_document = _api.get_document_version(
             db_instance=media_db,
             media_id=media_id,
             version_number=None,
@@ -1295,9 +1282,9 @@ async def _generate_presentation(
     marp_theme = _validate_marp_theme(marp_theme)
     settings = _validate_settings(settings)
     provider = _resolve_provider(request.provider)
-    generator = SlidesGenerator()
+    generator = _slides_generator.SlidesGenerator()
     try:
-        metrics = get_metrics_registry()
+        metrics = _metrics_manager.get_metrics_registry()
     except _SLIDES_NONCRITICAL_EXCEPTIONS:
         logger.debug("Failed to get metrics registry, metrics disabled")
         metrics = None
@@ -1954,7 +1941,7 @@ async def reorder_presentation(
     expected_version = _parse_etag(if_match)
 
     slides_raw = json.loads(row.slides)
-    slides = _normalize_slides([_slide_from_obj(item) for item in slides_raw])
+    slides = _normalize_slides([_slide_from_obj(item) for item in slides_raw], validate_timing=False)
     order = request.order
     if len(order) != len(slides):
         raise HTTPException(status_code=422, detail="invalid_reorder_length")
@@ -2077,7 +2064,7 @@ async def restore_presentation(
 )
 async def list_templates() -> SlidesTemplateListResponse:
     try:
-        templates = list_slide_templates()
+        templates = _slides_templates.list_slide_templates()
     except SlidesTemplateInvalidError as exc:
         raise HTTPException(status_code=500, detail="Failed to list slide templates") from exc
     return SlidesTemplateListResponse(templates=[_template_to_response(t) for t in templates])
@@ -2091,7 +2078,7 @@ async def list_templates() -> SlidesTemplateListResponse:
 )
 async def get_template(template_id: str) -> SlidesTemplateResponse:
     try:
-        template = get_slide_template(template_id)
+        template = _slides_templates.get_slide_template(template_id)
     except SlidesTemplateNotFoundError as exc:
         raise HTTPException(status_code=404, detail="template_not_found") from exc
     except SlidesTemplateInvalidError as exc:
@@ -2123,7 +2110,7 @@ async def list_visual_styles(
         *(
             _visual_style_response_from_builtin(resolved)
             for resolved in (
-                resolve_builtin_visual_style(style.style_id, include_custom_css=False) for style in builtin_slice
+                _visual_style_resolver.resolve_builtin_visual_style(style.style_id, include_custom_css=False) for style in builtin_slice
             )
             if resolved is not None
         ),
@@ -2473,6 +2460,7 @@ async def submit_presentation_render_job(
         "presentation_id": presentation_id,
         "presentation_version": int(row.version),
         "format": render_format,
+        "render_artifact_version": 1,
         "theme": row.theme,
         "title": row.title,
     }
@@ -2714,6 +2702,9 @@ async def generate_from_notes(
     if not request.note_ids:
         raise HTTPException(status_code=422, detail="note_ids_required")
     notes_db = await _resolve_notes_db_for_request(http_request, current_user)
+    from tldw_Server_API.app.core.DB_Management.notes_deletion_home import require_existing_product_owner
+
+    require_existing_product_owner(notes_db)
     notes: list[dict[str, Any]] = []
     missing: list[str] = []
     for note_id in request.note_ids:
@@ -2758,14 +2749,15 @@ async def generate_from_rag(
         user_id = int(db.client_id)
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=500, detail="user_unavailable") from exc
-    rag_result = await unified_rag_pipeline(
+    rag_result = await _unified_pipeline.run_rag_pipeline(_unified_pipeline.RagRunConfig.from_kwargs(
         query=query,
+        user_id=str(user_id),
         top_k=request.top_k or 8,
         sources=["media_db", "notes", "chats"],
         media_db_path=str(DatabasePaths.get_media_db_path(user_id)),
         notes_db_path=str(DatabasePaths.get_chacha_db_path(user_id)),
         character_db_path=str(DatabasePaths.get_chacha_db_path(user_id)),
-    )
+    ))
     documents = rag_result.documents if hasattr(rag_result, "documents") else []
     source_text = _format_rag_documents(documents)
     if not source_text and hasattr(rag_result, "generated_answer") and rag_result.generated_answer:
@@ -2862,7 +2854,7 @@ async def export_presentation(
 
     slides_raw = json.loads(row.slides)
     slides = [_slide_from_obj(item) for item in slides_raw]
-    slides = _normalize_slides(slides)
+    slides = _normalize_slides(slides, validate_timing=False)
     settings = _deserialize_settings(row.settings)
     visual_style_snapshot = _deserialize_visual_style_snapshot(getattr(row, "visual_style_snapshot", None))
     try:
@@ -2871,7 +2863,7 @@ async def export_presentation(
         raise HTTPException(status_code=500, detail="user_unavailable") from exc
 
     def _asset_resolver(asset_ref: str) -> dict[str, Any]:
-        return resolve_slide_asset(
+        return _slides_assets.resolve_slide_asset(
             asset_ref,
             collections_db=collections_db,
             user_id=user_id,
@@ -2879,7 +2871,7 @@ async def export_presentation(
         )
 
     try:
-        metrics = get_metrics_registry()
+        metrics = _metrics_manager.get_metrics_registry()
     except _SLIDES_NONCRITICAL_EXCEPTIONS:
         metrics = None
     started_at = time.perf_counter()
@@ -2892,7 +2884,7 @@ async def export_presentation(
     elif format == ExportFormat.MARKDOWN:
         try:
             markdown_text = await asyncio.to_thread(
-                export_presentation_markdown,
+                _slides_export.export_presentation_markdown,
                 title=row.title,
                 slides=slides,
                 theme=row.theme,
@@ -2936,7 +2928,7 @@ async def export_presentation(
         }
         try:
             body = await asyncio.to_thread(
-                export_presentation_pdf,
+                _slides_export.export_presentation_pdf,
                 title=row.title,
                 slides=slides,
                 theme=row.theme,
@@ -2970,7 +2962,7 @@ async def export_presentation(
     elif format == ExportFormat.REVEAL:
         try:
             body = await asyncio.to_thread(
-                export_presentation_bundle,
+                _slides_export.export_presentation_bundle,
                 title=row.title,
                 slides=slides,
                 theme=row.theme,
@@ -3048,7 +3040,15 @@ async def slides_health(db: SlidesDatabase = Depends(get_slides_db_for_user)) ->
     return SlidesHealthResponse(service="slides", status="ok")
 
 
-from tldw_Server_API.app.api.v1.endpoints.slides_standalone_html import (  # noqa: E402
+import tldw_Server_API.app.core.DB_Management.media_db.api as _api
+import tldw_Server_API.app.core.Metrics.metrics_manager as _metrics_manager
+import tldw_Server_API.app.core.RAG.rag_service.unified_pipeline as _unified_pipeline
+import tldw_Server_API.app.core.Slides.slides_assets as _slides_assets
+import tldw_Server_API.app.core.Slides.slides_export as _slides_export
+import tldw_Server_API.app.core.Slides.slides_generator as _slides_generator
+import tldw_Server_API.app.core.Slides.slides_templates as _slides_templates
+import tldw_Server_API.app.core.Slides.visual_style_resolver as _visual_style_resolver
+from tldw_Server_API.app.api.v1.endpoints.slides_standalone_html import (  # noqa: E402 -- register standalone HTML after the main slide routes
     router as standalone_html_router,
 )
 

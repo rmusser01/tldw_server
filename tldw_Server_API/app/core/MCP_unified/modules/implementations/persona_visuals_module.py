@@ -8,7 +8,7 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Persona.visual_jobs import create_generate_candidate_job
 from tldw_Server_API.app.core.Persona.visual_library_service import (
@@ -67,10 +67,12 @@ class PersonaVisualsModule(BaseModule):
         return [
             create_tool_definition(
                 name="persona_visuals.capabilities",
-                description="Summarize active and draft visual packs for the scoped persona.",
+                description="Summarize the active pack and a page of draft packs for the scoped persona.",
                 parameters={
                     "properties": {
                         "persona_id": {"type": "string"},
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 100},
+                        "offset": {"type": "integer", "minimum": 0, "maximum": (1 << 63) - 1, "default": 0},
                     },
                 },
                 metadata={"category": "retrieval", "readOnlyHint": True, "auth_required": True},
@@ -209,6 +211,12 @@ class PersonaVisualsModule(BaseModule):
     def validate_tool_arguments(self, tool_name: str, arguments: dict[str, Any]) -> None:
         if tool_name == "persona_visuals.capabilities":
             self._validate_optional_string(arguments, "persona_id")
+            limit = arguments.get("limit", 100)
+            offset = arguments.get("offset", 0)
+            if type(limit) is not int or not 1 <= limit <= 500:
+                raise ValueError("limit must be an integer between 1 and 500")
+            if type(offset) is not int or not 0 <= offset < (1 << 63):
+                raise ValueError("offset must be a nonnegative 64-bit integer")
             return
         if tool_name == "persona_visuals.library_items":
             if arguments.get("limit") is not None:
@@ -290,9 +298,13 @@ class PersonaVisualsModule(BaseModule):
         db = self._open_db(context)
         try:
             self._require_persona(db, persona_id=persona_id, user_id=user_id)
-            active_pack = db.get_active_persona_visual_pack(persona_id=persona_id, user_id=user_id)
-            packs = db.list_persona_visual_packs(persona_id=persona_id, user_id=user_id)
-            draft_packs = [pack for pack in packs if str(pack.get("status") or "") == "draft"]
+            limit = args.get("limit", 100)
+            offset = args.get("offset", 0)
+            packs, has_more = db.persona_state_store.list_persona_visual_capability_packs(
+                persona_id=persona_id, user_id=user_id, draft_limit=limit, draft_offset=offset,
+            )
+            active_pack = next((pack for pack in packs if pack["status"] == "active"), None)
+            draft_packs = [pack for pack in packs if pack["status"] == "draft"]
             return {
                 "persona_id": persona_id,
                 "states": sorted(self._runtime_visual_state_ids(active_pack)),
@@ -303,6 +315,7 @@ class PersonaVisualsModule(BaseModule):
                     self._pack_summary(db, pack, persona_id=persona_id, user_id=user_id)
                     for pack in draft_packs
                 ],
+                "next_offset": offset + limit if has_more else None,
             }
         finally:
             self._close_db(db)
@@ -395,12 +408,18 @@ class PersonaVisualsModule(BaseModule):
                 raise PermissionError(
                     "Only draft visual packs can be updated by persona_visuals.update_manifest"
                 )
+            draft_version = int(pack["version"])
+            expected = args.get("expected_version")
+            if expected is not None and int(expected) != draft_version:
+                raise ConflictError(
+                    "Persona visual pack version mismatch.", entity="persona_visual_packs", entity_id=pack_id,
+                )
             updated = db.update_persona_visual_pack_manifest(
                 pack_id=pack_id,
                 persona_id=persona_id,
                 user_id=user_id,
                 manifest=args["manifest"],
-                expected_version=args.get("expected_version"),
+                expected_version=draft_version,
             )
             if updated is None:
                 raise ValueError(f"Persona visual pack not found: {pack_id}")
@@ -587,12 +606,10 @@ class PersonaVisualsModule(BaseModule):
     ) -> dict[str, Any] | None:
         if pack is None:
             return None
-        assets = pack.get("assets")
-        if not isinstance(assets, list):
-            assets = db.list_persona_visual_assets(
-                pack_id=str(pack.get("id") or ""),
-                persona_id=persona_id,
-                user_id=user_id,
+        assets_count = pack.get("assets_count")
+        if assets_count is None:
+            assets_count = db.persona_state_store.count_persona_visual_pack_assets(
+                pack_id=str(pack["id"]), persona_id=persona_id, user_id=user_id,
             )
         return {
             "id": str(pack.get("id") or ""),
@@ -605,7 +622,7 @@ class PersonaVisualsModule(BaseModule):
             "version": int(pack.get("version") or 1),
             "provenance": str(pack.get("provenance") or ""),
             "parent_pack_id": pack.get("parent_pack_id"),
-            "assets_count": len(assets),
+            "assets_count": assets_count,
         }
 
     @staticmethod

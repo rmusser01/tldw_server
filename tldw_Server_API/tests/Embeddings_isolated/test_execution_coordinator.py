@@ -827,3 +827,70 @@ async def test_fallback_propagates_attempt_exception_without_advancing():
 
     assert exc_info.value is error
     assert [call.provider for call in attempt.calls] == ["cohere"]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_fallback_records_non_credential_readiness_failure_before_next_candidate():
+    readiness_error = _retryable("cohere")
+    recorded_failures: list[tuple[str, str, EmbeddingDomainError]] = []
+    readiness = RecordingReadiness(errors={"cohere": readiness_error})
+    attempt = RecordingProviderAttempt(outcomes={"huggingface": _success("huggingface")})
+    coordinator = EmbeddingFallbackCoordinator(
+        readiness=readiness,
+        provider_attempt=attempt,
+        settings_fallback_model_map=_model_map(),
+        record_provider_failure=lambda provider, model, err: recorded_failures.append((provider, model, err)),
+    )
+
+    result = await coordinator.execute(
+        _prepared(fallback_chain=["cohere", "huggingface"]),
+        ProviderCallFailure(_retryable("openai")),
+    )
+
+    assert result.success.provider == "huggingface"
+    assert recorded_failures == [("cohere", "embed-english-v3.0", readiness_error)]
+    assert [call.provider for call in attempt.calls] == ["huggingface"]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_fallback_records_non_retryable_readiness_failure_and_skips_missing_credentials():
+    missing_credentials = EmbeddingProviderError(
+        "missing_provider_credentials",
+        "cohere credentials missing",
+        provider="cohere",
+        model="embed-english-v3.0",
+    )
+    non_retryable = EmbeddingProviderError(
+        "provider_malformed_response",
+        "huggingface readiness malformed",
+        provider="huggingface",
+        model="sentence-transformers/all-MiniLM-L6-v2",
+        retryable=False,
+    )
+    recorded_failures: list[tuple[str, str, EmbeddingDomainError]] = []
+    readiness = RecordingReadiness(
+        errors={
+            "cohere": missing_credentials,
+            "huggingface": non_retryable,
+        }
+    )
+    attempt = RecordingProviderAttempt(outcomes={})
+    coordinator = EmbeddingFallbackCoordinator(
+        readiness=readiness,
+        provider_attempt=attempt,
+        settings_fallback_model_map=_model_map(),
+        record_provider_failure=lambda provider, model, err: recorded_failures.append((provider, model, err)),
+    )
+
+    with pytest.raises(EmbeddingProviderError) as exc_info:
+        await coordinator.execute(
+            _prepared(fallback_chain=["cohere", "huggingface"]),
+            ProviderCallFailure(_retryable("openai")),
+        )
+
+    assert exc_info.value is non_retryable
+    assert recorded_failures == [
+        ("huggingface", "sentence-transformers/all-MiniLM-L6-v2", non_retryable)
+    ]

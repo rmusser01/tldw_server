@@ -50,10 +50,16 @@ class _UnexpectedModelDiscoveryError(Exception):
     pass
 
 
-def test_discover_models_from_endpoint_sanitizes_http_status_log(monkeypatch):
-    logger_stub = _LoggerStub()
+def _capture_endpoint_log(monkeypatch: pytest.MonkeyPatch) -> _LoggerStub:
+    """Collect endpoint log calls in an isolated recorder for this test."""
+    captured = _LoggerStub()
+    monkeypatch.setattr(llm_endpoints, "logger", captured)
+    return captured
 
-    monkeypatch.setattr(llm_endpoints, "logger", logger_stub)
+
+def test_discover_models_from_endpoint_sanitizes_http_status_log(monkeypatch):
+
+    logger_stub = _capture_endpoint_log(monkeypatch)
     monkeypatch.setattr(
         llm_endpoints,
         "_http_fetch",
@@ -244,12 +250,11 @@ def test_model_discovery_candidate_status_precedence(monkeypatch, outcomes, expe
 
 
 def test_discover_models_from_endpoint_sanitizes_noncritical_error_log(monkeypatch):
-    logger_stub = _LoggerStub()
 
     def boom(**_kwargs):
         raise RuntimeError("model discovery backend exploded at /private/llm-providers.db")
 
-    monkeypatch.setattr(llm_endpoints, "logger", logger_stub)
+    logger_stub = _capture_endpoint_log(monkeypatch)
     monkeypatch.setattr(llm_endpoints, "_http_fetch", boom)
     llm_endpoints._LOCAL_MODEL_CACHE.clear()
 
@@ -269,14 +274,13 @@ def test_discover_models_from_endpoint_sanitizes_noncritical_error_log(monkeypat
 
 
 def test_discover_models_from_endpoint_sanitizes_unexpected_error_log(monkeypatch):
-    logger_stub = _LoggerStub()
 
     def boom(**_kwargs):
         raise _UnexpectedModelDiscoveryError(
             "unexpected model discovery exploded at /private/llm-providers.db"
         )
 
-    monkeypatch.setattr(llm_endpoints, "logger", logger_stub)
+    logger_stub = _capture_endpoint_log(monkeypatch)
     monkeypatch.setattr(llm_endpoints, "_http_fetch", boom)
     llm_endpoints._LOCAL_MODEL_CACHE.clear()
 
@@ -296,13 +300,12 @@ def test_discover_models_from_endpoint_sanitizes_unexpected_error_log(monkeypatc
 
 
 def test_get_configured_providers_sanitizes_generic_failure_log(monkeypatch):
-    logger_stub = _LoggerStub()
 
     def boom():
         raise RuntimeError("llm config backend exploded at /private/llm-providers.db")
 
-    monkeypatch.setattr(llm_endpoints, "logger", logger_stub)
-    monkeypatch.setattr(llm_endpoints, "load_comprehensive_config", boom)
+    logger_stub = _capture_endpoint_log(monkeypatch)
+    monkeypatch.setattr("tldw_Server_API.app.core.config.load_comprehensive_config", boom)
 
     result = llm_endpoints.get_configured_providers()
 
@@ -313,12 +316,11 @@ def test_get_configured_providers_sanitizes_generic_failure_log(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_get_llm_providers_sanitizes_generic_failure(monkeypatch):
-    logger_stub = _LoggerStub()
 
     async def boom(**_kwargs):
         raise RuntimeError("llm providers backend exploded at /private/llm-providers.db")
 
-    monkeypatch.setattr(llm_endpoints, "logger", logger_stub)
+    logger_stub = _capture_endpoint_log(monkeypatch)
     monkeypatch.setattr(llm_endpoints, "get_configured_providers_async", boom)
 
     with pytest.raises(HTTPException) as exc_info:
@@ -331,12 +333,11 @@ async def test_get_llm_providers_sanitizes_generic_failure(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_get_models_metadata_sanitizes_generic_failure(monkeypatch):
-    logger_stub = _LoggerStub()
 
     async def boom(**_kwargs):
         raise RuntimeError("llm providers backend exploded at /private/llm-providers.db")
 
-    monkeypatch.setattr(llm_endpoints, "logger", logger_stub)
+    logger_stub = _capture_endpoint_log(monkeypatch)
     monkeypatch.setattr(llm_endpoints, "get_configured_providers_async", boom)
 
     with pytest.raises(HTTPException) as exc_info:
@@ -355,7 +356,6 @@ async def test_get_models_metadata_sanitizes_generic_failure(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_get_models_metadata_sanitizes_image_model_warning(monkeypatch):
-    logger_stub = _LoggerStub()
 
     async def configured(**_kwargs):
         return {"providers": []}
@@ -363,9 +363,9 @@ async def test_get_models_metadata_sanitizes_image_model_warning(monkeypatch):
     def boom():
         raise RuntimeError("image catalog backend exploded at /private/llm-providers.db")
 
-    monkeypatch.setattr(llm_endpoints, "logger", logger_stub)
+    logger_stub = _capture_endpoint_log(monkeypatch)
     monkeypatch.setattr(llm_endpoints, "get_configured_providers_async", configured)
-    monkeypatch.setattr(llm_endpoints, "list_image_models_for_catalog", boom)
+    monkeypatch.setattr("tldw_Server_API.app.core.Image_Generation.listing.list_image_models_for_catalog", boom)
 
     result = await llm_endpoints.get_models_metadata(
         request=None,
@@ -381,12 +381,11 @@ async def test_get_models_metadata_sanitizes_image_model_warning(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_get_provider_details_sanitizes_generic_failure(monkeypatch):
-    logger_stub = _LoggerStub()
 
     async def boom(**_kwargs):
         raise RuntimeError("llm providers backend exploded at /private/llm-providers.db")
 
-    monkeypatch.setattr(llm_endpoints, "logger", logger_stub)
+    logger_stub = _capture_endpoint_log(monkeypatch)
     monkeypatch.setattr(llm_endpoints, "get_configured_providers_async", boom)
 
     with pytest.raises(HTTPException) as exc_info:
@@ -399,12 +398,11 @@ async def test_get_provider_details_sanitizes_generic_failure(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_get_all_models_sanitizes_generic_failure(monkeypatch):
-    logger_stub = _LoggerStub()
 
     async def boom(**_kwargs):
         raise RuntimeError("llm providers backend exploded at /private/llm-providers.db")
 
-    monkeypatch.setattr(llm_endpoints, "logger", logger_stub)
+    logger_stub = _capture_endpoint_log(monkeypatch)
     monkeypatch.setattr(llm_endpoints, "get_configured_providers_async", boom)
 
     with pytest.raises(HTTPException) as exc_info:
@@ -421,7 +419,6 @@ async def test_get_all_models_sanitizes_generic_failure(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_get_all_models_sanitizes_image_model_warning(monkeypatch):
-    logger_stub = _LoggerStub()
 
     async def configured(**_kwargs):
         return {"providers": []}
@@ -429,9 +426,9 @@ async def test_get_all_models_sanitizes_image_model_warning(monkeypatch):
     def boom():
         raise RuntimeError("image catalog backend exploded at /private/llm-providers.db")
 
-    monkeypatch.setattr(llm_endpoints, "logger", logger_stub)
+    logger_stub = _capture_endpoint_log(monkeypatch)
     monkeypatch.setattr(llm_endpoints, "get_configured_providers_async", configured)
-    monkeypatch.setattr(llm_endpoints, "list_image_models_for_catalog", boom)
+    monkeypatch.setattr("tldw_Server_API.app.core.Image_Generation.listing.list_image_models_for_catalog", boom)
 
     result = await llm_endpoints.get_all_models(
         model_type=None,
@@ -447,12 +444,11 @@ async def test_get_all_models_sanitizes_image_model_warning(monkeypatch):
 async def test_llm_health_sanitizes_provider_manager_failure(monkeypatch):
     from tldw_Server_API.app.core.Chat import provider_manager
 
-    logger_stub = _LoggerStub()
 
     def boom():
         raise RuntimeError("llm provider manager exploded at /private/provider.db")
 
-    monkeypatch.setattr(llm_endpoints, "logger", logger_stub)
+    logger_stub = _capture_endpoint_log(monkeypatch)
     monkeypatch.setattr(provider_manager, "get_provider_manager", boom)
 
     response = await llm_endpoints.llm_health()

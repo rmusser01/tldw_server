@@ -29,6 +29,7 @@ class _FakeJM:
         worker_id=None,
         lease_id=None,
         completion_token=None,
+        enforce=None,
     ) -> None:
         self.completed = {"jid": jid, "result": result}
 
@@ -472,15 +473,16 @@ async def test_drive_incremental_ingest_failure_keeps_last_good_version_and_mark
         media_id = int(binding_after_bootstrap["media_id"])
 
         failed_jm = _FakeJM()
-        await worker._process_import_job(
-            failed_jm,
-            jid=9202,
-            lease_id="lease-failing-update",
-            worker_id="worker-1",
-            source_id=int(source["id"]),
-            user_id=1,
-            job_type="incremental_sync",
-        )
+        with pytest.raises(worker._FileSyncIncomplete) as incomplete:
+            await worker._process_import_job(
+                failed_jm,
+                jid=9202,
+                lease_id="lease-failing-update",
+                worker_id="worker-1",
+                source_id=int(source["id"]),
+                user_id=1,
+                job_type="incremental_sync",
+            )
 
         degraded_binding = await svc.get_external_item_binding(
             connectors_db,
@@ -500,10 +502,10 @@ async def test_drive_incremental_ingest_failure_keeps_last_good_version_and_mark
             )
         ).fetchall()
 
-        assert failed_jm.completed is not None
-        assert failed_jm.completed["result"]["processed"] == 0
-        assert failed_jm.completed["result"]["failed"] == 1
-        assert failed_jm.completed["result"]["degraded"] == 1
+        assert failed_jm.completed is None
+        assert incomplete.value.counts["processed"] == 0
+        assert incomplete.value.counts["failed"] == 1
+        assert incomplete.value.counts["degraded"] == 1
         assert degraded_binding is not None
         assert degraded_binding["sync_status"] == "degraded"
         assert degraded_binding["current_version_number"] == 1

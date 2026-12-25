@@ -7,7 +7,7 @@
  * - Sidebar with palette, config, and execution panels
  */
 
-import { useEffect, useCallback, useState, lazy, Suspense } from "react"
+import { useEffect, useCallback, useRef, useState, lazy, Suspense } from "react"
 import {
   Button,
   Input,
@@ -99,6 +99,9 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
 
   const [isEditing, setIsEditing] = useState(false)
   const [editName, setEditName] = useState(workflowName)
+  const saveButton = useRef<HTMLButtonElement>(null)
+  const nameChanged = isEditing && editName !== workflowName
+  const hasUnsavedChanges = isDirty || nameChanged
   const [isMobilePanelsOpen, setIsMobilePanelsOpen] = useState(false)
   const [isOpenPickerVisible, setIsOpenPickerVisible] = useState(false)
   const [selectedWorkflow, setSelectedWorkflow] = useState<number | undefined>()
@@ -108,14 +111,6 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
       setIsMobilePanelsOpen(false)
     }
   }, [isDesktop])
-
-  // Initialize with a new workflow on mount
-  useEffect(() => {
-    const nodes = useWorkflowEditorStore.getState().nodes
-    if (nodes.length === 0) {
-      newWorkflow()
-    }
-  }, [newWorkflow])
 
   // Load server-driven step types once
   useEffect(() => {
@@ -133,9 +128,24 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
   }, [nodes, edges, validate])
 
   const handleSave = async () => {
+    if (nameChanged) {
+      setWorkflowMeta(editName, useWorkflowEditorStore.getState().workflowDescription)
+      setIsEditing(false)
+    }
     const saved = await api.save()
     if (saved) message.success(saved.clean ? `Workflow saved (version ${saved.version})` : `Version ${saved.version} saved; newer changes remain unsaved`)
   }
+
+  useEffect(() => {
+    const saveShortcut = (event: KeyboardEvent) => {
+      const matches = (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s"
+      if (!matches || event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey) return
+      event.preventDefault()
+      if (!event.repeat) saveButton.current?.click()
+    }
+    window.addEventListener("keydown", saveShortcut)
+    return () => window.removeEventListener("keydown", saveShortcut)
+  }, [])
 
   const handleExport = useCallback(() => {
     const workflow = saveWorkflow()
@@ -199,7 +209,7 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
       icon: <Plus className="w-4 h-4" />,
       label: "New Workflow",
       onClick: () => {
-        if (isDirty) {
+        if (hasUnsavedChanges) {
           if (confirm("You have unsaved changes. Create new workflow?")) {
             newWorkflow()
           }
@@ -337,7 +347,7 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
               {workflowName}
             </button>
           )}
-          {isDirty && (
+          {hasUnsavedChanges && (
             <span className="text-xs text-text-subtle">*</span>
           )}
         </div>
@@ -442,13 +452,15 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
         )}
 
         {/* Save button */}
-        <Tooltip title="Save">
+        <Tooltip title="Save (Ctrl/Cmd+S)">
           <Button
+            ref={saveButton}
+            aria-keyshortcuts="Control+S Meta+S"
             type="primary"
             size="small"
             icon={<Save className="w-4 h-4" />}
             onClick={handleSave}
-            disabled={!isDirty || !api.ready || api.pending}
+            disabled={!hasUnsavedChanges || !api.ready || api.pending}
             loading={api.pending}
           >
             Save
@@ -487,7 +499,7 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
           {validationSummaryLabel}
         </span>
         <span className="inline-flex items-center rounded-full border border-border bg-surface px-2 py-0.5 font-medium text-text">
-          {isDirty ? "Unsaved changes" : useWorkflowEditorStore.getState().workflowId ? `Saved version ${useWorkflowEditorStore.getState().workflowVersion}` : "Not saved on server"}
+          {hasUnsavedChanges ? "Unsaved changes" : useWorkflowEditorStore.getState().workflowId ? `Saved version ${useWorkflowEditorStore.getState().workflowVersion}` : "Not saved on server"}
         </span>
         <span className="inline-flex items-center rounded-full border border-border bg-surface px-2 py-0.5 font-medium text-text">
           Run {status}
@@ -523,7 +535,7 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
 
       {api.error && sidebarPanel !== "execution" && <div role="alert" className="px-3 py-2 text-danger">{api.error}</div>}
       <Modal title="Open saved workflow" open={isOpenPickerVisible} onCancel={() => setIsOpenPickerVisible(false)} okText="Open" confirmLoading={api.pending} okButtonProps={{ "aria-label": "Open selected workflow", disabled: selectedWorkflow === undefined || api.pending }} onOk={async () => {
-        if (selectedWorkflow === undefined || (isDirty && !confirm("Discard unsaved changes and open this saved workflow?"))) return
+        if (selectedWorkflow === undefined || (hasUnsavedChanges && !confirm("Discard unsaved changes and open this saved workflow?"))) return
         if (await api.open(selectedWorkflow)) setIsOpenPickerVisible(false)
       }}>
         {api.error && <div role="alert">{api.error}</div>}

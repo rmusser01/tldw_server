@@ -15,8 +15,9 @@ vi.mock("react-i18next", () => ({
 }))
 
 vi.mock("antd", () => {
-  const Input = ({ value, onChange, placeholder }: any) => (
+  const Input = ({ value, onChange, placeholder, prefix: _prefix, allowClear: _allowClear, ...rest }: any) => (
     <input
+      {...rest}
       aria-label={placeholder}
       value={value || ""}
       onChange={(event) => onChange?.(event)}
@@ -26,17 +27,27 @@ vi.mock("antd", () => {
   return { Input, Modal }
 })
 
-const HookProbe = ({ onCommands }: { onCommands: (commands: CommandPaletteCommand[]) => void }) => {
+const HookProbe = ({
+  onCommands,
+  openDiscoveryChat,
+  openStarterLists
+}: {
+  onCommands: (commands: CommandPaletteCommand[]) => void
+  openDiscoveryChat?: () => void
+  openStarterLists?: () => void
+}) => {
   const commands = useWatchlistsCommands({
     setActiveTab: vi.fn(),
     openSourceForm: vi.fn(),
     openJobForm: vi.fn(),
     openSettings: vi.fn(),
     refreshCurrentView: vi.fn(),
-    startGuidedTour: vi.fn(),
-    createPipeline: vi.fn(),
+    startTour: vi.fn(),
+    createWatchlist: vi.fn(),
     exportSources: vi.fn(),
-    exportRuns: vi.fn()
+    exportRuns: vi.fn(),
+    ...(openDiscoveryChat ? { openDiscoveryChat } : {}),
+    ...(openStarterLists ? { openStarterLists } : {})
   })
   React.useEffect(() => {
     onCommands(commands)
@@ -45,52 +56,207 @@ const HookProbe = ({ onCommands }: { onCommands: (commands: CommandPaletteComman
 }
 
 describe("WatchlistsCommandPalette command coverage", () => {
-  it("exposes create, clone, validate, run, preview, retry, and export commands", async () => {
+  it("offers only commands that work from anywhere on the page", () => {
     let commands: CommandPaletteCommand[] = []
     render(<HookProbe onCommands={(value) => { commands = value }} />)
 
-    const commandIds = commands.map((command) => command.id)
-    expect(commandIds).toEqual(
-      expect.arrayContaining([
-        "create-pipeline",
-        "create-feed",
-        "create-monitor",
-        "action-clone-feed",
-        "action-clone-monitor",
-        "action-validate-feeds",
-        "action-run-monitor",
-        "action-preview-monitor",
-        "action-retry-run",
-        "action-export-sources",
-        "action-export-runs"
-      ])
-    )
-    expect(commands.find((command) => command.id === "action-clone-feed")?.disabledReason).toBeTruthy()
-    expect(commands.find((command) => command.id === "action-export-runs")?.disabledReason).toBeUndefined()
+    expect(commands.map((command) => command.id)).toEqual([
+      "nav-overview",
+      "nav-feeds",
+      "nav-monitors",
+      "nav-articles",
+      "nav-activity",
+      "nav-alerts",
+      "nav-reports",
+      "nav-templates",
+      "create-watchlist",
+      "create-feed",
+      "create-monitor",
+      "action-refresh",
+      "action-export-sources",
+      "action-export-runs",
+      "action-settings",
+      "action-tour"
+    ])
+    expect(commands.find((command) => command.id === "create-watchlist")?.label).toBe("Create Watchlist")
   })
 
-  it("renders unavailable command reasons inline instead of silently executing impossible actions", () => {
-    const onExecute = vi.fn()
+  it("registers action-discover-feeds when openDiscoveryChat is provided and invokes it on execution", () => {
+    let commands: CommandPaletteCommand[] = []
+    const openDiscoveryChat = vi.fn()
     render(
-      <WatchlistsCommandPalette
-        open
-        onClose={vi.fn()}
-        commands={[
-          {
-            id: "action-clone-feed",
-            label: "Clone selected feed",
-            icon: <span />,
-            category: "action",
-            disabledReason: "Choose a feed row to clone.",
-            onExecute
-          }
-        ]}
+      <HookProbe
+        openDiscoveryChat={openDiscoveryChat}
+        onCommands={(value) => {
+          commands = value
+        }}
       />
     )
 
-    expect(screen.getByText("Clone selected feed")).toBeInTheDocument()
-    expect(screen.getByText("Choose a feed row to clone.")).toBeInTheDocument()
-    fireEvent.click(screen.getByTestId("watchlists-command-action-clone-feed"))
-    expect(onExecute).not.toHaveBeenCalled()
+    const discoverCmd = commands.find((command) => command.id === "action-discover-feeds")
+    expect(discoverCmd).toBeDefined()
+    expect(discoverCmd?.label).toBe("Discover feeds with AI")
+    expect(discoverCmd?.category).toBe("action")
+    expect(discoverCmd?.keywords).toEqual(
+      expect.arrayContaining(["ai", "discover", "find", "rss", "feeds"])
+    )
+
+    const onClose = vi.fn()
+    render(<WatchlistsCommandPalette open onClose={onClose} commands={commands} />)
+    const input = screen.getByRole("combobox")
+    fireEvent.change(input, { target: { value: "discover" } })
+    fireEvent.keyDown(input, { key: "Enter" })
+
+    expect(openDiscoveryChat).toHaveBeenCalledTimes(1)
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it("registers action-browse-starter-lists when openStarterLists is provided and invokes it on execution", () => {
+    let commands: CommandPaletteCommand[] = []
+    const openStarterLists = vi.fn()
+    render(
+      <HookProbe
+        openStarterLists={openStarterLists}
+        onCommands={(value) => {
+          commands = value
+        }}
+      />
+    )
+
+    const starterListsCmd = commands.find(
+      (command) => command.id === "action-browse-starter-lists"
+    )
+    expect(starterListsCmd).toBeDefined()
+    expect(starterListsCmd?.label).toBe("Browse starter feed lists")
+    expect(starterListsCmd?.category).toBe("action")
+    expect(starterListsCmd?.keywords).toEqual(
+      expect.arrayContaining([
+        "starter",
+        "curated",
+        "packs",
+        "news",
+        "rss",
+        "feeds",
+        "onboarding"
+      ])
+    )
+
+    const onClose = vi.fn()
+    render(
+      <WatchlistsCommandPalette open onClose={onClose} commands={commands} />
+    )
+    const input = screen.getByRole("combobox")
+    fireEvent.change(input, { target: { value: "starter" } })
+    fireEvent.keyDown(input, { key: "Enter" })
+
+    expect(openStarterLists).toHaveBeenCalledTimes(1)
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  const command = (id: string, label: string): CommandPaletteCommand => ({
+    id,
+    label,
+    icon: <span />,
+    category: "navigate",
+    onExecute: vi.fn()
+  })
+
+  it("moves through results with the arrow keys and runs the active one with Enter", () => {
+    const commands = [command("a", "Open Feeds"), command("b", "Open Reports"), command("c", "Open Alerts")]
+    const onClose = vi.fn()
+    render(<WatchlistsCommandPalette open onClose={onClose} commands={commands} />)
+
+    const input = screen.getByRole("combobox")
+    expect(input).toHaveAttribute("aria-activedescendant", "watchlists-command-a")
+    fireEvent.keyDown(input, { key: "ArrowDown" })
+    expect(input).toHaveAttribute("aria-activedescendant", "watchlists-command-b")
+    fireEvent.keyDown(input, { key: "ArrowUp" })
+    fireEvent.keyDown(input, { key: "ArrowUp" })
+    expect(input).toHaveAttribute("aria-activedescendant", "watchlists-command-c")
+
+    fireEvent.keyDown(input, { key: "Enter" })
+    expect(commands[2].onExecute).toHaveBeenCalledTimes(1)
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it("runs the first match after typing", () => {
+    const commands = [command("a", "Open Feeds"), command("b", "Open Reports")]
+    render(<WatchlistsCommandPalette open onClose={vi.fn()} commands={commands} />)
+
+    const input = screen.getByRole("combobox")
+    fireEvent.change(input, { target: { value: "rep" } })
+    fireEvent.keyDown(input, { key: "Enter" })
+    expect(commands[1].onExecute).toHaveBeenCalledTimes(1)
+    expect(commands[0].onExecute).not.toHaveBeenCalled()
+  })
+
+  it("does nothing on Enter when nothing matches", () => {
+    const onClose = vi.fn()
+    render(<WatchlistsCommandPalette open onClose={onClose} commands={[command("a", "Open Feeds")]} />)
+
+    const input = screen.getByRole("combobox")
+    fireEvent.change(input, { target: { value: "zzz" } })
+    fireEvent.keyDown(input, { key: "Enter" })
+    expect(screen.getByText("No matching commands")).toBeInTheDocument()
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it("closes the palette when pressing Escape inside the search input", () => {
+    const onClose = vi.fn()
+    render(<WatchlistsCommandPalette open onClose={onClose} commands={[command("a", "Open Feeds")]} />)
+
+    const input = screen.getByRole("combobox")
+    fireEvent.keyDown(input, { key: "Escape" })
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it("exposes aria-autocomplete and dynamic watchlist switch, flat-tab, and setup commands", () => {
+    const onSelectWatchlist = vi.fn()
+    const toggleShowAllViews = vi.fn()
+    const setupBriefing = vi.fn()
+    let commands: CommandPaletteCommand[] = []
+    const DynamicProbe = () => {
+      const value = useWatchlistsCommands({
+        setActiveTab: vi.fn(),
+        openSourceForm: vi.fn(),
+        openJobForm: vi.fn(),
+        openSettings: vi.fn(),
+        refreshCurrentView: vi.fn(),
+        startTour: vi.fn(),
+        createWatchlist: vi.fn(),
+        exportSources: vi.fn(),
+        exportRuns: vi.fn(),
+        watchlists: [
+          {
+            id: 10,
+            name: "AI Research",
+            domain: "general",
+            status: "active",
+            priority: "medium",
+            tags: [],
+            created_at: "2026-01-01T00:00:00Z"
+          }
+        ],
+        onSelectWatchlist,
+        toggleShowAllViews,
+        openBriefingSetup: setupBriefing
+      })
+      React.useEffect(() => {
+        commands = value
+      }, [value])
+      return null
+    }
+    render(<DynamicProbe />)
+
+    expect(commands.find((c) => c.id === "nav-all-watchlists")).toBeDefined()
+    expect(commands.find((c) => c.id === "switch-watchlist-10")?.label).toBe("Switch Watchlist: AI Research")
+    expect(commands.find((c) => c.id === "action-toggle-flat-tabs")).toBeDefined()
+    expect(commands.find((c) => c.id === "create-briefing")).toBeDefined()
+
+    commands.find((c) => c.id === "switch-watchlist-10")?.onExecute()
+    expect(onSelectWatchlist).toHaveBeenCalledWith(10)
+
+    render(<WatchlistsCommandPalette open onClose={vi.fn()} commands={commands} />)
+    expect(screen.getByRole("combobox")).toHaveAttribute("aria-autocomplete", "list")
   })
 })

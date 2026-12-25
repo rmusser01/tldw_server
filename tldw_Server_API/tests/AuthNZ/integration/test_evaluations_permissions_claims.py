@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from typing import Any
+from typing import Literal
 
 import pytest
 from fastapi.testclient import TestClient
@@ -44,7 +44,7 @@ def _build_app_with_overrides(principal: AuthPrincipal):
 
     async def _fake_get_request_user() -> SimpleNamespace:
         return SimpleNamespace(
-            id=1,
+            id=principal.user_id,
             username="eval-user",
             is_active=True,
             roles=list(principal.roles),
@@ -114,10 +114,11 @@ async def test_evaluations_list_forbidden_without_claims():
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_evaluations_list_allows_with_evals_read(monkeypatch):
+@pytest.mark.parametrize(("params", "expected_order"), [({}, "desc"), ({"order": "asc"}, "asc")])
+async def test_evaluations_list_allows_with_evals_read(monkeypatch, params, expected_order):
     principal = AuthPrincipal(
         kind="user",
-        user_id=1,
+        user_id=73,
         api_key_id=None,
         subject=None,
         token_type="access",
@@ -130,7 +131,9 @@ async def test_evaluations_list_allows_with_evals_read(monkeypatch):
     )
     app = _build_app_with_overrides(principal)
 
-    async def _fake_service_for_user(_user_id: int):
+    calls = []
+
+    def _fake_service_for_user(user_scope: str):
         class _Svc:
             async def list_evaluations(
                 self,
@@ -138,9 +141,10 @@ async def test_evaluations_list_allows_with_evals_read(monkeypatch):
                 limit: int,
                 after: str | None,
                 eval_type: str | None,
-                created_by: Any,
+                created_by: str,
+                order: Literal["asc", "desc"],
             ):
-                _ = (limit, after, eval_type, created_by)
+                calls.append((user_scope, created_by, order, limit, after, eval_type))
                 return [], False
 
         return _Svc()
@@ -150,8 +154,8 @@ async def test_evaluations_list_allows_with_evals_read(monkeypatch):
     monkeypatch.setattr(ues, "get_unified_evaluation_service_for_user", _fake_service_for_user)
 
     with TestClient(app) as client:
-        resp = client.get("/api/v1/evaluations/", headers={"Authorization": "Bearer test"})
-    assert resp.status_code == 200
+        resp = client.get("/api/v1/evaluations/", headers={"Authorization": "Bearer test"}, params=params)
+    assert (resp.status_code, calls) == (200, [("73", "73", expected_order, 20, None, None)])
     body = resp.json()
     assert body.get("object") == "list"
     assert isinstance(body.get("data"), list)

@@ -8,7 +8,7 @@ import { createComposerPerfTracker } from "@/utils/perf/composer-perf";
 import { createRenderPerfTracker } from "@/utils/perf/render-profiler";
 import type { CollapsedRange } from "@/hooks/playground";
 import { useStoreMessageOption } from "@/store/option";
-import { usePlaygroundSessionStore } from "@/store/playground-session";
+import { hasCurrentServerChatSelection, usePlaygroundSessionStore } from "@/store/playground-session";
 import { captureChatDraftSource } from "@/hooks/chat/chat-draft-transition";
 import { chatDraftAddressKey, conversationDraftKey } from "@/utils/chat-draft-address";
 
@@ -116,7 +116,11 @@ export function useComposerInput(deps: UseComposerInputDeps) {
 
   const draftTransition = useStoreMessageOption(state => state.chatDraftTransition);
   React.useLayoutEffect(() => {
-    if (!useStoreMessageOption.getState().chatDraftAddress) useStoreMessageOption.getState().startNewChatDraft();
+    const state = useStoreMessageOption.getState();
+    // An incoming saved chat supplies its own draft after its history is loaded.
+    if (!state.chatDraftAddress && !hasCurrentServerChatSelection(state.serverChatId)) {
+      state.startNewChatDraft();
+    }
   }, [draftAddress]);
   const draftKey = draftAddress ? conversationDraftKey("tldw:playgroundChatDraft", draftAddress) : "tldw:playgroundChatDraft";
   const composerText = useComposerText({
@@ -746,5 +750,6 @@ export function useComposerInput(deps: UseComposerInputDeps) {
     retryDraftOwnerVerification: composerText.retryDraftOwnerVerification,
     draftOwnerKey: composerText.draftOwnerKey,
     isDraftOwnerCurrent: composerText.isDraftOwnerCurrent,
+    clearDraft: composerText.clearDraft,
   };
 }

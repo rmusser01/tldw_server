@@ -10,6 +10,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.scope_context import get_scope, scoped_context
 from tldw_Server_API.app.core.Jobs.operations.contracts import AdmissionResult, OperationOutcome
@@ -569,3 +570,18 @@ async def test_repeated_lifecycle_cancellation_still_shuts_down_scheduler(monkey
     finally:
         state["work"].cancel()
         await asyncio.gather(state["work"], return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_blocked_owner_gets_no_review_metrics_job(monkeypatch) -> None:
+    monkeypatch.setattr(service, "_iter_owner_ids", owners, raising=False)
+    admitted = []
+
+    def admit(**kwargs):
+        admitted.append(kwargs["owner_user_id"])
+        return AdmissionResult.applied(row={"id": 2})
+
+    monkeypatch.setattr(service.claims_jobs, "enqueue_claims_review_metrics", admit, raising=False)
+    monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset({42}))
+    result = await service.run_review_metrics_callback(config(), job_manager=object())
+    assert result["accepted"] == 1 and admitted == ["43"]

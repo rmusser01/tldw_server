@@ -1,4 +1,4 @@
-import { X, Star, Tag, FileType } from 'lucide-react'
+import { X, Star, Tag, FileType, Calendar, Folder, SlidersHorizontal } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 interface FilterChipsProps {
@@ -6,11 +6,21 @@ interface FilterChipsProps {
   keywords: string[]
   excludedKeywords?: string[]
   showFavoritesOnly: boolean
+  activeCollectionName?: string | null
+  dateRangeLabel?: string | null
+  exactPhrase?: string
+  sortLabel?: string | null
+  searchModeLabel?: string | null
   activeFilterCount?: number
   onRemoveMediaType: (type: string) => void
   onRemoveKeyword: (keyword: string) => void
   onRemoveExcludedKeyword?: (keyword: string) => void
   onToggleFavorites: () => void
+  onClearCollection?: () => void
+  onClearDateRange?: () => void
+  onClearExactPhrase?: () => void
+  onClearSort?: () => void
+  onResetSearchMode?: () => void
   onClearAll: () => void
 }
 
@@ -19,20 +29,36 @@ export function FilterChips({
   keywords,
   excludedKeywords = [],
   showFavoritesOnly,
+  activeCollectionName = null,
+  dateRangeLabel = null,
+  exactPhrase = '',
+  sortLabel = null,
+  searchModeLabel = null,
   activeFilterCount = 0,
   onRemoveMediaType,
   onRemoveKeyword,
   onRemoveExcludedKeyword,
   onToggleFavorites,
+  onClearCollection,
+  onClearDateRange,
+  onClearExactPhrase,
+  onClearSort,
+  onResetSearchMode,
   onClearAll
 }: FilterChipsProps) {
   const { t } = useTranslation(['review'])
 
+  const trimmedPhrase = exactPhrase.trim()
   const hasFilters =
     mediaTypes.length > 0 ||
     keywords.length > 0 ||
     excludedKeywords.length > 0 ||
-    showFavoritesOnly
+    showFavoritesOnly ||
+    Boolean(activeCollectionName) ||
+    Boolean(dateRangeLabel) ||
+    trimmedPhrase.length > 0 ||
+    Boolean(sortLabel) ||
+    Boolean(searchModeLabel)
 
   if (!hasFilters) return null
 
@@ -65,6 +91,36 @@ export function FilterChips({
           >
             <Star className="w-3 h-3 fill-warn" />
             <span>{t('review:mediaPage.favoritesOnly', { defaultValue: 'Favorites only' })}</span>
+            <X className="w-3 h-3 ml-0.5" />
+          </button>
+        )}
+
+        {/* Collection chip */}
+        {activeCollectionName && onClearCollection && (
+          <button
+            type="button"
+            onClick={onClearCollection}
+            className="inline-flex items-center gap-1 px-2 py-1 text-xs rounded-full bg-accent/10 text-accent border border-accent/30 hover:bg-accent/20 transition-colors"
+            title={t('review:mediaPage.removeCollectionFilter', {
+              defaultValue: 'Remove collection filter'
+            })}
+          >
+            <Folder className="w-3 h-3" />
+            <span className="max-w-[120px] truncate">{activeCollectionName}</span>
+            <X className="w-3 h-3 ml-0.5" />
+          </button>
+        )}
+
+        {/* Search mode chip */}
+        {searchModeLabel && onResetSearchMode && (
+          <button
+            type="button"
+            onClick={onResetSearchMode}
+            className="inline-flex items-center gap-1 px-2 py-1 text-xs rounded-full bg-surface border border-border text-text hover:bg-surface2 transition-colors"
+            title={t('review:mediaPage.resetSearchMode', { defaultValue: 'Reset search mode' })}
+          >
+            <SlidersHorizontal className="w-3 h-3" />
+            <span>{searchModeLabel}</span>
             <X className="w-3 h-3 ml-0.5" />
           </button>
         )}
@@ -116,6 +172,46 @@ export function FilterChips({
             <X className="w-3 h-3 ml-0.5" />
           </button>
         ))}
+
+        {/* Date range chip */}
+        {dateRangeLabel && onClearDateRange && (
+          <button
+            type="button"
+            onClick={onClearDateRange}
+            className="inline-flex items-center gap-1 px-2 py-1 text-xs rounded-full bg-surface border border-border text-text hover:bg-surface2 transition-colors"
+            title={t('review:mediaPage.removeDateFilter', { defaultValue: 'Remove date filter' })}
+          >
+            <Calendar className="w-3 h-3" />
+            <span>{dateRangeLabel}</span>
+            <X className="w-3 h-3 ml-0.5" />
+          </button>
+        )}
+
+        {/* Exact phrase chip */}
+        {trimmedPhrase.length > 0 && onClearExactPhrase && (
+          <button
+            type="button"
+            onClick={onClearExactPhrase}
+            className="inline-flex items-center gap-1 px-2 py-1 text-xs rounded-full bg-surface border border-border text-text hover:bg-surface2 transition-colors"
+            title={t('review:mediaPage.removeExactPhrase', { defaultValue: 'Remove exact phrase' })}
+          >
+            <span className="max-w-[120px] truncate">"{trimmedPhrase}"</span>
+            <X className="w-3 h-3 ml-0.5" />
+          </button>
+        )}
+
+        {/* Sort chip */}
+        {sortLabel && onClearSort && (
+          <button
+            type="button"
+            onClick={onClearSort}
+            className="inline-flex items-center gap-1 px-2 py-1 text-xs rounded-full bg-surface border border-border text-text hover:bg-surface2 transition-colors"
+            title={t('review:mediaPage.resetSort', { defaultValue: 'Reset sort order' })}
+          >
+            <span>{sortLabel}</span>
+            <X className="w-3 h-3 ml-0.5" />
+          </button>
+        )}
 
         {/* Clear all button */}
         <button

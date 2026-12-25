@@ -1,4 +1,6 @@
 # tldw_Server_API/tests/Chat/test_prompt_template_manager.py
+import runpy
+
 import pytest
 import json
 from pathlib import Path
@@ -119,18 +121,39 @@ def test_get_available_templates_no_dir():
         assert available == []
 
 
+def test_import_with_read_only_install_and_no_template_directory(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.Chat import prompt_template_manager
+
+    module = tmp_path / "prompt_template_manager.py"
+    module.write_bytes(Path(prompt_template_manager.__file__).read_bytes())
+    template_dir = tmp_path / "prompt_templates"
+    original_mkdir = Path.mkdir
+
+    def read_only_mkdir(path, *args, **kwargs):
+        if path == template_dir:
+            raise PermissionError("This installation is read-only")
+        return original_mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", read_only_mkdir)
+    imported = runpy.run_path(str(module))
+    assert imported["get_available_templates"]() == []
+    assert imported["load_template"]("raw_passthrough") is imported["DEFAULT_RAW_PASSTHROUGH_TEMPLATE"]
+    assert imported["load_template"]("absent") is None
+    assert not template_dir.exists()
+
+
 @pytest.mark.unit
 def test_default_raw_passthrough_template():
     assert DEFAULT_RAW_PASSTHROUGH_TEMPLATE is not None
     assert DEFAULT_RAW_PASSTHROUGH_TEMPLATE.name == "raw_passthrough"
-    data = {"message_content": "test content", "system_messages_combined": "system content"}
+    message = "\n{{ literal }} <this> & 'that'\n"
+    system = 'system < "λ" && true\n'
+    data = {"message_content": message, "system_messages_combined": system}
 
-    # User message template (is "{{message_content}}")
     assert apply_template_to_string(DEFAULT_RAW_PASSTHROUGH_TEMPLATE.user_message_content_template,
-                                    data) == "test content"
-    # System message template (is "{{system_messages_combined}}")
+                                    data) == message
     assert apply_template_to_string(DEFAULT_RAW_PASSTHROUGH_TEMPLATE.system_message_template,
-                                    data) == "system content"
+                                    data) == system
 
     data_empty_sys = {"system_messages_combined": ""}
     assert apply_template_to_string(DEFAULT_RAW_PASSTHROUGH_TEMPLATE.system_message_template,

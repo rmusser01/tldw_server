@@ -11,10 +11,12 @@ from urllib.parse import quote
 from uuid import uuid4
 
 import pytest
+
+from tldw_Server_API.tests.helpers.gateway_routing import route_gateway_adapters
 from loguru import logger
 
 from tldw_Server_API.app.core.Data_Tables import jobs_worker, publication
-from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError, InputError
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.Jobs.manager import JobManager
@@ -50,12 +52,12 @@ def publication_store(request, tmp_path):
             db.close_connection()
 
 
-def _replace(db, table_id, value):
-    column_id = str(uuid4())
+def _replace(db, table_id, value, *, column_id=None, row_id=None):
+    column_id = column_id or str(uuid4())
     return db.persist_data_table_generation(
         table_id,
         columns=[{"column_id": column_id, "name": "Fact", "type": "text", "position": 0}],
-        rows=[{"row_id": str(uuid4()), "row_index": 0, "row_json": {column_id: value}}],
+        rows=[{"row_id": row_id or str(uuid4()), "row_index": 0, "row_json": {column_id: value}}],
         owner_user_id="401",
     )
 
@@ -68,7 +70,8 @@ def test_existing_index_upgrade_retains_history_and_live_uniqueness(publication_
     db, backend, path = publication_store
     with scoped_context(user_id=401, is_admin=False):
         table = db.create_data_table(name="Rowan history", prompt="Extract facts", status="ready")
-        _replace(db, table["id"], "Selene")
+        column_id, row_id = str(uuid4()), str(uuid4())
+        _replace(db, table["id"], "Selene", column_id=column_id, row_id=row_id)
         # Recreate the old released index contract, then use normal schema reopen.
         for table_name, position, old_index, new_index in (
             (
@@ -88,16 +91,29 @@ def test_existing_index_upgrade_retains_history_and_live_uniqueness(publication_
                 f"CREATE UNIQUE INDEX {old_index} ON {table_name}(table_id, {position}, deleted)", commit=True
             )  # nosec B608 # fixed schema identifiers above.
             db.execute_query(f"DROP INDEX {new_index}", commit=True)
+        for table_name, identity, old_index, live_index in (
+            ("data_table_columns", "column_id", "ux_data_table_columns_table_column", "ux_data_table_columns_table_column_live"),
+            ("data_table_rows", "row_id", "ux_data_table_rows_table_row", "ux_data_table_rows_table_row_live"),
+        ):
+            db.execute_query(
+                f"CREATE UNIQUE INDEX IF NOT EXISTS {old_index} ON {table_name}(table_id, {identity})", commit=True
+            )  # nosec B608 -- fixed legacy schema identifiers.
+            db.execute_query(f"DROP INDEX IF EXISTS {live_index}", commit=True)
         db.execute_query("ALTER TABLE data_tables DROP COLUMN generation_job_json", commit=True)
         db.close_connection()
         reopened = MediaDatabase(db_path=path, client_id="401", backend=backend)
         try:
             assert reopened.get_data_table(table["id"])["generation_job_json"] is None  # nosec B101 # genuine older schema gets nullable reservation.
-            for value in ("1988", "Friday", "Friday at 18:00"):
-                _replace(reopened, table["id"], value)
+            for value in ("1988", "Friday"):
+                _replace(reopened, table["id"], value, column_id=column_id, row_id=row_id)
+            _replace(reopened, table["id"], "Friday at 18:00")
             columns = reopened.list_data_table_columns(table["id"], include_deleted=True)
             rows = reopened.list_data_table_rows(table["id"], include_deleted=True)
             assert len(columns) == len(rows) == 4  # nosec B101 # every generation retained.
+            assert [bool(row["deleted"]) for row in rows] == [True, True, True, False]
+            assert [json.loads(row["row_json"])[col["column_id"]] for row, col in zip(rows, columns, strict=True)] == [
+                "Selene", "1988", "Friday", "Friday at 18:00"
+            ]
             assert json.loads(rows[0]["row_json"]) == {columns[0]["column_id"]: "Selene"}  # nosec B101 # original history retained.
             for insert in (
                 lambda: reopened.insert_data_table_columns(
@@ -115,6 +131,65 @@ def test_existing_index_upgrade_retains_history_and_live_uniqueness(publication_
             assert len(active_columns) == len(active_rows) == 1  # nosec B101 # active uniqueness intact.
         finally:
             reopened.close_connection()
+
+
+def test_generation_and_edit_reuse_active_identities_and_bind_owner_flags(publication_store):
+    db, backend, _path = publication_store
+    with scoped_context(user_id=401, is_admin=False):
+        table = db.create_data_table(name="Repeated facts", prompt="Extract facts", status="ready")
+        table_id = table["id"]
+        columns = [{"column_id": "fact", "name": "Fact", "type": "text", "position": 0}]
+
+        def rows(value):
+            return [{"row_id": "fact-row", "row_index": 0, "row_json": {"fact": value}}]
+
+        db.insert_data_table_columns(table_id, columns)
+        db.insert_data_table_rows(table_id, rows("initial"))
+        db.insert_data_table_sources(table_id, [{"source_type": "chat", "source_id": "first"}])
+        db.persist_data_table_generation(table_id, owner_user_id="401", columns=columns, rows=rows("generated"),
+                                         sources=[{"source_type": "chat", "source_id": "new"}])
+        db.replace_data_table_contents(table_id, owner_user_id="401", columns=columns, rows=rows("edited"))
+        _replace(db, table_id, "fresh")
+        all_rows = db.list_data_table_rows(table_id, include_deleted=True)
+        all_columns = db.list_data_table_columns(table_id, include_deleted=True)
+        all_sources = db.list_data_table_sources(table_id, include_deleted=True)
+        assert [r["row_id"] for r in all_rows[:3]] == ["fact-row"] * 3
+        assert [c["column_id"] for c in all_columns[:3]] == ["fact"] * 3
+        assert [json.loads(r["row_json"])[c["column_id"]] for r, c in zip(all_rows, all_columns, strict=True)] == [
+            "initial", "generated", "edited", "fresh"
+        ]
+        for versions in (all_rows, all_columns, all_sources):
+            assert [bool(v["deleted"]) for v in versions] == [True] * (len(versions) - 1) + [False]
+        for record in [table, *all_rows, *all_columns, *all_sources]:
+            assert record["client_id"] == "401"
+            if backend is not None:
+                assert isinstance(record["deleted"], bool)
+        before = db.get_data_table(table_id)
+        for writer in (db.replace_data_table_contents, db.persist_data_table_generation):
+            with pytest.raises(RuntimeError, match="parent rollback"):
+                with db.transaction():
+                    writer(table_id, owner_user_id="401", columns=columns, rows=rows("uncommitted"))
+                    raise RuntimeError("parent rollback")
+            assert all_rows == db.list_data_table_rows(table_id, include_deleted=True)
+            for duplicate in ("column", "row"):
+                invalid_columns = [{"column_id": "new", "name": "New", "type": "text", "position": 0}]
+                invalid_rows = [{"row_id": "new", "row_index": 0, "row_json": {"new": "value"}}]
+                if duplicate == "column":
+                    invalid_columns.append({**invalid_columns[0], "position": 1})
+                else:
+                    invalid_rows.append({**invalid_rows[0], "row_index": 1})
+                with pytest.raises((DatabaseError, sqlite3.Error)):
+                    writer(table_id, owner_user_id="401", columns=invalid_columns, rows=invalid_rows)
+                assert before == db.get_data_table(table_id)
+                assert all_columns == db.list_data_table_columns(table_id, include_deleted=True)
+                assert all_rows == db.list_data_table_rows(table_id, include_deleted=True)
+        with scoped_context(user_id=402, is_admin=False):
+            assert db.get_data_table(table_id) is None
+            assert db.list_data_table_rows(table_id, include_deleted=True) == []
+            for writer in (db.replace_data_table_contents, db.persist_data_table_generation):
+                with pytest.raises(InputError, match="data_table_(owner_mismatch|not_found)"):
+                    writer(table_id, owner_user_id="402", columns=columns, rows=rows("foreign"))
+        assert all_rows == db.list_data_table_rows(table_id, include_deleted=True)
 
 
 def _complete_generation(
@@ -191,7 +266,7 @@ def _complete_generation(
             }
 
     monkeypatch.setattr(jobs_worker, "_get_media_db", lambda owner: db if owner == "401" else None)
-    monkeypatch.setattr(jobs_worker, "_get_adapter", lambda _provider: Adapter())
+    route_gateway_adapters(monkeypatch, lambda _provider: Adapter())
     monkeypatch.setattr(jobs_worker, "_resolve_model", lambda *_args: "test-model")
     monkeypatch.setattr(jobs_worker, "provider_requires_api_key", lambda _provider: False)
     monkeypatch.setattr(jobs_worker, "resolve_provider_api_key", lambda *_args, **_kwargs: ("", {}))
@@ -233,6 +308,11 @@ def test_concurrent_publication_is_idempotent_and_later_edits_survive(publicatio
         assert [future.result(timeout=15) for future in futures] == ["ready", "ready"]  # nosec B101 # concurrent replay.
     with scoped_context(user_id=401, is_admin=False):
         assert len(db.list_data_table_rows(table["id"], include_deleted=True)) == 2  # nosec B101 # exactly one publication.
+        published_columns, published_rows = _contents(db, table["id"])
+        _replace(
+            db, table["id"], "Edit preserving published IDs",
+            column_id=published_columns[0]["column_id"], row_id=published_rows[0]["row_id"],
+        )
         _replace(db, table["id"], "Later user edit")
         edited = _contents(db, table["id"])
         assert jobs_worker.publish_completed_generation(jm, job["id"], expected_uuid=job["uuid"], db=db) == "ready"  # nosec B101 # durable replay.
@@ -348,3 +428,210 @@ def test_document_generation_does_not_borrow_ambient_admin_access(publication_st
                 db, backend, tmp_path, monkeypatch, modern=True, document_source=True, source_owner=402
             )
         assert get_scope() is parent  # nosec B101 -- failed source reads restore the caller's exact content context.
+
+
+def test_workspace_table_reservation_commits_sources_once(publication_store):
+    db, _, _ = publication_store
+    table_uuid = str(uuid4())
+
+    def reserve():
+        with scoped_context(user_id=401, is_admin=False), db.transaction():
+            created = db.create_data_table(
+                table_uuid=table_uuid, name="Concurrent generation", prompt="Extract facts",
+                owner_user_id=401, if_absent=True,
+            )
+            if created:
+                assert db.insert_data_table_sources(
+                    created["id"], [{"source_type": "document", "source_id": "11"}], owner_user_id=401,
+                ) == 1
+            return created
+
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(lambda _: reserve(), range(2)))
+    [created] = [row for row in results if row]
+    with scoped_context(user_id=401, is_admin=False):
+        assert db.get_data_table_by_uuid(table_uuid, owner_user_id=401)["id"] == created["id"]
+        assert len(db.list_data_table_sources(created["id"], owner_user_id=401)) == 1
+
+
+def _run_workspace_generation(
+    db, backend, tmp_path, monkeypatch, *, source_owner=401, ambient_scope=(None, False)
+):
+    if backend is None:
+        jm = JobManager(tmp_path / "workspace-jobs.db")
+    else:
+        c = backend.config
+        dsn = f"postgresql://{quote(c.pg_user, safe='')}:{quote(c.pg_password, safe='')}@{c.pg_host}:{c.pg_port}/{quote(c.pg_database, safe='')}"
+        jm = JobManager(backend="postgres", db_url=dsn)
+    reservation = {"key": str(uuid4()), "owner": "401", "queue": "default"}
+    with scoped_context(user_id=401, is_admin=False):
+        table = db.create_data_table(
+            name="Workspace background completion",
+            prompt="Extract facts",
+            status="ready",
+            generation_job=reservation,
+        )
+        _replace(db, table["id"], "Selene")
+    with scoped_context(user_id=source_owner, is_admin=False):
+        source_path = tmp_path / (
+            "media.db" if backend is not None or source_owner == 401 else f"media-{source_owner}.db"
+        )
+        source_db = MediaDatabase(
+            db_path=str(source_path),
+            client_id=str(source_owner),
+            backend=backend,
+            existing_only=backend is not None or source_owner == 401,
+        )
+        try:
+            media_id, _media_uuid, _content_hash = source_db.add_media_with_keywords(
+                title="Workspace background source",
+                media_type="document",
+                content="The workspace observatory is named Selene.",
+                owner_user_id=source_owner,
+                author="Rowan curator",
+                ingestion_date="2026-10-27T12:00:00",
+                keywords=[],
+            )
+            media_version = source_db.get_media_by_id(media_id)["version"]
+            _, fingerprint = jobs_worker.read_workspace_table_media(
+                source_db, media_id, media_version, str(source_owner)
+            )
+        finally:
+            source_db.close_connection()
+
+    payload = {
+        "table_id": table["id"],
+        "table_uuid": table["uuid"],
+        "user_id": "401",
+        "data_table_publication_version": 1,
+        "generation_key": reservation["key"],
+        "prompt": "Extract facts",
+        "model": "orchid-model",
+        "workspace_provider": "ollama",
+        "sources": [
+            {
+                "source_type": "document",
+                "source_id": str(media_id),
+                "media_version": media_version,
+                "retrieval_params_json": {"workspace_source_sha256": fingerprint},
+            }
+        ],
+    }
+    jm.create_job(
+        domain="data_tables",
+        queue="default",
+        job_type="data_table_generate",
+        owner_user_id="401",
+        payload=payload,
+        idempotency_key=reservation["key"],
+    )
+    job = jm.acquire_next_job(domain="data_tables", queue="default", worker_id="ws-publication-test", lease_seconds=60)
+
+    class Adapter:
+        def chat(self, _request, **_kwargs):
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {"columns": [{"name": "Fact", "type": "text"}], "rows": [["WorkspaceFact"]]}
+                            )
+                        }
+                    }
+                ]
+            }
+
+    monkeypatch.setattr(jobs_worker, "_get_media_db", lambda owner: db if owner == "401" else None)
+    route_gateway_adapters(monkeypatch, lambda _provider: Adapter())
+    monkeypatch.setattr(jobs_worker, "load_and_log_configs", lambda: {"ollama_api": {"model": "orchid-model"}})
+    monkeypatch.setenv("USAGE_QUOTAS_ENABLED", "0")
+    ambient_user_id, ambient_is_admin = ambient_scope
+    with scoped_context(user_id=ambient_user_id, is_admin=ambient_is_admin):
+        result = asyncio.run(jobs_worker._handle_job(job, jm))
+    assert jm.complete_job(
+        job["id"],
+        result=result,
+        expected_uuid=job["uuid"],
+        worker_id=job["worker_id"],
+        lease_id=job["lease_id"],
+        completion_token=job["lease_id"],
+        enforce=True,
+    )  # nosec B101 -- exact real completion.
+    return jm, job, table
+
+
+def test_workspace_background_generation_opens_only_the_admitted_owner_scope(
+    publication_store, tmp_path, monkeypatch
+):
+    """Workspace background workers succeed with no ambient HTTP scope on SQLite and PostgreSQL RLS."""
+    db, backend, _path = publication_store
+    jm, job, table = _run_workspace_generation(
+        db, backend, tmp_path, monkeypatch, source_owner=401, ambient_scope=(None, False)
+    )
+    with scoped_context(user_id=None, is_admin=False):
+        state = jobs_worker.publish_completed_generation(jm, job["id"], expected_uuid=job["uuid"], db=db)
+    with scoped_context(user_id=401, is_admin=False):
+        columns, rows = _contents(db, table["id"])
+        assert (
+            state == "ready"
+            and len(columns) == len(rows) == 1
+            and json.loads(rows[0]["row_json"]) == {columns[0]["column_id"]: "WorkspaceFact"}
+        )  # nosec B101 -- background workspace generation publishes without foreground scope.
+
+
+def test_workspace_document_generation_does_not_borrow_ambient_admin_access(
+    publication_store, tmp_path, monkeypatch
+):
+    from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
+    from tldw_Server_API.app.core.exceptions import DataTablesJobError
+
+    db, backend, _path = publication_store
+    with scoped_context(user_id=999, is_admin=True) as parent:
+        with pytest.raises(DataTablesJobError, match="workspace_table_source_changed"):
+            _run_workspace_generation(
+                db, backend, tmp_path, monkeypatch, source_owner=402, ambient_scope=(999, True)
+            )
+        assert get_scope() is parent  # nosec B101 -- failed workspace read restores caller scope.
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("ambient", [(None, False), (999, True)], ids=["no_scope", "ambient_admin"])
+def test_read_admitted_workspace_source_enters_strict_owner_scope_and_validates_inputs(
+    monkeypatch, ambient
+):
+    import hashlib
+
+    from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
+    from tldw_Server_API.app.core.exceptions import DataTablesJobError
+
+    observed_scopes: list[tuple[int | None, bool]] = []
+    source_text = "Bounded workspace evidence"
+    expected_sha = hashlib.sha256(source_text.encode()).hexdigest()
+
+    def fake_projection(_db, media_id, *, max_chars, owner_user_id):
+        scope = get_scope()
+        observed_scopes.append((scope.user_id if scope else None, bool(scope.is_admin) if scope else False))
+        assert media_id == 77 and max_chars >= 1 and owner_user_id == "401"  # nosec B101
+        return {"id": 77, "version": 3, "source_text": source_text, "source_invalid": False}
+
+    monkeypatch.setattr(jobs_worker, "get_media_source_projection", fake_projection)
+    source = {"media_version": 3, "retrieval_params_json": {"workspace_source_sha256": expected_sha}}
+
+    with scoped_context(user_id=ambient[0], is_admin=ambient[1]) as parent:
+        text, params = jobs_worker._read_admitted_workspace_source(
+            object(), source, source_type="document", source_id="77", owner="401"
+        )
+        assert text == source_text and params == {"workspace_source_sha256": expected_sha}  # nosec B101
+        assert observed_scopes == [(401, False)]  # nosec B101 -- strict non-admin owner scope entered.
+        assert get_scope() is parent  # nosec B101 -- parent scope restored cleanly.
+
+        for bad_owner in ("", "abc", "0", "-5", "0401"):
+            with pytest.raises(DataTablesJobError, match="invalid_media_owner"):
+                jobs_worker._read_admitted_workspace_source(
+                    object(), source, source_type="document", source_id="77", owner=bad_owner
+                )
+        with pytest.raises(DataTablesJobError, match="invalid_media_id"):
+            jobs_worker._read_admitted_workspace_source(
+                object(), source, source_type="document", source_id="not-an-int", owner="401"
+            )
+        assert observed_scopes == [(401, False)]  # nosec B101 -- invalid inputs rejected before DB read.

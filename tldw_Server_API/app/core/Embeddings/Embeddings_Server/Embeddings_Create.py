@@ -14,6 +14,7 @@ import os
 import re
 import threading
 import time
+import uuid
 import warnings
 import weakref
 from functools import partial, wraps
@@ -1073,7 +1074,7 @@ async def _maybe_enforce_with_rg_embeddings_server_async() -> dict[str, object] 
     if gov is None:
         return None
     policy_id = os.getenv("RG_EMBEDDINGS_SERVER_POLICY_ID", "embeddings_server.default")
-    op_id = f"emb-server-{time.time_ns()}"
+    op_id = f"emb-server-{uuid.uuid4().hex}"
     try:
         decision, handle = await gov.reserve(
             RGRequest(
@@ -1951,7 +1952,7 @@ def create_embeddings_batch(
     if loop and loop.is_running():
         logger.warning(
             "create_embeddings_batch called from a running event loop; "
-            "use create_embeddings_batch_async to avoid blocking."
+            "use run_embeddings_batch to avoid blocking."
         )
 
     try:
@@ -2337,7 +2338,7 @@ def create_embeddings_batch(
         raise
 
 
-async def create_embeddings_batch_async(
+async def run_embeddings_batch(
     texts: list[str],
     user_app_config: dict[str, Any],
     model_id_override: str | None = None,

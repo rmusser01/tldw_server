@@ -8,6 +8,24 @@ This document describes the setup wizard CLI skeleton, usage patterns, and troub
 - Module fallback (repo/local): `python -m tldw_Server_API.cli.wizard.cli [command] [options]`
 - Current state: scaffold implementation with safe, idempotent file operations and JSON output mode for automation.
 
+## Selecting the deployment
+
+`init`, `auth`, `providers`, `db`, `doctor` and `verify` accept `--env-file PATH` and report the chosen path in `paths.env`. Repeat this option on each command when using an alternate file.
+
+Profile setup and verification in a checkout use `tldw_Server_API/Config_Files/.env`. Follow-up commands find that file from any checkout subdirectory. A standalone setup without a configured profile file keeps using the checkout root's `.env`, or the current directory's `.env` outside a checkout. Explicit paths always win. Relative database paths use the checkout root or the standalone working directory. The wizard prefers saved mode, database and single-user settings, with shell defaults for missing values. The providers command still imports new values from the shell.
+
+```bash
+tldw-setup init --profile local-single --env-file ./example.env
+tldw-setup db --env-file ./example.env --dry-run --json
+tldw-setup doctor --env-file ./example.env --dry-run
+```
+
+## AuthNZ initialization
+
+For multi-user setup, `init` and `auth` save the selected settings before starting the initializer. The child uses only the selected env file. With `--yes`, it runs non-interactively. A failed launch or nonzero child exit sets the wizard status to `error` and exits with code 1. Check the recorded return code, correct the saved settings and retry the same command. A changed pre-existing file has a timestamped backup.
+
+The `authnz_initializer` action distinguishes a completed run, failure, a declined or non-interactive skip and a dry-run preview. Docker profiles using separate PostgreSQL fields defer database setup to the container and never run the host initializer. The database command checks PostgreSQL connectivity directly against the selected URL.
+
 ## Commands
 
 - `init` — full guided setup (scaffold)
@@ -41,9 +59,9 @@ python -m tldw_Server_API.cli.wizard mcp add --client cursor --api-key-env SINGL
   - Options: `--json`, `--check-provider`, `--dry-run`
   - Behavior: detects `ffmpeg`/CUDA, probes `/api/v1/health`, `/api/v1/healthz`, and `/api/v1/mcp/status`, and can spin up an ephemeral server on a free port (or `TLDW_SERVER_PORT`) when no server is running.
 
-- `format` — format changed files with Black/Ruff when available
-  - Options: `--json`, `--dry-run`
-  - Behavior: if in a Git repo, formats changed/untracked files. Skips gracefully if tools missing.
+- `format` runs the available Black and Ruff tools on changed or untracked `.py` and `.pyi` files from the Git worktree root. It skips symlinks and excludes deleted paths and rename or copy sources from discovery.
+  - Use `--dry-run` to list the paths the available tools would receive. Use `--json` for machine-readable results.
+  - The command exits nonzero if Git discovery fails, a formatter fails, or eligible files exist and neither formatter is available. An empty worktree change set succeeds.
 
 - `doctor` — detect issues and propose fixes (scaffold)
   - Options: `--json`, `--dry-run`, `--yes/--no-input`
@@ -91,6 +109,7 @@ Command-specific additions:
 - `init`/`auth`: include `mode`, `paths.env`, and `actions` entries like `set_env`, `validate_database_url`, `authnz_initializer`.
 - `db`: includes `validate_database_url`, `authnz_db`, `postgres_check`, and `sqlite_files` actions.
 - `verify`: includes `facts.server_mode`, `actions.server`, and `actions.endpoints` for each probed path.
+- `format` reports files that passed all available tools in `actions.checked` and files whose contents changed in `actions.formatted`. A tool can change a file and still fail. Its diagnostics appear under that path in `actions.failed`. The report also lists `skipped` paths, `missing_tools` and the dry-run selection in `would_format`.
 - `providers`: includes `actions.providers`, `set_env`, optional `config_txt`, and optional `provider_checks`.
 - `mcp`: includes `actions.mcp_client` entries with `path`, `status`, `readiness`, `credential_source`, and optional `diff`, `backup`, or `verification`.
 - `doctor`: includes `actions.env`, `set_env`, `gitignore`, `ffmpeg`, and optional `validate_database_url` or `port` actions.
@@ -112,7 +131,7 @@ Error responses keep the same envelope and set `status=error` plus an error-rele
   - Pass `--non-interactive` without GPU flags; the wizard only performs passive detection in scaffold.
 
 - Formatting didn’t run
-  - Ensure you’re in a Git repo and Black/Ruff are installed (`pip install black ruff`). Use `--no-format` to skip explicitly.
+  - Run `tldw-setup format --dry-run --json` from the worktree root to check eligible paths and tool availability. Install Black or Ruff to enable formatting.
 
 - Multi-user AuthNZ initializer
   - The full implementation will offer to run: `python -m tldw_Server_API.app.core.AuthNZ.initialize`.

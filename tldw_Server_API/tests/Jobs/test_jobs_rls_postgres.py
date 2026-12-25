@@ -29,6 +29,95 @@ pytestmark = [pytest.mark.integration, pytest.mark.pg_jobs]
 RLS_NOW = datetime(2026, 1, 2, 12, 0, 0, tzinfo=timezone.utc)
 
 
+def test_flashcard_completion_binds_receipt_and_job_to_request_owner(jobs_pg_dsn, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.api.v1.endpoints import flashcards
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+    from tldw_Server_API.tests.Flashcards.test_flashcard_mutation_concurrency import _client, _session
+
+    admin_dsn, restricted_dsn = _dsn_or_skip(monkeypatch)
+    ensure_jobs_rls_policies_pg(admin_dsn)
+    monkeypatch.setenv("PGTZ", "Pacific/Auckland")
+    manager = JobManager(backend="postgres", db_url=restricted_dsn)
+    admit = manager.admit_idempotent_operation
+    dispositions = []
+
+    def observe(command):
+        result = admit(command)
+        dispositions.append(result.disposition.value)
+        return result
+
+    monkeypatch.setattr(manager, "admit_idempotent_operation", observe)
+    db = CharactersRAGDB(tmp_path / "cards.db", client_id="1")
+    try:
+        session = _session(db.flashcard_store, db.flashcard_store.add_deck("Study"))
+        with _client(db) as client:
+            client.app.dependency_overrides[flashcards.get_request_user] = lambda: SimpleNamespace(id=1)
+            client.app.dependency_overrides[flashcards.get_job_manager] = lambda: manager
+            with manager.scoped_rls_context(is_admin=False, domain_allowlist="unrelated", owner_user_id="77"):
+                for _ in range(2):
+                    response = client.post("/api/v1/flashcards/review-sessions/end", json={"review_session_id": session})
+                    assert response.status_code == 200
+                assert manager.list_jobs(domain="study_suggestions") == []
+                assert dispositions == ["created", "replayed"]
+        with manager.scoped_rls_context(is_admin=False, domain_allowlist="study_suggestions", owner_user_id="1"):
+            (job,) = manager.list_jobs(domain="study_suggestions")
+            assert job["payload"]["anchor_id"] == session
+            with manager._connect() as conn, manager._pg_cursor(conn) as cur:
+                cur.execute("SELECT expires_at FROM job_idempotency_receipts WHERE job_uuid = %s", (job["uuid"],))
+                assert cur.fetchone()["expires_at"].year == 9999
+    finally:
+        db.close_all_connections()
+
+
+def test_calendar_admission_and_recovery_bind_real_postgres_owner_scope(monkeypatch, tmp_path):
+    """Calendar Jobs work under forced RLS without inheriting another caller's owner."""
+    from tldw_Server_API.app.core.Calendar.calendar_sync_worker import (
+        queue_calendar_binding_sync,
+        recover_calendar_sync_admission,
+    )
+    from tldw_Server_API.app.core.DB_Management.Calendar_DB import CalendarDatabase
+
+    admin_dsn, rls_dsn = _dsn_or_skip(monkeypatch)
+    ensure_jobs_tables_pg(admin_dsn)
+    ensure_jobs_rls_policies_pg(admin_dsn)
+    manager = JobManager(backend="postgres", db_url=rls_dsn)
+    calendar = CalendarDatabase(db_path=tmp_path / "calendar.db")
+    calendar.ensure_schema()
+    queued = []
+    with manager.scoped_rls_context(is_admin=False, domain_allowlist="unrelated", owner_user_id="77"):
+        for owner in (1, 2):
+            row = calendar.create_calendar(
+                tenant_id="default", owner_user_id=owner, org_id=None,
+                name="RLS Calendar", timezone="UTC", color=None,
+            )
+            account = calendar.create_external_account(
+                tenant_id="default", user_id=owner, provider="caldav", display_name="Fixture",
+                secret_ref=None, account_metadata_json={"server_url": "https://calendar.example.test/"},
+            )
+            binding = calendar.create_external_binding(
+                account_id=account.id, calendar_id=row.id, remote_calendar_id="https://calendar.example.test/events/",
+                remote_display_name="Fixture", lookback_days=14, lookahead_days=30,
+            )
+            result = queue_calendar_binding_sync(
+                db=calendar, job_manager=manager, actor_user_id=owner, tenant_id="default",
+                binding_id=binding.id, reason="manual",
+                window_start="2026-06-01T00:00:00+00:00", window_end="2026-07-01T00:00:00+00:00",
+            )
+            assert result.queued
+            queued.append(result)
+        assert manager.list_jobs(domain="calendar") == []
+    with manager.scoped_rls_context(is_admin=False, domain_allowlist="calendar", owner_user_id="1"):
+        assert manager.get_job(queued[0].job_id) is not None
+        assert manager.get_job(queued[1].job_id) is None
+        restored = recover_calendar_sync_admission(
+            db=calendar, job_manager=manager, admission=calendar.get_sync_admission(queued[1].binding_id),
+        )
+        assert restored is not None and restored.job_id == queued[1].job_id
+        assert manager.get_job(queued[1].job_id) is None
+
+
 def _dsn_or_skip(monkeypatch):
 
 

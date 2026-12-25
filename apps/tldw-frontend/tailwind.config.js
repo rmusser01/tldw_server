@@ -1,3 +1,25 @@
+const typography = require("@tailwindcss/typography")()
+
+// A transcript lowers heading tags for the outline but keeps the author's
+// font, spacing, and descendant styles from the existing prose rules.
+function matchAuthoredHeadings(rules) {
+  return Object.fromEntries(
+    Object.entries(rules).map(([selector, declarations]) => [
+      selector.replace(/^h[1-6]\b/, (tag) =>
+        `:is(${tag}:not([data-chat-markdown-heading]), [data-chat-markdown-heading="${tag}"])`
+      ),
+      declarations
+    ])
+  )
+}
+
+const typographyVariants = Object.fromEntries(
+  Object.entries(typography.config.theme.typography).map(([name, styles]) => [
+    name,
+    { ...styles, css: [styles.css].flat().map(matchAuthoredHeadings) }
+  ])
+)
+
 /** @type {import('tailwindcss').Config} */
 module.exports = {
   darkMode: "class",
@@ -7,6 +29,7 @@ module.exports = {
     "./components/**/*.{ts,tsx}"
   ],
   theme: {
+    typography: typographyVariants,
     extend: {
       colors: {
         bg: "rgb(var(--color-bg) / <alpha-value>)",
@@ -42,6 +65,15 @@ module.exports = {
           error: "rgb(var(--state-error) / <alpha-value>)"
         }
       },
+      // Text utilities read text-on-tint shades, so text-success stays
+      // readable on bg-success/10 (#3124). Fills, borders and rings keep the
+      // base colours above. Values: tailwind-shared.css, themes/text-on-tint.ts.
+      textColor: {
+        primary: "rgb(var(--color-primary-text) / <alpha-value>)",
+        success: "rgb(var(--color-success-text) / <alpha-value>)",
+        warn: "rgb(var(--color-warn-text) / <alpha-value>)",
+        danger: "rgb(var(--color-danger-text) / <alpha-value>)"
+      },
       fontFamily: {
         display: ["Space Grotesk", "Inter", "sans-serif"],
         body: ["var(--font-family, Inter)", "system-ui", "sans-serif"],
@@ -51,6 +83,7 @@ module.exports = {
       fontSize: {
         body: ["var(--font-size-body, 14px)", { lineHeight: "1.43" }],
         message: ["var(--font-size-message, 15px)", { lineHeight: "1.47" }],
+        control: "0.8125rem",
         caption: ["var(--font-size-caption, 12px)", { lineHeight: "1.33" }],
         label: ["var(--font-size-label, 11px)", { lineHeight: "1.27", letterSpacing: "0.04em" }],
       },
@@ -87,5 +120,5 @@ module.exports = {
       }
     }
   },
-  plugins: [require("@tailwindcss/forms"), require("@tailwindcss/typography")]
+  plugins: [require("@tailwindcss/forms"), typography]
 }

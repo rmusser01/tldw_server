@@ -34,7 +34,7 @@ const {
     createWorldBook: vi.fn(async () => ({ id: 1 })),
     updateWorldBook: vi.fn(async () => ({})),
     deleteWorldBook: vi.fn(async () => ({})),
-    listCharacters: vi.fn(async () => []),
+    listAllCharacters: vi.fn(async () => []),
     listCharacterWorldBooks: vi.fn(async (..._args: Parameters<typeof import("@/services/tldw/TldwApiClient").tldwClient.listCharacterWorldBooks>) => []),
     listWorldBookEntries: vi.fn(async () => ({ entries: [] })),
     addWorldBookEntry: vi.fn(async () => ({})),
@@ -295,12 +295,12 @@ describe("WorldBooksManager attachment stage-1 scalable views", () => {
 
     expect(attachmentQuery?.queryFn).toBeTypeOf("function")
 
-    void attachmentQuery.queryFn()
+    void attachmentQuery.queryFn({ signal: new AbortController().signal })
     await Promise.resolve()
     await Promise.resolve()
 
     expect(tldwClientMock.listCharacterWorldBooks).toHaveBeenCalledTimes(1)
-    expect(tldwClientMock.listCharacterWorldBooks).toHaveBeenCalledWith(1, true)
+    expect(tldwClientMock.listCharacterWorldBooks).toHaveBeenCalledWith(1, true, { signal: expect.any(AbortSignal) })
   })
 
   it("retains disabled attachment metadata when the relationship reader includes disabled links", async () => {
@@ -322,7 +322,7 @@ describe("WorldBooksManager attachment stage-1 scalable views", () => {
       return queryKey[0] === "tldw:worldBookAttachments"
     })
 
-    await expect(attachmentQueryCall?.[0]?.queryFn()).resolves.toEqual({
+    await expect(attachmentQueryCall?.[0]?.queryFn({ signal: new AbortController().signal })).resolves.toEqual({
       1: [
         { id: 1, name: "Alice", attachment_enabled: true, attachment_priority: 1 },
         { id: 2, name: "Bob", attachment_enabled: false, attachment_priority: 2 }
@@ -342,7 +342,7 @@ describe("WorldBooksManager attachment stage-1 scalable views", () => {
       return queryKey[0] === "tldw:worldBookAttachments"
     })
 
-    await expect(attachmentQueryCall?.[0]?.queryFn()).rejects.toBe(transportError)
+    await expect(attachmentQueryCall?.[0]?.queryFn({ signal: new AbortController().signal })).rejects.toBe(transportError)
   })
 
   it("treats a missing character relationship as no association", async () => {
@@ -358,7 +358,7 @@ describe("WorldBooksManager attachment stage-1 scalable views", () => {
       return queryKey[0] === "tldw:worldBookAttachments"
     })
 
-    await expect(attachmentQueryCall?.[0]?.queryFn()).resolves.toEqual({})
+    await expect(attachmentQueryCall?.[0]?.queryFn({ signal: new AbortController().signal })).resolves.toEqual({})
   })
 
   it("keeps attachment hydration disabled until attachment tooling is opened", async () => {
@@ -403,7 +403,7 @@ describe("WorldBooksManager attachment stage-1 scalable views", () => {
 
   it("loads attachment candidates through the corrected character collection client", async () => {
     currentCharacters = [{ id: 6, name: "Alice" }]
-    tldwClientMock.listCharacters.mockResolvedValue(currentCharacters)
+    tldwClientMock.listAllCharacters.mockResolvedValue(currentCharacters)
 
     render(<WorldBooksManager />)
 
@@ -414,8 +414,8 @@ describe("WorldBooksManager attachment stage-1 scalable views", () => {
     const characterQuery = characterQueryCall?.[0]
 
     expect(characterQuery?.queryFn).toBeTypeOf("function")
-    await expect(characterQuery.queryFn()).resolves.toEqual(currentCharacters)
-    expect(tldwClientMock.listCharacters).toHaveBeenCalledTimes(1)
+    await expect(characterQuery.queryFn({ signal: new AbortController().signal })).resolves.toEqual(currentCharacters)
+    expect(tldwClientMock.listAllCharacters).toHaveBeenCalledTimes(1)
   })
 
   it("retries failed attachment hydration through the existing query client", async () => {

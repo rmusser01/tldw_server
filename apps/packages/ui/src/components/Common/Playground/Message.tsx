@@ -1,7 +1,11 @@
+import { SavedChatFiles } from "./SavedChatFiles"
 import type { ChatMessageView } from "@/services/settings/ui-settings"
 import { getMessageDeleteFeedback } from "@/utils/message-delete-feedback"
 import { replaceUserDisplayNamePlaceholders } from "@/utils/chat-display-name"
+import { describeChatReplySaveError, formatChatInterruptionReason } from "@/utils/server-error-message"
 import { ChatAttachmentImage } from "./ChatAttachmentImage"
+import { canSaveAnswerAsNote, saveAnswerAsNote } from "./chat-answer-note"
+import { savedAnswerNoteToast } from "./saved-answer-note-toast"
 import React, { useEffect, useState, useRef } from "react"
 import { App, Tag, Tooltip, Collapse, Avatar, Modal } from "antd"
 import { LoadingStatus } from "./ActionInfo"
@@ -20,6 +24,7 @@ import { useChatMoodBadgePreference } from "@/hooks/useChatMoodBadgePreference"
 import { tagColors } from "@/utils/color"
 import { removeModelSuffix } from "@/db/dexie/models"
 import { formatChatMessageAuthorName } from "@/utils/chat-model-label"
+import { isAutoModelId } from "@/utils/resolve-api-provider"
 import {
   parseReasoning, isReasoningStarted, isReasoningOnlyResponse, MISSING_FINAL_ANSWER_MESSAGE
 } from "@/libs/reasoning"
@@ -27,11 +32,14 @@ import {
   decodeChatErrorPayload,
   type ChatErrorPayload
 } from "@/utils/chat-error-message"
+import { formatChatErrorActionText } from "@/utils/chat-error-copy"
 import { useStorage } from "@plasmohq/storage/hook"
 import { PlaygroundUserMessageBubble } from "./PlaygroundUserMessage"
 import { resolveAssistantDisplayName, USER_TURN_TINT_STYLE } from "./turn-presentation"
 import { DocumentProcessingTurn } from "./DocumentProcessingTurn"
+import { ChatProviderEndpoint } from "./ChatProviderEndpoint"
 import { copyToClipboard } from "@/utils/clipboard"
+import { useCopyFeedback } from "@/components/Common/useCopyFeedback"
 import { ChatDocuments } from "@/models/ChatTypes"
 import { buildChatTextClass } from "@/utils/chat-style"
 import { highlightText } from "@/utils/text-highlight"
@@ -45,10 +53,12 @@ import { useFeedback } from "@/hooks/useFeedback"
 import { useImplicitFeedback } from "@/hooks/useImplicitFeedback"
 import { useServerCapabilities } from "@/hooks/useServerCapabilities"
 import { useTldwAudioStatus } from "@/hooks/useTldwAudioStatus"
+import { useAnnouncingMessage } from "@/hooks/useAntdMessage"
 import { getSourceFeedbackKey } from "@/utils/feedback"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import type { ChatScope } from "@/types/chat-scope"
 import { useUiModeStore } from "@/store/ui-mode"
+import { useChatDeveloperTools } from "@/hooks/useChatDeveloperTools"
 import { useStoreMessageOption } from "@/store/option"
 import type { MessageVariant } from "@/store/option"
 import type { MessageMetadataExtra } from "@/store/option/types"
@@ -102,11 +112,12 @@ import {
 import { hasVisibleAssistantResponse } from "./message-visibility"
 import { isDeepResearchCompletionMetadata } from "@/components/Option/Playground/research-chat-context"
 import {
-  DEFAULT_TLDW_TTS_MODEL,
   DEFAULT_TTS_PROVIDER
 } from "@/services/tts"
 import type { DynamicUISurface } from "@/types/dynamic-ui"
+import { useChatReplyAnnouncer, useChatReplyCompletion } from "./ChatReplyAnnouncer"
 import { DEFAULT_CHAT_SETTINGS } from "@/types/chat-settings"
+import { AnswerNotes } from "./AnswerNotes"
 import { VisualIdentityImage } from "@/components/Common/VisualIdentity/VisualIdentityImage"
 import {
   CHAT_CHARACTER_IMAGE_OPACITY_ALPHA,
@@ -114,6 +125,43 @@ import {
 } from "@/services/settings/chat-opacity-css-vars"
 
 const Markdown = React.lazy(() => import("../../Common/Markdown"))
+const MarkdownHeadingScope = React.lazy(() =>
+  import("../../Common/Markdown").then(module => ({
+    default: module.MarkdownHeadingScope
+  }))
+)
+
+export type MessageRecoveryAction = {
+  id: string
+  label: string
+  onClick: () => void
+  disabled?: boolean
+  disabledReason?: string | null
+}
+
+const RecoveryActionButton = ({ action, className }: {
+  action: MessageRecoveryAction
+  className: string
+}) => {
+  const reasonId = React.useId()
+  return (
+    <span className="inline-flex max-w-full flex-col items-start gap-1">
+      <button
+        type="button"
+        onClick={action.onClick}
+        disabled={action.disabled || Boolean(action.disabledReason)}
+        title={action.disabledReason || undefined}
+        aria-describedby={action.disabledReason ? reasonId : undefined}
+        className={`${className} disabled:cursor-not-allowed disabled:opacity-60`}
+      >
+        {action.label}
+      </button>
+      {action.disabledReason && (
+        <span id={reasonId} className="text-xs text-text-muted">{action.disabledReason}</span>
+      )}
+    </span>
+  )
+}
 
 const savedPartialStatusCopy = {
   interrupted: [
@@ -148,17 +196,10 @@ const savedPartialStatusCopy = {
   ]
 } as const
 
-type ResponseRecoveryAction = {
-  id: string
-  label: string
-  onClick: () => void
-  disabledReason?: string | null
-}
-
 const ErrorBubble: React.FC<{
   payload: ChatErrorPayload
   toggleLabels: { show: string; hide: string }
-  recoveryActions?: ResponseRecoveryAction[]
+  recoveryActions?: MessageRecoveryAction[]
 }> = ({ payload, toggleLabels, recoveryActions = [] }) => {
   const [showDetails, setShowDetails] = React.useState(false)
 
@@ -167,40 +208,36 @@ const ErrorBubble: React.FC<{
       role="alert"
       aria-live="assertive"
       data-chat-error-bubble=""
-      className="rounded-md border border-danger/30 bg-danger/10 p-3 text-sm text-danger">
+      className="rounded-md border border-danger/30 bg-danger/10 p-3 text-sm text-text">
       <p className="font-semibold">{payload.summary}</p>
       {payload.hint && (
-        <p className="mt-1 text-xs text-danger">
+        <p className="mt-1 text-xs text-text">
           {payload.hint}
         </p>
       )}
+      {payload.provider && <ChatProviderEndpoint provider={payload.provider} />}
       {payload.detail && (
         <button
           type="button"
           onClick={() => setShowDetails((prev) => !prev)}
           title={showDetails ? toggleLabels.hide : toggleLabels.show}
-          className="mt-2 text-xs font-medium text-danger underline hover:text-danger">
+          className="mt-2 min-h-11 text-xs font-medium text-text underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus xl:min-h-8">
           {showDetails ? toggleLabels.hide : toggleLabels.show}
         </button>
       )}
       {showDetails && payload.detail && (
-        <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded bg-danger/10 p-2 text-xs text-danger">
+        <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded bg-danger/10 p-2 text-xs text-text">
           {payload.detail}
         </pre>
       )}
       {recoveryActions.length > 0 && (
         <div className="mt-2 flex flex-wrap items-center gap-1.5">
           {recoveryActions.map((action) => (
-            <button
+            <RecoveryActionButton
               key={action.id}
-              type="button"
-              onClick={action.onClick}
-              disabled={Boolean(action.disabledReason)}
-              title={action.disabledReason || undefined}
-              className="rounded border border-danger/40 bg-surface px-2 py-1 text-[11px] font-medium text-danger transition hover:bg-danger/10"
-            >
-              {action.label}
-            </button>
+              action={action}
+              className="min-h-11 rounded border border-danger/40 bg-surface px-2 py-1 text-[11px] font-medium text-text transition hover:bg-danger/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus xl:min-h-8"
+            />
           ))}
         </div>
       )}
@@ -211,7 +248,7 @@ const ErrorBubble: React.FC<{
 const EmptyAssistantResponseNotice: React.FC<{
   summary: string
   detail: string
-  recoveryActions: ResponseRecoveryAction[]
+  recoveryActions: MessageRecoveryAction[]
 }> = ({ summary, detail, recoveryActions }) => (
   <div
     role="status"
@@ -223,16 +260,11 @@ const EmptyAssistantResponseNotice: React.FC<{
     {recoveryActions.length > 0 && (
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
         {recoveryActions.map((action) => (
-          <button
+          <RecoveryActionButton
             key={action.id}
-            type="button"
-            onClick={action.onClick}
-            disabled={Boolean(action.disabledReason)}
-            title={action.disabledReason || undefined}
+            action={action}
             className="rounded border border-warn/40 bg-surface px-2 py-1 text-[11px] font-medium text-warn transition hover:bg-warn/10"
-          >
-            {action.label}
-          </button>
+          />
         ))}
       </div>
     )}
@@ -253,7 +285,15 @@ type Props = {
   currentMessageIndex: number
   totalMessages: number
   onRegenerate: () => void
+  // Omit to retain the main Chat recovery behavior; [] suppresses recovery.
+  recoveryActions?: MessageRecoveryAction[]
   regenerateDisabledReason?: string | null
+  /**
+   * Why Continue can't run on this reply (CM-01). A surface whose one reason
+   * covers every generation (for example an unavailable persona) can omit it;
+   * Continue then uses `regenerateDisabledReason`.
+   */
+  continueDisabledReason?: string | null
   /**
    * This reply's Continue and Retry run on the server's saved reply (D7), so its
    * recorded output-limit or interrupted status may offer them (CM-03).
@@ -271,10 +311,21 @@ type Props = {
   sources?: any[]
   hideEditAndRegenerate?: boolean
   hideContinue?: boolean
+  hideSourceActions?: boolean
   onSourceClick?: (source: any) => void
   isTTSEnabled?: boolean
+  /**
+   * Audio status from the parent's one useTldwAudioStatus call. Without it the
+   * row runs its own, which polls the audio health endpoints once per row.
+   */
+  audioStatus?: Pick<ReturnType<typeof useTldwAudioStatus>, "healthState" | "voicesAvailable">
   generationInfo?: any
   isStreaming: boolean
+  /**
+   * A request for this reply is in flight but not streaming yet (for example
+   * while the server admits the message). The reply bubble offers Stop then too.
+   */
+  isPending?: boolean
   reasoningTimeTaken?: number
   openReasoning?: boolean
   modelImage?: string
@@ -286,8 +337,10 @@ type Props = {
   documents?: ChatDocuments
   actionInfo?: string | null
   onNewBranch?: () => void
+  onRewindToHere?: () => void
   temporaryChat?: boolean
   onStopStreaming?: () => void
+  savedChatFiles?: import("@/services/saved-chat-files").SavedChatFileSet
   serverChatId?: string | null
   serverMessageId?: string | null
   messageId?: string
@@ -331,6 +384,7 @@ type Props = {
   characterIdentityEnabled?: boolean
   speakerCharacterId?: number | null
   speakerCharacterName?: string
+  visualToolActive?: boolean
   moodLabel?: string | null
   moodConfidence?: number | null
   moodTopic?: string | null
@@ -350,7 +404,12 @@ type Props = {
   onMessageSteeringForceNarrateChange?: (enabled: boolean) => void
   onClearMessageSteering?: () => void
   metadataExtra?: MessageMetadataExtra
+  /** /chat shows what happened to the answer's web search and interactive request; the side panel doesn't. */
+  showAnswerNotes?: boolean
+  /** Offered on the last answer whose web search failed: asks its question again with web search on. */
+  onRetryWithWebSearch?: () => void
   dynamicUISurface?: DynamicUISurface
+  headingOffset?: number
   onDynamicUIAction?: (payload: unknown) => void
   researchActions?: MessageResearchActions
   onRegenerateImage?: (payload: {
@@ -392,7 +451,12 @@ export type MessageResearchActions = {
   onFollowUp?: () => void
 }
 
-// Research callbacks carry the rendered parent's policy and ownership boundary.
+/**
+ * Structural comparison for `researchActions`: render sites rebuild this
+ * object per render (PlaygroundChat memoizes it, PlaygroundCompareCluster
+ * builds it inline). Callback identity must also match so updated handlers
+ * reach the rendered controls.
+ */
 const isEquivalentResearchActions = (
   prev: MessageResearchActions | undefined,
   next: MessageResearchActions | undefined
@@ -444,8 +508,9 @@ const arePlaygroundMessagePropsEqual = (prev: Props, next: Props): boolean => {
 const PlaygroundMessageImpl = (props: Props) => {
   const [sourcesExpanded, setSourcesExpanded] = useState<boolean | null>(null)
   const articleRef = useRef<HTMLElement | null>(null)
-  const [isBtnPressed, setIsBtnPressed] = React.useState(false)
+  const copyFeedback = useCopyFeedback(2000)
   const [editPresentation, setEditPresentation] = React.useState<"flat" | "bubble" | null>(null)
+  const [reasoningEditIndex, setReasoningEditIndex] = React.useState<number | null>(null)
   const editMode = editPresentation !== null
   const [checkWideMode] = useStorage("checkWideMode", false)
   const [isUserChatBubble] = useStorage("userChatBubble", true)
@@ -476,12 +541,14 @@ const PlaygroundMessageImpl = (props: Props) => {
     DEFAULT_CHAT_SETTINGS.renderMermaidDiagrams
   )
   const [ttsProvider] = useStorage("ttsProvider", DEFAULT_TTS_PROVIDER)
-  const [tldwTtsModel] = useStorage("tldwTtsModel", DEFAULT_TLDW_TTS_MODEL)
   const { t } = useTranslation(["common", "playground"])
-  const { message: messageApi } = App.useApp()
+  const { message: appMessage } = App.useApp()
+  const messageApi = useAnnouncingMessage(appMessage)
   const { capabilities } = useServerCapabilities()
   const uiMode = useUiModeStore((state) => state.mode)
-  const isProMode = uiMode === "pro"
+  const [developerToolsEnabled] = useChatDeveloperTools()
+  const isWebChat = props.messageView !== undefined
+  const isProMode = isWebChat ? developerToolsEnabled : uiMode === "pro"
   const setReplyTarget = useStoreMessageOption((state) => state.setReplyTarget)
   const ragPinnedResults = useStoreMessageOption((state) => state.ragPinnedResults)
   const apiProviderOverride = useStoreChatModelSettings(
@@ -491,11 +558,12 @@ const PlaygroundMessageImpl = (props: Props) => {
     (state) => state.updateSetting
   )
   const { cancel, isSpeaking, speak } = useTTS()
+  const ownAudioStatus = useTldwAudioStatus({
+    enabled: props.audioStatus === undefined,
+    requireVoices: ttsProvider === "tldw"
+  })
   const { healthState: audioHealthState, voicesAvailable } =
-    useTldwAudioStatus({
-      requireVoices: ttsProvider === "tldw",
-      tldwTtsModel
-    })
+    props.audioStatus ?? ownAudioStatus
   const [isFeedbackOpen, setIsFeedbackOpen] = React.useState(false)
   const [isAvatarPreviewOpen, setIsAvatarPreviewOpen] = React.useState(false)
   const [compareVariantIndex, setCompareVariantIndex] = React.useState<
@@ -540,8 +608,14 @@ const PlaygroundMessageImpl = (props: Props) => {
   const responseRecoveryBusy = props.isStreaming || props.isProcessing
   const recoveryBusyRef = useRef(responseRecoveryBusy)
   recoveryBusyRef.current = responseRecoveryBusy
-  const generationUnavailableRef = useRef(Boolean(props.regenerateDisabledReason))
-  generationUnavailableRef.current = Boolean(props.regenerateDisabledReason)
+  const continueDisabledReason =
+    props.continueDisabledReason === undefined ? props.regenerateDisabledReason : props.continueDisabledReason
+  const recoveryReasons = {
+    retry: props.regenerateDisabledReason,
+    continue: continueDisabledReason
+  }
+  const recoveryReasonsRef = useRef(recoveryReasons)
+  recoveryReasonsRef.current = recoveryReasons
   const detachedReplyRef = useRef<{ id?: string; message: string } | null>(null)
   const detachedReplyId = props.messageId ?? props.serverMessageId
   const originalReply = detachedResponse?.originalReply
@@ -558,32 +632,10 @@ const PlaygroundMessageImpl = (props: Props) => {
     detachedReplyRef.current?.message === props.message
   const responseStreaming = props.isStreaming && !detachedResponse
   const responseProcessing = props.isProcessing && !detachedResponse
-
-  // Track streaming completion for aria-live announcement
-  const wasStreamingRef = useRef(false)
-  const [streamingComplete, setStreamingComplete] = useState(false)
-  useEffect(() => {
-    if (!props.isBot || !isLastMessage || detachedResponse) {
-      wasStreamingRef.current = false
-      setStreamingComplete(false)
-      return
-    }
-
-    if (wasStreamingRef.current && !responseStreaming && !responseProcessing) {
-      setStreamingComplete(true)
-      const timer = setTimeout(() => setStreamingComplete(false), 2000)
-      return () => clearTimeout(timer)
-    }
-    wasStreamingRef.current = responseStreaming || responseProcessing
-  }, [props.isBot, isLastMessage, responseStreaming, responseProcessing, detachedResponse])
+  const responsePending = Boolean(props.isPending) && !detachedResponse
 
   const errorPayload = decodeChatErrorPayload(props.message)
-  const errorFriendlyText = React.useMemo(() => {
-    if (!errorPayload) return null
-    return [errorPayload.summary, errorPayload.hint, errorPayload.detail]
-    .filter(Boolean)
-    .join("\n")
-  }, [errorPayload])
+  const errorFriendlyText = errorPayload ? formatChatErrorActionText(errorPayload) : null
   const savedGeneration = React.useMemo(
     () =>
       props.isBot &&
@@ -680,7 +732,7 @@ const PlaygroundMessageImpl = (props: Props) => {
           )
         : null
     }
-    return raw.trim()
+    return formatChatInterruptionReason(raw.trim(), t)
   }, [props.generationInfo, missingFinalAnswer, t])
 
   const streamTransportInterrupted = Boolean(
@@ -703,6 +755,26 @@ const PlaygroundMessageImpl = (props: Props) => {
     partialResponseSaved &&
     !interruptedGeneration &&
     !errorPayload
+  // A reply that finished cleanly is announced once. In a transcript with an
+  // announcer (/chat, side panel), "Response complete" comes from outside the
+  // log; elsewhere the message keeps its own (AX-11).
+  const replyAnnouncer = useChatReplyAnnouncer()
+  const observedReplyId = props.isBot && isLastMessage && !detachedResponse
+    ? JSON.stringify([
+        props.conversationInstanceId,
+        props.serverChatId ?? props.historyId,
+        props.messageId ?? props.serverMessageId ?? props.currentMessageIndex
+      ])
+    : null
+  const completionKey = useChatReplyCompletion({
+    replyId: observedReplyId,
+    variant: props.activeVariantIndex ?? 0,
+    generating: responseStreaming || responseProcessing,
+    successful: !interruptedGeneration && !showPartialSaveMarker && !savedPartialCopy && !errorPayload
+  })
+  useEffect(() => {
+    if (completionKey) replyAnnouncer?.announceComplete(completionKey)
+  }, [completionKey, replyAnnouncer])
   const hasVisibleAssistantResponseContent = hasVisibleAssistantResponse({
     message: props.message,
     message_type: props.message_type,
@@ -975,7 +1047,7 @@ const PlaygroundMessageImpl = (props: Props) => {
       setCompareVariantIndex(null)
     }
   }, [compareVariantIndex, imageVariantEntries, resolvedVariantIndex])
-  const showVariantPager = props.isBot && variantCount > 1
+  const showVariantPager = variantCount > 1
   const canSwipePrev =
     showVariantPager && Boolean(props.onSwipePrev) && resolvedVariantIndex > 0
   const canSwipeNext =
@@ -1053,9 +1125,9 @@ const PlaygroundMessageImpl = (props: Props) => {
     speakerMatchesCharacterIdentity
   const explicitMoodLabel = normalizeCharacterEmoteState(props.moodLabel)
   const inferredMoodLabel = React.useMemo(() => {
-    if (explicitMoodLabel || !props.isBot || isSystemMessage) return null
+    if (props.visualToolActive || explicitMoodLabel || !props.isBot || isSystemMessage) return null
     return detectCharacterMood({ assistantText: props.message }).label
-  }, [explicitMoodLabel, isSystemMessage, props.isBot, props.message])
+  }, [explicitMoodLabel, isSystemMessage, props.isBot, props.message, props.visualToolActive])
   const resolvedMoodLabel = explicitMoodLabel || inferredMoodLabel
   const moodBadgeLabel = React.useMemo(() => {
     if (!resolvedMoodLabel) return null
@@ -1172,6 +1244,12 @@ const PlaygroundMessageImpl = (props: Props) => {
   ])
 
   useEffect(() => {
+    if (reasoningEditIndex !== null && !parseReasoning(props.message)[reasoningEditIndex]?.range) {
+      setReasoningEditIndex(null)
+    }
+  }, [props.message, reasoningEditIndex])
+
+  useEffect(() => {
     if (typeof window === "undefined") return
 
     const handleEditMessage = (event: Event) => {
@@ -1218,7 +1296,13 @@ const PlaygroundMessageImpl = (props: Props) => {
     Boolean(props.serverMessageId) &&
     !props.temporaryChat &&
     !errorPayload
-  const canSaveToNotes = canSaveKnowledge && Boolean(capabilities?.hasNotes)
+  // XP-01: without a saved server message, Save to Notes makes a plain tagged note.
+  const canSaveAnswerNote = !canSaveKnowledge && canSaveAnswerAsNote({ hasNotes: Boolean(capabilities?.hasNotes),
+    isBot: props.isBot, text: errorFriendlyText || props.message, errored: Boolean(errorPayload), scope: props.scope })
+  const canSaveToNotes = (canSaveKnowledge && Boolean(capabilities?.hasNotes)) || canSaveAnswerNote
+  // Shown disabled, with why, where the server has no Notes (XP-01 review).
+  const saveToNotesUnavailableReason = capabilities && !capabilities.hasNotes && canSaveAnswerAsNote({ hasNotes: true, isBot: props.isBot,
+    text: errorFriendlyText || props.message, errored: Boolean(errorPayload), scope: props.scope }) ? t("saveToNotesUnavailable", "Notes isn't available on this server.") : null
   const canSaveToFlashcards =
     canSaveKnowledge && Boolean(capabilities?.hasFlashcards)
   const canSaveToWorkspaceNotes =
@@ -1232,7 +1316,7 @@ const PlaygroundMessageImpl = (props: Props) => {
     !errorPayload
   const replyId = props.messageId ?? props.serverMessageId ?? null
   const canReply =
-    isProMode &&
+    (isWebChat || isProMode) &&
     Boolean(replyId) &&
     !props.compareSelectable &&
     !props.message_type?.startsWith("compare")
@@ -1311,17 +1395,14 @@ const PlaygroundMessageImpl = (props: Props) => {
     props.isBot
   ])
 
+  const runCopy = copyFeedback.run
   const handleCopy = React.useCallback(async () => {
-    await copyToClipboard({
+    const copied = await runCopy(() => copyToClipboard({
       text: errorFriendlyText || props.message,
       formatted: copyAsFormattedText
-    })
-    trackCopy()
-    setIsBtnPressed(true)
-    setTimeout(() => {
-      setIsBtnPressed(false)
-    }, 2000)
-  }, [copyAsFormattedText, errorFriendlyText, props.message, trackCopy])
+    }))
+    if (copied) trackCopy()
+  }, [copyAsFormattedText, errorFriendlyText, props.message, runCopy, trackCopy])
 
   const handleGenerateDocument = React.useCallback(() => {
     if (!props.serverChatId || typeof window === "undefined") return
@@ -1377,12 +1458,27 @@ const PlaygroundMessageImpl = (props: Props) => {
     makeFlashcard: boolean,
     reviewedCard?: NonNullable<typeof flashcardDraft>
   ) => {
-    if (!props.serverChatId || !props.serverMessageId) return
+    const reportSaveFailure = (error: unknown) => {
+      messageApi.error(describeChatReplySaveError(
+        error,
+        (key, { defaultValue }) => t(key, defaultValue),
+        makeFlashcard ? "flashcards" : "notes"
+      ))
+    }
     const snippet = knowledgeSnippet
     if (!snippet) {
       messageApi.error(t("saveToNotesEmpty", "Nothing to save yet."))
       return
     }
+    if (!makeFlashcard && canSaveAnswerNote) {
+      setSavingKnowledge("note")
+      await saveAnswerAsNote({ answer: snippet, question: props.feedbackQuery, temporaryChat: Boolean(props.temporaryChat), modelName: props.modelName, t })
+        .then((created) => messageApi.success(savedAnswerNoteToast(t, created)))
+        .catch(reportSaveFailure)
+        .finally(() => setSavingKnowledge(null))
+      return
+    }
+    if (!props.serverChatId || !props.serverMessageId) return
     if (makeFlashcard && !reviewedCard) {
       setFlashcardDraft({ front: "", back: snippet, sourceKey: knowledgeSourceKey })
       return
@@ -1394,7 +1490,7 @@ const PlaygroundMessageImpl = (props: Props) => {
     setSavingKnowledge(makeFlashcard ? "flashcard" : "note")
     try {
       await tldwClient.initialize().catch(() => null)
-      await tldwClient.saveChatKnowledge(
+      const savedKnowledge = await tldwClient.saveChatKnowledge(
         {
           conversation_id: props.serverChatId,
           message_id: props.serverMessageId,
@@ -1407,16 +1503,25 @@ const PlaygroundMessageImpl = (props: Props) => {
         },
         props.scope ? { scope: props.scope } : undefined
       )
-      messageApi.success(
-        makeFlashcard
-          ? t("savedToFlashcards", "Saved to Flashcards")
-          : t("savedToNotes", "Saved to Notes")
-      )
+      if (!makeFlashcard) {
+        const savedNoteId =
+          savedKnowledge && typeof savedKnowledge === "object"
+            ? (savedKnowledge as { note_id?: string | number; id?: string | number }).note_id ??
+              (savedKnowledge as { note_id?: string | number; id?: string | number }).id
+            : undefined
+        if (savedNoteId != null && String(savedNoteId).trim().length > 0) {
+          messageApi.success(
+            savedAnswerNoteToast(t, { id: String(savedNoteId) })
+          )
+        } else {
+          messageApi.success(t("savedToNotes", "Saved to Notes"))
+        }
+      } else {
+        messageApi.success(t("savedToFlashcards", "Saved to Flashcards"))
+      }
       setFlashcardDraft((draft) => draft === reviewedCard ? null : draft)
-    } catch (err: unknown) {
-      const errorMessage =
-        err instanceof Error ? err.message : t("somethingWentWrong")
-      messageApi.error(errorMessage)
+    } catch (error) {
+      reportSaveFailure(error)
     } finally {
       setSavingKnowledge(null)
     }
@@ -1434,15 +1539,11 @@ const PlaygroundMessageImpl = (props: Props) => {
       !errorPayload &&
       !ttsActionDisabled
     ) {
-      await copyToClipboard({
+      const copied = await runCopy(() => copyToClipboard({
         text: props.message,
         formatted: copyAsFormattedText
-      })
-      trackCopy()
-      setIsBtnPressed(true)
-      setTimeout(() => {
-        setIsBtnPressed(false)
-      }, 2000)
+      }))
+      if (copied) trackCopy()
     }
   }
 
@@ -1513,7 +1614,7 @@ const PlaygroundMessageImpl = (props: Props) => {
   const isActiveResponse =
     props.isBot &&
     isLastMessage &&
-    (responseStreaming || responseProcessing)
+    (responseStreaming || responseProcessing || responsePending)
   const feedbackDisabled =
     !canSubmit ||
     Boolean(errorPayload) ||
@@ -1755,11 +1856,18 @@ const PlaygroundMessageImpl = (props: Props) => {
       props.sources
     ]
   )
-  const runResponseRecovery = React.useCallback((action: () => void, generates = false) => {
+  const runResponseRecovery = React.useCallback((action: () => void, kind?: "retry" | "continue") => {
     const current = useStoreMessageOption.getState()
-    if ((generates && generationUnavailableRef.current) || recoveryBusyRef.current || current.streaming || current.isProcessing) return
+    if ((kind && recoveryReasonsRef.current[kind]) || recoveryBusyRef.current || current.streaming || current.isProcessing) return
     action()
   }, [])
+  const explicitRecoveryActions = React.useMemo(
+    () => props.recoveryActions?.map(action => ({
+      ...action,
+      onClick: () => runResponseRecovery(action.onClick)
+    })),
+    [props.recoveryActions, runResponseRecovery]
+  )
   const handleEnableProviderFallback = React.useCallback(() => {
     runResponseRecovery(() => {
       updateChatModelSetting("apiProvider", undefined)
@@ -1775,11 +1883,12 @@ const PlaygroundMessageImpl = (props: Props) => {
             )
       )
       props.onRegenerate()
-    }, true)
+    }, "retry")
   }, [apiProviderOverride, props.onRegenerate, t, updateChatModelSetting, runResponseRecovery])
   const errorRecoveryActions = React.useMemo(() => {
     if (!errorPayload || responseRecoveryBusy) return []
-    const actions: ResponseRecoveryAction[] = [
+    if (explicitRecoveryActions !== undefined) return explicitRecoveryActions
+    const actions: MessageRecoveryAction[] = [
       {
         id: "retry",
         label: t(
@@ -1787,7 +1896,7 @@ const PlaygroundMessageImpl = (props: Props) => {
           "Retry same model"
         ),
         disabledReason: props.regenerateDisabledReason,
-        onClick: () => runResponseRecovery(props.onRegenerate, true)
+        onClick: () => runResponseRecovery(props.onRegenerate, "retry")
       },
       {
         id: "switch",
@@ -1814,8 +1923,8 @@ const PlaygroundMessageImpl = (props: Props) => {
           "playground:errorRecovery.continueFromPartial",
           "Continue from partial"
         ),
-        disabledReason: props.regenerateDisabledReason,
-        onClick: () => runResponseRecovery(() => props.onContinue?.(), true)
+        disabledReason: continueDisabledReason,
+        onClick: () => runResponseRecovery(() => props.onContinue?.(), "continue")
       })
     }
     if (errorPayload.upgradeUrl) {
@@ -1847,6 +1956,7 @@ const PlaygroundMessageImpl = (props: Props) => {
     return actions
   }, [
     errorPayload,
+    explicitRecoveryActions,
     responseRecoveryBusy,
     runResponseRecovery,
     handleEnableProviderFallback,
@@ -1855,16 +1965,18 @@ const PlaygroundMessageImpl = (props: Props) => {
     props.onContinue,
     props.onRegenerate,
     props.regenerateDisabledReason,
+    continueDisabledReason,
     t
   ])
   const interruptionRecoveryActions = React.useMemo(() => {
     if (!interruptedGeneration || errorPayload || responseRecoveryBusy) return []
-    const actions: ResponseRecoveryAction[] = [
+    if (explicitRecoveryActions !== undefined) return explicitRecoveryActions
+    const actions: MessageRecoveryAction[] = [
       {
         id: "retry",
         label: t("playground:errorRecovery.retrySameModel", "Retry same model"),
         disabledReason: props.regenerateDisabledReason,
-        onClick: () => runResponseRecovery(props.onRegenerate, true)
+        onClick: () => runResponseRecovery(props.onRegenerate, "retry")
       },
       {
         id: "switch",
@@ -1890,13 +2002,14 @@ const PlaygroundMessageImpl = (props: Props) => {
           "playground:errorRecovery.continueFromPartial",
           "Continue from partial"
         ),
-        disabledReason: props.regenerateDisabledReason,
-        onClick: () => runResponseRecovery(() => props.onContinue?.(), true)
+        disabledReason: continueDisabledReason,
+        onClick: () => runResponseRecovery(() => props.onContinue?.(), "continue")
       })
     }
     return actions
   }, [
     errorPayload,
+    explicitRecoveryActions,
     responseRecoveryBusy,
     runResponseRecovery,
     handleEnableProviderFallback,
@@ -1907,6 +2020,7 @@ const PlaygroundMessageImpl = (props: Props) => {
     props.onContinue,
     props.onRegenerate,
     props.regenerateDisabledReason,
+    continueDisabledReason,
     t
   ])
 
@@ -1914,21 +2028,22 @@ const PlaygroundMessageImpl = (props: Props) => {
     () =>
       (!liveOutputLimited && !recordedIncomplete) || !isLastMessage || errorPayload || responseRecoveryBusy
         ? []
-        : incompleteReplyRecoveryActions({
+        : explicitRecoveryActions ?? incompleteReplyRecoveryActions({
             t: (key, fallback) => t(key, fallback) as string,
             disabledReason: props.regenerateDisabledReason,
-            onRetry: () => runResponseRecovery(props.onRegenerate, true),
+            continueDisabledReason,
+            onRetry: () => runResponseRecovery(props.onRegenerate, "retry"),
             onSwitchModel: () => runResponseRecovery(handleOpenModelSettings),
             onContinue: props.onContinue && !props.hideContinue
-              ? () => runResponseRecovery(() => props.onContinue?.(), true) : undefined
+              ? () => runResponseRecovery(() => props.onContinue?.(), "continue") : undefined
           }),
-    [liveOutputLimited, recordedIncomplete, isLastMessage, errorPayload, responseRecoveryBusy, runResponseRecovery,
+    [liveOutputLimited, recordedIncomplete, isLastMessage, errorPayload, responseRecoveryBusy, explicitRecoveryActions, runResponseRecovery,
       handleOpenModelSettings, props.hideContinue, props.onContinue, props.onRegenerate,
-      props.regenerateDisabledReason, t]
+      props.regenerateDisabledReason, continueDisabledReason, t]
   )
 
   const emptyResponseRecoveryActions = React.useMemo(
-    () => responseRecoveryBusy ? [] : [
+    () => responseRecoveryBusy ? [] : explicitRecoveryActions ?? [
       {
         id: "retry",
         label: t(
@@ -1936,7 +2051,7 @@ const PlaygroundMessageImpl = (props: Props) => {
           "Retry same model"
         ),
         disabledReason: props.regenerateDisabledReason,
-        onClick: () => runResponseRecovery(props.onRegenerate, true)
+        onClick: () => runResponseRecovery(props.onRegenerate, "retry")
       },
       {
         id: "switch",
@@ -1958,6 +2073,7 @@ const PlaygroundMessageImpl = (props: Props) => {
     ],
     [
       responseRecoveryBusy,
+      explicitRecoveryActions,
       runResponseRecovery,
       handleEnableProviderFallback,
       handleOpenModelSettings,
@@ -1969,8 +2085,9 @@ const PlaygroundMessageImpl = (props: Props) => {
 
   const actionRowVisibility = isProMode || props.messageView === "research" || (props.isBot && isLastMessage)
     ? "flex"
-    : "hidden group-hover:flex group-focus-within:flex"
-  const showInlineActions = !props.isProcessing && !editMode
+    : "flex opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
+  const showInlineActions = !props.isProcessing && !editMode && reasoningEditIndex === null
+  const canEditReasoning = showInlineActions && !props.hideEditAndRegenerate && !responseStreaming
   const showEmptyAssistantResponse =
     props.isBot &&
     !isSystemMessage &&
@@ -2211,16 +2328,68 @@ const PlaygroundMessageImpl = (props: Props) => {
     current: props.currentMessageIndex + 1,
     total: props.totalMessages
   }) as string
+  const useTranscriptHeadings =
+    props.dynamicUISurface === "web-chat" || props.dynamicUISurface === "extension-sidepanel"
+  const messageAuthor = props.isBot
+    ? formatChatMessageAuthorName(resolvedModelName || props.name)
+    : userDisplayName.trim() || t("common:you", "You")
+  let transcriptHeading: string | undefined
+  if (useTranscriptHeadings) {
+    const speaker = isSystemMessage
+      ? systemLabel
+      : props.isBot
+        ? t("playground:aria.replyFrom", "Reply from {{speaker}}", {
+            speaker: messageAuthor || messageRoleLabel
+          })
+        : messageAuthor
+    transcriptHeading = messageTimestamp
+      ? t("playground:aria.turnWithTime", "{{speaker}}, {{time}}", {
+          speaker,
+          time: messageTimestamp
+        })
+      : speaker
+  }
+
+  const hasLocalAttachments =
+    !props.isBot &&
+    !props.serverChatId &&
+    (Boolean(props.images?.some((img) => img.length > 0)) ||
+      Boolean(props.documents && props.documents.length > 0))
+  const editSaveDisabledReason =
+    props.temporaryChat && !props.historyId && !props.serverChatId
+      ? (t(
+          "common:editMessage.temporary",
+          "Temporary chats do not persist message edits. Copy your text or turn on History to edit saved messages."
+        ) as string)
+      : null
+  const editSaveAndSubmitDisabledReason =
+    editSaveDisabledReason ??
+    (hasLocalAttachments
+      ? (t(
+          "common:editMessage.localAttachmentsResendUnsupported",
+          "Save & Submit is unavailable for local messages with attachments. Use Save or send a new message."
+        ) as string)
+      : null)
 
   if (renderUserBubble) {
     return (
       <PlaygroundUserMessageBubble
         key={messageKey}
         {...props}
+        saveDisabledReason={editSaveDisabledReason}
+        saveAndSubmitDisabledReason={editSaveAndSubmitDisabledReason}
+        savedOriginals={<SavedChatFiles chatId={props.serverChatId} messageId={props.serverMessageId} supplied={props.savedChatFiles} scope={props.scope}/>}
+        transcriptHeading={transcriptHeading}
         editMode={editMode}
         onEditModeChange={setEditMode}
         role={resolvedRole}
+        ariaLabel={messageAriaLabel}
         onDelete={props.onDeleteMessage ? handleDelete : undefined}
+        variants={props.variants}
+        activeVariantIndex={resolvedVariantIndex}
+        onSwipePrev={props.onSwipePrev}
+        onSwipeNext={props.onSwipeNext}
+        onRewindToHere={props.onRewindToHere}
       />
     )
   }
@@ -2228,9 +2397,11 @@ const PlaygroundMessageImpl = (props: Props) => {
   const MARKDOWN_BASE_CLASSES =
     "prose break-words text-message dark:prose-invert prose-p:leading-relaxed prose-pre:p-0 dark:prose-dark max-w-none"
   const hasSources = props.isBot && Boolean(props?.sources?.length)
-  const messageSpacing = isProMode
+  const messageSpacing = isWebChat
     ? `gap-2 px-4 pt-3 ${hasSources ? "pb-4" : "pb-2.5"}`
-    : `gap-1.5 px-3 pt-2 ${hasSources ? "pb-3" : "pb-2"}`
+    : isProMode
+      ? `gap-2 px-4 pt-3 ${hasSources ? "pb-4" : "pb-2.5"}`
+      : `gap-1.5 px-3 pt-2 ${hasSources ? "pb-3" : "pb-2"}`
   const messageCardClass = isSystemMessage
     ? props.messageView
       ? `flex max-w-full flex-col rounded-xl border border-dashed border-warn/30 bg-warn/10 ${messageSpacing}`
@@ -2326,6 +2497,18 @@ const PlaygroundMessageImpl = (props: Props) => {
       )}
     </div>
   ) : null
+  const replyModelLabel = messageRole === "assistant"
+    ? formatChatMessageAuthorName(resolvedResponseModel)
+    : ""
+  const articleAriaLabel = replyModelLabel &&
+    replyModelLabel.toLowerCase() !== "unknown" &&
+    !isAutoModelId(replyModelLabel)
+    ? t("playground:replyModelAriaLabel", "{{message}}, model {{model}}", {
+        message: messageAriaLabel,
+        model: replyModelLabel
+      })
+    : messageAriaLabel
+
   return (
     <article
       ref={articleRef}
@@ -2337,12 +2520,20 @@ const PlaygroundMessageImpl = (props: Props) => {
       data-message-id={props.messageId}
       data-server-message-id={props.serverMessageId}
       data-search-match={props.searchMatch || undefined}
-      aria-label={messageAriaLabel}
+      aria-label={articleAriaLabel}
       aria-busy={responseStreaming && props.isBot && isLastMessage ? true : undefined}
       tabIndex={hasMessageKeyboardShortcuts ? 0 : undefined}
       onKeyDown={hasMessageKeyboardShortcuts ? handleMessageShortcut : undefined}
       className={`group relative flex w-full max-w-5xl flex-col items-end justify-center text-text ${
-        props.messageView === "transcript" ? "pb-6 px-2 md:px-4" : isProMode ? "pb-3 md:px-5" : "pb-2 md:px-4"
+        props.messageView === "transcript"
+          ? "pb-6 px-2 md:px-4"
+          : props.messageView === "research"
+            ? "pb-3 md:px-5"
+            : props.messageView === "conversation"
+              ? "pb-2.5 md:px-4"
+              : isProMode
+                ? "pb-3 md:px-5"
+                : "pb-2 md:px-4"
       } ${props.messageView ? "[&_[data-source-feedback]]:flex-wrap [&_[data-source-feedback]_button]:min-h-11 [&_[data-source-feedback]_button]:min-w-11 [&_[data-source-feedback]_button]:text-xs [&_[data-source-feedback]_summary]:min-h-11" : ""} ${checkWideMode ? "max-w-none" : ""} ${
         props.searchMatch === "active"
           ? "rounded-lg ring-2 ring-primary/60 ring-offset-2 ring-offset-bg"
@@ -2350,6 +2541,8 @@ const PlaygroundMessageImpl = (props: Props) => {
             ? "rounded-lg ring-1 ring-primary/35 ring-offset-1 ring-offset-bg"
             : ""
       }`}>
+      {transcriptHeading && <h2 className="sr-only">{transcriptHeading}</h2>}
+      <SavedChatFiles chatId={props.serverChatId} messageId={props.serverMessageId} supplied={props.savedChatFiles} scope={props.scope}/>
       {/* "Generating..." indicator while streaming on the latest assistant message */}
       {isActiveResponse && !props.message && (
         <div className="flex self-start items-center gap-2 px-4 py-2 text-xs text-text-muted">
@@ -2380,7 +2573,13 @@ const PlaygroundMessageImpl = (props: Props) => {
       {/* <div className="text-base md:max-w-2xl lg:max-w-xl xl:max-w-3xl flex lg:px-0 m-auto w-full"> */}
       <div
         className={`flex flex-row m-auto w-full ${
-          isProMode ? "gap-4 md:gap-6 my-2" : "gap-3 md:gap-4 my-1.5"
+          isWebChat
+            ? props.messageView === "research"
+              ? "gap-4 md:gap-6 my-2"
+              : "gap-3 md:gap-4 my-1.5"
+            : isProMode
+              ? "gap-4 md:gap-6 my-2"
+              : "gap-3 md:gap-4 my-1.5"
         }`}>
         {portraitSide === "left" ? portraitPanel : null}
         {portraitSide === "left" ? avatarColumn : null}
@@ -2394,9 +2593,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                   </span>
                 ) : (
                   <span className="text-caption font-semibold text-text">
-                    {props.isBot
-                      ? formatChatMessageAuthorName(resolvedModelName || props?.name)
-                      : userDisplayName.trim() || t("common:you", "You")}
+                    {messageAuthor}
                   </span>
                 )}
                 {messageTimestamp && (
@@ -2451,7 +2648,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                         }
                         className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-xs font-medium border transition ${
                           props.compareSelected
-                            ? "bg-primary text-white border-primary"
+                            ? "bg-primary text-primary-foreground border-primary"
                             : "bg-primary/10 text-primary border-primary/30"
                         }`}
                       >
@@ -2827,7 +3024,13 @@ const PlaygroundMessageImpl = (props: Props) => {
               )}
             </div>
           )}
-          <div className="flex flex-grow flex-col">
+          <div
+            className="flex flex-grow flex-col"
+            data-message-body={!editMode ? "true" : undefined}
+            data-message-id={props.messageId}
+            data-server-message-id={props.serverMessageId ?? undefined}
+            data-message-role={resolvedRole}
+          >
             {!editMode ? (
               props.isBot ? (
                 errorPayload ? (
@@ -2894,9 +3097,11 @@ const PlaygroundMessageImpl = (props: Props) => {
                     }>
                     <Markdown
                       message={replaceUserDisplayNamePlaceholders(props.message, userDisplayName, shouldUseCharacterIdentity ? props.characterIdentity?.name ?? "" : "")}
+                      nestHeadings={useTranscriptHeadings}
                       className={`${MARKDOWN_BASE_CLASSES} ${assistantTextClass}`}
                       searchQuery={props.searchQuery}
-                      codeBlockVariant="compact"
+                      headingOffset={props.headingOffset}
+                      variant="compact"
                       artifactContextId={`${mermaidArtifactBaseContextId}-greeting`}
                       enableMermaidArtifactActions={enableAssistantMermaidDiagrams}
                       enableMermaidDiagrams={enableAssistantMermaidDiagrams}
@@ -2906,10 +3111,11 @@ const PlaygroundMessageImpl = (props: Props) => {
                   <>
                     {parseReasoning(props.message).map((e, i) => {
                       if (e.type === "reasoning") {
-                        return (
+                        const reasoning = (
                           <ReasoningBlock
                             key={`reasoning-${i}`}
                             content={e.content}
+                            nestHeadings={useTranscriptHeadings}
                             isStreaming={responseStreaming}
                             reasoningRunning={e.reasoning_running}
                             openReasoning={props.openReasoning}
@@ -2919,8 +3125,28 @@ const PlaygroundMessageImpl = (props: Props) => {
                             searchQuery={props.searchQuery}
                             t={t}
                             enableMermaidDiagrams={enableAssistantMermaidDiagrams}
+                            onEdit={e.range && canEditReasoning
+                              ? () => setReasoningEditIndex(i)
+                              : undefined}
+                            editor={e.range && reasoningEditIndex === i ? (
+                              <EditMessageForm
+                                key={messageKey}
+                                value={props.message}
+                                reasoningRange={e.range}
+                                onSumbit={props.onEditFormSubmit}
+                                onClose={() => setReasoningEditIndex(null)}
+                                isBot
+                              />
+                            ) : undefined}
                           />
                         )
+                        return props.headingOffset ? (
+                          <React.Suspense key={`reasoning-${i}`} fallback={<p>{t("reasoning.loading")}</p>}>
+                            <MarkdownHeadingScope value={props.headingOffset}>
+                              {reasoning}
+                            </MarkdownHeadingScope>
+                          </React.Suspense>
+                        ) : reasoning
                       }
 
                       if (shouldRenderStreamingPlainText) {
@@ -2946,8 +3172,10 @@ const PlaygroundMessageImpl = (props: Props) => {
                           }>
                           <Markdown
                             message={e.content}
+                            nestHeadings={useTranscriptHeadings}
                             className={`${MARKDOWN_BASE_CLASSES} ${assistantTextClass}`}
                             searchQuery={props.searchQuery}
+                            headingOffset={props.headingOffset}
                             codeBlockVariant="github"
                             artifactContextId={`${mermaidArtifactBaseContextId}-segment-${i}`}
                             enableMermaidArtifactActions={enableAssistantMermaidDiagrams}
@@ -2975,6 +3203,8 @@ const PlaygroundMessageImpl = (props: Props) => {
                 onSumbit={props.onEditFormSubmit}
                 onClose={() => setEditMode(false)}
                 isBot={props.isBot}
+                saveDisabledReason={editSaveDisabledReason}
+                saveAndSubmitDisabledReason={editSaveAndSubmitDisabledReason}
               />
             )}
           </div>
@@ -3106,18 +3336,17 @@ const PlaygroundMessageImpl = (props: Props) => {
               {interruptionReason && !stoppedGeneration && (
                 <p className="mt-1 opacity-90">{interruptionReason}</p>
               )}
+              {!stoppedGeneration && typeof props.generationInfo?.failedProvider === "string" && (
+                <ChatProviderEndpoint provider={props.generationInfo.failedProvider} />
+              )}
               {interruptionRecoveryActions.length > 0 && (
                 <div className="mt-2 flex flex-wrap items-center gap-1.5">
                   {interruptionRecoveryActions.map((action) => (
-                    <button
+                    <RecoveryActionButton
                       key={action.id}
-                      type="button"
-                      onClick={action.onClick}
-                      disabled={Boolean(action.disabledReason)}
-                      title={action.disabledReason || undefined}
-                      className="rounded border border-warn/40 bg-surface px-2 py-1 text-[11px] font-medium text-warn transition hover:bg-warn/10">
-                      {action.label}
-                    </button>
+                      action={action}
+                      className="rounded border border-warn/40 bg-surface px-2 py-1 text-[11px] font-medium text-warn transition hover:bg-warn/10"
+                    />
                   ))}
                 </div>
               )}
@@ -3165,7 +3394,11 @@ const PlaygroundMessageImpl = (props: Props) => {
             <MessageActionsBar
               messageView={props.messageView}
               t={t}
-              isProMode={isProMode}
+              isProMode={
+                isWebChat
+                  ? props.messageView === "research" || developerToolsEnabled
+                  : isProMode
+              }
               isBot={props.isBot}
               showVariantPager={showVariantPager}
               resolvedVariantIndex={resolvedVariantIndex}
@@ -3181,13 +3414,16 @@ const PlaygroundMessageImpl = (props: Props) => {
               isSpeaking={isSpeaking}
               onToggleTts={handleToggleTts}
               hideCopy={props.hideCopy}
-              copyPressed={isBtnPressed}
+              copyPressed={copyFeedback.copied}
+              copyFailed={copyFeedback.failed}
+              copyAttempt={copyFeedback.attempt}
               onCopy={handleCopy}
               canReply={canReply}
               onReply={handleReply}
               canSaveToWorkspaceNotes={canSaveToWorkspaceNotes}
               onSaveToWorkspaceNotes={handleSaveToWorkspaceNotes}
               canSaveToNotes={canSaveToNotes}
+              saveToNotesUnavailableReason={saveToNotesUnavailableReason}
               canSaveToFlashcards={canSaveToFlashcards}
               canGenerateDocument={canGenerateDocument}
               onGenerateDocument={handleGenerateDocument}
@@ -3275,6 +3511,24 @@ const PlaygroundMessageImpl = (props: Props) => {
             />
           )}
 
+          {props.isBot && props.showAnswerNotes && (
+            <div className={props.messageView ? "order-10" : undefined}>
+              <AnswerNotes
+                sources={props.sources}
+                metadataExtra={props.metadataExtra}
+                onShowSources={() => {
+                  setSourcesExpanded(true)
+                  requestAnimationFrame(() =>
+                    articleRef.current
+                      ?.querySelector<HTMLElement>('[data-testid="message-sources"]')
+                      ?.scrollIntoView?.({ block: "nearest" })
+                  )
+                }}
+                onRetryWithWebSearch={props.onRetryWithWebSearch}
+              />
+            </div>
+          )}
+
           {props.isBot && props?.sources && props?.sources.length > 0 && (
             <Collapse
               className={props.messageView ? "order-10 mt-2" : "mt-6"}
@@ -3302,36 +3556,38 @@ const PlaygroundMessageImpl = (props: Props) => {
                   ),
                   children: (
                     <div className="mb-3 flex flex-col gap-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface2 px-2 py-1 text-[11px] text-text-muted">
-                        <span>
-                          {t(
-                            "playground:sources.citationWorkflowHint",
-                            "Inspect source rationale, then seed a follow-up from selected citations."
-                          )}
-                        </span>
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => handleAskWithSources(props.sources || [])}
-                            className="rounded border border-border bg-surface px-2 py-0.5 text-[10px] font-medium text-text-subtle hover:bg-surface2 hover:text-text"
-                          >
+                      {!props.hideSourceActions && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface2 px-2 py-1 text-caption text-text-muted">
+                          <span>
                             {t(
-                              "playground:sources.askWithSources",
-                              "Ask with these sources"
+                              "playground:sources.citationWorkflowHint",
+                              "Inspect source rationale, then seed a follow-up from selected citations."
                             )}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={handleOpenKnowledgePanel}
-                            className="rounded border border-border bg-surface px-2 py-0.5 text-[10px] font-medium text-text-subtle hover:bg-surface2 hover:text-text"
-                          >
-                            {t(
-                              "playground:sources.openKnowledgePanel",
-                              "Open Search & Context"
-                            )}
-                          </button>
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleAskWithSources(props.sources || [])}
+                              className="rounded border border-border bg-surface px-2 py-0.5 font-medium text-text-subtle hover:bg-surface2 hover:text-text"
+                            >
+                              {t(
+                                "playground:sources.askWithSources",
+                                "Ask with these sources"
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleOpenKnowledgePanel}
+                              className="rounded border border-border bg-surface px-2 py-0.5 font-medium text-text-subtle hover:bg-surface2 hover:text-text"
+                            >
+                              {t(
+                                "playground:sources.openKnowledgePanel",
+                                "Open Search & Context"
+                              )}
+                            </button>
+                          </div>
                         </div>
-                      </div>
+                      )}
                       {props?.sources?.map((source, index) => {
                         const sourceKey = getSourceFeedbackKey(source, index)
                         const selected =
@@ -3353,10 +3609,14 @@ const PlaygroundMessageImpl = (props: Props) => {
                                 thumb
                               })
                             }
-                            onAskWithSource={(payload) =>
-                              handleAskWithSources([payload])
+                            onAskWithSource={props.hideSourceActions
+                              ? undefined
+                              : (payload) => handleAskWithSources([payload])
                             }
-                            onOpenKnowledgePanel={handleOpenKnowledgePanel}
+                            onOpenKnowledgePanel={props.hideSourceActions
+                              ? undefined
+                              : handleOpenKnowledgePanel
+                            }
                             onSourceClick={props.onSourceClick}
                             onTrackClick={trackSourceClick}
                             onTrackCitation={trackCitationUsed}
@@ -3443,19 +3703,13 @@ const PlaygroundMessageImpl = (props: Props) => {
           initialNotes={detail?.notes ?? ""}
         />
       )}
-      {streamingComplete &&
-        !interruptedGeneration &&
-        !showPartialSaveMarker &&
-        !savedPartialCopy &&
-        !errorPayload &&
-        !responseStreaming &&
-        !responseProcessing && (
-          <span aria-live="polite" className="sr-only">
-            {t("playground:message.responseComplete", {
-              defaultValue: "Response complete"
-            })}
-          </span>
-        )}
+      {completionKey && !replyAnnouncer && (
+        <span aria-live="polite" className="sr-only">
+          {t("playground:message.responseComplete", {
+            defaultValue: "Response complete"
+          })}
+        </span>
+      )}
     </article>
   )
 }

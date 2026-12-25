@@ -17,7 +17,9 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
 )
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.backends.postgresql_backend import PostgreSQLBackend
+from tldw_Server_API.app.core.DB_Management.chacha.context import ChaChaContext
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
+from tldw_Server_API.app.core.DB_Management.chacha.workspace_store import WorkspaceStore
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
 
@@ -49,8 +51,8 @@ def _duplicate_deck_contract(db):
         duplicate = client.post("/flashcards/decks", json={"name": "Citrine", "description": "Replacement"})
         assert duplicate.status_code == 409, duplicate.text
         assert "Deck name already exists" in duplicate.json()["detail"]
-        assert db.get_deck(original["id"])["description"] == "Original"
-        assert len(db.list_decks()) == 1
+        assert db.flashcard_store.get_deck(original["id"])["description"] == "Original"
+        assert len(db.flashcard_store.list_decks()) == 1
         recovered = client.post("/flashcards/decks", json={"name": "New name"})
         assert recovered.status_code == 200, recovered.text
         assert recovered.json()["id"] != original["id"]
@@ -79,7 +81,7 @@ def test_postgres_other_constraint_failure_stays_500_and_rolls_back(pg_decks):
         assert failed.json()["detail"] == "Failed to create deck"
         recovered = client.post("/flashcards/decks", json={"name": "Allowed"})
         assert recovered.status_code == 200, recovered.text
-    assert [row["name"] for row in pg_decks.list_decks()] == ["Allowed"]
+    assert [row["name"] for row in pg_decks.flashcard_store.list_decks()] == ["Allowed"]
 
 
 @pytest.mark.integration
@@ -94,7 +96,7 @@ def test_real_postgres_unique_failure_retains_only_a_safe_category(pg_database_c
         with pytest.raises(DatabaseError) as raised:
             backend.execute("INSERT INTO uat174_private_constraint(token) VALUES (%s)", (private_value,))
         error = raised.value
-        assert CharactersRAGDB._is_unique_violation(None, error)
+        assert ChaChaContext(None).is_unique_violation(error)
         assert str(error) == "PostgreSQL query execution failed"
         assert error.__cause__ is None
         assert error.__context__ is None
@@ -112,14 +114,16 @@ def test_real_postgres_unique_failure_retains_only_a_safe_category(pg_database_c
 @pytest.mark.unit
 @pytest.mark.parametrize(
     "category",
-    ["unique", "saved-view-name", "other-unique", "private-unique", "check", "foreign-runtime"],
+    ["unique", "saved-view-name", "note-owner-id", "other-table", "other-unique", "private-unique", "check", "foreign-runtime"],
 )
 @pytest.mark.parametrize("rollback_fails", [False, True])
 def test_redacted_category_does_not_keep_driver_or_rollback_payload(category, rollback_fails):
     psycopg = pytest.importorskip("psycopg")
-    if category in {"saved-view-name", "other-unique", "private-unique"}:
+    if category in {"saved-view-name", "note-owner-id", "other-table", "other-unique", "private-unique"}:
         constraint_name = {
             "saved-view-name": "uq_workspace_source_saved_views_owner_name",
+            "note-owner-id": "uq_notes_owner_id",
+            "other-table": "uq_notes_owner_id",
             "other-unique": "workspace_source_saved_views_pkey",
             "private-unique": "PRIVATE_CONSTRAINT_NAME",
         }[category]
@@ -127,7 +131,7 @@ def test_redacted_category_does_not_keep_driver_or_rollback_payload(category, ro
         class NamedUniqueViolation(psycopg.errors.UniqueViolation):
             @property
             def diag(self):
-                return SimpleNamespace(constraint_name=constraint_name)
+                return SimpleNamespace(constraint_name=constraint_name, table_name="notes" if category == "note-owner-id" else "other")
 
         failure = NamedUniqueViolation("PRIVATE_DRIVER_DETAIL")
     elif category == "unique":
@@ -177,15 +181,17 @@ def test_redacted_category_does_not_keep_driver_or_rollback_payload(category, ro
     finally:
         logger.remove(sink)
     error = raised.value
-    assert CharactersRAGDB._is_unique_violation(None, error) is (
-        category in {"unique", "saved-view-name", "other-unique", "private-unique"}
+    assert ChaChaContext(None).is_unique_violation(error) is (
+        category in {"unique", "saved-view-name", "other-unique", "private-unique", "note-owner-id", "other-table"}
     )
-    assert CharactersRAGDB._is_workspace_source_saved_view_postgres_unique_error(error) is (
+    assert WorkspaceStore._is_workspace_source_saved_view_postgres_unique_error(error) is (
         category == "saved-view-name"
     )
     if category == "saved-view-name":
         assert type(error) is backend_errors.SavedViewNameUniqueConstraintError
-    elif category in {"unique", "other-unique", "private-unique"}:
+    elif category == "note-owner-id":
+        assert type(error) is backend_errors.NoteIdentityUniqueConstraintError
+    elif category in {"unique", "other-unique", "private-unique", "other-table"}:
         assert type(error) is backend_errors.UniqueConstraintError
     elif category == "check":
         assert type(error) is backend_errors.ConstraintViolationError
@@ -202,8 +208,8 @@ def test_redacted_category_does_not_keep_driver_or_rollback_payload(category, ro
 
 @pytest.mark.unit
 def test_unique_classifier_preserves_sqlite_and_generic_error_compatibility():
-    assert CharactersRAGDB._is_unique_violation(None, sqlite3.IntegrityError("UNIQUE constraint failed: decks.name"))
-    assert not CharactersRAGDB._is_unique_violation(None, DatabaseError("PostgreSQL query execution failed"))
+    assert ChaChaContext(None).is_unique_violation(sqlite3.IntegrityError("UNIQUE constraint failed: decks.name"))
+    assert not ChaChaContext(None).is_unique_violation(DatabaseError("PostgreSQL query execution failed"))
 
 
 @pytest.mark.unit
@@ -223,5 +229,5 @@ def test_saved_view_named_unique_legacy_classifier_remains_precise(sqlstate, con
     wrapped = DatabaseError("legacy wrapper")
     wrapped.__cause__ = driver_error
 
-    assert CharactersRAGDB._is_workspace_source_saved_view_postgres_unique_error(driver_error) is expected
-    assert CharactersRAGDB._is_workspace_source_saved_view_postgres_unique_error(wrapped) is expected
+    assert WorkspaceStore._is_workspace_source_saved_view_postgres_unique_error(driver_error) is expected
+    assert WorkspaceStore._is_workspace_source_saved_view_postgres_unique_error(wrapped) is expected

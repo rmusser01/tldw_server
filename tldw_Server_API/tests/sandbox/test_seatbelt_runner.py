@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import BinaryIO
 from unittest.mock import MagicMock
@@ -85,6 +86,7 @@ def test_seatbelt_fake_run_completes(monkeypatch) -> None:
     assert status.exit_code == 0
 
 
+@pytest.mark.usefixtures("fake_host_process_groups")
 def test_seatbelt_start_run_executes_real_subprocess_and_collects_artifacts(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.delenv("TLDW_SANDBOX_SEATBELT_FAKE_EXEC", raising=False)
     monkeypatch.setattr(seatbelt_module, "_sandbox_exec_exists", lambda: True)
@@ -105,6 +107,7 @@ def test_seatbelt_start_run_executes_real_subprocess_and_collects_artifacts(monk
             del stdin, start_new_session
             assert argv[0] == "/usr/bin/sandbox-exec"
             assert argv[1] == "-f"
+            assert argv[3:] == [sys.executable, "ok"]
             profile_path = Path(argv[2])
             assert profile_path.parent == control_root
             assert cwd == str(workspace_root)
@@ -140,7 +143,7 @@ def test_seatbelt_start_run_executes_real_subprocess_and_collects_artifacts(monk
             session_id=None,
             runtime=RuntimeType.seatbelt,
             base_image="host-local",
-            command=["/bin/echo", "ok"],
+            command=[sys.executable, "ok"],
             network_policy="deny_all",
             trust_level=TrustLevel.trusted,
             timeout_sec=7,
@@ -159,6 +162,7 @@ def test_seatbelt_start_run_executes_real_subprocess_and_collects_artifacts(monk
     assert not run_root.exists()
 
 
+@pytest.mark.usefixtures("fake_host_process_groups")
 def test_seatbelt_start_run_applies_artifact_and_log_caps(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -218,7 +222,7 @@ def test_seatbelt_start_run_applies_artifact_and_log_caps(
             session_id=None,
             runtime=RuntimeType.seatbelt,
             base_image="host-local",
-            command=["/bin/echo", "ok"],
+            command=[sys.executable, "ok"],
             network_policy="deny_all",
             trust_level=TrustLevel.trusted,
             timeout_sec=7,
@@ -241,6 +245,7 @@ def test_seatbelt_start_run_applies_artifact_and_log_caps(
     assert status.resource_usage["log_truncated"] == 1
 
 
+@pytest.mark.usefixtures("fake_host_process_groups")
 def test_seatbelt_cancelled_run_drops_artifact_counters(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -285,7 +290,7 @@ def test_seatbelt_cancelled_run_drops_artifact_counters(
             session_id=None,
             runtime=RuntimeType.seatbelt,
             base_image="host-local",
-            command=["/bin/echo", "ok"],
+            command=[sys.executable, "ok"],
             network_policy="deny_all",
             trust_level=TrustLevel.trusted,
             timeout_sec=7,
@@ -297,8 +302,11 @@ def test_seatbelt_cancelled_run_drops_artifact_counters(
     assert status.phase == RunPhase.killed
     assert status.artifacts is None
     assert "artifact_files_collected" not in status.resource_usage
+    frames = get_hub().get_buffer_snapshot("run-seatbelt-cancel-counters")
+    assert any(frame.get("type") == "stdout" and frame.get("data") == "ok" for frame in frames)
 
 
+@pytest.mark.usefixtures("fake_host_process_groups")
 def test_seatbelt_start_run_times_out_and_cleans_up(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.delenv("TLDW_SANDBOX_SEATBELT_FAKE_EXEC", raising=False)
     monkeypatch.setattr(seatbelt_module, "_sandbox_exec_exists", lambda: True)
@@ -309,10 +317,21 @@ def test_seatbelt_start_run_times_out_and_cleans_up(monkeypatch, tmp_path: Path)
 
     monkeypatch.setattr(seatbelt_module.tempfile, "mkdtemp", lambda prefix: str(run_root))
     killpg_calls: list[tuple[int, int]] = []
+    group_running = True
+
+    def _killpg(pid: int, sig: int) -> None:
+        nonlocal group_running
+        if sig == 0:
+            if not group_running:
+                raise ProcessLookupError()
+            return
+        killpg_calls.append((pid, sig))
+        group_running = False
+
     monkeypatch.setattr(
         seatbelt_module.os,
         "killpg",
-        lambda pid, sig: killpg_calls.append((pid, sig)),
+        _killpg,
         raising=False,
     )
 
@@ -356,7 +375,7 @@ def test_seatbelt_start_run_times_out_and_cleans_up(monkeypatch, tmp_path: Path)
             session_id=None,
             runtime=RuntimeType.seatbelt,
             base_image="host-local",
-            command=["/bin/echo", "ok"],
+            command=[sys.executable, "ok"],
             network_policy="deny_all",
             trust_level=TrustLevel.trusted,
             timeout_sec=3,

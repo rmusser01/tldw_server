@@ -1,3 +1,4 @@
+import sqlite3
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import Mock
@@ -5,7 +6,7 @@ from unittest.mock import Mock
 import pytest
 from PIL import Image
 
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, InputError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError, InputError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Persona.visual_service import (
     MAX_VISUAL_UPLOAD_BYTES,
@@ -771,11 +772,49 @@ def test_live2d_pack_row_cannot_review_or_activate_sprite_manifest(
     ) is None
 
 
+@pytest.mark.parametrize("competing_rejection", [False, True], ids=["failed-write", "another-reviewer"])
+def test_failed_acceptance_keeps_pack_and_candidate_consistent(
+    db_instance, service, monkeypatch, competing_rejection
+):
+    persona_id, pack = _create_pack(db_instance)
+    scope = {"persona_id": persona_id, "pack_id": pack["id"], "user_id": "user-1"}
+    candidate = db_instance.create_persona_visual_candidate(
+        **scope, job_id="review-job", proposed_manifest_patch={}, generated_asset_ids=[], prompt="frame",
+    )
+    decision = {**scope, "candidate_id": candidate["id"]}
+    if competing_rejection:
+        merge = service._merge_candidate_patch
+
+        def reject_before_merge(manifest, patch):
+            service.reject_candidate(**decision)
+            return merge(manifest, patch)
+
+        monkeypatch.setattr(service, "_merge_candidate_patch", reject_before_merge)
+        with pytest.raises(PersonaVisualServiceError, match="terminal review status"):
+            service.accept_candidate(**decision)
+    else:
+        with db_instance.transaction() as conn:
+            conn.execute(
+                "CREATE TEMP TRIGGER fail_candidate_status BEFORE UPDATE OF status "
+                "ON persona_visual_candidates BEGIN SELECT RAISE(ABORT, 'injected failure'); END"
+            )
+        # The caller can handle the error and commit unrelated work.
+        with db_instance.transaction(), pytest.raises(sqlite3.IntegrityError, match="injected failure"):
+            service.accept_candidate(**decision)
+
+    assert db_instance.get_persona_visual_pack(**scope) == pack
+    after = db_instance.get_persona_visual_candidate(**decision)
+    assert after["status"] == ("rejected" if competing_rejection else "review")
+    assert after["version"] == candidate["version"] + int(competing_rejection)
+
+
+@pytest.mark.parametrize("intervening_edit", [False, True])
 def test_service_activation_archives_previous_active_pack(
     service: PersonaVisualService,
     db_instance: CharactersRAGDB,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    intervening_edit: bool,
 ) -> None:
     _patch_visuals_dir(monkeypatch, tmp_path / "visuals")
     persona_id, first = _create_pack(db_instance, title="First")
@@ -828,7 +867,27 @@ def test_service_activation_archives_previous_active_pack(
         pack_id=second["id"], persona_id=persona_id, user_id="user-1"
     )
     _review_and_activate(service, persona_id=persona_id, pack=first)
-    _review_and_activate(service, persona_id=persona_id, pack=second)
+    if intervening_edit:
+        activate = db_instance.activate_persona_visual_pack
+
+        def change_validated_manifest(**kwargs):
+            db_instance.update_persona_visual_pack_manifest(
+                pack_id=second["id"], persona_id=persona_id, user_id="user-1", manifest={},
+                expected_version=second["version"],
+            )
+            return activate(**kwargs)
+
+        monkeypatch.setattr(db_instance, "activate_persona_visual_pack", change_validated_manifest)
+        with pytest.raises(ConflictError, match="version mismatch"):
+            _review_and_activate(service, persona_id=persona_id, pack=second)
+        active = db_instance.get_active_persona_visual_pack(persona_id=persona_id, user_id="user-1")
+        assert active["id"] == first["id"]
+        stored = db_instance.get_persona_visual_pack(pack_id=second["id"], persona_id=persona_id, user_id="user-1")
+        assert (stored["status"], stored["manifest"]) == ("draft", {})
+        return
+
+    activated = _review_and_activate(service, persona_id=persona_id, pack=second)
+    assert activated["manifest"] == second["manifest"]
 
     active = db_instance.get_active_persona_visual_pack(persona_id=persona_id, user_id="user-1")
     packs = db_instance.list_persona_visual_packs(persona_id=persona_id, user_id="user-1")

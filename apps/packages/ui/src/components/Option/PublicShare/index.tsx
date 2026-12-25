@@ -1,4 +1,4 @@
-import React, { useState } from "react"
+import React, { useEffect, useRef, useState } from "react"
 import { Card, Button, Input, Spin, Empty, Tag, message } from "antd"
 import { Lock, Download } from "lucide-react"
 import { useNavigate } from "react-router-dom"
@@ -7,37 +7,60 @@ import {
   useVerifySharePassword,
   useImportFromToken,
 } from "@/hooks/useSharing"
-import { ACCESS_LEVEL_LABELS, type AccessLevel } from "@/types/sharing"
+import { ApiError } from "@/services/tldw/api-error"
+import { ACCESS_LEVEL_LABELS, type AccessLevel, type VerifiedSharePassword } from "@/types/sharing"
 
 interface PublicShareProps {
   token: string
 }
 
-export const PublicShare: React.FC<PublicShareProps> = ({ token }) => {
+export const PublicShare: React.FC<PublicShareProps> = ({ token }) => (
+  <PublicShareEntry key={token} token={token} />
+)
+
+const PublicShareEntry: React.FC<PublicShareProps> = ({ token }) => {
   const navigate = useNavigate()
   const { data, isLoading, error } = usePublicPreview(token)
   const verifyPassword = useVerifySharePassword()
   const importToken = useImportFromToken()
   const [password, setPassword] = useState("")
-  const [passwordVerified, setPasswordVerified] = useState(false)
+  const [verifiedPassword, setVerifiedPassword] = useState<VerifiedSharePassword | null>(null)
+  const active = useRef(true)
+  const importing = useRef(false)
+
+  useEffect(() => {
+    active.current = true
+    return () => { active.current = false }
+  }, [])
 
   const handleVerifyPassword = async () => {
     try {
       const result = await verifyPassword.mutateAsync({ token, password })
-      if (result.verified) {
-        setPasswordVerified(true)
-        message.success("Password verified")
+      if (!active.current) return
+      if (!result.verified) {
+        message.error("Invalid password")
+        return
       }
+      setVerifiedPassword({ token, password, sharingBase: result.sharingBase })
+      setPassword("")
+      message.success("Password verified")
     } catch {
-      message.error("Invalid password")
+      if (active.current) message.error("Invalid password")
     }
   }
 
   const handleImport = async () => {
+    if (importing.current) return
+    importing.current = true
     try {
-      const result = await importToken.mutateAsync(token)
-      message.success(result.message || "Resource imported")
+      const result = await importToken.mutateAsync(verifiedPassword ?? token)
+      if (active.current) message.success(result.message || "Resource imported")
     } catch (err: unknown) {
+      importing.current = false
+      if (!active.current) return
+      if (err instanceof ApiError && (err.errorCode === "share_server_changed" || err.status === 403)) {
+        setVerifiedPassword(null)
+      }
       message.error(err instanceof Error ? err.message : "Failed to import")
     }
   }
@@ -58,25 +81,16 @@ export const PublicShare: React.FC<PublicShareProps> = ({ token }) => {
     )
   }
 
-  const needsPassword = data.is_password_protected && !passwordVerified
+  const needsPassword = data.is_password_protected && !verifiedPassword
   const isPrototypeWorkspace = data.resource_type === "prototype_workspace"
 
-  const handlePrototypeContinue = () => {
-    const target = `/prototype-workspaces?share_token=${encodeURIComponent(token)}`
-    if (data.is_password_protected && passwordVerified && password) {
-      navigate(target, {
-        state: {
-          prototypeSharePassword: password
-        }
-      })
-      return
-    }
-    navigate(target)
+  const handleOpenResearchWorkspace = () => {
+    navigate("/research-workspace")
   }
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-background p-4">
-      <Card className="w-full max-w-md shadow-lg" bordered>
+      <Card className="w-full max-w-md shadow-lg">
         <div className="space-y-4">
           <div className="text-center">
             <h2 className="text-xl font-semibold text-text">
@@ -112,6 +126,7 @@ export const PublicShare: React.FC<PublicShareProps> = ({ token }) => {
               <Input.Password
                 placeholder="Enter password"
                 value={password}
+                disabled={verifyPassword.isPending}
                 onChange={(e) => setPassword(e.target.value)}
                 onPressEnter={handleVerifyPassword}
               />
@@ -128,17 +143,17 @@ export const PublicShare: React.FC<PublicShareProps> = ({ token }) => {
             <div className="space-y-3">
               {isPrototypeWorkspace ? (
                 <>
-                  <Button
-                    type="primary"
-                    block
-                    onClick={handlePrototypeContinue}
-                  >
-                    Open Prototype Collaboration
-                  </Button>
-                  <p className="text-center text-xs text-text-muted">
-                    Continue into the prototype workspace flow to exchange the
-                    share link and start a collaborator session.
+                  <p className="rounded-md border border-border bg-surface2 p-3 text-center text-xs text-text-muted">
+                    Prototype workspace shares have been retired. Ask the workspace owner to
+                    create a Research Workspace share link instead.
                   </p>
+                  <Button
+                    type="default"
+                    block
+                    onClick={handleOpenResearchWorkspace}
+                  >
+                    Open Research Workspace
+                  </Button>
                 </>
               ) : (
                 <>
@@ -147,6 +162,7 @@ export const PublicShare: React.FC<PublicShareProps> = ({ token }) => {
                     block
                     icon={<Download className="h-4 w-4" />}
                     loading={importToken.isPending}
+                    disabled={importToken.isSuccess}
                     onClick={handleImport}
                   >
                     Import to My Account

@@ -1,8 +1,6 @@
-import { expect, it, vi } from 'vitest';
+import { expect, it } from 'vitest';
 import i18n from 'i18next';
 import ICU from '@tldw/ui/i18n/icu-format';
-
-vi.mock('wxt/browser', () => ({ browser: { storage: { local: { get: async () => ({}) } } } }));
 
 it('registers optional Help before initialization without replacing existing English resources', async () => {
   expect(i18n.isInitialized).toBeFalsy();

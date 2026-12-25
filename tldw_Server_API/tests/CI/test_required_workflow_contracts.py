@@ -5,6 +5,7 @@ import fnmatch
 import json
 import math
 import re
+import shlex
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,13 @@ def _load(path: str) -> dict:
     data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
     assert isinstance(data, dict)
     return data
+
+
+def test_linux312_postgres_defaults_to_official_registry_and_keeps_overrides() -> None:
+    job = _load(".github/workflows/ci.yml")["jobs"]["full-suite-linux-312-shards"]
+    assert job["services"]["postgres"]["image"] == (
+        "${{ matrix.shard.postgres_image || 'docker.io/library/postgres:18-bookworm' }}"
+    )
 
 
 def _get_step(steps: list[dict], name: str) -> dict:
@@ -221,45 +229,62 @@ def test_backend_required_type_checks_only_changed_python_files() -> None:
     workflow = _load(".github/workflows/backend-required.yml")
     steps = workflow["jobs"]["backend-required"]["steps"]
     type_step = _get_step(steps, "Type check changed backend modules")
-    assert type_step.get("continue-on-error") is True
+    assert "continue-on-error" not in type_step
+    assert type_step["if"] == "inputs.backend_changed == 'true'"
     run_script = type_step["run"]
-    assert "git diff --name-only" in run_script
-    assert "No backend Python files changed; skipping mypy." in run_script
-    assert "mypy --follow-imports=silent --ignore-missing-imports" in run_script
+    command = "python Helper_Scripts/ci/check_python_static_ratchet.py --tool mypy"
+    assert [line.strip() for line in run_script.splitlines() if command in line] == [
+        f'{command} --base "$BASE_SHA" --head "$HEAD_SHA"',
+        command,
+    ]
     assert "mypy tldw_Server_API/" not in run_script
 
 
+def test_backend_required_runs_the_embeddings_call_graph_scan() -> None:
+    workflow = _load(".github/workflows/backend-required.yml")
+    steps = workflow["jobs"]["backend-required"]["steps"]
+    names = [step.get("name") for step in steps]
+    scan = _get_step(steps, "Check sync embedding calls stay off the event loop")
+    position = names.index(scan["name"])
+    assert names[position - 1] == "Check HTTP client patching"
+    assert names[position + 1] == "Compile backend modules"
+    assert scan["if"] == "inputs.backend_changed == 'true'"
+    assert "python -I Helper_Scripts/ci/embeddings_call_graph.py --selftest" in scan["run"]
+    assert (
+        'python -I Helper_Scripts/ci/embeddings_call_graph.py --worktree --enforce --only-if-changed "$BASE_SHA" "$HEAD_SHA"'
+        in scan["run"]
+    )
+
+
 def test_coverage_required_is_path_conditional() -> None:
+    """The orchestrator runs the coverage lane only on main PRs that change a coverage path
+    (TASK-15788); both floors then run, and the lane's verdict needs both."""
     workflow = _load(".github/workflows/coverage-required.yml")
-    jobs = workflow["jobs"]
-    assert "coverage-required" in jobs
+    assert set(workflow["jobs"]) == {"global-coverage", "authnz-coverage"}
+    orchestrator = _load(".github/workflows/required-checks.yml")
+    assert orchestrator["jobs"]["coverage"]["if"] == "needs.detect.outputs.run_coverage == 'true'"
 
 
-def test_conditional_required_lanes_run_whenever_change_detection_ran() -> None:
-    """Not only when it succeeded: a failed `changes`, or a license wait that did not pass, used
-    to skip the required job, which GitHub counts as satisfied. The lane now runs and its first
-    steps fail it (TASK-13462, TASK-13502; truth table in test_merge_queue_gate_workflows.py)."""
+def test_conditional_required_lanes_run_whenever_they_are_called() -> None:
+    """A failed change detection, or a license wait that did not pass, used to skip the required
+    job, which GitHub counts as satisfied (TASK-13462, TASK-13502). Since TASK-15788 the
+    orchestrator's aggregate judges both, and never skips; a lane it calls runs in full."""
     for workflow_path, job_name in (
-        (".github/workflows/coverage-required.yml", "coverage-required"),
+        (".github/workflows/coverage-required.yml", "global-coverage"),
+        (".github/workflows/coverage-required.yml", "authnz-coverage"),
         (".github/workflows/e2e-required.yml", "e2e-required"),
     ):
         job = _load(workflow_path)["jobs"][job_name]
-        assert job["needs"] == ["changes", "admission", "await_license"]
-        condition = " ".join(job["if"].split())
-        assert "needs.changes.result" not in condition
-        assert (
-            "github.event_name != 'workflow_run' && needs.await_license.result != 'skipped' && "
-            "needs.await_license.outputs.license_passed != 'true'"
-        ) in condition
-        assert [step["name"] for step in job["steps"][:2]] == [
-            "Require the license audit to have passed",
-            "Require change detection to have succeeded",
-        ]
+        assert "needs" not in job and "if" not in job, (workflow_path, job_name)
+        names = [step.get("name") for step in job["steps"]]
+        assert "Require the license audit to have passed" not in names
+        assert "Require change detection to have succeeded" not in names
 
 
-def test_coverage_required_installs_portaudio_for_pyaudio_builds() -> None:
+@pytest.mark.parametrize("job_id", ["global-coverage", "authnz-coverage"])
+def test_coverage_required_installs_portaudio_for_pyaudio_builds(job_id: str) -> None:
     workflow = _load(".github/workflows/coverage-required.yml")
-    steps = workflow["jobs"]["coverage-required"]["steps"]
+    steps = workflow["jobs"][job_id]["steps"]
     install_step = _get_step(steps, "Install FFmpeg and PortAudio (Linux)")
     assert install_step["uses"] == "./.github/actions/setup-ffmpeg"
     assert install_step["with"]["install-ffmpeg"] == "false"
@@ -268,7 +293,7 @@ def test_coverage_required_installs_portaudio_for_pyaudio_builds() -> None:
 
 def test_coverage_required_uses_documented_global_floor() -> None:
     workflow = _load(".github/workflows/coverage-required.yml")
-    steps = workflow["jobs"]["coverage-required"]["steps"]
+    steps = workflow["jobs"]["global-coverage"]["steps"]
     coverage_step = _get_step(steps, "Run global coverage floor")
     assert "--cov-fail-under=12" in coverage_step["run"]
 
@@ -287,7 +312,7 @@ def test_global_coverage_floor_measures_only_application_code() -> None:
         None.
     """
     workflow = _load(".github/workflows/coverage-required.yml")
-    steps = workflow["jobs"]["coverage-required"]["steps"]
+    steps = workflow["jobs"]["global-coverage"]["steps"]
     run = _get_step(steps, "Run global coverage floor")["run"]
 
     tokens = run.split()
@@ -307,9 +332,21 @@ def test_global_coverage_floor_measures_only_application_code() -> None:
 
 def test_coverage_required_enforces_authnz_coverage_floor() -> None:
     workflow = _load(".github/workflows/coverage-required.yml")
-    steps = workflow["jobs"]["coverage-required"]["steps"]
-    authnz_step = _get_step(steps, "AuthNZ coverage floor")
-    assert "--cov-fail-under=35" in authnz_step["run"]
+    step = _get_step(workflow["jobs"]["authnz-coverage"]["steps"], "AuthNZ coverage floor")
+    # A single pytest-cov invocation combines both workers before enforcing the floor.
+    args = shlex.split(step["run"].replace("\\\n", " "))
+    assert args == [
+        "pytest", "-q", "--disable-warnings",
+        "-p", "pytest_cov", "-p", "pytest_asyncio.plugin", "-p", "timeout", "--timeout=120",
+        "-p", "xdist.plugin", "-n", "2", "--dist=loadfile", "--max-worker-restart=0",
+        "tldw_Server_API/tests/AuthNZ_SQLite",
+        "--cov=tldw_Server_API/app/core/AuthNZ",
+        "--cov=tldw_Server_API/app/core/Provider_Credentials",
+        "--cov=tldw_Server_API.app.core.Usage.llm_budget_guard",
+        "--cov=tldw_Server_API.app.core.Usage.llm_budget_middleware",
+        "--cov=tldw_Server_API.app.services.authnz_scheduler",
+        "--cov-report=term", "--cov-fail-under=35",
+    ]
 
 
 def test_frontend_required_lane_exists() -> None:
@@ -324,8 +361,8 @@ def test_frontend_required_uses_isolated_vitest_shards() -> None:
     unit_job = jobs["frontend-unit-tests"]
     steps = unit_job["steps"]
 
-    # License-first: every gated job also waits on the license audit (await_license).
-    assert unit_job["needs"] == ["changes", "admission", "await_license"]
+    # License-first: the orchestrator runs this lane only after its license wait passed (TASK-15788).
+    assert "needs" not in unit_job
     assert unit_job["timeout-minutes"] == 60
     assert unit_job["strategy"] == {
         "fail-fast": False,
@@ -412,14 +449,14 @@ def test_frontend_required_uses_isolated_vitest_shards() -> None:
     assert Path("apps/patches/jsdom@28.1.0.patch").is_file()
 
     final_job = jobs["frontend-required"]
-    assert final_job["needs"] == ["changes", "admission", "frontend-unit-tests", "await_license"]
+    assert final_job["needs"] == ["frontend-unit-tests", "outbound-browser"]
     assert final_job["timeout-minutes"] == 120
     final_steps = final_job["steps"]
     assert not any(step.get("name") == "Run frontend unit tests" for step in final_steps)
     shard_guard = _get_step(final_steps, "Require frontend unit shard success")
     shard_guard_script = str(shard_guard.get("run") or "")
     assert shard_guard["env"] == {
-        "TLDW_FRONTEND_CHANGED": "${{ needs.changes.outputs.tldw_frontend_changed }}",
+        "TLDW_FRONTEND_CHANGED": "${{ inputs.tldw_frontend_changed }}",
         "UNIT_SHARDS_RESULT": "${{ needs.frontend-unit-tests.result }}",
     }
     assert "$TLDW_FRONTEND_CHANGED" in shard_guard_script
@@ -452,7 +489,10 @@ def test_e2e_required_explicitly_loads_pytest_asyncio_plugin() -> None:
     assert "-p pytest_asyncio.plugin" in retry["run"]
 
 
-# Checked-in browser bundles predate ubuntu-latest's move to Ubuntu 26.
+LINUX_NATIVE_SCRAPING_JOBS = ("full-suite-linux-312-shards", "full-suite-linux-313-shards")
+
+
+# Checked-in frontend browser bundles predate ubuntu-latest's move to Ubuntu 26.
 PLAYWRIGHT_BROWSER_JOBS = {
     "frontend-e2e-tiers.yml": [
         "critical",
@@ -496,14 +536,21 @@ def test_playwright_browser_jobs_use_supported_ubuntu_image(
     workflow_name: str, job_name: str
 ) -> None:
     job = _load(f".github/workflows/{workflow_name}")["jobs"][job_name]
-    assert job["runs-on"] in {"ubuntu-22.04", "ubuntu-24.04"}
+    locked = re.search(
+        r'"playwright": \["playwright@(\d+)\.(\d+)\.', Path("apps/bun.lock").read_text(encoding="utf-8"),
+    )
+    assert locked is not None
+    supported = {"ubuntu-22.04", "ubuntu-24.04"}
+    if tuple(map(int, locked.groups())) >= (1, 61):
+        supported.update({"ubuntu-latest", "ubuntu-26.04"})
+    assert job["runs-on"] in supported
 
 
 def test_playwright_browser_job_inventory_is_complete() -> None:
     actual = set()
     for path in sorted(Path(".github/workflows").glob("*.y*ml")):
         for job_name, job in _load(str(path)).get("jobs", {}).items():
-            if not str(job.get("runs-on", "")).startswith("ubuntu"):
+            if "ubuntu" not in str(job.get("runs-on", "")):
                 continue
             if any(
                 re.search(r"\bplaywright\s+install\b", step.get("run", ""))
@@ -515,6 +562,7 @@ def test_playwright_browser_job_inventory_is_complete() -> None:
         for workflow_name, job_names in PLAYWRIGHT_BROWSER_JOBS.items()
         for job_name in job_names
     }
+    expected.update(("ci.yml", job_name) for job_name in LINUX_NATIVE_SCRAPING_JOBS)
     assert actual == expected
 
 
@@ -598,7 +646,8 @@ def test_e2e_smoke_uses_minimal_test_dependencies() -> None:
 
 
 def test_security_required_lane_exists_and_uses_threshold_policy() -> None:
-    workflow = _load(".github/workflows/security-required.yml")
+    # security-required.yml holds only the queue kick now; the gate is security-lane.yml (TASK-15788).
+    workflow = _load(".github/workflows/security-lane.yml")
     jobs = workflow["jobs"]
     assert "security-required" in jobs
 
@@ -616,7 +665,7 @@ def test_required_gate_names_documented() -> None:
 
 
 def test_security_required_bandit_does_not_preempt_threshold_filter() -> None:
-    workflow = _load(".github/workflows/security-required.yml")
+    workflow = _load(".github/workflows/security-lane.yml")
     steps = workflow["jobs"]["security-required"]["steps"]
     bandit_steps = [step for step in steps if step.get("name") == "Run Bandit scan"]
     assert bandit_steps, "Run Bandit scan step missing"
@@ -624,7 +673,7 @@ def test_security_required_bandit_does_not_preempt_threshold_filter() -> None:
 
 
 def test_security_required_includes_dependency_review_gate() -> None:
-    workflow = _load(".github/workflows/security-required.yml")
+    workflow = _load(".github/workflows/security-lane.yml")
     steps = workflow["jobs"]["security-required"]["steps"]
     dep_review_steps = [step for step in steps if step.get("name") == "Dependency review (high/critical)"]
     assert dep_review_steps, "Dependency review step missing"
@@ -852,6 +901,8 @@ def test_full_suite_ffmpeg_setup_scopes_heavy_install_to_media_runtime_shards() 
         "matrix.shard.name == 'ai-embeddings-media-validation' || "
         "matrix.shard.name == 'rag-new-unit-media-ingest' || "
         "matrix.shard.name == 'product-claims-service' || "
+        "matrix.shard.name == 'auth-integration-single-user' || "
+        "matrix.shard.name == 'auth-integration-s-z' || "
         "(matrix.shard.name == 'platform-services-core' || "
         "matrix.shard.name == 'platform-services-main-routing' || "
         "matrix.shard.name == 'platform-services-main-pollers') }}"
@@ -874,6 +925,28 @@ def test_full_suite_ffmpeg_setup_scopes_heavy_install_to_media_runtime_shards() 
         assert "product-workflows" not in setup_step["with"]["install-ffmpeg"]
 
 
+@pytest.mark.parametrize(
+    ("job_name", "needs_system_deps"),
+    [(job_name, True) for job_name in LINUX_NATIVE_SCRAPING_JOBS]
+    + [
+        ("full-suite-macos-312-shards", False),
+        ("full-suite-windows-312-shards", False),
+        ("full-suite-os-313-release-shards", False),
+    ],
+)
+def test_full_suite_installs_chromium_for_native_scraping(job_name: str, needs_system_deps: bool) -> None:
+    job = _load(".github/workflows/ci.yml")["jobs"][job_name]
+    if needs_system_deps:
+        assert job["runs-on"] == "${{ startsWith(matrix.shard.name, 'integrations') && 'ubuntu-24.04' || 'ubuntu-latest' }}"
+    steps = job["steps"]
+    setup = _get_step(steps, "Install Chromium for native scraping tests")
+    assert setup["if"] == "startsWith(matrix.shard.name, 'integrations')"
+    install = "python -m playwright install"
+    expected = f"{install} --with-deps chromium" if needs_system_deps else f"{install} chromium"
+    assert setup["run"] == expected
+    assert steps.index(_get_step(steps, "Setup Python and deps (with uv)")) < steps.index(setup)
+
+
 def test_full_suite_test_result_uploads_are_non_blocking() -> None:
     workflow = _load(".github/workflows/ci.yml")
     upload_steps = [
@@ -894,7 +967,7 @@ def _normalize_ws(text: str) -> str:
     return " ".join(text.split())
 
 
-def test_full_suite_summaries_follow_backend_path_filter() -> None:
+def test_full_suite_summaries_follow_the_selected_tier() -> None:
     workflow = _load(".github/workflows/ci.yml")
     expected_if = """always() && !cancelled() && (
   (
@@ -910,9 +983,8 @@ def test_full_suite_summaries_follow_backend_path_filter() -> None:
     )
   )
 ) && (
-  (github.event_name != 'pull_request' &&
-   github.event_name != 'workflow_run') ||
-  needs.changes.outputs.backend_changed == 'true'
+  needs.changes.outputs.tier == 'nightly' ||
+  needs.changes.outputs.tier == 'release'
 )"""
     summary_to_shards = {
         "full-suite-linux-312-summary": "full-suite-linux-312-shards",
@@ -921,15 +993,37 @@ def test_full_suite_summaries_follow_backend_path_filter() -> None:
         "full-suite-windows-312-summary": "full-suite-windows-312-shards",
     }
 
-    # 3.13, macOS and Windows are ~550 extra jobs, so they skip PRs entirely.
-    non_pr_if = expected_if.split(") && (\n  (github.event_name")[0] + """) &&
-(github.event_name != 'pull_request' && github.event_name != 'workflow_run')"""
+    release_if = expected_if.rsplit(") && (", 1)[0] + ") && (needs.changes.outputs.tier == 'release')"
 
     for summary_job, shard_job in summary_to_shards.items():
         job = workflow["jobs"][summary_job]
         assert job["needs"] == [shard_job, "changes", "admission", "await_license"]
-        wanted = expected_if if summary_job == "full-suite-linux-312-summary" else non_pr_if
+        wanted = expected_if if summary_job == "full-suite-linux-312-summary" else release_if
         assert _normalize_ws(job["if"]) == _normalize_ws(wanted), summary_job
+
+
+def test_full_suite_regression_selectors_have_one_owner_per_matrix() -> None:
+    expected = {
+        "Chunking/test_code_source_spans.py": "ai-chunking-code-json-xml",
+        "Chunking/test_sentence_fallback.py": "ai-chunking-semantic-security",
+        "Chunking/test_stream_source_units.py": "ai-chunking-semantic-security",
+        "Embeddings/test_dedup_banding.py": "ai-embeddings-core",
+        "RAG_NEW/integration/test_rag_retrieval_owner.py": "rag-new-integration-core",
+        "Character_Chat/test_alias_and_history_window.py": "chat-character-legacy-core",
+        "Workflows/test_pause_wait_backoff.py": "product-workflows-engine",
+        "Workflows/test_schedule_timezone_edits.py": "product-workflows-engine",
+    }
+    for name, job in _load(".github/workflows/ci.yml")["jobs"].items():
+        if not name.startswith("full-suite-") or not name.endswith("-shards"):
+            continue
+        for path, owner in expected.items():
+            owners = [
+                shard["name"]
+                for shard in job["strategy"]["matrix"]["shard"]
+                for selector in shard["paths"].split()
+                if selector == f"tldw_Server_API/tests/{path}"
+            ]
+            assert owners == [owner], (name, path, owners)
 
 
 def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
@@ -1042,21 +1136,27 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "auth-core-unit-m-z",
             "auth-integration-admin-auth",
             "auth-integration-authnz",
-            "auth-integration-b-o",
+            "auth-integration-b-d",
+            "auth-integration-e-o",
             "auth-integration-postgres-profiles",
-            "auth-integration-prompts-providers",
+            "auth-integration-prompts",
+            "auth-integration-providers-r",
+            "auth-integration-single-user",
             "auth-integration-s-z",
             "auth-postgres",
-            "auth-sqlite",
+            "auth-sqlite-a-b",
+            "auth-sqlite-c-z",
             "auth-unit-a-l",
             "auth-unit-m-z",
             "chacha-core-stores",
             "chacha-character-conversation",
             "chacha-content-persona",
+            "chacha-workspaces",
             "db-management-a-c",
             "db-management-d-l",
             "db-management-m",
-            "db-management-n",
+            "db-management-n-assets-notes",
+            "db-management-n-forks-retention",
             "db-management-o-r",
             "db-management-s-z",
             "db-privileges",
@@ -1115,10 +1215,15 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "llm-local-backends",
         }.issubset(shard_names)
         chat_core_shards = {
-            "chat-integration",
+            "chat-integration-a-c",
+            "chat-integration-chat-e",
+            "chat-integration-d-z",
             "chat-unit-a-l",
             "chat-unit-m-z",
-            "chat-new-integration-property",
+            "chat-new-integration-a-g",
+            "chat-new-integration-h",
+            "chat-new-integration-i-n",
+            "chat-new-integration-o-z-property",
             "chat-new-unit-a-l",
             "chat-new-unit-m-z",
             "chatbooks-streaming",
@@ -1140,29 +1245,31 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "product-claims-engine",
             "product-claims-monitoring",
             "product-claims-service",
-            "product-collections",
+            "product-collections-a-o",
+            "product-collections-p-z",
             "product-evaluations-abtest",
             "product-evaluations-core",
             "product-evaluations-integration",
+            "product-evaluations-rag-runs",
             "product-evaluations-recipes-persona",
             "product-evaluations-unit",
             "product-flashcards",
-            "product-notes-persona",
-            "product-prompt-studio",
+            "product-notes-legacy",
+            "product-notes-new-core",
+            "product-notes-new-integration",
+            "product-notes-new-integration-api",
+            "product-persona",
+            "product-persona-v-z",
+            "product-personalization",
+            "product-prompt-studio-integration-a",
+            "product-prompt-studio-integration-b-z",
+            "product-prompt-studio-unit",
             "product-prompts-legacy",
             "product-prompts-new",
             "product-watchlists-a-r",
             "product-watchlists-core",
             "product-watchlists-pipeline",
         } | workflow_shards
-        if job_name in ("full-suite-linux-312-shards", "full-suite-linux-313-shards"):
-            product_shards.remove("product-notes-persona")
-            product_shards.update({
-                "product-notes-legacy",
-                "product-notes-new",
-                "product-persona",
-                "product-personalization",
-            })
         assert product_shards.issubset(shard_names)
         assert "product-workflows" not in shard_names
         assert "product-workflows-adapters" not in shard_names
@@ -1197,7 +1304,15 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "media-ingestion-new-unit-processing",
             "media-ingestion-modification",
         }
-        assert ({"media-audio", "media-legacy-free"} | media_ingestion_shards).issubset(
+        assert ({
+            "media-audio",
+            "media-tts-integration",
+            "media-tts-unit-adapters",
+            "media-tts-unit-core",
+            "media-legacy-free-core",
+            "media-legacy-free-integration",
+            "media-legacy-free-unit",
+        } | media_ingestion_shards).issubset(
             shard_names
         )
         assert "media-ingestion" not in shard_names
@@ -1208,8 +1323,6 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "tldw_Server_API/tests/Audio_Studio",
             "tldw_Server_API/tests/Benchmarks",
             "tldw_Server_API/tests/STT",
-            "tldw_Server_API/tests/TTS",
-            "tldw_Server_API/tests/TTS_NEW",
             "tldw_Server_API/tests/VLM",
         }
         assert shard_path_sets["media-core-documents"] == {
@@ -1218,6 +1331,7 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
         }
         assert shard_path_sets["media-core-api"] == {
             "tldw_Server_API/tests/Media/test_archive_member_cap.py",
+            "tldw_Server_API/tests/Media/test_atomic_media_reprocess.py",
             "tldw_Server_API/tests/Media/test_audio_summary_service_prompt.py",
             "tldw_Server_API/tests/Media/test_auto_chunking_process_endpoints.py",
             "tldw_Server_API/tests/Media/test_cache_index.py",
@@ -1228,6 +1342,8 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "tldw_Server_API/tests/Media/test_json_*.py",
             "tldw_Server_API/tests/Media/test_media_*.py",
             "tldw_Server_API/tests/Media/test_navigation_policy_contract.py",
+            "tldw_Server_API/tests/Media/test_navigation_snapshots.py",
+            "tldw_Server_API/tests/Media/test_reader_pdf_and_visibility.py",
             "tldw_Server_API/tests/Media/test_pdf_summary_service_prompt.py",
             "tldw_Server_API/tests/Media/test_process_code_and_uploads.py",
             "tldw_Server_API/tests/Media/test_upload_sink_security.py",
@@ -1251,6 +1367,7 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_email_archive_worker.py",
             "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_email_endpoint_error_mapping.py",
             "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_email_logging_safety_13376_2.py",
+            "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_epub_reading_order.py",
             "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_file_validation.py",
             "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_filename_and_mime_and_archive.py",
             "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_ingest_jobs_batch_lookup.py",
@@ -1278,6 +1395,7 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_playlist_*.py",
             "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_process_batch_media_*.py",
             "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_process_document_like_item_*.py",
+            "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_transcription_form_model.py",
             "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_transcription_models_endpoint.py",
             "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_utils_time_conversion.py",
             "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_video_*.py",
@@ -1289,10 +1407,6 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
         }
         assert shard_path_sets["media-ingestion-modification"] == {
             "tldw_Server_API/tests/Media_Ingestion_Modification"
-        }
-        assert shard_path_sets["media-legacy-free"] == {
-            "tldw_Server_API/tests/Media",
-            "tldw_Server_API/tests/MediaIngestion_NEW",
         }
         media_ingestion_test_files = sorted(
             str(path)
@@ -1334,19 +1448,11 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
         assert "tldw_Server_API/tests/Characters" not in shard_path_sets["chat-character-db-core"]
         assert "tldw_Server_API/tests/Characters" not in shard_path_sets["chat-character-db-api"]
         assert "tldw_Server_API/tests/Character_Chat_NEW/unit" not in shard_path_sets["chat-character-property"]
-        assert shard_path_sets["chat-integration"] == {
-            "tldw_Server_API/tests/Chat/test*.py",
-            "tldw_Server_API/tests/Chat/integration",
-        }
         assert shard_path_sets["chat-unit-a-l"] == {
             "tldw_Server_API/tests/Chat/unit/test_[a-l]*.py"
         }
         assert shard_path_sets["chat-unit-m-z"] == {
             "tldw_Server_API/tests/Chat/unit/test_[m-z]*.py"
-        }
-        assert shard_path_sets["chat-new-integration-property"] == {
-            "tldw_Server_API/tests/Chat_NEW/integration",
-            "tldw_Server_API/tests/Chat_NEW/property",
         }
         assert shard_path_sets["chat-new-unit-a-l"] == {
             "tldw_Server_API/tests/Chat_NEW/unit/test_[a-l]*.py"
@@ -1388,7 +1494,8 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
                     )
                     covered_chat_core_files[filename] = shard_name
         assert set(covered_chat_core_files) == chat_core_files
-        assert "tldw_Server_API/tests/Claims" not in shard_path_sets["product-collections"]
+        for name in ("product-collections-a-o", "product-collections-p-z"):
+            assert "tldw_Server_API/tests/Claims" not in shard_path_sets[name]
         assert "tldw_Server_API/tests/Evaluations" not in shard_path_sets["product-claims-core"]
         watchlist_shards = {
             "product-watchlists-a-r",
@@ -1424,6 +1531,15 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "core-setup-usage",
             "core-utils-tooling",
         }
+        if not job_name.startswith("full-suite-linux-"):
+            # The Windows 3.13 run reached only 71% with these scans in core-utils-tooling.
+            # Keep two independent budgets for the lint scans on the shared native matrix.
+            for group in ("a-l", "m-z"):
+                name = f"core-lint-{group}"
+                core_shards.add(name)
+                expected = f"tldw_Server_API/tests/lint/test_[{group}]*.py"
+                if shard_path_sets.get(name) != {expected}:
+                    pytest.fail(f"{job_name} must assign {expected} exclusively to {name}")
         core_dirs = (
             "Audit",
             "Config",
@@ -1438,19 +1554,22 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "helpers",
             "http_client",
             "lint",
+            "perf",
             "sanity_tests",
             "schemas",
             "unit",
         )
         core_files = {
-            str(path)
+            path.as_posix()
             for path in Path("tldw_Server_API/tests").glob("test*.py")
         }
         for dirname in core_dirs:
             core_files.update(
-                str(path)
+                path.as_posix()
                 for path in Path("tldw_Server_API/tests", dirname).glob("**/test*.py")
             )
+        # Pytest also collects suffix-named modules. Linux still selects the entire directory.
+        core_files.update(path.as_posix() for path in Path("tldw_Server_API/tests/lint").rglob("*_test.py"))
 
         covered_core_files: dict[str, str] = {}
         for shard_name in core_shards:
@@ -1463,11 +1582,8 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
                         if filename.startswith(prefix)
                     }
                 else:
-                    matches = {
-                        filename
-                        for filename in core_files
-                        if fnmatch.fnmatch(filename, pattern)
-                    }
+                    # Match shell path components: a star cannot reach into a subdirectory.
+                    matches = {path.as_posix() for path in Path().glob(pattern)} & core_files
                 assert matches, f"{shard_name} pattern matched no files: {pattern}"
                 for filename in matches:
                     assert filename not in covered_core_files, (
@@ -1585,6 +1701,7 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
         # a feature directory rather than a DB-specific one).
         auth_db_extra_files = {
             "tldw_Server_API/tests/Media_DB/test_media_clone_snapshot_repository.py",
+            "tldw_Server_API/tests/Workspaces/test_workspaces_api.py",
             "tldw_Server_API/tests/Workspaces/test_assistant_startup_projection.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_assistant_creation.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_assistant_defaults_api.py",
@@ -1597,8 +1714,16 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "tldw_Server_API/tests/Workspaces/test_workspace_clone_target_lifecycle_postgres.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_context_api.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_job_status.py",
+            "tldw_Server_API/tests/Workspaces/test_workspace_note_edits.py",
+            "tldw_Server_API/tests/Workspaces/test_workspace_migration_creation.py",
+            "tldw_Server_API/tests/Workspaces/test_research_quick_note_links.py",
+            "tldw_Server_API/tests/Workspaces/test_workspace_research_runs.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_source_preview.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_source_saved_views_api.py",
+            "tldw_Server_API/tests/Workspaces/test_workspace_study_outputs.py",
+            "tldw_Server_API/tests/Workspaces/test_scratch_diff_pty_worktree_horizon3.py",
+            "tldw_Server_API/tests/Workspaces/test_workspace_instructions_and_rls_horizon3.py",
+            "tldw_Server_API/tests/Workspaces/test_workspace_tool_preview.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_upsert_owner_boundary.py",
         }
         auth_db_files = {
@@ -1982,6 +2107,7 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "product-evaluations-abtest",
             "product-evaluations-core",
             "product-evaluations-integration",
+            "product-evaluations-rag-runs",
             "product-evaluations-recipes-persona",
             "product-evaluations-unit",
         }
@@ -2063,7 +2189,8 @@ def test_db_management_partitions_cover_each_file_once() -> None:
         ),
         "db-management-d-l": ("test_[d-l]*.py",),
         "db-management-m": ("test_m*.py",),
-        "db-management-n": ("test_n*.py",),
+        "db-management-n-assets-notes": ("test_native_[a-c]*.py", "test_note*.py"),
+        "db-management-n-forks-retention": ("test_native_[d-z]*.py",),
         "db-management-o-r": ("test_[o-r]*.py",),
         "db-management-s-z": ("test_[s-z]*.py",),
     }
@@ -2082,6 +2209,7 @@ def test_db_management_partitions_cover_each_file_once() -> None:
         }
         assert "db-management-a-l" not in shards
         assert "db-management-m-r" not in shards
+        assert "db-management-n" not in shards
         assert (root / "test_chacha_*.py").as_posix() in shards["chacha-core-stores"]
         covered: list[str] = [
             filename for filename in files
@@ -2145,10 +2273,16 @@ def test_writing_partitions_isolate_app_setup_and_preserve_every_module() -> Non
         )
 
 def test_auth_integration_separates_expensive_suites_and_preserves_every_file() -> None:
-    """Keep the four expensive auth families independent under existing job budgets."""
+    """Keep expensive auth families and VN independent under existing job budgets."""
     workflow = _load(".github/workflows/ci.yml")
     root = Path("tldw_Server_API/tests/AuthNZ/integration")
     files = {path.as_posix() for path in root.glob("test_[b-z]*.py")}
+    single_user = {path.as_posix() for path in root.glob("test_si*.py")}
+    s_z = {path.as_posix() for path in root.glob("test_[s-z]*.py")} - single_user
+    partitions = {
+        "auth-integration-single-user": single_user,
+        "auth-integration-s-z": s_z,
+    }
     expensive = (
         "test_evaluations_cookie_session.py",
         "test_postgres_runtime_schema.py",
@@ -2194,6 +2328,8 @@ def test_auth_integration_separates_expensive_suites_and_preserves_every_file() 
             job,
             assignments,
         )  # nosec B101 -- Independent real-app/database workloads need separate job budgets.
+        for shard, expected in partitions.items():
+            assert {path for path, names in owners.items() if names == [shard]} == expected, (job, shard)
 
 
 def test_auth_core_unit_partitions_cover_each_file_once() -> None:
@@ -2244,7 +2380,9 @@ def test_legacy_free_media_checks_run_on_dedicated_shard() -> None:
 
     assert len(legacy_free_steps) == 6
     for step in legacy_free_steps:
-        assert step.get("if") == "matrix.shard.name == 'media-legacy-free'"
+        assert step.get("if") == "startsWith(matrix.shard.name, 'media-legacy-free')"
+        assert "TLDW_DISABLE_LEGACY_MEDIA=1" in step["run"]
+        assert "$TEST_PATHS" in step["run"]
         assert 'mkdir -p "$RESULTS_DIR"' in step["run"]
 
 
@@ -2264,7 +2402,7 @@ def test_regular_full_suite_steps_skip_dedicated_media_legacy_free_shard() -> No
 
     assert len(regular_shard_steps) == 6
     for step in regular_shard_steps:
-        assert step.get("if") == "matrix.shard.name != 'media-legacy-free'"
+        assert step.get("if") == "${{ !startsWith(matrix.shard.name, 'media-legacy-free') }}"
 
 
 def test_full_suite_shards_fail_a_hung_test_instead_of_the_shard() -> None:
@@ -2327,6 +2465,7 @@ def test_critical_e2e_budget_preserves_other_policies_and_still_enforces_limits(
     import os
     import shutil
     import subprocess  # nosec B404 - execute checked-in workflow steps in a temporary test directory
+    import sys
 
     from tldw_Server_API.app.core.Resource_Governance import MemoryResourceGovernor, RGRequest
 
@@ -2342,7 +2481,9 @@ def test_critical_e2e_budget_preserves_other_policies_and_still_enforces_limits(
     assert bash is not None, "Workflow shell bash is required"
     subprocess.run(  # nosec B603 - trusted repository YAML writes only a temporary policy fixture
         [bash, "-e", "-c", step["run"]], cwd=tmp_path,
-        env={**os.environ, "RG_POLICY_PATH": str(output)}, check=True,
+        # The step calls `python`, which a runner provides; a local run may only have python3.
+        env={**os.environ, "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ.get('PATH', '')}",
+             "RG_POLICY_PATH": str(output)}, check=True,
         capture_output=True, text=True,
     )
     configured = _load(str(output))
@@ -2578,15 +2719,13 @@ def _run_ux_regression_scope(
 
 
 def test_ux_regression_scope_step_reads_only_event_scoped_shas() -> None:
-    """The merge commit is read only on pull_request; workflow_run uses the admitted SHAs."""
+    """The merge commit is read only on pull_request; no workflow_run path remains (TASK-15788)."""
     step = _ux_regression_scope_step()
     assert step["id"] == "scope"
     assert step["shell"] == "bash"
     assert step["env"] == {
         "EVENT_NAME": "${{ github.event_name }}",
         "MERGE_SHA": "${{ github.event_name == 'pull_request' && github.sha || '' }}",
-        "ADMITTED_BASE_SHA": "${{ needs.admission.outputs.base_sha }}",
-        "ADMITTED_HEAD_SHA": "${{ needs.admission.outputs.head_sha }}",
     }
 
 
@@ -2639,16 +2778,6 @@ def test_ux_regression_scope_diffs_the_pull_request_change_set(tmp_path: Path) -
     assert calls == [
         f"fetch --no-tags --depth=2 origin {merge}",
         f"diff --name-only {merge}^1 {merge}",
-    ]
-
-
-def test_ux_regression_scope_uses_admitted_shas_for_workflow_run(tmp_path: Path) -> None:
-    """An admitted workflow_run diffs the audited base/head pair."""
-    _, calls, _ = _run_ux_regression_scope(tmp_path, event_name="workflow_run")
-    base, head = "b" * 40, "c" * 40
-    assert calls == [
-        f"fetch --no-tags --depth=1 origin {base} {head}",
-        f"diff --name-only {base} {head}",
     ]
 
 
@@ -2737,7 +2866,16 @@ def test_gap5_partitions_preserve_workload_pgvector_and_admission() -> None:
     workflow = _load(".github/workflows/ci.yml")
     root = Path("tldw_Server_API/tests")
     groups = {
-        "gap5-notes-graph": {(root / "Notes_Graph").as_posix()},
+        "gap5-notes-graph": {(root / "Notes_Graph/integration/test_semantic_*.py").as_posix()},
+        "gap5-notes-graph-endpoints": {(root / "Notes_Graph/integration/test_graph_*.py").as_posix()},
+        "gap5-notes-graph-links": {
+            (root / "Notes_Graph/integration/test_suggestion_*.py").as_posix(),
+            (root / "Notes_Graph/integration/test_wikilink_*.py").as_posix(),
+        },
+        "gap5-notes-graph-core": {
+            (root / "Notes_Graph" / directory).as_posix()
+            for directory in ("evaluation", "property", "unit")
+        },
         "gap5-slides": {(root / "Slides").as_posix()},
         "gap5-agent-chat-text-wizard": {
             (root / directory).as_posix()
@@ -2746,8 +2884,9 @@ def test_gap5_partitions_preserve_workload_pgvector_and_admission() -> None:
     }
     files = {
         path.as_posix()
-        for directory in set().union(*groups.values())
-        for path in Path(directory).rglob("*.py")
+        # Enumerate the original directories independently of the new globs.
+        for directory in ("Notes_Graph", "Slides", "Agent_Orchestration", "Chat_Workflows", "Text2SQL", "wizard")
+        for path in (root / directory).rglob("*.py")
         if path.name.startswith("test_") or path.name.endswith("_test.py")
     }
     for job in ("full-suite-linux-312-shards", "full-suite-linux-313-shards"):
@@ -2758,7 +2897,7 @@ def test_gap5_partitions_preserve_workload_pgvector_and_admission() -> None:
         for shard in shards:
             paths = str(shard["paths"]).split()
             if shard["name"] in groups:
-                assert set(paths) == groups[shard["name"]], (job, shard)  # nosec B101 -- Exact workload.
+                assert sorted(paths) == sorted(groups[shard["name"]]), (job, shard)  # nosec B101 -- Exact workload.
                 expected = (
                     {"postgres_image": "pgvector/pgvector:pg18", "pgvector_required": "1"}
                     if job == "full-suite-linux-312-shards" else {}
@@ -2768,41 +2907,99 @@ def test_gap5_partitions_preserve_workload_pgvector_and_admission() -> None:
                 if is_covered(path, paths):
                     owners[path].append(shard["name"])
         assert files and all(len(names) == 1 for names in owners.values()), (job, owners)  # nosec B101 -- No omission or duplication.
-        assert {names[0] for names in owners.values()} == set(groups)  # nosec B101 -- Three independent budgets.
+        assert {names[0] for names in owners.values()} == set(groups)  # nosec B101 -- Every partition must own tests.
 
-def test_notes_persona_linux_partitions_preserve_every_module_once() -> None:
-    """Give the timed-out product families independent unchanged Linux budgets."""
+SPLIT_SHARD_GROUPS = {
+    # One shard per family once hit the 35 or 60 minute job limit mid-run.
+    ("AuthNZ_SQLite",): ("auth-sqlite-a-b", "auth-sqlite-c-z"),
+    ("Audio", "Audio_Studio", "AudioJobs", "Benchmarks", "STT", "TTS", "TTS_NEW", "VLM"): (
+        "media-audio",
+        "media-tts-integration",
+        "media-tts-unit-adapters",
+        "media-tts-unit-core",
+    ),
+    ("Media", "MediaIngestion_NEW"): (
+        "media-legacy-free-core",
+        "media-legacy-free-integration",
+        "media-legacy-free-unit",
+    ),
+    ("Chat/integration",): ("chat-integration-a-c", "chat-integration-chat-e", "chat-integration-d-z"),
+    ("Chat_NEW/integration", "Chat_NEW/property"): (
+        "chat-new-integration-a-g",
+        "chat-new-integration-h",
+        "chat-new-integration-i-n",
+        "chat-new-integration-o-z-property",
+    ),
+    ("Collections",): ("product-collections-a-o", "product-collections-p-z"),
+    ("Notes", "Notes_NEW", "Persona", "Personalization"): (
+        "product-notes-legacy",
+        "product-notes-new-core",
+        "product-notes-new-integration",
+        "product-notes-new-integration-api",
+        "product-persona",
+        "product-persona-v-z",
+        "product-personalization",
+    ),
+    ("prompt_studio",): (
+        "product-prompt-studio-integration-a",
+        "product-prompt-studio-integration-b-z",
+        "product-prompt-studio-unit",
+    ),
+    ("External_Sources", "Notifications", "Tools", "WebScraping", "Web_Scraping", "integration"): (
+        "integrations",
+        "integrations-web-scraping",
+        "integrations-web-scraping-phases",
+    ),
+}
+
+
+@pytest.mark.parametrize("directories", SPLIT_SHARD_GROUPS, ids=lambda dirs: dirs[0])
+def test_split_shards_run_every_module_once(directories: tuple[str, ...]) -> None:
+    """Every split family keeps each of its modules in exactly one of its shards."""
     from Helper_Scripts.ci.check_shard_coverage import is_covered
 
-    workflow = _load(".github/workflows/ci.yml")
+    names = SPLIT_SHARD_GROUPS[directories]
     root = Path("tldw_Server_API/tests")
-    groups = {
-        f"product-{name}": {(root / directory).as_posix()}
-        for name, directory in (
-            ("notes-legacy", "Notes"),
-            ("notes-new", "Notes_NEW"),
-            ("persona", "Persona"),
-            ("personalization", "Personalization"),
-        )
-    }
     files = {
         path.as_posix()
-        for directory in set().union(*groups.values())
-        for path in Path(directory).rglob("*.py")
+        for directory in directories
+        for path in (root / directory).rglob("*.py")
         if path.name.startswith("test_") or path.name.endswith("_test.py")
     }
-    for job in ("full-suite-linux-312-shards", "full-suite-linux-313-shards"):
-        shards = workflow["jobs"][job]["strategy"]["matrix"]["shard"]
-        assert len(shards) <= 256  # nosec B101 -- Preserve matrix admission.
-        assert all(shard["name"] != "product-notes-persona" for shard in shards)  # nosec B101 -- Retire the combined budget.
-        owners: dict[str, list[str]] = {path: [] for path in files}
-        for shard in shards:
-            paths = str(shard["paths"]).split()
-            if shard["name"] in groups:
-                assert set(paths) == groups[shard["name"]], (job, shard)  # nosec B101 -- Keep the original workload.
-                assert set(shard) == {"name", "paths"}, (job, shard)  # nosec B101 -- Preserve original row metadata.
-            for path in files:
-                if is_covered(path, paths):
-                    owners[path].append(shard["name"])
-        assert files and all(len(names) == 1 for names in owners.values()), (job, owners)  # nosec B101 -- No omitted or repeated module.
-        assert {names[0] for names in owners.values()} == set(groups)  # nosec B101 -- Four complete independent budgets.
+    assert files
+    matrices = [
+        shards
+        for job in _load(".github/workflows/ci.yml")["jobs"].values()
+        if isinstance(shards := job.get("strategy", {}).get("matrix", {}).get("shard"), list)
+    ]
+    assert len(matrices) == 6
+    for shards in matrices:
+        assert len(shards) <= 256
+        paths = {shard["name"]: str(shard["paths"]).split() for shard in shards}
+        owners = {path: [name for name in names if is_covered(path, paths[name])] for path in files}
+        assert {path: found for path, found in owners.items() if len(found) != 1} == {}
+        assert {found[0] for found in owners.values()} == set(names)
+
+
+def test_release_python313_provisions_compose_only_for_macos_monitoring_shard() -> None:
+    """The shared release steps need Compose before rendering, but never brew on Windows."""
+    jobs = _load(".github/workflows/ci.yml")["jobs"]
+    for job_name in (
+        "full-suite-os-313-release-shards",
+        "full-suite-windows-313-release-shards",
+    ):
+        steps = jobs[job_name]["steps"]
+        install = _get_step(steps, "Install Docker Compose CLI for monitoring render contract")
+        assert install["if"] == "runner.os == 'macOS' && matrix.shard.name == 'core-utils-tooling'"
+        assert install["shell"] == "bash"
+        assert not install.get("continue-on-error", False)
+        script = install["run"]
+        for command in (
+            "brew install docker docker-compose",
+            'mkdir -p "$HOME/.docker/cli-plugins"',
+            'ln -s "$(brew --prefix)/lib/docker/cli-plugins/docker-compose" '
+            '"$HOME/.docker/cli-plugins/docker-compose"',
+            "docker compose version",
+        ):
+            assert command in script
+        assert steps.index(install) < steps.index(_get_step(steps, "Run release OS shard tests"))

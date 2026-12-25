@@ -11,7 +11,6 @@ import contextvars
 import gc
 import threading
 from collections import Counter
-from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import aiosqlite
@@ -118,6 +117,7 @@ async def _chatbooks_core_job(env, monkeypatch):
 async def _ingestion_notes_sync(env, monkeypatch):
     from tldw_Server_API.app.core.Ingestion_Sources.service import create_source, ensure_ingestion_sources_schema
     from tldw_Server_API.app.services import ingestion_sources_worker as ingestion
+    from tldw_Server_API.tests.Ingestion_Sources.test_ingestion_sources_worker import _FakeJobManager, _SQLitePool
 
     root = env.tmp_path / "allowed" / "docs"
     root.mkdir(parents=True)
@@ -131,17 +131,18 @@ async def _ingestion_notes_sync(env, monkeypatch):
             payload={"source_type": "local_directory", "sink_type": "notes", "policy": "canonical", "config": {"path": str(root)}},
         )
 
-        class Pool:
-            @asynccontextmanager
-            async def transaction(self):
-                yield meta
-
         async def get_pool():
-            return Pool()
+            return _SQLitePool(meta)
 
-        jobs = SimpleNamespace(renew_job_lease=lambda *a, **k: None, complete_job=lambda *a, **k: None, fail_job=lambda *a, **k: None)
+        jobs = _FakeJobManager()
         monkeypatch.setattr(ingestion, "get_db_pool", get_pool, raising=False)
         await ingestion._process_sync_job(jobs, jid=1, lease_id="lease-1", worker_id="w", source_id=int(source["id"]), user_id=1)
+        assert jobs.failed is None, jobs.failed  # nosec B101 - pytest assertion
+        assert jobs.completed is not None  # nosec B101 - pytest assertion
+        assert jobs.completed["jid"] == 1  # nosec B101 - pytest assertion
+        assert jobs.completed["worker_id"] == "w"  # nosec B101 - pytest assertion
+        assert jobs.completed["lease_id"] == jobs.completed["completion_token"] == "lease-1"  # nosec B101 - pytest assertion
+        assert jobs.completed["result"]["created"] == 1  # nosec B101 - pytest assertion
 
 
 async def _workflow_chatbooks_step(env, monkeypatch, *, context=None):

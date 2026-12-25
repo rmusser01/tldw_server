@@ -33,7 +33,7 @@ providers:
       max_dimensions: 1024
 
   voyage:
-    enabled: false  # Enable when API key is available
+    enabled: false  # NOT IMPLEMENTED: embeddings requests for voyage answer 400
     api_key: ${VOYAGE_API_KEY}
     models:
       - voyage-2
@@ -55,7 +55,7 @@ providers:
       dimensions_support: false
 
   mistral:
-    enabled: false
+    enabled: false  # NOT IMPLEMENTED: embeddings requests for mistral answer 400
     api_key: ${MISTRAL_API_KEY}
     models:
       - mistral-embed

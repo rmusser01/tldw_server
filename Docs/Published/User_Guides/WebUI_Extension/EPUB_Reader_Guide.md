@@ -147,6 +147,12 @@ Content-Type: application/json
 }
 ```
 
+### Sync offline annotations
+
+Send `POST /api/v1/media/{media_id}/annotations/sync` with an `annotations` array. To retry after a lost response, send a unique `client_ids` entry for each annotation and reuse the same ID and creation fields on every retry. These IDs belong to the current user and document.
+
+The server returns the annotations in request order and maps client IDs to their original server IDs. A changed creation intent or a deleted annotation returns HTTP 409 and rolls back new annotations from the same batch. A batch without client IDs creates fresh annotations on every successful submission.
+
 ## Troubleshooting
 
 ### Common Issues

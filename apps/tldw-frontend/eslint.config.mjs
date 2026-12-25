@@ -105,15 +105,16 @@ const uiFolderRules = (folder, boundaries) => ({
   ]
 })
 
-// Frozen chat monoliths (AC#4). Ceilings in code lines, measured on dev 2c60650739:
-// [file, function]. Shrinking needs no edit. Raising one is a reviewed exception: change
+// Frozen chat monoliths (AC#4, ADR-325). Ceilings in code lines, tightened to exact
+// counts: [file, function]. Shrinking a file requires tightening its ceiling here
+// (enforced by check-shared-hooks.mjs). Raising one is a reviewed exception: change
 // the number and add a "bump: <reason>" comment on that line.
-const frozenUiFiles = {
-  "components/Option/Playground/PlaygroundForm.tsx": [7568, 7079], // bump: #3298 wave 3 growth (2c60650739)
-  "components/Sidepanel/Chat/form.tsx": [4853, 4617], // bump: #3356 side-panel "Switch model" after a failed send (CC-02)
-  "hooks/chat/useChatActions.ts": [5833, 5309], // bump: #3298 wave 3 growth (2c60650739)
-  "hooks/useMessage.tsx": [4012, 3848],
-  "routes/sidepanel-chat.tsx": [3293, 2782] // bump: #3298 wave 3 growth (2c60650739)
+export const frozenUiFiles = {
+  "components/Option/Playground/PlaygroundForm.tsx": [7393, 7079], // bump: #4240 adds voice and follow-up research failure descriptions.
+  "components/Sidepanel/Chat/form.tsx": [4809, 4617], // bump: #4240 wires attachment and voice recovery messages.
+  "hooks/chat/useChatActions.ts": [5796, 5309], // bump: #4240 guards saved replies and retries when the conversation changes.
+  "hooks/useMessage.tsx": [3985, 3848],
+  "routes/sidepanel-chat.tsx": [3247, 2782] // bump: #4240 checks the active conversation before writing a late title.
 }
 export const frozenUiFilePaths = Object.keys(frozenUiFiles).map((file) => `${ui}/${file}`)
 
@@ -131,7 +132,9 @@ export default [
       "node_modules/**",
       "public/**",
       // Vendored, minified assets (pdf.worker.min.mjs, theme-bootstrap.js).
-      `${ui}/public/**`
+      `${ui}/public/**`,
+      // Keep the imported AudioMass sources in upstream style.
+      "**/vendor/audiomass/{app,contextmenu,multitrack,oneup,state}.js"
     ]
   },
   {
@@ -214,6 +217,21 @@ export default [
     }
   },
   {
+    // Ratcheted React hooks & explicit-any enforcement across shared UI and WebUI pages
+    // (ADR-325). Pre-existing violations are frozen in eslint-suppressions.packages-ui.json.
+    files: [
+      `${ui}/**/*.{js,jsx,ts,tsx,mjs,cjs}`,
+      "tldw-frontend/pages/**/*.{js,jsx,ts,tsx,mjs,cjs}",
+      "pages/**/*.{js,jsx,ts,tsx,mjs,cjs}"
+    ],
+    rules: {
+      "react-hooks/immutability": "error",
+      "react-hooks/refs": "error",
+      "react-hooks/set-state-in-effect": "error",
+      "@typescript-eslint/no-explicit-any": "error"
+    }
+  },
+  {
     // Shared UI is not a Next.js app (it also ships in the extension). Every folder
     // bans `as any` on API paths; folders with import boundaries extend this below.
     files: [`${ui}/**`],
@@ -229,6 +247,14 @@ export default [
   {
     files: uiTests.map((pattern) => `${ui}/${pattern}`),
     rules: { "no-restricted-imports": "off", "no-restricted-syntax": "off" }
+  },
+  {
+    files: [
+      `${ui}/**/__tests__/**/*.{js,jsx,ts,tsx,mjs,cjs}`,
+      `${ui}/**/*.test.{js,jsx,ts,tsx,mjs,cjs}`,
+      `${ui}/**/*.spec.{js,jsx,ts,tsx,mjs,cjs}`
+    ],
+    rules: { "@typescript-eslint/no-explicit-any": "warn" }
   },
   ...Object.entries(frozenUiFiles).map(([file, [lines, functionLines]]) => ({
     files: [`${ui}/${file}`],

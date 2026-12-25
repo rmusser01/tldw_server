@@ -150,17 +150,25 @@ def get_job_or_archived_by_idempotency_key(
     *,
     idempotency_key: str,
     domain: str,
-    queue: str,
+    queue: str | None,
     job_type: str,
-    owner_user_id: str,
+    owner_user_id: str | None,
 ) -> dict[str, Any] | None:
     """Resolve one exact stable idempotency authority in a single snapshot."""
 
-    values = (idempotency_key, domain, queue, job_type, owner_user_id)
+    values: tuple[str, ...] = (idempotency_key, domain, job_type)
+    where_sql = "idempotency_key=%s AND domain=%s AND job_type=%s"
+    if owner_user_id is None:
+        where_sql += " AND owner_user_id IS NULL"
+    else:
+        where_sql += " AND owner_user_id=%s"
+        values += (owner_user_id,)
+    if queue is not None:
+        values += (queue,)
+        where_sql += " AND queue=%s"
     if any(not isinstance(value, str) or not value.strip() for value in values):
         raise ValueError("scoped idempotency lookup values must be non-empty strings")
     projection = ", ".join(("id", *SLIDES_ARCHIVE_EXACT_FIELDS))
-    where_sql = "idempotency_key=%s AND domain=%s AND queue=%s AND job_type=%s AND owner_user_id=%s"
     cur.execute(
         f"""
         SELECT {projection}, NULL AS payload_compressed,

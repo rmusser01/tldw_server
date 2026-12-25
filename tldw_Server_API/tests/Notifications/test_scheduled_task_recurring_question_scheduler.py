@@ -160,7 +160,9 @@ class _FakeAPS:
 @pytest.mark.asyncio
 async def test_rescan_registers_only_open_configured_recurring_questions(
     recurring_question_scheduler_env,
+    monkeypatch,
 ) -> None:
+    monkeypatch.setenv("ACP_SANDBOX_RUNTIME", "firecracker")
     service, repo = _service_for_user(OWNER_ID)
     configured = _create_definition(service, name="Configured recurring question")
     paused = _create_definition(service, name="Paused recurring question", lifecycle="paused")

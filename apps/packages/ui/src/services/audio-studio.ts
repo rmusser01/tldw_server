@@ -4,6 +4,7 @@ import { resolveBrowserRequestTransport } from "@/services/tldw/request-core"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import type { AllowedPath } from "@/services/tldw/openapi-guard"
 import { parseHttpOrigin } from "@/utils/absolute-url-guard"
+import { MAX_SECTION_SOURCE_BYTES, type SectionWavMetadata } from "@/utils/section-wav"
 import type { LegacyAudiobookProjectMigrationPayload } from "@/db/dexie/audiobook-projects"
 
 import { normalizeTtsProvidersResponse } from "@/services/tldw/audio-providers"
@@ -20,14 +21,34 @@ export type AudioStudioRequestOptions = {
 
 const request = async <T>(init: BgRequestInit, options?: AudioStudioRequestOptions): Promise<T> => {
   options?.assertCurrent?.()
+  options?.signal?.throwIfAborted()
   if (!["GET", "HEAD"].includes(String(init.method ?? "GET").toUpperCase())) options?.assertCanWrite?.()
   const fields = options?.requestScope ? requestScopeFields(options.requestScope) : {}
-  const result = await bgRequest<T>({ ...init, ...fields,
-    ...((fields.headers || init.headers) ? { headers: { ...fields.headers, ...init.headers } } : {}),
-    ...(options ? { abortSignal: options.signal, timeoutMs: 15000 } : {})
-  })
-  options?.assertCurrent?.()
-  return result
+  try {
+    return await bgRequest<T>({ ...init, ...fields,
+      ...((fields.headers || init.headers) ? { headers: { ...fields.headers, ...init.headers } } : {}),
+      ...(options ? { abortSignal: options.signal, timeoutMs: init.timeoutMs ?? 15000 } : {})
+    })
+  } finally {
+    options?.assertCurrent?.()
+    options?.signal?.throwIfAborted()
+  }
+}
+
+const SECTION_WAV_TIMEOUT_MS = 120000
+
+// Keep one transfer deadline across header waits, response reads, and authentication retries.
+const requestSectionWav = async <T>(init: BgRequestInit, options?: AudioStudioRequestOptions): Promise<T> => {
+  const deadline = new AbortController()
+  const timeout = setTimeout(() => {
+    deadline.abort(Object.assign(new Error("Section WAV transfer timed out."), { status: 0, code: "REQUEST_TIMEOUT" }))
+  }, SECTION_WAV_TIMEOUT_MS)
+  const signal = options?.signal ? AbortSignal.any([options.signal, deadline.signal]) : deadline.signal
+  try {
+    return await request<T>({ ...init, timeoutMs: SECTION_WAV_TIMEOUT_MS }, { ...options, signal })
+  } finally {
+    clearTimeout(timeout)
+  }
 }
 
 export type AudioStudioWorkflow = "narration" | "podcast" | "briefing" | "music"
@@ -114,6 +135,9 @@ export type AudioStudioProject = {
   sections?: AudioStudioSection[]
   tracks?: AudioStudioTrack[]
   clips?: AudioStudioClip[]
+  section_editing_enabled?: boolean
+  has_section_audio?: boolean
+  ready_export_enabled?: boolean
 }
 
 export type AudioStudioProjectListResponse = {
@@ -142,6 +166,119 @@ export type AudioStudioArtifactListResponse = {
   offset: number
 }
 
+export type SectionAudioSource =
+  | { artifact_id: string; stage_id?: never }
+  | { stage_id: string; artifact_id?: never }
+
+export type SectionWavInfo = SectionWavMetadata & { sha256: string }
+
+export type SectionEditManifest = {
+  schema_version: 1
+  sample_rate_hz: 48000
+  master_gain: number
+  tracks: {
+    track_id: string
+    label: string
+    gain: number
+    pan: number
+    muted: boolean
+    solo: boolean
+  }[]
+  clips: {
+    clip_id: string
+    track_id: string
+    source: SectionAudioSource
+    source_in_frame: number
+    source_out_frame: number
+    start_frame: number
+    gain: number
+    muted: boolean
+    fade_in_frames: number
+    fade_out_frames: number
+  }[]
+  crossfades: { first_clip_id: string; second_clip_id: string }[]
+  markers: { marker_id: string; frame: number; label: string }[]
+}
+
+type SectionAudioReceiptOperation = "save_edit" | "publish_mix" | "change_ready"
+
+export type SectionEditorRead = {
+  audio_state_version: number
+  edit_id: string | null
+  manifest: SectionEditManifest | null
+  sources: Record<string, SectionWavInfo>
+  ready_artifact_id: string | null
+  receipt: {
+    operation: SectionAudioReceiptOperation
+    request_key: string
+    result: Record<string, unknown>
+  } | null
+}
+
+export type SectionReadyState = Pick<SectionEditorRead, "audio_state_version" | "edit_id" | "ready_artifact_id">
+
+export type ChangeSectionReadyRequest = {
+  artifact_id: string | null
+  expected_audio_state_version: number
+  request_key: string
+}
+
+export type ReadyAudioProvenance = "current_mix" | "earlier_mix" | "current_take" | "older_take" | "unverified_take"
+
+export type ReadyExportReview = {
+  project_id: string
+  project_revision_id: string
+  review_id: string
+  sections: (SectionReadyState & {
+    section_id: string
+    title: string
+    included: boolean
+    eligible: boolean
+    artifact_type: "section_audio_mix" | "generated_audio" | null
+    provenance: ReadyAudioProvenance | null
+    source_revision_id: string | null
+  })[]
+  can_queue: boolean
+}
+
+export type QueueReadyExportRequest = {
+  review_id: string
+  omitted_section_ids: string[]
+  idempotency_key: string
+}
+
+type ReserveSectionStageRequest = {
+  request_key: string
+  byte_length: number
+  sha256: string
+  derived_from?: SectionAudioSource | null
+}
+
+export type SectionAudioStage = {
+  stage_id: string
+  expires_at: string
+  status: "reserved" | "uploaded" | "promoted"
+  wav_info: SectionWavInfo | null
+}
+
+type SaveSectionEditRequest = {
+  expected_audio_state_version: number
+  manifest: SectionEditManifest
+  request_key: string
+}
+
+export type SavedSectionEdit = {
+  edit_id: string
+  audio_state_version: number
+  manifest: SectionEditManifest
+}
+
+type PublishSectionMixRequest = {
+  edit_id: string
+  stage_id: string
+  request_key: string
+}
+
 export type AudioStudioMediaTicketPurpose = "playback" | "download"
 
 export type AudioStudioMediaTicketResponse = {
@@ -160,6 +297,7 @@ export type AudioStudioResolvedMediaTicket = AudioStudioMediaTicketResponse & {
 export type ListAudioStudioProjectsParams = {
   workflow?: AudioStudioWorkflow
   includeArchived?: boolean
+  archivedOnly?: boolean
 }
 
 export type CreateAudioStudioProjectRequest = {
@@ -327,6 +465,7 @@ export type AudiobookMigrationResponse = {
 
 const JSON_HEADERS = { "Content-Type": "application/json" }
 const API_BASE = "/api/v1/audio-studio"
+const PROJECT_LIST_PAGE_SIZE = 100
 
 const apiPath = (path: string) => path as AllowedPath
 const projectPath = (projectId: string) =>
@@ -335,6 +474,8 @@ const resourcePath = (projectId: string, resource: string, resourceId: string) =
   apiPath(
     `${API_BASE}/projects/${encodeURIComponent(projectId)}/${resource}/${encodeURIComponent(resourceId)}`
   )
+const sectionEditorPath = (projectId: string, sectionId: string) =>
+  `${resourcePath(projectId, "sections", sectionId)}/editor`
 
 export const listAudioStudioWorkflows = async (options?: AudioStudioRequestOptions): Promise<
   AudioStudioWorkflowSummary[]
@@ -350,15 +491,23 @@ export const listAudioStudioProjects = async (
   params: ListAudioStudioProjectsParams = {},
   options?: AudioStudioRequestOptions
 ): Promise<AudioStudioProject[]> => {
-  const query = buildQuery({
-    workflow: params.workflow,
-    include_archived: params.includeArchived
-  })
-  const response = await request<AudioStudioProjectListResponse>({
-    path: apiPath(`${API_BASE}/projects${query}`),
-    method: "GET"
-  }, options)
-  return response.projects
+  const archived: AudioStudioProject[] = []
+  let offset = 0
+  while (true) {
+    const query = buildQuery({
+      workflow: params.workflow,
+      include_archived: params.archivedOnly ? true : params.includeArchived,
+      ...(params.archivedOnly ? { limit: PROJECT_LIST_PAGE_SIZE, offset } : {})
+    })
+    const response = await request<AudioStudioProjectListResponse>({
+      path: apiPath(`${API_BASE}/projects${query}`),
+      method: "GET"
+    }, options)
+    if (!params.archivedOnly) return response.projects
+    archived.push(...response.projects.filter((project) => project.status === "archived"))
+    if (response.projects.length < PROJECT_LIST_PAGE_SIZE) return archived
+    offset += response.projects.length
+  }
 }
 
 export const listAudioStudioArtifacts = async (
@@ -385,6 +534,17 @@ export const getAudioStudioArtifactMediaPath = (
   const path = `${projectPath(projectId)}/artifacts/${encodeURIComponent(artifactId)}/media`
   return options.download ? `${path}?download=true` : path
 }
+
+export const fetchSectionSourceWav = (
+  projectId: string,
+  artifactId: string,
+  options?: AudioStudioRequestOptions
+): Promise<ArrayBuffer> => requestSectionWav<ArrayBuffer>({
+  path: apiPath(getAudioStudioArtifactMediaPath(projectId, artifactId)),
+  method: "GET",
+  responseType: "arrayBuffer",
+  maxResponseBytes: MAX_SECTION_SOURCE_BYTES
+}, options)
 
 const isAbsoluteHttpUrl = (value: string | null | undefined): value is string =>
   typeof value === "string" && /^https?:\/\//i.test(value) && parseHttpOrigin(value) !== null
@@ -578,6 +738,126 @@ export const commitAudiobookMigration = async (
 export const getAudioStudioProject = (projectId: string, options?: AudioStudioRequestOptions) =>
   request<AudioStudioProject>({ path: projectPath(projectId), method: "GET" }, options)
 
+export const archiveAudioStudioProject = (
+  projectId: string,
+  baseRevisionId: string,
+  options?: AudioStudioRequestOptions
+) => request<{ project_id: string; archived: true; current_revision_id: string }>({
+  path: projectPath(projectId),
+  method: "DELETE",
+  headers: JSON_HEADERS,
+  body: { base_revision_id: baseRevisionId }
+}, options)
+
+export const readSectionEditor = (
+  projectId: string,
+  sectionId: string,
+  options?: AudioStudioRequestOptions,
+  receipt?: { operation: SectionAudioReceiptOperation; requestKey: string }
+) => request<SectionEditorRead>({
+  path: apiPath(`${sectionEditorPath(projectId, sectionId)}${buildQuery({
+    receipt_operation: receipt?.operation,
+    request_key: receipt?.requestKey
+  })}`),
+  method: "GET"
+}, options)
+
+export const reserveSectionStage = (
+  projectId: string,
+  sectionId: string,
+  body: ReserveSectionStageRequest,
+  options?: AudioStudioRequestOptions
+) => request<SectionAudioStage>({
+  path: apiPath(`${sectionEditorPath(projectId, sectionId)}/stages`),
+  method: "POST",
+  headers: JSON_HEADERS,
+  body
+}, options)
+
+export const uploadSectionStage = async (
+  projectId: string,
+  sectionId: string,
+  stageId: string,
+  wav: ArrayBuffer,
+  options?: AudioStudioRequestOptions
+): Promise<SectionAudioStage> => {
+  if (wav.byteLength > MAX_SECTION_SOURCE_BYTES) throw new RangeError("WAV exceeds 64 MiB")
+  return requestSectionWav<SectionAudioStage>({
+    path: apiPath(`${sectionEditorPath(projectId, sectionId)}/stages/${encodeURIComponent(stageId)}/content`),
+    method: "PUT",
+    headers: { "Content-Type": "audio/wav" },
+    body: wav,
+    preferDirect: true
+  }, options)
+}
+
+export const saveSectionEdit = (
+  projectId: string,
+  sectionId: string,
+  body: SaveSectionEditRequest,
+  options?: AudioStudioRequestOptions
+) => request<SavedSectionEdit>({
+  path: apiPath(`${sectionEditorPath(projectId, sectionId)}/edit`),
+  method: "PUT",
+  headers: JSON_HEADERS,
+  body
+}, options)
+
+export const publishSectionMix = (
+  projectId: string,
+  sectionId: string,
+  body: PublishSectionMixRequest,
+  options?: AudioStudioRequestOptions
+) => request<AudioStudioArtifact>({
+  path: apiPath(`${sectionEditorPath(projectId, sectionId)}/mixes`),
+  method: "POST",
+  headers: JSON_HEADERS,
+  body
+}, options)
+
+export const changeSectionReady = (
+  projectId: string,
+  sectionId: string,
+  body: ChangeSectionReadyRequest,
+  options?: AudioStudioRequestOptions
+) => request<SectionReadyState>({
+  path: apiPath(`${sectionEditorPath(projectId, sectionId)}/ready`),
+  method: "PUT",
+  headers: JSON_HEADERS,
+  body
+}, options)
+
+export const reviewReadyExport = (
+  projectId: string,
+  omittedSectionIds: string[],
+  options?: AudioStudioRequestOptions
+) => request<ReadyExportReview>({
+  path: apiPath(`${projectPath(projectId)}/ready-export/review`),
+  method: "POST",
+  headers: JSON_HEADERS,
+  body: { omitted_section_ids: omittedSectionIds }
+}, options)
+
+export const queueReadyExport = (
+  projectId: string,
+  body: QueueReadyExportRequest,
+  options?: AudioStudioRequestOptions
+) => request<AudioStudioJob>({
+  path: apiPath(`${projectPath(projectId)}/ready-export`),
+  method: "POST",
+  headers: JSON_HEADERS,
+  body
+}, options)
+
+export const getReadyExportJob = (
+  projectId: string,
+  jobId: string,
+  options?: AudioStudioRequestOptions
+) => request<AudioStudioJob>({
+  path: apiPath(`${projectPath(projectId)}/ready-export/jobs/${encodeURIComponent(jobId)}`),
+  method: "GET"
+}, options)
+
 export type AudioStudioJob = AudioStudioJobResponse & {
   job_type: string
   target_resource_id: string
@@ -626,6 +906,11 @@ export const getAudioStudioVoices = async (provider: string, model: string, opti
 export const getAudioStudioProviders = async (options?: AudioStudioRequestOptions) =>
   request<{ providers: { provider_id: string; supported_kinds: string[] }[] }>({ path: apiPath(`${API_BASE}/providers`), method: "GET" }, options)
 
-export type AudioStudioAdmissionKind = "generation" | "render" | "export"
-export type AudioStudioAdmissionBody = AudioStudioGenerationCreateRequest | AudioStudioRenderCreateRequest | AudioStudioExportCreateRequest
-export type AudioStudioAdmissionIntent = { kind: AudioStudioAdmissionKind; body: AudioStudioAdmissionBody; job_id?: string }
+type LegacyAudioStudioAdmissionKind = "generation" | "render" | "export"
+type LegacyAudioStudioAdmissionBody = AudioStudioGenerationCreateRequest | AudioStudioRenderCreateRequest | AudioStudioExportCreateRequest
+export type AudioStudioAdmissionKind = LegacyAudioStudioAdmissionKind | "ready_export"
+export type AudioStudioAdmissionBody = LegacyAudioStudioAdmissionBody | QueueReadyExportRequest
+export type AudioStudioAdmissionIntent = (
+  | { kind: LegacyAudioStudioAdmissionKind; body: LegacyAudioStudioAdmissionBody }
+  | { kind: "ready_export"; body: QueueReadyExportRequest; first_submitted_at: number }
+) & { job_id?: string }

@@ -448,7 +448,7 @@ async def create_external_branch_session(
     jobs: Any = Depends(_jobs_service_dependency),
 ) -> PrototypeSessionJobResponse:
     """Create or reuse an external collaborator branch session from a session token."""
-    token_payload = access_service.decode_session_token(body.session_token)
+    token_payload = await access_service.decode_active_session_token(body.session_token)
     if not token_payload:
         raise _inactive_prototype_session_error()
 
@@ -507,7 +507,7 @@ async def create_promotion_request(
     repo: Any = Depends(_repo_dependency),
 ) -> PrototypePromotionRequestResponse:
     """Create a promotion request for an external collaborator-owned snapshot."""
-    token_payload = access_service.decode_session_token(body.session_token)
+    token_payload = await access_service.decode_active_session_token(body.session_token)
     if not token_payload:
         raise _inactive_prototype_session_error()
     if str(token_payload["prototype_workspace_id"]) != body.prototype_workspace_id:

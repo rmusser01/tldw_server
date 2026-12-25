@@ -3,12 +3,12 @@
 name: simpleqa
 description: OpenAI SimpleQA - Measuring short-form factuality in large language models
 evaluation_type: simpleqa
-dataset_source: https://github.com/openai/simple-evals  # Or HuggingFace: openai/simple-qa
-dataset_format: jsonl
+dataset_source: https://openaipublic.blob.core.windows.net/simple-evals/simple_qa_test_set.csv
+dataset_format: csv
 
 # Field mappings for dataset
 field_mappings:
-  question: question  # The fact-seeking question
+  question: problem   # The fact-seeking question
   answer: answer      # The ground truth answer
   topic: topic        # Topic/category (optional)
   metadata: metadata  # Additional metadata
@@ -38,7 +38,7 @@ evaluation_params:
     Question: {question}
     Answer:
 
-  # Alternative zero-shot chain-of-thought template
+  # Set use_cot: true to use this alternative instead of prompt_template
   cot_prompt_template: |
     Answer the following question. Think step by step if needed, but provide a clear, brief answer at the end.
 

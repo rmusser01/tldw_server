@@ -149,6 +149,26 @@ describe("Splash Stage 5 overlay behavior", () => {
     expect(onDismiss).toHaveBeenCalledTimes(1)
   })
 
+  it.each(["Enter", " ", "x"])("consumes %j before it reaches the covered control and returns focus", (key) => {
+    const onDismiss = vi.fn()
+    const onKeyDown = vi.fn()
+    const field = <input aria-label="Draft" onKeyDown={onKeyDown} />
+    const view = render(field)
+    const input = screen.getByRole("textbox", { name: "Draft" })
+    input.focus()
+    view.rerender(<>{field}<SplashOverlay card={createCard()} message="Preview" onDismiss={onDismiss} /></>)
+    const dialog = screen.getByRole("dialog", { name: "Splash screen" })
+    expect(dialog).toHaveFocus()
+    fireEvent.keyDown(dialog, { key: "Shift" })
+    expect(dialog.style.opacity).toBe("1")
+    expect(fireEvent.keyDown(input, { key })).toBe(false)
+    expect(onKeyDown).not.toHaveBeenCalled()
+    act(() => vi.advanceTimersByTime(300))
+    expect(onDismiss).toHaveBeenCalledOnce()
+    view.rerender(field)
+    expect(input).toHaveFocus()
+  })
+
   it("stops intercepting pointer events as soon as fade-out begins", () => {
     const onDismiss = vi.fn()
 

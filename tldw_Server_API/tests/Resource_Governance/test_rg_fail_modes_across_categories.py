@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import socket
 import time
+from unittest.mock import AsyncMock
 
 import pytest
 import redis.asyncio as aioredis
@@ -414,7 +415,8 @@ async def test_a_connection_redis_closed_while_idle_does_not_start_the_cooldown(
     from tldw_Server_API.app.core.Resource_Governance import governor_redis
 
     async with _redis_that_closes_its_first_connection() as address:
-        raw = aioredis.from_url(f"redis://{address}", socket_timeout=1)
+        # The stand-in speaks RESP2 only; redis-py 8.2 otherwise opens with HELLO 3 and expects a map back.
+        raw = aioredis.from_url(f"redis://{address}", socket_timeout=1, protocol=2)
         client = governor_redis._stop_calling_redis_while_unreachable(raw, cooldown_s=10)
         assert await client.ping()  # the connection the stand-in then closes
         await asyncio.sleep(0.05)
@@ -437,6 +439,8 @@ async def test_a_redis_outage_is_logged_as_a_warning_once_a_minute(monkeypatch):
     monkeypatch.setattr(policy_eval, "_last_redis_warning", {}, raising=False)  # no warning sent yet
     rg = _governor({"requests": {"rpm": 5}, "scopes": ["user"], "fail_mode": "fail_open"}, ns="rg_down_warn")
     rg._client = _redis_down_client()
+    # Windows retries a refused loopback connection for longer than the connect timeout.
+    monkeypatch.setattr(asyncio, "open_connection", AsyncMock(side_effect=ConnectionRefusedError))
     req = RGRequest(entity="user:x", categories={"requests": {"units": 1}}, tags={"policy_id": "p"})
     seen = []
     sink = logger.add(lambda m: seen.append(m.record["message"]), level="WARNING")

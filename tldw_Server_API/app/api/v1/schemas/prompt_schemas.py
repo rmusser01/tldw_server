@@ -4,10 +4,11 @@
 #
 # Imports
 from datetime import datetime
-from typing import Annotated, Any, Literal, Optional
+from typing import Annotated, Any, Generic, Literal, Optional
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from typing_extensions import TypeVar
 
 from tldw_Server_API.app.api.v1.schemas.pagination import (
     OffsetPaginationMeta,
@@ -287,8 +288,11 @@ class KeywordResponse(KeywordBase):
 
 
 # --- Prompt Schemas ---
-class PromptBase(BaseModel):
-    name: str = Field(..., min_length=1, max_length=255, description="Unique name of the prompt.")
+_PromptName = TypeVar("_PromptName", default=str)
+
+
+class PromptBase(BaseModel, Generic[_PromptName]):
+    name: _PromptName = Field(..., min_length=1, max_length=255, description="Unique name of the prompt.")
     author: Optional[str] = Field(None, max_length=100, description="Author of the prompt.")
     details: Optional[str] = Field(None, max_length=4000, description="Detailed description or notes about the prompt.")
     # Transport allows v2 snapshots; routes retain the legacy/v1 20k input bound.
@@ -317,8 +321,23 @@ class PromptBase(BaseModel):
     )
 
 
-class PromptCreate(PromptBase):
+class PromptCreate(PromptBase[_PromptName], Generic[_PromptName]):
     keywords: Optional[list[str]] = Field(None, description="List of keyword strings to associate with the prompt.")
+
+
+class PromptReplace(PromptCreate[str | None]):
+    """An existing library entry can be saved against the version shown in its editor."""
+
+    name: str | None = Field(None, min_length=1, max_length=255)
+    expected_version: int | None = Field(None, ge=1, strict=True)
+    expected_keywords: list[str] | None = Field(None, description="Keyword membership when the editor opened.")
+
+    @field_validator("name")
+    @classmethod
+    def require_name_when_supplied(cls, name: str | None) -> str:
+        if name is None:
+            raise ValueError("A prompt name cannot be cleared.")
+        return name
 
 
 class PromptUpdate(BaseModel):  # For partial updates if we add a PATCH endpoint
@@ -333,9 +352,26 @@ class PromptUpdate(BaseModel):  # For partial updates if we add a PATCH endpoint
 
 
 class PromptResponse(PromptBase):
-    # Recipe snapshots can exceed the authored per-block/request text limit.
-    system_prompt: Optional[str] = Field(None, max_length=SINGLE_TEXT_RECIPE_LIMITS["max_rendered_output_length"])
-    user_prompt: Optional[str] = Field(None, max_length=SINGLE_TEXT_RECIPE_LIMITS["max_rendered_output_length"])
+    # Reads also include complete artifacts from peers with different authoring limits.
+    name: str
+    author: str | None = None
+    details: str | None = None
+    system_prompt: str | None = None
+    user_prompt: str | None = None
+    prompt_schema_version: int | None = None
+    artifact_type: Literal["prompt", "recipe"] = "prompt"
+    compatibility_only: bool = False
+    stored_definition_text: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def preserve_opaque_definition(cls, value):
+        if isinstance(value, dict) and value.get("compatibility_only"):
+            definition = value.get("prompt_definition")
+            if not isinstance(definition, dict):
+                return {**value, "prompt_definition": None}
+        return value
+
     id: int
     uuid: UUID
     last_modified: datetime
@@ -349,6 +385,7 @@ class PromptResponse(PromptBase):
 
 
 class PromptBriefResponse(BaseModel):
+    artifact_type: Literal["prompt", "recipe"] = "prompt"
     id: int
     uuid: UUID
     name: str
@@ -380,6 +417,10 @@ class PromptSearchResponse(BaseModel):
     pagination: PagePaginationMeta
 
 
+def _legacy_prompt_format() -> Literal["legacy"]:
+    return "legacy"
+
+
 class PromptVersionResponse(BaseModel):
     version: int
     created_at: Optional[datetime] = None
@@ -389,6 +430,14 @@ class PromptVersionResponse(BaseModel):
     details: Optional[str] = None
     system_prompt: Optional[str] = None
     user_prompt: Optional[str] = None
+
+    # Non-null schema defaults become required properties in openapi-typescript.
+    # Factories keep existing clients' version objects valid and supply server defaults.
+    prompt_format: Literal["legacy", "structured"] = Field(default_factory=_legacy_prompt_format)
+    prompt_schema_version: int | None = None
+    prompt_definition: dict[str, Any] | None = None
+    keywords: list[str] | None = Field(None, description="Recorded keyword membership, or null when unknown.")
+    restorable: bool = Field(default_factory=bool, description="Whether the authored content and keyword membership can be restored.")
 
     model_config = ConfigDict(from_attributes=True)
 

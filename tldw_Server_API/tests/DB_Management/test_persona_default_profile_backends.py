@@ -23,6 +23,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDBError,
     ConflictError,
 )
+from tldw_Server_API.app.core.Persona.policy_evaluator import evaluate_workspace_tool_constraints
 from tldw_Server_API.app.core.Persona.session_manager import SessionManager
 from tldw_Server_API.app.core.Persona.session_materialization import materialize_persona_session
 
@@ -35,7 +36,7 @@ def owners(request, tmp_path, monkeypatch):
     if request.param == "postgresql":
         backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
     dbs = [CharactersRAGDB(tmp_path / f"{owner}.db", client_id=str(owner), backend=backend) for owner in (2, 3)]
-    monkeypatch.setattr(endpoint, "is_persona_enabled", lambda: True)
+    monkeypatch.setattr("tldw_Server_API.app.core.feature_flags.is_persona_enabled", lambda: True)
     try:
         yield SimpleNamespace(kind=request.param, alice=dbs[0], bob=dbs[1], backend=backend)
     finally:
@@ -106,6 +107,53 @@ def test_owned_legacy_default_keeps_id_data_and_custom_rules(owners):
     assert endpoint._ensure_default_persona_profile(db, user_id="2") == before
     assert db.list_persona_policy_rules(persona_id="research_assistant", user_id="2") == rules
     db.get_connection().rollback()
+
+
+def test_current_persona_policy_row_supports_owned_workspace_evaluation(owners) -> None:
+    db = owners.alice
+    persona_id = db.create_persona_profile({"id": "workspace-policy", "user_id": "2", "name": "Workspace reader"})
+    db.replace_persona_policy_rules(
+        persona_id=persona_id,
+        user_id="2",
+        rules=[
+            {"rule_kind": "mcp_tool", "rule_name": "media.delete", "allowed": False},
+            {
+                "rule_kind": "mcp_tool",
+                "rule_name": "media.search",
+                "allowed": True,
+                "require_confirmation": True,
+                "max_calls_per_turn": 2,
+            },
+        ],
+    )
+    rules = db.persona_state_store.list_current_persona_policy_rules(persona_id=persona_id, user_id="2")
+    assert rules == [
+        {
+            "rule_kind": "mcp_tool",
+            "rule_name": "media.delete",
+            "allowed": False,
+            "require_confirmation": False,
+            "max_calls_per_turn": None,
+        },
+        {
+            "rule_kind": "mcp_tool",
+            "rule_name": "media.search",
+            "allowed": True,
+            "require_confirmation": True,
+            "max_calls_per_turn": 2,
+        },
+    ]
+    assert owners.bob.persona_state_store.list_current_persona_policy_rules(persona_id=persona_id, user_id="3") is None
+
+    decision = evaluate_workspace_tool_constraints(
+        tool_names=("media.search",),
+        baseline="allow",
+        baseline_requires_confirmation=False,
+        profile_policy={},
+        persona_policy_rules=rules,
+        calls_this_turn=0,
+    )
+    assert (decision.disposition, decision.max_calls_per_turn) == ("ask", 2)
 
 
 def test_legacy_default_tombstone_is_not_bypassed_or_resurrected(owners):

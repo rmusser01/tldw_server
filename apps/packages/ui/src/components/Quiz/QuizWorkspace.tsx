@@ -103,28 +103,6 @@ const QuizStudyFrame = ({
   constrainContent?: boolean
 }) => {
   const { t } = useTranslation(["option", "common"])
-  const studyModes = [
-    {
-      key: "take",
-      label: t("option:quiz.take", { defaultValue: "Take Quiz" })
-    },
-    {
-      key: "generate",
-      label: t("option:quiz.generate", { defaultValue: "Generate" })
-    },
-    {
-      key: "create",
-      label: t("option:quiz.create", { defaultValue: "Create" })
-    },
-    {
-      key: "manage",
-      label: t("option:quiz.manage", { defaultValue: "Manage" })
-    },
-    {
-      key: "results",
-      label: t("option:quiz.results", { defaultValue: "Results" })
-    }
-  ]
 
   return (
     <div className="space-y-4" data-testid="quiz-study-workspace">
@@ -150,21 +128,6 @@ const QuizStudyFrame = ({
               </div>
             ) : null}
           </div>
-          <nav
-            aria-label={t("option:quiz.modesAriaLabel", {
-              defaultValue: "Quiz modes"
-            })}
-            className="mt-3 flex flex-wrap gap-2"
-          >
-            {studyModes.map((mode) => (
-              <span
-                key={mode.key}
-                className="rounded-full border border-border bg-bg px-2.5 py-1 text-xs font-medium text-text-muted"
-              >
-                {mode.label}
-              </span>
-            ))}
-          </nav>
         </div>
       </header>
       <div

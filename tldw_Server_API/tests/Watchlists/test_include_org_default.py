@@ -123,7 +123,8 @@ async def test_include_only_gating_enabled_by_org_default():
 
 
 @pytest.mark.asyncio
-async def test_include_only_gating_enabled_by_env_default_y(monkeypatch):
+@pytest.mark.parametrize("policy", [{}, {"require_include": None}])
+async def test_include_only_gating_enabled_by_env_default_y(monkeypatch, policy):
     monkeypatch.setenv("WATCHLISTS_REQUIRE_INCLUDE_DEFAULT", "y")
 
     user_id = 905
@@ -153,6 +154,7 @@ async def test_include_only_gating_enabled_by_env_default_y(monkeypatch):
         output_prefs_json=None,
         job_filters_json=json.dumps(
             {
+                **policy,
                 "filters": [
                     {
                         "type": "keyword",

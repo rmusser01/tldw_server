@@ -3,6 +3,7 @@ set -eu
 
 ENV_FILE="${TLDW_ENV_FILE:-/app/tldw_Server_API/Config_Files/.env}"
 AUTH_MARKER_DIR="${TLDW_AUTH_MARKER_DIR:-/app/Databases}"
+legacy_env_file=
 # NOTE: AUTH_MARKER_FILE is derived below *after* AUTH_MODE is resolved,
 # so that the marker is mode-specific (e.g. .authnz_initialized_single_user
 # vs .authnz_initialized_multi_user). Changing AUTH_MODE will re-trigger init.
@@ -30,6 +31,10 @@ if [ -z "$PYTHON_BIN" ]; then
   fi
 fi
 
+generate_single_user_key() {
+  "$PYTHON_BIN" -m tldw_Server_API.app.core.AuthNZ.api_key_crypto
+}
+
 generate_key() {
   if command -v openssl >/dev/null 2>&1; then
     openssl rand -base64 32 | tr -d '\n'
@@ -38,14 +43,14 @@ generate_key() {
   fi
 }
 
-is_invalid_key() {
+is_placeholder_key() {
   key="$1"
   case "$key" in
-    ""|change-me|CHANGE_ME_TO_SECURE_API_KEY|CHANGE_ME*|changeme|default|test-key)
+    ""|change-me|CHANGE_ME*|changeme|default|test-key|default-secret-key-for-single-user|change-me-in-production|CHANGE-ME-to-a-secure-key-at-least-16-chars)
       return 0
       ;;
   esac
-  [ "${#key}" -lt 16 ]
+  return 1
 }
 
 derive_postgres_database_url() {
@@ -114,7 +119,15 @@ try:
             if not key_re.match(key):
                 print(f"[entrypoint] Invalid env key in {path}:{line_number}: {key!r}", file=sys.stderr)
                 sys.exit(1)
-            if (value.startswith('"') and value.endswith('"')) or (
+            if key in {"AUTH_MODE", "SINGLE_USER_API_KEY"}:
+                # The host bootstrap accepts dotenv-style comments on these two
+                # fields. Preserve literal raw Compose values for all other keys.
+                quoted = re.fullmatch(r"""(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')\s*(?:#.*)?""", value)
+                if quoted:
+                    value = next(group for group in quoted.groups() if group is not None)
+                else:
+                    value = re.sub(r"\s+#.*$", "", value).rstrip()
+            elif (value.startswith('"') and value.endswith('"')) or (
                 value.startswith("'") and value.endswith("'")
             ):
                 value = value[1:-1]
@@ -142,9 +155,9 @@ upsert_env() {
   tmp_file="$(mktemp "${ENV_FILE}.tmp.XXXXXX")"
   chmod 600 "$tmp_file"
   if [ -f "$ENV_FILE" ]; then
-    awk -v k="$key" -v v="$value" '
-      BEGIN { updated = 0 }
-      $0 ~ ("^" k "=") { print k "=" v; updated = 1; next }
+    TLDW_UPDATE_VALUE="$value" awk -v k="$key" '
+      BEGIN { v = ENVIRON["TLDW_UPDATE_VALUE"]; updated = 0 }
+      $0 ~ ("^[[:space:]]*(export[[:space:]]+)?" k "[[:space:]]*=") { print k "=" v; updated = 1; next }
       { print }
       END { if (!updated) print k "=" v }
     ' "$ENV_FILE" > "$tmp_file"
@@ -230,31 +243,63 @@ ensure_env_file() {
     return
   fi
   mkdir -p "$(dirname "$ENV_FILE")"
-  generated_key="$(generate_key)"
   tmp_file="$(mktemp "${ENV_FILE}.tmp.XXXXXX")"
   chmod 600 "$tmp_file"
-  cat > "$tmp_file" <<EOF
+  if [ -n "$legacy_env_file" ] && [ -f "$legacy_env_file" ]; then
+    cat "$legacy_env_file" > "$tmp_file"
+    echo "[entrypoint] Adopting the existing configuration in $ENV_FILE."
+  else
+    generated_key="$(generate_single_user_key)"
+    cat > "$tmp_file" <<EOF
 AUTH_MODE=single_user
 SINGLE_USER_API_KEY=$generated_key
 DATABASE_URL=sqlite:///./Databases/users.db
 EOF
+    echo "[entrypoint] Created $ENV_FILE with generated SINGLE_USER_API_KEY."
+  fi
   mv "$tmp_file" "$ENV_FILE"
   chmod 600 "$ENV_FILE"
-  echo "[entrypoint] Created $ENV_FILE with generated SINGLE_USER_API_KEY."
 }
 
 process_env_multi_user=0
-if [ "$incoming_auth_mode" = "multi_user" ]; then
+bootstrap_locked=0
+configured_mode="$incoming_auth_mode"
+if [ -z "${TLDW_ENV_FILE:-}" ] && [ "$incoming_auth_mode" != "multi_user" ] && [ -f "$AUTH_MARKER_DIR/.single-user.env" ]; then
+  ENV_FILE="$AUTH_MARKER_DIR/.single-user.env"
+  export TLDW_ENV_FILE="$ENV_FILE"
+fi
+if [ -z "$incoming_auth_mode" ] && [ -f "$ENV_FILE" ]; then
+  # An operator may select multi-user mode in the original image configuration.
+  configured_mode="$(load_env_file && printf '%s' "${AUTH_MODE:-single_user}")"
+fi
+if [ "$configured_mode" = "multi_user" ]; then
   process_env_multi_user=1
 fi
 
 if [ "$process_env_multi_user" = "0" ]; then
+  if [ -z "${TLDW_ENV_FILE:-}" ]; then
+    legacy_env_file="$ENV_FILE"
+    ENV_FILE="$AUTH_MARKER_DIR/.single-user.env"
+  fi
+  # Use the same directory-inode lock as the host bootstrap. Concurrent first
+  # starts must load and update one private env file before launching the app.
+  env_dir="$(dirname "$ENV_FILE")"
+  mkdir -p "$env_dir"
+  exec 9< "$env_dir"
+  "$PYTHON_BIN" -S -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)'
+  bootstrap_locked=1
   ensure_env_file
 fi
 
 if [ -f "$ENV_FILE" ]; then
   load_env_file
 fi
+if [ -n "$legacy_env_file" ]; then
+  export TLDW_ENV_FILE="$ENV_FILE"
+fi
+
+file_auth_mode="${AUTH_MODE:-}"
+file_single_user_key="${SINGLE_USER_API_KEY:-}"
 
 if [ -n "$incoming_auth_mode" ]; then
   AUTH_MODE="$incoming_auth_mode"
@@ -344,7 +389,9 @@ fi
 # Derive mode-specific marker so switching AUTH_MODE re-triggers init.
 AUTH_MARKER_FILE="${AUTH_MARKER_DIR}/.authnz_initialized_${AUTH_MODE}"
 
-upsert_env "AUTH_MODE" "$AUTH_MODE"
+if [ "$AUTH_MODE" != "$file_auth_mode" ]; then
+  upsert_env "AUTH_MODE" "$AUTH_MODE"
+fi
 if [ "$database_url_derived" = "0" ]; then
   upsert_env "DATABASE_URL" "$DATABASE_URL"
 fi
@@ -354,12 +401,33 @@ fi
 
 if [ "$AUTH_MODE" = "single_user" ]; then
   current_key="${SINGLE_USER_API_KEY:-}"
-  if is_invalid_key "$current_key"; then
-    current_key="$(generate_key)"
+  if is_placeholder_key "$current_key"; then
+    current_key="$file_single_user_key"
+  fi
+  if is_placeholder_key "$current_key"; then
+    current_key="$(generate_single_user_key)"
     echo "[entrypoint] Generated secure SINGLE_USER_API_KEY for single_user mode."
+  elif [ "${#current_key}" -lt 16 ]; then
+    echo "[entrypoint] Existing SINGLE_USER_API_KEY is too short; replace it explicitly." >&2
+    exit 1
   fi
   export SINGLE_USER_API_KEY="$current_key"
-  upsert_env "SINGLE_USER_API_KEY" "$current_key"
+  if [ "$current_key" != "$file_single_user_key" ]; then
+    # Validate a rotation before replacing the last working credential on disk.
+    "$PYTHON_BIN" - <<'PY'
+import os
+import sys
+
+from tldw_Server_API.app.core.AuthNZ.settings import Settings
+
+try:
+    selected = Settings.model_construct(AUTH_MODE="single_user", SINGLE_USER_API_KEY=os.environ["SINGLE_USER_API_KEY"])
+    selected._validate_api_key()
+except ValueError:
+    sys.exit("[entrypoint] SINGLE_USER_API_KEY was rejected by the single-user key policy.")
+PY
+    upsert_env "SINGLE_USER_API_KEY" "$current_key"
+  fi
 fi
 
 # Auto-generate MCP secrets if missing or placeholder (min 32 chars each)
@@ -385,6 +453,10 @@ for mcp_var in MCP_JWT_SECRET MCP_API_KEY_SALT BYOK_ENCRYPTION_KEY; do
       ;;
   esac
 done
+
+if [ "$bootstrap_locked" = "1" ]; then
+  exec 9<&-
+fi
 
 should_run_auth_init=0
 case "$*" in

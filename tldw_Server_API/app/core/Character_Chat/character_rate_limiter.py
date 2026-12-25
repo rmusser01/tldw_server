@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-import time
+import uuid
 import warnings
 from typing import Any
 
@@ -65,6 +65,7 @@ try:  # pragma: no cover - RG is optional
         PolicyReloadConfig,
         default_policy_loader,
     )
+    from tldw_Server_API.app.core.Resource_Governance.request_context import request_governor
 except RG_IMPORT_EXCEPTIONS:  # pragma: no cover - safe fallback when RG not installed
     MemoryResourceGovernor = None  # type: ignore
     RedisResourceGovernor = None  # type: ignore
@@ -323,6 +324,11 @@ async def _get_character_rg_governor():
     if RGRequest is None or PolicyLoader is None:
         _log_rg_character_fallback("rg_components_unavailable")
         return None
+    context = request_governor.get()
+    if context is not None:
+        return context.governor
+
+    # Only standalone callers need a private governor.
     if _rg_char_governor is not None:
         return _rg_char_governor
     async with _rg_char_lock:
@@ -372,7 +378,12 @@ async def _maybe_enforce_with_rg_character(
     gov = await _get_character_rg_governor()
     if gov is None:
         return None
-    op_id = f"character-{user_id}-{operation}-{time.time_ns()}"
+    # Match the exact ingress charge. A different user or policy still owes
+    # its dedicated character reservation (ADR-056).
+    context = request_governor.get()
+    if context is not None and context.charged == (policy_id, f"user:{user_id}"):
+        return {"allowed": True, "retry_after": None, "policy_id": policy_id}
+    op_id = f"character-{user_id}-{operation}-{uuid.uuid4().hex}"
     try:
         decision, handle = await gov.reserve(
             RGRequest(

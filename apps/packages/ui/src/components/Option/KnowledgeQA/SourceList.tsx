@@ -20,6 +20,7 @@ import {
   filterItemsByDateRange,
   filterItemsByKeyword,
   filterItemsBySourceType,
+  getOriginalResultIndex,
   getResultChunkId,
   getResultSourceId,
   getSourceContentFacetLabel,
@@ -31,6 +32,7 @@ import {
   type SourceSortMode,
 } from "./sourceListUtils"
 import { isEditableTarget } from "@/utils/editable-target"
+import { smoothScrollBehavior } from "@/utils/reduced-motion"
 
 const PAGE_SIZE = 10
 const SOURCE_LIST_FILTER_STORAGE_PREFIX = "knowledge_qa_source_filters:"
@@ -170,14 +172,6 @@ function getResultFeedbackKey(result: RagResult, index: number): string {
     return result.id
   }
   return `source-${index}`
-}
-
-function getOriginalResultIndex(result: RagResult, fallbackIndex: number): number {
-  const rawIndex = result.metadata?.original_result_index
-  if (typeof rawIndex !== "number" || !Number.isFinite(rawIndex)) {
-    return fallbackIndex
-  }
-  return Math.max(0, Math.round(rawIndex))
 }
 
 function buildAskPrompt(template: SourceAskTemplate, title: string): string {
@@ -566,7 +560,7 @@ export function SourceList({ className, layout = "main" }: SourceListProps) {
         const element = document.getElementById(
           `source-card-${selectedItem.originalIndex}`
         )
-        element?.scrollIntoView({ behavior: "smooth", block: "center" })
+        element?.scrollIntoView({ behavior: smoothScrollBehavior(), block: "center" })
         return
       }
 
@@ -593,7 +587,7 @@ export function SourceList({ className, layout = "main" }: SourceListProps) {
         const nextIndex = visibleIndices[nextPosition]
         focusSource(nextIndex)
         const element = document.getElementById(`source-card-${nextIndex}`)
-        element?.scrollIntoView({ behavior: "smooth", block: "center" })
+        element?.scrollIntoView({ behavior: smoothScrollBehavior(), block: "center" })
         return
       }
 

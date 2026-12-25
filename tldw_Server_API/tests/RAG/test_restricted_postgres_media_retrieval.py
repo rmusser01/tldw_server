@@ -95,7 +95,7 @@ def test_scoped_media_fts_filters_keep_parameter_order_and_owner(
                 media_type="document",
                 content=f"{marker} observatory source {label}.",
                 owner_user_id=1,
-                author="Rowan curator",
+                author=f"{marker} curator",
                 ingestion_date="2026-09-18T12:00:00",
                 keywords=["orbit"],
             )
@@ -317,7 +317,7 @@ def authenticated_media_client(restricted_media_store, monkeypatch):
                        rag_unified.get_collections_db_for_user):
         app.dependency_overrides[dependency] = unused_db
     app.dependency_overrides[check_rate_limit] = unused_db
-    monkeypatch.setattr(item, "delete_media_vectors", no_vectors)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.rag_cache.delete_media_vectors", no_vectors)
     monkeypatch.setattr(rag_unified, "_build_credential_runtime", lambda *_args: None)
     monkeypatch.setattr(rag_unified, "generate_streaming_response", generate)
     try:

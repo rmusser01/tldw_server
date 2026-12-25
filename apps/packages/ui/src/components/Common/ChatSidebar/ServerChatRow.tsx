@@ -1,11 +1,19 @@
 import React from "react"
 import type { TFunction } from "i18next"
-import { Dropdown, Tooltip } from "antd"
+import { Tooltip } from "antd"
 import {
+  Archive,
+  ArchiveRestore,
   CheckCircle2,
   Circle,
   Clock,
+  Download,
+  FileJson,
+  FileText,
+  FolderInput,
   GitBranch,
+  Mail,
+  MailOpen,
   MoreHorizontal,
   Pencil,
   Pin,
@@ -18,12 +26,15 @@ import {
   XCircle
 } from "lucide-react"
 
+import { MenuButton } from "@/components/a11y/MenuButton"
 import type { ServerChatHistoryItem } from "@/hooks/useServerChatHistory"
 import type { ConversationState } from "@/services/tldw/TldwApiClient"
 import { CONVERSATION_STATE_OPTIONS } from "@/utils/conversation-state"
 import { formatRelativeTime } from "@/utils/dateFormatters"
+import { toChatMatchPreview } from "@/utils/plain-text-preview"
 import { cn } from "@/libs/utils"
 import { ChatStateBadge } from "./ChatStateBadge"
+import type { TranscriptFormat } from "@/utils/chat-transcript"
 
 const STATE_ICON_BY_VALUE: Record<ConversationState, React.ReactElement> = {
   "in-progress": <Circle className="size-3 text-primary" />,
@@ -35,7 +46,9 @@ const STATE_ICON_BY_VALUE: Record<ConversationState, React.ReactElement> = {
 type ServerChatRowCommonProps = {
   chat: ServerChatHistoryItem
   isTrashView: boolean
+  isArchivedView?: boolean
   isPinned: boolean
+  isManualUnread?: boolean
   isActive: boolean
   /** Temporary mode: the row opens the chat but hides pin and management actions. */
   showReference?: boolean
@@ -45,10 +58,17 @@ type ServerChatRowCommonProps = {
   setOpenMenuFor: (value: string | null) => void
   onSelectChat: (chat: ServerChatHistoryItem) => void
   onTogglePinned: (chatId: string) => void
+  onToggleManualUnread?: (chat: ServerChatHistoryItem) => void
+  onArchiveChat?: (chat: ServerChatHistoryItem) => void
+  onUnarchiveChat?: (chat: ServerChatHistoryItem) => void
   onOpenSettings: (chat: ServerChatHistoryItem) => void
   onRenameChat: (chat: ServerChatHistoryItem) => void
   onCreateTable: (chat: ServerChatHistoryItem) => void
   onEditTopic: (chat: ServerChatHistoryItem) => void
+  /** Export the saved chat from the server (CS-09). */
+  onExportChat?: (chat: ServerChatHistoryItem, format: TranscriptFormat) => void
+  /** Choose the folders this chat belongs to: add it to some, remove it from others (CS-09). */
+  onEditFolders?: (chat: ServerChatHistoryItem) => void
   onDeleteChat: (chat: ServerChatHistoryItem) => void | Promise<void>
   onRestoreChat: (chat: ServerChatHistoryItem) => void | Promise<void>
   onUpdateState?: (
@@ -76,24 +96,32 @@ export const ServerChatRow = React.memo((props: ServerChatRowAllProps) => {
   const {
     chat,
     isTrashView,
+    isArchivedView = false,
     readOnly = false,
     disabled = false,
     showReference = false,
     isPinned,
+    isManualUnread = false,
     isActive,
     openMenuFor,
     setOpenMenuFor,
     onSelectChat,
     onTogglePinned,
+    onToggleManualUnread,
+    onArchiveChat,
+    onUnarchiveChat,
     onOpenSettings,
     onRenameChat,
     onCreateTable,
     onEditTopic,
+    onExportChat,
+    onEditFolders,
     onDeleteChat,
     onRestoreChat,
     onUpdateState,
     t
   } = props
+  const matchPreview = toChatMatchPreview(chat.match_snippet)
   const selectionMode = props.selectionMode
   const isSelected = props.selectionMode ? props.isSelected : false
   const onToggleSelected = props.selectionMode
@@ -131,11 +159,64 @@ export const ServerChatRow = React.memo((props: ServerChatRowAllProps) => {
         onTogglePinned(chat.id)
       }
     },
+    ...(onToggleManualUnread
+      ? [
+          {
+            key: "manual-unread",
+            icon: isManualUnread ? (
+              <MailOpen className="size-3" />
+            ) : (
+              <Mail className="size-3" />
+            ),
+            label: isManualUnread
+              ? t("common:chatSidebar.markRead", {
+                  defaultValue: "Mark as read"
+                })
+              : t("common:chatSidebar.markUnread", {
+                  defaultValue: "Mark as unread"
+                }),
+            onClick: () => {
+              setOpenMenuFor(null)
+              onToggleManualUnread(chat)
+            }
+          }
+        ]
+      : []),
+    ...(isArchivedView && onUnarchiveChat
+      ? [
+          {
+            key: "unarchive",
+            icon: <ArchiveRestore className="size-3" />,
+            label: t("common:chatSidebar.unarchive", {
+              defaultValue: "Unarchive"
+            }),
+            onClick: () => {
+              setOpenMenuFor(null)
+              onUnarchiveChat(chat)
+            }
+          }
+        ]
+      : !isArchivedView && onArchiveChat
+        ? [
+            {
+              key: "archive",
+              icon: <Archive className="size-3" />,
+              label: t("common:chatSidebar.archive", {
+                defaultValue: "Archive"
+              }),
+              onClick: () => {
+                setOpenMenuFor(null)
+                onArchiveChat(chat)
+              }
+            }
+          ]
+        : []),
     {
       key: "settings",
       icon: <Settings2 className="size-3" />,
-      label: t("playground:composer.openModelSettings", {
-        defaultValue: "Open current chat settings"
+      // It also opens the chat, so it isn't "current" chat settings (CS-09).
+      label: t("common:chatSidebar.chatSettings", {
+        defaultValue: "Chat settings"
       }),
       onClick: () => {
         setOpenMenuFor(null)
@@ -165,6 +246,54 @@ export const ServerChatRow = React.memo((props: ServerChatRowAllProps) => {
       label: t("sidepanel:contextMenu.status", "Status"),
       children: stateMenuItems
     },
+    ...(onEditFolders
+      ? [
+          {
+            key: "add-to-folder",
+            icon: <FolderInput className="size-3" />,
+            label: t("common:chatSidebar.addToFolder", {
+              defaultValue: "Add to folder…"
+            }),
+            onClick: () => {
+              setOpenMenuFor(null)
+              onEditFolders(chat)
+            }
+          }
+        ]
+      : []),
+    ...(onExportChat
+      ? [
+          {
+            key: "export",
+            icon: <Download className="size-3" />,
+            label: t("sidepanel:contextMenu.export", "Export"),
+            children: [
+              {
+                key: "export-markdown",
+                icon: <FileText className="size-3" />,
+                label: t("common:chatSidebar.exportMarkdown", {
+                  defaultValue: "Markdown"
+                }),
+                onClick: () => {
+                  setOpenMenuFor(null)
+                  onExportChat(chat, "markdown")
+                }
+              },
+              {
+                key: "export-json",
+                icon: <FileJson className="size-3" />,
+                label: t("common:chatSidebar.exportJson", {
+                  defaultValue: "JSON"
+                }),
+                onClick: () => {
+                  setOpenMenuFor(null)
+                  onExportChat(chat, "json")
+                }
+              }
+            ]
+          }
+        ]
+      : []),
     {
       key: "topic",
       icon: <Tag className="size-3" />,
@@ -214,6 +343,9 @@ export const ServerChatRow = React.memo((props: ServerChatRowAllProps) => {
     }
   ]
   const menuItems = isTrashView ? trashMenuItems : activeMenuItems
+  const menuLabel = `${t("option:header.moreActions", {
+    defaultValue: "More actions"
+  })}: ${chat.title}`
 
   // A topic that repeats the title adds nothing to the row (CS-08).
   const topicLabel =
@@ -286,17 +418,34 @@ export const ServerChatRow = React.memo((props: ServerChatRowAllProps) => {
         aria-label={showReference ? `${chat.title} · ${reference}` : undefined}
         disabled={disabled || (selectionMode && readOnly)}>
         <span className="flex w-full min-w-0 items-center gap-1.5">
-          <span className="truncate text-sm font-medium" title={chat.title}>{chat.title}</span>
+          {isManualUnread && (
+            <span
+              data-testid="server-chat-unread-indicator"
+              aria-label={t("common:chatSidebar.unread", {
+                defaultValue: "Unread"
+              })}
+              className="size-2 shrink-0 rounded-full bg-primary"
+            />
+          )}
+          <span
+            className={cn(
+              "truncate text-sm",
+              isManualUnread ? "font-semibold" : "font-medium"
+            )}
+            title={chat.title}
+          >
+            {chat.title}
+          </span>
           {isPinned && <Pin role="img" aria-label={t("common:pinned", { defaultValue: "Pinned" })} className="size-3 shrink-0 text-text-muted" />}
         </span>
-        {chat.match_snippet && (
+        {matchPreview && (
           // A search matched what was said in this chat: show it, since the title alone does not explain the hit.
           <span
             className="truncate text-xs text-text-subtle"
-            title={chat.match_snippet}
+            title={matchPreview}
             data-testid="server-chat-match-snippet"
           >
-            {chat.match_snippet}
+            {matchPreview}
           </span>
         )}
         <div
@@ -325,25 +474,22 @@ export const ServerChatRow = React.memo((props: ServerChatRowAllProps) => {
       </button>
       {!selectionMode && !readOnly && (
         <div className="shrink-0">
-          <Dropdown
-            menu={{ items: menuItems, id: `server-chat-actions-${chat.id}` }}
-            trigger={["click"]}
+          <MenuButton
+            menu={{ items: menuItems, "aria-label": menuLabel }}
             placement="bottomRight"
             open={openMenuFor === chat.id}
             onOpenChange={(open) => setOpenMenuFor(open ? chat.id : null)}>
-            <button
-              type="button"
-              onClick={(event) => event.stopPropagation()}
-              className="rounded p-1 text-text-subtle hover:bg-surface2 hover:text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus h-9 w-9 sm:min-w-0 sm:min-h-0"
-              aria-label={`${t("option:header.moreActions", {
-                defaultValue: "More actions"
-              })}: ${chat.title}`}
-              aria-haspopup="menu"
-              aria-expanded={openMenuFor === chat.id}
-              aria-controls={`server-chat-actions-${chat.id}`}>
-              <MoreHorizontal className="size-3.5" />
-            </button>
-          </Dropdown>
+            {(triggerProps) => (
+              <button
+                {...triggerProps}
+                type="button"
+                onClick={(event) => event.stopPropagation()}
+                className="rounded p-1 text-text-subtle hover:bg-surface2 hover:text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus h-9 w-9 sm:min-w-0 sm:min-h-0"
+                aria-label={menuLabel}>
+                <MoreHorizontal className="size-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </MenuButton>
         </div>
       )}
     </div>

@@ -222,9 +222,9 @@ def _v2_attachment_envelope(
     return SyncEnvelopeCreate(**values)
 
 
-def _v2_retention_service(tmp_path: Path) -> SyncV2Service:
+def _v2_retention_service(tmp_path: Path, db: SyncDatabase | None = None) -> SyncV2Service:
     service = SyncV2Service(
-        store=SyncV2Store(SyncDatabase(sqlite_path=tmp_path / "v2-retention.db")),
+        store=SyncV2Store(db or SyncDatabase(sqlite_path=tmp_path / "v2-retention.db")),
         adapters=SyncAdapterRegistry(
             [StaticSyncAdapter(domain="attachment.ref", supported_adapter_versions={1, 2})]
         ),

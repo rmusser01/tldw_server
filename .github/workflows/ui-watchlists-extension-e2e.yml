@@ -4,7 +4,6 @@ on:
   pull_request:
     branches:
       - main
-      - dev
     paths:
       - "apps/extension/tests/e2e/watchlists.spec.ts"
       - "apps/extension/tests/e2e/prompt-improvement.spec.ts"
@@ -117,7 +116,7 @@ jobs:
           )
         )
       )
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
       PYTHONPATH: .

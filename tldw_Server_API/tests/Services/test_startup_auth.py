@@ -91,10 +91,17 @@ def test_startup_auth_exception_guards_match_lifespan_contract() -> None:
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("seed_replaces_pool", [False, True], ids=["retained-pool", "replaced-pool"])
+@pytest.mark.parametrize(
+    ("seed_replaces_pool", "pytest_runtime"),
+    [(False, False), (True, False), (False, True)],
+    ids=["retained-pool", "replaced-pool", "no-pytest-background-refresh"],
+)
 async def test_init_auth_services_runs_sqlite_startup_chain(
-    monkeypatch: pytest.MonkeyPatch, seed_replaces_pool: bool,
+    monkeypatch: pytest.MonkeyPatch, seed_replaces_pool: bool, pytest_runtime: bool,
 ) -> None:
+    if not pytest_runtime:
+        monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+
     calls: list[object] = []
     db_pool = SimpleNamespace()
     replacement_pool = SimpleNamespace()
@@ -144,14 +151,16 @@ async def test_init_auth_services_runs_sqlite_startup_chain(
 
     expected_pool = replacement_pool if seed_replaces_pool else db_pool
     assert result is expected_pool
-    assert calls == [
+    expected_calls = [
         "get_db_pool",
         "ensure_schema",
         "seed",
         "get_db_pool",
         ("refresh", expected_pool),
-        "start_override_refresh_service",
     ]
+    if not pytest_runtime:
+        expected_calls.append("start_override_refresh_service")
+    assert calls == expected_calls  # nosec B101
 
 
 @pytest.mark.unit
@@ -216,6 +225,7 @@ async def test_init_auth_services_runs_pg_extras_when_pool_present(
             "admin_webhook_canonical"
         ),
         ensure_notification_permissions_pg=_make_pg_ensure("notification_permissions"),
+        ensure_calendar_permissions_pg=_make_pg_ensure("calendar_permissions"),
         ensure_sharing_tables_pg=_make_pg_ensure("sharing"),
         ensure_generated_files_table_pg=_make_pg_ensure("generated_files"),
         ensure_tool_catalogs_tables_pg=_make_pg_ensure("tool_catalogs"),
@@ -244,6 +254,7 @@ async def test_init_auth_services_runs_pg_extras_when_pool_present(
         "admin_webhook_canonical",
         "sharing",
         "notification_permissions",
+        "calendar_permissions",
         "generated_files",
         "tool_catalogs",
         "privilege_snapshots",
@@ -392,6 +403,7 @@ async def test_pg_usage_ddl_failure_classification_survives_canonical_transactio
         "ensure_admin_webhook_canonical_tables_pg",
         "ensure_sharing_tables_pg",
         "ensure_notification_permissions_pg",
+        "ensure_calendar_permissions_pg",
         "ensure_generated_files_table_pg",
         "ensure_tool_catalogs_tables_pg",
         "ensure_privilege_snapshots_table_pg",
@@ -486,6 +498,7 @@ async def test_pg_ensure_false_emits_high_signal_warning(
         "ensure_admin_monitoring_tables_pg": _successful_ensure,
         "ensure_admin_webhook_canonical_tables_pg": _successful_ensure,
         "ensure_notification_permissions_pg": _failed_ensure,
+        "ensure_calendar_permissions_pg": _successful_ensure,
         "ensure_sharing_tables_pg": _successful_ensure,
         "ensure_generated_files_table_pg": _successful_ensure,
         "ensure_tool_catalogs_tables_pg": _successful_ensure,
@@ -515,6 +528,49 @@ async def test_pg_ensure_false_emits_high_signal_warning(
 
 
 @pytest.mark.unit
+async def test_pg_calendar_permissions_readiness_failure_blocks_startup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _success(_pool: object) -> bool:
+        return True
+
+    async def _calendar_failure(_pool: object) -> bool:
+        return False
+
+    names = (
+        "ensure_user_timestamp_timezones_pg",
+        "ensure_authnz_core_tables_pg",
+        "ensure_authnz_lockout_tables_pg",
+        "ensure_authnz_token_blacklist_pg",
+        "ensure_resource_daily_ledger_pg",
+        "ensure_org_stt_settings_pg",
+        "ensure_admin_monitoring_tables_pg",
+        "ensure_storage_quota_overrides_backfill_pg",
+        "ensure_admin_webhook_canonical_tables_pg",
+        "ensure_sharing_tables_pg",
+        "ensure_notification_permissions_pg",
+        "ensure_calendar_permissions_pg",
+        "ensure_generated_files_table_pg",
+        "ensure_tool_catalogs_tables_pg",
+        "ensure_privilege_snapshots_table_pg",
+        "ensure_api_keys_tables_pg",
+        "ensure_usage_tables_pg",
+        "ensure_virtual_key_counters_pg",
+        "ensure_llm_provider_overrides_pg",
+    )
+    ensures = dict.fromkeys(names, _success)
+    ensures["ensure_calendar_permissions_pg"] = _calendar_failure
+    _install_module(
+        monkeypatch, "tldw_Server_API.app.core.AuthNZ.pg_migrations_extra",
+        PGUsageSchemaError=PGUsageSchemaError, **ensures,
+    )
+    startup_auth = _import_startup_auth()
+
+    with pytest.raises(startup_auth.AuthStartupError, match="AUTHNZ_CALENDAR_PERMISSIONS_NOT_READY"):
+        await startup_auth._ensure_pg_extras(_owner_pg_pool())
+
+
+@pytest.mark.unit
 async def test_pg_authnz_core_readiness_failure_blocks_startup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -535,6 +591,7 @@ async def test_pg_authnz_core_readiness_failure_blocks_startup(
         "ensure_admin_webhook_canonical_tables_pg": _successful_ensure,
         "ensure_sharing_tables_pg": _successful_ensure,
         "ensure_notification_permissions_pg": _successful_ensure,
+        "ensure_calendar_permissions_pg": _successful_ensure,
         "ensure_generated_files_table_pg": _successful_ensure,
         "ensure_tool_catalogs_tables_pg": _successful_ensure,
         "ensure_privilege_snapshots_table_pg": _successful_ensure,
@@ -599,6 +656,7 @@ async def test_pg_required_schema_readiness_failure_blocks_startup(
         "ensure_admin_webhook_canonical_tables_pg": _successful_ensure,
         "ensure_sharing_tables_pg": _successful_ensure,
         "ensure_notification_permissions_pg": _successful_ensure,
+        "ensure_calendar_permissions_pg": _successful_ensure,
         "ensure_generated_files_table_pg": _successful_ensure,
         "ensure_tool_catalogs_tables_pg": _successful_ensure,
         "ensure_privilege_snapshots_table_pg": _successful_ensure,
@@ -651,6 +709,7 @@ async def test_pg_sharing_readiness_failure_blocks_startup(
         "ensure_admin_webhook_canonical_tables_pg": _successful_ensure,
         "ensure_sharing_tables_pg": _failed_sharing_ensure,
         "ensure_notification_permissions_pg": _successful_ensure,
+        "ensure_calendar_permissions_pg": _successful_ensure,
         "ensure_generated_files_table_pg": _successful_ensure,
         "ensure_tool_catalogs_tables_pg": _successful_ensure,
         "ensure_privilege_snapshots_table_pg": _successful_ensure,
@@ -901,6 +960,7 @@ async def test_init_auth_services_aborts_when_schema_readiness_import_is_unavail
 async def test_init_auth_services_skips_provider_override_runtime_failures(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     db_pool = SimpleNamespace()
 
     async def _fake_get_db_pool():
@@ -947,7 +1007,7 @@ async def test_init_auth_services_skips_provider_override_runtime_failures(
 
     assert result is db_pool
     assert warnings == [
-        "App Startup: LLM provider overrides unavailable; server fallback disabled"
+        "App Startup: LLM provider overrides unavailable; every LLM call is refused until they load"
     ]
     assert "App Startup: Loaded LLM provider overrides" not in infos
     assert refresh_service_starts == ["started"]

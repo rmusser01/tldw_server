@@ -44,11 +44,11 @@ async def test_monthly_minutes_block_when_exhausted(limits: dict, monkeypatch: p
     """A month already at its limit refuses more minutes, checked before the daily ledger."""
     limits["limits.transcription_minutes_per_month"] = 60
 
-    async def _sixty_minutes_used(_uid: str, _category: str) -> float:
+    async def _sixty_minutes_used(_uid: int) -> float:
         """3600 ledger seconds this month."""
         return 3600.0
 
-    monkeypatch.setattr(audio_quota, "ledger_used_this_month", _sixty_minutes_used)
+    monkeypatch.setattr(audio_quota, "_monthly_seconds", _sixty_minutes_used)
     assert await audio_quota.check_daily_minutes_allow(1, 1.0) == (False, 0.0)
     assert await audio_quota.consume_daily_minutes(1, 1.0) == (False, 0.0)
 
@@ -60,11 +60,11 @@ async def test_monthly_minutes_counter_error_fails_open_and_daily_path_still_run
     the daily path still runs, fail-open like check_usage (Qodo Q14)."""
     limits["limits.transcription_minutes_per_month"] = 60
 
-    async def _raise(_uid: str, _category: str) -> float:
+    async def _raise(_uid: int) -> float:
         """Simulate a monthly-counter lookup failure (e.g. a ledger/DB error)."""
         raise RuntimeError("ledger backend exploded")
 
-    monkeypatch.setattr(audio_quota, "ledger_used_this_month", _raise)
+    monkeypatch.setattr(audio_quota, "_monthly_seconds", _raise)
 
     allowed, remaining = await audio_quota.check_daily_minutes_allow(1, 5.0)
     assert allowed is True and remaining is None

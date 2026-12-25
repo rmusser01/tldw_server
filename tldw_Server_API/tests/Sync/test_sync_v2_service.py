@@ -7994,6 +7994,10 @@ def test_version_ack_accepts_only_exact_adapter_stream_delivered_by_pull(
     delivered = sync_store.insert_envelope(
         _envelope(
             client_envelope_id="ack-v2",
+            operation="tombstone",
+            deleted=True,
+            status="accepted",
+            apply_status="applied",
             adapter_version=2,
             schema_version=2,
         )
@@ -8047,16 +8051,13 @@ def test_version_ack_accepts_only_exact_adapter_stream_delivered_by_pull(
             "supported_adapter_versions": {"notes.note": [1]},
         },
     )
-    unacknowledged = service._retention_unacknowledged_devices(
-        dataset_id="dataset-1",
-        domain="notes.note",
-        adapter_version=2,
-        server_sequence=delivered.server_sequence,
-        active_devices=sync_store.list_devices_for_user("user-1"),
-    )
+    candidate, = service.retention_dry_run(
+        user_id="user-1", dataset_id="dataset-1", audit_mode=False,
+    ).candidates
 
     assert summary.version_acks[0].adapter_version == 2
-    assert unacknowledged == []
+    assert candidate.server_sequence == delivered.server_sequence
+    assert candidate.unacknowledged_device_ids == []
 
 
 @pytest.mark.parametrize("later_failure", ["domain", "blob", "blob_id"])

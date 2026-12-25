@@ -1,5 +1,6 @@
 import React from "react"
-import { fireEvent, render, screen } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
 import NotesListPanel from "../NotesListPanel"
 
@@ -56,7 +57,9 @@ const renderPanel = (
     ...overrides
   }
 
-  render(<NotesListPanel {...props} />)
+  const view = render(<NotesListPanel {...props} />)
+  return (next: Partial<React.ComponentProps<typeof NotesListPanel>>) =>
+    view.rerender(<NotesListPanel {...props} {...next} />)
 }
 
 describe("NotesListPanel stage 46 list states", () => {
@@ -104,5 +107,54 @@ describe("NotesListPanel stage 46 list states", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Retry" }))
     expect(onRetry).toHaveBeenCalledTimes(1)
+  })
+
+  it("opens Export from the keyboard and returns focus on Escape", async () => {
+    const user = userEvent.setup()
+    renderPanel({ notes: [{ id: "note-1", title: "Example note" }], total: 1 })
+    const trigger = screen.getByRole("button", { name: "Export" })
+
+    expect(trigger).toHaveAttribute("aria-haspopup", "menu")
+    expect(trigger).toHaveAttribute("aria-expanded", "false")
+    trigger.focus()
+    await user.keyboard("{Enter}")
+    const menu = await screen.findByRole("menu")
+    expect(trigger).toHaveAttribute("aria-controls", menu.id)
+    expect(trigger).toHaveAttribute("aria-expanded", "true")
+    const markdown = screen.getByRole("menuitem", { name: "Export matching notes as Markdown (.md)" })
+    await waitFor(() => expect(markdown).toHaveFocus())
+
+    await user.keyboard("{Escape}")
+    expect(trigger).toHaveFocus()
+    expect(trigger).toHaveAttribute("aria-expanded", "false")
+  })
+
+  it("keeps focus on Export while the selected format runs", async () => {
+    const user = userEvent.setup()
+    const onExportAllCsv = vi.fn(() => {
+      updatePanel({
+        exportProgress: { format: "csv", fetchedNotes: 0, fetchedPages: 0, failedBatches: 0 }
+      })
+    })
+    const updatePanel = renderPanel({
+      notes: [{ id: "note-1", title: "Example note" }],
+      total: 1,
+      onExportAllCsv
+    })
+    const trigger = screen.getByRole("button", { name: "Export" })
+    trigger.focus()
+    await user.keyboard(" ")
+    const markdown = await screen.findByRole("menuitem", { name: "Export matching notes as Markdown (.md)" })
+    await waitFor(() => expect(markdown).toHaveFocus())
+    const csv = screen.getByRole("menuitem", { name: "Export matching notes as CSV" })
+    csv.focus()
+    fireEvent.click(csv)
+
+    expect(onExportAllCsv).toHaveBeenCalledOnce()
+    expect(trigger).toHaveFocus()
+    expect(trigger).toHaveAttribute("aria-disabled", "true")
+    await user.keyboard("{Enter}")
+    expect(onExportAllCsv).toHaveBeenCalledOnce()
+    expect(trigger).toHaveAttribute("aria-expanded", "false")
   })
 })

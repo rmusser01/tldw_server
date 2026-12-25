@@ -11,6 +11,12 @@ This document explains how VLM integrates with media ingestion and RAG, and how 
   - When enabled, each page is analyzed for visual elements.
   - Results are returned in the response and can be persisted as unvectorized chunks when ingesting media.
 
+### Saving PDF detections
+
+Set `VISUAL_RAG_ENABLE=true` or `[Visual-RAG] enable_visual_rag = True` to run table detection on PDF uploads through `POST /api/v1/media/add` and `POST /api/v1/media/ingest/jobs`. Both paths save the detections alongside the document in the owner’s Media database. This option is disabled by default.
+
+`VISUAL_RAG_MAX_IMAGES_PER_MEDIA` (default 32) limits how many active visual records the generator can leave on one document. Manually authored and unmarked records keep their places. An explicit overwrite refreshes generated records, including removal of stale detections after a completed page scan. Retrying the same scan retains the same record UUIDs. Incomplete scans, unavailable backends and disabled detection leave existing records alone.
+
 ## API controls (process-pdfs)
 
 Add these fields to the form data (in addition to existing PDF controls):

@@ -1,4 +1,8 @@
+from unittest.mock import Mock
+
 import pytest
+from hypothesis import example, given
+from hypothesis import strategies as st
 
 from tldw_Server_API.app.core.Persona import visuals as visuals_module
 from tldw_Server_API.app.core.Persona.visual_renderer_capabilities import (
@@ -122,7 +126,7 @@ def test_static_coverage_requires_all_nine_builtin_states_to_resolve() -> None:
 def test_renderer_capability_registry_exposes_v2_metadata_without_enabling_live2d() -> None:
     capabilities = list_persona_visual_renderer_capabilities()
 
-    assert [cap.renderer_type for cap in capabilities] == ["sprite_frames", "live2d"]
+    assert [cap.renderer_type for cap in capabilities] == ["sprite_frames", "live2d", "video_clips"]
     by_renderer = {cap.renderer_type: cap for cap in capabilities}
     sprite_frames = by_renderer["sprite_frames"]
     assert sprite_frames.display_name == "Sprite frames"
@@ -442,7 +446,119 @@ def test_manifest_rejects_excessive_authored_triggers() -> None:
         )
 
 
-def test_manifest_rejects_fallback_depth_over_eight() -> None:
+_FALLBACK_STATES = (
+    "idle",
+    "wake_armed",
+    "listening",
+    "thinking",
+    "speaking",
+    "tool_running",
+    "approval_needed",
+    "error",
+    "offline",
+)
+
+
+@example(order=_FALLBACK_STATES)
+@example(order=_FALLBACK_STATES[::-1])
+@given(order=st.permutations(_FALLBACK_STATES))
+def test_manifest_depth_is_independent_of_fallback_key_order(order) -> None:
+    """A shortcut must not hide a longer path that shares the same suffix."""
+    manifest = _all_state_static_manifest()
+    graph = {key: [value] for key, value in zip(_FALLBACK_STATES, _FALLBACK_STATES[1:])}
+    graph["offline"] = []
+    graph["idle"].insert(0, "thinking")
+    manifest["fallbacks"] = {key: graph[key] for key in order}
+    with pytest.raises(PersonaVisualManifestError, match="depth"):
+        validate_visual_manifest(manifest, available_asset_ids={"asset-still"}, require_activatable=True)
+
+    # Both starting states now share the same eight-state path.
+    graph["idle"].remove("wake_armed")
+    validate_visual_manifest(manifest, available_asset_ids={"asset-still"}, require_activatable=True)
+
+
+def test_depth_check_keeps_first_resolving_fallback() -> None:
+    manifest = _activatable_manifest()
+    del manifest["states"]["speaking"]
+    manifest["fallbacks"]["speaking"] = ["tool_running", "idle"]
+    result = validate_visual_manifest(
+        manifest,
+        available_asset_ids={"asset-idle", "asset-listen", "asset-think", "asset-speak", "asset-error"},
+        require_activatable=True,
+    )
+    assert result.resolved_required_states["speaking"] == "think"
+
+
+@pytest.mark.parametrize("value", [[], {}], ids=["array", "object"])
+@pytest.mark.parametrize(
+    ("path", "field"),
+    [
+        (("animations", "still", "preview_asset_id"), "preview_asset_id"),
+        (("animations", "still", "frames", 0, "asset_id"), "asset_id"),
+        (("states", "idle", "animation_id"), "animation_id"),
+        (("state_catalog", "reaction.test", "kind"), "state_catalog[reaction.test].kind"),
+        (("fallbacks", "idle", 0), "Fallback idle"),
+        (("authored_triggers", 0, "source"), "authored_triggers[0].source"),
+        (("authored_triggers", 0, "state"), "authored_triggers[0].state"),
+    ],
+)
+def test_nested_manifest_references_report_the_field(path, field, value) -> None:
+    manifest = _all_state_static_manifest()
+    manifest["state_catalog"] = {"reaction.test": {"label": "Test", "kind": "reaction"}}
+    manifest["fallbacks"] = {"idle": ["thinking"]}
+    manifest["authored_triggers"] = [
+        {
+            "id": "reading",
+            "source": "tool_name",
+            "match": "read",
+            "state": "thinking",
+            "duration_ms": 500,
+            "priority": 1,
+        }
+    ]
+    target = manifest
+    for part in path[:-1]:
+        target = target[part]
+    target[path[-1]] = value
+    with pytest.raises(PersonaVisualManifestError) as error:
+        validate_visual_manifest(manifest, available_asset_ids={"asset-still"}, require_activatable=True)
+    assert field in str(error.value)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_frame_validation_has_one_isolation_boundary(monkeypatch, legacy: bool) -> None:
+    manifest = _all_state_static_manifest()
+    ids = [f"frame-{i}" for i in range(MAX_FRAMES_PER_ANIMATION)]
+    frames = [{"asset_id": name} for name in ids]
+    manifest["animations"]["still"] = {"asset_ids": ids} if legacy else {"frames": frames}
+    copy = Mock(wraps=visuals_module.deepcopy)
+    monkeypatch.setattr(visuals_module, "deepcopy", copy)
+    result = validate_visual_manifest(manifest, available_asset_ids=set(ids), require_activatable=True)
+    copy.assert_called_once_with(manifest)
+    normalized = result.manifest["animations"]["still"]
+    assert normalized["frames"] == frames
+    normalized["frames"][0]["asset_id"] = "edited"
+    assert frames[0]["asset_id"] == "frame-0"
+    if legacy:
+        normalized["asset_ids"].clear()
+        assert len(ids) == MAX_FRAMES_PER_ANIMATION
+        assert "frames" not in manifest["animations"]["still"]
+
+
+@pytest.mark.parametrize("key", ["frames", "asset_ids"])
+def test_oversize_frame_list_is_rejected_before_copy_or_expansion(monkeypatch, key: str) -> None:
+    manifest = _all_state_static_manifest()
+    item = {"asset_id": "asset-still"} if key == "frames" else "asset-still"
+    manifest["animations"]["still"] = {key: [item] * (MAX_FRAMES_PER_ANIMATION + 1)}
+    copy = Mock(wraps=visuals_module.deepcopy)
+    monkeypatch.setattr(visuals_module, "deepcopy", copy)
+    with pytest.raises(PersonaVisualManifestError, match="at most 240 frames"):
+        validate_visual_manifest(manifest, available_asset_ids={"asset-still"}, require_activatable=True)
+    copy.assert_not_called()
+
+
+@pytest.mark.parametrize("reverse_order", [False, True], ids=["root-first", "leaf-first"])
+def test_manifest_rejects_fallback_depth_over_eight(reverse_order: bool) -> None:
     manifest = _activatable_manifest()
     manifest["fallbacks"] = {
         "idle": ["wake_armed"],
@@ -455,6 +571,8 @@ def test_manifest_rejects_fallback_depth_over_eight() -> None:
         "error": ["offline"],
         "offline": [],
     }
+    if reverse_order:
+        manifest["fallbacks"] = dict(reversed(manifest["fallbacks"].items()))
 
     with pytest.raises(PersonaVisualManifestError, match="depth"):
         validate_visual_manifest(
@@ -468,6 +586,21 @@ def test_manifest_rejects_fallback_depth_over_eight() -> None:
             },
             require_activatable=True,
         )
+
+
+def test_manifest_accepts_shared_fallback_depth_of_eight() -> None:
+    manifest = _all_state_static_manifest()
+    manifest["fallbacks"] = {
+        "idle": ["speaking", "wake_armed"],
+        "wake_armed": ["listening"],
+        "listening": ["thinking"],
+        "thinking": ["speaking"],
+        "speaking": ["tool_running"],
+        "tool_running": ["approval_needed"],
+        "approval_needed": ["error"],
+    }
+
+    validate_visual_manifest(manifest, available_asset_ids={"asset-still"}, require_activatable=True)
 
 
 def test_manifest_rejects_custom_fallback_cycles() -> None:

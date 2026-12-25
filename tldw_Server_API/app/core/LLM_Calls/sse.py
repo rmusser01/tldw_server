@@ -9,6 +9,7 @@ Highlights:
 - Use `sse_done()` to emit a single terminal `[DONE]` marker; do not forward provider DONE lines.
 """
 
+import codecs
 import contextlib
 import json
 from collections.abc import Iterable
@@ -18,6 +19,99 @@ from loguru import logger
 
 # SSE control fields (comments, ":" lines, are handled separately).
 SSE_CONTROL_FIELD_PREFIXES = ("event:", "id:", "retry:")
+
+
+class ProviderStreamDecoder:
+    """Decode either plain text fragments or provider SSE lines, including split UTF-8.
+
+    Adapters may omit the delimiter on a complete JSON line. Dispatch those
+    eagerly, but retain unfinished lines and possible field prefixes until
+    the next chunk. Plain text never goes through splitlines().
+    """
+
+    def __init__(self, max_pending: int = 10 * 1024 * 1024, *, strict_utf8: bool = False) -> None:
+        self._decoder = codecs.getincrementaldecoder("utf-8")(errors="strict" if strict_utf8 else "replace")
+        self._pending = ""
+        self._framed = False
+        self._max_pending = max_pending
+
+    def feed(self, chunk: str | bytes | bytearray, *, final: bool = False) -> Iterable[tuple[str, bool]]:
+        """Return complete (line, framed) pairs and flush any plain tail at EOF."""
+        if isinstance(chunk, str):
+            decoded = self._decoder.decode(b"", final=True) + chunk
+        else:
+            decoded = self._decoder.decode(chunk, final=final)
+        if not decoded and not final:
+            return
+        # Some adapters yield one complete control field per item without LF.
+        if self._pending.startswith((":", *SSE_CONTROL_FIELD_PREFIXES)) and decoded.startswith(
+            ("data:", *SSE_CONTROL_FIELD_PREFIXES)
+        ):
+            # An initial id/retry without a line ending can be literal assistant text.
+            yield self._pending, self._framed or not self._pending.startswith(("id:", "retry:"))
+            self._pending = ""
+        text = self._pending + decoded
+        self._pending = ""
+        if not text:
+            return
+        start = text.lstrip("\ufeff\u200b\u200c\u200d\u2060 \t")
+        if self._framed:
+            start = start.lstrip("\r\n")
+            if not start:
+                return
+        if not final and start and any(field.startswith(start) for field in ("data:", *SSE_CONTROL_FIELD_PREFIXES)):
+            self._pending = text
+            return
+        ambiguous = start.startswith(("id:", "retry:"))
+        line_ended = "\n" in start or "\r" in start
+        if ambiguous and not self._framed and not line_ended and not final and len(text) <= self._max_pending:
+            # Wait for a split terminator before deciding this is ordinary text.
+            self._pending = text
+            return
+        if not (
+            start.startswith(("data:", "event:", ":"))
+            or (ambiguous and (self._framed or line_ended))
+        ):
+            self._framed = False
+            yield text, False
+            return
+        self._framed = True
+        lines = start.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        tail = lines.pop()
+        for line in lines:
+            if line:
+                yield line, True
+        if not tail:
+            return
+        if final or self._complete_data(tail):
+            yield tail, True
+        elif len(tail) > self._max_pending:
+            raise ValueError("Provider stream line exceeds buffer limit")
+        else:
+            self._pending = tail
+
+    @staticmethod
+    def _complete_data(line: str) -> bool:
+        if not line.startswith("data:"):
+            return False
+        payload = line[5:].strip()
+        if not payload or "[done]".startswith(payload.lower()):
+            return is_done_line(line)
+        if not payload.startswith(("{", "[")):
+            return True
+        if not payload.endswith(("}", "]")):
+            return False
+        try:
+            json.loads(payload)
+        except json.JSONDecodeError:
+            return False
+        return True
+
+    def decode(self, chunks: Iterable[str | bytes]) -> Iterable[tuple[str, bool]]:
+        """Adapt a synchronous source, flushing only on normal exhaustion."""
+        for chunk in chunks:
+            yield from self.feed(chunk)
+        yield from self.feed(b"", final=True)
 
 
 def finalize_stream(response: Optional[Any], done_already: bool = False) -> Iterable[str]:
@@ -42,6 +136,13 @@ def finalize_stream(response: Optional[Any], done_already: bool = False) -> Iter
 def sse_data(payload: dict[str, Any]) -> str:
     """Return an SSE data line with a blank line terminator."""
     return f"data: {json.dumps(payload)}\n\n"
+
+
+def sse_text(text: str) -> str:
+    """Encode a single text event, including leading spaces and trailing empty lines."""
+    # SSE normalizes CR and CRLF to LF on the wire.
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    return "".join(f"data: {line}\n" for line in lines) + "\n"
 
 
 def sse_event(name: str, payload: dict[str, Any]) -> str:
@@ -124,11 +225,11 @@ def normalize_provider_line(
                 # Preserve control line without dispatching a blank line
                 return ensure_sse_control_line(f"{name}: {value}")
             with contextlib.suppress(Exception):
-                logger.debug(f"Dropping provider control line: {stripped}")
+                logger.debug("Dropping provider control line ({} characters)", len(stripped))
             return None
     if stripped.startswith(":"):
         with contextlib.suppress(Exception):
-            logger.debug(f"Dropping provider comment line: {stripped}")
+            logger.debug("Dropping provider comment line ({} characters)", len(stripped))
         return None
 
     if stripped.startswith("data:"):

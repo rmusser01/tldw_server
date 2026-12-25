@@ -278,9 +278,34 @@ describe("PageHelpModal shortcuts", () => {
       "Toggle Quick Chat Helper",
       "Go to Sources",
       "Search this conversation",
-      "Open mode launcher"
+      "Open mode launcher",
+      "Switch model"
     ])
       expect(within(dialog).queryByText(text)).not.toBeInTheDocument()
+  })
+
+  // AX-01: Mod+E opens the composer's model picker on /chat.
+  it("documents the Switch model shortcut in the full app", async () => {
+    render(
+      <MemoryRouter initialEntries={["/chat"]}>
+        <PageHelpModalHost />
+      </MemoryRouter>
+    )
+    act(() => window.dispatchEvent(new CustomEvent("tldw:open-shortcuts-modal")))
+    const dialog = await screen.findByRole("dialog", { name: "Page Help" })
+    expect(within(dialog).getByText("Switch model")).toBeVisible()
+  })
+
+  it.each(["full", "sidepanel"] as const)("documents Alt+Up and Alt+Down in %s Chat", async (scope) => {
+    render(
+      <MemoryRouter initialEntries={["/chat"]}>
+        <PageHelpModalHost scope={scope} />
+      </MemoryRouter>
+    )
+    act(() => window.dispatchEvent(new CustomEvent("tldw:open-shortcuts-modal")))
+    const dialog = await screen.findByRole("dialog", { name: "Page Help" })
+    const label = within(dialog).getByText("Previous or next message (focus Chat messages)")
+    expect(within(label.parentElement!).getByText("Alt + ↑ / ↓")).toBeVisible()
   })
 
   it("omits sidebar and Quick Chat commands when their hosts are unavailable", async () => {

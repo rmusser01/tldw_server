@@ -6,6 +6,7 @@ import type {
   ScheduledTaskAutomationHomeItem,
   ScheduledTaskResultSeverity
 } from "../../ScheduledTasks/scheduled-task-results"
+import { formatRelativeHomeTimestamp } from "../utils/time"
 
 type AutomationInboxCardProps = {
   items: ScheduledTaskAutomationHomeItem[]
@@ -14,29 +15,20 @@ type AutomationInboxCardProps = {
   error: string | null
   sourceStates?: AutomationHomeSourceStates
   maxItems?: number
-}
-
-const formatUpdatedAt = (value: string | null | undefined): string => {
-  if (!value) return "Updated recently"
-  const timestamp = Date.parse(value)
-  if (!Number.isFinite(timestamp)) return "Updated recently"
-  return `Updated ${new Intl.DateTimeFormat("en", {
-    month: "short",
-    day: "numeric"
-  }).format(new Date(timestamp))}`
+  onRetry?: () => void
 }
 
 const severityClasses = (severity: ScheduledTaskResultSeverity): string => {
   if (severity === "error") {
-    return "border-danger/30 bg-danger/10 text-danger"
+    return "border-danger/40 bg-danger/10 text-text"
   }
   if (severity === "warning") {
-    return "border-warn/30 bg-warn/10 text-warn"
+    return "border-warn/40 bg-warn/15 text-text"
   }
   if (severity === "success") {
-    return "border-success/30 bg-success/10 text-success"
+    return "border-success/40 bg-success/15 text-text"
   }
-  return "border-primary/30 bg-primary/10 text-primary"
+  return "border-primary/40 bg-primary/10 text-text"
 }
 
 export function AutomationInboxCard({
@@ -45,11 +37,13 @@ export function AutomationInboxCard({
   partial,
   error,
   sourceStates,
-  maxItems = 4
+  maxItems = 4,
+  onRetry
 }: AutomationInboxCardProps) {
   const { t } = useTranslation()
   const visibleItems = items.slice(0, maxItems)
   const hasItems = visibleItems.length > 0
+  const hasMore = items.length > visibleItems.length
   const deniedPermissions = [
     sourceStates?.tasks === "denied" || sourceStates?.results === "denied" ? "tasks.read" : null,
     sourceStates?.notifications === "denied" ? "notifications.read" : null
@@ -74,6 +68,7 @@ export function AutomationInboxCard({
     : accessDescription
       ? t("companionHome.automationInbox.accessUnavailable", { defaultValue: "Automation access unavailable" })
       : null
+  const isDegradedWithoutItems = !loading && !hasItems && Boolean(error || accessDescription)
   const signalCountLabel = `${items.length} signal${items.length === 1 ? "" : "s"}`
   const subtitle = loading && !hasItems
     ? t("companionHome.automationInbox.checking", { defaultValue: "Checking now" })
@@ -121,75 +116,124 @@ export function AutomationInboxCard({
         ))
 
   return (
-    <section className="rounded-3xl border border-border/80 bg-surface/90 p-5 shadow-sm backdrop-blur-sm">
+    <section className="flex min-w-0 flex-col rounded-xl border border-border bg-surface p-4">
       <div className="flex items-start justify-between gap-3">
-        <div>
-          <h2 className="text-lg font-semibold text-text">
+        <div className="min-w-0">
+          <h2 className="text-base font-semibold text-text">
             {t("companionHome.automationInbox.title", {
               defaultValue: "Automation Inbox"
             })}
           </h2>
-          <p className="mt-1 text-sm text-text-muted">{subtitle}</p>
+          <p className="mt-0.5 text-xs text-text-muted">{subtitle}</p>
         </div>
-        <span className="rounded-full border border-border/70 bg-bg/70 px-3 py-1 text-xs font-semibold uppercase tracking-[0.16em] text-text-muted">
-          {items.length}
+        <span className="shrink-0 rounded-full border border-border bg-surface2 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-text-muted">
+          {isDegradedWithoutItems ? "—" : items.length}
         </span>
       </div>
 
       {(error || accessDescription) && partial && hasItems ? (
-        <div className="mt-4 rounded-2xl border border-warn/30 bg-warn/10 px-4 py-3">
-          <div className="text-sm font-semibold text-text">
-            {t(
-              "companionHome.automationInbox.partialTitle",
-              { defaultValue: "Partial automation data" }
-            )}
+        <div className="mt-3 flex flex-wrap items-start justify-between gap-2 rounded-lg border border-warn/30 bg-warn/10 px-3 py-2.5">
+          <div className="min-w-0 flex-1">
+            <div className="text-xs font-semibold text-text">
+              {t(
+                "companionHome.automationInbox.partialTitle",
+                { defaultValue: "Partial automation data" }
+              )}
+            </div>
+            {accessDescription ? <p className="mt-0.5 text-xs leading-5 text-text-muted">{accessDescription}</p> : null}
+            {error ? <p className="mt-0.5 text-xs leading-5 text-text-muted">{error}</p> : null}
           </div>
-          {accessDescription ? <p className="mt-1 text-sm leading-6 text-text-muted">{accessDescription}</p> : null}
-          {error ? <p className="mt-1 text-sm leading-6 text-text-muted">{error}</p> : null}
+          {onRetry ? (
+            <button
+              type="button"
+              onClick={onRetry}
+              className="shrink-0 rounded-md border border-border bg-surface px-2.5 py-1 text-xs font-medium text-text hover:bg-surface2"
+            >
+              {t("common:retry", { defaultValue: "Retry" })}
+            </button>
+          ) : null}
         </div>
       ) : null}
 
       {hasItems ? (
-        <ul className="mt-4 space-y-3">
-          {visibleItems.map((item) => (
-            <li
-              key={item.id}
-              className="rounded-2xl border border-border/70 bg-bg/60 p-3"
-            >
-              <Link
-                className="block rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
-                to={item.href}
+        <ul className="mt-3 space-y-2">
+          {visibleItems.map((item) => {
+            const ts = formatRelativeHomeTimestamp(item.updatedAt)
+            return (
+              <li
+                key={item.id}
+                className="overflow-hidden rounded-lg border border-border/80 bg-bg/60 p-3 transition-colors hover:border-border-strong"
               >
-                <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-                  <div className="min-w-0">
-                    <div className="text-sm font-semibold text-text">{item.title}</div>
-                    <div className="mt-2 flex flex-wrap gap-2">
-                      <span
-                        className={`rounded-full border px-2 py-1 text-xs font-semibold ${severityClasses(item.severity)}`}
-                      >
-                        {item.statusLabel}
-                      </span>
-                      <span className="rounded-full border border-border/70 bg-surface/75 px-2 py-1 text-xs font-semibold text-text-muted">
-                        {item.ownerLabel}
-                      </span>
+                <Link
+                  className="block min-w-0 rounded-md text-inherit no-underline focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                  to={item.href}
+                >
+                  <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+                    <div className="min-w-0 flex-1">
+                      <div className="break-words [overflow-wrap:anywhere] line-clamp-2 text-sm font-medium text-text">
+                        {item.title}
+                      </div>
+                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        <span
+                          className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${severityClasses(item.severity)}`}
+                        >
+                          {item.statusLabel}
+                        </span>
+                        <span className="rounded-full border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-text-muted">
+                          {item.ownerLabel}
+                        </span>
+                      </div>
                     </div>
+                    <time
+                      dateTime={ts.dateTime}
+                      title={ts.title}
+                      className="shrink-0 whitespace-nowrap text-xs text-text-subtle"
+                    >
+                      {ts.label}
+                    </time>
                   </div>
-                  <span className="shrink-0 text-xs text-text-muted">
-                    {formatUpdatedAt(item.updatedAt)}
-                  </span>
-                </div>
-                <p className="mt-2 text-sm leading-6 text-text-muted">{item.summary}</p>
-              </Link>
-            </li>
-          ))}
+                  <p className="mt-1.5 break-words [overflow-wrap:anywhere] line-clamp-2 text-xs leading-5 text-text-muted">
+                    {item.summary}
+                  </p>
+                </Link>
+              </li>
+            )
+          })}
         </ul>
       ) : (
-        <div className="mt-4 rounded-2xl border border-dashed border-border/70 bg-bg/60 p-4">
-          <div className="text-sm font-semibold text-text">{emptyLabel}</div>
-          <p className="mt-2 text-sm leading-6 text-text-muted">{emptyDescription}</p>
-          {accessDescription && error ? <p className="mt-2 text-sm leading-6 text-text-muted">{error}</p> : null}
+        <div className="mt-3 rounded-lg border border-dashed border-border bg-bg/50 p-4">
+          <div className="text-sm font-medium text-text">{emptyLabel}</div>
+          <p className="mt-1 text-xs leading-5 text-text-muted">{emptyDescription}</p>
+          {accessDescription && error ? <p className="mt-1 text-xs leading-5 text-text-muted">{error}</p> : null}
+          {isDegradedWithoutItems && onRetry ? (
+            <button
+              type="button"
+              onClick={onRetry}
+              className="mt-3 inline-flex items-center rounded-md border border-border bg-surface px-3 py-1.5 text-xs font-medium text-text transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            >
+              {t("common:retry", { defaultValue: "Retry" })}
+            </button>
+          ) : null}
         </div>
       )}
+
+      {hasItems ? (
+        <div className="mt-3 border-t border-border/70 pt-2.5">
+          <Link
+            to="/scheduled-tasks?tab=results"
+            className="inline-flex items-center text-xs font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          >
+            {hasMore
+              ? t("companionHome.automationInbox.viewAllCount", {
+                  count: items.length,
+                  defaultValue: `View all ${items.length} in Scheduled Tasks`
+                })
+              : t("companionHome.automationInbox.openScheduledTasks", {
+                  defaultValue: "Open Scheduled Tasks"
+                })}
+          </Link>
+        </div>
+      ) : null}
     </section>
   )
 }

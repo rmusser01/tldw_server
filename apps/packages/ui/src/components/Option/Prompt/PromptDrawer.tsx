@@ -319,16 +319,10 @@ export const PromptDrawer: React.FC<PromptDrawerProps> = ({
           createDefaultStructuredPromptDefinition()
       )
       setStructuredPreviewResult(null)
-    }
-    if (open && mode === "create") {
+    } else if (open && mode === "create") {
       form.resetFields()
-      setPromptFormat(
-        (initialValues?.promptFormat as PromptFormat | undefined) || "legacy"
-      )
-      setStructuredPromptDefinition(
-        initialValues?.structuredPromptDefinition ||
-          createDefaultStructuredPromptDefinition()
-      )
+      setPromptFormat("legacy")
+      setStructuredPromptDefinition(createDefaultStructuredPromptDefinition())
       setStructuredPreviewResult(null)
     }
   }, [open, initialValues, mode, form])

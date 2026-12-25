@@ -297,7 +297,7 @@ async def test_acp_session_stream_start_failure_skips_unset_callback_cleanup(mon
 
     monkeypatch.setattr(acp_endpoints, "_authenticate_ws", _fake_authenticate_ws)
     monkeypatch.setattr(acp_endpoints, "get_runner_client", _fake_get_runner_client)
-    monkeypatch.setattr(acp_endpoints, "WebSocketStream", _FailingStream)
+    monkeypatch.setattr("tldw_Server_API.app.core.Streaming.streams.WebSocketStream", _FailingStream)
 
     await acp_endpoints.acp_session_stream(
         _FakeWebSocket(),
@@ -310,8 +310,9 @@ async def test_acp_session_stream_start_failure_skips_unset_callback_cleanup(mon
         pytest.fail(f"Expected exactly one stream.stop() call, got {lifecycle['stop_calls']}")
 
 
+@pytest.mark.parametrize("cancel_at", [None, "stop", "unregister"])
 async def test_acp_session_stream_reconnect_cleans_up_replay_broadcaster(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, cancel_at: str | None,
 ) -> None:
     """Reconnect replay broadcasters must not leave event-bus subscribers behind."""
     import tldw_Server_API.app.api.v1.endpoints.agent_client_protocol as acp_endpoints
@@ -325,7 +326,25 @@ async def test_acp_session_stream_reconnect_cleans_up_replay_broadcaster(
             payload={"detail": "replay-me"},
         )
     )
-    stub_client = MockRunnerClient()
+    registry = SessionWebSocketRegistry(session_id)
+
+    class ReplayClient(MockRunnerClient):
+        async def register_websocket(self, session_id, send_callback):
+            await super().register_websocket(session_id, send_callback)
+            if cancel_at == "unregister":
+                registry.websockets.add(send_callback)
+                return registry.sender_for(send_callback)
+            return None
+
+        async def unregister_websocket(self, session_id, send_callback):
+            if cancel_at == "unregister":
+                # Simulate the client cancelling its ASGI task mid-detach.
+                session.cancel()
+                await asyncio.sleep(0)
+                registry.remove(send_callback)
+            await super().unregister_websocket(session_id, send_callback)
+
+    stub_client = ReplayClient()
     release_calls: list[str] = []
     streams: list[Any] = []
 
@@ -340,6 +359,8 @@ async def test_acp_session_stream_reconnect_cleans_up_replay_broadcaster(
 
         async def stop(self) -> None:
             self.stop_calls += 1
+            if cancel_at == "stop":
+                raise asyncio.CancelledError
 
         async def send_json(self, payload: dict[str, Any]) -> None:
             self.sent_payloads.append(payload)
@@ -371,6 +392,8 @@ async def test_acp_session_stream_reconnect_cleans_up_replay_broadcaster(
         return "quota-token", None
 
     def _fake_release_quota(token: str) -> None:
+        if registry.senders or bus._subscribers or not streams or streams[0].stop_calls != 1:
+            pytest.fail("Released quota before the observer finished detaching")
         release_calls.append(token)
 
     monkeypatch.setattr(acp_endpoints, "_authenticate_ws", _fake_authenticate_ws)
@@ -379,14 +402,16 @@ async def test_acp_session_stream_reconnect_cleans_up_replay_broadcaster(
     monkeypatch.setattr(acp_endpoints, "_resolve_acp_session_persona_id", _fake_resolve_persona_id)
     monkeypatch.setattr(acp_endpoints, "_acp_ws_try_acquire_quota", _fake_acquire_quota)
     monkeypatch.setattr(acp_endpoints, "_acp_ws_release_quota", _fake_release_quota)
-    monkeypatch.setattr(acp_endpoints, "WebSocketStream", _DisconnectingStream)
+    monkeypatch.setattr("tldw_Server_API.app.core.Streaming.streams.WebSocketStream", _DisconnectingStream)
 
-    await acp_endpoints.acp_session_stream(
-        _FakeWebSocket(),
-        session_id,
-        last_sequence=1,
-    )
+    session = asyncio.create_task(acp_endpoints.acp_session_stream(_FakeWebSocket(), session_id, last_sequence=1))
+    if cancel_at is not None:
+        with pytest.raises(asyncio.CancelledError):
+            await session
+    else:
+        await session
 
+    assert not registry.senders and not registry.websockets  # nosec B101 - pytest assertion
     assert bus._subscribers == {}
     assert not stub_client.has_websocket_connections(session_id)
     assert release_calls == ["quota-token"]
@@ -602,11 +627,10 @@ class TestACPWebSocketConnection:
             data = ws1.receive_json()
             assert data["type"] == "connected"
 
-            with pytest.raises(Exception):
-                with client_user_only.websocket_connect(
-                    STREAM, headers=AUTH
-                ):
-                    pass
+            with pytest.raises(WebSocketDisconnect) as rejection:
+                with client_user_only.websocket_connect(STREAM, headers=AUTH):
+                    pytest.fail("A second stream exceeded the per-user quota")
+            assert rejection.value.code == 4429  # nosec B101 - pytest assertion
 
         # Ensure quota slot is released on disconnect.
         with client_user_only.websocket_connect(
@@ -1253,7 +1277,7 @@ class TestACPMultiplexWebSocket:
         monkeypatch.setattr(multiplex_endpoints, "logger", logger_stub)
         monkeypatch.setattr(multiplex_endpoints, "_authenticate_ws", _fake_authenticate_ws)
         monkeypatch.setattr(multiplex_endpoints, "get_runner_client", _fake_get_runner_client)
-        monkeypatch.setattr(multiplex_endpoints, "MultiplexManager", _StubManager)
+        monkeypatch.setattr("tldw_Server_API.app.core.Agent_Client_Protocol.multiplex.manager.MultiplexManager", _StubManager)
 
         ws = _FakeMultiplexWebSocket(
             incoming=[multiplex_endpoints.MultiplexMessage.ping().to_json()],

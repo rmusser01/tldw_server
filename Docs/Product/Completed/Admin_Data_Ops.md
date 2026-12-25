@@ -23,7 +23,7 @@
 ### Backups
 
 #### GET `/api/v1/admin/backups`
-List backup artifacts.
+List completed backup artifacts. Each new snapshot has a unique filename, including when two snapshots of the same dataset finish in the same second. Clients should pass the returned ID to the restore endpoint. Existing snapshot IDs remain valid.
 
 Query params:
 - `dataset` (optional, one of dataset keys)
@@ -35,7 +35,7 @@ Response:
 {
   "items": [
     {
-      "id": "media_backup_20250228_101530.db",
+      "id": "media_backup_20250228_101530_u2z7eq4k.db",
       "dataset": "media",
       "user_id": 1,
       "status": "ready",
@@ -50,7 +50,7 @@ Response:
 ```
 
 #### POST `/api/v1/admin/backups`
-Create a backup snapshot.
+Create a backup snapshot. The response waits for the completed file. For PostgreSQL, the backup and restore clients honor the configured connection identity, `sslmode`, `sslrootcert`, and `connect_timeout`.
 
 Request:
 ```json
@@ -66,7 +66,7 @@ Response:
 ```json
 {
   "item": {
-    "id": "media_backup_20250228_101530.db",
+    "id": "media_backup_20250228_101530_u2z7eq4k.db",
     "dataset": "media",
     "user_id": 1,
     "status": "ready",
@@ -92,7 +92,7 @@ Response:
 ```json
 {
   "status": "restored",
-  "message": "Database restored from media_backup_20250228_101530.db"
+  "message": "Database restored from media_backup_20250228_101530_u2z7eq4k.db"
 }
 ```
 
@@ -146,6 +146,14 @@ Query params:
 - `format` (`csv`|`json`, default `csv`)
 - `limit` (optional, defaults to 10000)
 - `offset` (optional, defaults to 0)
+
+## Scheduled backup recovery
+
+The scheduler binds a fire slot to one Jobs record. After an interruption it uses the original slot and run ID to find that record, including after a queue change or archival. Run history keeps each occurrence's outcome. The schedule displays the latest occurrence, even when an older backup finishes later.
+
+Workers serialize archive creation for each schedule. Once a successful archive result has been recorded, redelivery returns its original `backup_id` and skips archive creation and retention. A historical success can recover its filename from a matching Jobs completion. If neither store retained that name, the successful result has `backup_id: null`.
+
+The archive files and run history commit separately. A process exit after writing or pruning files and before committing the successful run can leave an archive without a recorded result. A retry of that unfinished run can create another archive and apply retention again. For a rollout from workers that predate this protocol, drain the old workers before starting new ones.
 
 ## Retention Policy Mapping
 - `audit_logs` -> `AUDIT_LOG_RETENTION_DAYS`

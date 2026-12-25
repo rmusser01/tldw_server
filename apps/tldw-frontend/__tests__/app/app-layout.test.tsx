@@ -11,16 +11,6 @@ import { COOKIE_SESSION_CONFIG_KEY } from "@/services/tldw/browser-networking"
 
 vi.mock("@web/lib/i18n-web", () => ({}))
 
-vi.mock("wxt/browser", () => ({
-  browser: {
-    storage: {
-      local: {
-        get: vi.fn(async () => ({}))
-      }
-    }
-  }
-}))
-
 let resolveRuntimeBootstrap: (() => void) | null = null
 let rejectRuntimeBootstrap: ((reason?: unknown) => void) | null = null
 let runtimeBootstrapReady: Promise<void> = Promise.resolve()
@@ -88,6 +78,8 @@ vi.mock("next/dynamic", () => ({
       return ({ open, onClose, beginInitialSetup }: { open: boolean; onClose: () => void; beginInitialSetup?: () => unknown }) => open ? (
         <div role="dialog" aria-label="Server settings"><button onClick={onClose}>Return to chat</button><button onClick={() => beginInitialSetup?.()}>Capture fresh setup</button></div>
       ) : null
+    if (loader.toString().includes("BrowserExecutionHost"))
+      return () => <div data-testid="browser-execution-host" />
     if (loader.toString().includes("IndependentBuddyHost"))
       return function BuddyHostProbe() {
         const [draft, setDraft] = React.useState("")
@@ -859,8 +851,57 @@ describe("App layout routing", () => {
     expect(screen.getByTestId("page-content")).toBeInTheDocument()
   })
 
+  it.each(["/auth/magic-link", "/auth/reset-password"])(
+    "renders %s for a signed-out multi-user browser without sending it to /login", async (route) => {
+    currentConfig = { serverUrl: "http://127.0.0.1:8000", authMode: "multi-user", accessToken: "" }
+    renderApp(route)
+    expect(await screen.findByTestId("page-content")).toBeInTheDocument()
+    expect(screen.queryByTestId("option-layout")).toBeNull()
+    expect(mockRouter.push).not.toHaveBeenCalledWith("/login")
+  })
+
+  it.each(["/for/journalists", "/for/researchers", "/for/osint"])(
+    "renders public page %s before a server connection is available", (route) => {
+      resetRuntimeBootstrap(true)
+      currentConfig = { serverUrl: "http://127.0.0.1:8000", authMode: "multi-user", accessToken: "" }
+      renderApp(route)
+      expect(screen.getByTestId("page-content")).toBeInTheDocument()
+      expect(screen.queryByTestId("server-readiness-gate")).toBeNull()
+      expect(screen.queryByTestId("option-layout")).toBeNull()
+      expect(mockRouter.push).not.toHaveBeenCalled()
+    }
+  )
+
+  it("keeps the normal sign-in gate for an unlisted /for route", async () => {
+    currentConfig = { serverUrl: "http://127.0.0.1:8000", authMode: "multi-user", accessToken: "" }
+    renderApp("/for/unlisted")
+    await waitFor(() => expect(mockRouter.push).toHaveBeenCalledWith("/login"))
+    expect(screen.queryByTestId("page-content")).toBeNull()
+  })
+
   it("hides header and sidebar while unauthenticated", async () => {
     renderApp("/media")
+    const layout = await screen.findByTestId("option-layout")
+    await waitFor(() => {
+      expect(layout).toHaveAttribute("data-hide-header", "true")
+    })
+    expect(layout).toHaveAttribute("data-hide-sidebar", "true")
+  })
+
+  it("keeps header and sidebar visible on /chat in unconfigured self-hosted mode", async () => {
+    currentConfig = null
+    renderApp("/chat")
+    const layout = await screen.findByTestId("option-layout")
+    await waitFor(() => {
+      expect(layout).toHaveAttribute("data-hide-header", "false")
+    })
+    expect(layout).toHaveAttribute("data-hide-sidebar", "false")
+  })
+
+  it("keeps header and sidebar hidden on /chat in unauthenticated hosted mode", async () => {
+    process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE = "hosted"
+    currentConfig = null
+    renderApp("/chat")
     const layout = await screen.findByTestId("option-layout")
     await waitFor(() => {
       expect(layout).toHaveAttribute("data-hide-header", "true")

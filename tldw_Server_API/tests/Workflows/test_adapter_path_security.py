@@ -1,4 +1,5 @@
-from pathlib import Path
+import ntpath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
 
@@ -72,7 +73,7 @@ async def test_tts_adapter_sanitizes_output_filename(monkeypatch, tmp_path):
     from tldw_Server_API.app.core.Workflows.adapters.audio import tts as tts_adapter
 
     class _FakeTTSService:
-        async def generate_speech(self, request, provider=None, fallback=True, voice_to_voice_start=None, voice_to_voice_route="audio.speech"):
+        async def generate_speech(self, request, provider=None, fallback=True, user_id=None, voice_to_voice_start=None, voice_to_voice_route="audio.speech"):
             yield b"fake-audio"
 
     async def _fake_get_tts_service_v2(config=None):
@@ -212,6 +213,51 @@ async def test_stt_transcribe_unsafe_access_tenant_allowlist_override(monkeypatc
     assert result.get("error") == "file_access_denied"
 
 
+class _WindowsPath(PureWindowsPath):
+    """Exercise Windows drive semantics without a Windows filesystem."""
+
+    def resolve(self, strict=False):
+        return type(self)(ntpath.normpath(self))
+
+    def expanduser(self):
+        return self
+
+
+@pytest.mark.parametrize("drive", ["C", "d"])
+@pytest.mark.parametrize("video", [False, True])
+def test_catalog_file_uri_preserves_windows_drive_and_owner(monkeypatch, drive, video):
+    from tldw_Server_API.app.core.Workflows.adapters.video._config import video_input_path
+
+    base = _WindowsPath(f"{drive}:/workflow/owner")
+    monkeypatch.setenv("WORKFLOWS_FILE_BASE_DIR", str(base))
+    monkeypatch.setattr(workflow_common, "Path", _WindowsPath)
+
+    def resolve(uri):
+        if video:
+            return workflow_common.resolve_workflow_file_path(video_input_path(uri), {})
+        return workflow_common.resolve_workflow_file_uri(uri, {})
+
+    uri = (base / "one two.wav").as_uri()
+    # Historical sources keep literal percent names. Video decodes once.
+    name = "one two.wav" if video else "one%20two.wav"
+    assert resolve(uri) == base / name  # nosec B101 -- pytest drive and decoding policy.
+    assert resolve(f"file://{base}/legacy.wav") == base / "legacy.wav"  # nosec B101 -- pytest legacy form.
+    for outside in ("E:/workflow/owner/file", f"{drive}:/workflow/owner/../other/file"):
+        with pytest.raises(wf_adapters.AdapterError, match="file_access_denied"):
+            resolve(f"file:///{outside}")
+
+
+def test_catalog_uri_preserves_non_drive_forms(monkeypatch):
+    from tldw_Server_API.app.core.Workflows.adapters.video._config import video_input_path
+
+    monkeypatch.setattr(workflow_common, "Path", _WindowsPath)
+    assert video_input_path("file:////server/share/a") == "//server/share/a"  # nosec B101 -- pytest UNC.
+    assert video_input_path("file:///C:relative") == "/C:relative"  # nosec B101 -- pytest not absolute.
+    assert video_input_path("/C:/raw") == "/C:/raw"  # nosec B101 -- pytest raw path.
+    monkeypatch.setattr(workflow_common, "Path", PurePosixPath)
+    assert video_input_path("file:///C:/name") == "/C:/name"  # nosec B101 -- pytest POSIX.
+
+
 def test_resolve_workflow_file_path_allows_relative_under_base(monkeypatch, tmp_path):
     base_dir = tmp_path / "base"
     base_dir.mkdir()
@@ -278,8 +324,10 @@ def test_artifacts_base_dir_accepts_test_mode_y(monkeypatch, tmp_path):
     monkeypatch.setenv("TEST_MODE", "y")
     monkeypatch.setenv("TLDW_TEST_MODE", "0")
 
+    expected_base_dir = tmp_path / "Databases" / "artifacts"
+    expected_base_dir.mkdir(parents=True)
     base_dir = wf_adapters._artifacts_base_dir()
-    assert base_dir == (tmp_path / "Databases" / "artifacts").resolve()
+    assert base_dir.samefile(expected_base_dir)
 
 
 def test_resolve_workflow_file_path_unsafe_denies_without_allowlist(monkeypatch, tmp_path):

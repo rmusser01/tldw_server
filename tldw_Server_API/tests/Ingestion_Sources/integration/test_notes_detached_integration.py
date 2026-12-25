@@ -9,53 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
-
-
-class _FakeJobManager:
-    def __init__(self) -> None:
-        self.completed: dict[str, object] | None = None
-        self.failed: dict[str, object] | None = None
-
-    def renew_job_lease(self, *args, **kwargs) -> None:
-        return None
-
-    def complete_job(
-        self,
-        jid: int,
-        *,
-        result: dict[str, object] | None = None,
-        worker_id: str | None = None,
-        lease_id: str | None = None,
-        completion_token: str | None = None,
-    ) -> None:
-        self.completed = {
-            "jid": jid,
-            "result": result or {},
-            "worker_id": worker_id,
-            "lease_id": lease_id,
-            "completion_token": completion_token,
-        }
-
-    def fail_job(
-        self,
-        jid: int,
-        *,
-        error: str,
-        retryable: bool,
-        worker_id: str | None = None,
-        lease_id: str | None = None,
-        completion_token: str | None = None,
-        backoff_seconds: int | None = None,
-    ) -> None:
-        self.failed = {
-            "jid": jid,
-            "error": error,
-            "retryable": retryable,
-            "worker_id": worker_id,
-            "lease_id": lease_id,
-            "completion_token": completion_token,
-            "backoff_seconds": backoff_seconds,
-        }
+from tldw_Server_API.tests.Ingestion_Sources.test_ingestion_sources_worker import _FakeJobManager
 
 
 class _SQLitePool:
@@ -135,7 +89,7 @@ async def test_reattach_allows_next_sync_to_apply_pending_upstream_note_change(
             return _SQLitePool(db)
 
         monkeypatch.setattr(worker, "get_db_pool", _fake_get_db_pool, raising=False)
-        monkeypatch.setattr(endpoint_module, "get_db_pool", _fake_get_db_pool)
+        monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.get_db_pool", _fake_get_db_pool)
 
         first_job = _FakeJobManager()
         await worker._process_sync_job(

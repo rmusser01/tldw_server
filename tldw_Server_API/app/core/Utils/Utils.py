@@ -50,7 +50,9 @@ from loguru import logger
 
 #
 # 3rd-Party Imports
+from tldw_Server_API.app.core.exceptions import DownloadChecksumError
 from tldw_Server_API.app.core.http_client import RetryPolicy, download, fetch
+from tldw_Server_API.app.core.Utils.search_registry import get_engines_for_surface
 
 #
 #######################################################################################################################
@@ -215,23 +217,7 @@ def ensure_directory_exists(path):
 
 global_api_endpoints = ["anthropic", "cohere", "google", "groq", "openai", "huggingface", "openrouter", "deepseek", "mistral", "custom_openai_api", "custom_openai_api_2", "llama", "ollama", "ooba", "kobold", "tabby", "vllm", "aphrodite"]
 
-global_search_engines = [
-    "baidu",
-    "bing",
-    "brave",
-    "duckduckgo",
-    "exa",
-    "firecrawl",
-    "google",
-    "kagi",
-    "searx",
-    "serper",
-    "tavily",
-    "yandex",
-    "sogou",
-    "startpage",
-    "stract",
-]
+global_search_engines = list(get_engines_for_surface("global"))
 
 openai_tts_voices = ["alloy", "echo", "fable", "onyx", "nova", "shimmer"]
 
@@ -468,14 +454,10 @@ def download_file(url, dest_path, expected_checksum=None, max_retries=3, delay=5
     # Use centralized downloader with resume+retries and atomic rename
     try:
         policy = RetryPolicy(attempts=max_retries, backoff_base_ms=int(delay * 1000))
-        download(url=url, dest=dest_path, resume=True, retry=policy)
-        if expected_checksum and not verify_checksum(dest_path, expected_checksum):
-            try:
-                if os.path.exists(dest_path):
-                    os.remove(dest_path)
-            except OSError as cleanup_error:
-                logging.exception(f"Failed to remove file after checksum mismatch: {cleanup_error}")
-            raise ValueError("Downloaded file's checksum does not match the expected checksum")
+        try:
+            download(url=url, dest=dest_path, resume=True, retry=policy, checksum=expected_checksum)
+        except DownloadChecksumError as exc:
+            raise ValueError("Downloaded file's checksum does not match the expected checksum") from exc
         logging.info("Download complete and verified!")
         return dest_path
     except Exception as e:
@@ -535,21 +517,40 @@ def safe_read_file(file_path):
         logging.warning(f"File is empty: {file_path}")
         return ""
 
-    # Use chardet to detect the encoding
-    detected = chardet.detect(raw_data)
-    if detected['encoding'] is not None:
-        encodings.insert(0, detected['encoding'])
-        logging.info(f"Detected encoding: {detected['encoding']}")
+    def _printable_ratio(sample: str) -> float:
+        # Sampled on a bounded prefix (was a per-character Python loop over
+        # the whole document, re-run per encoding attempt).
+        sample = sample[:8192]
+        if not sample:
+            return 0.0
+        return sum(c.isprintable() or c in "\n\r\t" for c in sample) / len(sample)
+
+    # Fast path: utf-8 (or utf-8-sig when a BOM is present) with a clean prefix
+    # short-circuits detection entirely.
+    fast_encoding = "utf-8-sig" if raw_data.startswith(b"\xef\xbb\xbf") else "utf-8"
+    try:
+        decoded_content = raw_data.decode(fast_encoding)
+        if decoded_content and _printable_ratio(decoded_content) > 0.90:
+            return decoded_content
+    except UnicodeDecodeError:
+        pass
+
+    # Detection on a bounded prefix only (chardet scans everything given;
+    # 64KB is ample for encoding detection).
+    detected = chardet.detect(raw_data[:65536])
+    detected_enc = detected.get('encoding') if isinstance(detected, dict) else None
+    if detected_enc is not None:
+        encodings = [detected_enc] + [e for e in encodings if e.lower() != detected_enc.lower()]
+        logging.info(f"Detected encoding: {detected_enc}")
 
     for encoding in encodings:
         logging.info(f"Trying encoding: {encoding}")
         try:
             decoded_content = raw_data.decode(encoding)
-            # Check if the content is mostly printable
             if not decoded_content:
                 logging.info(f"Decoded content empty with encoding {encoding}, trying next")
                 continue
-            if sum(c.isprintable() for c in decoded_content) / len(decoded_content) > 0.90:
+            if _printable_ratio(decoded_content) > 0.90:
                 logging.info(f"Successfully decoded file with encoding: {encoding}")
                 return decoded_content
         except UnicodeDecodeError:

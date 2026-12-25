@@ -9,7 +9,7 @@ import {
 import React from "react"
 import { act, cleanup, renderHook } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { Storage as PlasmoStorage } from "@plasmohq/storage"
+import { Storage as PlasmoStorage } from "../../../../../../../tldw-frontend/extension/shims/plasmo-storage"
 import { useStoreMessageOption } from "@/store/option"
 import {
   conversationDraftKey,
@@ -256,7 +256,7 @@ const mount = (
     },
     { initialProps: { surface } }
   )
-const fresh = (id: string, temporary = false): ChatDraftAddress => ({
+const fresh = (id: string, temporary = false): Extract<ChatDraftAddress, { kind: "fresh" }> => ({
   kind: "fresh",
   id,
   temporary,
@@ -874,6 +874,29 @@ describe("retained fresh composer recovery", () => {
       view.result.current.restorePromptAssistAttempt(attempt)
     })
     expect(view.result.current.form.values.message).toBe("FAST FAILED TEXT")
+  })
+
+  it.each([
+    ["side panel", deployedAfterSend],
+    ["WebUI", deployedWebAfterSend]
+  ] as const)("checks the request source when %s commits draft restoration", async (_, afterSend) => {
+    const view = mount()
+    await settle()
+    act(() => view.result.current.setMessageValue("OWNED FAILED TEXT"))
+    let attempt!: number
+    act(() => { attempt = view.result.current.beginPromptAssistReset() })
+    await settle()
+
+    let current = true
+    act(() => {
+      afterSend(attempt, view.result.current)({
+        status: "failed", errorMessage: "Scope changed", restoreDraft: true,
+        restoreDraftIsCurrent: () => current
+      })
+      current = false
+    })
+
+    expect(view.result.current.form.values.message).toBe("")
   })
 
   it("restores original text after its one accepted first-ID bind", async () => {

@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from tldw_Server_API.app.core.Character_Chat.character_rate_limiter import CharacterRateLimiter
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError, InputError
 
 pytestmark = pytest.mark.integration
 
@@ -43,8 +43,8 @@ def _add_conversation(db, *, owner="1", character_id=None, workspace=None, delet
 def scoped_conversations(quota_db):
     first = quota_db.add_character_card({"name": "Citrine"})
     second = quota_db.add_character_card({"name": "Rowan"})
-    quota_db.upsert_workspace("ws-first", "First")
-    quota_db.upsert_workspace("ws-second", "Second")
+    quota_db.workspace_store.upsert_workspace("ws-first", "First")
+    quota_db.workspace_store.upsert_workspace("ws-second", "Second")
     _add_conversation(quota_db, character_id=first)
     _add_conversation(quota_db, character_id=second)
     _add_conversation(quota_db)
@@ -102,10 +102,12 @@ def quota_client(quota_db, monkeypatch):
     from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user
     from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
     from tldw_Server_API.app.api.v1.endpoints import character_chat_sessions as endpoint
+    from tldw_Server_API.app.api.v1.endpoints import character_memory
 
     app = FastAPI()
     app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(endpoint.router, prefix="/api/v1/chats")
+    app.include_router(character_memory.router, prefix="/api/v1/characters")
     app.dependency_overrides[get_chacha_db_for_user] = lambda: quota_db
     app.dependency_overrides[get_request_user] = lambda: SimpleNamespace(id=1)
     app.dependency_overrides[endpoint.require_expected_user] = lambda: None
@@ -121,7 +123,7 @@ def quota_client(quota_db, monkeypatch):
 @pytest.mark.parametrize("with_character", [False, True], ids=["ordinary", "character"])
 def test_create_chat_uses_real_quota_and_rejects_at_limit(quota_db, quota_client, workspace, with_character):
     character = quota_db.add_character_card({"name": "Quota character", "first_message": "Hello"})
-    quota_db.upsert_workspace("ws-quota", "Quota workspace")
+    quota_db.workspace_store.upsert_workspace("ws-quota", "Quota workspace")
     _add_conversation(quota_db, character_id=character, workspace=workspace)
     _add_conversation(quota_db, character_id=character, workspace=workspace, deleted=True)
     # Neither another owner nor another scope may consume this quota.
@@ -155,3 +157,48 @@ def test_create_chat_fails_closed_when_quota_storage_fails(quota_db, quota_clien
     assert response.status_code == 503
     assert "Quota enforcement unavailable" in response.json()["detail"]
     assert quota_db.get_conversations_for_user("1") == []
+
+
+def test_second_chat_page_keeps_full_owner_and_character_totals(quota_db, quota_client):
+    """The count must not collapse to the page size or include another owner."""
+    character = quota_db.add_character_card({"name": "Wren"})
+    for _ in range(3):
+        _add_conversation(quota_db, character_id=character)
+    _add_conversation(quota_db, owner="2", character_id=character)
+    _add_conversation(quota_db, character_id=character, deleted=True)
+    _add_conversation(quota_db)
+    for filters, total in (({}, 4), ({"character_id": character}, 3), ({"character_id": character + 1}, 0)):
+        response = quota_client.get("/api/v1/chats/", params={"offset": 2, "limit": 2, **filters})
+        assert response.status_code == 200, response.text
+        page = response.json()
+        assert page["total"] == total
+        assert len(page["chats"]) == max(0, total - 2)
+
+
+def test_second_memory_page_counts_visible_entries_and_distinguishes_missing_card(quota_db, quota_client):
+    """A known character can have an empty result, a missing one returns 404."""
+    character = quota_db.add_character_card({"name": "Wren"})
+    url = f"/api/v1/characters/{character}/memories"
+    assert quota_client.get(url).json()["total"] == 0
+    assert quota_client.get(f"/api/v1/characters/{character + 1}/memories").status_code == 404
+    for i in range(3):
+        added = quota_client.post(url, json={"content": f"Memory {i}"})
+        assert added.status_code == 201, added.text
+    response = quota_client.get(url, params={"offset": 2, "limit": 2})
+    assert response.status_code == 200, response.text
+    assert response.json()["total"] == 3
+    assert len(response.json()["memories"]) == 1
+
+
+def test_appended_image_positions_start_at_zero_and_keep_saved_bytes(quota_db):
+    """Appending a second attachment must advance without overwriting position zero."""
+    conversation = _add_conversation(quota_db)
+    message = quota_db.add_message({"conversation_id": conversation, "sender": "user", "content": "Images"})
+    assert quota_db.get_message_conversation_id(message) == conversation
+    assert quota_db.get_message_conversation_id("missing") is None
+    with pytest.raises(InputError, match="not found"):
+        quota_db.append_message_image("missing", b"unused", "image/png")
+    for position, payload in enumerate((b"first", b"second")):
+        assert quota_db.append_message_image(message, payload, "image/png") == position
+    images = quota_db.get_message_images(message, strict=True)
+    assert [(image["position"], image["image_data"]) for image in images] == [(0, b"first"), (1, b"second")]

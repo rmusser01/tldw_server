@@ -5,8 +5,11 @@ from __future__ import annotations
 from typing import Annotated, Any, Callable, TypeVar
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
+from loguru import logger
 from starlette.concurrency import run_in_threadpool
 
+import tldw_Server_API.app.core.Notes_Graph.suggestion_api as _suggestion_api
+import tldw_Server_API.app.core.Sync.v2.notes_link_coordinator as _notes_link_coordinator
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
     TokenScopeGuard,
@@ -17,7 +20,8 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
 )
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import try_get_job_manager
-from tldw_Server_API.app.api.v1.endpoints.notes_graph import _normalize_note_id
+from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesRecoveryRoute, require_product_notes_admission
+from tldw_Server_API.app.api.v1.endpoints.notes_graph import _normalize_note_id, _release_worker_checkout
 from tldw_Server_API.app.api.v1.schemas.notes_graph_suggestions import (
     SuggestionCapabilitiesResponse,
     SuggestionDecisionRequest,
@@ -39,11 +43,12 @@ from tldw_Server_API.app.core.Notes_Graph.suggestion_api import (
 from tldw_Server_API.app.core.Sync.v2.notes_link_coordinator import (
     NotesLinkDatasetConflictError,
     NotesLinkSyncInactiveDatasetError,
-    resolve_notes_link_dataset_authority,
 )
 
 _SUGGESTION_ERROR_RESPONSES = {code: {"model": SuggestionHTTPErrorResponse} for code in (404, 409, 412, 422, 429, 503)}
 router = APIRouter(
+    route_class=NotesRecoveryRoute,
+    dependencies=[Depends(require_product_notes_admission)],
     tags=["notes", "notes-graph-suggestions"],
     responses=_SUGGESTION_ERROR_RESPONSES,
 )
@@ -60,6 +65,7 @@ SUGGESTION_ERROR_MESSAGES = {
     "notes_graph_provider_call_policy_unsupported": "The selected provider cannot safely generate suggestions.",
     "notes_graph_provider_disallowed": "The selected provider or model is not allowed.",
     "notes_graph_provider_not_configured": "The selected provider is not configured.",
+    "notes_graph_provider_policy_refused": "The suggestion request was refused.",
     "notes_graph_provider_retry_policy_unsupported": "The selected provider retry policy is unsupported.",
     "notes_graph_provider_unavailable": "The selected provider is unavailable.",
     "notes_graph_source_too_large": "The selected note is too large for suggestion generation.",
@@ -102,7 +108,7 @@ def _http_error(exc: SuggestionAPIError) -> HTTPException:
 
 def _dataset_key(*, owner_user_id: str, dataset_id: str | None) -> str:
     try:
-        authority = resolve_notes_link_dataset_authority(
+        authority = _notes_link_coordinator.resolve_notes_link_dataset_authority(
             user_id=owner_user_id,
             dataset_id=dataset_id,
         )
@@ -113,7 +119,7 @@ def _dataset_key(*, owner_user_id: str, dataset_id: str | None) -> str:
 
 def _api(*, user: User, db: Any, jobs: Any, dataset_id: str | None) -> Any:
     owner = str(user.id_str)
-    return build_notes_graph_suggestions_api(
+    return _suggestion_api.build_notes_graph_suggestions_api(
         note_db=db,
         owner_user_id=owner,
         dataset_id=_dataset_key(owner_user_id=owner, dataset_id=dataset_id),
@@ -133,10 +139,10 @@ async def _call_api(
         try:
             return operation(_api(user=user, db=db, jobs=jobs, dataset_id=dataset_id))
         finally:
-            release = getattr(db, "release_context_connection", None)
-            close = release if callable(release) else getattr(db, "close_connection", None)
-            if callable(close):
-                close()
+            try:
+                _release_worker_checkout(db)
+            except Exception:  # noqa: BLE001 - a failed release must not fail a finished call
+                logger.warning("Notes graph suggestion worker database release failed")
 
     return await run_in_threadpool(call)
 

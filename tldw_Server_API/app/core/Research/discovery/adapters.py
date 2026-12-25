@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from .identity import provider_source_rank
 from .models import ResearchSourceCatalogEntry
 from .router import DiscoveryProviderAdapter, DiscoveryProviderError
 
@@ -352,6 +353,17 @@ def _normalize_records(
     return [_normalize_record(record, provider=provider) for record in records]
 
 
+def _publication_date(record: Mapping[str, Any]) -> str | None:
+    """Keep provider precision, including year-only values and PubMed seasons."""
+    for key in ("published_at", "pub_date", "published_date", "publicationDate", "published", "date", "year"):
+        value = record.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        if type(value) is int and 1000 <= value <= 9999:
+            return str(value)
+    return None
+
+
 def _normalize_record(record: dict[str, Any], *, provider: str) -> dict[str, Any]:
     provider_ids = _provider_ids(record, provider=provider)
     abstract = _text(
@@ -371,9 +383,10 @@ def _normalize_record(record: dict[str, Any], *, provider: str) -> dict[str, Any
     if provider == "arxiv" and not url and arxiv_id:
         url = f"https://arxiv.org/abs/{arxiv_id}"
 
-    return {
+    normalized: dict[str, object] = {
         "title": _text(record.get("title")) or "",
         "authors": _authors(record.get("authors")),
+        "published_at": _publication_date(record),
         "abstract": abstract,
         "snippet": _text(record.get("snippet")) or abstract,
         "doi": doi,
@@ -385,6 +398,10 @@ def _normalize_record(record: dict[str, Any], *, provider: str) -> dict[str, Any
         "provider": provider,
         "provider_ids": provider_ids,
     }
+    rank = provider_source_rank(record)
+    if rank is not None:
+        normalized["source_rank"] = rank
+    return normalized
 
 
 def _provider_ids(record: dict[str, Any], *, provider: str) -> dict[str, str]:

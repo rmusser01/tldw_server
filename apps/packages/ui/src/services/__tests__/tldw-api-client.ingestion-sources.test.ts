@@ -63,7 +63,7 @@ describe("TldwApiClient ingestion sources contract", () => {
 
     expect(mocks.bgRequest).toHaveBeenCalledWith(
       expect.objectContaining({
-        path: "/api/v1/ingestion-sources/",
+        path: "/api/v1/ingestion-sources/?limit=50",
         method: "GET"
       })
     )
@@ -147,7 +147,7 @@ describe("TldwApiClient ingestion sources contract", () => {
     expect(mocks.bgRequest).toHaveBeenNthCalledWith(
       2,
       expect.objectContaining({
-        path: "/api/v1/ingestion-sources/7/items?sync_status=conflict_detached&present_in_source=true",
+        path: "/api/v1/ingestion-sources/7/items?limit=50&sync_status=conflict_detached&present_in_source=true",
         method: "GET"
       })
     )
@@ -258,7 +258,7 @@ describe("TldwApiClient ingestion sources contract", () => {
         throw new Error("redirect would cross origins and drop authorization")
       }
       expect(request).toMatchObject({
-        path: "/api/v1/ingestion-sources/"
+        path: request.method === "GET" ? "/api/v1/ingestion-sources/?limit=50" : "/api/v1/ingestion-sources/"
       })
       expect(request).not.toHaveProperty("noAuth")
       if (request.method === "GET") return []

@@ -16,6 +16,10 @@ import type { LucideIcon } from "lucide-react"
 export interface TutorialStep {
   /** CSS selector or data-testid for the target element */
   target: string
+  /** Use a precise control for questions when the tour has a broader anchor. */
+  pointTarget?: string
+  /** Location-neutral help for questions when walkthrough directions differ. */
+  pointHelp?: { key: string; fallback: string }
   /** i18n key for the step title */
   titleKey: string
   /** Fallback title if i18n key not found */
@@ -24,6 +28,8 @@ export interface TutorialStep {
   contentKey: string
   /** Fallback content if i18n key not found */
   contentFallback: string
+  /** Optional authored dialogue for the same step in an avatar-guided tour. */
+  guide?: { key: string; fallback: string }
   /** Placement of the tooltip relative to the target */
   placement?: Placement
   /** Whether to disable the beacon (pulsing dot) for this step */
@@ -70,6 +76,10 @@ export interface TutorialDefinition {
   /** Optional icon to display in the tutorial list */
   icon?: LucideIcon
   /** The steps that make up this tutorial */
+  /** Wait for the intro step's page content before offering the first-visit prompt. */
+  requireFirstTargetForPrompt?: boolean
+  /** Wait for this selector instead, when the prompt needs more than the intro step's target. */
+  promptTarget?: string
   steps: TutorialStep[]
   /** IDs of other tutorials that should be completed first (optional) */
   prerequisites?: string[]
@@ -87,6 +97,7 @@ export interface TutorialDefinition {
  * Import tutorial definitions from individual files
  */
 import { playgroundTutorials } from "./definitions/playground"
+import { chatWorkspaceTutorials } from "./definitions/chat-workspace"
 import { researchWorkspaceTutorials } from "./definitions/research-workspace"
 import { mediaTutorials } from "./definitions/media"
 import { knowledgeTutorials } from "./definitions/knowledge"
@@ -105,6 +116,8 @@ import { sttTutorials } from "./definitions/stt"
 import { watchlistsTutorials } from "./definitions/watchlists"
 import { monitoringTutorials } from "./definitions/monitoring"
 import { documentWorkspaceTutorials } from "./definitions/document-workspace"
+import { settingsTutorials } from "./definitions/settings"
+import { collectionsTutorials } from "./definitions/collections"
 
 /**
  * Central registry of all available tutorials
@@ -112,6 +125,7 @@ import { documentWorkspaceTutorials } from "./definitions/document-workspace"
 export const TUTORIAL_REGISTRY: TutorialDefinition[] = [
   ...gettingStartedTutorials,
   ...playgroundTutorials,
+  ...chatWorkspaceTutorials,
   ...researchWorkspaceTutorials,
   ...mediaTutorials,
   ...knowledgeTutorials,
@@ -128,7 +142,9 @@ export const TUTORIAL_REGISTRY: TutorialDefinition[] = [
   ...ttsTutorials,
   ...sttTutorials,
   ...watchlistsTutorials,
-  ...monitoringTutorials
+  ...monitoringTutorials,
+  ...settingsTutorials,
+  ...collectionsTutorials
 ]
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -179,6 +195,7 @@ const LEGACY_ROUTE_ALIASES: Record<string, string> = {
 }
 
 const PREFIX_ROUTE_ALIASES: Array<{ pattern: RegExp; canonical: string }> = [
+  { pattern: /^\/settings\/.+$/i, canonical: "/settings" },
   { pattern: /^\/knowledge\/thread(?:\/.*)?$/i, canonical: "/knowledge" },
   { pattern: /^\/knowledge\/shared(?:\/.*)?$/i, canonical: "/knowledge" }
 ]

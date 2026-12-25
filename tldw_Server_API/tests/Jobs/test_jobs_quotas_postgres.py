@@ -363,7 +363,7 @@ class _ConflictPruneCoordinationCursor:
     def execute(self, sql: Any, params: Any = None) -> Any:
         statement = str(sql)
         self._idempotent_insert = statement.lstrip().startswith("INSERT INTO jobs") and (
-            "ON CONFLICT (domain, queue, job_type, idempotency_key) DO NOTHING" in statement
+            "ON CONFLICT (" in statement and "DO NOTHING RETURNING *" in statement
         )
         return self._inner.execute(sql, params)
 
@@ -962,6 +962,49 @@ def test_pg_submits_per_minute_quota_precedence(monkeypatch, jobs_pg_dsn):
     jm.create_job(domain="other", queue="default", job_type="x", payload={}, owner_user_id="1")
     with pytest.raises(ValueError):
         jm.create_job(domain="other", queue="default", job_type="y", payload={}, owner_user_id="1")
+
+
+@pytest.mark.parametrize("single_update", [False, True], ids=["two-step", "single-update"])
+@pytest.mark.parametrize("same_owner", [True, False], ids=["same-owner", "different-owners"])
+def test_repeatable_read_inflight_quota_across_worker_queues(monkeypatch, jobs_pg_dsn, single_update, same_owner):
+    monkeypatch.setenv("JOBS_QUOTA_MAX_INFLIGHT", "1")
+    monkeypatch.setenv("JOBS_PG_SINGLE_UPDATE_ACQUIRE", str(single_update))
+    # Each worker reads its RLS settings before it attempts the advisory lock.
+    monkeypatch.setenv("JOBS_PG_RLS_DEBUG", "true")
+    domain = "repeatable-claim"
+    second_owner = "owner-a" if same_owner else "owner-b"
+    publisher = JobManager(backend="postgres", db_url=jobs_pg_dsn)
+    for queue, owner in [("default", "owner-a"), ("high", second_owner)]:
+        publisher.create_job(domain=domain, queue=queue, job_type="work", payload={}, owner_user_id=owner)
+
+    first_attempted = threading.Event()
+    second_attempted = threading.Event()
+
+    first_worker = _RepeatableReadJobManager(
+        db_url=jobs_pg_dsn, lock_attempted=first_attempted, other_lock_attempted=second_attempted
+    )
+    second_worker = _RepeatableReadJobManager(
+        db_url=jobs_pg_dsn, lock_attempted=second_attempted, other_lock_attempted=first_attempted
+    )
+
+    def claim(worker, queue, owner):
+        return worker.acquire_next_job(domain=domain, queue=queue, owner_user_id=owner, worker_id=queue, lease_seconds=60)
+
+    outcomes = _run_concurrent_calls(
+        [
+            lambda: claim(first_worker, "default", "owner-a"),
+            lambda: claim(second_worker, "high", second_owner),
+        ],
+        release_events=(first_attempted, second_attempted),
+    )
+    assert all(outcome == "returned" for outcome, _ in outcomes), outcomes
+    leased_ids = {row["id"] for _, row in outcomes if row is not None}
+    assert len(leased_ids) == (1 if same_owner else 2)
+    with psycopg.connect(jobs_pg_dsn) as conn:
+        active = conn.execute(
+            "SELECT id FROM jobs WHERE domain=%s AND status='processing' AND leased_until > NOW()", (domain,)
+        ).fetchall()
+    assert {row[0] for row in active} == leased_ids
 
 
 def test_pg_max_inflight_quota(monkeypatch, jobs_pg_dsn):

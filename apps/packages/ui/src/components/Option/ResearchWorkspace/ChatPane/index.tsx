@@ -1,8 +1,9 @@
 import { useResearchActorScene } from "./useResearchActorScene"
 import { projectWorkspaceRagSources } from "@/utils/workspace-rag-sources"
 import { isChatSubmitSuccess } from "@/hooks/chat/chat-action-utils"
-import { sha256Text } from "@/store/workspace-migration"
+import { saveResearchWorkspaceChatReference, sha256Text } from "@/store/workspace-migration"
 import { appendCapturedNoteProvenance } from "@/utils/knowledge-note-provenance"
+import { smoothScrollBehavior } from "@/utils/reduced-motion"
 import { loadServicePromptSnapshot } from "@/services/service-prompts"
 import {
   assertWebCaptureHeadCurrent,
@@ -10,12 +11,13 @@ import {
 } from "@/utils/research-web-capture"
 import type { ScopedRequestOptions } from "@/services/tldw/TldwApiClient"
 import React from "react"
+import { serverChatMirrorOwnerKey } from "@/db/dexie/server-chat-mirror"
 import { useTranslation } from "react-i18next"
 import {
   AlertCircle,
   FileText,
-  Send,
-  MessageSquarePlus,
+  ArrowUp,
+  Layers,
   Square,
   Trash2,
   RotateCcw,
@@ -26,8 +28,11 @@ import {
   BookOpen,
   Users,
   Briefcase,
-  WifiOff
+  WifiOff,
+  Microscope,
+  ShieldCheck
 } from "lucide-react"
+import { EvidenceDrawer, type EvidenceCitationTarget } from "../EvidenceDrawer"
 import { Modal, Tag, Tooltip, Input, Slider, Switch, Button, message } from "antd"
 import type { InputRef } from "antd"
 import { useVirtualizer } from "@tanstack/react-virtual"
@@ -51,13 +56,14 @@ import {
   isRecord,
   normalizeConfidenceScore,
   normalizeText,
-  extractStringCandidate,
   toFiniteNumber,
   toPositiveInt,
   type RetrievalDiagnostics
 } from "./retrieval-diagnostics"
+import { resolveSourceContentText } from "../source-content-text"
 import type { WorkspaceCapabilitiesResponse } from "@/services/tldw/domains/workspace-api"
 import { useMessageOption } from "@/hooks/useMessageOption"
+import { useWorkspaceChatCheckpoint } from "@/hooks/chat/useWorkspaceChatCheckpoint"
 import { useSmartScroll } from "@/hooks/useSmartScroll"
 import { ScrollToLatestButton } from "@/components/Common/ScrollToLatestButton"
 import { useMobile } from "@/hooks/useMediaQuery"
@@ -71,16 +77,18 @@ import { resolveStartupSelectedModel } from "@/utils/model-startup-selection"
 import { trackResearchWorkspaceTelemetry } from "@/utils/research-workspace-telemetry"
 import type { WorkspaceSource, WorkspaceSourceType } from "@/types/workspace"
 import type { ChatScope } from "@/types/chat-scope"
+import type { HistoryTurnRecovery } from "@/db/dexie/types"
 import {
   applyVariantToMessage,
   normalizeMessageVariants
 } from "@/utils/message-variants"
 import { buildConversationShareUrl } from "@/components/Layouts/chat-share-links"
 import { PlaygroundMessage } from "@/components/Common/Playground/Message"
-import { Link, useNavigate } from "react-router-dom"
+import { HistorySelectionReview } from "@/components/Common/Playground/HistorySelectionReview"
+import { useLocation, useNavigate } from "react-router-dom"
+import { SafeRouterLink as Link } from "../SafeRouterLink"
 import { EmptyState } from "@/components/ui/feedback/EmptyState"
 import { ChatModelSelectorDropdown } from "@/components/Option/Playground/ChatModelSelectorDropdown"
-import { buildChatLorebookDebugPath } from "@/routes/route-paths"
 import {
   WORKSPACE_SOURCE_DRAG_TYPE,
   parseWorkspaceSourceDragPayload
@@ -94,10 +102,7 @@ import {
   scheduleWorkspaceUndoAction,
   undoWorkspaceAction
 } from "../undo-manager"
-import {
-  getWorkspaceChatNoSourcesHint,
-  getWorkspaceChatSourcesExplainer
-} from "../source-location-copy"
+import { getWorkspaceChatSourcesExplainer } from "../source-location-copy"
 import { getWorkspaceChatSearchMessageId } from "../workspace-global-search"
 import { WorkspaceCapabilityRemediation } from "../WorkspaceCapabilityRemediation"
 import {
@@ -143,12 +148,6 @@ type ChatModePreference = "normal" | "rag"
 type ChatResponseStyle = "balanced" | "explain" | "source_first"
 type ChatResponseLength = "standard" | "brief" | "detailed"
 type ChatPaneContentWidthMode = "comfortable" | "expanded" | "full"
-type LorebookActivityTurn = {
-  turnNumber: number
-  assistantPreview: string
-  entryCount: number
-}
-
 const CHAT_RESPONSE_STYLE_OPTIONS: Array<{
   value: ChatResponseStyle
   label: string
@@ -183,9 +182,6 @@ const WORKSPACE_TASK_TEXT_PREVIEW_LIMIT = 600
 const RETRY_BURST_WINDOW_MS = 30_000
 const RETRY_BURST_THRESHOLD = 3
 const DUPLICATE_SUBMISSION_WINDOW_MS = 12_000
-const LOREBOOK_DEBUG_ENTRYPOINT_HREF = buildChatLorebookDebugPath({
-  from: "research-workspace"
-})
 const EMPTY_STRING_ARRAY: string[] = []
 type ChatComposerModel = Awaited<ReturnType<typeof fetchChatModels>>[number]
 type SourceFolderSelectionRecord = {
@@ -348,32 +344,6 @@ const getSourceTagColor = (
   return "blue"
 }
 
-const extractSourceFullText = (detail: unknown): string => {
-  if (!isRecord(detail)) return ""
-  const content = isRecord(detail.content) ? detail.content : null
-  const processing = isRecord(detail.processing) ? detail.processing : null
-
-  const candidates: unknown[] = [
-    content?.text,
-    content?.content,
-    content?.full_text,
-    content?.transcript,
-    content?.raw_text,
-    processing?.analysis,
-    processing?.transcript,
-    processing?.text
-  ]
-
-  for (const candidate of candidates) {
-    const normalized = extractStringCandidate(candidate)
-    if (normalized.length > 0) {
-      return normalized
-    }
-  }
-
-  return ""
-}
-
 const findSourceIdFromCitation = (
   citation: unknown,
   sources: WorkspaceSource[]
@@ -382,8 +352,7 @@ const findSourceIdFromCitation = (
 
   const citationMediaId = extractCitationMediaId(citation)
   if (citationMediaId !== null) {
-    const byMediaId = sources.find((source) => source.mediaId === citationMediaId)
-    if (byMediaId) return byMediaId.id
+    return sources.find((source) => source.mediaId === citationMediaId)?.id ?? null
   }
 
   const metadata = isRecord(citation.metadata) ? citation.metadata : null
@@ -436,42 +405,11 @@ const findSourceIdFromCitation = (
  * ChatContextIndicator - Shows sources as horizontally scrollable tags
  */
 const ChatContextIndicator: React.FC<{
-  statusGuardrailsEnabled?: boolean
-}> = ({ statusGuardrailsEnabled = true }) => {
+  selectedSources: WorkspaceSource[]
+  statusGuardrailsEnabled: boolean
+}> = ({ selectedSources, statusGuardrailsEnabled }) => {
   const { t } = useTranslation(["playground"])
-  const selectedSourceIds = useWorkspaceStore((s) => s.selectedSourceIds)
-  const selectedSourceFolderIds =
-    useWorkspaceStore((s) => s.selectedSourceFolderIds) ?? EMPTY_STRING_ARRAY
-  const selectedSources = useSelectedSourceScopeSources()
   const [showAllSources, setShowAllSources] = React.useState(false)
-  const selectedSourceScopeSignature = React.useMemo(
-    () => selectedSources.map((source) => source.id).join(","),
-    [selectedSources]
-  )
-  const queryableSourceCount = React.useMemo(
-    () =>
-      selectedSources.filter((source) =>
-        isQueryableWorkspaceSource(source, statusGuardrailsEnabled)
-      ).length,
-    [selectedSources, statusGuardrailsEnabled]
-  )
-  const nonQueryableSourceCount = selectedSources.length - queryableSourceCount
-  const partialScopeHint =
-    queryableSourceCount === 1 && nonQueryableSourceCount === 1
-      ? t(
-          "playground:chat.partialQueryableSourcesHintOneOne",
-          "Answers will use 1 queryable source; 1 selected source is still processing or failed."
-        )
-      : t(
-          "playground:chat.partialQueryableSourcesHintCount",
-          "Answers will use {{queryableSourceCount}} queryable source(s); {{nonQueryableSourceCount}} selected source(s) are still processing or failed.",
-          { queryableSourceCount, nonQueryableSourceCount }
-        )
-
-  React.useEffect(() => {
-    setShowAllSources(false)
-  }, [selectedSourceFolderIds, selectedSourceIds, selectedSourceScopeSignature])
-
   if (selectedSources.length === 0) return null
 
   const hiddenSourceCount = Math.max(
@@ -483,7 +421,7 @@ const ChatContextIndicator: React.FC<{
     : selectedSources.slice(0, VISIBLE_SOURCE_TAG_COUNT)
 
   return (
-    <div className="shrink-0 border-b border-border bg-surface px-4 py-2">
+    <div className="min-w-0">
       <div className="flex items-center gap-2">
         <span className="shrink-0 text-xs font-medium text-text-muted">
           <FileText className="mr-1 inline h-3 w-3" />
@@ -529,19 +467,6 @@ const ChatContextIndicator: React.FC<{
           )}
         </div>
       </div>
-      <p className="mt-1 text-xs text-text-muted">
-        {queryableSourceCount === 0
-          ? t(
-              "playground:chat.selectedSourcesNotQueryableHint",
-              "Selected sources are not queryable yet; grounded answers will be available after processing."
-            )
-          : nonQueryableSourceCount > 0
-            ? partialScopeHint
-            : t(
-                "playground:chat.ragModeHint",
-                "Answers will be grounded in your selected sources"
-              )}
-      </p>
     </div>
   )
 }
@@ -551,20 +476,24 @@ const RetrievalDiagnosticsPanel: React.FC<{
 }> = ({ diagnostics }) => {
   const { t } = useTranslation(["playground"])
   const tokenCostTelemetryTrackedRef = React.useRef(false)
+  const hasFaithfulnessVerification = diagnostics.faithfulnessScore !== null
+  const displayLevel = hasFaithfulnessVerification
+    ? diagnostics.confidenceLevel
+    : diagnostics.retrievalMatchLevel ?? "unknown"
   const confidenceStyles =
-    diagnostics.confidenceLevel === "high"
+    displayLevel === "high"
       ? "text-success"
-      : diagnostics.confidenceLevel === "medium"
+      : displayLevel === "medium"
         ? "text-warn"
-        : diagnostics.confidenceLevel === "low"
+        : displayLevel === "low"
           ? "text-error"
           : "text-text-muted"
   const confidenceText =
-    diagnostics.confidenceLevel === "high"
+    displayLevel === "high"
       ? t("playground:chat.confidenceHigh", "High")
-      : diagnostics.confidenceLevel === "medium"
+      : displayLevel === "medium"
         ? t("playground:chat.confidenceMedium", "Medium")
-        : diagnostics.confidenceLevel === "low"
+        : displayLevel === "low"
           ? t("playground:chat.confidenceLow", "Low")
           : t("playground:chat.confidenceUnknown", "Unknown")
   const displayedSources = diagnostics.sourceLabels.slice(0, 3)
@@ -658,10 +587,21 @@ const RetrievalDiagnosticsPanel: React.FC<{
             </span>
           </p>
         )}
-        <p>
-          {t("playground:chat.retrievalConfidence", "Confidence")}:{" "}
-          <span className={`font-medium ${confidenceStyles}`}>{confidenceText}</span>
-        </p>
+        {hasFaithfulnessVerification ? (
+          <p>
+            {t("playground:chat.retrievalFaithfulnessLevel", "Claim faithfulness")}:{" "}
+            <span className={`font-medium ${confidenceStyles}`}>{confidenceText}</span>
+          </p>
+        ) : (
+          <p>
+            {t("playground:chat.retrievalMatchLabel", "Retrieval match")}:{" "}
+            <span className={`font-medium ${confidenceStyles}`}>{confidenceText}</span>
+            <span className="text-text-subtle">
+              {" · "}
+              {t("playground:chat.claimCheckNotRun", "Claim check: Not run")}
+            </span>
+          </p>
+        )}
       </div>
     </details>
   )
@@ -677,22 +617,20 @@ const TEMPLATE_ICONS: Record<string, React.ElementType> = {
 }
 
 const WorkspaceChatEmpty: React.FC<{
+  usesSelectedSources: boolean
   hasSelectedSources: boolean
-  sourceCount: number
   totalSourceCount: number
   selectedSourceTypes: WorkspaceSourceType[]
   isMobile: boolean
-  layoutMode?: ChatPaneContentWidthMode
-  onExamplePromptSelect?: (prompt: string) => void
-  onAddSource?: () => void
-  onCreateFromTemplate?: (template: WorkspaceTemplatePreset) => void
+  onExamplePromptSelect: (prompt: string) => void
+  onAddSource: () => void
+  onCreateFromTemplate: (template: WorkspaceTemplatePreset) => void
 }> = ({
+  usesSelectedSources,
   hasSelectedSources,
-  sourceCount,
   totalSourceCount,
   selectedSourceTypes,
   isMobile,
-  layoutMode = "comfortable",
   onExamplePromptSelect,
   onAddSource,
   onCreateFromTemplate
@@ -702,11 +640,10 @@ const WorkspaceChatEmpty: React.FC<{
     () => new Set(selectedSourceTypes),
     [selectedSourceTypes]
   )
-  const hasPromptActions = typeof onExamplePromptSelect === "function"
-  const emptyStateMaxWidthClass = "max-w-none"
+  const isEmptyNotebook = totalSourceCount === 0 && !hasSelectedSources
 
   const examples = React.useMemo(() => {
-    if (!hasSelectedSources) {
+    if (!usesSelectedSources) {
       return [
         t(
           "playground:chat.exampleGeneral1",
@@ -768,85 +705,65 @@ const WorkspaceChatEmpty: React.FC<{
     ]
 
     return [...new Set([...adaptiveExamples, ...fallbackExamples])].slice(0, 3)
-  }, [hasSelectedSources, sourceTypeSet, t])
+  }, [usesSelectedSources, sourceTypeSet, t])
+
+  const promptButton = (example: string, index: number) => (
+    <button
+      key={example}
+      type="button"
+      data-testid={`workspace-chat-empty-prompt-chip-${index}`}
+      onClick={() => onExamplePromptSelect(example)}
+      className="block rounded-md bg-surface2 px-3 py-2 text-left text-xs font-medium text-text hover:bg-primary/10 hover:text-primary"
+    >
+      {example}
+    </button>
+  )
 
   return (
-    <div className={`mx-auto w-full ${emptyStateMaxWidthClass} px-4 pb-2 pt-3`}>
-      <EmptyState
-        className="max-w-none"
-        icon={MessageSquarePlus}
-        title={t("playground:chat.emptyTitle", "Start your research")}
-        description={
-          <div className="space-y-1">
-            <p className="text-xs font-medium text-text-muted">
-              {t("playground:chat.emptyTagline", "Your research assistant — grounded in your sources")}
-            </p>
-            <p className="text-xs text-text-subtle">
-              {hasSelectedSources
-                ? t(
-                    "playground:chat.emptyWithSources",
-                    "Ask questions about your {{count}} selected source(s)",
-                    { count: sourceCount }
-                  )
-                : t(
-                    "playground:chat.emptyNoSources",
-                    getWorkspaceChatNoSourcesHint(isMobile)
-                  )}
-            </p>
-          </div>
-        }
-        size="lg"
-        variant="card"
-        examples={examples.map((example, index) => (
-          <button
-            key={example}
-            type="button"
-            data-testid={`workspace-chat-empty-prompt-chip-${index}`}
-            onClick={() => {
-              if (typeof onExamplePromptSelect !== "function") return
-              onExamplePromptSelect(example)
-            }}
-            disabled={!hasPromptActions}
-            className="w-full rounded-md border border-border/70 bg-surface2/70 px-2 py-1 text-left text-xs text-text-muted transition hover:border-primary/40 hover:bg-primary/5 hover:text-text disabled:cursor-default disabled:opacity-80"
-          >
-            {example}
-          </button>
-        ))}
-      />
-
-      <p className="mt-3 text-center text-[11px] text-text-subtle">
-        {t("playground:chat.knowledgeHint", "Quick document search?")}{" "}
-        <Link to="/knowledge" className="text-primary/70 hover:text-primary transition-colors">
-          {t("playground:chat.knowledgeHintLink", "Try Knowledge QA \u2192")}
-        </Link>
-      </p>
-
-      {totalSourceCount === 0 && (
-        <div className="mt-4 space-y-3" data-testid="workspace-chat-empty-guidance">
-          <p className="text-center text-xs text-text-muted" data-testid="workspace-chat-sources-explainer">
-            {t(
-              "playground:chat.sourcesExplainer",
-              getWorkspaceChatSourcesExplainer(isMobile)
-            )}
-          </p>
-          {onAddSource && (
-            <button
-              type="button"
-              data-testid="workspace-chat-add-source-button"
-              onClick={onAddSource}
-              className="mx-auto flex items-center gap-1.5 rounded-md border border-primary/40 bg-primary/10 px-3 py-1.5 text-xs font-medium text-primary transition hover:bg-primary/20"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              {t("playground:chat.addSourceCta", "Add sources to get started")}
-            </button>
+    <EmptyState
+      variant="inline"
+      className="mx-0 max-w-lg px-1 text-left"
+      title={
+        isEmptyNotebook
+          ? t("playground:chat.emptyTitle", "Start your research")
+          : t("playground:chat.emptyQuestionTitle", "What would you like to find out?")
+      }
+      description={
+        isEmptyNotebook
+          ? t("playground:chat.emptyNotebookHint", "Add a source for grounded answers, or start with a general question.")
+          : usesSelectedSources
+            ? t("playground:chat.emptySelectedHint", "Ask a question about the selected sources.")
+            : hasSelectedSources
+              ? t("playground:chat.emptyGeneralHint", "Ask a general question.")
+              : t("playground:chat.emptyUnselectedHint", "Select a source for grounded answers, or start with a general question.")
+      }
+    >
+      {isEmptyNotebook ? (
+        <button
+          type="button"
+          data-testid="workspace-chat-add-source-button"
+          onClick={onAddSource}
+          className="inline-flex items-center gap-1.5 rounded-md bg-primary/10 px-3 py-2 text-sm font-medium text-primary hover:bg-primary/20"
+        >
+          <Plus className="h-4 w-4" />
+          {t("playground:chat.addFirstSource", "Add your first source")}
+        </button>
+      ) : promptButton(examples[0], 0)}
+      <details className="text-xs text-text-muted" data-testid="workspace-chat-empty-guidance">
+        <summary className="w-fit cursor-pointer rounded py-1">
+          {t("playground:chat.moreWaysToStart", "More ways to start")}
+        </summary>
+        <div className="mt-2 space-y-2">
+          {examples.map((example, index) =>
+            isEmptyNotebook || index > 0 ? promptButton(example, index) : null
           )}
-
-          {onCreateFromTemplate && (
-            <div className="space-y-1.5">
-              <p className="text-center text-[11px] text-text-subtle">
-                {t("playground:chat.templateHint", "Or start from a template")}
+          {isEmptyNotebook && (
+            <>
+              <p data-testid="workspace-chat-sources-explainer">
+                {t("playground:chat.sourcesExplainer", getWorkspaceChatSourcesExplainer(isMobile))}
               </p>
-              <div className={`grid gap-2 ${isMobile ? "grid-cols-1" : "grid-cols-3"}`}>
+              <p>{t("playground:chat.templateHint", "Or start from a template")}</p>
+              <div className="flex flex-wrap gap-2">
                 {WORKSPACE_TEMPLATE_PRESETS.map((template) => {
                   const Icon = TEMPLATE_ICONS[template.id] || FileText
                   return (
@@ -855,26 +772,34 @@ const WorkspaceChatEmpty: React.FC<{
                       type="button"
                       data-testid={`workspace-template-card-${template.id}`}
                       onClick={() => onCreateFromTemplate(template)}
-                      className="flex items-center gap-2 rounded-lg border border-border/70 bg-surface2/50 px-3 py-2 text-left text-xs transition hover:border-primary/40 hover:bg-primary/5"
+                      className="inline-flex items-center gap-1.5 rounded-md border border-border px-2 py-1.5 text-text hover:bg-surface2"
                     >
-                      <Icon className="h-4 w-4 shrink-0 text-primary/70" />
-                      <span className="text-text">{template.label}</span>
+                      <Icon className="h-3.5 w-3.5" />
+                      {template.label}
                     </button>
                   )
                 })}
               </div>
-            </div>
+            </>
           )}
+          <Link to="/knowledge" className="inline-block rounded py-1 text-primary hover:underline">
+            {t("playground:chat.knowledgeHintLink", "Try Knowledge QA →")}
+          </Link>
         </div>
-      )}
-    </div>
+      </details>
+    </EmptyState>
   )
+}
+
+type WorkspaceComposer = {
+  getDraft: () => string
+  seed: (prompt: string) => void
 }
 
 /**
  * SimpleChatInput - A simple chat input component with slash command autocomplete (UX-006)
  */
-const SimpleChatInput: React.FC<{
+const SimpleChatInput = React.forwardRef<WorkspaceComposer, {
   onSubmit: (message: string) => unknown | Promise<unknown>
   onStop: () => void
   isLoading: boolean
@@ -885,12 +810,14 @@ const SimpleChatInput: React.FC<{
   isSendBlocked?: boolean
   sendBlockedMessage?: string | null
   sendBlockedAriaLabel?: string | null
+  composerTools: React.ReactNode
+  modelRecovery: React.ReactNode
   placeholder?: string
-  seededValue?: string | null
-  onSeedConsumed?: () => void
-  onDraftChange?: (value: string) => void
+  onDraftChange?: (value: string, origin?: "edit" | "submit") => void
+  getSubmitLease?: () => () => boolean
+  draft?: string
   slashCommands?: Array<{ name: string; description: string }>
-}> = ({
+}>(function SimpleChatInput({
   onSubmit,
   onStop,
   isLoading,
@@ -901,35 +828,40 @@ const SimpleChatInput: React.FC<{
   isSendBlocked = false,
   sendBlockedMessage,
   sendBlockedAriaLabel,
+  composerTools,
+  modelRecovery,
   placeholder,
-  seededValue,
-  onSeedConsumed,
   onDraftChange,
+  getSubmitLease,
+  draft,
   slashCommands = []
-}) => {
+}, ref) {
   const { t } = useTranslation(["playground", "common"])
-  const [value, setValue] = React.useState("")
+  const [localValue, setValue] = React.useState("")
+  const value = draft ?? localValue
   const [showSlashMenu, setShowSlashMenu] = React.useState(false)
   const [slashMenuIndex, setSlashMenuIndex] = React.useState(0)
   const inputRef = React.useRef<InputRef>(null)
   const valueRef = React.useRef("")
+  React.useLayoutEffect(() => {
+    valueRef.current = value
+  })
   const updateValue = React.useCallback(
-    (nextValue: string) => {
+    (nextValue: string, origin: "edit" | "submit" = "edit") => {
       valueRef.current = nextValue
       setValue(nextValue)
-      onDraftChange?.(nextValue)
+      onDraftChange?.(nextValue, origin)
     },
     [onDraftChange]
   )
 
-  React.useEffect(() => {
-    if (typeof seededValue !== "string") return
-    updateValue(seededValue)
-    window.setTimeout(() => {
+  React.useImperativeHandle(ref, () => ({
+    getDraft: () => valueRef.current,
+    seed: (prompt: string) => {
+      updateValue(prompt)
       inputRef.current?.focus({ cursor: "end" })
-    }, 0)
-    onSeedConsumed?.()
-  }, [onSeedConsumed, seededValue, updateValue])
+    }
+  }), [updateValue])
 
   // Slash command filtering
   const filteredSlashCommands = React.useMemo(() => {
@@ -971,16 +903,18 @@ const SimpleChatInput: React.FC<{
     ) {
       return
     }
-    updateValue("")
+    const isCurrent = getSubmitLease?.() ?? (() => true)
+    if (!isCurrent()) return
+    updateValue("", "submit")
     setShowSlashMenu(false)
     try {
       const result = await onSubmit(trimmed)
-      if (!shouldClearSubmittedDraft(result) && valueRef.current === "") {
-        updateValue(submittedValue)
+      if (isCurrent() && !shouldClearSubmittedDraft(result) && valueRef.current === "") {
+        updateValue(submittedValue, "submit")
       }
     } catch (error) {
-      if (valueRef.current === "") {
-        updateValue(submittedValue)
+      if (isCurrent() && valueRef.current === "") {
+        updateValue(submittedValue, "submit")
       }
       throw error
     }
@@ -1024,9 +958,9 @@ const SimpleChatInput: React.FC<{
   }
 
   return (
-    <div className="rounded-lg border border-border/70 bg-surface/90 p-1.5 shadow-sm">
+    <div className="rounded-xl border border-border bg-surface p-2 focus-within:border-primary">
       {isChatUnavailable && (
-        <div className="px-3 py-2 text-xs text-warning bg-warning/10 border-b border-warning/20 flex items-center gap-2 rounded-t-md">
+        <div className="px-3 py-2 text-xs text-warning bg-warning/10 border-b border-warning/20 flex flex-wrap items-center gap-2 rounded-t-md">
           <WifiOff className="h-3.5 w-3.5 shrink-0" />
           <span>
             {chatUnavailableMessage ||
@@ -1035,15 +969,17 @@ const SimpleChatInput: React.FC<{
                 "Can't reach the server. Check your connection or server status."
               )}
           </span>
+          {modelRecovery}
         </div>
       )}
       {!isChatUnavailable && isSendBlocked && sendBlockedMessage && (
-        <div className="px-3 py-2 text-xs text-warning bg-warning/10 border-b border-warning/20 flex items-center gap-2 rounded-t-md">
+        <div className="px-3 py-2 text-xs text-warning bg-warning/10 border-b border-warning/20 flex flex-wrap items-center gap-2 rounded-t-md">
           <AlertCircle className="h-3.5 w-3.5 shrink-0" />
           <span>{sendBlockedMessage}</span>
+          {modelRecovery}
         </div>
       )}
-      <form onSubmit={handleSubmit} className="flex items-end gap-1.5">
+      <form onSubmit={handleSubmit} className="space-y-1">
         <div className="relative flex-1">
           {/* Slash command autocomplete dropdown (UX-006) */}
           {showSlashMenu && filteredSlashCommands.length > 0 && (
@@ -1092,69 +1028,66 @@ const SimpleChatInput: React.FC<{
             }
             autoSize={{ minRows: 1, maxRows: 6 }}
             disabled={isLoading || isPreparingContext || isChatUnavailable}
-            className="pr-10 text-sm"
+            variant="borderless"
+            className="text-sm !text-text placeholder:!text-text-muted"
           />
         </div>
-        {isLoading ? (
-          <button
-            type="button"
-            onClick={onStop}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-error text-white transition hover:bg-error/90"
-            aria-label={t("common:stop", "Stop")}
-            title={t("common:stop", "Stop") as string}
-          >
-            <Square className="h-4 w-4 fill-current" />
-          </button>
-        ) : (
-          <button
-            type="submit"
-            disabled={
-              !value.trim() ||
-              isPreparingContext ||
-              isChatUnavailable ||
-              isSendBlocked
-            }
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary text-white transition hover:bg-primaryStrong disabled:cursor-not-allowed disabled:opacity-50"
-            aria-label={
-              isChatUnavailable
-                ? isChatUnavailableReason === "capability"
-                  ? t("playground:chat.chatUnavailable", "Chat unavailable")
-                  : t("playground:chat.serverDisconnected", "Server disconnected")
-                : isPreparingContext
-                ? t(
-                    "playground:chat.preparingSourceContext",
-                    "Preparing source context"
-                  )
-                : isSendBlocked
-                ? sendBlockedAriaLabel || sendBlockedMessage || t("common:send", "Send")
-                : t("common:send", "Send")
-            }
-          >
-            {isPreparingContext ? (
-              <Loader2 className="h-5 w-5 animate-spin" />
-            ) : (
-              <Send className="h-5 w-5" />
-            )}
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {composerTools}
+          {isLoading ? (
+            <button
+              type="button"
+              onClick={onStop}
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 bg-error text-white transition hover:bg-error/90"
+              aria-label={t("common:stop", "Stop")}
+              title={t("common:stop", "Stop") as string}
+            >
+              <Square className="h-4 w-4 fill-current" />
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={
+                !value.trim() ||
+                isPreparingContext ||
+                isChatUnavailable ||
+                isSendBlocked
+              }
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 bg-primary text-white transition hover:bg-primaryStrong disabled:cursor-not-allowed disabled:opacity-50"
+              aria-label={
+                isChatUnavailable
+                  ? isChatUnavailableReason === "capability"
+                    ? t("playground:chat.chatUnavailable", "Chat unavailable")
+                    : t("playground:chat.serverDisconnected", "Server disconnected")
+                  : isPreparingContext
+                  ? t(
+                      "playground:chat.preparingSourceContext",
+                      "Preparing source context"
+                    )
+                  : isSendBlocked
+                  ? sendBlockedAriaLabel || sendBlockedMessage || t("common:send", "Send")
+                  : t("common:send", "Send")
+              }
+            >
+              {isPreparingContext ? (
+                <Loader2 className="h-5 w-5 animate-spin" />
+              ) : (
+                <ArrowUp className="h-5 w-5" />
+              )}
+            </button>
+          )}
+        </div>
       </form>
-      <p className="mt-1 px-0.5 text-[11px] text-text-muted">
-        {t(
-          "playground:chat.inputKeyboardHint",
-          "Enter or Cmd/Ctrl+Enter to send, Shift+Enter for new line"
-        )}
-      </p>
     </div>
   )
-}
+})
 
 // Generate a stable conversation instance ID for the workspace
 const WORKSPACE_CONVERSATION_ID = "research-workspace-conversation"
-const WORKSPACE_DISCUSS_EVENT = "research-workspace:discuss-artifact"
 const WORKSPACE_SOURCE_CONTEXT_WARNING_KEY =
   "research-workspace:source-context-warning"
 
-type WorkspaceDiscussArtifactDetail = {
+export type WorkspaceDiscussArtifactDetail = {
   artifactId: string
   artifactType: string
   title: string
@@ -1165,7 +1098,29 @@ type TemporarySourceScope = {
   sourceId: string
   sourceTitle: string
   previousSelectedSourceIds: string[]
+  previousSelectedSourceFolderIds: string[]
   previousPreferredChatMode: ChatModePreference | null
+}
+
+type WorkspaceGroundingMode = "fast" | "strict"
+
+type InlineClaimCheckResult = {
+  status: "verifying" | "done" | "error"
+  supported: number
+  refuted: number
+  unverified: number
+  claims: Array<{ text: string; status: string; rationale?: string }>
+  error?: string
+}
+
+const GROUNDING_MODE_STORAGE_PREFIX = "tldw:research-workspace:grounding-mode:v1:"
+
+const resolveDefaultGroundingMode = (
+  workspaceName: string | null | undefined,
+  workspaceTag: string | null | undefined
+): WorkspaceGroundingMode => {
+  const combined = `${workspaceName || ""} ${workspaceTag || ""}`
+  return /literature[\s_-]?review/i.test(combined) ? "strict" : "fast"
 }
 
 const buildCapturedMessageTitle = (
@@ -1193,17 +1148,22 @@ interface ChatPaneProps {
   researchWorkspaceCapabilitiesStale?: boolean
   onRefreshResearchWorkspaceCapabilities?: () => Promise<ResearchWorkspaceCapabilitiesResponse>
   onStartWorkspaceTask?: (prefill: WorkspaceAgentTaskPrefill) => void
+  onOpenCitationSource?: (sourceId: string, excerpt?: string) => void
+  discussion?: WorkspaceDiscussArtifactDetail | null
+  onDiscussionConsumed?: () => void
 }
 
 export const ChatPane: React.FC<ChatPaneProps> = ({
   provenanceEnabled = true,
   statusGuardrailsEnabled = true,
-  contentWidthMode = "comfortable",
   researchWorkspaceCapabilities,
   workspaceCapabilities = null,
   researchWorkspaceCapabilitiesStale = false,
   onRefreshResearchWorkspaceCapabilities,
-  onStartWorkspaceTask
+  onStartWorkspaceTask,
+  onOpenCitationSource,
+  discussion,
+  onDiscussionConsumed
 }) => {
   const { t } = useTranslation(["playground", "common"])
   const translate = React.useCallback(
@@ -1221,6 +1181,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   )
   const isMobile = useMobile()
   const navigate = useNavigate()
+  const location = useLocation()
   const [messageApi, messageContextHolder] = message.useMessage()
 
   // Workspace store
@@ -1232,7 +1193,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const focusSourceById = useWorkspaceStore((s) => s.focusSourceById)
   const focusSourceByMediaId = useWorkspaceStore((s) => s.focusSourceByMediaId)
   const captureToCurrentNote = useWorkspaceStore((s) => s.captureToCurrentNote)
+  const notesCaptureReadOnly = useWorkspaceStore((s) =>
+    Boolean(s.serverWorkspace || s.currentNote?.serverWorkspaceId)
+  )
   const workspaceId = useWorkspaceStore((s) => s.workspaceId)
+  const storeHydrated = useWorkspaceStore((s) => s.storeHydrated)
   const workspaceChatReferenceId = useWorkspaceStore(
     (s) => s.workspaceChatReferenceId
   )
@@ -1245,6 +1210,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const createNewWorkspace = useWorkspaceStore((s) => s.createNewWorkspace)
   const setCurrentNote = useWorkspaceStore((s) => s.setCurrentNote)
   const switchWorkspace = useWorkspaceStore((s) => s.switchWorkspace)
+  const saveWorkspaceChatSession = useWorkspaceStore((s) => s.saveWorkspaceChatSession)
+  const getWorkspaceChatSession = useWorkspaceStore((s) => s.getWorkspaceChatSession)
 
   // Model settings for model badge (UX-009)
   const chatScope = React.useMemo<ChatScope | undefined>(
@@ -1261,6 +1228,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const { capturePrivateScene, captureChatReferenceOwner } = useResearchActorScene(workspaceId, workspaceChatReferenceId)
 
   // Message option hook
+  const chat = useMessageOption({
+    scope: chatScope,
+    hydrateServerChat: Boolean(workspaceId),
+    capturePrivateScene
+  })
   const {
     selectedModel,
     setSelectedModel,
@@ -1283,7 +1255,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     serverChatId,
     setServerChatId,
     selectedModelIsLoading
-  } = useMessageOption({ scope: chatScope, hydrateServerChat: true, capturePrivateScene })
+  } = chat
 
   // RAG state from store
   const setRagMediaIds = useStoreMessageOption((s) => s.setRagMediaIds)
@@ -1296,12 +1268,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const ragAdvancedOptions = useStoreMessageOption((s) => s.ragAdvancedOptions)
   const setRagAdvancedOptions = useStoreMessageOption(
     (s) => s.setRagAdvancedOptions
-  )
-  const saveWorkspaceChatSession = useWorkspaceStore(
-    (s) => s.saveWorkspaceChatSession
-  )
-  const getWorkspaceChatSession = useWorkspaceStore(
-    (s) => s.getWorkspaceChatSession
   )
   const checkConnectionOnce = useConnectionStore((s) => s.checkOnce)
   const connectionState = useConnectionStore((s) => s.state)
@@ -1317,13 +1283,15 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const [preferredChatMode, setPreferredChatMode] = React.useState<
     ChatModePreference | null
   >(null)
+  const [responseSettingsOpen, setResponseSettingsOpen] = React.useState(false)
   const [responseStyle, setResponseStyle] =
     React.useState<ChatResponseStyle>("balanced")
   const [responseLength, setResponseLength] =
     React.useState<ChatResponseLength>("standard")
   const [dropZoneActive, setDropZoneActive] = React.useState(false)
-  const [seededPrompt, setSeededPrompt] = React.useState<string | null>(null)
-  const [composerDraft, setComposerDraft] = React.useState("")
+  const [composerDraft, setComposerDraftState] = React.useState("")
+  const pendingReprepareUUID = React.useRef<string | null>(null)
+  const composerRef = React.useRef<WorkspaceComposer>(null)
   const [highlightedChatMessageId, setHighlightedChatMessageId] = React.useState<
     string | null
   >(null)
@@ -1337,19 +1305,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     React.useState(false)
   const [preparingSourceContext, setPreparingSourceContext] =
     React.useState(false)
-  const [lorebookActivityTurns, setLorebookActivityTurns] = React.useState<
-    LorebookActivityTurn[]
-  >([])
-  const [lorebookActivityTotal, setLorebookActivityTotal] = React.useState(0)
-  const [lorebookActivityLoading, setLorebookActivityLoading] =
-    React.useState(false)
-  const [lorebookActivityError, setLorebookActivityError] = React.useState<
-    string | null
-  >(null)
-  const [lorebookActivityForbidden, setLorebookActivityForbidden] =
-    React.useState(false)
-  const [exportingLorebookActivity, setExportingLorebookActivity] =
-    React.useState(false)
   const [sharingConversation, setSharingConversation] = React.useState(false)
   const [slashCommands, setSlashCommands] = React.useState<
     Array<{ name: string; description: string }>
@@ -1358,7 +1313,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     React.useState<ChatComposerModel[]>([])
   const slashCommandsFetchedRef = React.useRef(false)
   const modelsFetchedRef = React.useRef(false)
-  const workspaceSessionRef = React.useRef<string | null>(null)
   const chatMessageItemRefs = React.useRef<Record<string, HTMLDivElement | null>>(
     {}
   )
@@ -1387,13 +1341,58 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       ),
     [workspaceChatReferenceId, workspaceId]
   )
+  const checkpoint = useWorkspaceChatCheckpoint({
+    workspaceId, workspaceReady: Boolean(storeHydrated && workspaceId),
+    draft: composerDraft, setDraft: setComposerDraftState, chat,
+    replaceRouteSearch: search => navigate({ pathname: location.pathname, search, hash: location.hash }, { replace: true, flushSync: true })
+  })
+  const { controller: checkpointController, setDraft: setCheckpointDraft } = checkpoint
+  const recoveryReference = checkpoint.controller?.getReference()
+  const reprepareRecovery = React.useCallback((turn: HistoryTurnRecovery) => {
+    const current = checkpointController?.getCurrent()
+    const reference = checkpointController?.getReference()
+    if (turn.persistence !== "server" || !turn.logical_user_message_id ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(turn.logical_user_message_id) ||
+      current?.status !== "ready" || current.owner?.kind !== "native" || !current.owner.validate_lease() ||
+      reference?.owner_key !== turn.owner_key || reference.conversation_id !== turn.conversation_id ||
+      turn.conversation_id !== serverChatId || chat.temporaryChat) return
+    pendingReprepareUUID.current = turn.logical_user_message_id
+    setCheckpointDraft(turn.input_text)
+  }, [checkpointController, setCheckpointDraft, serverChatId, chat.temporaryChat])
+  const setComposerDraft = React.useCallback((value: string, origin: "edit" | "submit" = "edit") => {
+    if (origin === "edit") pendingReprepareUUID.current = null
+    setCheckpointDraft(value)
+  }, [setCheckpointDraft])
+
+  const captureNativeReferenceOwner = React.useCallback(() => {
+    const owner = captureChatReferenceOwner()
+    const current = checkpointController?.getCurrent()
+    if (!owner?.isCurrent() || !checkpoint.fence()() || !serverChatId ||
+      current?.status !== "ready" || current.owner?.kind !== "native" ||
+      !current.owner.request_scope || !current.owner.validate_lease() ||
+      serverChatMirrorOwnerKey({ requestScope: current.owner.request_scope }) !== owner.serverScopeKey ||
+      current.owner.conversation_id !== serverChatId ||
+      checkpointController?.getReference()?.conversation_id !== serverChatId) return
+    return owner
+  }, [captureChatReferenceOwner, checkpoint.fence, checkpointController, serverChatId])
 
   const saveOwnedChatSession = React.useCallback(
-    (session: Parameters<typeof saveWorkspaceChatSession>[1], clear = false) => {
-      const owner = captureChatReferenceOwner()
-      if (!owner) return
+    (
+      owner: NonNullable<ReturnType<typeof captureChatReferenceOwner>>,
+      session: Parameters<typeof saveWorkspaceChatSession>[1],
+      clear = false
+    ) => {
+      if (!owner.isCurrent()) return
       try {
-        saveWorkspaceChatSession(workspaceSessionId, session, { ...owner, clear })
+        const captured = { ...owner, clear }
+        if (checkpoint.active) {
+          // The canonical checkpoint owns rows and draft; the route reads only a location hint.
+          if (!workspaceId || !workspaceChatReferenceId) return
+          saveResearchWorkspaceChatReference(workspaceId, workspaceChatReferenceId, session.serverChatId, captured)
+        } else {
+          if (getWorkspaceChatSession(workspaceSessionId)?.checkpoint) return
+          saveWorkspaceChatSession(workspaceSessionId, session, captured)
+        }
         messageApi.destroy("research-chat-reference-save")
       } catch {
         messageApi.error({
@@ -1407,10 +1406,13 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       }
     },
     [
-      captureChatReferenceOwner,
+      checkpoint.active,
+      getWorkspaceChatSession,
       messageApi,
       saveWorkspaceChatSession,
       t,
+      workspaceId,
+      workspaceChatReferenceId,
       workspaceSessionId
     ]
   )
@@ -1559,7 +1561,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             typeof entry.message === "string" &&
             entry.message.trim()
         )?.message || ""
-    const draftInstructionText = composerDraft.trim()
+    const draftInstructionText = composerRef.current?.getDraft().trim() || ""
     const taskInstructionText = draftInstructionText || latestUserMessage
     const latestUserMessagePreview = truncateWorkspaceTaskText(taskInstructionText)
     const usingDraftText = draftInstructionText.length > 0
@@ -1608,7 +1610,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         latestUserMessagePreview: latestUserMessagePreview || null
       }
     }
-  }, [composerDraft, messages, sourceScopeSources, t, workspaceId])
+  }, [messages, sourceScopeSources, t, workspaceId])
 
   const handleStartWorkspaceTask = React.useCallback(() => {
     onStartWorkspaceTask?.(buildChatWorkspaceTaskPrefill())
@@ -1709,6 +1711,18 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     preferredChatMode ?? (hasQueryableSelectedSources ? "rag" : "normal")
   const effectiveChatMode: ChatModePreference =
     hasQueryableSelectedSources && requestedChatMode === "rag" ? "rag" : "normal"
+  const preparedSourceScope = JSON.stringify(
+    queryableSelectedSources.map(({ id, mediaId, title }) => [id, mediaId, title])
+  )
+
+  React.useEffect(() => {
+    pendingReprepareUUID.current = null
+  }, [
+    workspaceId, checkpoint.referenceId, recoveryReference?.owner_key,
+    recoveryReference?.conversation_id, serverChatId, chat.temporaryChat,
+    selectedModel, effectiveChatMode, preparedSourceScope, responseStyle,
+    responseLength, includeFullSourceContents, ragTopK, ragAdvancedOptions
+  ])
 
   React.useEffect(() => {
     if (hasQueryableSelectedSources || !includeFullSourceContents) return
@@ -1867,6 +1881,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       if (!activeScope) return
 
       applyScopedSelection(activeScope.previousSelectedSourceIds)
+      if (typeof useWorkspaceStore.setState === "function") {
+        useWorkspaceStore.setState({
+          selectedSourceFolderIds: activeScope.previousSelectedSourceFolderIds
+        })
+      }
       setPreferredChatMode(activeScope.previousPreferredChatMode)
       setTemporarySourceScope(null)
 
@@ -1941,71 +1960,45 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     setRagMediaIds
   ])
 
-  React.useEffect(() => {
-    if (!workspaceSessionId) return
-    if (workspaceSessionRef.current !== workspaceSessionId) return
-
-    saveOwnedChatSession({
-      messages,
-      history,
-      historyId,
-      serverChatId
-    })
-  }, [
-    workspaceSessionId,
-    messages,
-    history,
-    historyId,
-    serverChatId,
-    saveOwnedChatSession
-  ])
-
-  React.useEffect(() => {
-    if (!workspaceSessionId) return
-
-    const previousWorkspaceSessionId = workspaceSessionRef.current
-    if (previousWorkspaceSessionId === workspaceSessionId) return
-
-    if (previousWorkspaceSessionId) {
-      saveWorkspaceChatSession(previousWorkspaceSessionId, {
-        messages,
-        history,
-        historyId,
-        serverChatId
-      })
-    }
-
+  const skipLegacySave = React.useRef(false)
+  React.useLayoutEffect(() => {
+    setSubmitError(null)
+    if (checkpoint.active || !workspaceId || storeHydrated === false) return
+    // The first render after a switch still carries the outgoing chat's rows.
+    skipLegacySave.current = true
     const nextSession = getWorkspaceChatSession(workspaceSessionId)
-    if (nextSession) {
-      setMessages(nextSession.messages)
-      setHistory(nextSession.history)
-      setHistoryId(nextSession.historyId, { preserveServerChatId: true })
-      setServerChatId(nextSession.serverChatId)
-    } else {
-      setMessages([])
-      setHistory([])
-      setHistoryId(null, { preserveServerChatId: true })
-      setServerChatId(null)
-    }
-
+    const legacySession = nextSession?.checkpoint ? null : nextSession
+    setMessages(legacySession?.messages ?? [])
+    setHistory(legacySession?.history ?? [])
+    setHistoryId(legacySession?.historyId ?? null, { preserveServerChatId: true })
+    setServerChatId(legacySession?.serverChatId ?? null)
     setStreaming(false)
     setIsProcessing(false)
-    setSubmitError(null)
-    workspaceSessionRef.current = workspaceSessionId
   }, [
-    workspaceSessionId,
+    checkpoint.active,
     getWorkspaceChatSession,
-    history,
-    historyId,
-    messages,
-    saveWorkspaceChatSession,
-    serverChatId,
     setHistory,
     setHistoryId,
     setIsProcessing,
     setMessages,
     setServerChatId,
-    setStreaming
+    setStreaming,
+    storeHydrated,
+    workspaceId,
+    workspaceSessionId
+  ])
+
+  React.useLayoutEffect(() => {
+    if (chat.temporaryChat || !workspaceId || storeHydrated === false) return
+    if (skipLegacySave.current) {
+      skipLegacySave.current = false
+      return
+    }
+    const owner = checkpoint.active ? captureNativeReferenceOwner() : captureChatReferenceOwner()
+    if (owner) saveOwnedChatSession(owner, { messages, history, historyId, serverChatId })
+  }, [
+    captureChatReferenceOwner, captureNativeReferenceOwner, chat.temporaryChat, checkpoint.active, history, historyId,
+    messages, saveOwnedChatSession, serverChatId, storeHydrated, workspaceId, workspaceSessionId
   ])
 
   // Chat search focus targets may point at a row outside the virtualized
@@ -2043,7 +2036,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     }
 
     const revealTimer = window.setTimeout(() => {
-      targetElement.scrollIntoView({ behavior: "smooth", block: "nearest" })
+      targetElement.scrollIntoView({ behavior: smoothScrollBehavior(), block: "nearest" })
       setHighlightedChatMessageId(targetMessageId)
       clearChatFocusTarget()
     }, 0)
@@ -2081,6 +2074,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       controller?: AbortController
     ) => Promise<boolean>
   ): Promise<boolean> => {
+    const viewIsCurrent = checkpoint.controller?.fence() ?? (() => true)
     const captures = queryableSelectedSources.filter((source) => source.webCapture)
     if (!captures.length) return action()
     const controller = new AbortController()
@@ -2156,6 +2150,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         await assertWebCaptureHeadCurrent(source, workspaceId!, options)
         assertCurrent()
       }
+      if (!viewIsCurrent()) return false
       return await action(options, assertCurrent, controller)
     } catch (reason) {
       if (reason instanceof WebCaptureNotCurrentError) {
@@ -2206,7 +2201,10 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         ? `${responsePresetInstruction}\n\nUser question: ${message}`
         : message
 
-      if (!includeFullSourceContents || queryableSelectedSources.length === 0) {
+      if (
+        !includeFullSourceContents ||
+        queryableSelectedSources.length === 0
+      ) {
         return messageWithResponsePreset
       }
 
@@ -2243,17 +2241,16 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 )
               return { source, fullText: version.content }
             }
-            const detail = await tldwClient.getMediaDetails(source.mediaId, {
-              include_content: true,
-              include_versions: false,
-              include_version_content: false,
-              ...options
-            })
+            // WP-45: reuse already-ingested source text from the workspace
+            // store; only misses hit the network.
+            const resolvedContent = await resolveSourceContentText(
+              source.mediaId,
+              options
+            )
             assertCurrent()
-            const fullText = extractSourceFullText(detail)
             return {
               source,
-              fullText
+              fullText: resolvedContent.text
             }
           })
         )
@@ -2366,8 +2363,18 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     return `Response preference: ${instructions.join(" ")}`
   }, [responseLength, responseStyle])
 
+  const durableCheckpoint = checkpoint.active && !chat.temporaryChat
+  const submissionPending = preparingSourceContext || selectedModelIsLoading ||
+    (durableCheckpoint && (!storeHydrated || !workspaceId || !workspaceChatReferenceId || checkpoint.restoring))
   const handleSubmit = async (message: string): Promise<boolean> => {
-    if (preparingSourceContext) return false
+    if (submissionPending) return false
+    const isCurrent = checkpoint.fence()
+    const viewIsCurrent = checkpoint.controller?.fence() ?? (() => true)
+    const reprepareUUID = pendingReprepareUUID.current
+    const reference = checkpointController?.getReference()
+    const recovery = reprepareUUID ? checkpointController?.recoveries.find(({ turn }) =>
+      turn.persistence === "server" && turn.logical_user_message_id === reprepareUUID &&
+      turn.owner_key === reference?.owner_key && turn.conversation_id === serverChatId)?.turn : undefined
     if (
       typeof selectedModel !== "string" ||
       selectedModel.trim().length === 0
@@ -2396,6 +2403,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         // Keep the existing snapshot; connection errors are handled by submit.
       }
     }
+    if (!isCurrent() || !viewIsCurrent()) return false
 
     if (statusGuardrailsEnabled && actionChatCapability?.mode === "block") {
       const capabilityMessage = getCapabilityCopy(actionChatCapability, "Chat")
@@ -2445,13 +2453,24 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     return withCurrentCaptureHeads(
       async (options, assertCurrent = () => {}, controller) => {
         try {
+          const tldwTurn = durableCheckpoint
+            ? { user_message_id: reprepareUUID ?? crypto.randomUUID() }
+            : undefined
           const responsePresetInstruction = buildResponsePresetInstruction()
-          const preparedMessage = await buildFullSourceContextPrompt(
-            message,
-            responsePresetInstruction,
-            options,
-            assertCurrent
-          )
+          // Recovery input already contains its response preset and source context.
+          const preparedMessage = recovery?.input_text === message
+            ? message
+            : await buildFullSourceContextPrompt(
+                message,
+                responsePresetInstruction,
+                options,
+                assertCurrent
+              )
+          if (!isCurrent() || !viewIsCurrent()) return false
+          if (tldwTurn && reprepareUUID && recovery?.input_text !== preparedMessage) {
+            tldwTurn.user_message_id = crypto.randomUUID()
+            if (pendingReprepareUUID.current === reprepareUUID) pendingReprepareUUID.current = null
+          }
           if (options) {
             for (const source of queryableSelectedSources.filter(
               (item) => item.webCapture
@@ -2461,11 +2480,14 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             }
           }
           assertCurrent()
+          if (!isCurrent() || !viewIsCurrent()) return false
           const submitResult = await onSubmit({
             message: preparedMessage,
             image: "",
+            ...(tldwTurn ? { requestOverrides: { tldwTurn } } : {}),
             ...(controller ? { controller, assertCurrent } : {})
           })
+          if (!isCurrent()) return false
           if (
             submitResult &&
             typeof submitResult === "object" &&
@@ -2474,6 +2496,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           ) {
             return false
           }
+          pendingReprepareUUID.current = null
           const activeScope = temporarySourceScopeRef.current
           if (activeScope) {
             const selectedIds = selectedSourceIdsRef.current
@@ -2486,6 +2509,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           }
           return true
         } catch (reason) {
+          if (!isCurrent()) return false
           if (options) throw reason
           setSubmitError(
             t(
@@ -2499,38 +2523,28 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     )
   }
 
+  const consumedDiscussion = React.useRef<WorkspaceDiscussArtifactDetail | null>(null)
   React.useEffect(() => {
-    if (typeof window === "undefined") return
-
-    const onDiscussArtifact = (event: Event) => {
-      const customEvent = event as CustomEvent<WorkspaceDiscussArtifactDetail>
-      const detail = customEvent.detail
-      if (!detail || typeof detail.content !== "string") return
-
-      const trimmedContent = detail.content.trim()
-      if (!trimmedContent) return
-      const excerpt =
-        trimmedContent.length > 6000
-          ? `${trimmedContent.slice(0, 6000)}\n\n[truncated]`
-          : trimmedContent
-
-      const prompt = [
-        `I generated this ${detail.artifactType.replaceAll("_", " ")} in Studio:`,
-        `Title: ${detail.title}`,
-        "",
-        excerpt,
-        "",
-        "Please review it, identify gaps, and suggest concrete improvements."
-      ].join("\n")
-
-      void handleSubmit(prompt)
+    if (!discussion) {
+      consumedDiscussion.current = null
+      return
     }
+    if (consumedDiscussion.current === discussion || submissionPending || !checkpoint.fence()()) return
 
-    window.addEventListener(WORKSPACE_DISCUSS_EVENT, onDiscussArtifact)
-    return () => {
-      window.removeEventListener(WORKSPACE_DISCUSS_EVENT, onDiscussArtifact)
-    }
-  }, [handleSubmit])
+    // React may replay this effect before the parent clears the request.
+    consumedDiscussion.current = discussion
+    onDiscussionConsumed?.()
+    const content = discussion.content.trim()
+    const excerpt = content.length > 6000 ? `${content.slice(0, 6000)}\n\n[truncated]` : content
+    void handleSubmit([
+      `I generated this ${discussion.artifactType.replaceAll("_", " ")} in Studio:`,
+      `Title: ${discussion.title}`,
+      "",
+      excerpt,
+      "",
+      "Please review it, identify gaps, and suggest concrete improvements."
+    ].join("\n"))
+  }, [discussion, onDiscussionConsumed, handleSubmit, submissionPending, checkpoint])
 
   const handleDropZoneDragOver = React.useCallback(
     (event: React.DragEvent<HTMLDivElement>) => {
@@ -2572,22 +2586,31 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         sourceId: payload.sourceId,
         sourceTitle: payload.title,
         previousSelectedSourceIds: [...selectedSourceIdsRef.current],
+        previousSelectedSourceFolderIds: [...selectedSourceFolderIds],
         previousPreferredChatMode: preferredChatMode
       })
+      // ADR-145: Clear folder selections so dropped-source scoping is truly isolated.
+      if (typeof useWorkspaceStore.setState === "function") {
+        useWorkspaceStore.setState({ selectedSourceFolderIds: [] })
+      }
       applyScopedSelection([payload.sourceId])
       setPreferredChatMode("rag")
+      // Seed a prompt only when composer is empty; never clobber an in-progress draft.
+      if (!composerRef.current?.getDraft().trim()) {
+        composerRef.current?.seed(
+          t(
+            "playground:chat.dragScopedPromptTemplate",
+            'Using "{{title}}", summarize the key findings with citations.',
+            { title: payload.title }
+          ).replace("{{title}}", payload.title)
+        )
+      }
 
-      const promptTemplate = t(
-        "playground:chat.dragPromptTemplate",
-        'Focus on "{{title}}" only. Summarize key findings and cite supporting evidence.',
-        { title: payload.title }
-      ).replace("{{title}}", payload.title)
-      setSeededPrompt(promptTemplate)
       messageApi.info({
         duration: 3,
         content: t(
           "playground:chat.dragScopedInfo",
-          'Scoped chat context to "{{title}}".',
+          'Scoped chat context to "{{title}}" (existing draft preserved).',
           { title: payload.title }
         ).replace("{{title}}", payload.title)
       })
@@ -2597,8 +2620,14 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
   const handleClearChat = () => {
     if (!hasMessages) return
-    const owner = captureChatReferenceOwner()
-    if (!owner?.isCurrent()) return
+    const nativeClear = checkpointController?.getCurrent().owner?.kind === "native" && !chat.temporaryChat
+    const owner = nativeClear ? captureNativeReferenceOwner() : captureChatReferenceOwner()
+    const checkpointIsCurrent = checkpoint.fence()
+    const selectionIsCurrent = checkpointController?.fence()
+    const isCurrent = () =>
+      (checkpoint.active ? checkpointIsCurrent() : Boolean(owner?.isCurrent())) &&
+      (selectionIsCurrent?.() ?? true)
+    if (!isCurrent()) return
 
     Modal.confirm({
       title: t("playground:chat.clearTitle", "Clear chat?"),
@@ -2609,7 +2638,9 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       okText: t("common:clear", "Clear"),
       cancelText: t("common:cancel", "Cancel"),
       onOk: () => {
-        if (!owner.isCurrent()) return
+        if (!isCurrent()) return
+        const restoreNative = nativeClear ? checkpoint.clearChat() : null
+        if (nativeClear && !restoreNative) return
         const previousMessages = [...messages]
         const previousHistory = [...history]
         const previousHistoryId = historyId
@@ -2617,7 +2648,12 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
         const undoHandle = scheduleWorkspaceUndoAction({
           apply: () => {
-            if (!owner.isCurrent()) return
+            if (restoreNative) {
+              setSubmitError(null)
+              if (owner) saveOwnedChatSession(owner, { messages: [], history: [], historyId: null, serverChatId: null }, true)
+              return
+            }
+            if (!isCurrent()) return
             setMessages([])
             setHistory([])
             setHistoryId(null, { preserveServerChatId: true })
@@ -2625,15 +2661,19 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             setStreaming(false)
             setIsProcessing(false)
             setSubmitError(null)
-            saveOwnedChatSession({
-              messages: [],
-              history: [],
-              historyId: null,
-              serverChatId: null
-            }, true)
+            if (!checkpoint.active && owner && !chat.temporaryChat) {
+              saveOwnedChatSession(owner, { messages: [], history: [], historyId: null, serverChatId: null }, true)
+            }
           },
           undo: () => {
-            if (!owner.isCurrent()) return
+            if (restoreNative) {
+              void restoreNative().then(restored => {
+                if (restored === true) messageApi.success(t("playground:chat.restored", "Chat restored"))
+                else if (restored === "failed") messageApi.error(t("playground:chat.restoreFailed", "Chat could not be restored."))
+              })
+              return
+            }
+            if (!isCurrent()) return
             setMessages(previousMessages)
             setHistory(previousHistory)
             setHistoryId(previousHistoryId, { preserveServerChatId: true })
@@ -2641,12 +2681,14 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             setStreaming(false)
             setIsProcessing(false)
             setSubmitError(null)
-            saveOwnedChatSession({
-              messages: previousMessages,
-              history: previousHistory,
-              historyId: previousHistoryId,
-              serverChatId: previousServerChatId
-            })
+            if (!checkpoint.active && owner && !chat.temporaryChat) {
+              saveOwnedChatSession(owner, {
+                messages: previousMessages,
+                history: previousHistory,
+                historyId: previousHistoryId,
+                serverChatId: previousServerChatId
+              })
+            }
           }
         })
 
@@ -2665,7 +2707,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               size="small"
               type="link"
               onClick={() => {
-                if (undoWorkspaceAction(undoHandle.id)) {
+                if ((restoreNative || isCurrent()) && undoWorkspaceAction(undoHandle.id) && !restoreNative) {
                   messageApi.success(
                     t("playground:chat.restored", "Chat restored")
                   )
@@ -2673,7 +2715,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 messageApi.destroy(undoMessageKey)
               }}
             >
-              {t("common:undo", "Undo")}
+              {t("common:undo.action", "Undo")}
             </Button>
           )
         }
@@ -2695,37 +2737,27 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     async (messageIndex: number) => {
       if (!Number.isInteger(messageIndex) || messageIndex < 0) return
       const owner = captureChatReferenceOwner()
-      if (!owner?.isCurrent()) return false
+      const checkpointIsCurrent = checkpoint.fence()
+      const selectionIsCurrent = checkpointController?.fence()
+      const isCurrent = () =>
+        checkpoint.active ? checkpointIsCurrent() : Boolean(owner?.isCurrent())
+      if (!isCurrent() || selectionIsCurrent?.() === false) return false
       const previousMessages = [...messages]
       const previousHistory = [...history]
       const previousHistoryId = historyId
       const previousServerChatId = serverChatId
       if (!previousMessages[messageIndex]) return
 
-      const nextMessages = previousMessages.filter(
-        (_message, index) => index !== messageIndex
-      )
-      const nextHistory = previousHistory.filter(
-        (_entry, index) => index !== messageIndex
-      )
-
       const accepted = await deleteMessage(messageIndex)
-      if (accepted === false || !owner.isCurrent()) return false
+      if (accepted === false || !isCurrent()) return false
       // A canonical server tombstone cannot be undone by restoring browser rows.
       if (previousServerChatId) return true
+      if (selectionIsCurrent?.() === false) return false
 
       const undoHandle = scheduleWorkspaceUndoAction({
-        apply: () => {
-          if (!owner.isCurrent()) return
-          saveOwnedChatSession({
-            messages: nextMessages,
-            history: nextHistory,
-            historyId: previousHistoryId,
-            serverChatId: previousServerChatId
-          })
-        },
+        apply: () => {},
         undo: () => {
-          if (!owner.isCurrent()) return
+          if (!isCurrent() || selectionIsCurrent?.() === false) return
           setMessages(previousMessages)
           setHistory(previousHistory)
           setHistoryId(previousHistoryId, { preserveServerChatId: true })
@@ -2733,12 +2765,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           setStreaming(false)
           setIsProcessing(false)
           setSubmitError(null)
-          saveOwnedChatSession({
-            messages: previousMessages,
-            history: previousHistory,
-            historyId: previousHistoryId,
-            serverChatId: previousServerChatId
-          })
         }
       })
 
@@ -2760,7 +2786,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             size="small"
             type="link"
             onClick={() => {
-              if (undoWorkspaceAction(undoHandle.id)) {
+              if (isCurrent() && selectionIsCurrent?.() !== false && undoWorkspaceAction(undoHandle.id)) {
                 messageApi.success(
                   t("playground:chat.messageRestored", "Message restored")
                 )
@@ -2768,7 +2794,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               messageApi.destroy(undoMessageKey)
             }}
           >
-            {t("common:undo", "Undo")}
+            {t("common:undo.action", "Undo")}
           </Button>
         )
       }
@@ -2785,12 +2811,14 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     },
     [
       captureChatReferenceOwner,
+      checkpoint.active,
+      checkpoint.fence,
+      checkpointController,
       deleteMessage,
       history,
       historyId,
       messageApi,
       messages,
-      saveOwnedChatSession,
       serverChatId,
       setHistory,
       setHistoryId,
@@ -2848,143 +2876,320 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     }
   }
 
+  const workspaceNameForGrounding = useWorkspaceStore((s) => s.workspaceName)
+  const workspaceTagForGrounding = useWorkspaceStore((s) => s.workspaceTag)
+  const [groundingMode, setGroundingModeState] = React.useState<WorkspaceGroundingMode>(() => {
+    const fallback = resolveDefaultGroundingMode(
+      workspaceNameForGrounding,
+      workspaceTagForGrounding
+    )
+    if (typeof window === "undefined") return fallback
+    try {
+      const saved = window.localStorage.getItem(
+        `${GROUNDING_MODE_STORAGE_PREFIX}${workspaceId || "local"}`
+      )
+      if (saved === "strict" || saved === "fast") return saved
+    } catch {
+      // ignore storage errors
+    }
+    return fallback
+  })
+
+  const ragAdvancedOptionsRef = React.useRef(ragAdvancedOptions)
+  ragAdvancedOptionsRef.current = ragAdvancedOptions
+
+  const syncGroundingRagOptions = React.useCallback(
+    (nextMode: WorkspaceGroundingMode) => {
+      if (typeof setRagAdvancedOptions !== "function") return
+      const isStrict = nextMode === "strict"
+      const currentRaw = ragAdvancedOptionsRef.current
+      const current = isRecord(currentRaw) ? currentRaw : {}
+      const expectedNumeric = isStrict ? "academic" : "standard"
+      if (
+        current.enable_claims === isStrict &&
+        current.strict_extractive === isStrict &&
+        current.doc_only_verification === isStrict &&
+        current.numeric_precision_mode === expectedNumeric
+      ) {
+        return
+      }
+      setRagAdvancedOptions({
+        ...current,
+        enable_claims: isStrict,
+        strict_extractive: isStrict,
+        doc_only_verification: isStrict,
+        numeric_precision_mode: expectedNumeric
+      } as Record<string, unknown>)
+    },
+    [setRagAdvancedOptions]
+  )
+
+  React.useEffect(() => {
+    const fallback = resolveDefaultGroundingMode(
+      workspaceNameForGrounding,
+      workspaceTagForGrounding
+    )
+    let resolved: WorkspaceGroundingMode = fallback
+    if (typeof window !== "undefined") {
+      try {
+        const saved = window.localStorage.getItem(
+          `${GROUNDING_MODE_STORAGE_PREFIX}${workspaceId || "local"}`
+        )
+        if (saved === "strict" || saved === "fast") {
+          resolved = saved
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+    setGroundingModeState(resolved)
+    syncGroundingRagOptions(resolved)
+  }, [
+    syncGroundingRagOptions,
+    workspaceId,
+    workspaceNameForGrounding,
+    workspaceTagForGrounding
+  ])
+
+  const setGroundingMode = React.useCallback(
+    (nextMode: WorkspaceGroundingMode) => {
+      setGroundingModeState(nextMode)
+      try {
+        window.localStorage.setItem(
+          `${GROUNDING_MODE_STORAGE_PREFIX}${workspaceId || "local"}`,
+          nextMode
+        )
+      } catch {
+        // ignore storage errors
+      }
+      syncGroundingRagOptions(nextMode)
+    },
+    [syncGroundingRagOptions, workspaceId]
+  )
+
+  const [evidenceDrawerOpen, setEvidenceDrawerOpen] = React.useState(false)
+  const [evidenceDrawerTarget, setEvidenceDrawerTarget] =
+    React.useState<EvidenceCitationTarget | null>(null)
+  const [inlineClaimChecks, setInlineClaimChecks] = React.useState<
+    Record<string, InlineClaimCheckResult>
+  >({})
+
+  const handleVerifyAnswerClaims = React.useCallback(
+    async (messageKey: string, answerText: string, questionText: string) => {
+      if (!answerText.trim() || queryableSelectedSources.length === 0) return
+      setInlineClaimChecks((prev) => ({
+        ...prev,
+        [messageKey]: {
+          status: "verifying",
+          supported: 0,
+          refuted: 0,
+          unverified: 0,
+          claims: []
+        }
+      }))
+      try {
+        const mediaIds = queryableSelectedSources.map((s) => s.mediaId)
+        const response = await tldwClient.ragSearch(questionText || answerText.slice(0, 240), {
+          sources: ["media_db"],
+          include_media_ids: mediaIds,
+          enable_claims: true,
+          doc_only_verification: true,
+          numeric_precision_mode: "academic",
+          enable_generation: false,
+          answer_override: answerText
+        } as Record<string, unknown>)
+        const metadata = isRecord((response as any)?.metadata)
+          ? ((response as any).metadata as Record<string, unknown>)
+          : {}
+        const verificationReport = isRecord((response as any)?.verification_report)
+          ? ((response as any).verification_report as Record<string, unknown>)
+          : isRecord(metadata.verification_report)
+            ? (metadata.verification_report as Record<string, unknown>)
+            : null
+        const rawClaims = Array.isArray((response as any)?.claims)
+          ? (response as any).claims
+          : Array.isArray(metadata.claims)
+            ? metadata.claims
+            : Array.isArray(verificationReport?.claims)
+              ? verificationReport.claims
+              : []
+        const claimsPayload = rawClaims as Array<Record<string, unknown>>
+        const summary = ((response as any)?.claim_summary ||
+          (response as any)?.claims_summary ||
+          (response as any)?.factuality ||
+          metadata.factuality ||
+          verificationReport ||
+          (response as any)?.summary ||
+          {}) as Record<string, unknown>
+        const normalizedClaims = claimsPayload.map((item) => ({
+          text: String(item.claim_text || item.text || item.claim || ""),
+          status: String(item.status || item.label || "unverified").toLowerCase(),
+          rationale: typeof item.rationale === "string" ? item.rationale : undefined
+        }))
+        const supported =
+          typeof summary.supported === "number"
+            ? summary.supported
+            : typeof summary.verified_count === "number"
+              ? summary.verified_count
+              : normalizedClaims.filter((c) => c.status === "verified" || c.status === "supported").length
+        const refuted =
+          typeof summary.refuted === "number"
+            ? summary.refuted
+            : typeof summary.refuted_count === "number"
+              ? summary.refuted_count
+              : normalizedClaims.filter((c) =>
+                  ["refuted", "numerical_error", "misquoted", "hallucination"].includes(c.status)
+                ).length
+        const unverified =
+          typeof summary.nei === "number"
+            ? summary.nei
+            : typeof summary.unverified_count === "number"
+              ? summary.unverified_count
+              : Math.max(0, normalizedClaims.length - supported - refuted)
+        const totalChecked = normalizedClaims.length + supported + refuted + unverified
+        if (totalChecked === 0) {
+          setInlineClaimChecks((prev) => ({
+            ...prev,
+            [messageKey]: {
+              status: "error",
+              supported: 0,
+              refuted: 0,
+              unverified: 0,
+              claims: [],
+              error: t(
+                "playground:chat.claimVerifyNoClaims",
+                "No verifiable claims were returned for this answer."
+              )
+            }
+          }))
+          return
+        }
+        setInlineClaimChecks((prev) => ({
+          ...prev,
+          [messageKey]: {
+            status: "done",
+            supported,
+            refuted,
+            unverified,
+            claims: normalizedClaims
+          }
+        }))
+      } catch (error) {
+        setInlineClaimChecks((prev) => ({
+          ...prev,
+          [messageKey]: {
+            status: "error",
+            supported: 0,
+            refuted: 0,
+            unverified: 0,
+            claims: [],
+            error:
+              error instanceof Error
+                ? error.message
+                : t("playground:chat.claimVerifyFailed", "Claim verification failed.")
+          }
+        }))
+      }
+    },
+    [queryableSelectedSources, t]
+  )
+
   const handleCitationSourceClick = React.useCallback(
     (citation: unknown) => {
       if (!provenanceEnabled) return
+      const citationRecord = isRecord(citation) ? citation : {}
+      const meta = isRecord(citationRecord.metadata) ? citationRecord.metadata : {}
       const citationMediaId = extractCitationMediaId(citation)
+      const matchedSourceId = findSourceIdFromCitation(citation, sources)
+      const matchedSource =
+        (citationMediaId !== null
+          ? sources.find((s) => s.mediaId === citationMediaId)
+          : undefined) ||
+        (matchedSourceId
+          ? sources.find((s) => s.id === matchedSourceId)
+          : undefined) ||
+        null
+
+      const chunkIndex = toPositiveInt(
+        citationRecord.chunk_index ?? meta.chunk_index ?? meta.chunkIndex
+      )
+      const pageNumber = toPositiveInt(
+        citationRecord.page ?? meta.page ?? meta.page_number
+      )
+      const displayText = (value: unknown) =>
+        typeof value === "string" ? value.trim() : ""
+      const excerpt =
+        displayText(
+          citationRecord.pageContent ??
+            citationRecord.snippet ??
+            citationRecord.content ??
+            citationRecord.text ??
+            meta.excerpt
+        ) || null
+      const title =
+        matchedSource?.title ||
+        displayText(citationRecord.title ?? meta.title ?? citationRecord.name) ||
+        t("playground:evidence.citedSourceFallback", "Cited source")
+
       void trackResearchWorkspaceTelemetry({
         type: "citation_provenance_opened",
         workspace_id: workspaceSessionId || null,
         has_media_id: citationMediaId !== null
       })
-      if (citationMediaId !== null && focusSourceByMediaId(citationMediaId)) {
-        return
-      }
 
-      const matchedSourceId = findSourceIdFromCitation(citation, sources)
-      if (matchedSourceId) {
+      // ADR-145: Open slide-over Evidence Drawer at exact cited passage/chunk,
+      // and simultaneously highlight the source row in SourcesPane when present.
+      if (matchedSourceId && citationMediaId !== null) {
+        if (!focusSourceByMediaId(citationMediaId) && matchedSourceId) {
+          focusSourceById(matchedSourceId)
+        }
+      } else if (matchedSourceId) {
         focusSourceById(matchedSourceId)
       }
+      if (matchedSourceId && onOpenCitationSource) {
+        onOpenCitationSource(matchedSourceId, excerpt ?? undefined)
+        return
+      }
+      setEvidenceDrawerTarget({
+        mediaId: citationMediaId ?? matchedSource?.mediaId ?? null,
+        sourceId: matchedSource?.id ?? matchedSourceId ?? null,
+        title,
+        excerpt,
+        chunkIndex: chunkIndex !== null ? chunkIndex - 1 : null,
+        pageNumber,
+        timestamp: displayText(meta.timestamp ?? meta.start_time) || null,
+        url: matchedSource?.url || displayText(citationRecord.url ?? meta.url) || null
+      })
+      setEvidenceDrawerOpen(true)
     },
     [
       focusSourceById,
       focusSourceByMediaId,
+      onOpenCitationSource,
       provenanceEnabled,
       sources,
+      t,
       workspaceSessionId
     ]
   )
 
-  const loadLorebookActivity = React.useCallback(async () => {
-    if (!serverChatId) {
-      setLorebookActivityTurns([])
-      setLorebookActivityTotal(0)
-      setLorebookActivityLoading(false)
-      setLorebookActivityError(null)
-      setLorebookActivityForbidden(false)
-      return
-    }
-
-    setLorebookActivityLoading(true)
-    setLorebookActivityError(null)
-    setLorebookActivityForbidden(false)
-    try {
-      const response = await tldwClient.getChatLorebookDiagnostics(
-        serverChatId,
-        {
-          page: 1,
-          size: LOREBOOK_ACTIVITY_PAGE_SIZE,
-          order: "desc"
-        },
-        chatScope ? { scope: chatScope } : undefined
-      )
-      const turns = Array.isArray(response?.turns) ? response.turns : []
-      const normalizedTurns: LorebookActivityTurn[] = turns
-        .slice(0, LOREBOOK_ACTIVITY_PAGE_SIZE)
-        .map((turn: any) => ({
-        turnNumber:
-          typeof turn?.turn_number === "number"
-            ? turn.turn_number
-            : Number(turn?.turn_number || 0),
-        assistantPreview: String(turn?.message_preview || ""),
-        entryCount: Array.isArray(turn?.diagnostics) ? turn.diagnostics.length : 0
-      }))
-      setLorebookActivityTurns(normalizedTurns)
-      setLorebookActivityTotal(
-        typeof response?.total_turns_with_diagnostics === "number"
-          ? response.total_turns_with_diagnostics
-          : normalizedTurns.length
-      )
-    } catch (error: any) {
-      const messageText = String(error?.message || "Failed to load lorebook activity.")
-      const forbidden = /(403|forbidden|not authorized|permission)/i.test(messageText)
-      setLorebookActivityForbidden(forbidden)
-      setLorebookActivityError(messageText)
-      setLorebookActivityTurns([])
-      setLorebookActivityTotal(0)
-    } finally {
-      setLorebookActivityLoading(false)
-    }
-  }, [chatScope, serverChatId])
-
-  const handleExportLorebookActivity = React.useCallback(async () => {
-    if (!serverChatId || exportingLorebookActivity) return
-    setExportingLorebookActivity(true)
-    try {
-      const response = await tldwClient.getChatLorebookDiagnostics(
-        serverChatId,
-        {
-          page: 1,
-          size: LOREBOOK_ACTIVITY_EXPORT_PAGE_SIZE,
-          order: "asc"
-        },
-        chatScope ? { scope: chatScope } : undefined
-      )
-      const payload = {
-        exported_at: new Date().toISOString(),
-        chat_id: String(serverChatId),
-        total_turns_with_diagnostics: response?.total_turns_with_diagnostics || 0,
-        turns: Array.isArray(response?.turns) ? response.turns : []
-      }
-      const blob = new Blob([JSON.stringify(payload, null, 2)], {
-        type: "application/json;charset=utf-8"
-      })
-      const url = URL.createObjectURL(blob)
-      const anchor = document.createElement("a")
-      anchor.href = url
-      anchor.download = `lorebook-activity-${String(serverChatId)}.json`
-      anchor.click()
-      URL.revokeObjectURL(url)
-    } catch (error: any) {
-      messageApi.error(
-        error?.message || "Failed to export lorebook activity diagnostics."
-      )
-    } finally {
-      setExportingLorebookActivity(false)
-    }
-  }, [chatScope, exportingLorebookActivity, messageApi, serverChatId])
-
-  React.useEffect(() => {
-    if (!hasMessages || !serverChatId) {
-      setLorebookActivityTurns([])
-      setLorebookActivityTotal(0)
-      setLorebookActivityLoading(false)
-      setLorebookActivityError(null)
-      setLorebookActivityForbidden(false)
-      return
-    }
-    void loadLorebookActivity()
-  }, [hasMessages, loadLorebookActivity, serverChatId])
+  // ADR-145: Roleplay Lorebook Activity diagnostics are excluded from Research Workspace chat.
 
   const handleSaveMessageToNotes = React.useCallback(
     (msg: {
+      serverMessageId?: string;
       isBot: boolean;
       message: string;
       name?: string;
       sources?: unknown[];
     }) => {
-      const snippet = String(msg.message || "").trim();
-      if (!snippet) return;
+      const destination = useWorkspaceStore.getState()
+      if (destination.serverWorkspace || destination.currentNote?.serverWorkspaceId) {
+        messageApi.warning(t("playground:studio.serverNotesReadOnly", "Server notes are view-only"))
+        return
+      }
+      const snippet = String(msg.message || "").trim()
+      if (!snippet) return
       try {
         const citedMediaIds = new Set(
           (msg.sources || []).map(extractCitationMediaId),
@@ -3004,11 +3209,13 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         if (citedPlainSources.length && !plainProvenance)
           throw new Error("Source history is invalid or too large to save");
         const provenance = appendCapturedNoteProvenance(
-          useWorkspaceStore.getState().currentNote,
+          destination.currentNote,
           citedCaptures,
           plainProvenance?.sources || [],
         );
+        const messageId = msg.serverMessageId?.trim();
         captureToCurrentNote({
+          ...(workspaceId && serverChatId && messageId ? { messageRef: { workspaceId, messageId } } : {}),
           ...(provenance ? { provenance } : {}),
           title: buildCapturedMessageTitle(
             msg.isBot,
@@ -3028,7 +3235,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         );
       }
     },
-    [captureToCurrentNote, messageApi, sources, t],
+    [captureToCurrentNote, messageApi, sources, t, workspaceId, serverChatId],
   );
 
   // Share conversation handler (UX-044)
@@ -3220,7 +3427,10 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     isConnectionUnavailable || isChatCapabilityBlocked
   const isModelSelectionMissing =
     typeof selectedModel !== "string" || selectedModel.trim().length === 0
-  const isSendBlocked = !isChatUnavailable && isModelSelectionMissing
+  const isSendBlocked = !isChatUnavailable && (
+    isModelSelectionMissing || selectedModelIsLoading || checkpoint.restoring ||
+    (checkpoint.active && !chat.temporaryChat && (!storeHydrated || !workspaceId || !workspaceChatReferenceId))
+  )
   const sendBlockedMessage = isModelSelectionMissing
     ? t(
         "playground:chat.selectModelBeforeSending",
@@ -3250,16 +3460,150 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       "playground:chat.connectionErrorGeneric",
       "Unable to reach server. Please retry."
     )
+  const responseSettingsLabel = t("playground:composer.groups.responseSettings", "Response settings")
+  const usesSelectedSources = effectiveChatMode === "rag" || (includeFullSourceContents && hasQueryableSelectedSources)
+  const sourceCount = sourceScopeSources.length
+  const scopeLabel = effectiveChatMode === "rag"
+    ? t("playground:chat.sourcesSelected", {
+        count: sourceCount,
+        defaultValue: sourceCount === 1 ? "1 source selected" : `${sourceCount} sources selected`
+      })
+    : t("playground:chat.generalMode", "General chat")
+  const modelSelector = (
+    <ChatModelSelectorDropdown
+      apiModelLabel={apiModelLabel}
+      connectionStatusLabel={connectionStatusLabel}
+      connectionStatusWarning={connectionStatusWarning}
+      modelDropdownMenuItems={modelDropdownMenuItems}
+      modelDropdownOpen={modelDropdownOpen}
+      modelSearchQuery={modelSearchQuery}
+      modelSelectorWarning={modelSelectorWarning}
+      modelSortMode={modelSortMode}
+      placement="topLeft"
+      resolvedProviderKey={resolvedProviderKey}
+      selectedModel={selectedModel}
+      setModelDropdownOpen={setModelDropdownOpen}
+      setModelSearchQuery={setModelSearchQuery}
+      setModelSortMode={setModelSortMode}
+    />
+  )
   const contentMaxWidthClass = "max-w-none"
 
   return (
     <div className="flex h-full w-full min-h-0 flex-1 flex-col">
       {messageContextHolder}
 
-      {/* Context indicator */}
-      <ChatContextIndicator statusGuardrailsEnabled={statusGuardrailsEnabled} />
+      <header className="flex min-h-12 shrink-0 items-center gap-1.5 border-b border-border bg-surface px-4 py-1.5">
+        <h2 className="mr-auto text-sm font-semibold text-text">{t("playground:chat.title", "Chat")}</h2>
+              {hasQueryableSelectedSources && (
+                <div
+                  role="group"
+                  aria-label={t("playground:chat.groundingModeAria", "Verification strictness")}
+                  data-testid="workspace-grounding-mode-toggle"
+                  className="inline-flex items-center rounded-full border border-border/70 bg-surface/80 p-0.5"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={groundingMode === "fast"}
+                    onClick={() => setGroundingMode("fast")}
+                    className={`rounded-full px-2 py-0.5 text-[11px] font-medium transition ${
+                      groundingMode === "fast"
+                        ? "bg-surface2 text-text"
+                        : "text-text-muted hover:text-text"
+                    }`}
+                  >
+                    {t("playground:chat.groundingFast", "Fast grounded")}
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={groundingMode === "strict"}
+                    onClick={() => setGroundingMode("strict")}
+                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition ${
+                      groundingMode === "strict"
+                        ? "bg-primary/15 text-primary"
+                        : "text-text-muted hover:text-text"
+                    }`}
+                  >
+                    <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                    {t("playground:chat.groundingStrict", "Strict (claim-checked)")}
+                  </button>
+                </div>
+              )}
+              {workspaceId && (
+                <Tooltip
+                  title={t(
+                    "playground:chat.launchDeepResearchTooltip",
+                    "Launch a phased Deep Research run linked to this workspace"
+                  )}
+                >
+                  <Link
+                    to={`/research?from=research-workspace&source_workspace_id=${encodeURIComponent(workspaceId)}`}
+                    data-testid="chat-launch-deep-research"
+                    className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-surface/80 px-2 py-1 text-xs text-text-muted transition hover:bg-surface2 hover:text-primary"
+                  >
+                    <Microscope className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span className="hidden xl:inline">
+                      {t("playground:chat.deepResearchShort", "Deep Research")}
+                    </span>
+                  </Link>
+                </Tooltip>
+              )}
+        {onStartWorkspaceTask && (
+          <Tooltip
+            title={t(
+              "playground:chat.startWorkspaceTask",
+              "Start workspace task"
+            )}
+          >
+            <button
+              type="button"
+              onClick={handleStartWorkspaceTask}
+              className="inline-flex items-center justify-center rounded p-1.5 text-text-muted [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 transition hover:bg-surface2 hover:text-text"
+              aria-label={t(
+                "playground:chat.startWorkspaceTask",
+                "Start workspace task"
+              )}
+              title={t(
+                "playground:chat.startWorkspaceTask",
+                "Start workspace task"
+              ) as string}
+            >
+              <Briefcase className="h-4 w-4" />
+            </button>
+          </Tooltip>
+        )}
+        {serverChatId && hasMessages && (
+          <Tooltip
+            title={t("playground:chat.shareConversation", "Share conversation")}
+          >
+            <button
+              type="button"
+              onClick={handleShareConversation}
+              disabled={sharingConversation}
+              className="inline-flex items-center justify-center rounded p-1.5 text-text-muted [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 transition hover:bg-surface2 hover:text-text disabled:opacity-50"
+              aria-label={t("playground:chat.shareConversation", "Share conversation")}
+            >
+              {sharingConversation ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Share2 className="h-4 w-4" />
+              )}
+            </button>
+          </Tooltip>
+        )}
+        {hasMessages && (
+          <button
+            type="button"
+            onClick={handleClearChat}
+            className="inline-flex items-center justify-center rounded p-1.5 text-text-muted [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 transition hover:bg-surface2 hover:text-text"
+            aria-label={t("playground:chat.clearChat", "Clear chat")}
+            title={t("playground:chat.clearChat", "Clear chat") as string}
+          >
+            <Trash2 className="h-4 w-4" />
+          </button>
+        )}
+      </header>
 
-      {/* Context indicator */}
       {showConnectionBanner && (
         <div className="border-b border-error/30 bg-error/5 px-4 py-2">
           <div className={`mx-auto flex w-full ${contentMaxWidthClass} items-center justify-between gap-3`}>
@@ -3291,135 +3635,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         </div>
       )}
 
-      {/* Context indicator */}
-      <div className="border-b border-border bg-surface px-4 py-2">
-        <div className={`mx-auto flex w-full ${contentMaxWidthClass} items-center justify-end gap-1.5`}>
-          <Tooltip
-            title={t(
-              "playground:chat.startWorkspaceTask",
-              "Start workspace task"
-            )}
-          >
-            <button
-              type="button"
-              onClick={handleStartWorkspaceTask}
-              disabled={!onStartWorkspaceTask}
-              className="rounded p-1.5 text-text-muted transition hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-50"
-              aria-label={t(
-                "playground:chat.startWorkspaceTask",
-                "Start workspace task"
-              )}
-              title={t(
-                "playground:chat.startWorkspaceTask",
-                "Start workspace task"
-              ) as string}
-            >
-              <Briefcase className="h-4 w-4" />
-            </button>
-          </Tooltip>
-          <button
-            type="button"
-            onClick={handleClearChat}
-            disabled={!hasMessages}
-            className="rounded p-1.5 text-text-muted transition hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-50"
-            aria-label={t("playground:chat.clearChat", "Clear chat")}
-            title={t("playground:chat.clearChat", "Clear chat") as string}
-          >
-            <Trash2 className="h-4 w-4" />
-          </button>
-        </div>
-      </div>
-
-      {hasMessages && (
-        <div className="border-b border-border bg-surface px-4 py-2">
-          <div className={`mx-auto w-full ${contentMaxWidthClass} space-y-2`}>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-xs font-medium text-text">Lorebook Activity</p>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => void loadLorebookActivity()}
-                  className="rounded border border-border px-2 py-1 text-xs text-text-muted transition hover:border-primary/40 hover:text-text"
-                >
-                  Refresh
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleExportLorebookActivity()}
-                  disabled={!serverChatId || exportingLorebookActivity}
-                  className="rounded border border-border px-2 py-1 text-xs text-text-muted transition hover:border-primary/40 hover:text-text disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  {exportingLorebookActivity ? "Exporting…" : "Export"}
-                </button>
-                <a
-                  href={LOREBOOK_DEBUG_ENTRYPOINT_HREF}
-                  className="text-xs text-primary hover:underline"
-                  aria-label="Open full lorebook diagnostics"
-                >
-                  View Full Diagnostics
-                </a>
-              </div>
-            </div>
-
-            {!serverChatId && (
-              <p className="text-xs text-text-muted">
-                Lorebook activity appears once this chat is saved to server.
-              </p>
-            )}
-
-            {serverChatId && lorebookActivityLoading && (
-              <p className="text-xs text-text-muted">Loading lorebook activity…</p>
-            )}
-
-            {serverChatId && lorebookActivityError && (
-              <p className="text-xs text-danger">
-                {lorebookActivityForbidden
-                  ? "Lorebook activity is unavailable for this account."
-                  : lorebookActivityError}
-              </p>
-            )}
-
-            {serverChatId &&
-              !lorebookActivityLoading &&
-              !lorebookActivityError &&
-              lorebookActivityTurns.length === 0 && (
-                <p className="text-xs text-text-muted">
-                  No lorebook entries have fired yet for this chat.
-                </p>
-              )}
-
-            {serverChatId &&
-              !lorebookActivityLoading &&
-              !lorebookActivityError &&
-              lorebookActivityTurns.length > 0 && (
-                <div className="space-y-1">
-                  {lorebookActivityTurns.map((turn) => (
-                    <div
-                      key={`lorebook-turn-${turn.turnNumber}`}
-                      className="rounded border border-border px-2 py-1"
-                    >
-                      <p className="text-xs font-medium text-text">
-                        Turn {turn.turnNumber}: {turn.entryCount} entries fired
-                      </p>
-                      {turn.assistantPreview && (
-                        <p className="line-clamp-2 text-xs text-text-muted">
-                          {turn.assistantPreview}
-                        </p>
-                      )}
-                    </div>
-                  ))}
-                  {lorebookActivityTotal > lorebookActivityTurns.length && (
-                    <p className="text-[11px] text-text-muted">
-                      Showing {lorebookActivityTurns.length} of {lorebookActivityTotal} turns with diagnostics.
-                    </p>
-                  )}
-                </div>
-              )}
-          </div>
-        </div>
-      )}
-
-      {/* Context indicator */}
       <div className="relative flex min-h-0 flex-1 flex-col">
         <div
           ref={containerRef}
@@ -3429,7 +3644,14 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           aria-label={t("playground:aria.chatTranscript", "Chat messages")}
           className="custom-scrollbar flex-1 min-h-0 overflow-x-hidden overflow-y-auto px-4"
         >
-          <div className={`mx-auto w-full ${contentMaxWidthClass} pb-6`}>
+          <div className={`mx-auto flex min-h-full w-full ${contentMaxWidthClass} flex-col pb-6`}>
+            {checkpoint.controller ? (
+              <HistorySelectionReview
+                selection={checkpoint.controller}
+                onReprepareRecovery={reprepareRecovery}
+                onOpenModelSettings={() => navigate("/settings/tldw")}
+              />
+            ) : null}
             {hasMessages ? (
               <div className="py-4">
                 <div
@@ -3489,6 +3711,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       >
                       <PlaygroundMessage
                         isBot={msg.isBot}
+                        role={msg.role}
                         message={msg.message}
                         name={msg.name}
                         images={msg.images}
@@ -3507,24 +3730,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                         serverMessageId={msg.serverMessageId}
                         scope={chatScope}
                         messageId={msg.id}
-                        discoSkillComment={msg.discoSkillComment}
                         createdAt={msg.createdAt}
-                        variants={msg.variants}
-                        activeVariantIndex={msg.activeVariantIndex}
-                        onSwipePrev={
-                          msg.isBot
-                            ? () => {
-                                handleSwitchMessageVariant(idx, "prev")
-                              }
-                            : undefined
-                        }
-                        onSwipeNext={
-                          msg.isBot
-                            ? () => {
-                                handleSwitchMessageVariant(idx, "next")
-                              }
-                            : undefined
-                        }
                         onNewBranch={
                           msg.isBot ? () => handleCreateChatBranch(msg) : undefined
                         }
@@ -3533,8 +3739,9 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                         onSourceClick={
                           provenanceEnabled ? handleCitationSourceClick : undefined
                         }
-                        onSaveToWorkspaceNotes={() =>
+                        onSaveToWorkspaceNotes={notesCaptureReadOnly ? undefined : () =>
                           handleSaveMessageToNotes({
+                            serverMessageId: msg.serverMessageId,
                             isBot: msg.isBot,
                             message: msg.message,
                             name: msg.name,
@@ -3554,7 +3761,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                                     return true
                                   }
                                 )
-                            : () => {}
+                            : undefined
                         }
                         onDeleteMessage={() => handleDeleteMessageWithUndo(idx)}
                         suppressDeleteSuccessToast
@@ -3593,9 +3800,103 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                         hideContinue={true}
                         temporaryChat={false}
                       />
-                      {msg.isBot && diagnostics && provenanceEnabled && (
-                        <div className="px-2">
-                          <RetrievalDiagnosticsPanel diagnostics={diagnostics} />
+                      {msg.isBot && provenanceEnabled && (
+                        <div className="space-y-1.5 px-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {(() => {
+                                const check = inlineClaimChecks[chatSearchMessageId]
+                                if (check?.status === "done") {
+                                  return (
+                                    <span
+                                      data-testid={`chat-claim-verified-badge-${idx}`}
+                                      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                                        check.refuted > 0
+                                          ? "bg-danger/10 text-danger"
+                                          : check.supported > 0
+                                            ? "bg-success/10 text-success"
+                                            : "bg-warn/10 text-warn"
+                                      }`}
+                                    >
+                                      <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                                      {t("playground:chat.claimCheckSummary", {
+                                        defaultValue:
+                                          "Claim-checked: {{supported}} supported · {{refuted}} refuted · {{unverified}} unverified",
+                                        supported: check.supported,
+                                        refuted: check.refuted,
+                                        unverified: check.unverified
+                                      })}
+                                    </span>
+                                  )
+                                }
+                                if (diagnostics?.claimsVerified === true) {
+                                  return (
+                                    <span className="inline-flex items-center gap-1 rounded-full bg-success/10 px-2 py-0.5 text-[11px] font-medium text-success">
+                                      <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                                      {t("playground:chat.claimCheckedStatus", "Claim-checked")}
+                                    </span>
+                                  )
+                                }
+                                return (
+                                  <span className="rounded-full bg-surface2 px-2 py-0.5 text-[11px] text-text-muted">
+                                    {groundingMode === "strict"
+                                      ? t("playground:chat.strictGroundingDraft", "Strict mode · awaiting claim check")
+                                      : t("playground:chat.fastGroundedLabel", "Fast grounded (unverified)")}
+                                  </span>
+                                )
+                              })()}
+                            </div>
+                            {hasQueryableSelectedSources && !streaming && (
+                              <button
+                                type="button"
+                                data-testid={`chat-verify-claims-btn-${idx}`}
+                                disabled={inlineClaimChecks[chatSearchMessageId]?.status === "verifying"}
+                                onClick={() => {
+                                  const prevUserMsg = idx > 0 ? messages[idx - 1]?.message || "" : ""
+                                  void handleVerifyAnswerClaims(
+                                    chatSearchMessageId,
+                                    msg.message || "",
+                                    prevUserMsg
+                                  )
+                                }}
+                                className="inline-flex items-center gap-1 rounded border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-text hover:bg-surface2 disabled:opacity-50"
+                              >
+                                <ShieldCheck className="h-3 w-3 text-primary" aria-hidden="true" />
+                                {inlineClaimChecks[chatSearchMessageId]?.status === "verifying"
+                                  ? t("playground:chat.verifyingClaims", "Verifying...")
+                                  : t("playground:chat.verifyClaimsAction", "Verify claims")}
+                              </button>
+                            )}
+                          </div>
+                          {inlineClaimChecks[chatSearchMessageId]?.status === "error" && (
+                            <p className="text-[11px] text-error">
+                              {inlineClaimChecks[chatSearchMessageId]?.error}
+                            </p>
+                          )}
+                          {inlineClaimChecks[chatSearchMessageId]?.status === "done" &&
+                            inlineClaimChecks[chatSearchMessageId].claims.length > 0 && (
+                              <details className="rounded border border-border bg-surface2/40 px-2.5 py-1.5 text-xs">
+                                <summary className="cursor-pointer font-medium text-text-muted">
+                                  {t("playground:chat.inspectVerifiedClaims", "Inspect {{count}} checked claims", {
+                                    count: inlineClaimChecks[chatSearchMessageId].claims.length
+                                  })}
+                                </summary>
+                                <ul className="mt-1.5 space-y-1">
+                                  {inlineClaimChecks[chatSearchMessageId].claims.map((claimRow, cIdx) => (
+                                    <li
+                                      key={`${claimRow.text.slice(0, 24)}-${cIdx}`}
+                                      className="flex items-start justify-between gap-2 rounded bg-surface px-2 py-1"
+                                    >
+                                      <span className="text-text">{claimRow.text}</span>
+                                      <span className="shrink-0 rounded bg-surface2 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-text-muted">
+                                        {claimRow.status}
+                                      </span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              </details>
+                            )}
+                          {diagnostics && <RetrievalDiagnosticsPanel diagnostics={diagnostics} />}
                         </div>
                       )}
                       </div>
@@ -3605,17 +3906,16 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 </div>
               </div>
             ) : (
-              <div className="flex min-h-full flex-col justify-end">
+              <div className="flex flex-1 flex-col justify-center">
                 <WorkspaceChatEmpty
-                  hasSelectedSources={hasQueryableSelectedSources}
-                  sourceCount={queryableSelectedSources.length}
+                  usesSelectedSources={usesSelectedSources}
+                  hasSelectedSources={hasSelectedSources}
                   totalSourceCount={sources.length}
                   selectedSourceTypes={queryableSelectedSources.map(
                     (source) => source.type
                   )}
                   isMobile={isMobile}
-                  layoutMode={contentWidthMode}
-                  onExamplePromptSelect={(prompt) => setSeededPrompt(prompt)}
+                  onExamplePromptSelect={(prompt) => composerRef.current?.seed(prompt)}
                   onAddSource={openAddSourcesModal}
                   onCreateFromTemplate={handleCreateFromTemplate}
                 />
@@ -3624,7 +3924,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           </div>
         </div>
 
-        {/* Horizontally scrollable source tags */}
         {!isAutoScrollToBottom && hasMessages && (
           <ScrollToLatestButton
             onClick={() => autoScrollToBottom()}
@@ -3635,18 +3934,17 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         )}
       </div>
 
-      {/* Context indicator */}
       <div
         data-testid="chat-drop-zone"
         data-drop-active={dropZoneActive ? "true" : "false"}
         onDragOver={handleDropZoneDragOver}
         onDrop={handleDropZoneDrop}
         onDragLeave={handleDropZoneDragLeave}
-        className={`sticky bottom-0 z-20 shrink-0 border-t border-border bg-surface/95 backdrop-blur supports-[backdrop-filter]:bg-surface/85 transition-colors ${
+        className={`sticky bottom-0 z-20 shrink-0 bg-surface transition-colors ${
           dropZoneActive ? "bg-primary/5" : ""
         }`}
       >
-        <div className={`mx-auto w-full ${contentMaxWidthClass} px-4 pb-[calc(env(safe-area-inset-bottom)+0.5rem)] pt-2.5`}>
+        <div className="mx-auto w-full px-3 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] pt-2 sm:px-4">
           {dropZoneActive && (
             <div className="mb-2 rounded-md border border-primary/40 bg-primary/10 px-3 py-2 text-xs text-primary">
               {t(
@@ -3676,170 +3974,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               </button>
             </div>
           )}
-          <div
-            data-testid="workspace-chat-controls-toolbar"
-            role="toolbar"
-            aria-label={t("playground:chat.controlsToolbarAria", "Chat controls")}
-            className="mb-2 flex flex-wrap items-center gap-1.5 text-xs"
-          >
-            <div className="inline-flex items-center rounded-full border border-border/70 bg-surface/80 p-0.5 shadow-sm">
-              <button
-                type="button"
-                onClick={() => setPreferredChatMode("normal")}
-                className={`rounded-full px-2.5 py-1 text-xs font-medium transition ${
-                  effectiveChatMode === "normal"
-                    ? "bg-primary text-white"
-                    : "text-text-muted hover:text-text"
-                }`}
-                aria-pressed={effectiveChatMode === "normal"}
-              >
-                {t("playground:chat.generalMode", "General chat")}
-              </button>
-              <Tooltip
-                title={ragModeDisabledMessage || undefined}
-              >
-                <button
-                  type="button"
-                  disabled={Boolean(ragModeDisabledMessage)}
-                  onClick={() => setPreferredChatMode("rag")}
-                  className={`rounded-full px-2.5 py-1 text-xs font-medium transition ${
-                    effectiveChatMode === "rag"
-                      ? "bg-primary text-white"
-                      : "text-text-muted hover:text-text"
-                  } disabled:cursor-not-allowed disabled:opacity-50`}
-                  aria-pressed={effectiveChatMode === "rag"}
-                >
-                  {t("playground:chat.ragMode", "RAG mode")}
-                </button>
-              </Tooltip>
-            </div>
-            <label className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-surface/80 px-2 py-1 text-[11px] text-text-muted">
-              <span>{t("playground:chat.responseStyleCompactLabel", "Style")}</span>
-              <select
-                aria-label={t("playground:chat.responseStyleAria", "Response style")}
-                value={responseStyle}
-                onChange={(event) =>
-                  setResponseStyle(event.target.value as ChatResponseStyle)
-                }
-                className="rounded border border-border bg-surface px-1.5 py-0.5 text-xs text-text"
-              >
-                {CHAT_RESPONSE_STYLE_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-surface/80 px-2 py-1 text-[11px] text-text-muted">
-              <span>{t("playground:chat.responseLengthCompactLabel", "Length")}</span>
-              <select
-                aria-label={t("playground:chat.responseLengthAria", "Answer length")}
-                value={responseLength}
-                onChange={(event) =>
-                  setResponseLength(event.target.value as ChatResponseLength)
-                }
-                className="rounded border border-border bg-surface px-1.5 py-0.5 text-xs text-text"
-              >
-                {CHAT_RESPONSE_LENGTH_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {hasQueryableSelectedSources && (
-              <label
-                className="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-surface/80 px-2 py-1 text-[11px] text-text-muted"
-                title={
-                  t(
-                    "playground:chat.includeFullSourcesHint",
-                    "Inject complete extracted source text with your question (helpful for synopsis-style prompts)."
-                  ) as string
-                }
-              >
-                <span className="whitespace-nowrap">
-                  {t(
-                    "playground:chat.includeFullSourcesCompactLabel",
-                    "Full source text"
-                  )}
-                </span>
-                <Switch
-                  size="small"
-                  checked={includeFullSourceContents}
-                  onChange={setIncludeFullSourceContents}
-                  aria-label={t(
-                    "playground:chat.includeFullSourcesAria",
-                    "Include full source contents"
-                  )}
-                />
-              </label>
-            )}
-            <div className="ml-auto flex flex-wrap items-center gap-1">
-              {provenanceEnabled && (
-                <ChatModelSelectorDropdown
-                  apiModelLabel={apiModelLabel}
-                  connectionStatusLabel={connectionStatusLabel}
-                  connectionStatusWarning={connectionStatusWarning}
-                  modelDropdownMenuItems={modelDropdownMenuItems}
-                  modelDropdownOpen={modelDropdownOpen}
-                  modelSearchQuery={modelSearchQuery}
-                  modelSelectorWarning={modelSelectorWarning}
-                  modelSortMode={modelSortMode}
-                  placement="topLeft"
-                  resolvedProviderKey={resolvedProviderKey}
-                  selectedModel={selectedModel}
-                  setModelDropdownOpen={setModelDropdownOpen}
-                  setModelSearchQuery={setModelSearchQuery}
-                  setModelSortMode={setModelSortMode}
-                />
-              )}
-              {/* Share conversation button (UX-044) */}
-              {serverChatId && hasMessages && (
-                <Tooltip
-                  title={t("playground:chat.shareConversation", "Share conversation")}
-                >
-                  <button
-                    type="button"
-                    onClick={handleShareConversation}
-                    disabled={sharingConversation}
-                    className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-surface/80 px-2 py-1 text-xs text-text-muted transition hover:bg-surface2 hover:text-text disabled:opacity-50"
-                    aria-label={t("playground:chat.shareConversation", "Share conversation")}
-                  >
-                    {sharingConversation ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Share2 className="h-3.5 w-3.5" />
-                    )}
-                  </button>
-                </Tooltip>
-              )}
-              {preferredChatMode !== null && (
-                <button
-                  type="button"
-                  onClick={() => setPreferredChatMode(null)}
-                  className="text-xs text-text-muted transition hover:text-text hover:underline"
-                >
-                  {t("playground:chat.modeAuto", "Auto")}
-                </button>
-              )}
-              {hasQueryableSelectedSources && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setShowAdvancedRagSettings((current) => !current)
-                  }
-                  className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-surface/80 px-2 py-1 text-xs text-text-muted transition hover:bg-surface2 hover:text-text"
-                  aria-expanded={showAdvancedRagSettings}
-                >
-                  <SlidersHorizontal className="h-3.5 w-3.5" />
-                  {t(
-                    "playground:chat.advancedRagSettings",
-                    "Advanced RAG settings"
-                  )}
-                </button>
-              )}
-            </div>
-          </div>
           {sourceQueryabilityMessage && (
             <p className="mb-2 text-xs text-text-muted">
               {sourceQueryabilityMessage}
@@ -3847,10 +3981,12 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           )}
           {hasQueryableSelectedSources && effectiveChatMode === "normal" && (
             <p className="mb-2 text-xs text-warn">
-              {t(
-                "playground:chat.generalModeWithSourcesHint",
-                "General chat mode is active. Selected sources will not be used unless RAG mode is enabled."
-              )}
+              {includeFullSourceContents
+                ? t("playground:chat.generalModeWithFullSourcesHint", "Full source text is included. Retrieval is off.")
+                : t(
+                    "playground:chat.generalModeWithSourcesHint",
+                    "General chat mode is active. Selected sources will not be used unless RAG mode is enabled."
+                  )}
             </p>
           )}
           {preparingSourceContext && (
@@ -3862,6 +3998,224 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               )}
             </p>
           )}
+          {isChatCapabilityWarn && chatCapabilityMessage && (
+            <div
+              data-testid="workspace-chat-capability-status"
+              className="mb-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning"
+            >
+              {chatCapabilityMessage}
+            </div>
+          )}
+          {statusGuardrailsEnabled && (
+            <WorkspaceCapabilityRemediation capabilities={workspaceCapabilities} />
+          )}
+          <SimpleChatInput
+            key={workspaceSessionId}
+            ref={composerRef}
+            draft={checkpoint.active ? composerDraft : undefined}
+            onDraftChange={checkpoint.active ? setComposerDraft : undefined}
+            getSubmitLease={checkpoint.fence}
+            composerTools={
+              <>
+                <span aria-live="polite" className="mr-auto inline-flex min-w-0 items-center gap-1.5 px-2 text-xs text-text-muted">
+                  <Layers aria-hidden className="h-3.5 w-3.5 shrink-0" />
+                  <span>{scopeLabel}</span>
+                </span>
+                <button
+                  type="button"
+                  aria-label={responseSettingsLabel}
+                  title={responseSettingsLabel}
+                  aria-haspopup="dialog"
+                  onClick={() => setResponseSettingsOpen(true)}
+                  className="flex h-9 w-9 items-center justify-center rounded-lg text-text-muted [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 hover:bg-surface2 hover:text-text"
+                >
+                  <SlidersHorizontal className="h-4 w-4" />
+                </button>
+              </>
+            }
+            modelRecovery={
+              isChatCapabilityBlocked && !isConnectionUnavailable && chatCapability?.reason_code === "provider_unavailable" ? (
+                <Link to="/settings/tldw" className="font-medium text-primary underline">
+                  {t("playground:composer.openModelSettings", "Open model settings")}
+                </Link>
+              ) : isSendBlocked && !responseSettingsOpen ? modelSelector : null
+            }
+            onSubmit={handleSubmit}
+            onStop={handleStopStreaming}
+            isLoading={streaming}
+            isPreparingContext={preparingSourceContext}
+            isChatUnavailable={isChatUnavailable}
+            isChatUnavailableReason={
+              isChatCapabilityBlocked && !isConnectionUnavailable
+                ? "capability"
+                : "connection"
+            }
+            chatUnavailableMessage={
+              isChatCapabilityBlocked && !isConnectionUnavailable
+                ? chatCapabilityMessage
+                : null
+            }
+            isSendBlocked={isSendBlocked}
+            sendBlockedMessage={sendBlockedMessage}
+            sendBlockedAriaLabel={
+              isModelSelectionMissing
+                ? t(
+                    "playground:chat.selectModelAction",
+                    "Select a chat model"
+                  )
+                : null
+            }
+            slashCommands={slashCommands}
+            placeholder={
+              usesSelectedSources
+                ? t(
+                    "playground:chat.inputPlaceholderWithSources",
+                    "Ask about your sources..."
+                  )
+                : t(
+                    "playground:chat.inputPlaceholder",
+                    "Type a message..."
+                  )
+            }
+          />
+        </div>
+      </div>
+      <Modal
+        title={responseSettingsLabel}
+        open={responseSettingsOpen}
+        onCancel={() => setResponseSettingsOpen(false)}
+        destroyOnHidden
+        width={440}
+        styles={{ body: { maxHeight: "60dvh", overflowY: "auto" } }}
+        footer={
+          <Button onClick={() => setResponseSettingsOpen(false)}>
+            {t("common:done", "Done")}
+          </Button>
+        }
+      >
+        <div className="space-y-4 py-1">
+          {responseSettingsOpen && (provenanceEnabled || isModelSelectionMissing) && modelSelector}
+          <div className="flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setPreferredChatMode("normal")}
+              className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition ${
+                effectiveChatMode === "normal"
+                  ? "bg-primary text-white"
+                  : "text-text-muted hover:text-text"
+              }`}
+              aria-pressed={effectiveChatMode === "normal"}
+            >
+              {t("playground:chat.generalMode", "General chat")}
+            </button>
+            <Tooltip
+              title={ragModeDisabledMessage || undefined}
+            >
+              <button
+                type="button"
+                disabled={Boolean(ragModeDisabledMessage)}
+                onClick={() => setPreferredChatMode("rag")}
+                className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition ${
+                  effectiveChatMode === "rag"
+                    ? "bg-primary text-white"
+                    : "text-text-muted hover:text-text"
+                } disabled:cursor-not-allowed disabled:opacity-50`}
+                aria-pressed={effectiveChatMode === "rag"}
+              >
+                {t("playground:chat.ragMode", "RAG mode")}
+              </button>
+            </Tooltip>
+            {preferredChatMode !== null && (
+              <button
+                type="button"
+                onClick={() => setPreferredChatMode(null)}
+                className="text-xs text-text-muted transition hover:text-text hover:underline"
+              >
+                {t("playground:chat.modeAuto", "Auto")}
+              </button>
+            )}
+          </div>
+          <label className="flex items-center justify-between gap-2 text-sm text-text">
+            <span>{t("playground:chat.responseStyleCompactLabel", "Style")}</span>
+            <select
+              aria-label={t("playground:chat.responseStyleAria", "Response style")}
+              value={responseStyle}
+              onChange={(event) =>
+                setResponseStyle(event.target.value as ChatResponseStyle)
+              }
+              className="rounded border border-border bg-surface px-2 py-1.5 text-sm text-text"
+            >
+              {CHAT_RESPONSE_STYLE_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="flex items-center justify-between gap-2 text-sm text-text">
+            <span>{t("playground:chat.responseLengthCompactLabel", "Length")}</span>
+            <select
+              aria-label={t("playground:chat.responseLengthAria", "Answer length")}
+              value={responseLength}
+              onChange={(event) =>
+                setResponseLength(event.target.value as ChatResponseLength)
+              }
+              className="rounded border border-border bg-surface px-2 py-1.5 text-sm text-text"
+            >
+              {CHAT_RESPONSE_LENGTH_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          {hasQueryableSelectedSources && (
+            <label
+              className="flex items-center justify-between gap-2 text-sm text-text"
+              title={
+                t(
+                  "playground:chat.includeFullSourcesHint",
+                  "Inject complete extracted source text with your question (helpful for synopsis-style prompts)."
+                ) as string
+              }
+            >
+              <span className="whitespace-nowrap">
+                {t(
+                  "playground:chat.includeFullSourcesCompactLabel",
+                  "Full source text"
+                )}
+              </span>
+              <Switch
+                size="small"
+                checked={includeFullSourceContents}
+                onChange={setIncludeFullSourceContents}
+                aria-label={t(
+                  "playground:chat.includeFullSourcesAria",
+                  "Include full source contents"
+                )}
+              />
+            </label>
+          )}
+          {hasQueryableSelectedSources && (
+            <button
+              type="button"
+              onClick={() =>
+                setShowAdvancedRagSettings((current) => !current)
+              }
+              className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-surface/80 px-2 py-1 text-xs text-text-muted transition hover:bg-surface2 hover:text-text"
+              aria-expanded={showAdvancedRagSettings}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              {t(
+                "playground:chat.advancedRagSettings",
+                "Advanced RAG settings"
+              )}
+            </button>
+          )}
+          <ChatContextIndicator
+            selectedSources={sourceScopeSources}
+            statusGuardrailsEnabled={statusGuardrailsEnabled}
+          />
           {hasQueryableSelectedSources && showAdvancedRagSettings && (
             <div className="mb-2 rounded-lg border border-border/70 bg-surface2/40 p-3">
               <div className="space-y-3">
@@ -3917,61 +4271,35 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               </div>
             </div>
           )}
-          {isChatCapabilityWarn && chatCapabilityMessage && (
-            <div
-              data-testid="workspace-chat-capability-status"
-              className="mb-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning"
-            >
-              {chatCapabilityMessage}
-            </div>
-          )}
-          {statusGuardrailsEnabled && (
-            <WorkspaceCapabilityRemediation capabilities={workspaceCapabilities} />
-          )}
-          <SimpleChatInput
-            onSubmit={handleSubmit}
-            onStop={handleStopStreaming}
-            isLoading={streaming}
-            isPreparingContext={preparingSourceContext}
-            isChatUnavailable={isChatUnavailable}
-            isChatUnavailableReason={
-              isChatCapabilityBlocked && !isConnectionUnavailable
-                ? "capability"
-                : "connection"
-            }
-            chatUnavailableMessage={
-              isChatCapabilityBlocked && !isConnectionUnavailable
-                ? chatCapabilityMessage
-                : null
-            }
-            isSendBlocked={isSendBlocked}
-            sendBlockedMessage={sendBlockedMessage}
-            sendBlockedAriaLabel={
-              isModelSelectionMissing
-                ? t(
-                    "playground:chat.selectModelAction",
-                    "Select a chat model"
-                  )
-                : null
-            }
-            seededValue={seededPrompt}
-            onSeedConsumed={() => setSeededPrompt(null)}
-            onDraftChange={setComposerDraft}
-            slashCommands={slashCommands}
-            placeholder={
-              hasQueryableSelectedSources
-                ? t(
-                    "playground:chat.inputPlaceholderWithSources",
-                    "Ask about your sources..."
-                  )
-                : t(
-                    "playground:chat.inputPlaceholder",
-                    "Type a message..."
-                  )
-            }
-          />
+          <p className="text-xs text-text-muted">
+            {t("playground:chat.inputKeyboardHint", "Enter or Cmd/Ctrl+Enter to send, Shift+Enter for new line")}
+          </p>
         </div>
-      </div>
+      </Modal>
+      <EvidenceDrawer
+        open={evidenceDrawerOpen}
+        target={evidenceDrawerTarget}
+        workspaceId={workspaceId}
+        workspaceTag={workspaceTagForGrounding}
+        matchedSource={
+          evidenceDrawerTarget?.sourceId
+            ? sources.find((s) => s.id === evidenceDrawerTarget.sourceId) ?? null
+            : evidenceDrawerTarget?.mediaId
+              ? sources.find((s) => s.mediaId === evidenceDrawerTarget.mediaId) ?? null
+              : null
+        }
+        onClose={() => setEvidenceDrawerOpen(false)}
+        onLocateInSources={(target) => {
+          if (target.mediaId != null && focusSourceByMediaId(target.mediaId)) {
+            setEvidenceDrawerOpen(false)
+            return
+          }
+          if (target.sourceId) {
+            focusSourceById(target.sourceId)
+            setEvidenceDrawerOpen(false)
+          }
+        }}
+      />
     </div>
   )
 }

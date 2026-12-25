@@ -192,6 +192,14 @@ Notes:
 - Dry-run example: `python Helper_Scripts/backfill_chunk_metadata.py --user-id 1 --all --dry-run`
 - Apply to one collection: `python Helper_Scripts/backfill_chunk_metadata.py --user-id 1 --collection user_1_media_embeddings`
 
+The backfill fills only missing or null `start_char` and `end_char`. For each
+side it checks the `*_index` field first, then `*_offset`, then the bare
+`start` or `end` field. Zero is a valid offset. Integer strings and finite
+numeric values keep their existing integer conversion. Booleans, non-finite
+numbers and malformed values are skipped so the next alias can supply the
+offset. The live embedding writer checks the canonical field first and then
+the index and offset fields.
+
 ## Test Plan
 - Unit: adapter mapping, metadata models, hierarchical flattening chunk_type
 - Integration: plaintext persistence writes rows; FTS queries return expected chunks; RAG filter returns only requested `chunk_type`
@@ -214,7 +222,7 @@ Notes:
 
 ## Open Questions
 - Do we want a dedicated UI overlay for table cell/row citations? - In Next.js WebUI: yes
-- Should we persist contextualized text in Chroma’s documents or keep only original + header? - 
+- Should we persist contextualized text in Chroma’s documents or keep only original + header? -
 
 ## Rollout Checklist
 - [x] Stage 1 merged with unit tests

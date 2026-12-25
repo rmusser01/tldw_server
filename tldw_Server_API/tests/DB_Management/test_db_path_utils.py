@@ -18,6 +18,44 @@ def _expect_true(condition: bool, message: str) -> None:
         pytest.fail(message)
 
 
+def test_resolve_evaluations_db_path_does_not_create_owner_storage(tmp_path, monkeypatch):
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    path = DatabasePaths.resolve_evaluations_db_path(17)
+    _expect_equal(path, tmp_path / "17" / DatabasePaths.EVALUATIONS_SUBDIR / DatabasePaths.EVALUATIONS_DB_NAME,
+                  "cleanup should use the same canonical evaluation filename")
+    _expect_true(not path.parent.exists(), "looking for an evaluation store should not create one")
+
+
+def test_resolve_evaluations_db_path_rejects_a_different_owners_store(tmp_path, monkeypatch):
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    other = DatabasePaths.get_evaluations_db_path(19)
+    other.touch()
+    alias = DatabasePaths.get_evaluations_db_path(17)
+    alias.symlink_to(other)
+    with pytest.raises(ValueError, match="canonical"):
+        DatabasePaths.resolve_evaluations_db_path(17)
+
+
+def test_single_user_cleanup_finds_legacy_store_only_in_the_default_layout(tmp_path, monkeypatch):
+    monkeypatch.setattr(db_path_utils, "get_project_root", lambda: str(tmp_path))
+    databases = tmp_path / "Databases"
+    databases.mkdir()
+    legacy = databases / "evaluations.db"
+    legacy.touch()
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(databases / "user_databases"))
+    canonical = DatabasePaths.resolve_evaluations_db_path(17)
+    _expect_equal(DatabasePaths.resolve_evaluations_db_path(17, allow_legacy_single_user=True), legacy,
+                  "single-user cleanup should find the original root evaluation store")
+    _expect_true(canonical != legacy, "multi-user cleanup should never discover a shared root file")
+    canonical.parent.mkdir(parents=True)
+    canonical.touch()
+    _expect_equal(DatabasePaths.resolve_evaluations_db_path(17, allow_legacy_single_user=True), canonical,
+                  "a per-user evaluation store takes precedence")
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "separate-installation"))
+    isolated = DatabasePaths.resolve_evaluations_db_path(17, allow_legacy_single_user=True)
+    _expect_true(isolated != legacy, "an isolated installation should never select the default root database")
+
+
 def test_get_user_base_directory_expands_user(monkeypatch, tmp_path):
 
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -210,6 +248,18 @@ def test_user_db_base_dir_test_fallback_is_not_repo_local(monkeypatch):
         repo_local_default not in resolved.parents,
         "test fallback must remain outside repo-local user DB tree",
     )
+
+
+def test_cold_owner_discovery_does_not_provision_explicit_root(monkeypatch, tmp_path):
+    from tldw_Server_API.app.core.config import clear_config_cache
+
+    base = tmp_path / "owners"
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(base))
+    clear_config_cache()
+    _expect_equal(DatabasePaths.resolve_user_db_base_dir(), base, "resolve the configured root")
+    _expect_true(not base.exists(), "cold discovery must not provision owner storage")
+    _expect_equal(DatabasePaths.get_user_db_base_dir(), base, "explicit provisioning uses the same root")
+    _expect_true(base.is_dir(), "the creating accessor must still provision storage")
 
 
 def test_resolve_user_db_base_dir_matches_test_fallback_without_creating(monkeypatch, tmp_path):

@@ -36,6 +36,14 @@ const formatShortDate = (dateStr: string) => {
 };
 
 export default function RegistrationCodesPage() {
+  return (
+    <PermissionGuard variant="route" requireAuth role="admin">
+      <RegistrationCodesContent />
+    </PermissionGuard>
+  );
+}
+
+function RegistrationCodesContent() {
   const confirm = useConfirm();
   const { success, error: showError } = useToast();
 
@@ -203,7 +211,6 @@ export default function RegistrationCodesPage() {
   const activeRegistrationCount = registrationCodes.filter(isRegistrationCodeActive).length;
 
   return (
-    <PermissionGuard variant="route" requireAuth permission="read:users">
       <ResponsiveLayout>
         <div className="p-4 lg:p-8">
           <div className="mb-6 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -342,7 +349,7 @@ export default function RegistrationCodesPage() {
           )}
 
           {/* Registration Codes List */}
-          <Card>
+          <Card role="region" aria-label="Registration code list">
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
                 <KeyRound className="h-5 w-5" />
@@ -356,7 +363,7 @@ export default function RegistrationCodesPage() {
               </CardDescription>
             </CardHeader>
             <CardContent>
-              {loading ? (
+              {loading && registrationCodes.length === 0 ? (
                 <div className="space-y-3">
                   {[1, 2, 3].map((i) => (
                     <div key={i} className="h-16 animate-pulse rounded-lg border bg-muted/40" />
@@ -367,13 +374,14 @@ export default function RegistrationCodesPage() {
                   No registration codes yet. Create one using the button above.
                 </p>
               ) : (
-                <div className="space-y-3">
+                <div role="list" className="space-y-3">
                   {registrationCodes.map((code) => {
                     const active = isRegistrationCodeActive(code);
                     const isDeleting = deletingRegistrationId === String(code.id);
                     return (
                       <div
                         key={code.id}
+                        role="listitem"
                         className="flex items-start justify-between gap-2 rounded-lg border p-3"
                       >
                         <div className="min-w-0 space-y-1">
@@ -424,6 +432,5 @@ export default function RegistrationCodesPage() {
           </Card>
         </div>
       </ResponsiveLayout>
-    </PermissionGuard>
   );
 }

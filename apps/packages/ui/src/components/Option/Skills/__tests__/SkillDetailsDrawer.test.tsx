@@ -1,6 +1,6 @@
 import React from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { SkillDetailsDrawer } from "../SkillDetailsDrawer"
 
@@ -87,7 +87,9 @@ describe("SkillDetailsDrawer", () => {
     expect(screen.getByRole("heading", { name: "Runtime impact" })).toBeInTheDocument()
     expect(screen.getByText("Test may call model")).toBeInTheDocument()
     expect(screen.getByText("2 tools declared")).toBeInTheDocument()
-    expect(screen.getByText("Auto invocation off")).toBeInTheDocument()
+    const warning = screen.getByText("Auto invocation off")
+    expect(warning).toHaveAttribute("data-ds-component", "Badge")
+    expect(warning).toHaveAttribute("data-ds-variant", "warning")
   })
 
   it("reloads the same skill name when the server identity scope changes", async () => {
@@ -172,8 +174,14 @@ describe("SkillDetailsDrawer", () => {
     getSkill.mockRejectedValueOnce(new Error("backend unavailable"))
     renderDrawer()
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("Failed to load skill details")
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }))
+    const alert = await screen.findByRole("alert")
+    expect(alert).toHaveTextContent("Failed to load skill details")
+    expect(alert.closest('[data-ds-component="Alert"]')).toBeInTheDocument()
+    expect(within(alert).queryByRole("button")).not.toBeInTheDocument()
+
+    const retry = screen.getByRole("button", { name: "Try again" })
+    expect(retry).toHaveClass("min-h-11")
+    fireEvent.click(retry)
     await waitFor(() => expect(getSkill).toHaveBeenCalledTimes(2))
   })
 })

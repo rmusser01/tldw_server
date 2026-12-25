@@ -2,6 +2,19 @@
 
 Published release notes entry point.
 
+## 0.1.48 - 2026-12-18
+
+Persona Buddy supports transparent video packs, shared emotes and optional visual
+reactions linked to character chats. Multi-user accounts gain self-lock and recovery
+controls. Embedding requests now apply provider and model restrictions across more
+features, including Notes, search and evaluations.
+
+Use Python 3.12 or newer. Before upgrading, back up persistent data, refresh
+dependencies and review authentication and model policy changes in the
+[upgrade notes](https://github.com/rmusser01/tldw_server/blob/v0.1.48/CHANGELOG.md).
+See the [change inventory](https://github.com/rmusser01/tldw_server/blob/v0.1.48/Docs/Development/releases/0.1.48-change-inventory.md)
+for the exact cutoff.
+
 ## 0.1.47 - 2026-11-12
 
 Includes Agent Tasks execution, semantic Notes search, a more responsive Chat

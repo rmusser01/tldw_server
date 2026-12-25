@@ -165,18 +165,12 @@ def transition_session_status(
     meetings_db: MeetingsDatabase = Depends(get_meetings_db_for_user),
 ) -> MeetingSessionResponse:
     service = MeetingSessionService(db=meetings_db)
-    events_service = MeetingEventsService(db=meetings_db)
     try:
         row = service.transition(session_id=session_id, to_status=payload.status)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Meeting session not found") from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    events_service.emit(
-        session_id=session_id,
-        event_type="session.status",
-        data={"status": row.get("status")},
-    )
     return _to_session_response(row)
 
 
@@ -306,17 +300,10 @@ def finalize_session(
     payload: MeetingFinalizeRequest,
     meetings_db: MeetingsDatabase = Depends(get_meetings_db_for_user),
 ) -> MeetingFinalizeResponse:
-    session_service = MeetingSessionService(db=meetings_db)
     artifact_service = MeetingArtifactService(db=meetings_db)
-    events_service = MeetingEventsService(db=meetings_db)
 
     try:
-        session_service.get_session(session_id=session_id)
-    except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Meeting session not found") from exc
-
-    try:
-        artifacts = artifact_service.generate_final_artifacts(
+        artifacts = artifact_service.finalize_session(
             session_id=session_id,
             transcript_text=payload.transcript_text,
             include=list(payload.include) if payload.include is not None else None,
@@ -325,15 +312,6 @@ def finalize_session(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Meeting session not found") from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-
-    meetings_db.update_session_status(session_id=session_id, status="completed")
-    events_service.emit(session_id=session_id, event_type="session.status", data={"status": "completed"})
-    for artifact in artifacts:
-        events_service.emit(
-            session_id=session_id,
-            event_type="artifact.ready",
-            data={"artifact_id": artifact.get("id"), "kind": artifact.get("kind")},
-        )
 
     return MeetingFinalizeResponse(
         session_id=session_id,

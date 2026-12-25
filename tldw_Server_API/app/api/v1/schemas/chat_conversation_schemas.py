@@ -8,24 +8,12 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from tldw_Server_API.app.core.Chat.assistant_startup import AssistantStartup, reject_assistant_startup_input
+from tldw_Server_API.app.core.Chat.conversation_scope import ConversationScopeParams as ConversationScopeParams
 from tldw_Server_API.app.core.Utils.keyword_identity import dedupe_keywords
 
 ALLOWED_CONVERSATION_STATES = ("in-progress", "resolved", "backlog", "non-viable")
 
 
-class ConversationScopeParams(BaseModel):
-    """Scope parameters for filtering conversations by global or workspace scope."""
-
-    scope_type: Literal["global", "workspace"] = "global"
-    workspace_id: str | None = None
-
-    @model_validator(mode="after")
-    def _validate_workspace_scope(self) -> "ConversationScopeParams":
-        if self.scope_type == "workspace" and not self.workspace_id:
-            raise ValueError("workspace_id is required when scope_type='workspace'")
-        if self.scope_type == "global":
-            self.workspace_id = None
-        return self
 
 
 class ConversationListItem(BaseModel):

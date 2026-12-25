@@ -6,6 +6,18 @@ title generation. Most HTTP behavior lives in the writing endpoints, while this
 core package keeps reusable analysis and title-generation logic close to the
 ChaChaNotes/Manuscript DB helpers that persist drafts and manuscripts.
 
+## Editing manuscript structure
+
+`POST /api/v1/writing/manuscripts/projects/{project_id}/reorder` applies the
+items as one batch. For a chapter, omit `new_parent_id` to keep its current
+part, send `null` to move it to Unassigned, or send an active part ID in the
+same project. Each successful item increments the entity version.
+
+A missing item or an absent destination part (including a deleted part) returns
+404. A target in another project or a stale item version returns 409.
+A rejected batch preserves the previous structure.
+Reading or restoring a missing manual snapshot also returns 404.
+
 ## Start Here
 
 - Core helpers: `manuscript_analysis.py` and `note_title.py`.
@@ -25,7 +37,7 @@ ChaChaNotes/Manuscript DB helpers that persist drafts and manuscripts.
 ## Responsibilities
 
 - Run structured manuscript analysis prompts for pacing, plot holes, and
-  consistency, then normalize provider responses into JSON-ish dictionaries.
+  consistency. Each requested type runs once in first-occurrence order.
 - Generate note titles through a heuristic path, with an optional LLM-backed path
   behind `NOTES_TITLE_LLM_ENABLED`.
 - Support endpoint-layer writing operations by documenting the core DB,
@@ -37,7 +49,11 @@ ChaChaNotes/Manuscript DB helpers that persist drafts and manuscripts.
 
 - `manuscript_analysis.py` builds literary analysis prompts, calls the Chat
   service, strips Markdown fences, extracts content from provider response
-  shapes, and parses JSON output.
+  shapes, and validates each result against its analysis type. Malformed provider
+  output returns HTTP 502, and an unavailable provider returns 503. Quota and
+  moderation refusals retain their existing status. The API publishes the batch
+  only after all results validate and its saved manuscript context still matches.
+  A concurrent change to that context returns HTTP 409 so the caller can retry.
 - `note_title.py` extracts a title from free-form note content, truncates safely,
   and optionally asks an LLM adapter for a concise title.
 - `__init__.py` intentionally exports no broad facade; call specific helpers

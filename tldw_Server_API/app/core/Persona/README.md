@@ -42,6 +42,13 @@ offline evaluation paths share.
 | `session_materialization.py` | Creates or resumes persisted Persona sessions, ensures default profiles, builds scope snapshots, and normalizes session preferences. |
 | `session_manager.py` | Process-local live session snapshots, turns, pending plans, and runtime preferences. |
 | `live_control.py` | Focus/stop/list helpers for Persona Live control sessions and active Buddy target state. |
+| `live_stream_helpers.py` | Pure helpers for the Persona live-stream WebSocket handler (settings readers, policy and step normalizers, audio and state-hint helpers); `endpoints/persona.py` imports them, and re-exports only the few that its tests read. |
+| `live_stream_state.py` | `PersonaLiveStream`, the per-call state of the live-stream handler (one slot per former local), the methods bound on it, and `read_persona_stream_limits`. |
+| `live_stream_events.py` | Auth revalidation and the event emitters of the live-stream handler, as `PersonaLiveStream` methods. |
+| `live_stream_voice.py` | Session records, voice runtime and STT/wake state of the live-stream handler, as `PersonaLiveStream` methods. |
+| `live_stream_tools.py` | Tool admission, retry approvals, tool execution and plan proposal of the live-stream handler, as `PersonaLiveStream` methods. |
+| `live_stream_turn.py` | The live turn (start, handle, commit) of the live-stream handler, as `PersonaLiveStream` methods. |
+| `live_stream_dispatch.py` | The message loop of the live-stream handler: one `_on_<frame>` method per frame type, each returning whether the loop breaks. |
 | `memory_integration.py` | Persona memory retrieval, turn persistence, tool outcome persistence, and legacy/ChaCha read-write mode handling. |
 | `policy_evaluator.py` | Normalizes and evaluates Persona policy rules for MCP tool and skill actions. |
 | `exemplar_turn_classifier.py` | Classifies latest turns into style, boundary, scenario, and tool-behavior retrieval needs. |
@@ -52,7 +59,7 @@ offline evaluation paths share.
 | `exemplar_eval_harness.py` | Offline fixture/evaluation helpers for exemplar behavior. |
 | `connections.py` | Validates Persona external connection targets, templates headers/payloads, resolves secrets, and redacts headers. |
 | `buddy.py` | Derives and resolves stable Persona Buddy identity summaries from profile data. |
-| `visuals.py` | Validates manifest shape, animation frames, state catalog, fallbacks, and authored triggers. |
+| `visuals.py` | Validates the state catalog and authored triggers, limits each animation to 240 frames and each fallback path to eight states, and preserves authored fallback priority. |
 | `visual_service.py` | Creates, duplicates, activates, deactivates, and reviews visual packs, assets, and generated candidates. |
 | `visual_library_service.py` | Saves and reuses user-owned visual packs through a personal library. |
 | `visual_starter_catalog.py` and `visual_starter_fixtures.py` | Bundled starter pack catalog and fixture assets. |

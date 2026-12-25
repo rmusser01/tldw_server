@@ -17,6 +17,7 @@ Provides:
 
 import asyncio
 import contextlib
+import hashlib
 import os
 import re
 import shutil
@@ -26,7 +27,7 @@ import zipfile
 from collections.abc import AsyncIterator, Coroutine
 from datetime import datetime, timezone
 from io import BytesIO
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any, Optional, TypeVar
 
 from loguru import logger
@@ -46,6 +47,18 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     InputError,
 )
 from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock
+from tldw_Server_API.app.core.skill_bundle_format import (
+    MAX_SUPPORTING_FILE_BYTES,
+    MAX_SUPPORTING_FILES_COUNT,
+    MAX_SUPPORTING_FILES_TOTAL_BYTES,
+    SUPPORTING_FILE_NAME_PATTERN,
+    is_skill_bundle_file,
+)
+from tldw_Server_API.app.core.Skills.bundle_import import (
+    extract_zip,
+    validate_markdown,
+    validate_supporting_filename,
+)
 from tldw_Server_API.app.core.Skills.exceptions import (
     SkillConflictError,
     SkillNotFoundError,
@@ -54,26 +67,26 @@ from tldw_Server_API.app.core.Skills.exceptions import (
     SkillStorageError,
     SkillValidationError,
 )
+from tldw_Server_API.app.core.Skills.registry_reconciliation import (
+    directory_stamp,
+    needs_scan,
+    record_success,
+    registry_key,
+    shared_scan,
+)
 from tldw_Server_API.app.core.Skills.runtime_metadata import build_skill_runtime_metadata
-from tldw_Server_API.app.core.Skills.skill_parser import SkillFrontmatter, SkillParser
+from tldw_Server_API.app.core.Skills.skill_parser import ParsedSkill, SkillFrontmatter, SkillParser
 
 # Skill name validation pattern (same as in schemas)
 SKILL_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
-# Supporting file name validation pattern (same as in schemas)
-SUPPORTING_FILE_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$")
-MAX_SUPPORTING_FILES_COUNT = 20
-MAX_SUPPORTING_FILE_BYTES = 500000
-MAX_SUPPORTING_FILES_TOTAL_BYTES = 5 * 1024 * 1024  # 5MB
-MAX_SKILL_MD_BYTES = 500000
-MAX_ZIP_IMPORT_ENTRIES = 100
 SKILLS_TRASH_LOCK_TIMEOUT_SECONDS = 10.0
-SKILL_INTEGRITY_TEXT_SUFFIXES = {".md", ".txt", ".json", ".yaml", ".yml", ".py", ".sh"}
 SkillFileFingerprint = tuple[tuple[str, int, int, int, int, int], ...]
 _TrashResult = TypeVar("_TrashResult")
 _TRACEBACK_ERROR_MARKERS = (
     "traceback (most recent call last):",
     "stack trace",
 )
+SKILL_SYNC_PAGE_SIZE = 256
 
 
 def _public_import_preview_error(message: str) -> str:
@@ -255,7 +268,6 @@ class SkillsService:
         self.db = db
         self._parser = SkillParser()
         self._sync_interval = sync_interval
-        self._last_sync_time: float | None = None
         self._startup_maintenance_complete = False
         self.integrity_resolver = (
             integrity_resolver if integrity_resolver is not None else get_global_context_integrity_resolver()
@@ -687,10 +699,10 @@ class SkillsService:
         staging_dir = self._new_skill_staging_path(name, operation)
         try:
             staging_dir.mkdir(parents=False, exist_ok=False)
-            self._skill_main_file(staging_dir).write_text(content, encoding="utf-8")
+            self._skill_main_file(staging_dir).write_text(content, encoding="utf-8", newline="")
             for filename, file_content in supporting_files.items():
                 file_path = self._safe_supporting_path(staging_dir, filename)
-                file_path.write_text(file_content or "", encoding="utf-8")
+                file_path.write_text(file_content or "", encoding="utf-8", newline="")
             parsed = self._parse_unchecked_skill_directory(name, staging_dir)
             self._validate_parsed_skill_name(name, parsed)
             return staging_dir, parsed
@@ -1056,7 +1068,7 @@ class SkillsService:
                     raise OSError(f"Symlinked skill path is not allowed: {entry_path}")
                 if not stat.S_ISREG(entry_stat.st_mode):
                     continue
-                if Path(filename).suffix.lower() not in SKILL_INTEGRITY_TEXT_SUFFIXES:
+                if not is_skill_bundle_file(self._relative_skill_path(skill_dir, entry_path)):
                     continue
 
                 fd = os.open(filename, flags, dir_fd=dirfd)
@@ -1092,7 +1104,7 @@ class SkillsService:
 
                 if not stat.S_ISREG(entry_stat.st_mode):
                     continue
-                if path.suffix.lower() not in SKILL_INTEGRITY_TEXT_SUFFIXES:
+                if not is_skill_bundle_file(relative_path):
                     continue
                 files[relative_path] = _read_regular_file_bytes_no_follow(path)
 
@@ -1128,7 +1140,7 @@ class SkillsService:
                     raise OSError(f"Symlinked skill path is not allowed: {entry_path}")
                 if not stat.S_ISREG(entry_stat.st_mode):
                     continue
-                if Path(filename).suffix.lower() not in SKILL_INTEGRITY_TEXT_SUFFIXES:
+                if not is_skill_bundle_file(self._relative_skill_path(skill_dir, entry_path)):
                     continue
                 entries.append(_fingerprint_entry(self._relative_skill_path(skill_dir, entry_path), entry_stat))
         return tuple(entries)
@@ -1153,7 +1165,7 @@ class SkillsService:
 
                 if not stat.S_ISREG(entry_stat.st_mode):
                     continue
-                if path.suffix.lower() not in SKILL_INTEGRITY_TEXT_SUFFIXES:
+                if not is_skill_bundle_file(relative_path):
                     continue
                 entries.append(_fingerprint_entry(relative_path, entry_stat))
 
@@ -1247,12 +1259,15 @@ class SkillsService:
         if raw_skill is None:
             raise SkillNotFoundError(name, detail="SKILL.md not found")
 
-        parsed = self._parser.parse_content(raw_skill.decode("utf-8"), default_name=name)
-        parsed.supporting_files = {
-            relative_path: content.decode("utf-8")
-            for relative_path, content in files.items()
-            if relative_path != "SKILL.md"
-        }
+        try:
+            parsed = self._parser.parse_content(raw_skill.decode("utf-8"), default_name=name)
+            parsed.supporting_files = {
+                relative_path: content.decode("utf-8")
+                for relative_path, content in files.items()
+                if relative_path != "SKILL.md"
+            }
+        except UnicodeDecodeError:
+            raise SkillValidationError("Skill files must be UTF-8 encoded text") from None
         return parsed
 
     def _parse_verified_skill_directory(self, name: str, skill_dir: Path) -> Any:
@@ -1329,17 +1344,6 @@ class SkillsService:
                 field="name",
             )
 
-    def _validate_supporting_filename(self, filename: str) -> str:
-        """Validate a supporting filename and return normalized value."""
-        normalized = (filename or "").strip()
-        if not normalized:
-            raise SkillValidationError("Supporting file name cannot be empty", field="supporting_files")
-        if normalized.lower() == "skill.md":
-            raise SkillValidationError("SKILL.md cannot be a supporting file", field="supporting_files")
-        if not SUPPORTING_FILE_NAME_PATTERN.match(normalized):
-            raise SkillValidationError(f"Invalid supporting file name: {filename}", field="supporting_files")
-        return normalized
-
     def _safe_supporting_path(self, skill_dir: Path, filename: str) -> Path:
         """Build a validated supporting-file path constrained to the skill directory."""
         path = (skill_dir / filename).resolve()
@@ -1369,8 +1373,10 @@ class SkillsService:
         for raw_name, raw_content in supporting_files.items():
             if not isinstance(raw_name, str):
                 raise SkillValidationError("Supporting file names must be strings", field="supporting_files")
-            filename = self._validate_supporting_filename(raw_name)
+            filename = validate_supporting_filename(raw_name)
 
+            if filename in normalized:
+                raise SkillValidationError(f"Duplicate supporting file: {filename}", field="supporting_files")
             if raw_content is None:
                 if allow_deletes:
                     normalized[filename] = None
@@ -1408,6 +1414,26 @@ class SkillsService:
             normalized[filename] = raw_content
 
         return normalized
+
+    def _validated_file_update(
+        self, skill_dir: Path, updates: dict[str, Optional[str]],
+    ) -> dict[str, Optional[str]]:
+        """Check the final flat bundle before changing either Markdown or assets."""
+        changes = self._normalize_supporting_files(updates, allow_deletes=True)
+        sizes = []
+        for path in skill_dir.iterdir():
+            if path.name.lower() == "skill.md" or path.name in changes:
+                continue
+            if SUPPORTING_FILE_NAME_PATTERN.fullmatch(path.name):
+                entry = path.lstat()
+                if stat.S_ISREG(entry.st_mode):
+                    sizes.append(entry.st_size)
+        sizes.extend(len(value.encode("utf-8")) for value in changes.values() if value is not None)
+        if len(sizes) > MAX_SUPPORTING_FILES_COUNT:
+            raise SkillValidationError("Too many supporting files: maximum 20 allowed", field="supporting_files")
+        if sum(sizes) > MAX_SUPPORTING_FILES_TOTAL_BYTES:
+            raise SkillValidationError("Supporting files exceed 5MB limit", field="supporting_files")
+        return changes
 
     def _parse_skill_file(self, skill_dir: Path) -> Optional[Any]:
         """Parse SKILL.md content without loading supporting files."""
@@ -1588,12 +1614,12 @@ class SkillsService:
             lock.release()
 
     def _sync_registry_locked(self, force: bool = False) -> None:
-        """Synchronize skill_registry while the per-user Trash lock is held.
-
-        Args:
-            force: If True, skip debounce and always sync. Write operations
-                   should pass force=True.
-        """
+        """Check the shared debounce only after acquiring the owner's Trash lock."""
+        key = registry_key(self.user_id, self.skills_dir, self._get_db())
+        stamp = directory_stamp(self.skills_dir)
+        interval = 0 if force else self._sync_interval
+        if not needs_scan(key, stamp, time.monotonic(), interval):
+            return
         if not self._reconcile_interrupted_active_replacements():
             raise SkillStorageError(
                 "Skills replacement recovery is incomplete; retry after resolving preserved bundles",
@@ -1605,138 +1631,89 @@ class SkillsService:
             self._retry_staged_cleanup()
             self._startup_maintenance_complete = True
 
-        now = time.monotonic()
-        if (
-            not force
-            and self._last_sync_time is not None
-            and (now - self._last_sync_time) < self._sync_interval
-        ):
-            return
-        self._last_sync_time = now
+        stamp = directory_stamp(self.skills_dir)
+        if self._reconcile_registry_pages() and stamp == directory_stamp(self.skills_dir):
+            record_success(key, stamp, time.monotonic())
+
+    def _reconcile_registry_pages(self) -> bool:
+        """Compare every owned row with disk, inserting new names only after the last page."""
+        db = self._get_db()
+        disk_names: set[str] = set()
+        complete = True
+        for item in self.skills_dir.iterdir():
+            if item.name.startswith("."):
+                continue
+            try:
+                if stat.S_ISDIR(item.lstat().st_mode):
+                    disk_names.add(item.name)
+            except OSError as exc:
+                # An unreadable path is not evidence that an owned skill was removed.
+                logger.warning("Could not inspect skill path '{}': {}", item, exc)
+                return False
+
+        after_name = None
+        while True:
+            try:
+                rows = db.list_skill_registry(
+                    include_hidden=True,
+                    include_deleted=True,
+                    limit=SKILL_SYNC_PAGE_SIZE,
+                    after_name=after_name,
+                )
+            except CharactersRAGDBError as exc:
+                raise SkillsError(f"Failed to read skill registry: {exc}") from exc
+            for row in rows:
+                name = row["name"]
+                if name in disk_names:
+                    disk_names.remove(name)
+                    if not self._sync_disk_skill(name, row):
+                        complete = False
+                elif not row.get("deleted"):
+                    try:
+                        db.mark_skill_registry_deleted(name, expected_version=row["version"])
+                    except CharactersRAGDBError as exc:
+                        logger.warning("Failed to mark missing skill '{}' deleted: {}", name, exc)
+                        complete = False
+            if len(rows) < SKILL_SYNC_PAGE_SIZE:
+                break
+            after_name = rows[-1]["name"]
+
+        for name in disk_names:
+            if not self._sync_disk_skill(name, None):
+                complete = False
+        return complete
+
+    def _sync_disk_skill(self, name: str, existing: dict[str, Any] | None) -> bool:
+        """Publish a regular bundle without changing its identity or bypassing version checks."""
+        directory = self.skills_dir / name
         db = self._get_db()
         try:
-            registry_rows = db.list_skill_registry(
-                include_hidden=True,
-                include_deleted=True,
-                limit=10000,
-                offset=0,
-            )
-        except CharactersRAGDBError as e:
-            logger.error(f"Failed to read skill registry: {e}")
-            raise SkillsError(f"Failed to read skill registry: {e}") from e
-
-        registry_by_name = {row.get("name"): row for row in registry_rows if row and row.get("name")}
-
-        disk_names: set[str] = set()
-        if self.skills_dir.exists():
-            for item in self.skills_dir.iterdir():
-                if item.name.startswith("."):
-                    continue
-                try:
-                    item_stat = item.lstat()
-                except OSError as e:
-                    logger.warning("Skipping unreadable skill path '{}': {}", item, e)
-                    continue
-                if stat.S_ISLNK(item_stat.st_mode):
-                    logger.warning("Skipping symlinked skill directory '{}'", item)
-                    continue
-                if not stat.S_ISDIR(item_stat.st_mode):
-                    continue
-
-                disk_names.add(item.name)
-
-                skill_file = item / "SKILL.md"
-                try:
-                    skill_file_stat = skill_file.lstat()
-                except FileNotFoundError:
-                    continue
-                except OSError as e:
-                    logger.warning("Skipping unreadable SKILL.md for '{}': {}", item.name, e)
-                    continue
-                if stat.S_ISLNK(skill_file_stat.st_mode):
-                    logger.warning("Skipping skill '{}' because SKILL.md is a symlink", item.name)
-                    continue
-                if not stat.S_ISREG(skill_file_stat.st_mode):
-                    continue
-
-                parsed = self._parse_skill_file(item)
-                if not parsed:
-                    continue
-
-                existing = registry_by_name.get(item.name)
-                if existing is None:
-                    try:
-                        db.insert_skill_registry(
-                            {
-                                "name": item.name,
-                                "description": parsed.frontmatter.description,
-                                "argument_hint": parsed.frontmatter.argument_hint,
-                                "disable_model_invocation": parsed.frontmatter.disable_model_invocation,
-                                "user_invocable": parsed.frontmatter.user_invocable,
-                                "allowed_tools": parsed.frontmatter.allowed_tools,
-                                "model": parsed.frontmatter.model,
-                                "context": parsed.frontmatter.context,
-                                "directory_path": str(item),
-                                "file_hash": parsed.content_hash,
-                            }
-                        )
-                        logger.info(f"Indexed new skill '{item.name}' from disk")
-                    except ConflictError:
-                        logger.warning(f"Skill '{item.name}' already exists while syncing; skipping insert")
-                    except CharactersRAGDBError as e:
-                        logger.warning(f"Failed to insert skill '{item.name}' into registry: {e}")
-                    continue
-
+            if not stat.S_ISDIR(directory.lstat().st_mode):
+                return False
+            if not stat.S_ISREG((directory / "SKILL.md").lstat().st_mode):
+                return True
+        except FileNotFoundError:
+            return True
+        except OSError as exc:
+            logger.warning("Skipping unreadable SKILL.md for '{}': {}", name, exc)
+            return False
+        parsed = self._parse_skill_file(directory)
+        if not parsed:
+            return False
+        data = self._registry_payload(name, directory, parsed)
+        try:
+            if existing is None:
+                db.insert_skill_registry(data)
+            else:
+                del data["name"]
                 if existing.get("deleted"):
-                    update_data = {
-                        "description": parsed.frontmatter.description,
-                        "argument_hint": parsed.frontmatter.argument_hint,
-                        "disable_model_invocation": parsed.frontmatter.disable_model_invocation,
-                        "user_invocable": parsed.frontmatter.user_invocable,
-                        "allowed_tools": parsed.frontmatter.allowed_tools,
-                        "model": parsed.frontmatter.model,
-                        "context": parsed.frontmatter.context,
-                        "directory_path": str(item),
-                        "file_hash": parsed.content_hash,
-                    }
-                    try:
-                        db.restore_skill_registry(item.name, update_data, expected_version=existing.get("version", 1))
-                        logger.info(f"Restored deleted skill '{item.name}' from disk")
-                    except ConflictError as e:
-                        logger.warning(f"Conflict restoring skill '{item.name}': {e}")
-                    except CharactersRAGDBError as e:
-                        logger.warning(f"Failed to restore skill '{item.name}': {e}")
-                    continue
-
-                if existing.get("file_hash") != parsed.content_hash:
-                    update_data = {
-                        "description": parsed.frontmatter.description,
-                        "argument_hint": parsed.frontmatter.argument_hint,
-                        "disable_model_invocation": parsed.frontmatter.disable_model_invocation,
-                        "user_invocable": parsed.frontmatter.user_invocable,
-                        "allowed_tools": parsed.frontmatter.allowed_tools,
-                        "model": parsed.frontmatter.model,
-                        "context": parsed.frontmatter.context,
-                        "directory_path": str(item),
-                        "file_hash": parsed.content_hash,
-                    }
-                    try:
-                        db.update_skill_registry(item.name, update_data, expected_version=existing.get("version", 1))
-                        logger.info(f"Updated skill registry for '{item.name}'")
-                    except ConflictError as e:
-                        logger.warning(f"Conflict updating skill '{item.name}': {e}")
-                    except CharactersRAGDBError as e:
-                        logger.warning(f"Failed to update skill '{item.name}': {e}")
-
-        for name, row in registry_by_name.items():
-            if name not in disk_names and not row.get("deleted"):
-                try:
-                    db.mark_skill_registry_deleted(name, expected_version=row.get("version", 1))
-                    logger.info(f"Marked missing skill '{name}' as deleted")
-                except ConflictError as e:
-                    logger.warning(f"Conflict marking skill '{name}' deleted: {e}")
-                except CharactersRAGDBError as e:
-                    logger.warning(f"Failed to mark skill '{name}' deleted: {e}")
+                    db.restore_skill_registry(name, data, expected_version=existing["version"])
+                elif existing.get("file_hash") != parsed.content_hash:
+                    db.update_skill_registry(name, data, expected_version=existing["version"])
+        except CharactersRAGDBError as exc:
+            logger.warning("Failed to reconcile skill '{}': {}", name, exc)
+            return False
+        return True
 
     async def _sync_registry_async(
         self,
@@ -1744,9 +1721,16 @@ class SkillsService:
         *,
         trash_lock_held: bool = False,
     ) -> None:
-        """Async wrapper for _sync_registry that offloads filesystem I/O to a thread."""
-        sync = self._sync_registry_locked if trash_lock_held else self._sync_registry
-        await asyncio.to_thread(sync, force=force)
+        """Join readers without occupying a worker per waiter or re-entering a held lock."""
+        if trash_lock_held:
+            await asyncio.to_thread(self._sync_registry_locked, force=force)
+            return
+        db = self._get_db()
+        scope = self.user_id, db.owner_user_id, db.client_id, id(db), self.skills_dir, self._sync_interval
+        task = shared_scan(scope, self._sync_registry, force)
+        _, cancellation = await self._await_task_completion(task)
+        if cancellation:
+            raise cancellation
 
     async def list_skills(
         self,
@@ -1780,40 +1764,26 @@ class SkillsService:
             List of skill metadata
         """
         await self._sync_registry_async()
-        db = self._get_db()
-        if self.integrity_resolver is not None:
-            rows = db.list_skill_registry(
-                include_hidden=include_hidden,
-                include_deleted=False,
-                q=q,
-                context=context,
-                user_invocable=user_invocable,
-                has_tools=has_tools,
-                model=model,
-                sort=sort,
-                order=order,
-                limit=None,
-                offset=0,
-            )
-            allowed_rows = [
-                row for row in rows if self._is_skill_allowed(str(row.get("name") or ""), purpose="skill_discovery")
-            ]
-            return [self._metadata_from_row(row) for row in allowed_rows[offset : offset + limit]]
-
-        rows = db.list_skill_registry(
-            include_hidden=include_hidden,
-            include_deleted=False,
-            q=q,
-            context=context,
-            user_invocable=user_invocable,
-            has_tools=has_tools,
-            model=model,
-            sort=sort,
-            order=order,
-            limit=limit,
-            offset=offset,
+        return await asyncio.to_thread(
+            self._list_skills_sync,
+            include_hidden=include_hidden, q=q, context=context, user_invocable=user_invocable,
+            has_tools=has_tools, model=model, sort=sort, order=order, limit=limit, offset=offset,
         )
+
+    def _list_skills_sync(self, *, limit: int, offset: int, **filters: Any) -> list[SkillMetadata]:
+        """Filter by integrity before paginating a discovery result."""
+        db = self._get_db()
+        if self.integrity_resolver is None:
+            rows = db.list_skill_registry(**filters, limit=limit, offset=offset)
+        else:
+            allowed = self._allowed_discovery_rows(**filters)
+            rows = allowed[offset : offset + limit]
         return [self._metadata_from_row(row) for row in rows]
+
+    def _allowed_discovery_rows(self, **filters: Any) -> list[dict[str, Any]]:
+        """Apply the same discovery integrity policy to list and count."""
+        rows = self._get_db().list_skill_registry(**filters, include_deleted=False, limit=None, offset=0)
+        return [row for row in rows if self._is_skill_allowed(str(row.get("name") or ""), purpose="skill_discovery")]
 
     def _is_model_visible_registry_row(self, row: dict[str, Any]) -> bool:
         """Return whether a registry row is eligible for model-facing discovery."""
@@ -1906,7 +1876,7 @@ class SkillsService:
                 parsed = self._parse_verified_skill_directory(name, skill_dir)
             else:
                 parsed = self._parse_unchecked_skill_directory(name, skill_dir)
-        except ContextIntegrityBlocked:
+        except (ContextIntegrityBlocked, SkillValidationError):
             raise
         except Exception as e:
             raise SkillsError(f"Failed to parse skill: {e}") from e
@@ -1950,6 +1920,83 @@ class SkillsService:
             name,
             enforce_integrity=enforce_integrity,
         )
+
+    async def approve_skill_trust(
+        self,
+        name: str,
+        *,
+        expected_version: int,
+        expected_content_sha256: str,
+        expected_canonical_digest: Optional[str] = None,
+        actor_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Explicitly re-trust a managed skill while holding the skill operation lock (X12)."""
+        norm_name = self._normalize_and_validate_skill_name(name)
+        async with self._trash_operation_lock():
+            await self._sync_registry_async(force=True, trash_lock_held=True)
+            skill_data = await asyncio.to_thread(
+                self._get_skill_sync,
+                norm_name,
+                enforce_integrity=False,
+            )
+            live_version = int(skill_data.get("version") or 1)
+            if live_version != int(expected_version):
+                raise SkillConflictError(
+                    f"Skill '{norm_name}' version mismatch (expected {expected_version}, got {live_version})",
+                    skill_name=norm_name,
+                )
+
+            skill_dir = self._get_skill_dir(norm_name)
+            files = self._read_skill_file_map(skill_dir)
+            raw_bytes = files.get("SKILL.md")
+            if raw_bytes is not None:
+                live_sha = hashlib.sha256(
+                    raw_bytes if isinstance(raw_bytes, bytes) else str(raw_bytes).encode("utf-8")
+                ).hexdigest()
+            else:
+                raw_content = str(skill_data.get("raw_content") or skill_data.get("content") or "")
+                live_sha = hashlib.sha256(raw_content.encode("utf-8")).hexdigest()
+            if live_sha != str(expected_content_sha256 or "").strip():
+                raise SkillConflictError(
+                    f"Skill '{norm_name}' content_sha256 mismatch; review the latest content before approving trust",
+                    skill_name=norm_name,
+                )
+
+            canonical_digest = self._skill_digest(norm_name, files)
+            has_supporting_files = any(str(rel) != "SKILL.md" for rel in files)
+            if expected_canonical_digest is not None:
+                if canonical_digest != str(expected_canonical_digest).strip():
+                    raise SkillConflictError(
+                        f"Skill '{norm_name}' canonical_digest mismatch; review all skill files before approving trust",
+                        skill_name=norm_name,
+                    )
+            elif has_supporting_files:
+                raise SkillConflictError(
+                    f"Skill '{norm_name}' includes supporting files; supply expected_canonical_digest to approve trust",
+                    skill_name=norm_name,
+                )
+
+            approval_record: Optional[dict[str, Any]] = None
+            if self.integrity_resolver is not None:
+                approval_record = self.integrity_resolver.approve_asset_digest(
+                    self._skill_asset_id(norm_name),
+                    digest=canonical_digest,
+                    actor_id=actor_id,
+                    version=live_version,
+                )
+            for key in list(self._integrity_decision_cache.keys()):
+                if key[0] == norm_name or key[0] == self._skill_asset_id(norm_name):
+                    self._integrity_decision_cache.pop(key, None)
+
+            return {
+                "skill_name": norm_name,
+                "version": live_version,
+                "content_sha256": live_sha,
+                "canonical_digest": canonical_digest,
+                "trusted": True,
+                "approved_by": actor_id,
+                "approved_at": (approval_record or {}).get("approved_at"),
+            }
 
     async def create_skill(
         self,
@@ -1995,7 +2042,8 @@ class SkillsService:
             SkillValidationError: If content is invalid
         """
         name = self._normalize_and_validate_skill_name(name)
-        normalized_supporting_files = self._normalize_supporting_files(
+        normalized_supporting_files = await asyncio.to_thread(
+            self._normalize_supporting_files,
             supporting_files,
             allow_deletes=False,
         )
@@ -2012,7 +2060,8 @@ class SkillsService:
             )
 
         skill_dir = self._get_skill_dir(name)
-        staging_dir, parsed = self._prepare_skill_bundle(
+        staging_dir, parsed = await asyncio.to_thread(
+            self._prepare_skill_bundle,
             name,
             content,
             normalized_supporting_files,
@@ -2118,16 +2167,20 @@ class SkillsService:
                 db.mark_skill_registry_deleted(name, expected_version=current_version)
             raise SkillNotFoundError(name, detail="Skill directory not found")
 
+        normalized_supporting_files = (
+            await asyncio.to_thread(self._validated_file_update, skill_dir, supporting_files)
+            if supporting_files else {}
+        )
         update_data: dict[str, Any] = {}
-        touched_files: dict[Path, Optional[str]] = {}
+        touched_files: dict[Path, Optional[bytes]] = {}
 
         async def snapshot_file(file_path: Path) -> None:
-            """Capture a file's current text content before mutating it."""
+            """Preserve exact bytes, including line endings and files awaiting UTF-8 repair."""
             if file_path in touched_files:
                 return
             try:
                 if await asyncio.to_thread(file_path.exists):
-                    touched_files[file_path] = await asyncio.to_thread(file_path.read_text, encoding="utf-8")
+                    touched_files[file_path] = await asyncio.to_thread(file_path.read_bytes)
                 else:
                     touched_files[file_path] = None
             except OSError as e:
@@ -2141,7 +2194,7 @@ class SkillsService:
                         await asyncio.to_thread(file_path.unlink, missing_ok=True)
                     else:
                         await asyncio.to_thread(file_path.parent.mkdir, parents=True, exist_ok=True)
-                        await asyncio.to_thread(file_path.write_text, original_content, encoding="utf-8")
+                        await asyncio.to_thread(file_path.write_bytes, original_content)
                 except OSError as e:
                     logger.error(
                         "Failed to restore file '{}' for skill '{}' and user {} (error {})",
@@ -2161,7 +2214,7 @@ class SkillsService:
             skill_file = self._skill_main_file(skill_dir)
             try:
                 await snapshot_file(skill_file)
-                await asyncio.to_thread(skill_file.write_text, content, encoding="utf-8")
+                await asyncio.to_thread(skill_file.write_text, content, encoding="utf-8", newline="")
             except SkillStorageError:
                 await restore_touched_files()
                 raise
@@ -2184,11 +2237,7 @@ class SkillsService:
             )
 
         # Handle supporting files
-        if supporting_files:
-            normalized_supporting_files = self._normalize_supporting_files(
-                supporting_files,
-                allow_deletes=True,
-            )
+        if normalized_supporting_files:
             for filename, file_content in normalized_supporting_files.items():
                 file_path = self._safe_supporting_path(skill_dir, filename)
                 if file_content is None:
@@ -2208,7 +2257,7 @@ class SkillsService:
                 else:
                     try:
                         await snapshot_file(file_path)
-                        await asyncio.to_thread(file_path.write_text, file_content, encoding="utf-8")
+                        await asyncio.to_thread(file_path.write_text, file_content, encoding="utf-8", newline="")
                     except SkillStorageError:
                         await restore_touched_files()
                         raise
@@ -2739,6 +2788,19 @@ class SkillsService:
 
         logger.info(f"Permanently deleted skill '{name}' for user {self.user_id}")
 
+    def _prepare_import(
+        self, content: str, name: Optional[str], supporting_files: Optional[dict[str, str]],
+    ) -> tuple[ParsedSkill, str, str, dict[str, Optional[str]]]:
+        """Validate and parse preview and import identically before registry access."""
+        validate_markdown(content)
+        parsed = self._parser.parse_content(content, default_name=name)
+        skill_name, requested_name = self._resolve_import_skill_name(parsed, name)
+        if requested_name is not None:
+            content = self._parser.rewrite_frontmatter_name(content, requested_name)
+            validate_markdown(content)
+        files = self._normalize_supporting_files(supporting_files, allow_deletes=False)
+        return parsed, skill_name, content, files
+
     async def import_skill(
         self,
         content: str,
@@ -2760,23 +2822,12 @@ class SkillsService:
         Returns:
             Imported skill data
         """
-        # Parse content to get name
         try:
-            parsed = self._parser.parse_content(content, default_name=name)
-        except Exception as e:
-            raise SkillValidationError(f"Invalid skill content: {e}") from e
-
-        skill_name, requested_name = self._resolve_import_skill_name(parsed, name)
-        if requested_name is not None:
-            content = self._parser.rewrite_frontmatter_name(content, requested_name)
-        normalized_supporting_files = (
-            self._normalize_supporting_files(
-                supporting_files,
-                allow_deletes=False,
+            _, skill_name, content, normalized_supporting_files = await asyncio.to_thread(
+                self._prepare_import, content, name, supporting_files,
             )
-            if supporting_files
-            else None
-        )
+        except SkillParseError as e:
+            raise SkillValidationError(f"Invalid skill content: {e}") from e
 
         async with self._trash_operation_lock():
             return await self._finish_trash_mutation(
@@ -2828,7 +2879,8 @@ class SkillsService:
             )
 
         if existing and not existing.get("deleted"):
-            staging_dir, parsed = self._prepare_skill_bundle(
+            staging_dir, parsed = await asyncio.to_thread(
+                self._prepare_skill_bundle,
                 skill_name,
                 content,
                 supporting_files or {},
@@ -2898,18 +2950,13 @@ class SkillsService:
             conflict state.
         """
         try:
-            parsed = self._parser.parse_content(content, default_name=name)
+            parsed, skill_name, _, normalized_supporting_files = await asyncio.to_thread(
+                self._prepare_import, content, name, supporting_files,
+            )
         except SkillParseError as e:
             parse_detail = _public_import_preview_error(e.message) if e.message else ""
             parse_error = f"Invalid skill content: {parse_detail}" if parse_detail else "Invalid skill content"
             return self._invalid_import_preview([parse_error])
-
-        try:
-            skill_name, _requested_name = self._resolve_import_skill_name(parsed, name)
-            normalized_supporting_files = self._normalize_supporting_files(
-                supporting_files,
-                allow_deletes=False,
-            ) if supporting_files else {}
         except SkillValidationError as e:
             return self._invalid_import_preview([_public_import_preview_error(e.message or "Invalid skill import")])
 
@@ -2942,105 +2989,10 @@ class SkillsService:
         zip_data: bytes,
     ) -> tuple[str, Optional[str], Optional[dict[str, str]]]:
         """Extract SKILL.md content, name, and supporting files from zip bytes."""
-        try:
-            with zipfile.ZipFile(BytesIO(zip_data), "r") as zf:
-                entries = zf.infolist()
-                if len(entries) > MAX_ZIP_IMPORT_ENTRIES:
-                    raise SkillValidationError(
-                        f"Zip file contains too many entries: maximum {MAX_ZIP_IMPORT_ENTRIES} allowed"
-                    )
-                # Find SKILL.md
-                skill_md_info = None
-                base_dir = ""
-
-                for info in entries:
-                    name = info.filename
-                    if name.endswith("SKILL.md"):
-                        skill_md_info = info
-                        # Get the base directory
-                        parts = name.split("/")
-                        if len(parts) > 1:
-                            base_dir = "/".join(parts[:-1]) + "/"
-                        break
-
-                if not skill_md_info:
-                    raise SkillValidationError("Zip file does not contain SKILL.md")
-
-                skill_md_path = skill_md_info.filename
-                skill_md_posix_path = PurePosixPath(skill_md_path)
-                if skill_md_posix_path.is_absolute() or ".." in skill_md_posix_path.parts:
-                    raise SkillValidationError(f"Invalid SKILL.md path in zip: '{skill_md_path}'")
-                if skill_md_info.file_size > MAX_SKILL_MD_BYTES:
-                    raise SkillValidationError("SKILL.md exceeds 500KB limit")
-
-                # Read SKILL.md
-                try:
-                    content = zf.read(skill_md_path).decode("utf-8")
-                except UnicodeDecodeError as e:
-                    raise SkillValidationError("SKILL.md in zip must be UTF-8 encoded text") from e
-
-                # Read supporting files
-                supporting_files: dict[str, str] = {}
-                supporting_count = 0
-                supporting_total_bytes = 0
-                for info in entries:
-                    name = info.filename
-                    if name == skill_md_path:
-                        continue
-                    if name.startswith(base_dir) and not info.is_dir():
-                        relative_name = name[len(base_dir) :]
-                        if not relative_name:
-                            continue
-
-                        relative_path = PurePosixPath(relative_name)
-                        if relative_path.is_absolute() or ".." in relative_path.parts:
-                            raise SkillValidationError(f"Zip contains path traversal entry: '{name}'")
-
-                        # Ignore nested directories; supporting files are top-level only.
-                        if relative_path.name != relative_name:
-                            continue
-
-                        safe_filename = self._validate_supporting_filename(relative_name)
-                        supporting_count += 1
-                        if supporting_count > MAX_SUPPORTING_FILES_COUNT:
-                            raise SkillValidationError(
-                                f"Too many supporting files: maximum {MAX_SUPPORTING_FILES_COUNT} allowed",
-                                field="supporting_files",
-                            )
-                        if info.file_size > MAX_SUPPORTING_FILE_BYTES:
-                            raise SkillValidationError(
-                                f"Supporting file '{safe_filename}' exceeds 500KB limit",
-                                field="supporting_files",
-                            )
-                        supporting_total_bytes += info.file_size
-                        if supporting_total_bytes > MAX_SUPPORTING_FILES_TOTAL_BYTES:
-                            raise SkillValidationError(
-                                "Supporting files exceed "
-                                f"{MAX_SUPPORTING_FILES_TOTAL_BYTES // (1024 * 1024)}MB limit",
-                                field="supporting_files",
-                            )
-                        try:
-                            file_content = zf.read(name).decode("utf-8")
-                            supporting_files[safe_filename] = file_content
-                        except UnicodeDecodeError:
-                            logger.warning(f"Skipping non-text file: {name}")
-
-                # Get skill name from directory
-                skill_name = None
-                if base_dir:
-                    skill_name = base_dir.rstrip("/").split("/")[-1]
-
-                # Validate extracted skill name
-                if skill_name:
-                    skill_name = self._normalize_and_validate_skill_name(
-                        skill_name,
-                        source="skill name from zip",
-                    )
-
-                return content, skill_name, supporting_files or None
-
-        except zipfile.BadZipFile:
-            raise SkillValidationError("Invalid zip file") from None
+        content, name, files = extract_zip(zip_data)
+        if name:
+            name = self._normalize_and_validate_skill_name(name, source="skill name from zip")
+        return content, name, files
 
     async def preview_import_from_zip(
         self,
@@ -3055,7 +3007,9 @@ class SkillsService:
         Returns:
             Import review data
         """
-        content, skill_name, supporting_files = self._extract_zip_import_payload(zip_data)
+        content, skill_name, supporting_files = await asyncio.to_thread(
+            self._extract_zip_import_payload, zip_data,
+        )
         return await self.preview_import_skill(
             content=content,
             name=skill_name,
@@ -3079,7 +3033,9 @@ class SkillsService:
         Returns:
             Imported skill data
         """
-        content, skill_name, supporting_files = self._extract_zip_import_payload(zip_data)
+        content, skill_name, supporting_files = await asyncio.to_thread(
+            self._extract_zip_import_payload, zip_data,
+        )
         return await self.import_skill(
             content=content,
             name=skill_name,
@@ -3194,14 +3150,16 @@ class SkillsService:
         - context_text: formatted text for LLM context
         """
         self._sync_registry()
-        rows = self._list_context_rows()
-        return self._build_context_payload(rows)
+        return self._context_payload_after_sync()
+
+    def _context_payload_after_sync(self) -> dict[str, Any]:
+        """Read and check model-facing metadata after synchronization."""
+        return self._build_context_payload(self._list_context_rows())
 
     async def get_context_payload_async(self) -> dict[str, Any]:
         """Async-safe context payload retrieval for async request handlers."""
         await self._sync_registry_async()
-        rows = self._list_context_rows()
-        return self._build_context_payload(rows)
+        return await asyncio.to_thread(self._context_payload_after_sync)
 
     async def get_total_count(
         self,
@@ -3225,34 +3183,17 @@ class SkillsService:
             model: Optional exact model override filter.
         """
         await self._sync_registry_async()
-        db = self._get_db()
-        if self.integrity_resolver is not None:
-            rows = db.list_skill_registry(
-                include_hidden=include_hidden,
-                include_deleted=False,
-                q=q,
-                context=context,
-                user_invocable=user_invocable,
-                has_tools=has_tools,
-                model=model,
-                sort="name",
-                order="asc",
-                limit=None,
-                offset=0,
-            )
-            return sum(
-                1 for row in rows if self._is_skill_allowed(str(row.get("name") or ""), purpose="skill_discovery")
-            )
-
-        return db.count_skill_registry(
-            include_hidden=include_hidden,
-            include_deleted=False,
-            q=q,
-            context=context,
-            user_invocable=user_invocable,
-            has_tools=has_tools,
-            model=model,
+        return await asyncio.to_thread(
+            self._get_total_count_sync,
+            include_hidden=include_hidden, q=q, context=context, user_invocable=user_invocable,
+            has_tools=has_tools, model=model,
         )
+
+    def _get_total_count_sync(self, **filters: Any) -> int:
+        """Count only discoverable rows, including integrity decisions when enabled."""
+        if self.integrity_resolver is not None:
+            return len(self._allowed_discovery_rows(**filters))
+        return self._get_db().count_skill_registry(**filters, include_deleted=False)
 
     def _get_builtin_skills_dir(self) -> Path:
         """Return the built-in skills source directory."""

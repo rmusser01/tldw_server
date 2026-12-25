@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
 import React from "react"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, screen, waitFor } from "@testing-library/react"
+import { render } from "../../shared/__tests__/render-with-watchlists-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ReportEvidencePanel } from "../ReportEvidencePanel"
 import type { WatchlistOutputEvidenceResponse } from "@/types/watchlists"
@@ -89,6 +90,8 @@ const evidenceResponse: WatchlistOutputEvidenceResponse = {
       {
         id: 101,
         title: "Vendor advisory",
+        run_id: 88,
+        job_id: 6,
         url: "https://vendor.example/cve",
         source_id: 11,
         source_name: "Vendor feed",
@@ -161,11 +164,14 @@ describe("ReportEvidencePanel", () => {
     render(<ReportEvidencePanel outputId={42} />)
 
     expect(await screen.findByText("Evidence snapshot")).toBeInTheDocument()
-    expect(screen.getByText("Immutable snapshot captured at 2026-05-15T12:00:00Z")).toBeInTheDocument()
+    expect(screen.getByText(/Immutable snapshot captured at /)).toBeInTheDocument()
+    expect(screen.queryByText(/2026-05-15T12:00:00Z/)).not.toBeInTheDocument()
     expect(screen.getByText("Unique sources: 2")).toBeInTheDocument()
     expect(screen.getByText("Vendor advisory")).toBeInTheDocument()
-    expect(screen.getByText("Vendor feed")).toBeInTheDocument()
+    expect(screen.getByText("Vendor feed · Run #88 · Monitor #6")).toBeInTheDocument()
     expect(screen.getByText("critical")).toBeInTheDocument()
+    expect(screen.getByText("active exploitation")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Open in Updates" })).toBeInTheDocument()
     expect(screen.getByText("Reviewed")).toBeInTheDocument()
     expect(screen.getByText("Queued")).toBeInTheDocument()
     expect(screen.getByText("Background update")).toBeInTheDocument()
@@ -193,8 +199,8 @@ describe("ReportEvidencePanel", () => {
 
     render(<ReportEvidencePanel outputId={77} />)
 
-    expect(await screen.findByText("Live provenance only")).toBeInTheDocument()
-    expect(screen.getByText("Live provenance only").closest('[data-ds-component="Alert"]')).toBeInTheDocument()
+    expect(await screen.findByText("No saved evidence")).toBeInTheDocument()
+    expect(screen.getByText("No saved evidence").closest('[data-ds-component="Alert"]')).toBeInTheDocument()
     expect(
       screen.getByText("This older report was created before evidence snapshots were available.")
     ).toBeInTheDocument()

@@ -53,6 +53,10 @@ quotas, metrics, events, audit hooks, and worker SDK utilities.
 - Domain modules create work through `JobManager.create_job(...)` with domain, queue, type, owner, payload, idempotency, quota, and scheduling metadata.
 - Workers acquire jobs with a lease, process the payload, renew when needed, and finish through `complete_job` or `fail_job`. `WorkerSDK` wraps that loop so cancellation, structured errors, metrics, and retries stay consistent.
 - Admin queue controls in `jobs_admin.py` pause, resume, drain, prune, retry, reschedule, cancel, and requeue quarantined jobs through the same manager and backend state.
+- On `POST /api/v1/jobs/reschedule`, a signed offset shifts each existing deadline.
+  A job without a deadline uses the database clock as its starting point. Queued
+  jobs shifted to the current instant or earlier become ready immediately. The
+  ready and scheduled counters change in the same transaction as the deadlines.
 - `event_stream.py`, `metrics.py`, `audit_bridge.py`, and `tracing.py` observe lifecycle transitions; they should not own domain-specific business logic.
 
 ### State And Data
@@ -101,3 +105,14 @@ quotas, metrics, events, audit hooks, and worker SDK utilities.
   JSON-serializable, and version-tolerant.
 - Prune/reschedule/retry operations are admin-sensitive and often require
   confirmation headers outside test mode.
+
+## Event delivery
+
+`JOBS_EVENTS_ENABLED` controls process logging and `JOBS_EVENTS_OUTBOX` controls
+optional event inserts. Transactional lifecycle history remains independent.
+With `JOBS_AUDIT_ENABLED`, one worker per process accepts scalar lifecycle metadata.
+`JOBS_AUDIT_BUFFER_SIZE` sets both the waiting queue capacity and sink buffer size
+(default 100, range 1–100000). A full or closing queue drops the newest event.
+Warnings report the cumulative count at powers of two and on shutdown.
+Shutdown drains accepted events in order. If draining takes longer than five
+seconds the worker retains ownership until it exits, preventing a second consumer.

@@ -17,11 +17,21 @@ class Text2SQLRequest(BaseModel):
     include_sql: bool = Field(default=True, description="Whether to include executed SQL in response")
 
 
+class Text2SQLResultBudget(BaseModel):
+    """Applied response limits, omitted rows and shortened text cells."""
+
+    applied_max_rows: int
+    max_cell_chars: int
+    rows_truncated: bool
+    cells_truncated: int
+
+
 class Text2SQLGuardrail(BaseModel):
     """Guardrail metadata describing SQL rewrite decisions."""
 
     limit_injected: bool = False
     limit_clamped: bool = False
+    result_budget: Text2SQLResultBudget | None = None
 
 
 class Text2SQLResponse(BaseModel):

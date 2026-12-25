@@ -1,5 +1,13 @@
 import type { TldwConfig } from "./TldwApiClient"
 import { createServicePromptScopeChangedError } from "./service-prompt-scope-error"
+import { watchChatAccountChanges } from "@/services/chat-account-boundary"
+
+// Cookie-session owners can change without changing the saved connection.
+let connectionRevision = 0
+const stopWatchingConnection = watchChatAccountChanges(changed => { if (changed) connectionRevision += 1 })
+const hot = (import.meta as { hot?: { dispose: (callback: () => void) => void } }).hot
+hot?.dispose(stopWatchingConnection)
+export const getAuthConnectionRevision = () => connectionRevision
 
 export type AuthConnectionTarget = Pick<TldwConfig, "serverUrl" | "authMode">
 export type AuthConnectionAttempt = Readonly<{

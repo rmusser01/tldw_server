@@ -77,7 +77,8 @@ it("navigation while the real child load waits preserves commit without adopting
   expect(options.setHistoryId).not.toHaveBeenCalled()
   expect(options.onOpened).not.toHaveBeenCalled()
 })
-it("copy without opening does not adopt or clean up a view", async () => {
+it.each([false, true])("copy without opening keeps the selected view and answer (compare=%s)", async (compare) => {
+  if (compare) await seedLocalFork(true)
   const controller = renderHook(() => useHistorySelection())
   await act(async () => {
     await controller.result.current.loadConversation({ historyId: "history-1" })
@@ -94,8 +95,11 @@ it("copy without opening does not adopt or clean up a view", async () => {
       notification: { error: vi.fn() } as any
     }),
     "history-1"
-  )("a1")
+  )("a1", compare ? { model_id: "A", cluster_id: "c1" } : undefined)
   expect(result.state).toBe("committed")
+  if (result.state !== "committed") throw new Error("Expected a committed child")
+  const child = await memory.messages.where("history_id").equals(result.child_id).toArray()
+  expect(child.map((row: { content: string }) => row.content)).toEqual(["question", "selected answer"])
   expect(controller.result.current.getCurrent().owner).toMatchObject({
     conversation_id: "history-1"
   })

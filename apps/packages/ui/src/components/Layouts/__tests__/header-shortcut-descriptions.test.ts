@@ -17,7 +17,7 @@ describe("header shortcut descriptions", () => {
     "world-books",
     "deep-research",
     "research-workspace",
-    "prompt-studio",
+    "prompts",
     "model-playground",
     "mcp-hub",
     "chat-dictionaries",

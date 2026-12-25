@@ -104,7 +104,6 @@ def test_embeddings_allowlist_rejected():
 
 def test_embeddings_endpoint_uses_centralized_policy_decision(monkeypatch):
     monkeypatch.setenv("TESTING", "true")
-    from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as emb_mod
     from tldw_Server_API.app.core.Embeddings.request_types import EmbeddingPolicyError
 
     def deny_from_policy(*_args, **_kwargs):
@@ -116,8 +115,7 @@ def test_embeddings_endpoint_uses_centralized_policy_decision(monkeypatch):
         )
 
     monkeypatch.setattr(
-        emb_mod.embedding_policy_core,
-        "enforce_embedding_policy",
+        "tldw_Server_API.app.core.Embeddings.preparation.enforce_embedding_policy",
         deny_from_policy,
         raising=True,
     )

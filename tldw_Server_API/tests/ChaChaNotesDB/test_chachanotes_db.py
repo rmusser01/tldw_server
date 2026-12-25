@@ -2,6 +2,8 @@
 #
 #
 # Imports
+from contextlib import closing
+
 import pytest
 import sqlite3
 import json
@@ -13,6 +15,7 @@ import os  # For :memory: check
 # Third-Party Imports
 #
 # Local Imports
+from tldw_Server_API.app.core.DB_Management.chacha import sqlite_schema
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -121,8 +124,9 @@ class TestDBInitialization:
         ).fetchone() is not None
         db.close_connection()
 
-    def test_current_version_marker_without_core_tables_rebuilds_empty_schema(self, db_path, client_id):
-        with sqlite3.connect(str(db_path)) as conn:
+    @staticmethod
+    def _seed_current_marker(db_path, extra=None):
+        with closing(sqlite3.connect(db_path)) as conn, conn:
             conn.execute(
                 "CREATE TABLE db_schema_version (schema_name TEXT PRIMARY KEY NOT NULL, version INTEGER NOT NULL)"
             )
@@ -130,12 +134,15 @@ class TestDBInitialization:
                 "INSERT INTO db_schema_version (schema_name, version) VALUES (?, ?)",
                 (CharactersRAGDB._SCHEMA_NAME, CharactersRAGDB._CURRENT_SCHEMA_VERSION),
             )
-            conn.commit()
+            if extra is not None:
+                conn.execute(extra)
 
+    def test_current_version_marker_without_core_tables_rebuilds_empty_schema(self, db_path, client_id):
+        self._seed_current_marker(db_path)
         db = CharactersRAGDB(db_path, client_id)
         try:
             conn = db.get_connection()
-            for table_name in ("character_cards", "conversations", "messages", "notes"):
+            for table_name in ("character_cards", "conversations", "messages", "notes", "sync_outbox"):
                 assert conn.execute(
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
                     (table_name,),
@@ -147,6 +154,31 @@ class TestDBInitialization:
             assert version == CharactersRAGDB._CURRENT_SCHEMA_VERSION
         finally:
             db.close_connection()
+
+    @pytest.mark.parametrize("extra", [
+        "CREATE TABLE retained_notes (id INTEGER PRIMARY KEY)",
+        "CREATE VIEW retained_view AS SELECT version FROM db_schema_version",
+        "CREATE TRIGGER retained_trigger AFTER DELETE ON db_schema_version BEGIN SELECT 1; END",
+        "INSERT INTO db_schema_version VALUES ('other_owner', 1)",
+        "ALTER TABLE db_schema_version ADD COLUMN retained_payload BLOB",
+    ])
+    def test_current_marker_with_other_state_is_never_reset(self, db_path, client_id, extra):
+        self._seed_current_marker(db_path, extra)
+        before = db_path.read_bytes()
+        with pytest.raises(CharactersRAGDBError, match="Missing SQLite Sync outbox"):
+            CharactersRAGDB(db_path, client_id)
+        if db_path.read_bytes() != before or db_path.with_name(db_path.name + "-wal").exists():
+            pytest.fail("A damaged installed history must remain byte-identical without a new WAL")
+
+    @pytest.mark.parametrize("target", [93, 101])
+    def test_legacy_target_rejects_incomplete_marker_before_wal(self, db_path, client_id, monkeypatch, target):
+        monkeypatch.setattr(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", target)
+        self._seed_current_marker(db_path)
+        before = db_path.read_bytes()
+        with pytest.raises(CharactersRAGDBError):
+            CharactersRAGDB(db_path, client_id)
+        if db_path.read_bytes() != before or db_path.with_name(db_path.name + "-wal").exists():
+            pytest.fail("Pinned histories must reject missing catalog state before enabling WAL")
 
     def test_in_memory_db(self, client_id):
 
@@ -193,10 +225,16 @@ class TestDBInitialization:
         conn.commit()
         db.close_connection()
 
-        # Match the wrapped message from CharactersRAGDBError
-        expected_message_part = "Database initialization failed: Schema initialization/migration for 'rag_char_chat_schema' failed: Database schema 'rag_char_chat_schema' version .* is newer than supported by code"
-        with pytest.raises(CharactersRAGDBError, match=expected_message_part):
+        current = CharactersRAGDB._CURRENT_SCHEMA_VERSION
+        before = db_path.read_bytes()
+        with pytest.raises(CharactersRAGDBError) as error:
             CharactersRAGDB(db_path, client_id)
+        expected = (
+            f"Database initialization failed: ChaCha database version {current + 1} "
+            f"is newer than supported ({current})."
+        )
+        if str(error.value) != expected or db_path.read_bytes() != before:
+            pytest.fail(f"Expected read-only rejection of newer schema, got {error.value}")
 
 
 class TestCharacterCards:
@@ -256,7 +294,7 @@ class TestMessageMetadata:
     def test_migration_v12_to_v13_creates_table(self, db_path, client_id, monkeypatch):
         def initialize_historical(db):
             with db.transaction() as conn:
-                db._apply_schema_v4(conn)
+                sqlite_schema._apply_schema_v4(db.ctx, conn)
                 steps = db._sqlite_linear_migration_steps()
                 for prior in range(4, 12):
                     steps[prior](conn)
@@ -1023,13 +1061,13 @@ class TestNotes:
         assert note_id is not None
 
         db_instance.sync_note_folders(note_id, ["manual"])
-        db_instance.sync_note_source_folders(note_id, source_id=11, folder_paths=["docs", "docs/api"])
-        db_instance.sync_note_source_folders(note_id, source_id=22, folder_paths=["guides"])
+        db_instance.workspace_store.sync_note_source_folders(note_id, source_id=11, folder_paths=["docs", "docs/api"])
+        db_instance.workspace_store.sync_note_source_folders(note_id, source_id=22, folder_paths=["guides"])
 
         initial_paths = [row["path"] for row in db_instance.get_note_folders_for_note(note_id)]
         assert initial_paths == ["docs", "docs/api", "guides", "manual"]
 
-        db_instance.sync_note_source_folders(
+        db_instance.workspace_store.sync_note_source_folders(
             note_id,
             source_id=11,
             folder_paths=["docs", "docs/reference"],
@@ -1042,8 +1080,8 @@ class TestNotes:
         note_id = db_instance.add_note("Case Foldered Note", "Body")
         assert note_id is not None
 
-        db_instance.sync_note_source_folders(note_id, source_id=11, folder_paths=["Docs/API"])
-        db_instance.sync_note_source_folders(note_id, source_id=11, folder_paths=["docs/reference"])
+        db_instance.workspace_store.sync_note_source_folders(note_id, source_id=11, folder_paths=["Docs/API"])
+        db_instance.workspace_store.sync_note_source_folders(note_id, source_id=11, folder_paths=["docs/reference"])
 
         updated_paths = [row["path"] for row in db_instance.get_note_folders_for_note(note_id)]
         assert updated_paths == ["Docs", "Docs/reference"]
@@ -1131,7 +1169,7 @@ class TestKeywordsAndCollections:
         def _map_table(name: str) -> str:
             return "mapped_keywords" if name == "keywords" else name
 
-        monkeypatch.setattr(db_instance, "_map_table_for_backend", _map_table)
+        monkeypatch.setattr(db_instance.ctx, "map_table", _map_table)
         assert db_instance.soft_delete_keyword(1, expected_version=1) is True
         row = conn.execute("SELECT deleted, version FROM mapped_keywords WHERE id = 1").fetchone()
         deleted_val = row["deleted"] if isinstance(row, dict) else row[0]
@@ -1181,7 +1219,7 @@ class TestKeywordsAndCollections:
 class TestSyncLog:
     def test_sync_log_entry_on_create_deck_includes_scheduler_fields(self, db_instance: CharactersRAGDB):
         initial_log_max_id = db_instance.get_latest_sync_log_change_id()
-        deck_id = db_instance.add_deck(
+        deck_id = db_instance.flashcard_store.add_deck(
             "Sync FSRS Deck",
             scheduler_type="fsrs",
             scheduler_settings={"fsrs": {"target_retention": 0.88, "maximum_interval_days": 7300}},
@@ -1201,8 +1239,8 @@ class TestSyncLog:
         assert settings["fsrs"]["target_retention"] == pytest.approx(0.88)
 
     def test_sync_log_entry_on_fsrs_review_includes_scheduler_state(self, db_instance: CharactersRAGDB):
-        deck_id = db_instance.add_deck("Review Sync Deck", scheduler_type="fsrs")
-        card_uuid = db_instance.add_flashcard(
+        deck_id = db_instance.flashcard_store.add_deck("Review Sync Deck", scheduler_type="fsrs")
+        card_uuid = db_instance.flashcard_store.add_flashcard(
             {
                 "deck_id": deck_id,
                 "front": "Review sync",
@@ -1217,7 +1255,7 @@ class TestSyncLog:
         )
 
         latest_change_id = db_instance.get_latest_sync_log_change_id()
-        db_instance.review_flashcard(card_uuid, rating=3, answer_time_ms=1500)
+        db_instance.flashcard_store.review_flashcard(card_uuid, rating=3, answer_time_ms=1500)
 
         new_entries = db_instance.get_sync_log_entries(since_change_id=latest_change_id)
         update_log_entry = None
@@ -1448,7 +1486,6 @@ class TestTransactions:
 
         conn = _RecordingConnection()
         db = CharactersRAGDB.__new__(CharactersRAGDB)
-        db._ensure_sqlite_backend = lambda: None
         db.get_connection = lambda: conn
 
         with TransactionContextManager(db):

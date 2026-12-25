@@ -1,5 +1,6 @@
 import React from "react"
-import { Card, Progress, Skeleton, Tag, Typography } from "antd"
+import { Card, Skeleton, Tooltip, Typography } from "antd"
+import { Info } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import type { FlashcardAnalyticsSummary } from "@/services/flashcards"
 
@@ -23,42 +24,43 @@ const formatAnswerTime = (value?: number | null): string => {
 
 export const ReviewAnalyticsSummary: React.FC<ReviewAnalyticsSummaryProps> = ({
   summary,
-  isLoading = false,
-  selectedDeckId
+  isLoading = false
 }) => {
   const { t } = useTranslation(["option"])
 
   if (isLoading && !summary) {
     return (
-      <Card className="mb-4">
-        <Skeleton active paragraph={{ rows: 4 }} />
+      <Card size="small" className="mb-4">
+        <Skeleton active paragraph={{ rows: 2 }} />
       </Card>
     )
   }
 
   if (!summary) return null
 
-  const deckRows = [...(summary.decks || [])]
-    .filter((deck) => deck.total > 0)
-    .sort((a, b) => {
-      if (a.deck_id === selectedDeckId) return -1
-      if (b.deck_id === selectedDeckId) return 1
-      if (b.due !== a.due) return b.due - a.due
-      return a.deck_name.localeCompare(b.deck_name)
-    })
+  const utcNotice = t("option:flashcards.analyticsDayBoundary", {
+    defaultValue:
+      "Daily statistics and study streak use UTC days, starting at midnight UTC. Recent sessions show dates in your local time."
+  })
 
   return (
-    <Card className="mb-4" data-testid="flashcards-review-analytics-summary">
-      <p className="mb-3 text-xs text-text-muted">
-        {t("option:flashcards.analyticsDayBoundary", {
-          defaultValue: "Daily statistics and study streak use UTC days, starting at midnight UTC. Recent sessions show dates in your local time."
-        })}
-      </p>
+    <Card size="small" className="mb-4" data-testid="flashcards-review-analytics-summary">
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
         <div className="rounded border border-border p-2">
-          <Text type="secondary" className="block text-xs">
-            {t("option:flashcards.reviewedToday", { defaultValue: "Reviewed today" })}
-          </Text>
+          <div className="flex items-center justify-between gap-1">
+            <Text type="secondary" className="block text-xs">
+              {t("option:flashcards.reviewedToday", { defaultValue: "Reviewed today" })}
+            </Text>
+            <Tooltip title={utcNotice}>
+              <button
+                type="button"
+                aria-label={utcNotice}
+                className="inline-flex items-center text-text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus rounded"
+              >
+                <Info className="size-3.5" aria-hidden="true" />
+              </button>
+            </Tooltip>
+          </div>
           <Text strong className="text-lg">
             {summary.reviewed_today}
           </Text>
@@ -101,41 +103,6 @@ export const ReviewAnalyticsSummary: React.FC<ReviewAnalyticsSummaryProps> = ({
           </Text>
         </div>
       </div>
-
-      {deckRows.length > 0 && (
-        <div className="mt-4 space-y-2">
-          <Text strong>
-            {t("option:flashcards.deckProgress", { defaultValue: "Deck progress" })}
-          </Text>
-          {deckRows.slice(0, 8).map((deck) => {
-            const reviewedShare =
-              deck.total > 0 ? ((deck.total - deck.new) / deck.total) * 100 : 0
-            return (
-              <div
-                key={deck.deck_id}
-                className={`rounded border p-2 ${deck.deck_id === selectedDeckId ? "border-primary" : "border-border"}`}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <Text strong>{deck.deck_name}</Text>
-                  <div className="flex flex-wrap gap-1">
-                    <Tag>{t("option:flashcards.deckTotal", { defaultValue: "Total: {{count}}", count: deck.total })}</Tag>
-                    <Tag color="blue">{t("option:flashcards.deckNew", { defaultValue: "New: {{count}}", count: deck.new })}</Tag>
-                    <Tag color="gold">{t("option:flashcards.deckLearning", { defaultValue: "Learning: {{count}}", count: deck.learning })}</Tag>
-                    <Tag color="red">{t("option:flashcards.deckDue", { defaultValue: "Due: {{count}}", count: deck.due })}</Tag>
-                    <Tag color="green">{t("option:flashcards.deckMature", { defaultValue: "Mature: {{count}}", count: deck.mature })}</Tag>
-                  </div>
-                </div>
-                <Progress
-                  className="mt-1"
-                  percent={Math.max(0, Math.min(100, reviewedShare))}
-                  showInfo={false}
-                  size="small"
-                />
-              </div>
-            )
-          })}
-        </div>
-      )}
     </Card>
   )
 }

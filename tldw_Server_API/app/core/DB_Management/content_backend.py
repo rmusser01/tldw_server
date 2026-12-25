@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import weakref
 from configparser import ConfigParser
+from contextlib import nullcontext
 from dataclasses import dataclass
 
 from loguru import logger
@@ -18,8 +19,10 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
     BackendType,
     DatabaseBackend,
     DatabaseConfig,
+    DatabaseError,
 )
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.backends.postgresql_backend import PostgreSQLBackend
 
 _DEFAULT_SQLITE_PATH = ""
 _DEFAULT_BACKUP_PATH = "./tldw_DB_Backups/"
@@ -206,7 +209,12 @@ def _retire_backend_pool(backend: DatabaseBackend | None) -> None:
     backend_id = id(backend)
 
     try:
-        pool = backend.get_pool()
+        get_pool = backend.get_pool
+        # The native wrapper owns its delegate, including on a first use
+        # after rotation. Registered extensions can supply a different pool.
+        if getattr(get_pool, "__func__", None) is PostgreSQLBackend.get_pool:
+            return
+        pool = get_pool()
     except Exception as exc:  # noqa: BLE001
         logger.warning("Failed to retire superseded content backend pool: {}", exc)
         return
@@ -277,7 +285,15 @@ def clear_cached_backend() -> None:
     _retire_backend_pool(old_backend)
 
 
-def get_content_backend(config: ConfigParser):
+def is_published_content_backend(backend: DatabaseBackend) -> bool:
+    """Compare to the published backend without loading config or initializing a pool."""
+    if _cache_lock is not None:
+        with _cache_lock:
+            return _cached_backend is backend
+    return _cached_backend is backend
+
+
+def get_content_backend(config: ConfigParser) -> DatabaseBackend | None:
     """Return a DatabaseBackend instance for content storage if supported.
 
     Thread-safe around cache check and creation to handle concurrent reloads.
@@ -285,48 +301,32 @@ def get_content_backend(config: ConfigParser):
     global _cached_backend, _cached_backend_signature
 
     settings = load_content_db_settings(config)
-    if not settings.database_config:
-        return None
-
     # Only create a backend for PostgreSQL content mode. For SQLite, return None
     # so callers resolve per-user file paths instead of a root-level DB.
     if settings.backend_type != BackendType.POSTGRESQL:
         return None
 
-    signature = (
-        settings.backend_type,
-        settings.database_config.connection_string,
-        settings.database_config.sqlite_path,
-        settings.database_config.pg_host,
-        settings.database_config.pg_port,
-        settings.database_config.pg_database,
-        settings.database_config.pg_user,
-        settings.database_config.pg_password,
-        settings.database_config.pg_sslmode,
-    )
+    db_config = settings.database_config
+    if db_config is None:
+        raise DatabaseError("PostgreSQL content backend configuration is unavailable")
+    # A DSN overrides the individual connection fields. The native pool has a
+    # fixed maximum and does not consume the legacy max_overflow setting.
+    signature = (db_config.postgres_connection_string(), db_config.postgres_pool_limits())
 
-    if _cache_lock is not None:
-        with _cache_lock:
-            if _cached_backend and _cached_backend_signature == signature:
-                return _cached_backend
-            old_backend = _cached_backend
-            backend = DatabaseBackendFactory.create_backend(settings.database_config)
-            _cached_backend = backend
-            _cached_backend_signature = signature
-        # Retire the superseded backend after the cache update so callers no
-        # longer retrieve it from shared state, while existing borrowers can
-        # finish on their captured backend instance.
-        if old_backend is not None and old_backend is not backend:
-            _retire_backend_pool(old_backend)
-        return backend
+    with _cache_lock if _cache_lock is not None else nullcontext():
+        if _cached_backend and _cached_backend_signature == signature:
+            return _cached_backend
+        old_backend = _cached_backend
+        try:
+            backend = DatabaseBackendFactory.create_backend(db_config)
+        except (DatabaseError, ImportError, OSError, RuntimeError, ValueError) as exc:
+            raise DatabaseError("Unable to initialize the configured PostgreSQL content backend") from exc
+        if backend is None:
+            raise DatabaseError("Unable to initialize the configured PostgreSQL content backend")
+        _cached_backend = backend
+        _cached_backend_signature = signature
 
-    # Fallback without lock (environments without threading)
-    if _cached_backend and _cached_backend_signature == signature:
-        return _cached_backend
-    old_backend = _cached_backend
-    backend = DatabaseBackendFactory.create_backend(settings.database_config)
-    _cached_backend = backend
-    _cached_backend_signature = signature
+    # Existing borrowers can finish on the old pool after the replacement is published.
     if old_backend is not None and old_backend is not backend:
         _retire_backend_pool(old_backend)
     return backend

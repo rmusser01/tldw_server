@@ -72,14 +72,14 @@ const ErrorFallback: React.FC<ErrorFallbackProps> = ({ onRetry, error }) => {
         variant="card"
         size="lg"
         icon={AlertTriangle}
-        iconClassName="text-warning"
+        iconClassName="text-warn text-warning"
         title={t(
           "option:documentWorkspace.errorTitle",
           "Something went wrong"
         )}
         description={
           <div className="space-y-2">
-            <p className="text-text-secondary">
+            <p className="text-text-muted">
               {t(
                 "option:documentWorkspace.errorDescription",
                 "An error occurred while loading the document workspace."
@@ -90,7 +90,7 @@ const ErrorFallback: React.FC<ErrorFallbackProps> = ({ onRetry, error }) => {
                 <summary className="cursor-pointer text-sm text-muted hover:text-text">
                   {t("common:showDetails", "Show details")}
                 </summary>
-                <pre className="mt-2 overflow-auto rounded bg-surface p-3 text-xs text-error">
+                <pre className="mt-2 overflow-auto rounded bg-surface p-3 text-xs text-danger">
                   {error.message}
                   {error.stack && (
                     <>

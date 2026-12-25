@@ -7,29 +7,33 @@ Stub endpoints to anchor the unified Content Collections PRD.
 Endpoints mirror PRD shape:
 - POST /reading/items/{item_id}/highlight
 - GET  /reading/items/{item_id}/highlights
+- GET  /reading/highlights
 - PATCH/DELETE by highlight id
 
 DB access must be implemented via app.core.DB_Management (no raw SQL here).
 """
 
 import json
-from typing import Any, Optional
+from typing import Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Path
+from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query
 from loguru import logger
 
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user, rbac_rate_limit
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
 from tldw_Server_API.app.api.v1.schemas.reading_highlights_schemas import (
     Highlight,
     HighlightCreateRequest,
     HighlightUpdateRequest,
+    ReadingHighlightsPage,
+    ReadingListHighlight,
 )
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
 from tldw_Server_API.app.core.Collections.utils import (
     build_highlight_context,
     find_highlight_span,
     hash_text_sha256,
 )
+from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, ContentItemRow
 from tldw_Server_API.app.core.Personalization.companion_activity import (
     record_reading_highlight_created,
     record_reading_highlight_deleted,
@@ -39,15 +43,7 @@ from tldw_Server_API.app.core.Personalization.companion_activity import (
 router = APIRouter(tags=["reading-highlights"])  # no prefix; use absolute paths below
 
 
-pass
-
-
-def _extract_item_text_and_hash(db, item_id: int) -> tuple[Optional[str], Optional[str]]:
-    try:
-        item = db.get_content_item(item_id)
-    except KeyError:
-        return None, None
-
+def _extract_item_text_and_hash(item: ContentItemRow) -> tuple[str | None, str | None]:
     metadata = {}
     if getattr(item, "metadata_json", None):
         try:
@@ -79,11 +75,20 @@ async def create_highlight(
     current_user: User = Depends(get_request_user),
     db = Depends(get_collections_db_for_user),
 ) -> Highlight:
-    content_text, content_hash = _extract_item_text_and_hash(db, item_id)
+    if payload.item_id is not None and payload.item_id != item_id:
+        raise HTTPException(status_code=422, detail="item_id_mismatch")
+    try:
+        item = db.get_content_item(item_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="content_item_not_found") from None
+    if item.origin != "reading":
+        raise HTTPException(status_code=404, detail="content_item_not_found")
+    content_text, content_hash = _extract_item_text_and_hash(item)
     start_offset = payload.start_offset
     end_offset = payload.end_offset
     context_before = None
     context_after = None
+    state = "active"
     if content_text and payload.quote:
         span = find_highlight_span(
             content_text,
@@ -95,6 +100,11 @@ async def create_highlight(
         if span is not None:
             start_offset, end_offset = span
             context_before, context_after = build_highlight_context(content_text, start_offset, end_offset)
+        elif payload.anchor_strategy == "exact_offset":
+            raise HTTPException(status_code=422, detail="highlight_span_mismatch")
+        else:
+            start_offset = end_offset = None
+            state = "stale"
     try:
         row = db.create_highlight(
             item_id=item_id,
@@ -107,15 +117,17 @@ async def create_highlight(
             content_hash_ref=content_hash,
             context_before=context_before,
             context_after=context_after,
+            state=state,
         )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="content_item_not_found") from None
     except Exception as e:
         logger.error("create_highlight failed")
         raise HTTPException(status_code=500, detail="highlight_create_failed") from e
-    item_title = _item_title_or_none(db, item_id)
     record_reading_highlight_created(
         user_id=current_user.id,
         highlight=row,
-        item_title=item_title,
+        item_title=item.title,
     )
     return Highlight(
         id=row.id,
@@ -131,6 +143,29 @@ async def create_highlight(
         context_before=row.context_before,
         context_after=row.context_after,
         state=row.state,
+    )
+
+
+@router.get(
+    "/reading/highlights",
+    response_model=ReadingHighlightsPage,
+    summary="List highlights across the user's reading items",
+    dependencies=[Depends(rbac_rate_limit("reading.list"))],
+)
+def list_reading_highlights(
+    page: int = Query(1, ge=1),
+    size: int = Query(20, ge=1, le=200),
+    q: str | None = Query(None, description="Literal substring of the quote and note, ignoring case"),
+    color: str | None = Query(None, max_length=32),
+    db: CollectionsDatabase = Depends(get_collections_db_for_user),
+) -> ReadingHighlightsPage:
+    """Return a filtered, article-ordered highlight page for the authenticated owner."""
+    rows, total = db.list_reading_highlights(page=page, size=size, q=q, color=color)
+    return ReadingHighlightsPage(
+        items=[ReadingListHighlight.model_validate(row, from_attributes=True) for row in rows],
+        total=total,
+        page=page,
+        size=size,
     )
 
 
@@ -168,18 +203,22 @@ async def update_highlight(
     current_user: User = Depends(get_request_user),
     db = Depends(get_collections_db_for_user),
 ) -> Highlight:
-    patch = payload.dict(exclude_unset=True)
+    patch = {
+        key: value
+        for key, value in payload.model_dump(exclude_unset=True).items()
+        if key != "state" or value is not None
+    }
     try:
-        row = db.update_highlight(highlight_id=highlight_id, patch=patch)
+        row, changed = db.update_highlight_with_change(highlight_id=highlight_id, patch=patch)
     except KeyError:
         raise HTTPException(status_code=404, detail="highlight_not_found") from None
-    item_title = _item_title_or_none(db, row.item_id)
-    record_reading_highlight_updated(
-        user_id=current_user.id,
-        highlight=row,
-        item_title=item_title,
-        patch=patch,
-    )
+    if changed:
+        record_reading_highlight_updated(
+            user_id=current_user.id,
+            highlight=row,
+            item_title=_item_title_or_none(db, row.item_id),
+            patch=patch,
+        )
     return Highlight(
         id=row.id,
         item_id=row.item_id,

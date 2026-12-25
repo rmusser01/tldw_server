@@ -159,7 +159,7 @@ describe(
     it("final edited-result publication cannot overwrite a synchronous replacement draft", async () => {
       const view = await renderWithSavedChat()
       const replacement = [
-        { id: "new-user", isBot: false, name: "You", message: "NEW DRAFT" }
+        { id: "new-user", isBot: false, name: "You", message: "NEW DRAFT", sources: [] }
       ]
       let replaced = false
       const unsubscribe = useStoreMessageOption.subscribe((state, previous) => {
@@ -369,7 +369,7 @@ const moreActions = async (view: Awaited<ReturnType<typeof renderPlayground>>) =
 
 const clickContinue = async (view: Awaited<ReturnType<typeof renderPlayground>>) => {
   await view.user.click(within(savedAssistantRow()).getByRole("button", { name: "More actions" }))
-  await view.user.click(await screen.findByRole("button", { name: "Continue Response" }, HARNESS_WAIT))
+  await view.user.click(await screen.findByRole("menuitem", { name: "Continue Response" }, HARNESS_WAIT))
 }
 
 describe("native admitted continuation through the actual Playground", { timeout: 60_000 }, () => {
@@ -411,6 +411,17 @@ describe("native admitted continuation through the actual Playground", { timeout
     })
   })
 
+  it("CM-01 keeps an unconfirmed Continue for review in Continue's own words", async () => {
+    const { view } = await renderWithAdmittedExchange()
+    view.server.planCompletion({ status: 500 })
+    await withUnhandledRejectionsRecorded(async () => {
+      await clickContinue(view)
+      await waitFor(() => expect(screen.getByText("Continued reply unconfirmed")).toBeInTheDocument(), HARNESS_WAIT)
+      expect(screen.getByText(/before continuing again/)).toBeInTheDocument()
+      expect(screen.queryByText(/New reply unconfirmed|before regenerating again/)).toBeNull()
+    })
+  })
+
   it("CM-01 explains a refused Continue in plain words and keeps the saved reply", async () => {
     const view = await renderWithSavedChat()
     await withUnhandledRejectionsRecorded(async () => {
@@ -425,19 +436,30 @@ describe("native admitted continuation through the actual Playground", { timeout
       // The refusal is remembered: Continue is no longer offered on this reply.
       await waitForChatIdle()
       expect(screen.queryByText(/New reply unconfirmed|New reply refused/)).toBeNull()
+      // The saved question has no admission, so Regenerate would be refused too.
+      const regenerate = within(savedAssistantRow()).getByRole("button", { name: "Regenerate" })
+      expect(regenerate).toBeDisabled()
+      expect(regenerate).toHaveAttribute("title", expect.stringMatching(/can't be regenerated here/))
       await moreActions(view)
-      expect(screen.queryByRole("button", { name: "Continue Response" })).toBeNull()
+      expect(screen.queryByRole("menuitem", { name: "Continue Response" })).toBeNull()
       expect(view.server.completionRequests()).toHaveLength(1)
     })
   })
 })
+
+const openRuntimeInspector = async (view: Awaited<ReturnType<typeof renderPlayground>>) => {
+  await view.user.click(screen.getByTestId("playground-workbench-inspect-trigger"))
+  const inspector = within(await screen.findByTestId("playground-conversation-inspector", {}, HARNESS_WAIT))
+  await view.user.click(inspector.getByTestId("inspector-view-tab-usage"))
+  return inspector.findByTestId("playground-runtime-inspector", {}, HARNESS_WAIT)
+}
 
 describe("saved-reply action availability (CM-01)", { timeout: 60_000 }, () => {
   beforeEach(async () => { await resetPlaygroundHarness() })
 
   it("CM-01 keeps the rail Regenerate available on a saved reply that can be regenerated", async () => {
     const { view } = await renderWithAdmittedExchange()
-    const rail = screen.getByTestId("playground-runtime-inspector")
+    const rail = await openRuntimeInspector(view)
     const regenerate = within(rail).getByRole("button", { name: "Regenerate last response", hidden: true })
     expect(regenerate).toBeEnabled()
     expect(rail).not.toHaveTextContent(/unavailable for selected history/i)
@@ -458,9 +480,9 @@ describe("saved-reply action availability (CM-01)", { timeout: 60_000 }, () => {
     expect(regenerate).toBeDisabled()
     expect(regenerate).toHaveAttribute("title", expect.stringMatching(/can't be regenerated here.*New Branch/))
     await moreActions(view)
-    expect(screen.queryByRole("button", { name: "Continue Response" })).toBeNull()
-    expect(screen.getByRole("button", { name: "New Branch" })).toBeInTheDocument()
-    const rail = screen.getByTestId("playground-runtime-inspector")
+    expect(screen.queryByRole("menuitem", { name: "Continue Response" })).toBeNull()
+    expect(screen.getByRole("menuitem", { name: "New Branch" })).toBeInTheDocument()
+    const rail = await openRuntimeInspector(view)
     expect(within(rail).getByRole("button", { name: "Regenerate last response", hidden: true })).toBeDisabled()
     expect(rail).toHaveTextContent(/can't be regenerated here/)
     expect(server.completionRequests()).toHaveLength(0)

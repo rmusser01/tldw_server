@@ -267,6 +267,18 @@ describe("ResultsTab drill-down details", () => {
             deleted: false,
             client_id: "test",
             version: 1
+          },
+          {
+            id: 3,
+            quiz_id: 7,
+            question_type: "true_false",
+            question_text: "Cells have membranes.",
+            options: null,
+            points: 1,
+            order_index: 2,
+            deleted: false,
+            client_id: "test",
+            version: 1
           }
         ]
       },
@@ -289,6 +301,18 @@ describe("ResultsTab drill-down details", () => {
     expect(screen.getByText("Time Spent")).toBeInTheDocument()
     const dialog = screen.getByRole("dialog")
     expect(within(dialog).getByText("8:00")).toBeInTheDocument()
+
+    for (const [number, question, label, variant] of [
+      ["Question 1", "Powerhouse of the cell?", "Correct", "success"],
+      ["Question 2", "Cells are not alive.", "Incorrect", "danger"],
+      ["Question 3", "Cells have membranes.", "Unanswered", "secondary"]
+    ]) {
+      const row = within(dialog).getByText(number).closest("li")
+      if (!row) throw new Error(`Missing result row for ${number}`)
+      expect(row).toHaveTextContent(question)
+      const badge = within(row).getByText(label).closest('[data-ds-component="Badge"]')
+      expect(badge).toHaveAttribute("data-ds-variant", variant)
+    }
   }, 15000)
 
   it("falls back to question-id labels for historical attempts without question snapshots", async () => {

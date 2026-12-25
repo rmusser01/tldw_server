@@ -379,7 +379,7 @@ def test_evaluate_claims_alerts_enqueues_jobs_when_enabled(monkeypatch):
     monkeypatch.setattr(
         claims_service,
         "_compute_unsupported_ratios",
-        lambda _window_sec, _baseline_sec: {"window_ratio": 0.5, "baseline_ratio": 0.1},
+        lambda _db, _owner, _window_sec, _baseline_sec: {"window_ratio": 0.5, "baseline_ratio": 0.1},
     )
 
     result = claims_service._evaluate_claims_alerts_for_user(
@@ -440,7 +440,7 @@ def test_evaluate_claims_alerts_missing_event_row_falls_back_without_crashing(mo
     monkeypatch.setattr(
         claims_service,
         "_compute_unsupported_ratios",
-        lambda _window_sec, _baseline_sec: {"window_ratio": 0.5, "baseline_ratio": 0.1},
+        lambda _db, _owner, _window_sec, _baseline_sec: {"window_ratio": 0.5, "baseline_ratio": 0.1},
     )
 
     result = claims_service._evaluate_claims_alerts_for_user(
@@ -498,7 +498,7 @@ def test_evaluate_claims_alerts_malformed_event_row_falls_back_without_crashing(
     monkeypatch.setattr(
         claims_service,
         "_compute_unsupported_ratios",
-        lambda _window_sec, _baseline_sec: {"window_ratio": 0.5, "baseline_ratio": 0.1},
+        lambda _db, _owner, _window_sec, _baseline_sec: {"window_ratio": 0.5, "baseline_ratio": 0.1},
     )
 
     result = claims_service._evaluate_claims_alerts_for_user(
@@ -556,7 +556,7 @@ def test_evaluate_claims_alerts_jobs_enqueue_failure_falls_back_to_legacy(monkey
     monkeypatch.setattr(
         claims_service,
         "_compute_unsupported_ratios",
-        lambda _window_sec, _baseline_sec: {"window_ratio": 0.5, "baseline_ratio": 0.1},
+        lambda _db, _owner, _window_sec, _baseline_sec: {"window_ratio": 0.5, "baseline_ratio": 0.1},
     )
 
     result = claims_service._evaluate_claims_alerts_for_user(
@@ -616,7 +616,7 @@ def test_evaluate_claims_alerts_invalid_alert_id_does_not_crash_jobs_path(monkey
     monkeypatch.setattr(
         claims_service,
         "_compute_unsupported_ratios",
-        lambda _window_sec, _baseline_sec: {"window_ratio": 0.5, "baseline_ratio": 0.1},
+        lambda _db, _owner, _window_sec, _baseline_sec: {"window_ratio": 0.5, "baseline_ratio": 0.1},
     )
 
     result = claims_service._evaluate_claims_alerts_for_user(

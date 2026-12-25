@@ -34,6 +34,22 @@ describe('documentation library in a standalone runtime', () => {
     expect(await readDocumentationContent('server', 'guide.md')).toBe('# Runtime guide\n');
   });
 
+  it('lists and reads the extension guides from their packaged directory', async () => {
+    const source = path.join(bundle, 'apps/extension/docs/User_Documentation');
+    await mkdir(source, { recursive: true });
+    await writeFile(path.join(source, 'guide.md'), '# Extension guide\n');
+    expect((await listDocumentationManifest()).extension).toEqual([
+      expect.objectContaining({ relativePath: 'guide.md', fullPath: 'apps/extension/docs/User_Documentation/guide.md' }),
+    ]);
+    expect(await readDocumentationContent('extension', 'guide.md')).toBe('# Extension guide\n');
+  });
+
+  it('keeps the server manifest available when the extension guides are absent', async () => {
+    const manifest = await listDocumentationManifest();
+    expect(manifest.extension).toEqual([]);
+    expect(manifest.server).toHaveLength(1);
+  });
+
   it('rejects traversal outside the standalone documentation root', async () => {
     await expect(readDocumentationContent('server', '../outside.md')).rejects.toThrow(
       'Invalid documentation path.'
@@ -68,6 +84,15 @@ describe('documentation library in a standalone runtime', () => {
 });
 
 describe('documentation library in the repository', () => {
+  it.each([
+    ['documentation-viewer.md', '# Documentation Viewer (Options)'],
+    ['markdown-examples.md', '# Markdown Extension Examples'],
+  ])('discovers and reads the shipped extension guide %s', async (name, heading) => {
+    expect((await listDocumentationManifest()).extension).toContainEqual(expect.objectContaining({
+      relativePath: name, fullPath: 'apps/extension/docs/User_Documentation/' + name,
+    }));
+    expect(await readDocumentationContent('extension', name)).toContain(heading);
+  });
   it('discovers published server documentation from the repository', async () => {
     const manifest = await listDocumentationManifest();
 

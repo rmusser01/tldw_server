@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import NotesManagerPage from "../NotesManagerPage"
 
 // NL-15: Trash is labelled as Trash, shows Trash guidance instead of a blank
-// editor, and restoring a note clears its stale "Note deleted · Undo" toast.
+// editor, and restoring a note retires its stale inline Undo offer (XP-17).
 
 const notesConnectionConfig = {
   serverUrl: "https://notes.example.test",
@@ -61,7 +61,11 @@ vi.mock("react-i18next", () => ({
       defaultValueOrOptions?: string | { defaultValue?: string; [key: string]: unknown }
     ) => {
       if (typeof defaultValueOrOptions === "string") return defaultValueOrOptions
-      if (defaultValueOrOptions?.defaultValue) return defaultValueOrOptions.defaultValue
+      if (defaultValueOrOptions?.defaultValue) {
+        return defaultValueOrOptions.defaultValue.replace(/\{\{(\w+)\}\}/g, (_, name: string) =>
+          String(defaultValueOrOptions[name] ?? `{{${name}}}`)
+        )
+      }
       return key
     }
   })
@@ -223,6 +227,59 @@ describe("NotesManagerPage NL-15 Trash polish", { timeout: 60_000 }, () => {
     expect(screen.queryByRole("button", { name: "Export" })).not.toBeInTheDocument()
   })
 
+  it("says how long Trash keeps notes when the server reports it (R2-SAF-02)", async () => {
+    const defaultImplementation = mockBgRequest.getMockImplementation()!
+    mockBgRequest.mockImplementation(async (request: { path?: string }) =>
+      String(request.path || "").startsWith("/api/v1/notes/trash?")
+        ? { items: [trashedNote], total: 1, trash_retention_days: 30 }
+        : defaultImplementation(request)
+    )
+    renderPage()
+
+    fireEvent.click(await screen.findByTestId("notes-mode-trash"))
+
+    expect(await screen.findByText("Notes in Trash are deleted permanently after 30 days.")).toBeInTheDocument()
+  })
+
+  it("promises no retention period when the server reports none (R2-SAF-02)", async () => {
+    renderPage()
+
+    fireEvent.click(await screen.findByTestId("notes-mode-trash"))
+    await screen.findByTestId("notes-restore-n-trash", undefined, { timeout: 10_000 })
+
+    expect(screen.queryByText(/deleted permanently after/)).not.toBeInTheDocument()
+  })
+
+  it("says permanent delete also removes synced copies (R2-SAF-01)", async () => {
+    mockConfirmDanger.mockResolvedValue(false)
+    renderPage()
+
+    fireEvent.click(await screen.findByTestId("notes-mode-trash"))
+    fireEvent.click(await screen.findByTestId("notes-trash-purge-n-trash", undefined, { timeout: 10_000 }))
+
+    await waitFor(() => expect(mockConfirmDanger).toHaveBeenCalled())
+    const { content } = mockConfirmDanger.mock.calls[0][0] as { content: string }
+    expect(content).toContain("Synced devices remove their copies too.")
+    expect(content).not.toMatch(/cloud backup|retention policy/)
+  })
+
+  it("keeps Restore primary and says how many notes Empty Trash deletes (R2-SAF-04)", async () => {
+    mockConfirmDanger.mockResolvedValue(false)
+    renderPage()
+
+    fireEvent.click(await screen.findByTestId("notes-mode-trash"))
+    const purge = await screen.findByTestId("notes-trash-purge-n-trash", undefined, { timeout: 10_000 })
+    expect(purge.className).toMatch(/ant-btn-variant-text/)
+    expect(screen.getByTestId("notes-restore-n-trash").className).toMatch(/ant-btn-variant-solid/)
+
+    const emptyTrash = screen.getByTestId("notes-trash-empty-button")
+    expect(emptyTrash).toHaveTextContent("Empty Trash (1)")
+    fireEvent.click(emptyTrash)
+    await waitFor(() => expect(mockConfirmDanger).toHaveBeenCalled())
+    const { content } = mockConfirmDanger.mock.calls[0][0] as { content: string }
+    expect(content).toContain("All 1 notes in Trash are permanently deleted.")
+  })
+
   it("goes back to the notes from the Trash guidance", async () => {
     renderPage()
 
@@ -235,14 +292,44 @@ describe("NotesManagerPage NL-15 Trash polish", { timeout: 60_000 }, () => {
     expect(screen.queryByTestId("notes-trash-guidance")).not.toBeInTheDocument()
   })
 
-  it("dismisses the note's \"Note deleted · Undo\" toast when it is restored from Trash", async () => {
+  it("retires the note's inline Undo offer when it is restored from Trash", async () => {
+    let inTrash = false
+    const activeNote = { ...trashedNote, deleted: false, version: 2 }
+    mockBgRequest.mockImplementation(async (request: { path?: string; method?: string }) => {
+      const path = String(request.path || "")
+      const method = String(request.method || "GET").toUpperCase()
+      if (path.startsWith("/api/v1/notes/trash?")) {
+        return inTrash ? { items: [trashedNote], total: 1 } : { items: [], total: 0 }
+      }
+      if (path.startsWith("/api/v1/notes/?")) {
+        return inTrash
+          ? { items: [], pagination: { total_items: 0, total_pages: 1 } }
+          : { items: [activeNote], pagination: { total_items: 1, total_pages: 1 } }
+      }
+      if (path.startsWith("/api/v1/notes/n-trash?expected_version=2") && method === "DELETE") {
+        inTrash = true
+        return {}
+      }
+      if (path.startsWith("/api/v1/notes/n-trash/restore") && method === "POST") {
+        inTrash = false
+        return { ...trashedNote, deleted: false, version: 4 }
+      }
+      if (path === "/api/v1/notes/n-trash" && method === "GET") return activeNote
+      return {}
+    })
     renderPage()
 
-    fireEvent.click(await screen.findByTestId("notes-mode-trash"))
+    fireEvent.click(await screen.findByTestId("notes-open-button-n-trash", undefined, { timeout: 10_000 }))
+    await screen.findByDisplayValue("Old draft")
+    fireEvent.click(await screen.findByTestId("notes-overflow-menu-button"))
+    fireEvent.click(await screen.findByText("Delete"))
+    expect(await screen.findByTestId("notes-undo-undo")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("notes-mode-trash"))
     fireEvent.click(await screen.findByTestId("notes-restore-n-trash", undefined, { timeout: 10_000 }))
 
     await waitFor(() => {
-      expect(mockMessageDestroy).toHaveBeenCalledWith("notes-delete-n-trash")
+      expect(screen.queryByTestId("notes-undo-undo")).not.toBeInTheDocument()
     })
   })
 })

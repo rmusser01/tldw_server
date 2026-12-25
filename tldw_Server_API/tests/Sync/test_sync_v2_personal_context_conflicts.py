@@ -305,6 +305,27 @@ def test_signed_invalid_purge_generation_rejected_without_candidate_or_mutation(
         )
 
 
+@pytest.fixture()
+def postgres_conflict_service(
+    production_factories: tuple[PersonalContextService, SyncV2Service],
+    pg_database_config: DatabaseConfig,
+    request: pytest.FixtureRequest,
+) -> SyncV2Service:
+    """Compose all store-bound collaborators on one isolated PostgreSQL database."""
+    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+    from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
+    from tldw_Server_API.app.core.Sync.v2.factory import _service_from_store
+
+    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    request.addfinalizer(backend.get_pool().close_all)
+    store = SyncV2Store(SyncDatabase(user_id=_USER_ID, backend=backend))
+    service = _service_from_store(_USER_ID, store)
+    service._recovery_clock_ns = production_factories[1]._recovery_clock_ns
+    assert service.notes_deletion_home is not None
+    assert service.notes_deletion_home.db is service.store.db
+    return service
+
+
 @pytest.mark.parametrize("boundary", ["preflight", "insertion"])
 @pytest.mark.parametrize("storage_backend", ["sqlite", "postgres"])
 def test_stale_purge_after_failed_ingress_requires_refresh_and_reconfirmation(
@@ -322,12 +343,7 @@ def test_stale_purge_after_failed_ingress_requires_refresh_and_reconfirmation(
 
     canonical, sync = production_factories
     if storage_backend == "postgres":
-        from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
-        from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
-
-        backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
-        request.addfinalizer(backend.get_pool().close_all)
-        sync.store = SyncV2Store(SyncDatabase(backend=backend))
+        sync = request.getfixturevalue("postgres_conflict_service")
     relay_type = type(sync.personal_context_relay)
     original_relay = relay_type.relay_profile
 
@@ -1254,18 +1270,13 @@ def test_http_push_serializes_protected_candidate(linked: LinkedRuntime) -> None
 @pytest.mark.parametrize("action", ["skip", "overwrite", "duplicate_rename"])
 def test_postgres_candidate_attachment_replay_and_retention(
     production_factories: tuple[PersonalContextService, SyncV2Service],
-    pg_database_config: DatabaseConfig,
+    postgres_conflict_service: SyncV2Service,
     monkeypatch: pytest.MonkeyPatch,
     action: str,
 ) -> None:
     """Verify postgres candidate attachment replay and retention."""
-    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
-    from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
-    from tldw_Server_API.app.core.Sync.v2.store import SyncV2Store
-
-    canonical, sync = production_factories
-    backend = DatabaseBackendFactory.create_backend(pg_database_config)
-    sync.store = SyncV2Store(SyncDatabase(backend=backend))
+    canonical, _ = production_factories
+    sync = postgres_conflict_service
     relay_type = type(sync.personal_context_relay)
     original_relay = relay_type.relay_profile
 
@@ -1275,51 +1286,49 @@ def test_postgres_candidate_attachment_replay_and_retention(
         return original_relay(relay, **kwargs)
 
     monkeypatch.setattr(relay_type, "relay_profile", deterministic_relay)
-    try:
-        runtime = _link(canonical, sync)
-        conflict, incoming = _conflict(runtime, collision=True)
-        replay = _push(runtime, incoming)
-        assert replay.conflicts, [(item.error_code, item.retryable) for item in replay.rejected]
-        assert replay.conflicts[0].expected_remote_envelope_id == conflict.expected_remote_envelope_id
-        assert sync.store.envelope_is_conflict_pinned(runtime[2], conflict.expected_remote_envelope_id)
-        from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
 
-        with pytest.raises(SyncStoreError, match="retention_conflict_pinned"):
-            with sync.store.retention_domain_guard(
-                runtime[2], "personal_context.record", [runtime[4].record_id]
-            ) as guarded:
-                guarded.record_domain_compaction(
-                    runtime[2],
-                    "personal_context.record",
-                    through_server_sequence=conflict.authority_candidate.server_cursor,
-                    state={},
-                )
-        record = runtime[4]
-        command = None
-        if action != "skip":
-            replacement = ProfileRecord.model_validate(
-                {
-                    **record.model_dump(mode="python"),
-                    "version_id": "postgres-reviewed-version",
-                    "record_id": record.record_id if action == "overwrite" else "postgres-distinct-record",
-                    "parent_version_id": record.version_id if action == "overwrite" else None,
-                    "semantic_key": record.semantic_key
-                    if action == "overwrite"
-                    else {"namespace": "preference", "subject": "postgres.distinct"},
-                }
+    runtime = _link(canonical, sync)
+    conflict, incoming = _conflict(runtime, collision=True)
+    replay = _push(runtime, incoming)
+    assert replay.conflicts, [(item.error_code, item.retryable) for item in replay.rejected]
+    assert replay.conflicts[0].expected_remote_envelope_id == conflict.expected_remote_envelope_id
+    assert sync.store.envelope_is_conflict_pinned(runtime[2], conflict.expected_remote_envelope_id)
+    from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
+
+    with pytest.raises(SyncStoreError, match="retention_conflict_pinned"):
+        with sync.store.retention_domain_guard(
+            runtime[2], "personal_context.record", [runtime[4].record_id]
+        ) as guarded:
+            guarded.record_domain_compaction(
+                runtime[2],
+                "personal_context.record",
+                through_server_sequence=conflict.authority_candidate.server_cursor,
+                state={},
             )
-            command = _envelope(
-                runtime, replacement, "postgres-reviewed-envelope", base=record if action == "overwrite" else None
-            )
-        assert _resolve(runtime, conflict, action, command)[1] == []
-        assert not sync.store.envelope_is_conflict_pinned(runtime[2], conflict.expected_remote_envelope_id)
-        if command is not None:
-            assert (
-                sync.store.get_current_head(runtime[2], "personal_context.record", command.object_id).entity_version
-                == replacement.version_id
-            )
-    finally:
-        backend.get_pool().close_all()
+    record = runtime[4]
+    command = None
+    if action != "skip":
+        replacement = ProfileRecord.model_validate(
+            {
+                **record.model_dump(mode="python"),
+                "version_id": "postgres-reviewed-version",
+                "record_id": record.record_id if action == "overwrite" else "postgres-distinct-record",
+                "parent_version_id": record.version_id if action == "overwrite" else None,
+                "semantic_key": record.semantic_key
+                if action == "overwrite"
+                else {"namespace": "preference", "subject": "postgres.distinct"},
+            }
+        )
+        command = _envelope(
+            runtime, replacement, "postgres-reviewed-envelope", base=record if action == "overwrite" else None
+        )
+    assert _resolve(runtime, conflict, action, command)[1] == []
+    assert not sync.store.envelope_is_conflict_pinned(runtime[2], conflict.expected_remote_envelope_id)
+    if command is not None:
+        assert (
+            sync.store.get_current_head(runtime[2], "personal_context.record", command.object_id).entity_version
+            == replacement.version_id
+        )
 
 
 def test_guarded_authority_delete_respects_unresolved_references(activation_store: SyncV2Store) -> None:

@@ -168,8 +168,14 @@ async def test_changed_retry_instruction_survives_overlapping_client_history(ret
 
 def test_retry_context_does_not_expose_another_owners_instructions(retry_chat: SimpleNamespace) -> None:
     """The new canonical lookup keeps conversation ownership on both backends."""
-    foreign = retry_chat.db.add_conversation({"client_id": "2", "title": "Private instructions"})
-    retry_chat.db.add_message({"conversation_id": foreign, "sender": "system", "content": "Private prompt"})
+    # Seed through owner 2's store, as production does: on PostgreSQL the message store locks chats to the instance owner.
+    foreign_db = CharactersRAGDB(retry_chat.db.db_path_str, client_id="2", backend=retry_chat.db.backend)
+    try:
+        foreign = foreign_db.add_conversation({"client_id": "2", "title": "Private instructions"})
+        foreign_db.add_message({"conversation_id": foreign, "sender": "system", "content": "Private prompt"})
+        assert foreign_db.get_retry_message_context(foreign)[1]  # the owner sees its instructions
+    finally:
+        foreign_db.close_connection()
     assert retry_chat.db.get_retry_message_context(foreign) == ([], [])
 
 

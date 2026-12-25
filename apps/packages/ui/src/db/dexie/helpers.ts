@@ -1,9 +1,13 @@
+import { generateID } from "@/utils/generate-id"
 import type { HistoryOperationOptions, LocalHistoryOwnerV1 } from "./history-selection"
 import { isPromptOwnedBy, resolvePromptOwnerId } from "@/services/prompt-local-owner"
 import type { CapturedPromptOwnerScope } from "@/services/prompt-local-owner"
 import { ensureLocalProfileId } from "./history-selection"
+import { historyResultV1ToMessageSources } from "@/utils/history-durable-sources"
 import { excludeLocalRagDiagnostics } from "@/utils/local-rag-diagnostic"
 import { isLocalHistoryOwnerKey } from "@/utils/history-selection"
+import { WORKSPACE_RAG_SOURCES_KEY, restoreWorkspaceRagSources } from "@/utils/workspace-rag-sources"
+import { DOCUMENT_CHAT_SOURCES, restoreDocumentChatSources } from "@/utils/document-chat-citations"
 import {
   type ChatHistory as ChatHistoryType,
   type Message as MessageType,
@@ -15,6 +19,7 @@ import { isDatabaseClosedError } from "@/utils/ff-error"
 import {
   type HistoryInfo,
   type CompareState,
+  type ChatToolStateRecord,
   type MessageHistory,
   type Message,
   type Prompts,
@@ -43,13 +48,7 @@ import { ModelNickname } from "./nickname"
 import { ModelDb } from "./models"
 import { clearRecipePersistenceScoped, resolveRecipePersistenceOwnerView } from "@/services/recipe-persistence-uncertainty"
 
-// Helper function to generate IDs (keeping the same format)
-export const generateID = () => {
-  return "pa_xxxx-xxxx-xxx-xxxx".replace(/[x]/g, () => {
-    const r = Math.floor(Math.random() * 16)
-    return r.toString(16)
-  })
-}
+export { generateID }
 
 // Chat History Functions
 export const saveHistory = async (
@@ -58,7 +57,8 @@ export const saveHistory = async (
   message_source?: "copilot" | "web-ui" | "branch" | "server",
   doc_id?: string,
   server_chat_id?: string,
-  requestScope?: ServicePromptSnapshot["requestScope"]
+  requestScope?: ServicePromptSnapshot["requestScope"],
+  documentMediaUuid?: string
 ) => {
   const id = generateID()
   const createdAt = Date.now()
@@ -69,6 +69,7 @@ export const saveHistory = async (
     is_rag: is_rag || false,
     message_source,
     doc_id,
+    ...(documentMediaUuid ? { document_media_uuid: documentMediaUuid } : {}),
     server_chat_id,
     ...(requestScope ? { server_scope_key: serverChatMirrorOwnerKey({ requestScope }) } : {})
   }
@@ -85,16 +86,15 @@ export const getHistoryByServerChatId = async (serverChatId: string) => {
 }
 
 export const getHistoryByDocId = async (docId: string, requestScope: ServicePromptSnapshot["requestScope"]) => {
+  return (await getAllHistoriesByDocId(docId, requestScope))[0] ?? null
+}
+
+export const getAllHistoriesByDocId = async (docId: string, requestScope: ServicePromptSnapshot["requestScope"]) => {
   const db = new PageAssistDatabase()
   const ownerKey = serverChatMirrorOwnerKey({ requestScope })
   const histories = await db.getAllHistoriesByDocId(docId)
   return histories.filter(history => history.server_scope_key === ownerKey)
-    .sort((a, b) => b.createdAt - a.createdAt)[0] ?? null
-}
-
-export const getAllHistoriesByDocId = async (docId: string) => {
-  const db = new PageAssistDatabase()
-  return await db.getAllHistoriesByDocId(docId)
+    .sort((a, b) => b.createdAt - a.createdAt)
 }
 export const updateChatHistoryCreatedAt = async (history_id: string) => {
   const createdAt = Date.now()
@@ -242,6 +242,25 @@ export const saveCompareState = async (state: CompareState) => {
   const db = new PageAssistDatabase()
   await db.setCompareState(state)
   return state
+}
+
+export const getChatToolState = async (
+  historyId: string
+): Promise<ChatToolStateRecord | undefined> => {
+  const db = new PageAssistDatabase()
+  return await db.getChatToolState(historyId)
+}
+
+export const saveChatToolState = async (record: ChatToolStateRecord) => {
+  const db = new PageAssistDatabase()
+  await db.setChatToolState(record)
+}
+
+/** A branch or fork starts with its source chat's values; the source's record is left alone. */
+export const copyChatToolState = async (fromHistoryId: string, toHistoryId: string) => {
+  const source = await getChatToolState(fromHistoryId)
+  if (!source) return
+  await saveChatToolState({ ...structuredClone(source), history_id: toHistoryId, updatedAt: Date.now() })
 }
 
 export const deleteCompareState = async (history_id: string) => {
@@ -410,6 +429,11 @@ export const formatSelectedHistory = (capture: import("@/types/history-selection
       role: node.role, name: typeof metadata.sender_name === "string" ? metadata.sender_name : displayRoles.get(node.id) === "user" ? "You" : "Assistant",
       content: selected.message, images: [...selected.images], createdAt: 0,
       parent_message_id: node.parent_id, metadataExtra: { ...metadata },
+      // RAG sources saved with a reply are shown again after reload (CM-04). Rows carry
+      // display source objects, as saveMessage's `source` does, despite Message's type.
+      ...(displayRoles.get(node.id) === "assistant" && !local.sources?.length
+        ? { sources: (restoreDocumentChatSources(metadata[DOCUMENT_CHAT_SOURCES]) ??
+            restoreWorkspaceRagSources(metadata[WORKSPACE_RAG_SOURCES_KEY])) as unknown as Message["sources"] } : {}),
       // Canonical partial status must survive reload into either chat surface.
       generationInfo: serverOwned && displayRoles.get(node.id) === "assistant" &&
         (metadata.generation_status === "stopped" || metadata.generation_status === "interrupted")
@@ -420,19 +444,29 @@ export const formatSelectedHistory = (capture: import("@/types/history-selection
   const ids = capture.rows.map(row => row.id)
   const messages = formatToMessage(rows.map(row => ({ ...row, role: displayRoles.get(row.id)! })), ids)
   const nodesById = new Map(capture.rows.map(row => [row.id, row]))
-  const alternativesByParent = new Map<string, typeof capture.snapshot.nodes[number][]>()
+  const alternativesByParentAndRole = new Map<
+    string,
+    (typeof capture.snapshot.nodes)[number][]
+  >()
   for (const node of capture.snapshot.nodes) {
-    if (displayRoles.get(node.id) !== "assistant" || !node.parent_id) continue
-    const group = alternativesByParent.get(node.parent_id) || []
+    const displayRole = displayRoles.get(node.id)
+    if (displayRole !== "assistant" && displayRole !== "user") continue
+    const groupKey = `${node.parent_id ?? "__root__"}::${displayRole}`
+    const group = alternativesByParentAndRole.get(groupKey) || []
     group.push(node)
-    alternativesByParent.set(node.parent_id, group)
+    alternativesByParentAndRole.set(groupKey, group)
   }
   for (const message of messages) {
     delete message.variants
     delete message.activeVariantIndex
     const node = nodesById.get(message.id!)!
-    if (displayRoles.get(node.id) !== "assistant" || !node.parent_id) continue
-    const alternatives = alternativesByParent.get(node.parent_id) || []
+    const resultMetadata = content.get(node.id)?.extra_metadata?.history_result_v1
+    if (node.role === "assistant" && resultMetadata !== undefined)
+      message.sources = [...historyResultV1ToMessageSources(resultMetadata)]
+    const displayRole = displayRoles.get(node.id)
+    if (displayRole !== "assistant" && displayRole !== "user") continue
+    const groupKey = `${node.parent_id ?? "__root__"}::${displayRole}`
+    const alternatives = alternativesByParentAndRole.get(groupKey) || []
     if (alternatives.length < 2) continue
     message.variants = alternatives.map(row => ({ id: row.id,
       message: content.get(row.id)?.message ?? row.preview ?? "",
@@ -489,9 +523,8 @@ export const restoreChat = async (data: {
   return data.historyInfo.id
 }
 
-export const updateHistory = async (id: string, title: string) => {
-  await chatDB.chatHistories.update(id, { title })
-}
+export const updateHistory = (id: string, title: string) =>
+  chatDB.chatHistories.update(id, { title })
 
 export const pinHistory = async (id: string, is_pinned: boolean) => {
   await chatDB.chatHistories.update(id, { is_pinned })
@@ -969,6 +1002,9 @@ export type ServerLibraryPromptCopySource = {
   details?: string | null
   system_prompt?: string | null
   user_prompt?: string | null
+  prompt_format?: "legacy" | "structured"
+  prompt_schema_version?: number | null
+  prompt_definition?: Record<string, unknown> | null
   keywords?: string[]
 }
 
@@ -994,6 +1030,9 @@ export const upsertServerLibraryPromptCopy = async (
     is_system: isSystem,
     system_prompt: systemPrompt,
     user_prompt: userPrompt,
+    promptFormat: source.prompt_format === "structured" ? ("structured" as const) : ("legacy" as const),
+    promptSchemaVersion: source.prompt_schema_version ?? undefined,
+    structuredPromptDefinition: (source.prompt_definition as any) ?? undefined,
     author: source.author ?? undefined,
     details: source.details ?? undefined,
     keywords: source.keywords ?? []
@@ -1058,21 +1097,17 @@ export const getUserId = ensureLocalProfileId
 // Export/Import Functions
 export const exportChatHistory = async () => {
   const db = new PageAssistDatabase()
-  const chatHistories = await db.getChatHistories()
-  const results = await Promise.allSettled(
-    chatHistories.map(async (history) => {
+  return chatDB.transaction("r", [chatDB.chatHistories, chatDB.messages, chatDB.modelNickname, chatDB.sessionFiles], async () => {
+    const histories = await db.getChatHistories()
+    const attachments = await chatDB.sessionFiles.bulkGet(histories.map(history => history.id))
+    return Promise.all(histories.map(async (history, index) => {
       const messages = await db.getChatHistory(history.id)
       const publicHistory = { ...history }
       delete publicHistory.tldw_history_legacy_source
-      return { history: publicHistory, messages }
-    })
-  )
-  return results
-    .filter(
-      (r): r is PromiseFulfilledResult<{ history: (typeof chatHistories)[0]; messages: MessageHistory }> =>
-        r.status === "fulfilled"
-    )
-    .map((r) => r.value)
+      const sessionFiles = attachments[index]
+      return { history: publicHistory, messages, ...(sessionFiles ? { sessionFiles } : {}) }
+    }))
+  })
 }
 
 export const importChatHistory = async (
@@ -1197,56 +1232,24 @@ export const deleteHistoriesByDateRange = async (
   rangeLabel: string
 ): Promise<string[]> => {
   const db = new PageAssistDatabase()
-  const allHistories = await db.getChatHistories()
   const now = new Date()
   const today = new Date(now.setHours(0, 0, 0, 0))
   const yesterday = new Date(today)
   yesterday.setDate(yesterday.getDate() - 1)
   const lastWeek = new Date(today)
   lastWeek.setDate(lastWeek.getDate() - 7)
-  let historiesToDelete: HistoryInfo[] = []
-
-  switch (rangeLabel) {
-    case "today":
-      historiesToDelete = allHistories.filter(
-        (item) => !item.is_pinned && new Date(item?.createdAt) >= today
-      )
-      break
-    case "yesterday":
-      historiesToDelete = allHistories.filter(
-        (item) =>
-          !item.is_pinned &&
-          new Date(item?.createdAt) >= yesterday &&
-          new Date(item?.createdAt) < today
-      )
-      break
-    case "last7Days":
-      historiesToDelete = allHistories.filter(
-        (item) =>
-          !item.is_pinned &&
-          new Date(item?.createdAt) >= lastWeek &&
-          new Date(item?.createdAt) < yesterday
-      )
-      break
-    case "older":
-      historiesToDelete = allHistories.filter(
-        (item) => !item.is_pinned && new Date(item?.createdAt) < lastWeek
-      )
-      break
-    case "pinned":
-      historiesToDelete = allHistories.filter((item) => item.is_pinned)
-      break
-    default:
-      return []
-  }
-
-  const deletedIds: string[] = []
-  for (const history of historiesToDelete) {
-    await db.deleteChatHistory(history.id)
-    deletedIds.push(history.id)
-  }
-
-  return deletedIds
+  return db.deleteMatchingChatHistories(history => {
+    if (rangeLabel === "pinned") return Boolean(history.is_pinned)
+    if (history.is_pinned) return false
+    const created = new Date(history.createdAt)
+    switch (rangeLabel) {
+      case "today": return created >= today
+      case "yesterday": return created >= yesterday && created < today
+      case "last7Days": return created >= lastWeek && created < yesterday
+      case "older": return created < lastWeek
+      default: return false
+    }
+  })
 }
 
 // Session Files Helper Functions

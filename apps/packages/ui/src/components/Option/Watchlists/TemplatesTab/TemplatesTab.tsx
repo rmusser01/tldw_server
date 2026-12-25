@@ -1,26 +1,30 @@
-import React, { useCallback, useEffect, useState } from "react"
+import React, { useCallback, useEffect, useMemo, useState } from "react"
 import {
   Button,
   Empty,
   Modal,
+  Select,
   Space,
   Spin,
   Table,
+  Tag,
   Tooltip,
   message
 } from "antd"
 import type { ColumnsType } from "antd/es/table"
-import { Edit, Plus, RefreshCw, Trash2 } from "lucide-react"
+import { Edit, Link2, Plus, RefreshCw, Trash2 } from "lucide-react"
 import { useTranslation } from "react-i18next"
-import { useWatchlistsStore } from "@/store/watchlists"
+import { useInvalidateWatchlists, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import {
   fetchWatchlistJobs,
   fetchWatchlistTemplates,
-  deleteWatchlistTemplate
+  deleteWatchlistTemplate,
+  updateWatchlistJob
 } from "@/services/watchlists"
 import type { WatchlistJob, WatchlistTemplate } from "@/types/watchlists"
 import { formatRelativeTime } from "@/utils/dateFormatters"
-import { findActiveTemplateUsage } from "./template-usage"
+import { findActiveTemplateUsage, findAllTemplateUsage } from "./template-usage"
+import { getTemplateDisplay } from "./template-display"
 import { TemplateEditor } from "./TemplateEditor"
 import { useWatchlistsViewport } from "../shared/useWatchlistsViewport"
 
@@ -29,78 +33,156 @@ const TEMPLATE_USAGE_CHECK_MAX_PAGES = 10
 const templateIdentity = (template: WatchlistTemplate) =>
   `${template.name}:${String(template.format || "md").toLowerCase()}`
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value) && typeof value === "object" && !Array.isArray(value)
+
+const withAssignedTemplateOutputPrefs = (
+  existingPrefs: unknown,
+  templateName: string
+): Record<string, unknown> => {
+  const root = isRecord(existingPrefs) ? { ...existingPrefs } : {}
+  const existingPipeline = isRecord(root.briefing_pipeline)
+    ? { ...root.briefing_pipeline }
+    : {}
+  const existingText = isRecord(existingPipeline.text)
+    ? { ...existingPipeline.text }
+    : {}
+
+  return {
+    ...root,
+    template_name: templateName,
+    briefing_pipeline: {
+      ...existingPipeline,
+      text: {
+        ...existingText,
+        template_name: templateName
+      }
+    }
+  }
+}
+
 export const TemplatesTab: React.FC = () => {
   const { t } = useTranslation(["watchlists", "common"])
   const { isConstrained } = useWatchlistsViewport()
+  const [modalApi, modalContextHolder] = Modal.useModal()
 
-  // Store state
-  const templates = useWatchlistsStore((s) => s.templates)
-  const templatesLoading = useWatchlistsStore((s) => s.templatesLoading)
-  const selectedWatchlistId = useWatchlistsStore((s) => s.selectedWatchlistId)
+  const templatesQuery = useWatchlistsQuery("templates", null, ({ signal }) => fetchWatchlistTemplates(signal))
+  const templates = templatesQuery.data?.items
+  const templatesLoading = templatesQuery.isFetching
 
-  // Store actions
-  const setTemplates = useWatchlistsStore((s) => s.setTemplates)
-  const setTemplatesLoading = useWatchlistsStore((s) => s.setTemplatesLoading)
+  // Load jobs globally (across all watchlists) for accurate "Used by monitors" & assignment.
+  // Fetch subsequent pages only when the catalog exceeds one page (bounded to 5 pages / 1000 monitors).
+  const globalJobsQuery = useWatchlistsQuery(
+    "jobs-global",
+    { page: 1, size: TEMPLATE_USAGE_CHECK_PAGE_SIZE },
+    async ({ signal }) => {
+      const first = await fetchWatchlistJobs(
+        { page: 1, size: TEMPLATE_USAGE_CHECK_PAGE_SIZE },
+        signal
+      )
+      const items = Array.isArray(first?.items) ? [...first.items] : []
+      const total = typeof first?.total === "number" ? first.total : items.length
+      let page = 2
+      while (items.length < total && page <= 5 && first?.has_more !== false) {
+        const next = await fetchWatchlistJobs(
+          { page, size: TEMPLATE_USAGE_CHECK_PAGE_SIZE },
+          signal
+        )
+        const nextItems = Array.isArray(next?.items) ? next.items : []
+        if (nextItems.length === 0) break
+        items.push(...nextItems)
+        if (!next?.has_more) break
+        page += 1
+      }
+      return { ...first, items, total }
+    }
+  )
+  const globalJobs = useMemo(
+    () => (Array.isArray(globalJobsQuery.data?.items) ? globalJobsQuery.data.items : []),
+    [globalJobsQuery.data?.items]
+  )
 
-  // Local state for editor
+  const invalidate = useInvalidateWatchlists()
+
+  // Local state for editor & assign modal
   const [editorOpen, setEditorOpen] = useState(false)
   const [editingTemplate, setEditingTemplate] = useState<WatchlistTemplate | null>(null)
   const [checkingTemplateDeleteName, setCheckingTemplateDeleteName] = useState<string | null>(null)
+  const [assignTemplate, setAssignTemplate] = useState<WatchlistTemplate | null>(null)
+  const [assignJobId, setAssignJobId] = useState<number | undefined>(undefined)
+  const [assignLoading, setAssignLoading] = useState(false)
 
-  // Fetch templates
-  const loadTemplates = useCallback(async () => {
-    setTemplatesLoading(true)
-    try {
-      const result = await fetchWatchlistTemplates()
-      setTemplates(Array.isArray(result.items) ? result.items : [])
-    } catch (err) {
-      console.error("Failed to fetch templates:", err)
-      message.error(t("watchlists:templates.fetchError", "Failed to load templates"))
-      setTemplates([])
-    } finally {
-      setTemplatesLoading(false)
-    }
-  }, [setTemplates, setTemplatesLoading, t])
-
-  // Ensure templates is always an array for rendering
   const safeTemplates = Array.isArray(templates) ? templates : []
 
-  // Initial load
   useEffect(() => {
-    loadTemplates()
-  }, [loadTemplates])
+    if (templatesQuery.errorUpdatedAt) {
+      message.error(t("watchlists:templates.fetchError", "Failed to load templates"))
+    }
+  }, [templatesQuery.errorUpdatedAt, t])
 
-  // Handle create
   const handleCreate = () => {
     setEditingTemplate(null)
     setEditorOpen(true)
   }
 
-  // Handle edit
   const handleEdit = (template: WatchlistTemplate) => {
     setEditingTemplate(template)
     setEditorOpen(true)
   }
 
-  // Handle delete
-  const handleDelete = async (template: WatchlistTemplate) => {
+  const handleOpenAssign = (template: WatchlistTemplate) => {
+    setAssignTemplate(template)
+    setAssignJobId(undefined)
+  }
+
+  const handleConfirmAssign = async () => {
+    if (!assignTemplate || assignJobId == null) return
+    const targetJob = globalJobs.find((job) => job.id === assignJobId)
+    if (!targetJob) return
+    setAssignLoading(true)
+    try {
+      const nextOutputPrefs = withAssignedTemplateOutputPrefs(
+        targetJob.output_prefs,
+        assignTemplate.name
+      )
+      await updateWatchlistJob(targetJob.id, { output_prefs: nextOutputPrefs })
+      message.success(
+        t("watchlists:templates.assignedSuccess", "Assigned {{template}} to {{monitor}}.", {
+          template: getTemplateDisplay(assignTemplate, t).name,
+          monitor: targetJob.name
+        })
+      )
+      setAssignTemplate(null)
+      setAssignJobId(undefined)
+      void invalidate("jobs", "jobs-global", "templates")
+    } catch (err) {
+      console.error("Failed to assign template to monitor:", err)
+      message.error(
+        t("watchlists:templates.assignError", "Failed to assign template to monitor.")
+      )
+    } finally {
+      setAssignLoading(false)
+    }
+  }
+
+  const handleDelete = useCallback(async (template: WatchlistTemplate) => {
     try {
       await deleteWatchlistTemplate(template.name)
       message.success(t("watchlists:templates.deleted", "Template deleted"))
-      loadTemplates()
+      void invalidate("templates", "template", "template-versions")
     } catch (err) {
       console.error("Failed to delete template:", err)
       message.error(t("watchlists:templates.deleteError", "Failed to delete template"))
     }
-  }
+  }, [invalidate, t])
 
+  // Load jobs globally across ALL watchlists so deleting a template used by another watchlist warns accurately
   const loadJobsForTemplateUsageCheck = useCallback(async (): Promise<WatchlistJob[]> => {
     const allJobs: WatchlistJob[] = []
     let page = 1
 
     while (page <= TEMPLATE_USAGE_CHECK_MAX_PAGES) {
       const response = await fetchWatchlistJobs({
-        watchlist_id: selectedWatchlistId ?? undefined,
         page,
         size: TEMPLATE_USAGE_CHECK_PAGE_SIZE
       })
@@ -116,7 +198,7 @@ export const TemplatesTab: React.FC = () => {
     }
 
     return allJobs
-  }, [selectedWatchlistId])
+  }, [])
 
   const requestDeleteConfirmation = useCallback(async (template: WatchlistTemplate) => {
     setCheckingTemplateDeleteName(template.name)
@@ -137,7 +219,7 @@ export const TemplatesTab: React.FC = () => {
     }
 
     const usageCount = activeUsage.length
-    Modal.confirm({
+    modalApi.confirm({
       title: usageCount > 0
         ? t(
             "watchlists:templates.deleteConfirmInUseTitle",
@@ -149,10 +231,9 @@ export const TemplatesTab: React.FC = () => {
           <p>
             {t(
               "watchlists:templates.deleteConfirmInUseDescription",
-              "This template is referenced by {{count}} active monitor{{plural}}. Deleting it may affect scheduled reports.",
+              "This template is referenced by {{count}} active monitors. Deleting it may affect scheduled reports.",
               {
-                count: usageCount,
-                plural: usageCount === 1 ? "" : "s"
+                count: usageCount
               }
             )}
           </p>
@@ -165,10 +246,9 @@ export const TemplatesTab: React.FC = () => {
             <p className="text-xs text-text-muted">
               {t(
                 "watchlists:templates.deleteConfirmInUseMore",
-                "+{{count}} more active monitor{{plural}}",
+                "+{{count}} more active monitors",
                 {
-                  count: usageCount - 5,
-                  plural: usageCount - 5 === 1 ? "" : "s"
+                  count: usageCount - 5
                 }
               )}
             </p>
@@ -184,26 +264,49 @@ export const TemplatesTab: React.FC = () => {
       okButtonProps: { danger: true },
       onOk: () => handleDelete(template)
     })
-  }, [handleDelete, loadJobsForTemplateUsageCheck, t])
+  }, [handleDelete, loadJobsForTemplateUsageCheck, modalApi, t])
 
-  // Handle editor close
   const handleEditorClose = (saved?: boolean) => {
     setEditorOpen(false)
     setEditingTemplate(null)
     if (saved) {
-      loadTemplates()
+      void invalidate("templates", "template", "template-versions")
     }
   }
 
-  // Table columns
+  const renderUsedByMonitors = (template: WatchlistTemplate) => {
+    const usage = findAllTemplateUsage(globalJobs, template.name)
+    if (usage.length === 0) {
+      return (
+        <span className="text-xs text-text-subtle">
+          {t("watchlists:templates.unused", "Unused")}
+        </span>
+      )
+    }
+    const visible = usage.slice(0, 2)
+    const remaining = usage.length - visible.length
+    return (
+      <div className="flex flex-wrap gap-1" data-testid={`template-used-by-${template.name}`}>
+        {visible.map((job) => (
+          <Tag key={job.id}>{job.name}</Tag>
+        ))}
+        {remaining > 0 && (
+          <Tag>
+            {t("watchlists:templates.usedByMore", "+{{count}} more", { count: remaining })}
+          </Tag>
+        )}
+      </div>
+    )
+  }
+
   const columns: ColumnsType<WatchlistTemplate> = [
     {
       title: t("watchlists:templates.columns.name", "Name"),
       dataIndex: "name",
       key: "name",
       ellipsis: true,
-      render: (name: string) => (
-        <span className="font-medium">{name}</span>
+      render: (_: string, record) => (
+        <span className="font-medium" title={record.name}>{getTemplateDisplay(record, t).name}</span>
       )
     },
     {
@@ -211,9 +314,9 @@ export const TemplatesTab: React.FC = () => {
       dataIndex: "description",
       key: "description",
       ellipsis: true,
-      render: (desc: string | null) => (
+      render: (_: string | null, record) => (
         <span className="text-sm text-text-muted">
-          {desc || "-"}
+          {getTemplateDisplay(record, t).description || t("watchlists:templates.noDescription", "No description")}
         </span>
       )
     },
@@ -225,6 +328,12 @@ export const TemplatesTab: React.FC = () => {
       render: (format: string) => (
         <span className="text-sm uppercase">{format || "md"}</span>
       )
+    },
+    {
+      title: t("watchlists:templates.columns.usedBy", "Used by monitors"),
+      key: "used_by",
+      width: 220,
+      render: (_, record) => renderUsedByMonitors(record)
     },
     {
       title: t("watchlists:templates.columns.updated", "Updated"),
@@ -243,10 +352,20 @@ export const TemplatesTab: React.FC = () => {
     {
       title: t("watchlists:templates.columns.actions", "Actions"),
       key: "actions",
-      width: 140,
+      width: 180,
       align: "center",
       render: (_, record) => (
         <Space size="small">
+          <Tooltip title={t("watchlists:templates.assignToMonitor", "Assign to monitor")}>
+            <Button
+              type="text"
+              size="small"
+              aria-label={t("watchlists:templates.assignToMonitor", "Assign to monitor")}
+              icon={<Link2 className="h-4 w-4" />}
+              data-testid={`template-assign-${record.name}`}
+              onClick={() => handleOpenAssign(record)}
+            />
+          </Tooltip>
           <Tooltip title={t("watchlists:templates.edit", "Edit")}>
             <Button
               type="text"
@@ -285,9 +404,9 @@ export const TemplatesTab: React.FC = () => {
           >
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0 space-y-1">
-                <div className="font-medium text-text">{template.name}</div>
+                <div className="font-medium text-text" title={template.name}>{getTemplateDisplay(template, t).name}</div>
                 <div className="text-sm text-text-muted">
-                  {template.description || t("watchlists:templates.noDescription", "No description")}
+                  {getTemplateDisplay(template, t).description || t("watchlists:templates.noDescription", "No description")}
                 </div>
               </div>
               <span className="rounded border border-border px-2 py-0.5 text-xs font-medium text-text-muted">
@@ -317,11 +436,16 @@ export const TemplatesTab: React.FC = () => {
                   {t("watchlists:templates.historyLabel", "History")}
                 </div>
                 <span className="text-text-muted">
-                  {t("watchlists:templates.versionCount", "{{count}} version{{plural}}", {
-                    count: versionCount,
-                    plural: versionCount === 1 ? "" : "s"
+                  {t("watchlists:templates.versionCount", "{{count}} versions", {
+                    count: versionCount
                   })}
                 </span>
+              </div>
+              <div>
+                <div className="text-xs font-medium text-text-subtle">
+                  {t("watchlists:templates.columns.usedBy", "Used by monitors")}
+                </div>
+                {renderUsedByMonitors(template)}
               </div>
             </div>
 
@@ -329,6 +453,15 @@ export const TemplatesTab: React.FC = () => {
               <Button
                 type="text"
                 size="small"
+                className="min-h-11 min-w-11"
+                aria-label={t("watchlists:templates.assignToMonitor", "Assign to monitor")}
+                icon={<Link2 className="h-4 w-4" />}
+                onClick={() => handleOpenAssign(template)}
+              />
+              <Button
+                type="text"
+                size="small"
+                className="min-h-11 min-w-11"
                 aria-label={t("watchlists:templates.edit", "Edit")}
                 icon={<Edit className="h-4 w-4" />}
                 onClick={() => handleEdit(template)}
@@ -337,6 +470,7 @@ export const TemplatesTab: React.FC = () => {
                 type="text"
                 size="small"
                 danger
+                className="min-h-11 min-w-11"
                 aria-label={t("watchlists:templates.delete", "Delete")}
                 icon={<Trash2 className="h-4 w-4" />}
                 loading={checkingTemplateDeleteName === template.name}
@@ -351,6 +485,8 @@ export const TemplatesTab: React.FC = () => {
 
   return (
     <div className="space-y-4">
+      {modalContextHolder}
+
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <Button
@@ -362,7 +498,7 @@ export const TemplatesTab: React.FC = () => {
         </Button>
         <Button
           icon={<RefreshCw className="h-4 w-4" />}
-          onClick={loadTemplates}
+          onClick={() => void templatesQuery.refetch()}
           loading={templatesLoading}
         >
           {t("common:refresh", "Refresh")}
@@ -415,6 +551,44 @@ export const TemplatesTab: React.FC = () => {
         open={editorOpen}
         onClose={handleEditorClose}
       />
+
+      {/* Assign Template to Monitor Modal */}
+      {Modal && typeof Modal === "function" ? (
+        <Modal
+          open={Boolean(assignTemplate)}
+          title={t("watchlists:templates.assignModalTitle", "Assign template to monitor")}
+          onCancel={() => {
+            setAssignTemplate(null)
+            setAssignJobId(undefined)
+          }}
+          onOk={() => void handleConfirmAssign()}
+          okText={t("watchlists:templates.assignAction", "Assign")}
+          cancelText={t("common:cancel", "Cancel")}
+          okButtonProps={{ disabled: assignJobId == null, loading: assignLoading }}
+        >
+          <div className="space-y-3">
+            <p className="text-sm text-text-muted">
+              {t(
+                "watchlists:templates.assignModalDescription",
+                "Choose a monitor to use \"{{name}}\" for its written briefings.",
+                {
+                  name: assignTemplate ? getTemplateDisplay(assignTemplate, t).name : ""
+                }
+              )}
+            </p>
+            <Select
+              className="w-full"
+              placeholder={t("watchlists:templates.assignMonitorPlaceholder", "Select a monitor")}
+              value={assignJobId}
+              onChange={(value) => setAssignJobId(value != null ? Number(value) : undefined)}
+              options={globalJobs.map((job) => ({
+                value: job.id,
+                label: job.name
+              }))}
+            />
+          </div>
+        </Modal>
+      ) : null}
     </div>
   )
 }

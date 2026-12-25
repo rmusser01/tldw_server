@@ -11,7 +11,9 @@ vi.mock("@/services/background-proxy", () => ({
 import {
   fetchMcpModulesViaDiscovery,
   fetchMcpToolCatalogsViaDiscovery,
-  fetchMcpToolsViaDiscovery
+  fetchMcpTools,
+  fetchMcpToolsViaDiscovery,
+  unwrapMcpToolResult
 } from "../mcp"
 
 const contentJsonResult = (json: Record<string, unknown>) => ({
@@ -104,5 +106,36 @@ describe("mcp service client", () => {
     })
 
     await expect(fetchMcpModulesViaDiscovery()).resolves.toEqual(["media"])
+  })
+
+  it("swallows fetchMcpTools errors by default and rethrows when throwOnError is true", async () => {
+    mocks.bgRequestClient.mockRejectedValueOnce(new Error("503 Unavailable"))
+    await expect(fetchMcpTools({ module: "watchlists" })).resolves.toEqual([])
+
+    mocks.bgRequestClient.mockRejectedValueOnce(new Error("503 Unavailable"))
+    await expect(
+      fetchMcpTools({ module: "watchlists", throwOnError: true })
+    ).rejects.toThrow("503 Unavailable")
+  })
+
+  it("unwraps JSON embedded inside MCP text content blocks", () => {
+    const unwrapped = unwrapMcpToolResult({
+      result: {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              resolved_url: "https://example.com/rss.xml",
+              items: [{ title: "Story" }]
+            })
+          }
+        ]
+      }
+    })
+
+    expect(unwrapped).toEqual({
+      resolved_url: "https://example.com/rss.xml",
+      items: [{ title: "Story" }]
+    })
   })
 })

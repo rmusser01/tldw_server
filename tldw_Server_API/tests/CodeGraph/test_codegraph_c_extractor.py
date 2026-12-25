@@ -89,3 +89,39 @@ def test_c_extractor_uses_deterministic_node_ids() -> None:
     )
 
     assert [node.id for node in first.nodes] == [node.id for node in second.nodes]
+
+
+def test_conditional_function_targets_remain_conservative() -> None:
+    """Keep alternatives distinct and resolve a guarded target only inside its arm."""
+    result = CTreeSitterExtractor().extract(
+        workspace_key="ws",
+        file_path="options.h",
+        source=b"""#ifndef OPTIONS_H
+#define OPTIONS_H
+#if FAST
+int choose(void) { return 1; }
+int fast_only(void) { return 2; }
+int fast_user(void) { return fast_only(); }
+#elifdef MEDIUM
+int choose(void) { return 3; }
+#elif SLOW
+int choose(void) { return 4; }
+#else
+int choose(void) { return 5; }
+int fallback(void) { return fast_only(); }
+#endif
+int run(void) { return choose(); }
+#endif
+""",
+    )
+
+    assert not result.errors
+    alternatives = [node for node in result.nodes if node.name == "choose"]
+    assert [node.start_line for node in alternatives] == [4, 8, 10, 12]
+    assert len({node.id for node in alternatives}) == 4
+    names = {node.id: node.name for node in result.nodes}
+    assert [(names[edge.source], names[edge.target]) for edge in result.edges] == [("fast_user", "fast_only")]
+    assert {(names[ref.from_node_id], ref.reference_name) for ref in result.unresolved_refs} == {
+        ("fallback", "fast_only"),
+        ("run", "choose"),
+    }

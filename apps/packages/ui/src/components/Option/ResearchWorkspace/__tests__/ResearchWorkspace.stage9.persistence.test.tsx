@@ -15,10 +15,9 @@ import {
 import { ResearchWorkspace } from "../index"
 
 // Match the router context provided by both deployed shells.
-const render: typeof renderUI = (ui, options) =>
+const render = (ui: Parameters<typeof renderUI>[0]) =>
   renderUI(ui, {
-    wrapper: ({ children }) => <MemoryRouter>{children}</MemoryRouter>,
-    ...options
+    wrapper: ({ children }) => <MemoryRouter>{children}</MemoryRouter>
   })
 
 const {
@@ -40,7 +39,7 @@ const {
 
   return {
     mockGetMediaDetails: vi.fn(),
-    useWorkspaceStoreMock: vi.fn(),
+    useWorkspaceStoreMock: Object.assign(vi.fn(), { subscribe: vi.fn(() => () => {}) }),
     workspaceStorage: storage,
     workspaceStorageItems: storageItems
   }

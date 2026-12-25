@@ -159,6 +159,17 @@ async def test_admin_endpoints_pg(test_db_pool):
         team = r.json()
         assert team['name'] == 'Ops'
 
+        team_list = client.get(f"/api/v1/admin/orgs/{org['id']}/teams")
+        assert team_list.status_code == 200, team_list.text
+        self_service_teams = client.get(f"/api/v1/orgs/{org['id']}/teams")
+        assert self_service_teams.status_code == 200, self_service_teams.text
+        detail = client.get(f"/api/v1/admin/teams/{team['id']}")
+        assert detail.status_code == 200, detail.text
+        expected_team = detail.json()
+        assert expected_team["created_at"] and expected_team["updated_at"]
+        assert expected_team in team_list.json()
+        assert expected_team in self_service_teams.json()["items"]
+
         # Create virtual key
         r = client.post(
             f"/api/v1/admin/users/{user_id}/virtual-keys",
@@ -248,6 +259,14 @@ async def test_admin_endpoints_pg(test_db_pool):
         assert r.status_code == 200
         arr = r.json()
         assert len(arr) == 1 and arr[0]["id"] == vk["id"]
+
+        # Revoke the scoped key through the admin delete
+        r = client.delete(f"/api/v1/admin/users/{user_id}/virtual-keys/{vk_scoped['id']}")
+        assert (r.status_code, r.json()["message"]) == (200, f"Virtual key {vk_scoped['id']} revoked")
+        r = client.delete(f"/api/v1/admin/users/{user_id}/virtual-keys/{vk_scoped['id']}")
+        assert r.status_code == 404
+        r = client.get(f"/api/v1/admin/users/{user_id}/virtual-keys", params={"status": "revoked"})
+        assert {k["id"] for k in r.json()} == {vk["id"], vk_scoped["id"]}
 
         # Fetch user details via admin endpoint (AuthnzUsersRepo-backed)
         r = client.get(f"/api/v1/admin/users/{user_id}")

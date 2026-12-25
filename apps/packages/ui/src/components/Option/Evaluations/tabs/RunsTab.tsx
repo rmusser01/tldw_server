@@ -509,13 +509,20 @@ export const RunsTab: React.FC = () => {
                     >
                       <div className="flex flex-col">
                         <div className="flex items-center gap-2">
-                          <span className="font-medium">
+                          <button
+                            type="button"
+                            aria-pressed={selectedRunId === run.id}
+                            className="text-left font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+                          >
                             {t("evaluations:runLabel", {
                               defaultValue: "Run {{id}}",
                               id: run.id
                             })}
-                          </span>
-                          <CopyButton text={run.id} />
+                          </button>
+                          <CopyButton
+                            text={run.id}
+                            ariaLabel={t("evaluations:copyRecordId", { defaultValue: "Copy ID {{id}}", id: run.id })}
+                          />
                         </div>
                         {run.status && <StatusBadge status={run.status} />}
                       </div>

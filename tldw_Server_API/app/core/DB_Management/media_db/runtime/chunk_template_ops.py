@@ -8,7 +8,7 @@ import time
 from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
-from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError, InputError
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError, InputError, TemplateNameConflict
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import (
     MEDIA_NONCRITICAL_EXCEPTIONS,
 )
@@ -56,7 +56,7 @@ def create_chunking_template(
             (name, False),
         )
         if existing:
-            raise InputError(f"Template with name '{name}' already exists")  # noqa: TRY003
+            raise TemplateNameConflict(name)
 
         insert_sql = """
             INSERT INTO ChunkingTemplates (
@@ -155,6 +155,11 @@ def get_chunking_template(
     if not row:
         return None
 
+    return _template_record(row)
+
+
+def _template_record(row: Any) -> dict[str, Any]:
+    """Decode one stored row for the template API."""
     return {
         "id": row["id"],
         "uuid": row["uuid"],
@@ -198,6 +203,23 @@ def update_chunking_template(
     if template["is_builtin"]:
         raise InputError("Cannot modify built-in templates")  # noqa: TRY003
 
+    return bool(update_resolved_chunking_template(
+        self, template, template_json=template_json, description=description, tags=tags,
+        owner_user_id=owner_user_id,
+    ))
+
+
+def update_resolved_chunking_template(
+    self: Any,
+    template: dict[str, Any],
+    *,
+    template_json: str | None = None,
+    description: str | None = None,
+    tags: list[str] | None = None,
+    owner_user_id: str | None = None,
+    return_row: bool = False,
+) -> bool | dict[str, Any]:
+    """Mutate the resolved ID under live owner and built-in predicates."""
     if template_json:
         try:
             json.loads(template_json)
@@ -231,23 +253,26 @@ def update_chunking_template(
             "client_id = ?",
         ]
     )
-    params.extend([current_time, current_time, self.client_id, template["id"], False])
-
-    updates_sql = ", ".join(updates)
-    update_sql = """
-        UPDATE ChunkingTemplates
-        SET {updates_sql}
-        WHERE id = ? AND deleted = ?
-    """.format_map(locals())  # nosec B608
-
+    predicates = "id = ? AND deleted = ? AND is_builtin = ?"
+    identity = [template["id"], False, False]
     if owner_user_id is not None:
-        update_sql += " AND user_id = ? AND is_builtin = ?"
-        params.extend([str(owner_user_id).strip(), False])
+        predicates += " AND user_id = ?"
+        identity.append(str(owner_user_id).strip())
 
+    params.extend([current_time, current_time, self.client_id, *identity])
+    update_sql = f"UPDATE ChunkingTemplates SET {', '.join(updates)} WHERE {predicates}"  # nosec B608 - fixed clauses
     with self.transaction() as conn:
         cursor = self._execute_with_connection(conn, update_sql, tuple(params))
         if cursor.rowcount == 0:
             return False
+        if return_row:
+            # Read after triggers, under the same write lock, by the immutable ID.
+            row = self._fetchone_with_connection(
+                conn, "SELECT * FROM ChunkingTemplates WHERE " + predicates, tuple(identity),  # nosec B608 - fixed clauses
+            )
+            if row is None:
+                raise DatabaseError("Updated chunking template could not be reloaded")
+            return _template_record(row)
 
     logger.info("Updated chunking template ID {}", template["id"])
     return True
@@ -278,6 +303,15 @@ def delete_chunking_template(
     if template["is_builtin"]:
         raise InputError("Cannot delete built-in templates")  # noqa: TRY003
 
+    return delete_resolved_chunking_template(
+        self, template, hard_delete=hard_delete, owner_user_id=owner_user_id,
+    )
+
+
+def delete_resolved_chunking_template(
+    self: Any, template: dict[str, Any], *, hard_delete: bool, owner_user_id: str | None
+) -> bool:
+    """Delete the resolved ID only if it remains an active, authorized custom template."""
     conditions = "id = ? AND deleted = ? AND is_builtin = ?"
     identity_params = [template["id"], False, False]
     if owner_user_id is not None:
@@ -387,7 +421,7 @@ def process_unvectorized_chunks(
                         insert_data["last_modified"],
                         insert_data["version"],
                         insert_data["client_id"],
-                        insert_data["deleted"],
+                        bool(insert_data["deleted"]),
                     )
                     chunk_params.append(params)
                     log_events_data.append((chunk_uuid, new_sync_version, insert_data))

@@ -563,10 +563,6 @@ def test_get_media_db_for_structure_uses_shared_factory(monkeypatch):
         lambda client_id, **kwargs: captured.update({"client_id": client_id, **kwargs}) or "db-sentinel",
     )
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.config.load_comprehensive_config",
-        lambda: {"stub": True},
-    )
-    monkeypatch.setattr(
         "tldw_Server_API.app.core.DB_Management.content_backend.get_content_backend",
         lambda _cfg: "backend-sentinel",
     )

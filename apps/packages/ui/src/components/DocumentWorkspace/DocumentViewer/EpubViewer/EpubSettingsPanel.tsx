@@ -1,6 +1,6 @@
-import React from "react"
+import React, { useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { Popover, Segmented, Select, Slider, Tooltip } from "antd"
+import { Popover, Segmented, Select, Slider } from "antd"
 import { Settings, Sun, Moon, BookOpen, List, FileText, Columns2, Minus, Plus } from "lucide-react"
 import {
   useEpubSettings,
@@ -29,6 +29,14 @@ export const EpubSettingsPanel: React.FC<EpubSettingsPanelProps> = ({
   onScrollModeChange
 }) => {
   const { t } = useTranslation(["option", "common"])
+  const label = t("option:documentWorkspace.readerSettings", "Reader Settings")
+  const [open, setOpen] = useState(false)
+  const [panel, setPanel] = useState<HTMLDivElement | null>(null)
+  const panelId = useId()
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (open) panel?.focus()
+  }, [open, panel])
   const {
     theme, scrollMode, spreadMode,
     fontSize, fontFamily, lineHeight,
@@ -62,10 +70,24 @@ export const EpubSettingsPanel: React.FC<EpubSettingsPanelProps> = ({
   }
 
   const content = (
-    <div className="w-72 space-y-4">
+    <div
+      id={panelId}
+      role="dialog"
+      aria-label={label}
+      ref={setPanel}
+      tabIndex={-1}
+      className="w-72 space-y-4"
+      onKeyDown={event => {
+        if (event.key !== "Escape" || event.defaultPrevented) return
+        event.preventDefault()
+        event.stopPropagation()
+        setOpen(false)
+        triggerRef.current?.focus()
+      }}
+    >
       {/* Theme Selection */}
       <div>
-        <div className="mb-2 text-xs font-medium text-text-secondary">
+        <div className="mb-2 text-xs font-medium text-text-muted">
           {t("option:documentWorkspace.theme", "Theme")}
         </div>
         <Segmented
@@ -87,7 +109,9 @@ export const EpubSettingsPanel: React.FC<EpubSettingsPanelProps> = ({
           {Object.entries(THEME_INFO).map(([key, info]) => (
             <button
               key={key}
+              type="button"
               onClick={() => setTheme(key as EpubTheme)}
+              aria-label={t(`option:documentWorkspace.theme${info.label}`, info.label)}
               className={`flex-1 rounded-md border-2 p-2 transition-colors ${
                 theme === key
                   ? "border-primary"
@@ -109,7 +133,7 @@ export const EpubSettingsPanel: React.FC<EpubSettingsPanelProps> = ({
       {/* Font Size */}
       <div>
         <div className="mb-2 flex items-center justify-between">
-          <span className="text-xs font-medium text-text-secondary">
+          <span className="text-xs font-medium text-text-muted">
             {t("option:documentWorkspace.fontSize", "Font Size")}
           </span>
           <span className="text-xs text-text-muted">{fontSize}%</span>
@@ -120,7 +144,7 @@ export const EpubSettingsPanel: React.FC<EpubSettingsPanelProps> = ({
             aria-label={t("option:documentWorkspace.decreaseFontSize", "Decrease font size")}
             onClick={() => setFontSize(Math.max(50, fontSize - 10))}
             disabled={fontSize <= 50}
-            className="flex h-7 w-7 items-center justify-center rounded hover:bg-hover disabled:opacity-50"
+            className="flex h-7 w-7 items-center justify-center rounded hover:bg-surface2 disabled:opacity-50"
           >
             <Minus className="h-3.5 w-3.5" />
           </button>
@@ -138,7 +162,7 @@ export const EpubSettingsPanel: React.FC<EpubSettingsPanelProps> = ({
             aria-label={t("option:documentWorkspace.increaseFontSize", "Increase font size")}
             onClick={() => setFontSize(Math.min(200, fontSize + 10))}
             disabled={fontSize >= 200}
-            className="flex h-7 w-7 items-center justify-center rounded hover:bg-hover disabled:opacity-50"
+            className="flex h-7 w-7 items-center justify-center rounded hover:bg-surface2 disabled:opacity-50"
           >
             <Plus className="h-3.5 w-3.5" />
           </button>
@@ -147,10 +171,11 @@ export const EpubSettingsPanel: React.FC<EpubSettingsPanelProps> = ({
 
       {/* Font Family */}
       <div>
-        <div className="mb-1.5 text-xs font-medium text-text-secondary">
+        <div className="mb-1.5 text-xs font-medium text-text-muted">
           {t("option:documentWorkspace.fontFamily", "Font")}
         </div>
         <Select
+          aria-label={t("option:documentWorkspace.fontFamily", "Font")}
           value={fontFamily}
           onChange={(value) => setFontFamily(value as EpubFontFamily)}
           className="w-full"
@@ -165,7 +190,7 @@ export const EpubSettingsPanel: React.FC<EpubSettingsPanelProps> = ({
       {/* Line Height */}
       <div>
         <div className="mb-2 flex items-center justify-between">
-          <span className="text-xs font-medium text-text-secondary">
+          <span className="text-xs font-medium text-text-muted">
             {t("option:documentWorkspace.lineHeight", "Line Spacing")}
           </span>
           <span className="text-xs text-text-muted">{lineHeight.toFixed(1)}</span>
@@ -183,7 +208,7 @@ export const EpubSettingsPanel: React.FC<EpubSettingsPanelProps> = ({
 
       {/* Scroll Mode */}
       <div>
-        <div className="mb-2 text-xs font-medium text-text-secondary">
+        <div className="mb-2 text-xs font-medium text-text-muted">
           {t("option:documentWorkspace.scrollMode", "Scroll Mode")}
         </div>
         <Segmented
@@ -221,7 +246,7 @@ export const EpubSettingsPanel: React.FC<EpubSettingsPanelProps> = ({
       {/* Spread Mode (only in paginated mode) */}
       {scrollMode === "paginated" && (
         <div>
-          <div className="mb-2 text-xs font-medium text-text-secondary">
+          <div className="mb-2 text-xs font-medium text-text-muted">
             {t("option:documentWorkspace.spreadMode", "Page Spread")}
           </div>
           <Segmented
@@ -249,18 +274,24 @@ export const EpubSettingsPanel: React.FC<EpubSettingsPanelProps> = ({
   return (
     <Popover
       content={content}
-      title={t("option:documentWorkspace.readerSettings", "Reader Settings")}
+      title={label}
       trigger="click"
       placement="bottomRight"
+      open={open}
+      onOpenChange={setOpen}
     >
-      <Tooltip title={t("option:documentWorkspace.readerSettings", "Reader Settings")}>
-        <button
-          className="rounded p-1.5 hover:bg-hover"
-          aria-label={t("option:documentWorkspace.readerSettings", "Reader Settings")}
-        >
-          <Settings className="h-4 w-4" />
-        </button>
-      </Tooltip>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="flex min-h-11 min-w-11 items-center justify-center rounded p-1.5 text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus sm:min-h-8 sm:min-w-8"
+        title={label}
+        aria-label={label}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-controls={open ? panelId : undefined}
+      >
+        <Settings className="h-4 w-4" />
+      </button>
     </Popover>
   )
 }

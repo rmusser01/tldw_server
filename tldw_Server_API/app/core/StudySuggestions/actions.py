@@ -4,10 +4,23 @@ from __future__ import annotations
 
 import hashlib
 import json
+import unicodedata
 from collections.abc import Iterable, Mapping
-from typing import Any
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any, TypedDict
+from uuid import UUID, uuid4
 
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
+from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
+
+from .topic_aliases import (
+    NORMALIZATION_VERSION,
+    UNICODE_NORMALIZATION_VERSION,
+    legacy_topic_keys_for,
+    resolve_topic_alias,
+    topic_key_for,
+)
 
 DEFAULT_GENERATOR_VERSION = "v1"
 LEGACY_NORMALIZATION_VERSION = "legacy"
@@ -43,7 +56,12 @@ def normalize_selected_topics(selected_topics: Iterable[object]) -> list[str]:
 def _iter_snapshot_topics(snapshot_row: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     payload = snapshot_row.get("payload_json") or {}
     topics = payload.get("topics") if isinstance(payload, Mapping) else []
-    return [topic for topic in topics if isinstance(topic, Mapping)] if isinstance(topics, list) else []
+    if not isinstance(topics, list):
+        return []
+    return [
+        topic if topic.get("id") else {**topic, "id": f"topic-{index}"}
+        for index, topic in enumerate(topics, start=1) if isinstance(topic, Mapping)
+    ]
 
 
 def _iter_selected_snapshot_topics(
@@ -77,12 +95,45 @@ def _resolve_topic_semantic_key(topic: Mapping[str, Any]) -> str:
 
 
 def _topic_identity_tokens(topic: Mapping[str, Any]) -> frozenset[str]:
-    identities = {
-        normalized
-        for field_name in ("topic_key", "canonical_label", "display_label")
+    labels = {
+        unicodedata.normalize("NFC", normalized)
+        for field_name in ("canonical_label", "display_label")
         if (normalized := _normalize_text(topic.get(field_name)))
     }
-    return frozenset(identities)
+    key = _normalize_text(topic.get("topic_key"))
+    if (
+        key
+        and topic.get("normalization_version") == NORMALIZATION_VERSION
+        and any(not label.isascii() for label in labels)
+    ):
+        # The old ASCII slug could identify an unrelated topic on a refreshed snapshot.
+        # Recover its identity from the frozen labels only when they agree.
+        namespace = key.partition(":")[0]
+        recovered = {topic_key_for(namespace, resolve_topic_alias(label)[1]) for label in labels}
+        if len(recovered) != 1:
+            return frozenset()
+        key = recovered.pop()
+    if key:
+        labels.add(key)
+    return frozenset(labels)
+
+
+def ambiguous_legacy_topic_keys(snapshot_row: Mapping[str, Any]) -> set[str]:
+    """Find v2 keys shared by distinct topics after a Unicode-aware refresh."""
+    topics = _iter_snapshot_topics(snapshot_row)
+    if not any(topic.get("normalization_version") == UNICODE_NORMALIZATION_VERSION for topic in topics):
+        return set()
+    current_keys: dict[str, set[str]] = {}
+    for topic in topics:
+        key = str(topic.get("topic_key") or "")
+        namespace, separator, _ = key.partition(":")
+        if not separator:
+            continue
+        for field in ("canonical_label", "display_label"):
+            if label := topic.get(field):
+                for old_key in legacy_topic_keys_for(namespace, str(label)):
+                    current_keys.setdefault(old_key, set()).add(key)
+    return {old_key for old_key, keys in current_keys.items() if len(keys) > 1}
 
 
 def _resolve_normalization_version_values(values: Iterable[object]) -> str:
@@ -286,15 +337,71 @@ def resolve_selected_topic_identity_groups(
         has_explicit_selection=has_explicit_selection,
     ):
         identities = _topic_identity_tokens(topic)
-        if identities:
-            identity_groups.append(identities)
+        if not identities:
+            return []
+        identity_groups.append(identities)
     return identity_groups
+
+
+def _ancestor_topic_identities(
+    snapshot_row: Mapping[str, Any], ambiguous_v2_keys: set[str] | None,
+) -> list[tuple[Mapping[str, Any], frozenset[str]]]:
+    topics = _iter_snapshot_topics(snapshot_row)
+    # A v3 ancestor already has separate rows for the formerly colliding topics.
+    if any(topic.get("normalization_version") == UNICODE_NORMALIZATION_VERSION for topic in topics):
+        ambiguous_v2_keys = None
+    return [
+        (topic, _topic_identity_tokens(topic))
+        for topic in topics if not ambiguous_v2_keys or topic.get("topic_key") not in ambiguous_v2_keys
+    ]
+
+
+def _match_ancestor_topic(
+    identities: frozenset[str], candidates: list[tuple[Mapping[str, Any], frozenset[str]]],
+) -> Mapping[str, Any] | None:
+    matches = [(row, identities & tokens) for row, tokens in candidates if identities & tokens]
+    keyed = [row for row, overlap in matches if _normalize_text(row.get("topic_key")) in overlap]
+    if keyed:
+        return keyed[0] if len(keyed) == 1 else None
+    return matches[0][0] if len(matches) == 1 else None
+
+
+def remap_unicode_snapshot_selection(
+    parent: Mapping[str, Any], child: Mapping[str, Any],
+) -> dict[str, Any] | None:
+    """Translate stored topic IDs on Unicode refreshes; leave manual labels intact."""
+    selection = parent.get("user_selection_json")
+    if not isinstance(selection, dict):
+        return None
+    topics = _iter_snapshot_topics(child)
+    if not any(
+        topic.get("normalization_version") == UNICODE_NORMALIZATION_VERSION
+        for topic in (*topics, *_iter_snapshot_topics(parent))
+    ):
+        return None
+    candidates = _ancestor_topic_identities(parent, ambiguous_legacy_topic_keys(child))
+    new_ids: dict[str, list[str]] = {}
+    for topic in topics:
+        matched = _match_ancestor_topic(_topic_identity_tokens(topic), candidates)
+        if matched and matched.get("id") and topic.get("id"):
+            new_ids.setdefault(str(matched["id"]), []).append(str(topic["id"]))
+    mapping = {old_id: ids[0] for old_id, ids in new_ids.items() if len(ids) == 1}
+    remapped = dict(selection)
+    if isinstance(ids := selection.get("selected_topic_ids"), list):
+        remapped["selected_topic_ids"] = [mapping[str(old_id)] for old_id in ids if str(old_id) in mapping]
+    if isinstance(edits := selection.get("selected_topic_edits"), list):
+        remapped["selected_topic_edits"] = [
+            {**edit, "id": mapping[str(edit["id"])]}
+            for edit in edits if isinstance(edit, dict) and str(edit.get("id")) in mapping
+        ]
+    return remapped
 
 
 def resolve_lineage_equivalent_topic_selection(
     snapshot_row: Mapping[str, Any],
     *,
     requested_identity_groups: Iterable[Iterable[object]],
+    ambiguous_v2_keys: set[str] | None = None,
 ) -> tuple[list[str], str] | None:
     """Map the current semantic selection onto one ancestor snapshot's native topic identity."""
 
@@ -306,24 +413,13 @@ def resolve_lineage_equivalent_topic_selection(
     if not normalized_groups:
         return None
 
-    topics = _iter_snapshot_topics(snapshot_row)
+    candidates = _ancestor_topic_identities(snapshot_row, ambiguous_v2_keys)
     matched_semantic_keys: list[str] = []
     matched_versions: list[str] = []
-    used_topic_indexes: set[int] = set()
-
     for identity_group in normalized_groups:
-        matched_index: int | None = None
-        for index, topic in enumerate(topics):
-            if index in used_topic_indexes:
-                continue
-            if _topic_identity_tokens(topic) & identity_group:
-                matched_index = index
-                break
-        if matched_index is None:
+        matched_topic = _match_ancestor_topic(identity_group, candidates)
+        if matched_topic is None:
             return None
-
-        matched_topic = topics[matched_index]
-        used_topic_indexes.add(matched_index)
         semantic_key = _resolve_topic_semantic_key(matched_topic)
         if semantic_key:
             matched_semantic_keys.append(semantic_key)
@@ -331,7 +427,7 @@ def resolve_lineage_equivalent_topic_selection(
         if normalization_version:
             matched_versions.append(normalization_version)
 
-    if len(matched_semantic_keys) != len(normalized_groups):
+    if len(set(matched_semantic_keys)) != len(normalized_groups):
         return None
 
     return (
@@ -348,7 +444,7 @@ def _titleize_label(value: object) -> str:
 
 
 def _get_flashcard_review_session(note_db: CharactersRAGDB, *, session_id: int) -> dict[str, Any] | None:
-    return note_db.get_flashcard_review_session(int(session_id))
+    return note_db.flashcard_store.get_flashcard_review_session(int(session_id))
 
 
 def build_follow_up_flashcard_deck_name(
@@ -375,7 +471,7 @@ def build_follow_up_flashcard_deck_name(
     suffix = 2
     max_attempts = 20
     for _ in range(max_attempts):
-        if note_db.get_deck_by_name(candidate) is None:
+        if note_db.flashcard_store.get_deck_by_name(candidate) is None:
             return candidate
         candidate = f"{base_name} ({suffix})"
         suffix += 1
@@ -429,7 +525,7 @@ def build_follow_up_flashcard_source_text(
         lines = ["Create focused follow-up flashcards from this review session."]
         deck_id = session.get("deck_id")
         if deck_id is not None:
-            deck = note_db.get_deck(int(deck_id))
+            deck = note_db.flashcard_store.get_deck(int(deck_id))
             if deck and deck.get("name"):
                 lines.append(f"Deck: {str(deck['name']).strip()}")
         if session.get("tag_filter"):
@@ -437,7 +533,7 @@ def build_follow_up_flashcard_source_text(
         if normalized_topics:
             lines.append(f"Focus topics: {', '.join(normalized_topics)}")
         if deck_id is not None:
-            cards = note_db.list_flashcards(
+            cards = note_db.flashcard_store.list_flashcards(
                 deck_id=int(deck_id),
                 tag=str(session.get("tag_filter") or "").strip() or None,
                 due_status="all",
@@ -510,7 +606,7 @@ def find_generation_link_by_fingerprint(
 ) -> dict[str, Any] | None:
     """Find an existing generation link by fingerprint without requiring the target id."""
 
-    return note_db.find_suggestion_generation_link_by_fingerprint(
+    return note_db.flashcard_store.find_suggestion_generation_link_by_fingerprint(
         snapshot_id=int(snapshot_id),
         target_service=_normalize_text(target_service),
         target_type=_normalize_text(target_type),
@@ -526,6 +622,43 @@ def is_pending_generation_target_id(target_id: object) -> bool:
     return str(target_id or "").startswith(PENDING_GENERATION_TARGET_PREFIX)
 
 
+# A lost process cannot hold an action indefinitely. The store writes last_modified
+# on every claim, including the historical pending:<fingerprint> format.
+_GENERATION_LEASE = timedelta(minutes=10)
+_ATTEMPT_PREFIX = f"{PENDING_GENERATION_TARGET_PREFIX}attempt-v1:"
+
+
+def generation_reservation_is_live(link: Mapping[str, Any]) -> bool:
+    started = parse_iso_utc(link.get("last_modified"))
+    return started is not None and datetime.now(timezone.utc) - started < _GENERATION_LEASE
+
+
+def previous_generation_target(marker: str, fingerprint: str) -> str | None:
+    """Only a versioned attempt can carry a previously published local target."""
+    if marker == build_pending_generation_target_id(fingerprint) or not marker.startswith(_ATTEMPT_PREFIX):
+        return None
+    attempt, _, previous = marker.removeprefix(_ATTEMPT_PREFIX).partition(":")
+    try:
+        owner = UUID(hex=attempt)
+    except ValueError:
+        return None
+    if owner.version != 4 or owner.hex != attempt:
+        return None
+    if not (previous.isascii() and previous.isdecimal() and len(previous) <= 19):
+        return None
+    return previous if 0 < int(previous) < 2**63 else None
+
+
+@dataclass(frozen=True)
+class GenerationReservation:
+    snapshot_id: int
+    target_service: str
+    target_type: str
+    selection_fingerprint: str
+    marker: str
+    retired_fingerprints: tuple[str, ...]
+
+
 def reserve_generation_link(
     note_db: CharactersRAGDB,
     *,
@@ -533,46 +666,56 @@ def reserve_generation_link(
     target_service: str,
     target_type: str,
     selection_fingerprint: str,
-) -> int:
-    """Claim one in-progress generation slot for a selection fingerprint."""
-
-    return note_db.create_suggestion_generation_link(
-        snapshot_id=int(snapshot_id),
-        target_service=_normalize_text(target_service),
-        target_type=_normalize_text(target_type),
-        target_id=build_pending_generation_target_id(selection_fingerprint),
+    previous_target_id: str | None,
+    retired_fingerprints: tuple[str, ...],
+) -> GenerationReservation:
+    """Claim the locked fingerprint and retain its prior completed target for failure recovery."""
+    marker = f"{_ATTEMPT_PREFIX}{uuid4().hex}:{previous_target_id or ''}"
+    note_db.flashcard_store.replace_suggestion_generation_link(
+        snapshot_id=snapshot_id,
+        target_service=target_service,
+        target_type=target_type,
+        target_id=marker,
         selection_fingerprint=selection_fingerprint,
+    )
+    return GenerationReservation(
+        snapshot_id, target_service, target_type, selection_fingerprint, marker, retired_fingerprints
     )
 
 
 def finalize_generation_link(
-    note_db: CharactersRAGDB,
-    *,
-    snapshot_id: int,
-    target_service: str,
-    target_type: str,
-    selection_fingerprint: str,
-    final_target_id: str,
+    note_db: CharactersRAGDB, reservation: GenerationReservation, final_target_id: str
 ) -> None:
-    """Replace an in-progress reservation target id with the real durable target id."""
-
-    final_target_id = str(final_target_id).strip()
-    if not final_target_id:
-        raise ValueError("final_target_id must not be empty")
-
-    updated = note_db.finalize_suggestion_generation_link(
-        snapshot_id=int(snapshot_id),
-        target_service=_normalize_text(target_service),
-        target_type=_normalize_text(target_type),
-        selection_fingerprint=selection_fingerprint,
+    """Publish the target under the exact attempt that created it."""
+    updated = note_db.flashcard_store.finalize_suggestion_generation_link(
+        snapshot_id=reservation.snapshot_id,
+        target_service=reservation.target_service,
+        target_type=reservation.target_type,
+        selection_fingerprint=reservation.selection_fingerprint,
+        expected_target_id=reservation.marker,
         final_target_id=final_target_id,
     )
-    if updated == 0:
-        raise ConflictError(  # noqa: TRY003
-            "Suggestion generation reservation not found",
+    if not updated:
+        raise ConflictError(
+            "Study action reservation changed",
             entity="suggestion_generation_links",
-            identifier=f"{snapshot_id}:{selection_fingerprint}",
+            identifier=reservation.selection_fingerprint,
         )
+    for fingerprint in reservation.retired_fingerprints:
+        note_db.flashcard_store.soft_delete_suggestion_generation_link(
+            snapshot_id=reservation.snapshot_id,
+            target_service=reservation.target_service,
+            target_type=reservation.target_type,
+            selection_fingerprint=fingerprint,
+        )
+
+
+class _GenerationReservationKey(TypedDict):
+    snapshot_id: int
+    target_service: str
+    target_type: str
+    selection_fingerprint: str
+    expected_target_id: str
 
 
 def release_generation_link_reservation(
@@ -582,21 +725,27 @@ def release_generation_link_reservation(
     target_service: str,
     target_type: str,
     selection_fingerprint: str,
+    expected_target_id: str,
 ) -> None:
-    """Soft-delete an in-progress reservation after generation failure."""
-
-    note_db.release_suggestion_generation_link_reservation(
-        snapshot_id=int(snapshot_id),
-        target_service=_normalize_text(target_service),
-        target_type=_normalize_text(target_type),
-        selection_fingerprint=selection_fingerprint,
-    )
+    """Restore the previous target or retire an empty claim if this attempt still owns it."""
+    key: _GenerationReservationKey = {
+        "snapshot_id": snapshot_id,
+        "target_service": target_service,
+        "target_type": target_type,
+        "selection_fingerprint": selection_fingerprint,
+        "expected_target_id": expected_target_id,
+    }
+    previous = previous_generation_target(expected_target_id, selection_fingerprint)
+    if previous is not None:
+        note_db.flashcard_store.finalize_suggestion_generation_link(**key, final_target_id=previous)
+    else:
+        note_db.flashcard_store.release_suggestion_generation_link_reservation(**key)
 
 
 def soft_delete_deck(note_db: CharactersRAGDB, *, deck_id: int) -> None:
     """Best-effort cleanup for decks created during failed follow-up generation."""
 
-    note_db.soft_delete_deck_by_id(int(deck_id))
+    note_db.flashcard_store.soft_delete_deck_by_id(int(deck_id))
 
 
 def cleanup_generated_action_target(
@@ -641,6 +790,8 @@ __all__ = [
     "canonicalize_follow_up_action",
     "cleanup_generated_action_target",
     "finalize_generation_link",
+    "GenerationReservation",
+    "generation_reservation_is_live",
     "find_generation_link_by_fingerprint",
     "is_pending_generation_target_id",
     "normalize_selected_topics",

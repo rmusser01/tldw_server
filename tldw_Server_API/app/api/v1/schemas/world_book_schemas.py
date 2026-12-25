@@ -11,6 +11,7 @@ API endpoints, ensuring proper validation and serialization.
 from datetime import datetime
 from typing import Any, Optional
 
+from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -189,6 +190,7 @@ class ProcessContextResponse(BaseModel):
         None,
         description="Number of matched entries skipped due to token budget",
     )
+    skipped_entry_ids: list[int] = Field(default_factory=list, description="IDs of entries skipped due to a token budget")
     diagnostics: list[ProcessContextDiagnostic] = Field(
         default_factory=list,
         description="Matched entry diagnostics for debugging",
@@ -261,6 +263,18 @@ class BulkEntryOperation(BaseModel):
     entry_ids: list[int] = Field(..., min_length=1, description="List of entry IDs")
     operation: str = Field(..., pattern="^(enable|disable|delete|set_priority)$", description="Operation to perform")
     priority: Optional[int] = Field(None, description="New priority (for set_priority operation)")
+
+
+def validate_bulk_entry_operation(operation: BulkEntryOperation) -> BulkEntryOperation:
+    """Check operation-specific arguments before FastAPI acquires the user's database."""
+    if operation.operation == "set_priority" and operation.priority is None:
+        raise RequestValidationError([{
+            "type": "missing",
+            "loc": ("body", "priority"),
+            "msg": "priority is required for set_priority",
+            "input": None,
+        }])
+    return operation
 
 
 class BulkOperationResponse(BaseModel):

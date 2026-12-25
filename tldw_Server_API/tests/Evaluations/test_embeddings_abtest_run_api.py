@@ -1,10 +1,16 @@
 import json
 import os
 from typing import Tuple
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException, Response
 from fastapi.testclient import TestClient
+
+
+class _StoredDefinition:
+    def resolve_abtest_run_config(self, row, requested):
+        return requested.with_default_chunking()
 
 
 @pytest.fixture()
@@ -35,7 +41,7 @@ def test_run_embeddings_abtest_synchronous_success(evals_client, monkeypatch):
     client, headers = evals_client
 
     # Patch evaluation service and runner to no-op
-    class _DBStub:
+    class _DBStub(_StoredDefinition):
         def get_abtest(self, test_id, created_by=None):
             return {"test_id": test_id, "created_by": created_by or "tester"}
         def lookup_idempotency(self, *a, **kw):
@@ -50,12 +56,13 @@ def test_run_embeddings_abtest_synchronous_success(evals_client, monkeypatch):
             self.db = _DBStub()
 
     import tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_embeddings_abtest as ab
-    monkeypatch.setattr(ab, "get_unified_evaluation_service_for_user", lambda uid: _SvcStub())
+    monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.unified_evaluation_service.get_unified_evaluation_service_for_user", lambda uid: _SvcStub())
 
-    async def _fake_run_abtest_full(db, cfg, test_id, user_id, media_db):
+    async def _fake_run_abtest_full(db, cfg, test_id, user_id, media_db, *, execution_id):
+        assert execution_id.startswith("sync:")
         return None
 
-    monkeypatch.setattr(ab, "run_abtest_full", _fake_run_abtest_full)
+    monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.embeddings_abtest_service.run_abtest_full", _fake_run_abtest_full)
 
     payload = {
         "config": {
@@ -83,7 +90,7 @@ def test_run_embeddings_abtest_treats_testing_y_as_synchronous(evals_client, mon
     client, headers = evals_client
     monkeypatch.setenv("TESTING", "y")
 
-    class _DBStub:
+    class _DBStub(_StoredDefinition):
         def get_abtest(self, test_id, created_by=None):
             return {"test_id": test_id, "created_by": created_by or "tester"}
         def lookup_idempotency(self, *a, **kw):
@@ -99,20 +106,21 @@ def test_run_embeddings_abtest_treats_testing_y_as_synchronous(evals_client, mon
 
     import tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_embeddings_abtest as ab
 
-    monkeypatch.setattr(ab, "get_unified_evaluation_service_for_user", lambda uid: _SvcStub())
+    monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.unified_evaluation_service.get_unified_evaluation_service_for_user", lambda uid: _SvcStub())
 
     def _unexpected_jobs_manager():
         raise AssertionError("jobs path should not run")
 
-    monkeypatch.setattr(ab, "abtest_jobs_manager", _unexpected_jobs_manager)
+    monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.embeddings_abtest_jobs.abtest_jobs_manager", _unexpected_jobs_manager)
 
     calls = {"run": 0}
 
-    async def _fake_run_abtest_full(db, cfg, test_id, user_id, media_db):
+    async def _fake_run_abtest_full(db, cfg, test_id, user_id, media_db, *, execution_id):
+        assert execution_id.startswith("sync:")
         calls["run"] += 1
         return None
 
-    monkeypatch.setattr(ab, "run_abtest_full", _fake_run_abtest_full)
+    monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.embeddings_abtest_service.run_abtest_full", _fake_run_abtest_full)
 
     payload = {
         "config": {
@@ -135,7 +143,7 @@ async def test_run_embeddings_abtest_idempotent_replay_uses_stored_normalized_st
     from tldw_Server_API.app.api.v1.schemas.embeddings_abtest_schemas import EmbeddingsABTestRunRequest
     from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 
-    class _DBStub:
+    class _DBStub(_StoredDefinition):
         def get_abtest(self, test_id, created_by=None):
             return {
                 "test_id": test_id,
@@ -153,7 +161,7 @@ async def test_run_embeddings_abtest_idempotent_replay_uses_stored_normalized_st
             self.db = _DBStub()
 
     monkeypatch.setattr(ab, "enforce_heavy_evaluations_admin", lambda _principal: None)
-    monkeypatch.setattr(ab, "get_unified_evaluation_service_for_user", lambda _user_id: _SvcStub())
+    monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.unified_evaluation_service.get_unified_evaluation_service_for_user", lambda _user_id: _SvcStub())
 
     result = await ab.run_embeddings_abtest(
         test_id="mytest",
@@ -195,7 +203,7 @@ async def test_run_embeddings_abtest_sanitizes_enqueue_failure_log(monkeypatch):
         def info(self, *args, **kwargs):
             pass
 
-    class _DBStub:
+    class _DBStub(_StoredDefinition):
         def get_abtest(self, test_id, created_by=None):
             return {"test_id": test_id, "created_by": created_by or "tenant-user"}
 
@@ -211,13 +219,13 @@ async def test_run_embeddings_abtest_sanitizes_enqueue_failure_log(monkeypatch):
     monkeypatch.setenv("TESTING", "false")
     monkeypatch.setattr(ab, "logger", logger)
     monkeypatch.setattr(ab, "enforce_heavy_evaluations_admin", lambda _principal: None)
-    monkeypatch.setattr(ab, "get_unified_evaluation_service_for_user", lambda _user_id: _SvcStub())
-    monkeypatch.setattr(ab, "log_run_started", lambda *args, **kwargs: None)
+    monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.unified_evaluation_service.get_unified_evaluation_service_for_user", lambda _user_id: _SvcStub())
+    monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.audit_adapter.log_run_started_async", AsyncMock())
 
     def _raise_queue_error():
         raise RuntimeError("queue backend leaked /private/evals-abtest-jobs.db")
 
-    monkeypatch.setattr(ab, "abtest_jobs_manager", _raise_queue_error)
+    monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.embeddings_abtest_jobs.abtest_jobs_manager", _raise_queue_error)
 
     with pytest.raises(HTTPException) as exc_info:
         await ab.run_embeddings_abtest(
@@ -266,7 +274,7 @@ async def test_run_embeddings_abtest_sanitizes_synchronous_failure_warning(monke
         def warning(self, message, *args, **kwargs):
             self.warnings.append((message, args, kwargs))
 
-    class _DBStub:
+    class _DBStub(_StoredDefinition):
         def __init__(self):
             self.status_updates = []
 
@@ -295,9 +303,9 @@ async def test_run_embeddings_abtest_sanitizes_synchronous_failure_warning(monke
     monkeypatch.setenv("TESTING", "true")
     monkeypatch.setattr(ab, "logger", logger)
     monkeypatch.setattr(ab, "enforce_heavy_evaluations_admin", lambda _principal: None)
-    monkeypatch.setattr(ab, "get_unified_evaluation_service_for_user", lambda _user_id: _SvcStub(db))
-    monkeypatch.setattr(ab, "log_run_started", lambda *args, **kwargs: None)
-    monkeypatch.setattr(ab, "run_abtest_full", _raise_run_error)
+    monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.unified_evaluation_service.get_unified_evaluation_service_for_user", lambda _user_id: _SvcStub(db))
+    monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.audit_adapter.log_run_started_async", AsyncMock())
+    monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.embeddings_abtest_service.run_abtest_full", _raise_run_error)
 
     result = await ab.run_embeddings_abtest(
         test_id="sensitive-test-id",
@@ -325,3 +333,33 @@ async def test_run_embeddings_abtest_sanitizes_synchronous_failure_warning(monke
     assert "sensitive-test-id" not in logged
     assert "runner leaked" not in logged
     assert "/private/evals-abtest-run.db" not in logged
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("persistence", ["sqlalchemy", "legacy"])
+def test_mounted_chunk_judgment_is_persisted(tmp_path, monkeypatch, evals_client, persistence):
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
+    from tldw_Server_API.app.core.Evaluations import unified_evaluation_service
+
+    monkeypatch.setenv("EVALS_ABTEST_PERSISTENCE", persistence)
+    db = EvaluationsDatabase(str(tmp_path / "evals.db"))
+    monkeypatch.setattr(
+        unified_evaluation_service, "get_unified_evaluation_service_for_user", lambda _: SimpleNamespace(db=db)
+    )
+    client, headers = evals_client
+    url = "/api/v1/evaluations/embeddings/abtest"
+    cfg = {
+        "arms": [{"provider": "openai", "model": "text-embedding-3-small"}],
+        "retrieval": {"k": 2},
+        "queries": [{"text": "find", "expected_chunk_ids": ["mid1_ch0"]}],
+        "metric_level": "chunk",
+    }
+    created = client.post(url, headers=headers, json={"name": "chunk truth", "config": cfg})
+    assert created.status_code == 200, created.text  # nosec B101
+    tid = created.json()["test_id"]
+    (row,) = db.get_abtest_queries(tid)
+    assert json.loads(row["ground_truth_ids"]) == ["mid1_ch0"]  # nosec B101
+    cfg["queries"] = [{"text": "find", "expected_ids": [1]}]
+    assert client.post(f"{url}/{tid}/run", headers=headers, json={"config": cfg}).status_code == 422  # nosec B101

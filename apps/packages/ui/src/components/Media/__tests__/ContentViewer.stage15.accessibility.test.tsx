@@ -2,6 +2,7 @@ import React from 'react'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { setTestViewportWidth } from '@/test-utils/viewportWidth'
 import { ContentViewer } from '../ContentViewer'
 
 const registryLabels = vi.hoisted(() => ({
@@ -212,6 +213,14 @@ describe('ContentViewer stage 15 content announcements', () => {
     expect(onChat).toHaveBeenCalledOnce()
   })
 
+  it('names the Compare hand-off in Actions after the view it opens (2026-12-11 review F17)', async () => {
+    const onOpen = vi.fn()
+    render(<ContentViewer selectedMedia={mediaOne} content="Complete source" onOpenInMultiReview={onOpen} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Actions' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Open in Compare' }))
+    expect(onOpen).toHaveBeenCalledOnce()
+  })
+
   it('announces loading and ready status when content state changes', async () => {
     const { rerender } = render(
       <ContentViewer
@@ -324,7 +333,7 @@ describe('ContentViewer stage 15 content announcements', () => {
     )
 
     const contentRegion = screen.getByRole('region', { name: 'Media content' })
-    for (let index = 0; index < 12 && document.activeElement !== contentRegion; index += 1) {
+    for (let index = 0; index < 18 && document.activeElement !== contentRegion; index += 1) {
       await user.tab()
     }
     expect(contentRegion).toHaveFocus()
@@ -412,5 +421,31 @@ describe('ContentViewer stage 15 content announcements', () => {
         value: originalMatchMedia
       })
     }
+  })
+})
+
+describe('Info inspector default width (2026-12-11 review F14)', () => {
+  describe('at 1440 px, where four columns leave the text ~390 px', () => {
+    setTestViewportWidth(1440)
+
+    it('starts closed and opens from its toggle', () => {
+      render(<ContentViewer selectedMedia={mediaOne} content="Complete source" />)
+      const toggle = screen.getByTestId('media-inspector-toggle')
+      expect(toggle).toHaveAttribute('aria-pressed', 'false')
+      expect(screen.queryByTestId('media-inspector-drawer')).toBeNull()
+
+      fireEvent.click(toggle)
+      expect(screen.getByTestId('media-inspector-drawer')).toBeInTheDocument()
+    })
+  })
+
+  describe('at 1600 px', () => {
+    setTestViewportWidth(1600)
+
+    it('starts open', () => {
+      render(<ContentViewer selectedMedia={mediaOne} content="Complete source" />)
+      expect(screen.getByTestId('media-inspector-toggle')).toHaveAttribute('aria-pressed', 'true')
+      expect(screen.getByTestId('media-inspector-drawer')).toBeInTheDocument()
+    })
   })
 })

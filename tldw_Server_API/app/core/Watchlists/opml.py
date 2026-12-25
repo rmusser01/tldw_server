@@ -7,7 +7,7 @@ attributes xmlUrl (feed URL), optional htmlUrl, and title/text for the name.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -64,7 +64,7 @@ def parse_opml(opml_bytes: bytes) -> list[OPMLSource]:
     return uniq
 
 
-def generate_opml(sources: Iterable[dict[str, Any]]) -> str:
+def iter_opml(sources: Iterable[dict[str, Any]]) -> Iterator[str]:
     """Generate a minimal OPML string from iterable of {'name','url','html_url'} dicts."""
     def _escape(text: str | None) -> str:
         return (
@@ -76,7 +76,8 @@ def generate_opml(sources: Iterable[dict[str, Any]]) -> str:
             .replace("'", "&apos;")
         )
 
-    items: list[str] = []
+    yield '<?xml version="1.0" encoding="UTF-8"?>\n<opml version="2.0">\n'
+    yield "  <head>\n    <title>Watchlists Export</title>\n  </head>\n  <body>\n"
     for s in sources:
         url = str(s.get("url") or "").strip()
         if not url:
@@ -86,7 +87,10 @@ def generate_opml(sources: Iterable[dict[str, Any]]) -> str:
         attrs = [f'text="{_escape(name)}"', f'title="{_escape(name)}"', f'xmlUrl="{_escape(url)}"']
         if html_url:
             attrs.append(f'htmlUrl="{_escape(html_url)}"')
-        items.append(f"    <outline {' '.join(attrs)} />")
-    body = "\n".join(["  <body>"] + items + ["  </body>"])
-    head = "  <head>\n    <title>Watchlists Export</title>\n  </head>"
-    return f"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\">\n{head}\n{body}\n</opml>\n"
+        yield f"    <outline {' '.join(attrs)} />\n"
+    yield "  </body>\n</opml>\n"
+
+
+def generate_opml(sources: Iterable[dict[str, Any]]) -> str:
+    """Return the complete document for callers that need a string."""
+    return "".join(iter_opml(sources))

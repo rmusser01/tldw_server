@@ -92,6 +92,7 @@ const SidepanelAgent: FC = () => {
   const [showHistory, setShowHistory] = useState(false)
   const [showRestoreDialog, setShowRestoreDialog] = useState(false)
   const chatContainerRef = useRef<HTMLDivElement>(null)
+  const historyButtonRef = useRef<HTMLButtonElement>(null)
 
   // Track current task for session saving
   const currentTaskRef = useRef<string>("")
@@ -632,6 +633,7 @@ const SidepanelAgent: FC = () => {
             </span>
           )}
           <button
+            ref={historyButtonRef}
             className="p-2 rounded hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-pink-500"
             onClick={() => setShowHistory(!showHistory)}
             title={t("sessionHistory", "Session History")}
@@ -687,16 +689,15 @@ const SidepanelAgent: FC = () => {
       </div>
 
       {/* Approval banner */}
-      {pendingApprovals.length > 0 && (
-        <ApprovalBanner
-          approvals={pendingApprovals}
-          onApprove={handleApprove}
-          onReject={handleReject}
-          onViewDetails={() => setActiveTab("diff")}
-          expanded={approvalExpanded}
-          onToggleExpanded={() => setApprovalExpanded(!approvalExpanded)}
-        />
-      )}
+      <ApprovalBanner
+        approvals={pendingApprovals}
+        onApprove={handleApprove}
+        onReject={handleReject}
+        onViewDetails={() => setActiveTab("diff")}
+        expanded={approvalExpanded}
+        onToggleExpanded={() => setApprovalExpanded(!approvalExpanded)}
+        onLastApprovalResolved={() => historyButtonRef.current?.focus()}
+      />
 
       {/* Input area */}
       <div className="border-t border-border p-4">

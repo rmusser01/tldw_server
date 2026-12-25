@@ -1,7 +1,8 @@
 import React from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer"
 import NotesManagerPage from "../NotesManagerPage"
 
 // Pin the notes authority scope like the other Notes stage suites (see stage44).
@@ -215,7 +216,9 @@ const renderPage = () => {
   })
   return render(
     <QueryClientProvider client={queryClient}>
-      <NotesManagerPage />
+      <LiveAnnouncer>
+        <NotesManagerPage />
+      </LiveAnnouncer>
     </QueryClientProvider>
   )
 }
@@ -228,10 +231,10 @@ describe("NotesManagerPage stage 16 bulk actions", () => {
     mockSetSetting.mockResolvedValue(undefined)
     mockClearSetting.mockResolvedValue(undefined)
     if (!URL.createObjectURL) {
-      ;(URL as any).createObjectURL = vi.fn(() => "blob:notes")
+      URL.createObjectURL = vi.fn(() => "blob:notes")
     }
     if (!URL.revokeObjectURL) {
-      ;(URL as any).revokeObjectURL = vi.fn(() => undefined)
+      URL.revokeObjectURL = vi.fn(() => undefined)
     }
 
     mockBgRequest.mockImplementation(async (request: { path?: string; method?: string }) => {
@@ -258,7 +261,7 @@ describe("NotesManagerPage stage 16 bulk actions", () => {
       if (path.includes("/api/v1/notes/") && method === "DELETE") {
         return {}
       }
-      if (path.includes("/api/v1/notes/") && method === "PATCH") {
+      if (path.includes("/api/v1/notes/") && method === "PUT") {
         return {}
       }
       if (path.startsWith("/api/v1/notes/") && method === "GET") {
@@ -276,9 +279,9 @@ describe("NotesManagerPage stage 16 bulk actions", () => {
     await waitFor(() => {
       expect(screen.getByTestId("notes-list-bulk-selected")).toHaveTextContent("n1|n2|n3")
     })
-    const bar = screen.getByTestId("notes-bulk-actions-bar")
-    expect(bar).toHaveAttribute("role", "status")
-    expect(bar).toHaveAttribute("aria-live", "polite")
+    expect(screen.getByTestId("notes-bulk-selected-count")).toHaveTextContent("3 selected")
+    const region = screen.getByTestId("live-announcer-polite")
+    expect(within(region).getByText("3 selected")).toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId("notes-bulk-clear-selection"))
     await waitFor(() => {
@@ -309,9 +312,9 @@ describe("NotesManagerPage stage 16 bulk actions", () => {
       )
       expect(deleteCalls.length).toBe(2)
     })
-    expect(mockConfirmDanger).toHaveBeenCalledWith(
-      expect.objectContaining({ title: "Delete selected notes?" })
-    )
+    // XP-17 (decision 8): bulk Move to Trash happens at once and offers Undo.
+    expect(mockConfirmDanger).not.toHaveBeenCalled()
+    expect(await screen.findByTestId("notes-undo")).toHaveTextContent("Moved 2 notes to Trash.")
   })
 
   it("dispatches bulk add-tags patches and offers Undo instead of a danger confirm", async () => {
@@ -327,14 +330,14 @@ describe("NotesManagerPage stage 16 bulk actions", () => {
     await waitFor(() => {
       const patchCalls = mockBgRequest.mock.calls.filter(
         ([request]) =>
-          String(request?.method || "").toUpperCase() === "PATCH" &&
+          String(request?.method || "").toUpperCase() === "PUT" &&
           String(request?.path || "").includes("/api/v1/notes/")
       )
       expect(patchCalls.length).toBe(1)
     })
 
     const patchCall = mockBgRequest.mock.calls.find(
-      ([request]) => String(request?.method || "").toUpperCase() === "PATCH"
+      ([request]) => String(request?.method || "").toUpperCase() === "PUT"
     )
     expect(patchCall?.[0]?.body?.keywords).toEqual(["research", "summary"])
     await waitFor(() => {

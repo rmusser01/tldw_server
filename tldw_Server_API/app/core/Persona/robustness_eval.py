@@ -440,6 +440,7 @@ def _case_candidate_generator(
                 text=str(candidate.get("text", "")),
                 tool_plan=_optional_mapping(candidate.get("tool_plan")),
                 metadata=_safe_dict(candidate.get("metadata")),
+                candidate_id=candidate.get("candidate_id"),
             )
             for candidate in normalized
         ]
@@ -522,8 +523,11 @@ def _find_candidate(
     if not node_id:
         return None
     for node in nodes:
-        if node.node_id == node_id:
-            return _candidate_to_mapping(node.candidate)
+        if node.node_id == node_id and node.candidate is not None:
+            payload = _candidate_to_mapping(node.candidate)
+            if node.candidate.candidate_id is not None:
+                payload["candidate_id"] = node.candidate.candidate_id
+            return payload
     return None
 
 

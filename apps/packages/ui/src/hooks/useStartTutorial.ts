@@ -3,14 +3,26 @@ import { useStoreMessageOption } from "@/store/option"
 import { usePlaygroundSessionStore } from "@/store/playground-session"
 import { useCallback, useLayoutEffect, useRef } from "react"
 import { useLocation } from "react-router-dom"
-import { useTutorialStore, type TutorialFocusReturn } from "@/store/tutorials"
+import { useTutorialStore, type GuidePoint, type TutorialFocusReturn } from "@/store/tutorials"
 import { captureChatDraftSource } from "@/hooks/chat/chat-draft-transition"
 import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 
+type StartTutorialOptions = {
+  /**
+   * What makes a launcher stale. "address" (the default): any change of the
+   * address, or of the chat draft and history selection it rendered with.
+   * "page": only a change of page (or account), for a tour about the page:
+   * a same-page address change (opening a note writes /notes?note=<id>) or a
+   * chat change (switch, New chat, a restored session) keeps it.
+   */
+  fence?: "address" | "page"
+}
+
 /** Transfer explicit launcher intent before its Help/Quick modal is removed. */
-export const useStartTutorial = () => {
+export const useStartTutorial = ({ fence = "address" }: StartTutorialOptions = {}) => {
   const location = useLocation()
+  const pathname = location.pathname
   const selection = useHistorySelectionContext()
   const start = useTutorialStore((state) => state.startTutorial)
   const route = JSON.stringify([
@@ -37,9 +49,11 @@ export const useStartTutorial = () => {
   const owner = selection?.owner,
     account = selection?.draftAccount
   const currentRoute = useRef(route)
+  const currentPathname = useRef(pathname)
   useLayoutEffect(() => {
     currentRoute.current = route
-  }, [route])
+    currentPathname.current = pathname
+  }, [route, pathname])
   const mounted = useRef(true)
   useLayoutEffect(() => {
     mounted.current = true
@@ -48,15 +62,21 @@ export const useStartTutorial = () => {
     }
   }, [])
   return useCallback(
-    (tutorialId: string, target?: HTMLElement | null) => {
-      const sourceIsCurrent = () =>
-        route === currentRoute.current &&
+    (tutorialId: string, target?: HTMLElement | null, point?: GuidePoint) => {
+      const chatSourceIsCurrent = () =>
         source.isCurrent() &&
         (!owner ||
           owner.kind === "unavailable" ||
-          owner.validate_lease?.() !== false) &&
+          owner.validate_lease?.() !== false)
+      const sourceIsCurrent = () =>
+        (fence === "page"
+          ? pathname === currentPathname.current
+          : route === currentRoute.current && chatSourceIsCurrent()) &&
         (!account?.requestScope || account.isCurrent())
       if (!mounted.current || !sourceIsCurrent()) return false
+      // The run belongs to the address it starts on (the launcher's own,
+      // unless a page-fenced launcher survived a same-page address change).
+      const startRoute = currentRoute.current
       const launcher = document.activeElement
       let owned = true,
         enteredTour = false
@@ -92,7 +112,7 @@ export const useStartTutorial = () => {
               ? launcher
               : null
             : target,
-        route,
+        route: startRoute,
         isCurrent: () => owned && sourceIsCurrent(),
         lastFocusedControl: () => lastFocusedControl,
         dispose: () => {
@@ -107,7 +127,7 @@ export const useStartTutorial = () => {
       document.addEventListener("pointerdown", onIntent)
       document.addEventListener("input", onIntent)
       document.addEventListener("visibilitychange", onVisibility)
-      start(tutorialId, intent)
+      start(tutorialId, intent, point)
       const run = useTutorialStore.getState().activeRun
       if (run?.focusReturn !== intent || !sourceIsCurrent()) {
         if (run?.focusReturn === intent)
@@ -116,6 +136,6 @@ export const useStartTutorial = () => {
       }
       return true
     },
-    [start, source, owner, account, route]
+    [start, source, owner, account, route, pathname, fence]
   )
 }

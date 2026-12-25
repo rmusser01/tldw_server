@@ -429,6 +429,8 @@ class TestMediaIngestAdapter:
             "media_type": "document",
             "content": sample_text_file.read_text(encoding="utf-8"),
             "keywords": ["workflow", "index"],
+            "author": None,
+            "owner_user_id": 1,
             "overwrite": False,
             "chunk_options": None,
             "chunks": None,

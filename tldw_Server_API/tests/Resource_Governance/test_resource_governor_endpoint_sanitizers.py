@@ -6,6 +6,13 @@ from typing import Any
 import pytest
 
 
+def _install_app_and_logger(monkeypatch, app, logger_stub):
+    from tldw_Server_API.app.api.v1.endpoints import resource_governor
+
+    monkeypatch.setattr(resource_governor, "logger", logger_stub)
+    monkeypatch.setattr(resource_governor, "_get_app", lambda: app)
+
+
 class _LoggerStub:
     def __init__(self) -> None:
         self.debugs: list[str] = []
@@ -95,9 +102,8 @@ async def test_upsert_policy_db_loader_init_failure_log_is_sanitized(
 
     from tldw_Server_API.app.core.Resource_Governance import authnz_policy_store
 
-    monkeypatch.setattr(resource_governor, "logger", logger_stub)
-    monkeypatch.setattr(resource_governor, "_get_app", lambda: app)
-    monkeypatch.setattr(resource_governor, "AuthNZPolicyAdmin", _FakePolicyAdmin)
+    _install_app_and_logger(monkeypatch, app, logger_stub)
+    monkeypatch.setattr("tldw_Server_API.app.core.Resource_Governance.policy_admin.AuthNZPolicyAdmin", _FakePolicyAdmin)
     monkeypatch.setattr(authnz_policy_store, "AuthNZPolicyStore", _ExplodingStore)
     monkeypatch.setenv("RG_POLICY_STORE", "db")
 
@@ -120,9 +126,8 @@ async def test_upsert_policy_refresh_failure_log_is_sanitized(
         state=SimpleNamespace(rg_policy_store="db", rg_policy_loader=_ExplodingLoader()),
     )
 
-    monkeypatch.setattr(resource_governor, "logger", logger_stub)
-    monkeypatch.setattr(resource_governor, "_get_app", lambda: app)
-    monkeypatch.setattr(resource_governor, "AuthNZPolicyAdmin", _FakePolicyAdmin)
+    _install_app_and_logger(monkeypatch, app, logger_stub)
+    monkeypatch.setattr("tldw_Server_API.app.core.Resource_Governance.policy_admin.AuthNZPolicyAdmin", _FakePolicyAdmin)
     monkeypatch.setenv("RG_POLICY_STORE", "db")
 
     response = await resource_governor.upsert_policy(
@@ -146,9 +151,8 @@ async def test_delete_policy_db_loader_init_failure_log_is_sanitized(
 
     from tldw_Server_API.app.core.Resource_Governance import authnz_policy_store
 
-    monkeypatch.setattr(resource_governor, "logger", logger_stub)
-    monkeypatch.setattr(resource_governor, "_get_app", lambda: app)
-    monkeypatch.setattr(resource_governor, "AuthNZPolicyAdmin", _FakePolicyAdmin)
+    _install_app_and_logger(monkeypatch, app, logger_stub)
+    monkeypatch.setattr("tldw_Server_API.app.core.Resource_Governance.policy_admin.AuthNZPolicyAdmin", _FakePolicyAdmin)
     monkeypatch.setattr(authnz_policy_store, "AuthNZPolicyStore", _ExplodingStore)
     monkeypatch.setenv("RG_POLICY_STORE", "db")
 
@@ -168,9 +172,8 @@ async def test_delete_policy_refresh_failure_log_is_sanitized(
         state=SimpleNamespace(rg_policy_store="db", rg_policy_loader=_ExplodingLoader()),
     )
 
-    monkeypatch.setattr(resource_governor, "logger", logger_stub)
-    monkeypatch.setattr(resource_governor, "_get_app", lambda: app)
-    monkeypatch.setattr(resource_governor, "AuthNZPolicyAdmin", _FakePolicyAdmin)
+    _install_app_and_logger(monkeypatch, app, logger_stub)
+    monkeypatch.setattr("tldw_Server_API.app.core.Resource_Governance.policy_admin.AuthNZPolicyAdmin", _FakePolicyAdmin)
     monkeypatch.setenv("RG_POLICY_STORE", "db")
 
     response = await resource_governor.delete_policy("safe.policy")
@@ -191,7 +194,7 @@ async def test_upsert_policy_version_conflict_log_is_sanitized(
 
     logger_stub = _LoggerStub()
     monkeypatch.setattr(resource_governor, "logger", logger_stub)
-    monkeypatch.setattr(resource_governor, "AuthNZPolicyAdmin", _ConflictPolicyAdmin)
+    monkeypatch.setattr("tldw_Server_API.app.core.Resource_Governance.policy_admin.AuthNZPolicyAdmin", _ConflictPolicyAdmin)
 
     response = await resource_governor.upsert_policy(
         "safe.policy",
@@ -215,7 +218,7 @@ async def test_delete_policy_version_conflict_log_is_sanitized(
 
     logger_stub = _LoggerStub()
     monkeypatch.setattr(resource_governor, "logger", logger_stub)
-    monkeypatch.setattr(resource_governor, "AuthNZPolicyAdmin", _ConflictPolicyAdmin)
+    monkeypatch.setattr("tldw_Server_API.app.core.Resource_Governance.policy_admin.AuthNZPolicyAdmin", _ConflictPolicyAdmin)
 
     response = await resource_governor.delete_policy("safe.policy", version=2)
 
@@ -238,8 +241,7 @@ def test_resource_governor_lazy_init_failure_log_is_sanitized(
     app = SimpleNamespace(
         state=SimpleNamespace(rg_governor=None, rg_policy_loader=object()),
     )
-    monkeypatch.setattr(resource_governor, "logger", logger_stub)
-    monkeypatch.setattr(resource_governor, "_get_app", lambda: app)
+    _install_app_and_logger(monkeypatch, app, logger_stub)
     monkeypatch.setattr(rg_package, "MemoryResourceGovernor", _ExplodingGovernor)
 
     result = resource_governor._get_or_init_governor()
@@ -260,8 +262,7 @@ async def test_policy_snapshot_db_init_fallback_log_is_sanitized(
     app = SimpleNamespace(
         state=SimpleNamespace(rg_policy_store="db", rg_policy_loader=None),
     )
-    monkeypatch.setattr(resource_governor, "logger", logger_stub)
-    monkeypatch.setattr(resource_governor, "_get_app", lambda: app)
+    _install_app_and_logger(monkeypatch, app, logger_stub)
     monkeypatch.setattr(authnz_policy_store, "AuthNZPolicyStore", _ExplodingStore)
     monkeypatch.setattr(policy_loader, "default_policy_loader", lambda: _StaticLoader())
     monkeypatch.setenv("RG_POLICY_STORE", "db")
@@ -287,8 +288,7 @@ async def test_policy_snapshot_init_failure_log_is_sanitized(
     app = SimpleNamespace(
         state=SimpleNamespace(rg_policy_store="file", rg_policy_loader=None),
     )
-    monkeypatch.setattr(resource_governor, "logger", logger_stub)
-    monkeypatch.setattr(resource_governor, "_get_app", lambda: app)
+    _install_app_and_logger(monkeypatch, app, logger_stub)
     monkeypatch.setattr(policy_loader, "default_policy_loader", lambda: _ExplodingLoader())
     monkeypatch.setenv("RG_POLICY_STORE", "file")
     monkeypatch.delenv("RG_POLICY_PATH", raising=False)
@@ -313,8 +313,7 @@ async def test_policy_snapshot_metadata_update_failure_log_is_sanitized(
     app = SimpleNamespace(
         state=SimpleNamespace(rg_policy_store="file", rg_policy_loader=None),
     )
-    monkeypatch.setattr(resource_governor, "logger", logger_stub)
-    monkeypatch.setattr(resource_governor, "_get_app", lambda: app)
+    _install_app_and_logger(monkeypatch, app, logger_stub)
     monkeypatch.setattr(policy_loader, "default_policy_loader", lambda: _MetadataFailingLoader())
     monkeypatch.setenv("RG_POLICY_STORE", "file")
     monkeypatch.delenv("RG_POLICY_PATH", raising=False)

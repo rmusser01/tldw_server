@@ -1,57 +1,126 @@
 from __future__ import annotations
 
 import asyncio as _asyncio
+import os
 from dataclasses import dataclass
+from threading import Event
 from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.exceptions import OCRThresholdError
 
-def _levenshtein(seq_a: list[str], seq_b: list[str]) -> int:
-    """Compute Levenshtein edit distance between two token sequences."""
-    n, m = len(seq_a), len(seq_b)
-    if n == 0:
-        return m
-    if m == 0:
-        return n
-    # initialize matrix
-    dp = [[0] * (m + 1) for _ in range(n + 1)]
-    for i in range(n + 1):
-        dp[i][0] = i
-    for j in range(m + 1):
-        dp[0][j] = j
-    # compute distances
-    for i in range(1, n + 1):
-        ai = seq_a[i - 1]
-        for j in range(1, m + 1):
-            bj = seq_b[j - 1]
-            cost = 0 if ai == bj else 1
-            dp[i][j] = min(
-                dp[i - 1][j] + 1,      # deletion
-                dp[i][j - 1] + 1,      # insertion
-                dp[i - 1][j - 1] + cost  # substitution
-            )
-    return dp[n][m]
+from .ocr_metrics import char_error_rate as char_error_rate
+from .ocr_metrics import word_error_rate as word_error_rate
+
+_THRESHOLD_METRICS = {
+    "max_cer": "cer", "max_wer": "wer",
+    "min_coverage": "coverage", "min_page_coverage": "page_coverage",
+}
 
 
-def char_error_rate(hyp: str, ref: str) -> float:
-    """Character Error Rate (CER) using Levenshtein distance over characters."""
-    hyp_chars = list(hyp or "")
-    ref_chars = list(ref or "")
-    if not ref_chars:
-        return 0.0 if not hyp_chars else 1.0
-    dist = _levenshtein(hyp_chars, ref_chars)
-    return dist / max(1, len(ref_chars))
+def _validated_thresholds(thresholds: dict[str, float] | None, want: set[str]) -> dict[str, float]:
+    """Validate threshold names, metric selection and finite limits before running OCR."""
+    from math import isfinite
+
+    if thresholds is None:
+        return {}
+    if not isinstance(thresholds, dict):
+        raise OCRThresholdError("OCR thresholds must be an object")
+    limits = {}
+    for key, value in thresholds.items():
+        metric = _THRESHOLD_METRICS.get(key)
+        if metric is None:
+            raise OCRThresholdError(f"Unknown OCR threshold: {key}")
+        if metric not in want:
+            raise OCRThresholdError(f"OCR threshold {key} requires the {metric} metric")
+        try:
+            limit = float(value)
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise OCRThresholdError(f"OCR threshold {key} requires a finite number") from exc
+        if not isfinite(limit) or limit < 0 or (key.startswith("min_") and limit > 1):
+            raise OCRThresholdError(f"OCR threshold {key} is outside its valid range")
+        limits[key] = limit
+    return limits
 
 
-def word_error_rate(hyp: str, ref: str) -> float:
-    """Word Error Rate (WER) using Levenshtein distance over whitespace tokens."""
-    hyp_toks = (hyp or "").split()
-    ref_toks = (ref or "").split()
-    if not ref_toks:
-        return 0.0 if not hyp_toks else 1.0
-    dist = _levenshtein(hyp_toks, ref_toks)
-    return dist / max(1, len(ref_toks))
+def _apply_thresholds(scores: dict[str, Any], limits: dict[str, float]) -> None:
+    """Record a verdict only when each configured threshold has a measurement."""
+    if not limits:
+        return
+    unavailable = []
+    failed = []
+    for key, limit in limits.items():
+        metric = _THRESHOLD_METRICS[key]
+        score = scores.get(metric)
+        if score is None:
+            unavailable.append(metric)
+        elif key.startswith("max_") and score > limit:
+            failed.append(f"{metric}>{limit}")
+        elif key.startswith("min_") and score < limit:
+            failed.append(f"{metric}<{limit}")
+    scores["passed"] = None if unavailable else not failed
+    if unavailable:
+        scores["unavailable_metrics"] = unavailable
+    if failed:
+        scores["failed_reasons"] = failed
+
+
+def _text_scores(hyp: str | None, ref: str | None, want: set[str]) -> dict[str, Any]:
+    """Calculate requested metrics for normalized text, preserving absent inputs."""
+    if hyp is None or ref is None:
+        return {metric: None for metric in want if metric in {"cer", "wer", "coverage"}}
+    scores = {}
+    if "cer" in want:
+        scores["cer"] = char_error_rate(hyp, ref)
+    if "wer" in want:
+        scores["wer"] = word_error_rate(hyp, ref)
+    if "coverage" in want:
+        scores["coverage"] = len(hyp) / len(ref) if ref else float(not hyp)
+    return scores
+
+
+def _page_coverage(info: dict[str, Any]) -> float | None:
+    """A page coverage ratio requires both a real total and an observed count."""
+    try:
+        total = int(str(info["total_pages"]))
+        recognized = int(str(info["ocr_pages"]))
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+    return recognized / total if total > 0 and 0 <= recognized <= total else None
+
+
+def _score_item(
+    hyp_text: str | None, ref_text: str | None, ocr_info: dict[str, Any],
+    page_texts: list[str | None] | list[str], gt_pages: list[str] | None, want: set[str], limits: dict[str, float],
+) -> dict[str, Any]:
+    """Score one document and its aligned pages in a worker thread."""
+    norm_hyp = " ".join(hyp_text.split()) if hyp_text is not None else None
+    norm_ref = " ".join(ref_text.split()) if ref_text is not None else None
+    scores = _text_scores(norm_hyp, norm_ref, want)
+    # Document coverage is capped. Each page retains its raw text length ratio.
+    if scores.get("coverage") is not None:
+        scores["coverage"] = min(1.0, scores["coverage"])
+    if "page_coverage" in want:
+        scores["page_coverage"] = _page_coverage(ocr_info)
+    _apply_thresholds(scores, limits)
+
+    if isinstance(gt_pages, list) and page_texts:
+        pages = []
+        page_limits = {key: limit for key, limit in limits.items() if key != "min_page_coverage"}
+        for index, (text, truth) in enumerate(zip(page_texts, gt_pages), 1):
+            hyp = " ".join(text.split()) if text is not None else None
+            ref = " ".join(truth.split()) if truth is not None else None
+            page = _text_scores(hyp, ref, {"cer", "wer", "coverage"})
+            page.update(page=index, hyp_len=len(hyp) if hyp is not None else None, gt_len=len(ref) if ref is not None else None)
+            _apply_thresholds(page, page_limits)
+            pages.append(page)
+        scores["per_page_metrics"] = pages
+        if limits:
+            assessed = [p["passed"] for p in pages if p.get("passed") is not None]
+            scores["per_page_assessed_count"] = len(assessed)
+            scores["per_page_pass_rate"] = sum(assessed) / len(assessed) if assessed else None
+    return scores
 
 
 @dataclass
@@ -102,7 +171,7 @@ async def _run_process_pdf_fallback(
     prompt_preset: str | None,
     ocr_options: dict[str, Any] | None,
     require_page_slices: bool = False,
-) -> tuple[str, dict[str, Any], list[str]]:
+) -> tuple[str | None, dict[str, Any], list[str | None]]:
     """Run ``process_pdf`` off-thread and normalize OCR details for evaluation."""
     out = await _asyncio.to_thread(
         process_pdf,
@@ -115,18 +184,18 @@ async def _run_process_pdf_fallback(
             ocr_options=ocr_options,
         ),
     )
-    hyp_text = str((out or {}).get("content") or "")
+    content = (out or {}).get("content")
+    hyp_text = str(content) if content is not None else None
     ocr_details = (out or {}).get("analysis_details", {}).get("ocr") or {}
     normalized_ocr_details = dict(ocr_details) if isinstance(ocr_details, dict) else {}
-    page_texts: list[str] = []
+    page_texts: list[str | None] = []
     structured = normalized_ocr_details.get("structured")
     pages = structured.get("pages") if isinstance(structured, dict) else None
 
     if isinstance(pages, list) and pages:
         page_texts = [
-            str(page.get("text") or "")
+            str(page["text"]) if isinstance(page, dict) and page.get("text") is not None else None
             for page in pages
-            if isinstance(page, dict)
         ]
     elif require_page_slices:
         normalized_ocr_details["supports_per_page_metrics"] = False
@@ -135,6 +204,75 @@ async def _run_process_pdf_fallback(
         normalized_ocr_details["warnings"] = warnings
 
     return hyp_text, normalized_ocr_details, page_texts
+
+
+def _evaluate_direct_pdf(
+    item: OCREvalItem,
+    backend: Any,
+    lang: str,
+    dpi: int,
+    output_format: str | None,
+    prompt_preset: str | None,
+    cancelled: Event,
+) -> tuple[str, dict[str, Any], list[str]]:
+    """Read, rasterize and recognize a document on a background thread."""
+    import pymupdf
+
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.page_ocr import process_ocr_pages
+
+    def checkpoint() -> None:
+        if cancelled.is_set():
+            raise _asyncio.CancelledError
+
+    def recognize(image: bytes) -> Any:
+        if output_format or prompt_preset:
+            try:
+                return backend.ocr_image_structured(image, lang, output_format, prompt_preset)
+            except TypeError:
+                checkpoint()
+                return backend.ocr_image_structured(image, lang)
+        return backend.ocr_image(image, lang)
+
+    def record(page_number: int, result: Any) -> None:
+        if output_format or prompt_preset:
+            text = getattr(result, "text", None)
+            if text is None and isinstance(result, dict):
+                text = result.get("text")
+            if text is None and isinstance(result, tuple) and len(result) == 2:
+                text = result[0]
+            if text is not None:
+                result = text
+        page_texts[page_number - 1] = result or ""
+
+    try:
+        concurrency = max(1, int(os.getenv("OCR_PAGE_CONCURRENCY") or "1"))
+    except ValueError:
+        concurrency = 1
+    if item.pdf_bytes is not None:
+        doc = pymupdf.open(stream=item.pdf_bytes, filetype="pdf")
+    else:
+        doc = pymupdf.open(item.pdf_path)
+    with doc as document:
+        page_texts = [""] * len(document)
+        process_ocr_pages(
+            document, dpi=dpi, concurrency=concurrency, recognize=recognize, record=record, checkpoint=checkpoint,
+        )
+    details = {
+        "backend": getattr(backend, "name", type(backend).__name__),
+        "dpi": dpi,
+        "lang": lang,
+        "total_pages": len(page_texts),
+        "ocr_pages": sum(bool(text.strip()) for text in page_texts),
+        "page_concurrency": concurrency,
+    }
+    try:
+        if callable(getattr(backend, "describe", None)):
+            extra = backend.describe()
+            if isinstance(extra, dict):
+                details.update(extra)
+    except Exception as exc:
+        logger.debug("OCR evaluator backend describe() failed; continuing", exc_info=exc)
+    return "\n".join(page_texts), details, page_texts
 
 
 class OCREvaluator:
@@ -178,6 +316,7 @@ class OCREvaluator:
         """
         want = {m.lower() for m in (metrics or ["cer", "wer", "coverage", "page_coverage"])}
 
+        limits = _validated_thresholds(thresholds, want)
         results: list[dict[str, Any]] = []
         macro = {
             "cer": [],
@@ -187,8 +326,6 @@ class OCREvaluator:
         }
 
         # Lazy import to avoid heavy imports when unused
-
-        import pymupdf
 
         from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.registry import get_backend as get_ocr_backend
         from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.PDF_Processing_Lib import process_pdf
@@ -206,8 +343,9 @@ class OCREvaluator:
             ocr_info: dict[str, Any] = {}
 
             # Determine hypothesis text
-            hyp_text: str = item.extracted_text or ""
+            hyp_text = item.extracted_text
             page_texts: list[str] = []
+            structured_pages: list[str | None] = []
             if not hyp_text:
                 if item.pdf_path or item.pdf_bytes:
                     try:
@@ -218,7 +356,7 @@ class OCREvaluator:
                         prompt_preset = (ocr_options or {}).get("ocr_prompt_preset")
                         requested_backend = str((ocr_options or {}).get("ocr_backend") or "").strip().lower()
                         if requested_backend == "mineru":
-                            hyp_text, ocr_details, page_texts = await _run_process_pdf_fallback(
+                            hyp_text, ocr_details, structured_pages = await _run_process_pdf_fallback(
                                 process_pdf=process_pdf,
                                 item=item,
                                 lang=lang,
@@ -246,178 +384,28 @@ class OCREvaluator:
                                 if ocr_details:
                                     ocr_info.update(ocr_details)
                             else:
-                                scale = max(dpi, 72) / 72.0
-                                # Open PDF
-                                doc = None
-                                if item.pdf_bytes is not None:
-                                    doc = pymupdf.open(stream=item.pdf_bytes, filetype="pdf")
-                                else:
-                                    doc = pymupdf.open(item.pdf_path)
-                                with doc:
-                                    total_pages = len(doc)
-                                    ocr_pages = 0
-                                    # Small concurrency
-                                    import os as _os
-                                    from concurrent.futures import ThreadPoolExecutor, as_completed
-                                    try:
-                                        concurrency_env = int(_os.getenv("OCR_PAGE_CONCURRENCY") or "1")
-                                    except Exception:
-                                        concurrency_env = 1
-                                    futures = []
-                                    idx_map = {}
-                                    with ThreadPoolExecutor(max_workers=max(1, concurrency_env)) as pool:
-                                        for i, page in enumerate(doc, start=1):
-                                            mat = pymupdf.Matrix(scale, scale)
-                                            pix = page.get_pixmap(matrix=mat, alpha=False)
-                                            img_bytes = pix.tobytes("png")
-                                            if output_format or prompt_preset:
-                                                def _call_structured(b: bytes, _backend=backend, _lang=lang, _output_format=output_format, _prompt_preset=prompt_preset) -> Any:
-                                                    try:
-                                                        return _backend.ocr_image_structured(b, _lang, _output_format, _prompt_preset)
-                                                    except TypeError:
-                                                        return _backend.ocr_image_structured(b, _lang)
-
-                                                fut = pool.submit(_call_structured, img_bytes)
-                                            else:
-                                                fut = pool.submit(backend.ocr_image, img_bytes, lang)
-                                            futures.append(fut)
-                                            idx_map[fut] = i
-                                        ordered = [""] * total_pages
-                                        for fut in as_completed(futures):
-                                            res = fut.result()
-                                            if output_format or prompt_preset:
-                                                try:
-                                                    text = getattr(res, "text", None) if res is not None else None
-                                                    if text is None and isinstance(res, dict):
-                                                        text = res.get("text")
-                                                    if text is None and isinstance(res, tuple) and len(res) == 2:
-                                                        text = res[0]
-                                                    if text is None:
-                                                        text = res or ""
-                                                except Exception:
-                                                    text = res or ""
-                                            else:
-                                                text = res or ""
-                                            i = idx_map[fut]
-                                            if text.strip():
-                                                ocr_pages += 1
-                                            ordered[i - 1] = text
-                                    page_texts.extend(ordered)
-                                    hyp_text = "\n".join(page_texts)
-                                    details = {
-                                        "backend": getattr(backend, "name", type(backend).__name__),
-                                        "dpi": dpi,
-                                        "lang": lang,
-                                        "total_pages": total_pages,
-                                        "ocr_pages": ocr_pages,
-                                        "page_concurrency": max(1, concurrency_env),
-                                    }
-                                    try:
-                                        if hasattr(backend, "describe") and callable(backend.describe):
-                                            extra = backend.describe() or {}
-                                            if isinstance(extra, dict):
-                                                details.update(extra)
-                                    except Exception as backend_describe_error:
-                                        logger.debug("OCR evaluator backend describe() failed; continuing", exc_info=backend_describe_error)
-                                    ocr_info.update(details)
+                                cancelled = Event()
+                                try:
+                                    hyp_text, ocr_info, page_texts = await _asyncio.to_thread(
+                                        _evaluate_direct_pdf, item, backend, lang, dpi,
+                                        output_format, prompt_preset, cancelled,
+                                    )
+                                finally:
+                                    # Running provider calls can finish, but a cancelled evaluation must stop rendering.
+                                    cancelled.set()
                     except Exception as e:
                         logger.error(f"OCR eval PDF per-page processing failed for {item.id}: {e}")
-                        hyp_text = ""
+                        hyp_text = None
 
-            ref_text = item.ground_truth_text or ""
-
-            # Normalize whitespace for fair comparison
-            norm_hyp = " ".join(hyp_text.split())
-            norm_ref = " ".join(ref_text.split())
-
-            if "cer" in want:
-                cer_v = char_error_rate(norm_hyp, norm_ref)
-                per["cer"] = cer_v
-                macro["cer"].append(cer_v)
-
-            if "wer" in want:
-                wer_v = word_error_rate(norm_hyp, norm_ref)
-                per["wer"] = wer_v
-                macro["wer"].append(wer_v)
-
-            if "coverage" in want:
-                cov = (len(norm_hyp) / max(1, len(norm_ref))) if norm_ref else (1.0 if norm_hyp == "" else 0.0)
-                per["coverage"] = min(1.0, cov)
-                macro["coverage"].append(per["coverage"])
-
-            if "page_coverage" in want:
-                # Use analysis_details if available
-                if ocr_info and "total_pages" in ocr_info:
-                    tp = max(1, int(ocr_info.get("total_pages") or 1))
-                    op = int(ocr_info.get("ocr_pages") or 0)
-                    pc = max(0.0, min(1.0, op / tp))
-                    per["page_coverage"] = pc
-                    macro["page_coverage"].append(pc)
-                else:
-                    per["page_coverage"] = None
-
-            # Per-page metrics if we have page_texts and ground_truth_pages
-            gt_pages = raw.get("ground_truth_pages")
-            if isinstance(gt_pages, list) and page_texts:
-                per_page_metrics = []
-                for idx, ptext in enumerate(page_texts[:len(gt_pages)]):
-                    hyp_p = " ".join((ptext or "").split())
-                    ref_p = " ".join((gt_pages[idx] or "").split())
-                    cer_p = char_error_rate(hyp_p, ref_p)
-                    wer_p = word_error_rate(hyp_p, ref_p)
-                    cov_p = (len(hyp_p) / max(1, len(ref_p))) if ref_p else (1.0 if hyp_p == "" else 0.0)
-                    page_entry = {
-                        "page": idx + 1,
-                        "cer": cer_p,
-                        "wer": wer_p,
-                        "coverage": cov_p,
-                        "hyp_len": len(hyp_p),
-                        "gt_len": len(ref_p),
-                    }
-                    # Page-level thresholds
-                    if thresholds:
-                        pf = []
-                        if "max_cer" in thresholds and cer_p is not None and cer_p > float(thresholds["max_cer"]):
-                            pf.append(f"cer>{thresholds['max_cer']}")
-                        if "max_wer" in thresholds and wer_p is not None and wer_p > float(thresholds["max_wer"]):
-                            pf.append(f"wer>{thresholds['max_wer']}")
-                        if "min_coverage" in thresholds and cov_p is not None and cov_p < float(thresholds["min_coverage"]):
-                            pf.append(f"coverage<{thresholds['min_coverage']}")
-                        page_entry["passed"] = len(pf) == 0
-                        if pf:
-                            page_entry["failed_reasons"] = pf
-                    per_page_metrics.append(page_entry)
-                per["per_page_metrics"] = per_page_metrics
-                # Aggregate page-level pass rate
-                if thresholds:
-                    total_pages_scored = len(per_page_metrics)
-                    if total_pages_scored:
-                        per["per_page_pass_rate"] = sum(1 for m in per_page_metrics if m.get("passed") is True) / total_pages_scored
-
+            per.update(await _asyncio.to_thread(
+                _score_item, hyp_text, item.ground_truth_text, ocr_info,
+                structured_pages or page_texts, raw.get("ground_truth_pages"), want, limits,
+            ))
             if ocr_info:
                 per["ocr_details"] = ocr_info
-
-            # Threshold-based pass/fail
-            passed = None
-            failed_reasons: list[str] = []
-            if thresholds:
-                if "max_cer" in thresholds and "cer" in per and per["cer"] is not None:
-                    if per["cer"] > float(thresholds["max_cer"]):
-                        failed_reasons.append(f"cer>{thresholds['max_cer']}")
-                if "max_wer" in thresholds and "wer" in per and per["wer"] is not None:
-                    if per["wer"] > float(thresholds["max_wer"]):
-                        failed_reasons.append(f"wer>{thresholds['max_wer']}")
-                if "min_coverage" in thresholds and "coverage" in per and per["coverage"] is not None:
-                    if per["coverage"] < float(thresholds["min_coverage"]):
-                        failed_reasons.append(f"coverage<{thresholds['min_coverage']}")
-                if "min_page_coverage" in thresholds and "page_coverage" in per and per["page_coverage"] is not None:
-                    if per["page_coverage"] < float(thresholds["min_page_coverage"]):
-                        failed_reasons.append(f"page_coverage<{thresholds['min_page_coverage']}")
-                passed = len(failed_reasons) == 0
-                per["passed"] = passed
-                if failed_reasons:
-                    per["failed_reasons"] = failed_reasons
-
+            for metric, values in macro.items():
+                if per.get(metric) is not None:
+                    values.append(per[metric])
             results.append(per)
 
         # Summaries
@@ -425,14 +413,15 @@ class OCREvaluator:
             return round(sum(xs) / len(xs), 6) if xs else None
 
         total = len(results)
-        passed_count = sum(1 for r in results if r.get("passed") is True)
+        assessed = [row["passed"] for row in results if row.get("passed") is not None]
         summary = {
             "avg_cer": _avg(macro["cer"]),
             "avg_wer": _avg(macro["wer"]),
             "avg_coverage": _avg(macro["coverage"]),
             "avg_page_coverage": _avg(macro["page_coverage"]),
             "count": total,
-            "pass_rate": (passed_count / total) if total else None,
+            "assessed_count": len(assessed),
+            "pass_rate": sum(assessed) / len(assessed) if assessed else None,
         }
         # Optional aggregate page pass rate if available
         page_pass_vals = [r.get("per_page_pass_rate") for r in results if r.get("per_page_pass_rate") is not None]

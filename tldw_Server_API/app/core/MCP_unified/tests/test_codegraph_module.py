@@ -640,6 +640,56 @@ private:
     assert [item["qualified_name"] for item in cpp_search["results"]] == ["demo.Greeter.helper"]  # nosec B101
 
 
+@pytest.mark.asyncio
+async def test_codegraph_searches_guarded_and_unguarded_header_declarations(tmp_path: Path) -> None:
+    """Find guarded symbols, their alternate locations and ordinary header declarations."""
+    if not load_parser("c").available:
+        pytest.skip("tree-sitter-c parser is not available")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "guarded.h").write_text(
+        "#ifndef DATA_H\n#define DATA_H\nstruct Data { int value; };\n"
+        "#if FEATURE\nstatic inline int read_data(void) { return 1; }\n"
+        "#else\nstatic inline int read_data(void) { return 2; }\n#endif\n#endif\n",
+        encoding="utf-8",
+    )
+    (workspace / "plain.h").write_text("struct PlainData { int value; };\n", encoding="utf-8")
+    module = _module(tmp_path, workspace)
+
+    index = await module.execute_tool("codegraph.index", {"mode": "foreground"}, context=_context())
+    assert index["status"] == "complete"  # nosec B101
+    structs = await module.execute_tool("codegraph.search", {"query": "Data", "kind": "struct"}, context=_context())
+    assert {(item["file_path"], item["name"]) for item in structs["results"]} == {  # nosec B101
+        ("guarded.h", "Data"), ("plain.h", "PlainData"),
+    }
+    functions = await module.execute_tool(
+        "codegraph.search", {"query": "read_data", "kind": "function"}, context=_context(),
+    )
+    assert sorted(item["start_line"] for item in functions["results"]) == [5, 7]  # nosec B101
+
+
+@pytest.mark.asyncio
+async def test_codegraph_indexes_calls_from_both_csharp_method_bodies(tmp_path: Path) -> None:
+    """Return the target and source location for both forms of C# method calls."""
+    _require_csharp_parser()
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "Service.cs").write_text(
+        "class Service {\n    int Arrow() => Helper();\n    int Block() { return Helper(); }\n"
+        "    int Helper() => 1;\n}\n",
+        encoding="utf-8",
+    )
+    module = _module(tmp_path, workspace)
+
+    index = await module.execute_tool("codegraph.index", {"mode": "foreground"}, context=_context())
+    assert index["status"] == "complete"  # nosec B101
+    callers = await module.execute_tool("codegraph.callers", {"symbol": "Service.Helper"}, context=_context())
+    assert {  # nosec B101
+        (edge["source"]["name"], edge["target"]["qualified_name"], edge["line"], edge["column"])
+        for edge in callers["relationships"]
+    } == {("Arrow", "Service.Helper", 2, 20), ("Block", "Service.Helper", 3, 26)}
+
+
 def test_codegraph_rejects_ambiguous_node_selectors(tmp_path: Path) -> None:
     workspace_root = tmp_path / "workspace"
     workspace_root.mkdir()
@@ -1027,3 +1077,77 @@ async def test_protocol_rejects_unknown_codegraph_search_arguments(tmp_path: Pat
             {"name": "codegraph.search", "arguments": {"query": "helper", "unknown": "boom"}},
             _context(),
         )
+
+
+@pytest.mark.parametrize(
+    ("encoding", "headers", "newline"),
+    [
+        ("utf-8", ["# ordinary UTF-8 with \x85 inside a comment"], "\n"),
+        ("utf-8-sig", ["# coding: utf-8"], "\n"),
+        ("latin-1", ["# café", "# coding: latin-1"], "\r"),
+        ("cp1252", ["# coding: cp1252"], "\r\n"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_codegraph_python_source_encoding_roundtrip(
+    tmp_path: Path, encoding: str, headers: list[str], newline: str
+) -> None:
+    """Sync and display the same Python text and one-based AST byte columns."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    lines = [*headers, "def café():", '    return "thé"']
+    (workspace / "sample.pyi").write_bytes((newline.join(lines) + newline).encode(encoding))
+    module = _module(tmp_path, workspace)
+
+    sync = await module.execute_tool("codegraph.sync", {}, context=_context())
+    assert sync["counters"]["errors"] == 0
+
+    search = await module.execute_tool("codegraph.search", {"query": "café", "kind": "function"}, context=_context())
+    (node,) = search["results"]
+    assert (node["name"], node["start_line"], node["end_line"]) == ("café", len(headers) + 1, len(lines))
+    assert (node["start_column"], node["end_column"]) == (1, 18)
+
+    context = await module.execute_tool("codegraph.context", {"task": "café"}, context=_context())
+    (file,) = context["files"]
+    assert file["errors"] == []
+    assert file["snippets"][0]["text"] == "\n".join(lines)
+
+
+@pytest.mark.parametrize(
+    "bad_source",
+    [
+        b"# coding: unknown-codegraph-encoding\ndef sample(): pass\n",
+        b"\xef\xbb\xbf# coding: latin-1\ndef sample(): pass\n",
+        b"# coding: utf-8\ndef sample(): return '\xff'\n",
+        b"# coding: base64\ndef sample(): pass\n",
+    ],
+    ids=["unknown-cookie", "conflicting-bom", "malformed-bytes", "non-text-codec"],
+)
+@pytest.mark.asyncio
+async def test_codegraph_python_source_encoding_errors_and_recovery(tmp_path: Path, bad_source: bytes) -> None:
+    """Keep diagnostics local to the file during stale context, sync and repair."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    path = workspace / "helpers.py"
+    good_source = b"def sample(): pass\n"
+    path.write_bytes(good_source)
+    module = _module(tmp_path, workspace)
+    await module.execute_tool("codegraph.index", {}, context=_context())
+
+    path.write_bytes(bad_source)
+    context = await module.execute_tool("codegraph.context", {"task": "sample"}, context=_context())
+    (file,) = context["files"]
+    assert file["errors"] and file["snippets"] == []
+
+    sync = await module.execute_tool("codegraph.sync", {}, context=_context())
+    assert sync["counters"]["errors"] == 1
+    files = await module.execute_tool("codegraph.files", {}, context=_context())
+    (failed,) = files["files"]
+    assert failed["status"] == "extraction_failed" and failed["errors"]
+    search = await module.execute_tool("codegraph.search", {"query": "sample"}, context=_context())
+    assert search["results"] == []
+
+    path.write_bytes(good_source)
+    await module.execute_tool("codegraph.sync", {}, context=_context())
+    restored = await module.execute_tool("codegraph.search", {"query": "sample"}, context=_context())
+    assert [node["name"] for node in restored["results"]] == ["sample"]

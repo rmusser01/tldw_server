@@ -86,6 +86,7 @@ async def test_planner_forces_dry_run_when_command_requests_write(
             db_conn: Any,
             updated_by: int | None,
             scope: ProfileUpdateScope | None,
+            own_email_authorized: bool,
         ) -> UpdateResult:
             calls.append(
                 {
@@ -97,6 +98,7 @@ async def test_planner_forces_dry_run_when_command_requests_write(
                     "db_conn": db_conn,
                     "updated_by": updated_by,
                     "scope": scope,
+                    "own_email_authorized": own_email_authorized,
                 }
             )
             return UpdateResult(applied=["preferences.ui.theme"])
@@ -129,5 +131,6 @@ async def test_planner_forces_dry_run_when_command_requests_write(
             "db_conn": db_conn,
             "updated_by": 7,
             "scope": scope,
+            "own_email_authorized": True,
         }
     ]

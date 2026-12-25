@@ -16,6 +16,10 @@ class ToolExecutionError(Exception):
     pass
 
 
+class ToolArgumentsError(ToolExecutionError):
+    """A permitted tool rejected the supplied dry-run arguments."""
+
+
 class ToolApprovalRequiredError(ToolExecutionError):
     """Execution refusal carrying a structured MCP approval demand.
 
@@ -59,16 +63,26 @@ class ToolExecutor:
         meta = {"admin_override": bool(admin_override)}
         if allowed_tools is not None:
             meta["allowed_tools"] = allowed_tools
-        return RequestContext(
-            request_id=str(request_id or "tools"),
-            user_id=str(user_id) if user_id else None,
-            client_id=str(client_id or "api_client"),
-            metadata=meta,
-        )
+        normalized_user_id = str(user_id) if user_id else None
+        kwargs: dict[str, Any] = {
+            "request_id": str(request_id or "tools"),
+            "user_id": normalized_user_id,
+            "client_id": str(client_id or "api_client"),
+            "metadata": meta,
+        }
+        resolver = getattr(getattr(self.server, "protocol", None), "_resolve_user_db_paths", None)
+        if callable(resolver):
+            try:
+                resolved = resolver(normalized_user_id)
+                if isinstance(resolved, dict):
+                    kwargs["db_paths"] = resolved
+            except (AttributeError, KeyError, RuntimeError, TypeError, ValueError):
+                pass
+        return RequestContext(**kwargs)
 
     async def list_tools(self, *, user_id: str | None, client_id: str | None) -> dict[str, Any]:
         ctx = self._make_context(user_id=user_id, client_id=client_id)
-        req = MCPRequest(method="tools/list", params={})
+        req = MCPRequest(id=ctx.request_id, method="tools/list", params={})
         resp = await self.server.protocol.process_request(req, ctx)
         if getattr(resp, "error", None):
             raise ToolExecutionError(str(resp.error))
@@ -88,27 +102,27 @@ class ToolExecutor:
         approval_context: dict[str, Any] | None = None,
         approval_verifier: Callable[..., tuple[bool, str | None]] | None = None,
     ) -> dict[str, Any]:
-        if approval_token is not None:
+        if not validate_only and approval_token is not None:
             if approval_verifier is None or not isinstance(approval_context, dict):
                 raise ToolExecutionError("Approval verification unavailable")
             ok, error = approval_verifier(token=approval_token, **approval_context)
             if not ok:
                 raise ToolExecutionError(f"Approval denied: {error or 'invalid token'}")
 
+        ctx = self._make_context(user_id=user_id, client_id=client_id, allowed_tools=allowed_tools)
         if validate_only:
-            # Lightweight permission probe via tools/list; skips actual execution
-            listing = await self.list_tools(user_id=user_id, client_id=client_id)
-            can = False
-            for t in listing.get("tools", []) or []:
-                if isinstance(t, dict) and t.get("name") == tool_name:
-                    can = bool(t.get("canExecute"))
-                    break
-            if not can:
-                raise ToolExecutionError("Permission denied for tool or tool not found")
+            from tldw_Server_API.app.core.MCP_unified.protocol_types import InvalidParamsException
+
+            try:
+                await self.server.protocol.validate_tool_call(tool_name, arguments or {}, ctx)
+            except InvalidParamsException as exc:
+                raise ToolArgumentsError("Invalid tool name or arguments") from exc
+            except PermissionError as exc:
+                raise ToolExecutionError("Permission denied for tool or tool not found") from exc
             return {"validated": True}
 
-        ctx = self._make_context(user_id=user_id, client_id=client_id, allowed_tools=allowed_tools)
         req = MCPRequest(
+            id=ctx.request_id,
             method="tools/call",
             params={
                 "name": tool_name,

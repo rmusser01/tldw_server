@@ -11,6 +11,7 @@ import json
 from collections.abc import Iterable
 from typing import Any, Optional
 
+from fastapi import HTTPException
 from loguru import logger
 
 from ....DB_Management.media_db.api import managed_media_database
@@ -1639,14 +1640,14 @@ class SlidesModule(BaseModule):
             chacha_path = context.db_paths.get("chacha")
             if not media_path and not chacha_path:
                 return None
-            from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import unified_rag_pipeline
+            from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import RagRunConfig, run_rag_pipeline
 
             sources = []
             if media_path:
                 sources.append("media_db")
             if chacha_path:
                 sources.append("notes")
-            result = await unified_rag_pipeline(
+            result = await run_rag_pipeline(RagRunConfig.from_kwargs(
                 query=query,
                 sources=sources or ["media_db"],
                 media_db_path=media_path,
@@ -1657,12 +1658,22 @@ class SlidesModule(BaseModule):
                 top_k=top_k,
                 enable_generation=False,
                 user_id=str(getattr(context, "user_id", "") or ""),
-            )
+            ))
             documents = getattr(result, "documents", None) or []
             content = self._format_rag_documents(documents)
             if not content and getattr(result, "generated_answer", None):
                 content = str(result.generated_answer)
             return content or None
+        except HTTPException as exc:
+            from tldw_Server_API.app.core.Embeddings.provider_runtime import is_embeddings_refusal
+
+            if not is_embeddings_refusal(exc):
+                raise
+            # An admin denial or a bad embeddings configuration: the client gets the code as an authorization error.
+            detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
+            code = str(detail.get("error_code") or "provider_request_invalid")
+            logger.bind(error_code=code).warning("MCP slides RAG search refused by the embeddings runtime")
+            raise PermissionError(f"{code}: {detail.get('message') or ''}".rstrip()) from None
         except (ImportError, AttributeError, OSError, ValueError, TypeError, KeyError, RuntimeError) as e:
             logger.error(f"Failed to get RAG content: {e}")
             return None

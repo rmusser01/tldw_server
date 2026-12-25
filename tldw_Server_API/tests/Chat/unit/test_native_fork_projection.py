@@ -214,6 +214,26 @@ def test_active_rows_reject_but_stopped_failed_text_is_retained():
         assert projected.retained_context_digest
 
 
+def test_fork_preserves_only_valid_assistant_emotes():
+    events = [{"state": "happy", "at_char": 0}, {"state": "calm", "at_char": 2}]
+    extra = {"mood_label": "calm", "emote_events": events}
+    projected = project_native_fork_messages((row(text="😀", extra=extra),))
+    retained = projected[0]["extra_metadata"]
+    assert retained["mood_label"] == "calm"
+    assert list(retained["emote_events"]) == events
+
+    for invalid in (
+        {"mood_label": "calm"}, {"emote_events": events},
+        {**extra, "mood_label": "happy"}, {**extra, "emote_events": []},
+        {**extra, "emote_events": events * 3},
+        {**extra, "emote_events": [{"state": "calm", "at_char": 3}]},
+        {**extra, "emote_events": [{"state": "calm", "at_char": 1, "url": "untrusted"}]},
+        {**extra, "sender_role": "user"},
+    ):
+        with pytest.raises(HistorySelectionError, match="unsupported_native_fork_metadata"):
+            project_native_fork_messages((row(text="😀", extra=invalid),))
+
+
 @pytest.mark.parametrize("generation_status", ["complete", "stopped", "interrupted", "length", "error"])
 def test_server_settled_generation_metadata_is_retained(generation_status):
     generation = {
@@ -346,7 +366,7 @@ def test_capture_neutral_empty_and_exact_selected_text_without_writes(native_db)
     captured = capture_native_fork(db, owner(), capture_request(cid, mid))
     assert [member.id for member in captured.input.selection.messages] == [mid]
     assert captured.retained_context_digest != empty.retained_context_digest
-    assert db.get_roleplay_resume_state(cid)["message_count"] == 1
+    assert db.conversation_resume_store.get_roleplay_resume_state(cid)["message_count"] == 1
 
 
 def test_capture_scope_mismatch_denied(native_db):

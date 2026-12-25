@@ -33,7 +33,8 @@ def test_pg_schema_has_aux_tables_and_indexes(jobs_pg_dsn):
             )
             idxs = {r[0] for r in cur.fetchall()}
             assert "idx_jobs_status_available_at" in idxs
-            assert "idx_jobs_idempotent_unique" in idxs
+            assert {"idx_jobs_idempotent_owner", "idx_jobs_idempotent_system"} <= idxs  # nosec B101
+            assert "idx_jobs_idempotent_unique" not in idxs  # nosec B101
             cur.execute(
                 "SELECT column_name, is_nullable, column_default "
                 "FROM information_schema.columns "
@@ -54,3 +55,63 @@ def test_pg_schema_has_aux_tables_and_indexes(jobs_pg_dsn):
         with conn.cursor() as cur:
             cur.execute("SELECT to_regclass('job_events')")
             assert cur.fetchone()[0] is not None
+
+
+def test_pg_idempotency_migration_preserves_legacy_index_on_name_collision(jobs_pg_dsn):
+    """A broken or foreign-named index must not discard the sole prior uniqueness guarantee."""
+    with psycopg.connect(jobs_pg_dsn) as conn:
+        conn.execute("DROP INDEX IF EXISTS idx_jobs_idempotent_owner")
+        conn.execute("DROP INDEX IF EXISTS idx_jobs_idempotent_system")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_idempotent_unique "
+            "ON jobs(domain,queue,job_type,idempotency_key)"
+        )
+        conn.execute("CREATE TABLE unrelated_idempotency_fixture (id INTEGER)")
+        conn.execute("CREATE INDEX idx_jobs_idempotent_system ON unrelated_idempotency_fixture(id)")
+
+    with pytest.raises(RuntimeError):
+        ensure_jobs_tables_pg(jobs_pg_dsn)
+
+    with psycopg.connect(jobs_pg_dsn) as conn:
+        rows = conn.execute(
+            "SELECT indexname, tablename FROM pg_indexes WHERE schemaname=current_schema() "
+            "AND indexname IN ('idx_jobs_idempotent_unique','idx_jobs_idempotent_owner','idx_jobs_idempotent_system')"
+        ).fetchall()
+        assert dict(rows) == {  # nosec B101
+            "idx_jobs_idempotent_unique": "jobs",
+            "idx_jobs_idempotent_system": "unrelated_idempotency_fixture",
+        }
+        conn.execute("DROP INDEX idx_jobs_idempotent_system")
+    ensure_jobs_tables_pg(jobs_pg_dsn)
+
+
+def test_pg_idempotency_upgrades_existing_scope_without_rewriting_jobs(jobs_pg_dsn):
+    with psycopg.connect(jobs_pg_dsn) as conn:
+        conn.execute("DROP INDEX IF EXISTS idx_jobs_idempotent_owner")
+        conn.execute("DROP INDEX IF EXISTS idx_jobs_idempotent_system")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_idempotent_unique "
+            "ON jobs(domain,queue,job_type,idempotency_key)"
+        )
+        old = conn.execute(
+            "INSERT INTO jobs(domain,queue,job_type,idempotency_key,owner_user_id,status,request_id) "
+            "VALUES ('d','q','k','occupied','A','queued','original') RETURNING id"
+        ).fetchone()[0]
+
+    ensure_jobs_tables_pg(jobs_pg_dsn)
+    ensure_jobs_tables_pg(jobs_pg_dsn)
+    with psycopg.connect(jobs_pg_dsn) as conn:
+        for owner in ("B", "", None):
+            conn.execute(
+                "INSERT INTO jobs(domain,queue,job_type,idempotency_key,owner_user_id,status) "
+                "VALUES ('d','q','k','occupied',%s,'queued')",
+                (owner,),
+            )
+        for owner in ("A", "B", "", None):
+            with pytest.raises(psycopg.errors.UniqueViolation), conn.transaction():
+                conn.execute(
+                    "INSERT INTO jobs(domain,queue,job_type,idempotency_key,owner_user_id,status) "
+                    "VALUES ('d','q','k','occupied',%s,'queued')",
+                    (owner,),
+                )
+        assert conn.execute("SELECT request_id FROM jobs WHERE id=%s", (old,)).fetchone() == ("original",)  # nosec B101

@@ -18,6 +18,8 @@ import {
 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import type { SidepanelChatTab } from "@/store/sidepanel-chat-tabs"
+import type { TranscriptFormat } from "@/utils/chat-transcript"
+import { ConversationMenuContext } from "./ConversationMenuButton"
 
 export type ConversationStatus =
   | "in_progress"
@@ -32,7 +34,7 @@ type DialogAction = void | boolean | Promise<void | boolean>
 export type ConversationContextMenuProps = {
   tab: SidepanelChatTab
   children: React.ReactNode
-  onRename: (tabId: string, newLabel: string) => DialogAction
+  onRename: (tabId: string, newLabel: string, editorIsMounted: () => boolean) => DialogAction
   /**
    * The conversation's full title for the Rename dialog to start from. The
    * tab label is truncated for display, so it is used only when this is
@@ -42,9 +44,11 @@ export type ConversationContextMenuProps = {
   onTogglePin: (tabId: string) => void
   onSetStatus: (tabId: string, status: ConversationStatus) => void
   onAddToFolder: (tabId: string) => void
-  onExportJSON: (tabId: string) => void
-  onExportMarkdown: (tabId: string) => void
-  /** Delete the tab's server chat; offered only for a tab bound to one. */
+  onExport: (tabId: string, format: TranscriptFormat, menuIsMounted: () => boolean) => void
+  /**
+   * Move the tab's server chat to Trash; offered only for a tab bound to one.
+   * It runs at once, with no dialog: the caller offers Undo (XP-17).
+   */
   onDelete: (tabId: string) => DialogAction
   /** Close the tab. A tab with no server chat offers this instead of Delete. */
   onCloseTab: (tabId: string) => DialogAction
@@ -61,8 +65,7 @@ export const ConversationContextMenu: React.FC<
   onTogglePin,
   onSetStatus,
   onAddToFolder,
-  onExportJSON,
-  onExportMarkdown,
+  onExport,
   onDelete,
   onCloseTab,
   currentStatus
@@ -75,10 +78,15 @@ export const ConversationContextMenu: React.FC<
   const [renameTitleLoading, setRenameTitleLoading] = React.useState(false)
   const renameRequestRef = React.useRef(0)
   const renameInputRef = React.useRef<InputRef>(null)
+  const mountedRef = React.useRef(false)
   const [renaming, setRenaming] = React.useState(false)
-  const [deleteConfirmOpen, setDeleteConfirmOpen] = React.useState(false)
-  const [deleting, setDeleting] = React.useState(false)
+  const deletingRef = React.useRef(false)
   const deletesServerChat = Boolean(tab.serverChatId)
+
+  React.useLayoutEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
 
   const openRenameDialog = () => {
     const request = ++renameRequestRef.current
@@ -118,21 +126,24 @@ export const ConversationContextMenu: React.FC<
       setRenameModalOpen(false)
       return
     }
+    const request = renameRequestRef.current
     setRenaming(true)
     try {
-      if ((await onRename(tab.id, nextLabel)) !== false) setRenameModalOpen(false)
+      const renamed = await onRename(tab.id, nextLabel, () => mountedRef.current)
+      if (renamed !== false && mountedRef.current && request === renameRequestRef.current) closeRenameDialog()
     } finally {
-      setRenaming(false)
+      if (mountedRef.current) setRenaming(false)
     }
   }
 
-  const handleDeleteConfirm = async () => {
-    if (deleting) return
-    setDeleting(true)
+  // Soft deletes do not ask first (XP-17; #3101 decision 8).
+  const handleDelete = async () => {
+    if (deletingRef.current) return
+    deletingRef.current = true
     try {
-      if ((await onDelete(tab.id)) !== false) setDeleteConfirmOpen(false)
+      await onDelete(tab.id)
     } finally {
-      setDeleting(false)
+      deletingRef.current = false
     }
   }
 
@@ -174,13 +185,13 @@ export const ConversationContextMenu: React.FC<
       key: "export-json",
       icon: <FileJson className="size-3" />,
       label: t("sidepanel:contextMenu.exportJSON", "Export as JSON"),
-      onClick: () => onExportJSON(tab.id)
+      onClick: () => onExport(tab.id, "json", () => mountedRef.current)
     },
     {
       key: "export-md",
       icon: <FileText className="size-3" />,
       label: t("sidepanel:contextMenu.exportMarkdown", "Export as Markdown"),
-      onClick: () => onExportMarkdown(tab.id)
+      onClick: () => onExport(tab.id, "markdown", () => mountedRef.current)
     }
   ]
 
@@ -227,9 +238,12 @@ export const ConversationContextMenu: React.FC<
       ? {
           key: "delete",
           icon: <Trash2 className="size-3" />,
-          label: t("common:delete", "Delete"),
+          // Instant, with Undo, so it says where the chat goes (XP-17).
+          label: t("sidepanel:contextMenu.moveToTrash", "Move to Trash"),
           danger: true,
-          onClick: () => setDeleteConfirmOpen(true)
+          onClick: () => {
+            void handleDelete()
+          }
         }
       : {
           // Nothing is deleted: the chat has no server copy to remove.
@@ -240,8 +254,20 @@ export const ConversationContextMenu: React.FC<
         }
   ]
 
+  // The tab's visible "⋯" button (ConversationMenuButton) opens this same menu.
+  const menuButton = React.useMemo(
+    () => ({
+      items: menuItems,
+      label: t("sidepanel:contextMenu.openMenu", {
+        defaultValue: "Chat actions: {{title}}",
+        title: tab.label
+      })
+    }),
+    [menuItems, t, tab.label]
+  )
+
   return (
-    <>
+    <ConversationMenuContext.Provider value={menuButton}>
       <Dropdown
         menu={{ items: menuItems }}
         trigger={["contextMenu"]}
@@ -259,7 +285,7 @@ export const ConversationContextMenu: React.FC<
         okText={t("common:save", "Save")}
         cancelText={t("common:cancel", "Cancel")}
         confirmLoading={renaming}
-        okButtonProps={{ disabled: renameTitleLoading }}
+        okButtonProps={{ disabled: renameTitleLoading || renaming }}
         destroyOnHidden
       >
         <Input
@@ -267,7 +293,7 @@ export const ConversationContextMenu: React.FC<
           value={renameValue}
           onChange={(e) => setRenameValue(e.target.value)}
           onPressEnter={() => void handleRenameSubmit()}
-          disabled={renameTitleLoading}
+          disabled={renameTitleLoading || renaming}
           placeholder={t(
             "sidepanel:contextMenu.renamePlaceholder",
             "Enter conversation name"
@@ -275,26 +301,7 @@ export const ConversationContextMenu: React.FC<
         />
       </Modal>
 
-      {/* Delete Confirmation Modal */}
-      <Modal
-        open={deleteConfirmOpen}
-        title={t("sidepanel:contextMenu.deleteTitle", "Delete conversation")}
-        onOk={() => void handleDeleteConfirm()}
-        onCancel={() => setDeleteConfirmOpen(false)}
-        okText={t("sidepanel:contextMenu.moveToTrash", "Move to Trash")}
-        cancelText={t("common:cancel", "Cancel")}
-        okButtonProps={{ danger: true, loading: deleting }}
-        destroyOnHidden
-      >
-        <p>
-          {t("sidepanel:contextMenu.moveToTrashConfirm", {
-            defaultValue:
-              "\"{{title}}\" moves to Trash and its tab closes. You can undo this right away, or restore it later from Trash in the full chat page.",
-            title: tab.label
-          })}
-        </p>
-      </Modal>
-    </>
+    </ConversationMenuContext.Provider>
   )
 }
 

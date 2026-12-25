@@ -2,7 +2,10 @@ import { describe, expect, it, vi } from "vitest"
 vi.mock("@/db/dexie/chat", () => ({ PageAssistDatabase: class {} }))
 import { formatToChatHistory, formatToMessage } from "../helpers"
 import type { Message } from "../types"
-import type { HistorySelectionCaptureV1 } from "@/types/history-selection"
+import type {
+  HistorySelectedContentV1,
+  HistorySelectionCaptureV1
+} from "@/types/history-selection"
 const rows: Message[] = [
   {
     id: "a",
@@ -84,7 +87,26 @@ it("renders selected content while retaining unloaded stable alternatives and ca
   expect(capture.rows[2].role).toBe("tool")
 })
 
-const ownedCapture = (ownerKey: string): HistorySelectionCaptureV1 => {
+it("restores ordered bounded source presentation without treating public metadata as a receipt", () => {
+  const source = { name: "Memo", type: "text", mode: "rag", url: "memo.md", pageContent: "Evidence", metadata: { chunk_id: "c1" } }
+  const capture: any = {
+    status: "captured", view: { conversation_id: "h" },
+    snapshot: { nodes: [{ id: "a", parent_id: "u", role: "assistant" }] },
+    rows: [{ id: "a", parent_id: "u", role: "assistant" }],
+    selected_content: [{ id: "a", message: "Answer [0]", images: [], extra_metadata: {
+      sender_role: "assistant", history_result_v1: { version: 1, request_context_digest: "a".repeat(64), sources: [source] }
+    } }]
+  }
+  expect(formatSelectedHistory(capture).messages[0].sources).toEqual([source])
+  expect(formatSelectedHistory(capture).messages[0].metadataExtra).not.toHaveProperty("tldw_history_recovery_v1")
+  capture.selected_content[0].extra_metadata.history_result_v1.sources[0].metadata.headers = { authorization: "not-a-display-field" }
+  expect(() => formatSelectedHistory(capture)).toThrow("invalid_history_durable_result")
+})
+
+const ownedCapture = (
+  ownerKey: string,
+  assistantExtra: HistorySelectedContentV1["extra_metadata"] = { local_history: { modelId: "m" } }
+): HistorySelectionCaptureV1 => {
   const rows = [
     { id: "u", revision: "digest-u", parent_id: null, role: "user", settled: true },
     { id: "a", revision: "digest-a", parent_id: "u", role: "assistant", settled: true }
@@ -104,7 +126,7 @@ const ownedCapture = (ownerKey: string): HistorySelectionCaptureV1 => {
     rows,
     selected_content: [
       { id: "u", revision: "digest-u", message: "Question", images: [], extra_metadata: { local_history: {} } },
-      { id: "a", revision: "digest-a", message: "Answer", images: [], extra_metadata: { local_history: { modelId: "m" } } }
+      { id: "a", revision: "digest-a", message: "Answer", images: [], extra_metadata: assistantExtra }
     ],
     view: {
       view_session_id: "view",
@@ -136,8 +158,7 @@ it("does not read a server message version from the node revision digest", () =>
 it.each([`native-history-v1:sha256:${"c".repeat(64)}`, ""])(
   "does not accept private local replay hints under owner %s",
   (ownerKey) => {
-    const capture = ownedCapture(ownerKey)
-    capture.selected_content[1].extra_metadata = {
+    const capture = ownedCapture(ownerKey, {
       generation_status: "interrupted",
       model_id: "recorded-model",
       local_history: {
@@ -145,7 +166,7 @@ it.each([`native-history-v1:sha256:${"c".repeat(64)}`, ""])(
         messageType: "image-generation:assistant",
         modelId: "private-local-model"
       }
-    }
+    })
     const before = structuredClone(capture)
     const message = formatSelectedHistory(capture).messages[1]
     expect(message.generationInfo).toEqual(ownerKey ? { interrupted: true, stopped: false } : undefined)
@@ -160,13 +181,12 @@ it.each([`native-history-v1:sha256:${"c".repeat(64)}`, ""])(
 )
 
 it("preserves genuine locally owned recovery and presentation hints", () => {
-  const capture = ownedCapture("local-history-v1:profile")
-  capture.selected_content[1].extra_metadata = {
+  const capture = ownedCapture("local-history-v1:profile", {
     local_history: {
       generationInfo: { interrupted: true, stopped: true },
       modelId: "local-model"
     }
-  }
+  })
   expect(formatSelectedHistory(capture).messages[1]).toMatchObject({
     modelId: "local-model",
     generationInfo: { interrupted: true, stopped: true }

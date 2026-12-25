@@ -1,4 +1,5 @@
 import React from "react"
+import { Button } from "antd"
 import {
   CalendarClock,
   FileOutput,
@@ -14,6 +15,13 @@ import { EmptyState } from "@/components/ui/feedback/EmptyState"
 
 type EntityType = "feeds" | "monitors" | "activity" | "articles" | "reports" | "templates"
 
+export interface WatchlistsEmptyStateExtraAction {
+  label: string
+  icon?: React.ReactNode
+  onClick: () => void
+  "data-testid"?: string
+}
+
 interface WatchlistsEmptyStateProps {
   entity: EntityType
   onPrimaryAction?: () => void
@@ -24,6 +32,8 @@ interface WatchlistsEmptyStateProps {
   secondaryLabel?: string
   /** Contextual hint for cross-entity guidance */
   contextHint?: string
+  /** Additional secondary actions rendered inside EmptyState children */
+  extraActions?: WatchlistsEmptyStateExtraAction[]
 }
 
 const entityConfig: Record<
@@ -109,7 +119,8 @@ export const WatchlistsEmptyState: React.FC<WatchlistsEmptyStateProps> = ({
   onSecondaryAction,
   primaryLabel,
   secondaryLabel,
-  contextHint
+  contextHint,
+  extraActions
 }) => {
   const { t } = useTranslation(["watchlists"])
   const config = entityConfig[entity]
@@ -158,6 +169,21 @@ export const WatchlistsEmptyState: React.FC<WatchlistsEmptyStateProps> = ({
             }
           : undefined
       }
-    />
+    >
+      {extraActions && extraActions.length > 0 && (
+        <div className="flex flex-wrap justify-center gap-2 pt-2">
+          {extraActions.map((action, index) => (
+            <Button
+              key={action["data-testid"] ?? `${action.label}-${index}`}
+              icon={action.icon}
+              onClick={action.onClick}
+              data-testid={action["data-testid"]}
+            >
+              {action.label}
+            </Button>
+          ))}
+        </div>
+      )}
+    </EmptyState>
   )
 }

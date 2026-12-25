@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 const mocks = vi.hoisted(() => ({
@@ -20,6 +20,8 @@ const mocks = vi.hoisted(() => ({
   reportRequestError: vi.fn(),
   tryAgain: vi.fn(),
   refreshPermissions: vi.fn(),
+  refreshUnreadCount: vi.fn(),
+  captureAuthority: vi.fn<() => () => boolean>(() => () => true),
   lifecycle: {
     scopeKey: 'notifications:server-a:user-a',
     lifecycleEpoch: 1,
@@ -58,11 +60,12 @@ vi.mock('@web/components/ui/ToastProvider', () => ({
 vi.mock('@web/components/notifications/NotificationLifecycleProvider', () => ({
   useNotificationLifecycle: () => ({
     ...mocks.lifecycle,
-    captureAuthority: () => () => true,
+    captureAuthority: mocks.captureAuthority,
     reportMutationError: mocks.reportMutationError,
     reportRequestError: mocks.reportRequestError,
     tryAgain: mocks.tryAgain,
     refreshPermissions: mocks.refreshPermissions,
+    refreshUnreadCount: mocks.refreshUnreadCount,
   }),
 }));
 
@@ -76,6 +79,10 @@ describe('NotificationsPage', () => {
     mocks.lifecycle.scopeKey = 'notifications:server-a:user-a';
     mocks.lifecycle.lifecycleEpoch = 1;
     mocks.lifecycle.unreadCount = 2;
+    mocks.captureAuthority.mockImplementation(() => () => true);
+    mocks.refreshUnreadCount.mockImplementation(async (decrement?: boolean) => {
+      if (decrement) mocks.lifecycle.unreadCount = Math.max(0, mocks.lifecycle.unreadCount - 1);
+    });
     mocks.lifecycle.updatedAt = 1;
     mocks.lifecycle.latestEvent = null;
     mocks.lifecycle.eventSequence = 0;
@@ -110,7 +117,7 @@ describe('NotificationsPage', () => {
                 dismissed_at: null,
               },
             ],
-        total: 1,
+        total: only_snoozed ? 0 : 1,
       })
     );
     mocks.getUnreadCount.mockResolvedValue({ unread_count: 2 });
@@ -131,6 +138,246 @@ describe('NotificationsPage', () => {
     expect(source.trim().split('\n')).toHaveLength(3);
   });
 
+  describe('paged notification history', () => {
+    type PageRequest = { limit: number; offset: number; only_snoozed?: boolean; signal?: AbortSignal };
+    const row = (index: number, snoozed = false) => ({
+      id: (snoozed ? 3000 : 2000) - index,
+      title: (snoozed ? 'Snoozed ' : 'Active ') + index,
+      message: 'Fixture notification', kind: 'reminder_due', severity: 'info',
+      created_at: new Date(Date.UTC(2026, 10, 29) - index * 1000).toISOString(),
+      dismissed_at: snoozed ? '2026-11-29T01:00:00Z' : null, read_at: null,
+    });
+    const history = (activeCount: number, snoozedCount = 0) => {
+      const active = Array.from({ length: activeCount }, (_, i) => row(i + 1));
+      const snoozed = Array.from({ length: snoozedCount }, (_, i) => row(i + 1, true));
+      const page = ({ limit, offset, only_snoozed }: PageRequest) => {
+        const source = only_snoozed ? snoozed : active;
+        const items = source.slice(offset, offset + limit).map(item => ({ ...item }));
+        const next = offset + items.length;
+        return { items, total: source.length, offset, limit, has_more: next < source.length,
+          next_offset: next < source.length ? next : null };
+      };
+      mocks.listNotifications.mockImplementation(async request => page(request));
+      return { active, snoozed, page };
+    };
+    const controls = (title: string) => within(screen.getByText(title, { selector: 'h2' }).closest('li')!);
+    // A full page has hundreds of row actions. Check the name on the target button.
+    const historyButton = (label: string | RegExp) => {
+      const button = screen.getByText(label, { selector: 'button' });
+      expect(button).toHaveAccessibleName(label);
+      return button;
+    };
+    const more = (snoozed = false) => historyButton(snoozed ? 'Load more snoozed notifications' : 'Load more notifications');
+    const showSnoozed = () => historyButton(/Show snoozed/);
+
+    it('reaches and acts on row 101 in each list with independent bounded requests', async () => {
+      const user = userEvent.setup();
+      history(101, 101);
+      render(<NotificationsPage />);
+      await screen.findByText('Active 1');
+      expect(screen.queryByText('Active 101')).toBeNull();
+      expect(mocks.listNotifications).toHaveBeenCalledTimes(2);
+      await user.click(more());
+      await user.click(controls('Active 101').getByRole('button', { name: 'Mark read' }));
+      expect(mocks.markNotificationsRead).toHaveBeenCalledWith([1899]);
+      expect(mocks.listNotifications).toHaveBeenCalledTimes(3);
+      await user.click(showSnoozed());
+      expect(screen.queryByText('Snoozed 101')).toBeNull();
+      await user.click(more(true));
+      await user.click(controls('Snoozed 101').getByRole('button', { name: 'Cancel snooze' }));
+      expect(mocks.cancelNotificationSnooze).toHaveBeenCalledWith(2899);
+      expect(mocks.listNotifications.mock.calls.map(([p]) => [p.only_snoozed ?? false, p.offset, p.limit])).toEqual([
+        [false, 0, 100], [true, 0, 100], [false, 100, 100], [true, 100, 100],
+      ]);
+    });
+
+    it.each([false, true])('keeps a failed page local to its list and accepts a keyboard retry (snoozed %s)', async snoozed => {
+      const user = userEvent.setup();
+      const { page } = history(101, 101);
+      let fail!: (error: Error) => void;
+      let attempts = 0;
+      mocks.listNotifications.mockImplementation((p: PageRequest) => {
+        if (Boolean(p.only_snoozed) === snoozed && p.offset === 100 && ++attempts === 1) {
+          return new Promise((_resolve, reject) => { fail = reject; });
+        }
+        return Promise.resolve(page(p));
+      });
+      render(<NotificationsPage />);
+      await screen.findByText('Active 1');
+      await user.click(showSnoozed());
+      await user.click(more(!snoozed));
+      expect(screen.getByText(snoozed ? 'Active 101' : 'Snoozed 101')).toBeInTheDocument();
+      more(snoozed).focus();
+      await user.keyboard('{Enter}');
+      const label = snoozed ? 'snoozed notifications' : 'notifications';
+      const pending = historyButton('Loading more ' + label + '…');
+      expect(pending).toHaveAttribute('aria-disabled', 'true');
+      await user.keyboard('{Enter}');
+      expect(attempts).toBe(1);
+      await act(async () => fail(new Error('Page temporarily unavailable')));
+      expect(screen.getByText(/Page temporarily unavailable/)).toBeInTheDocument();
+      expect(screen.getByText('Active 1')).toBeInTheDocument();
+      const retry = historyButton('Retry loading ' + label);
+      expect(retry).toHaveFocus();
+      await user.keyboard('{Enter}');
+      expect(await screen.findByText(snoozed ? 'Snoozed 101' : 'Active 101')).toBeInTheDocument();
+      expect(attempts).toBe(2);
+    });
+
+    it('retains expanded history through duplicate live events and an authoritative refresh', async () => {
+      const user = userEvent.setup();
+      const { active } = history(205);
+      const view = render(<NotificationsPage />);
+      await screen.findByText('Active 1');
+      await user.click(more());
+      expect(screen.getByText('Active 200')).toBeInTheDocument();
+      const fresh = row(0);
+      active.unshift(fresh);
+      const event = { event: 'notification', id: fresh.id, payload: { ...fresh, notification_id: fresh.id } };
+      mocks.lifecycle.events = [{ sequence: 1, event }, { sequence: 2, event }];
+      view.rerender(<NotificationsPage />);
+      expect(screen.getAllByText('Active 0')).toHaveLength(1);
+      expect(screen.getByText('Active 200')).toBeInTheDocument();
+      mocks.lifecycle.events.push({ sequence: 3, event: { event: 'notifications_coalesced' } });
+      mocks.lifecycle.events = [...mocks.lifecycle.events];
+      view.rerender(<NotificationsPage />);
+      await waitFor(() => expect(mocks.listNotifications.mock.calls.filter(([p]) => !p.only_snoozed && p.offset === 0)).toHaveLength(2));
+      await user.click(more());
+      expect(await screen.findByText('Active 205')).toBeInTheDocument();
+      expect(screen.getAllByText('Active 200')).toHaveLength(1);
+      expect(mocks.listNotifications.mock.calls.every(([p]) => p.limit <= 100)).toBe(true);
+    });
+
+    it('continues at the corrected offset after moving and removing loaded rows', async () => {
+      const user = userEvent.setup();
+      const { active, snoozed } = history(102, 101);
+      mocks.snoozeNotification.mockImplementation(async (id: number) => {
+        const [moved] = active.splice(active.findIndex(item => item.id === id), 1);
+        snoozed.unshift({ ...moved, dismissed_at: '2026-11-29T01:00:00Z' });
+        return { run_at: '2026-11-29T01:15:00Z' };
+      });
+      mocks.dismissNotification.mockImplementation(async (id: number) => {
+        active.splice(active.findIndex(item => item.id === id), 1);
+        return { dismissed: true };
+      });
+      render(<NotificationsPage />);
+      await screen.findByText('Active 1');
+      await user.click(controls('Active 1').getByRole('button', { name: 'Snooze 15m' }));
+      await user.click(controls('Active 2').getByRole('button', { name: 'Dismiss' }));
+      await user.click(more());
+      expect(screen.getByText('Active 101')).toBeInTheDocument();
+      expect(screen.getByText('Active 102')).toBeInTheDocument();
+      expect(screen.queryByText('Active 2')).toBeNull();
+      await user.click(showSnoozed());
+      await user.click(more(true));
+      expect(screen.getAllByText('Active 1')).toHaveLength(1);
+      expect(screen.getByText('Snoozed 101')).toBeInTheDocument();
+    });
+
+    it('rechecks an in-flight continuation when a dismissal shifts its offset', async () => {
+      const user = userEvent.setup();
+      const { active, page } = history(103);
+      let finish!: () => void;
+      mocks.listNotifications.mockImplementation((p: PageRequest) => {
+        if (!p.only_snoozed && p.offset === 100) {
+          return new Promise(resolve => { finish = () => resolve(page(p)); });
+        }
+        return Promise.resolve(page(p));
+      });
+      mocks.dismissNotification.mockImplementation(async (id: number) => {
+        active.splice(active.findIndex(item => item.id === id), 1);
+        return { dismissed: true };
+      });
+      render(<NotificationsPage />);
+      await screen.findByText('Active 1');
+      await user.click(more());
+      await user.click(controls('Active 1').getByRole('button', { name: 'Dismiss' }));
+      await act(async () => finish());
+      expect(await screen.findByText('Active 101')).toBeInTheDocument();
+      expect(screen.getAllByText('Active 103')).toHaveLength(1);
+      expect(screen.queryByText('Active 1')).toBeNull();
+      expect(mocks.listNotifications).toHaveBeenCalledWith(expect.objectContaining({ offset: 99, limit: 100 }));
+    });
+
+    it('repairs the loaded prefix if another device removes a row before the next page', async () => {
+      const user = userEvent.setup();
+      const { active } = history(102);
+      render(<NotificationsPage />);
+      await screen.findByText('Active 1');
+      active.shift();
+      await user.click(more());
+      expect(await screen.findByText('Active 101')).toBeInTheDocument();
+      expect(screen.getByText('Active 102')).toBeInTheDocument();
+      expect(screen.queryByText('Active 1')).toBeNull();
+      expect(mocks.listNotifications.mock.calls.every(([p]) => p.limit <= 100)).toBe(true);
+    });
+
+    it('keeps previously seen IDs through a burst without fetching the whole account', async () => {
+      const user = userEvent.setup();
+      const { active } = history(205);
+      render(<NotificationsPage />);
+      await screen.findByText('Active 1');
+      await user.click(more());
+      active.unshift(...Array.from({ length: 250 }, (_, index) => row(index - 250)));
+      const before = mocks.listNotifications.mock.calls.length;
+      await user.click(historyButton('Refresh'));
+      expect(await screen.findByText('Active -250')).toBeInTheDocument();
+      expect(screen.getAllByText('Active 200')).toHaveLength(1);
+      expect(mocks.listNotifications.mock.calls.slice(before).filter(([p]) => !p.only_snoozed)
+        .map(([p]) => [p.offset, p.limit])).toEqual([[0, 100], [100, 100]]);
+      await user.click(more());
+      expect(screen.getByText('Active -1')).toBeInTheDocument();
+      expect(screen.getAllByText('Active 1')).toHaveLength(1);
+      expect(screen.getAllByText('Active 200')).toHaveLength(1);
+    });
+
+    it('refreshes expanded active and snoozed rows after another client moves and cancels them', async () => {
+      const user = userEvent.setup();
+      const { active, snoozed } = history(101, 101);
+      render(<NotificationsPage />);
+      await screen.findByText('Active 1');
+      await user.click(more());
+      await user.click(showSnoozed());
+      await user.click(more(true));
+      const moved = active.pop()!;
+      snoozed.splice(1, 1);
+      snoozed.push({ ...moved, dismissed_at: '2026-11-29T01:00:00Z' });
+      await user.click(historyButton('Refresh'));
+      await waitFor(() => expect(controls('Active 101').getByRole('button', { name: 'Cancel snooze' })).toBeInTheDocument());
+      expect(screen.getAllByText('Active 101')).toHaveLength(1);
+      expect(screen.getByText('Snoozed 101')).toBeInTheDocument();
+      expect(screen.queryByText('Snoozed 2')).toBeNull();
+    });
+
+    it.each(['success', 'failure'])('discards an old account\'s pending next-page %s', async outcome => {
+      const user = userEvent.setup();
+      const { page } = history(101);
+      let finish!: () => void;
+      let signal!: AbortSignal;
+      mocks.listNotifications.mockImplementation((p: PageRequest) => {
+        if (p.offset === 0) return Promise.resolve(page(p));
+        signal = p.signal!;
+        return new Promise((resolve, reject) => {
+          finish = () => outcome === 'success' ? resolve(page(p)) : reject(new Error('Old account failed'));
+        });
+      });
+      const view = render(<NotificationsPage />);
+      await screen.findByText('Active 1');
+      await user.click(more());
+      mocks.lifecycle.scopeKey = 'notifications:server-a:user-b';
+      mocks.listNotifications.mockImplementation(async (p: PageRequest) => ({
+        items: p.only_snoozed ? [] : [{ ...row(0), title: 'Replacement account' }], total: p.only_snoozed ? 0 : 1,
+      }));
+      view.rerender(<NotificationsPage />);
+      await screen.findByText('Replacement account');
+      expect(signal.aborted).toBe(true);
+      await act(async () => finish());
+      expect(screen.queryByText('Old account failed')).toBeNull();
+      expect(screen.queryByText('Active 101')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Retry loading notifications' })).toBeNull();
+    });
+  });
+
   it('renders unread count and marks notification read', async () => {
     const user = userEvent.setup();
 
@@ -144,6 +391,84 @@ describe('NotificationsPage', () => {
       expect(mocks.markNotificationsRead).toHaveBeenCalledWith([101]);
     });
     expect(screen.getByText('Unread: 1')).toBeInTheDocument();
+  });
+
+  it.each(['Mark read', 'Dismiss', 'Snooze 15m'])('reconciles the shared unread count after %s', async (action) => {
+    render(<NotificationsPage />);
+    await userEvent.click(await screen.findByRole('button', { name: action }));
+    expect(mocks.refreshUnreadCount).toHaveBeenCalledOnce();
+    expect(mocks.refreshUnreadCount).toHaveBeenCalledWith(true);
+  });
+
+  it('refreshes both the list and the shared unread count on demand', async () => {
+    render(<NotificationsPage />);
+    await screen.findByText('Job failed');
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(mocks.refreshUnreadCount).toHaveBeenCalledOnce();
+    expect(mocks.listNotifications).toHaveBeenCalledTimes(4);
+  });
+
+  it('reconciles without a decrement when the server already marked the item read', async () => {
+    mocks.markNotificationsRead.mockResolvedValue({ updated: 0 });
+    render(<NotificationsPage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Mark read' }));
+    expect(mocks.refreshUnreadCount).toHaveBeenCalledWith(false);
+    expect(screen.getByText('Unread: 2')).toBeInTheDocument();
+  });
+
+  it('drops a completed mutation when its account changed before the page rerendered', async () => {
+    let resolve!: (result: { updated: number }) => void;
+    let current = true;
+    mocks.captureAuthority.mockImplementation(() => () => current);
+    mocks.markNotificationsRead.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    render(<NotificationsPage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Mark read' }));
+    current = false;
+    await act(async () => resolve({ updated: 1 }));
+    expect(mocks.refreshUnreadCount).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Mark read' })).toBeVisible();
+  });
+
+  describe.each(['live', 'fetched'] as const)('%s notification destinations', (delivery) => {
+    async function deliver(fields: Record<string, unknown>) {
+      const row = { id: 203, title: 'Reminder ready', message: 'Open the matching resource', ...fields };
+      mocks.listNotifications.mockImplementation(async ({ only_snoozed }) => {
+        const items = delivery === 'fetched' && !only_snoozed ? [row] : [];
+        return { items, total: items.length };
+      });
+      const view = render(<NotificationsPage />);
+      await waitFor(() => expect(mocks.listNotifications).toHaveBeenCalledTimes(2));
+      if (delivery === 'live') {
+        await screen.findByText('No notifications yet.');
+        mocks.lifecycle.events = [{
+          sequence: 1, event: { event: 'notification', payload: { ...row, notification_id: row.id } },
+        }];
+        view.rerender(<NotificationsPage />);
+      }
+      const title = await screen.findByRole('heading', { name: row.title });
+      return within(title.closest('li')!);
+    }
+
+    it.each([
+      ['note', undefined, '/notes'],
+      ['document', undefined, '/notes'],
+      ['watchlist', undefined, '/watchlists'],
+      ['note', '/notes?id=77#entry', '/notes?id=77#entry'],
+    ])('acknowledges %s with URL %s and opens %s before a refresh', async (type, url, expected) => {
+      const row = await deliver({ link_type: type, link_id: '77', link_url: url });
+      await userEvent.click(row.getByRole('button', { name: 'View' }));
+      expect(mocks.markNotificationsRead).toHaveBeenCalledWith([203]);
+      expect(mocks.push).toHaveBeenCalledWith(expected);
+      expect(mocks.listNotifications).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([{}, { link_type: 'unknown' }, { link_url: 'https://other.example.test/notes' }])(
+      'omits View when there is no supported local destination', async (fields) => {
+        const row = await deliver(fields);
+        expect(row.queryByRole('button', { name: 'View' })).toBeNull();
+        expect(mocks.push).not.toHaveBeenCalled();
+      }
+    );
   });
 
   it('updates the inbox from provider-owned stream events without showing a duplicate toast', async () => {
@@ -332,6 +657,7 @@ describe('NotificationsPage', () => {
     await waitFor(() => expect(mocks.reportMutationError).toHaveBeenCalledWith(failure));
     expect(mocks.markNotificationsRead).toHaveBeenCalledTimes(1);
     expect(mocks.reportMutationError).toHaveBeenCalledTimes(1);
+    expect(mocks.refreshUnreadCount).not.toHaveBeenCalled();
   });
 
   it('retries a transient mutation only after one explicit user action', async () => {
@@ -738,6 +1064,81 @@ describe('NotificationsPage', () => {
     await waitFor(() => {
       expect(jobCompletedToggle).not.toBeDisabled();
       expect(jobCompletedToggle).not.toBeChecked();
+    });
+  });
+
+  describe('new sign-in alerts', () => {
+    const signIn = {
+      id: 201,
+      kind: 'new_sign_in',
+      title: 'New sign-in to your account',
+      message: 'Chrome on macOS signed in.',
+      severity: 'warning',
+      created_at: '2026-11-25T14:00:00+00:00',
+      read_at: null,
+      dismissed_at: null,
+      link_url: '/settings/sessions',
+    };
+    const protectedError = { status: 403, errorCode: 'new_sign_in_protected', message: 'protected' };
+    const useSignIn = () =>
+      mocks.listNotifications.mockImplementation(({ only_snoozed }: { only_snoozed?: boolean } = {}) =>
+        Promise.resolve({ items: only_snoozed ? [] : [signIn], total: 1 })
+      );
+
+    it('a refused_ids response leaves the alert unread and the unread count unchanged', async () => {
+      const user = userEvent.setup();
+      useSignIn();
+      mocks.markNotificationsRead.mockResolvedValue({ updated: 0, refused_ids: [201] });
+      render(<NotificationsPage />);
+      await user.click(await screen.findByRole('button', { name: 'Mark read' }));
+      await waitFor(() => expect(mocks.markNotificationsRead).toHaveBeenCalledWith([201]));
+      expect(screen.getByText('Unread: 2')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Mark read' })).toBeInTheDocument();
+    });
+
+    it('a 403 new_sign_in_protected shows the explanation toast, leaves the item unread, does not call reportMutationError, and View still navigates', async () => {
+      const user = userEvent.setup();
+      useSignIn();
+      mocks.markNotificationsRead.mockRejectedValue(protectedError);
+      render(<NotificationsPage />);
+      await user.click(await screen.findByRole('button', { name: 'View' }));
+      await waitFor(() => expect(mocks.push).toHaveBeenCalledWith('/settings/sessions'));
+      expect(mocks.showToast).toHaveBeenCalledWith(
+        expect.objectContaining({ variant: 'warning', description: expect.stringContaining('24 hours') })
+      );
+      expect(mocks.reportMutationError).not.toHaveBeenCalled();
+      expect(screen.getByText('Unread: 2')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Mark read' })).toBeInTheDocument();
+      expect(screen.queryByText(/Failed to mark/)).toBeNull();
+    });
+
+    it('Dismiss answered 403 new_sign_in_protected does not call reportMutationError', async () => {
+      const user = userEvent.setup();
+      useSignIn();
+      mocks.dismissNotification.mockRejectedValue(protectedError);
+      render(<NotificationsPage />);
+      await user.click(await screen.findByRole('button', { name: 'Dismiss' }));
+      await waitFor(() => expect(mocks.showToast).toHaveBeenCalledWith(expect.objectContaining({ variant: 'warning' })));
+      expect(mocks.reportMutationError).not.toHaveBeenCalled();
+      expect(screen.getByText('New sign-in to your account')).toBeInTheDocument();
+      expect(screen.queryByText(/Failed to dismiss/)).toBeNull();
+    });
+
+    it('an ordinary mark-read failure still calls reportMutationError', async () => {
+      const user = userEvent.setup();
+      useSignIn();
+      const failure = Object.assign(new Error('offline'), { status: 503 });
+      mocks.markNotificationsRead.mockRejectedValue(failure);
+      render(<NotificationsPage />);
+      await user.click(await screen.findByRole('button', { name: 'Mark read' }));
+      await waitFor(() => expect(mocks.reportMutationError).toHaveBeenCalledWith(failure));
+    });
+
+    it('no Snooze button on a new_sign_in item', async () => {
+      useSignIn();
+      render(<NotificationsPage />);
+      await screen.findByText('New sign-in to your account');
+      expect(screen.queryByRole('button', { name: /Snooze/ })).toBeNull();
     });
   });
 });

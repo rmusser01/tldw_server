@@ -19,6 +19,7 @@ import pytest
 
 import tldw_Server_API.app.core.http_client as http_client_module
 from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as wsa
+from tldw_Server_API.app.core.Web_Scraping.search_providers import google
 
 # Documented Google Custom Search JSON API query parameters.
 GOOGLE_CSE_ALLOWED_PARAMS = {
@@ -53,8 +54,9 @@ def captured_google_params(monkeypatch):
         captured.update(params)
         return {"items": [{"title": "t", "link": "https://example.com", "snippet": "s"}]}
 
-    monkeypatch.setattr(wsa, "get_loaded_config", lambda: _config_with_google())
-    monkeypatch.setattr(wsa, "_enforce_provider_outbound_policy", lambda *a, **k: None)
+    monkeypatch.setattr(wsa, "get_loaded_config", _config_with_google)
+    monkeypatch.setattr(google, "get_loaded_config", _config_with_google)
+    monkeypatch.setattr(google, "_enforce_provider_outbound_policy", lambda *a, **k: None)
     monkeypatch.setattr(http_client_module, "fetch_json", _fake_fetch_json)
     return captured
 

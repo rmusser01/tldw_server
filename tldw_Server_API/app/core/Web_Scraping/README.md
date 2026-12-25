@@ -56,12 +56,38 @@ The canonical article path is `orchestration.scrape_article`: immutable plan,
 primary target admission, optional Phase 3 preflight, bounded HTTP or guarded
 browser acquisition, fresh checks for later destinations, bounded extraction
 offload, and the compatibility dictionary result. Enhanced crawl/job behavior
-remains in `enhanced_web_scraping.py`; provider workflows remain in
-`WebSearch_APIs.py`.
+remains separate from this single-page path.
 
 Preflight is advisory and fail-open for extraction. Primary policy admission is
 blocking and happens before analyzer or acquisition network work. Explicit route
 and configuration choices override analyzer advice. Cancellation propagates.
+
+### Web Search Ownership
+
+`WebSearch_APIs.py` remains the compatibility import path for existing callers.
+It re-exports the existing callables from their implementation modules:
+
+- `search/registry.py` re-exports the canonical backend search-engine capability
+  catalog, aliases, and per-surface allowlists from
+  `core/Utils/search_registry.py` (kept in foundation `core.Utils` so `Utils.py`
+  and higher layers share one source without upward dependencies).
+- `search/dispatch.py` owns provider selection, result normalization, per-query
+  limits, and the existing provider stubs. `perform_websearch` returns normalized
+  results; `process_web_search_results` takes provider-shaped input.
+- `search/workflow.py` owns subquery and discussion search, relevance and
+  selection, and aggregation.
+- `search_providers/` owns the provider requests and their matching parsers.
+- `search_support.py` owns shared search configuration, outbound policy helpers,
+  and log redaction used by the search layers.
+
+Raw search is discovery only. When relevance selects a result for page capture,
+the workflow calls `orchestration.scrape_article`. Article orchestration owns
+target admission and optional preflight; search does not run the analyzer
+separately or expose its metadata in search responses. Failed, denied, or empty
+captures keep the existing snippet fallback, while task cancellation propagates.
+Result URLs receive their own ordinary policy checks and do not inherit the
+server-configured Searx authority described in
+[ADR-090](../../../../Docs/ADR/090-configured-searx-egress-policy.md).
 
 ## Configuration
 
@@ -145,19 +171,33 @@ bookmark, source-file, ingestion, batching, progress, and queue/job behavior
 that has not moved. `scrape_article_async(context, ...)` remains crawl-bound and
 is not the canonical single-page facade.
 
-Phase 5 will move crawl discovery, sitemap processing, recursive traversal,
-budgets, cancellation, progress, and job state into `crawl` and `jobs` packages.
+The `crawl` and `jobs` packages own recursive traversal and process-local job
+state as described in
+[ADR-105](../../../../Docs/ADR/105-web-scraping-crawl-and-process-local-job-ownership.md).
 The enhanced scraper remains separate until its retry, job, and extraction
-semantics have their own migration design. Phase 6 WebSearch migration is
-deferred and will move WebSearch workflows, provider adapters, and provider
-result parsers. Phase 7 compatibility-wrapper and proven dead-code removal is
+semantics have their own migration design. The parallel legacy `WebSearch`
+package is unchanged. Phase 7 compatibility-wrapper and proven dead-code removal is
 also deferred until inventory-backed migration and deprecation gates are met.
+
+### Recursive crawl links
+
+Enhanced FIFO and best-first crawls retain the first resolved URL for requests and
+article provenance. Frontier keys ignore fragments, default HTTP(S) ports, host
+case and recognized tracking parameters. They retain query order, repeated keys,
+path parameters and slash distinctions. Collection and media deduplication still
+use the separate legacy URL normalizer.
+
+The content filter and scorer inspect only the final path segment. A dotted
+directory such as `/api/v1.2/` does not give `/api/v1.2/guide` an extension.
+A single leading dot is part of the filename. A further suffix such as
+`.pdf` still identifies a document.
 
 ## Extension Points
 
 For a web-search provider, add its `[Search-Engines]` loader entries when needed,
-implement `search_web_<provider>` and `parse_<provider>_results`, and register it
-in provider dispatch, result processing, and `SUPPORTED_WEBSEARCH_ENGINES`.
+implement `search_web_<provider>` and `parse_<provider>_results` in
+`search_providers/`, register the engine in `core/Utils/search_registry.py`
+(re-exported via `search/registry.py`), and update `search/dispatch.py`.
 Immediately before every provider request, call
 `_enforce_provider_outbound_policy(url, source="websearch_<provider>")`; provider
 APIs use the shared raw-egress decision with `respect_robots=False`. Add focused

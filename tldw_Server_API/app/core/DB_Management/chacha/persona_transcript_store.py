@@ -174,7 +174,7 @@ class PersonaTranscriptStore:
         return result
 
     def _query(self, conn: Any, sql: str, params: tuple[Any, ...]) -> Any:
-        query, values = self.db._prepare_backend_statement(sql, params)
+        query, values = self.db.ctx.prepare_statement(sql, params)
         return conn.execute(query, values or ())
 
     def get_persona_transcript(self, session_id: str, *, user_id: str, renew: bool = False) -> dict[str, Any] | None:
@@ -339,10 +339,11 @@ class PersonaTranscriptStore:
             retained = self._query(
                 conn,
                 "SELECT session_id,persona_id,revision FROM persona_session_transcripts "
-                "WHERE user_id=? AND turn_count>0 ORDER BY last_activity DESC,session_id DESC",
-                (user_id,),
+                "WHERE user_id=? AND turn_count>0 AND session_id<>? ORDER BY last_activity DESC,session_id DESC",
+                (user_id, session_id),
             ).fetchall()
-            for old in retained[MAX_SESSIONS:]:
+            # The session just written always stays, even if another one has the same timestamp.
+            for old in retained[MAX_SESSIONS - 1 :]:
                 self._query(
                     conn,
                     "UPDATE persona_session_transcripts SET turns_json='[]',turn_count=0,revision=revision+1 "

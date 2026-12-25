@@ -127,8 +127,39 @@ const computeUserStats = (users: User[]) => ({
 });
 
 export default function DashboardPage() {
+  const { selectedOrg, loading: scopeLoading } = useOrgContext();
+  const [autoRefreshEnabled, setAutoRefreshEnabled] = useState(true);
+  const [activityRange, setActivityRange] = useState<DashboardActivityRange>(DEFAULT_ACTIVITY_RANGE);
+  return (
+    <PermissionGuard variant="route" requireAuth role="admin">
+      <ResponsiveLayout>
+        {scopeLoading ? (
+          <p role="status" className="p-4 lg:p-8">Loading dashboard…</p>
+        ) : (
+          <OrganizationDashboard
+            key={selectedOrg?.id ?? 'all'}
+            orgId={selectedOrg?.id}
+            autoRefreshEnabled={autoRefreshEnabled}
+            onToggleAutoRefresh={() => setAutoRefreshEnabled((enabled) => !enabled)}
+            activityRange={activityRange}
+            setActivityRange={setActivityRange}
+          />
+        )}
+      </ResponsiveLayout>
+    </PermissionGuard>
+  );
+}
+
+function OrganizationDashboard({
+  orgId, autoRefreshEnabled, onToggleAutoRefresh, activityRange, setActivityRange,
+}: {
+  orgId?: number;
+  autoRefreshEnabled: boolean;
+  onToggleAutoRefresh: () => void;
+  activityRange: DashboardActivityRange;
+  setActivityRange: (range: DashboardActivityRange) => void;
+}) {
   const router = useRouter();
-  const { selectedOrg } = useOrgContext();
   const { success, warning, error: showError } = useToast();
   const [stats, setStats] = useState<DashboardUIStats>({
     users: 0,
@@ -164,7 +195,7 @@ export default function DashboardPage() {
   const [uptimeSummary, setUptimeSummary] = useState<DashboardUptimeSummary>(
     DEFAULT_DASHBOARD_UPTIME_SUMMARY
   );
-  const [activityRange, setActivityRange] = useState<DashboardActivityRange>(DEFAULT_ACTIVITY_RANGE);
+  const [activityWarnings, setActivityWarnings] = useState<string[]>([]);
   const [activityData, setActivityData] = useState<DashboardActivityPoint[]>(
     resolveDashboardActivityPoints(
       { status: 'rejected', reason: new Error('initial') },
@@ -190,10 +221,9 @@ export default function DashboardPage() {
   const [orgError, setOrgError] = useState('');
   const [creatingOrg, setCreatingOrg] = useState(false);
   const [loading, setLoading] = useState(true);
-  const loadingRef = useRef(false);
+  const loadingRef = useRef<{ range: DashboardActivityRange } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [lastRefreshed, setLastRefreshed] = useState<Date | null>(null);
-  const [autoRefreshEnabled, setAutoRefreshEnabled] = useState(true);
   const [securityHealth, setSecurityHealth] = useState<SecurityHealthData | null>(null);
   const [securityHealthError, setSecurityHealthError] = useState('');
   const [realtimeStats, setRealtimeStats] = useState<RealtimeStats | null>(null);
@@ -204,30 +234,31 @@ export default function DashboardPage() {
   } | null>(null);
 
   const loadDashboardData = useCallback(async () => {
-    if (loadingRef.current) {
+    if (loadingRef.current?.range === activityRange) {
       return;
     }
 
     const confirmedDuringLoad = new Set<string>();
+    const load = { range: activityRange };
     try {
-      loadingRef.current = true;
+      loadingRef.current = load;
       confirmedDuringLoadRef.current = confirmedDuringLoad;
       setLoading(true);
       setError(null);
       setSecurityHealthError('');
 
-      const orgParams = selectedOrg ? { org_id: String(selectedOrg.id) } : undefined;
+      const orgParams = orgId === undefined ? undefined : { org_id: String(orgId) };
       const auditParams: Record<string, string> = {
         limit: '10',
-        ...(selectedOrg ? { org_id: String(selectedOrg.id) } : {}),
+        ...orgParams,
       };
       const usageDailyParams: Record<string, string> = {
         limit: '200',
-        ...(selectedOrg ? { org_id: String(selectedOrg.id) } : {}),
+        ...orgParams,
       };
       const llmUsageSummaryParams: Record<string, string> = {
         group_by: 'day',
-        ...(selectedOrg ? { org_id: String(selectedOrg.id) } : {}),
+        ...orgParams,
       };
       const activityQuery = getDashboardActivityQuery(activityRange);
 
@@ -280,6 +311,7 @@ export default function DashboardPage() {
         api.getRealtimeStats(),
       ]);
 
+      if (loadingRef.current !== load) return;
       const users = processUsers(usersResult);
       const orgs = processOrganizations(orgsResult);
       setOrganizations(orgs);
@@ -297,6 +329,9 @@ export default function DashboardPage() {
       }
 
       setActivityData(resolveDashboardActivityPoints(activityResult, activityRange));
+      setActivityWarnings(activityResult.status === 'fulfilled'
+        ? activityResult.value?.warnings ?? []
+        : ['request_metrics_unavailable', 'user_metrics_unavailable']);
       setRegistrationCodes(processRegistrationCodes(registrationCodesResult));
 
       const operationalKpiModel = buildDashboardOperationalKpis({
@@ -397,9 +432,9 @@ export default function DashboardPage() {
       setStats(nextStats);
 
       if (isBillingEnabled()) {
-        setBillingStats(
-          await fetchDashboardBillingStats(() => api.getSubscriptions())
-        );
+        const billing = await fetchDashboardBillingStats(() => api.getSubscriptions());
+        if (loadingRef.current !== load) return;
+        setBillingStats(billing);
       } else {
         setBillingStats(null);
       }
@@ -465,20 +500,24 @@ export default function DashboardPage() {
         setError(`Some dashboard data failed to load: ${failedLabels.join(', ')}`);
       }
     } catch (err: unknown) {
+      if (loadingRef.current !== load) return;
       logger.error('Failed to load dashboard data', { component: 'DashboardPage', error: err instanceof Error ? err.message : String(err) });
       setError('Failed to load dashboard statistics');
       setOperationalKpis(DEFAULT_DASHBOARD_OPERATIONAL_KPIS);
       setUptimeSummary(DEFAULT_DASHBOARD_UPTIME_SUMMARY);
     } finally {
-      loadingRef.current = false;
-      confirmedDuringLoadRef.current = null;
-      setLoading(false);
-      setLastRefreshed(new Date());
+      if (loadingRef.current === load) {
+        loadingRef.current = null;
+        confirmedDuringLoadRef.current = null;
+        setLoading(false);
+        setLastRefreshed(new Date());
+      }
     }
-  }, [activityRange, selectedOrg]);
+  }, [activityRange, orgId]);
 
   useEffect(() => {
     void loadDashboardData();
+    return () => { loadingRef.current = null; };
   }, [loadDashboardData]);
 
   // Auto-refresh: 60-second interval, paused when tab is not visible
@@ -676,335 +715,336 @@ export default function DashboardPage() {
   const recentOrganizations = organizations.slice(0, 3);
   const handleActivityRangeChange = (nextRange: DashboardActivityRange) => {
     if (nextRange === activityRange) return;
+    setLoading(true);
+    setActivityData([]);
+    setActivityWarnings([]);
+    setActivityOverlayRows([]);
     setActivityRange(nextRange);
   };
 
   return (
-    <PermissionGuard variant="route" requireAuth role="admin">
-      <ResponsiveLayout>
-        <div className="p-4 lg:p-8">
-          <p
-            className="sr-only"
-            role="status"
-            aria-live="polite"
-            aria-atomic="true"
-            data-testid="dashboard-alert-count-live"
-          >
-            {alerts.length} open alert{alerts.length !== 1 ? 's' : ''} on the dashboard.
-          </p>
-          <DashboardHeader
-            serverStatusLabel={serverStatusLabel}
-            serverStatusDotClass={serverStatusDotClass}
-            checkedAtLabel={checkedAtLabel}
-            uptimePercent={uptimeSummary.uptimePercent}
-            lastIncidentAt={uptimeSummary.lastIncidentAt}
-            uptimeWindowDays={uptimeSummary.windowDays}
-            loading={loading}
-            onRefresh={loadDashboardData}
-            lastRefreshed={lastRefreshed}
-            autoRefreshEnabled={autoRefreshEnabled}
-            onAutoRefreshToggle={() => setAutoRefreshEnabled((prev) => !prev)}
-          />
+    <div className="p-4 lg:p-8">
+      <p
+        className="sr-only"
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        data-testid="dashboard-alert-count-live"
+      >
+        {alerts.length} open alert{alerts.length !== 1 ? 's' : ''} on the dashboard.
+      </p>
+      <DashboardHeader
+        serverStatusLabel={serverStatusLabel}
+        serverStatusDotClass={serverStatusDotClass}
+        checkedAtLabel={checkedAtLabel}
+        uptimePercent={uptimeSummary.uptimePercent}
+        lastIncidentAt={uptimeSummary.lastIncidentAt}
+        uptimeWindowDays={uptimeSummary.windowDays}
+        loading={loading}
+        onRefresh={loadDashboardData}
+        lastRefreshed={lastRefreshed}
+        autoRefreshEnabled={autoRefreshEnabled}
+        onAutoRefreshToggle={onToggleAutoRefresh}
+      />
 
-          {error && (
-            <Alert variant="destructive" className="mb-6">
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
+      {error && (
+        <Alert variant="destructive" className="mb-6">
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
+
+      <AlertsBanner
+        alerts={alerts}
+        acknowledging={acknowledgingAlerts}
+        onAcknowledgeAll={handleAcknowledgeAlerts}
+      />
+
+      <StatsGrid
+        loading={loading}
+        stats={stats}
+        storagePercentage={storagePercentage}
+        operationalKpis={operationalKpis}
+        realtimeStats={realtimeStats}
+        cacheHitRatePct={systemHealth.cache.cacheHitRatePct}
+      />
+
+      {isBillingEnabled() && billingStats && (
+        <div className="mb-8 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <Card>
+            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+              <CardTitle className="text-sm font-medium">Active Subscriptions</CardTitle>
+              <CreditCard className="h-4 w-4 text-muted-foreground" />
+            </CardHeader>
+            <CardContent>
+              <div className="text-2xl font-bold">{billingStats.active_subscriptions}</div>
+              <p className="text-xs text-muted-foreground">
+                {Object.entries(billingStats.plan_distribution).map(
+                  ([tier, count]) => `${count} ${tier}`
+                ).join(', ') || 'No subscriptions'}
+              </p>
+            </CardContent>
+          </Card>
+          {billingStats.past_due_count > 0 && (
+            <Card className="border-red-200 dark:border-red-800">
+              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                <CardTitle className="text-sm font-medium text-red-600">Past Due</CardTitle>
+                <CreditCard className="h-4 w-4 text-red-600" />
+              </CardHeader>
+              <CardContent>
+                <div className="text-2xl font-bold text-red-600">{billingStats.past_due_count}</div>
+                <p className="text-xs text-muted-foreground">subscriptions need attention</p>
+              </CardContent>
+            </Card>
           )}
-
-          <AlertsBanner
-            alerts={alerts}
-            acknowledging={acknowledgingAlerts}
-            onAcknowledgeAll={handleAcknowledgeAlerts}
-          />
-
-          <StatsGrid
-            loading={loading}
-            stats={stats}
-            storagePercentage={storagePercentage}
-            operationalKpis={operationalKpis}
-            realtimeStats={realtimeStats}
-            cacheHitRatePct={systemHealth.cache.cacheHitRatePct}
-          />
-
-          {isBillingEnabled() && billingStats && (
-            <div className="mb-8 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-              <Card>
-                <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-                  <CardTitle className="text-sm font-medium">Active Subscriptions</CardTitle>
-                  <CreditCard className="h-4 w-4 text-muted-foreground" />
-                </CardHeader>
-                <CardContent>
-                  <div className="text-2xl font-bold">{billingStats.active_subscriptions}</div>
-                  <p className="text-xs text-muted-foreground">
-                    {Object.entries(billingStats.plan_distribution).map(
-                      ([tier, count]) => `${count} ${tier}`
-                    ).join(', ') || 'No subscriptions'}
-                  </p>
-                </CardContent>
-              </Card>
-              {billingStats.past_due_count > 0 && (
-                <Card className="border-red-200 dark:border-red-800">
-                  <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-                    <CardTitle className="text-sm font-medium text-red-600">Past Due</CardTitle>
-                    <CreditCard className="h-4 w-4 text-red-600" />
-                  </CardHeader>
-                  <CardContent>
-                    <div className="text-2xl font-bold text-red-600">{billingStats.past_due_count}</div>
-                    <p className="text-xs text-muted-foreground">subscriptions need attention</p>
-                  </CardContent>
-                </Card>
-              )}
-            </div>
-          )}
-
-          <ActivitySection
-            activityChartData={activityChartData}
-            systemHealth={systemHealth}
-            activityRange={activityRange}
-            onActivityRangeChange={handleActivityRangeChange}
-            loading={loading}
-          />
-
-          <div className="grid gap-6 lg:grid-cols-2">
-            <RecentActivityCard
-              loading={loading}
-              recentActivity={recentActivity}
-              formatTimeAgo={formatTimeAgo}
-            />
-            <QuickActionsCard />
-          </div>
-
-            <div className="mt-8 grid gap-6 lg:grid-cols-3">
-              <Card>
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2">
-                    <UserPlus className="h-5 w-5" />
-                    User Registration
-                  </CardTitle>
-                  <CardDescription>Onboard new users</CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <p className="text-sm text-muted-foreground">Active codes</p>
-                      <p className="text-2xl font-bold">{activeRegistrationCount}</p>
-                    </div>
-                    <CreateUserDialog
-                      open={showCreateUserDialog}
-                      onOpenChange={handleCreateUserDialogOpenChange}
-                      error={createUserError}
-                      form={createUserForm}
-                      setForm={setCreateUserForm}
-                      creating={creatingUser}
-                      onSubmit={handleCreateUserSubmit}
-                    />
-                  </div>
-
-                  <div className="mt-4 flex flex-wrap gap-2">
-                    <Link href="/users/registration">
-                      <Button variant="outline" size="sm">
-                        <KeyRound className="mr-2 h-4 w-4" />
-                        Manage Registration Codes
-                      </Button>
-                    </Link>
-                    <Link href="/users">
-                      <Button variant="ghost" size="sm">Manage users</Button>
-                    </Link>
-                    <Link href="/roles">
-                      <Button variant="ghost" size="sm">Roles & access</Button>
-                    </Link>
-                  </div>
-                </CardContent>
-              </Card>
-
-              <Card>
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2">
-                    <Building2 className="h-5 w-5" />
-                    Organization Management
-                  </CardTitle>
-                  <CardDescription>Create, invite, and manage orgs</CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <p className="text-sm text-muted-foreground">Organizations</p>
-                      <p className="text-2xl font-bold">{stats.organizations}</p>
-                    </div>
-                    <CreateOrganizationDialog
-                      open={showOrgDialog}
-                      onOpenChange={handleOrgDialogOpenChange}
-                      error={orgError}
-                      form={orgForm}
-                      onNameChange={handleOrgNameChange}
-                      onSlugChange={handleOrgSlugChange}
-                      creating={creatingOrg}
-                      onSubmit={handleOrgSubmit}
-                    />
-                  </div>
-
-                  <div className="mt-4 space-y-3">
-                    {recentOrganizations.length === 0 ? (
-                      <p className="text-sm text-muted-foreground">No organizations created yet.</p>
-                    ) : (
-                      recentOrganizations.map((org) => (
-                        <div key={org.id} className="flex items-center justify-between rounded-lg border p-3">
-                          <div>
-                            <p className="text-sm font-medium">{org.name}</p>
-                            <p className="text-xs text-muted-foreground">{org.slug}</p>
-                          </div>
-                          <Link href={`/organizations/${org.id}`}>
-                            <Button variant="ghost" size="sm">
-                              Manage
-                            </Button>
-                          </Link>
-                        </div>
-                      ))
-                    )}
-                  </div>
-
-                  <div className="mt-4 flex flex-wrap gap-2">
-                    <Link href="/organizations">
-                      <Button variant="outline" size="sm">Manage orgs</Button>
-                    </Link>
-                    <Link href="/teams">
-                      <Button variant="ghost" size="sm">Teams & invites</Button>
-                    </Link>
-                  </div>
-                </CardContent>
-              </Card>
-
-              <Card>
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2">
-                    <Settings className="h-5 w-5" />
-                    Server & Governance
-                  </CardTitle>
-                  <CardDescription>Configuration, providers, and monitoring controls</CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm text-muted-foreground">LLM providers</span>
-                      <Badge variant="secondary">
-                        {stats.enabledProviders}/{stats.providers} enabled
-                      </Badge>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm text-muted-foreground">Active users</span>
-                      <Badge variant="secondary">{stats.activeUsers}</Badge>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm text-muted-foreground">Open alerts</span>
-                      <Badge variant={alerts.length > 0 ? 'destructive' : 'secondary'}>
-                        {alerts.length}
-                      </Badge>
-                    </div>
-                  </div>
-
-                  <div className="mt-4 grid gap-2 sm:grid-cols-2">
-                    <Link href="/config">
-                      <Button variant="outline" size="sm" className="w-full">
-                        Server settings
-                      </Button>
-                    </Link>
-                    <Link href="/providers">
-                      <Button variant="outline" size="sm" className="w-full">
-                        Provider keys
-                      </Button>
-                    </Link>
-                    <Link href="/monitoring">
-                      <Button variant="ghost" size="sm" className="w-full">
-                        Monitoring
-                      </Button>
-                    </Link>
-                    <Link href="/audit">
-                      <Button variant="ghost" size="sm" className="w-full">
-                        Audit logs
-                      </Button>
-                    </Link>
-                  </div>
-                </CardContent>
-              </Card>
-            </div>
-
-            {/* Security Health Card */}
-            <div className="mt-6">
-              <Card>
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2">
-                    <ShieldAlert className="h-5 w-5" />
-                    Security Overview
-                  </CardTitle>
-                  <CardDescription>Security posture and recent activity</CardDescription>
-                </CardHeader>
-                <CardContent>
-                  {securityHealthError && (
-                    <Alert className="mb-4">
-                      <AlertDescription>{securityHealthError}</AlertDescription>
-                    </Alert>
-                  )}
-                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
-                    <div className="space-y-1">
-                      <p className="text-xs text-muted-foreground">Risk Score</p>
-                      <div className="flex items-center gap-2">
-                        <span className={`text-2xl font-bold ${
-                          !hasSecurityHealth
-                            ? 'text-muted-foreground'
-                            : ((securityHealth?.risk_score ?? 0) >= 70 ? 'text-red-500' :
-                              (securityHealth?.risk_score ?? 0) >= 40 ? 'text-yellow-500' :
-                              'text-green-500')
-                        }`}>
-                          {hasSecurityHealth ? securityHealth.risk_score : '—'}
-                        </span>
-                        {hasSecurityHealth && <span className="text-xs text-muted-foreground">/ 100</span>}
-                      </div>
-                    </div>
-                    <div className="space-y-1">
-                      <p className="text-xs text-muted-foreground">Security Events (24h)</p>
-                      <p className={`text-2xl font-bold ${!hasSecurityHealth ? 'text-muted-foreground' : ''}`}>
-                        {hasSecurityHealth ? securityHealth.recent_security_events : '—'}
-                      </p>
-                    </div>
-                    <div className="space-y-1">
-                      <p className="text-xs text-muted-foreground">Failed Logins (24h)</p>
-                      <p className={`text-2xl font-bold ${
-                        !hasSecurityHealth ? 'text-muted-foreground' :
-                        (securityHealth?.failed_logins_24h ?? 0) > 10 ? 'text-red-500' : ''
-                      }`}>
-                        {hasSecurityHealth ? securityHealth.failed_logins_24h : '—'}
-                      </p>
-                    </div>
-                    <div className="space-y-1">
-                      <p className="text-xs text-muted-foreground">Suspicious Activity</p>
-                      <p className={`text-2xl font-bold ${
-                        !hasSecurityHealth ? 'text-muted-foreground' :
-                        (securityHealth?.suspicious_activity ?? 0) > 0 ? 'text-yellow-500' : ''
-                      }`}>
-                        {hasSecurityHealth ? securityHealth.suspicious_activity : '—'}
-                      </p>
-                    </div>
-                    <div className="space-y-1">
-                      <p className="text-xs text-muted-foreground">MFA Adoption</p>
-                      <p className={`text-2xl font-bold ${!hasSecurityHealth ? 'text-muted-foreground' : ''}`}>
-                        {hasSecurityHealth ? `${securityHealth.mfa_adoption_rate}%` : '—'}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="mt-4 flex flex-wrap gap-2">
-                    <Button variant="outline" size="sm" onClick={() => router.push('/security')}>
-                      Security Dashboard
-                    </Button>
-                    <Button variant="ghost" size="sm" onClick={() => router.push('/audit?filter=security')}>
-                      Security Audit Logs
-                    </Button>
-                  </div>
-                </CardContent>
-              </Card>
-            </div>
         </div>
-      </ResponsiveLayout>
-    </PermissionGuard>
+      )}
+
+      <ActivitySection
+        activityChartData={activityChartData}
+        warnings={activityWarnings}
+        systemHealth={systemHealth}
+        activityRange={activityRange}
+        onActivityRangeChange={handleActivityRangeChange}
+        loading={loading}
+      />
+
+      <div className="grid gap-6 lg:grid-cols-2">
+        <RecentActivityCard
+          loading={loading}
+          recentActivity={recentActivity}
+          formatTimeAgo={formatTimeAgo}
+        />
+        <QuickActionsCard />
+      </div>
+
+        <div className="mt-8 grid gap-6 lg:grid-cols-3">
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <UserPlus className="h-5 w-5" />
+                User Registration
+              </CardTitle>
+              <CardDescription>Onboard new users</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-sm text-muted-foreground">Active codes</p>
+                  <p className="text-2xl font-bold">{activeRegistrationCount}</p>
+                </div>
+                <CreateUserDialog
+                  open={showCreateUserDialog}
+                  onOpenChange={handleCreateUserDialogOpenChange}
+                  error={createUserError}
+                  form={createUserForm}
+                  setForm={setCreateUserForm}
+                  creating={creatingUser}
+                  onSubmit={handleCreateUserSubmit}
+                />
+              </div>
+
+              <div className="mt-4 flex flex-wrap gap-2">
+                <Link href="/users/registration">
+                  <Button variant="outline" size="sm">
+                    <KeyRound className="mr-2 h-4 w-4" />
+                    Manage Registration Codes
+                  </Button>
+                </Link>
+                <Link href="/users">
+                  <Button variant="ghost" size="sm">Manage users</Button>
+                </Link>
+                <Link href="/roles">
+                  <Button variant="ghost" size="sm">Roles & access</Button>
+                </Link>
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <Building2 className="h-5 w-5" />
+                Organization Management
+              </CardTitle>
+              <CardDescription>Create, invite, and manage orgs</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-sm text-muted-foreground">Organizations</p>
+                  <p className="text-2xl font-bold">{stats.organizations}</p>
+                </div>
+                <CreateOrganizationDialog
+                  open={showOrgDialog}
+                  onOpenChange={handleOrgDialogOpenChange}
+                  error={orgError}
+                  form={orgForm}
+                  onNameChange={handleOrgNameChange}
+                  onSlugChange={handleOrgSlugChange}
+                  creating={creatingOrg}
+                  onSubmit={handleOrgSubmit}
+                />
+              </div>
+
+              <div className="mt-4 space-y-3">
+                {recentOrganizations.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">No organizations created yet.</p>
+                ) : (
+                  recentOrganizations.map((org) => (
+                    <div key={org.id} className="flex items-center justify-between rounded-lg border p-3">
+                      <div>
+                        <p className="text-sm font-medium">{org.name}</p>
+                        <p className="text-xs text-muted-foreground">{org.slug}</p>
+                      </div>
+                      <Link href={`/organizations/${org.id}`}>
+                        <Button variant="ghost" size="sm">
+                          Manage
+                        </Button>
+                      </Link>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="mt-4 flex flex-wrap gap-2">
+                <Link href="/organizations">
+                  <Button variant="outline" size="sm">Manage orgs</Button>
+                </Link>
+                <Link href="/teams">
+                  <Button variant="ghost" size="sm">Teams & invites</Button>
+                </Link>
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <Settings className="h-5 w-5" />
+                Server & Governance
+              </CardTitle>
+              <CardDescription>Configuration, providers, and monitoring controls</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-sm text-muted-foreground">LLM providers</span>
+                  <Badge variant="secondary">
+                    {stats.enabledProviders}/{stats.providers} enabled
+                  </Badge>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-sm text-muted-foreground">Active users</span>
+                  <Badge variant="secondary">{stats.activeUsers}</Badge>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-sm text-muted-foreground">Open alerts</span>
+                  <Badge variant={alerts.length > 0 ? 'destructive' : 'secondary'}>
+                    {alerts.length}
+                  </Badge>
+                </div>
+              </div>
+
+              <div className="mt-4 grid gap-2 sm:grid-cols-2">
+                <Link href="/config">
+                  <Button variant="outline" size="sm" className="w-full">
+                    Server settings
+                  </Button>
+                </Link>
+                <Link href="/providers">
+                  <Button variant="outline" size="sm" className="w-full">
+                    Provider keys
+                  </Button>
+                </Link>
+                <Link href="/monitoring">
+                  <Button variant="ghost" size="sm" className="w-full">
+                    Monitoring
+                  </Button>
+                </Link>
+                <Link href="/audit">
+                  <Button variant="ghost" size="sm" className="w-full">
+                    Audit logs
+                  </Button>
+                </Link>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+
+        {/* Security Health Card */}
+        <div className="mt-6">
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <ShieldAlert className="h-5 w-5" />
+                Security Overview
+              </CardTitle>
+              <CardDescription>Security posture and recent activity</CardDescription>
+            </CardHeader>
+            <CardContent>
+              {securityHealthError && (
+                <Alert className="mb-4">
+                  <AlertDescription>{securityHealthError}</AlertDescription>
+                </Alert>
+              )}
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+                <div className="space-y-1">
+                  <p className="text-xs text-muted-foreground">Risk Score</p>
+                  <div className="flex items-center gap-2">
+                    <span className={`text-2xl font-bold ${
+                      !hasSecurityHealth
+                        ? 'text-muted-foreground'
+                        : ((securityHealth?.risk_score ?? 0) >= 70 ? 'text-red-500' :
+                          (securityHealth?.risk_score ?? 0) >= 40 ? 'text-yellow-500' :
+                          'text-green-500')
+                    }`}>
+                      {hasSecurityHealth ? securityHealth.risk_score : '—'}
+                    </span>
+                    {hasSecurityHealth && <span className="text-xs text-muted-foreground">/ 100</span>}
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <p className="text-xs text-muted-foreground">Security Events (24h)</p>
+                  <p className={`text-2xl font-bold ${!hasSecurityHealth ? 'text-muted-foreground' : ''}`}>
+                    {hasSecurityHealth ? securityHealth.recent_security_events : '—'}
+                  </p>
+                </div>
+                <div className="space-y-1">
+                  <p className="text-xs text-muted-foreground">Failed Logins (24h)</p>
+                  <p className={`text-2xl font-bold ${
+                    !hasSecurityHealth ? 'text-muted-foreground' :
+                    (securityHealth?.failed_logins_24h ?? 0) > 10 ? 'text-red-500' : ''
+                  }`}>
+                    {hasSecurityHealth ? securityHealth.failed_logins_24h : '—'}
+                  </p>
+                </div>
+                <div className="space-y-1">
+                  <p className="text-xs text-muted-foreground">Suspicious Activity</p>
+                  <p className={`text-2xl font-bold ${
+                    !hasSecurityHealth ? 'text-muted-foreground' :
+                    (securityHealth?.suspicious_activity ?? 0) > 0 ? 'text-yellow-500' : ''
+                  }`}>
+                    {hasSecurityHealth ? securityHealth.suspicious_activity : '—'}
+                  </p>
+                </div>
+                <div className="space-y-1">
+                  <p className="text-xs text-muted-foreground">MFA Adoption</p>
+                  <p className={`text-2xl font-bold ${!hasSecurityHealth ? 'text-muted-foreground' : ''}`}>
+                    {hasSecurityHealth ? `${securityHealth.mfa_adoption_rate}%` : '—'}
+                  </p>
+                </div>
+              </div>
+              <div className="mt-4 flex flex-wrap gap-2">
+                <Button variant="outline" size="sm" onClick={() => router.push('/security')}>
+                  Security Dashboard
+                </Button>
+                <Button variant="ghost" size="sm" onClick={() => router.push('/audit?filter=security')}>
+                  Security Audit Logs
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+    </div>
   );
 }

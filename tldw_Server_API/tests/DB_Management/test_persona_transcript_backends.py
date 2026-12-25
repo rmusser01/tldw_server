@@ -87,6 +87,22 @@ def test_owner_capacity_retirement_fences_runtime_and_late_assistant(transcript_
         save(transcript_db, manager.prepare_turn(role="assistant", content="Late"), parent_turn_id=user["turn_id"])
 
 
+def test_capacity_never_retires_the_session_just_written(transcript_db, monkeypatch):
+    """Two writes can share a timestamp: the Windows clock moves in steps of up to 16 ms."""
+    db, persona, first = transcript_db
+    monkeypatch.setattr(storage, "MAX_SESSIONS", 1)
+    now = datetime.now(timezone.utc)
+    monkeypatch.setattr(storage.PersonaTranscriptStore, "_now", staticmethod(lambda: now))
+    manager = SessionManager()
+    lower = db.create_persona_session({"id": "0" * 8 + first[8:], "user_id": "1", "persona_id": persona})
+    higher = db.create_persona_session({"id": "f" * 8 + first[8:], "user_id": "1", "persona_id": persona})
+    for previous, current in ((None, higher), (higher, lower), (lower, higher)):
+        turn = manager.prepare_turn(role="user", content=f"Turn in {current}")
+        saved = save((db, persona, current), turn)
+        assert [item["session_id"] for item in saved["invalidations"]] == ([previous] if previous else [])
+        assert db.persona_transcript_store.get_persona_transcript(current, user_id="1")["turns"][-1] == turn
+
+
 @pytest.mark.parametrize("change", [{"status": "closed"}, {"status": "archived"}, {"deleted": True}])
 def test_terminal_or_deleted_session_cannot_append(transcript_db, change):
     db, _, session = transcript_db
@@ -413,7 +429,7 @@ def test_saved_plan_cannot_become_legacy_after_parent_hard_deletion(tmp_path, mo
     session = "saved-parent-disappearance"
     _seed_persona_session(tmp_path, monkeypatch, user_id="1", session_id=session, mode="session_scoped")
     manager = SessionManager()
-    monkeypatch.setattr(endpoint, "get_session_manager", lambda: manager)
+    monkeypatch.setattr("tldw_Server_API.app.core.Persona.session_manager.get_session_manager", lambda: manager)
     db = CharactersRAGDB(str(DatabasePaths.get_chacha_db_path(1)), client_id="parent-disappearance")
     try:
         with TestClient(fastapi_app) as client, client.websocket_connect("/api/v1/persona/stream") as ws:
@@ -468,8 +484,8 @@ def approval_runtime(tmp_path, monkeypatch):
     manager = SessionManager(max_sessions_per_user=1)
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
     monkeypatch.setattr(endpoint, "_resolve_authenticated_user_id", authenticated)
-    monkeypatch.setattr(endpoint, "get_session_manager", lambda: manager)
-    monkeypatch.setattr(endpoint, "get_mcp_server", forbidden_dispatch)
+    monkeypatch.setattr("tldw_Server_API.app.core.Persona.session_manager.get_session_manager", lambda: manager)
+    monkeypatch.setattr("tldw_Server_API.app.core.MCP_unified.get_mcp_server", forbidden_dispatch)
     return manager
 
 

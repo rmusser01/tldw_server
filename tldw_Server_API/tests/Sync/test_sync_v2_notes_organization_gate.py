@@ -199,7 +199,7 @@ def test_postgres_ready_transition_serializes_before_concurrent_append(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     first_db = SyncDatabase(
-        backend=DatabaseBackendFactory.create_backend(pg_database_config)
+        user_id="user-1", backend=DatabaseBackendFactory.create_backend(pg_database_config)
     )
     first_store = SyncV2Store(first_db)
     first_store.enroll_dataset(
@@ -211,7 +211,7 @@ def test_postgres_ready_transition_serializes_before_concurrent_append(
         )
     )
     second_db = SyncDatabase(
-        backend=DatabaseBackendFactory.create_backend(pg_database_config)
+        user_id="user-1", backend=DatabaseBackendFactory.create_backend(pg_database_config)
     )
     second_store = SyncV2Store(second_db)
     transition_locked = threading.Event()

@@ -181,6 +181,9 @@ describe("AudiobookStudioPage", () => {
       "GenerateGenerating...",
       "Output1/3"
     ])
+    expect(within(tabs[1]).getByText("3")).toHaveAttribute("data-ds-component", "Badge")
+    expect(within(tabs[2]).getByText("Generating...")).toHaveAttribute("data-ds-component", "Badge")
+    expect(within(tabs[3]).getByText("1/3")).toHaveAttribute("data-ds-component", "Badge")
 
     await user.click(screen.getByRole("tab", { name: /chapters/i }))
     expect(screen.getByTestId("chapter-workflow")).toBeVisible()
@@ -236,6 +239,35 @@ describe("AudiobookStudioPage", () => {
     })
 
     await waitFor(() => expect(saveStatus).toHaveTextContent("Draft not saved"))
+  })
+
+  it("keeps an actionable quota failure visible until a retry saves the project", async () => {
+    const user = userEvent.setup()
+    resetStore({
+      currentProjectId: "legacy",
+      projectTitle: "Narrated book",
+      chapters: [makeChapter("one", "completed")]
+    })
+    mocks.saveProject.mockRejectedValueOnce(
+      new DOMException("Storage full", "QuotaExceededError")
+    )
+    render(<AudiobookStudioPage />)
+    const save = screen.getByRole("button", { name: "Save project" })
+    const status = screen.getByRole("status")
+    await user.click(save)
+    await waitFor(() => expect(status).toHaveTextContent(/free.*space.*save again/i))
+    await user.click(save)
+    await waitFor(() => expect(status).toHaveTextContent("Saved just now"))
+  })
+
+  it("shows the same recovery action after a debounced autosave fills storage", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    resetStore({ currentProjectId: "legacy", rawContent: "Unsaved manuscript" })
+    mocks.saveProject.mockRejectedValueOnce(new DOMException("Full", "QuotaExceededError"))
+    render(<AudiobookStudioPage />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+    expect(mocks.saveProject).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole("status")).toHaveTextContent(/free.*space.*save again/i)
   })
 
   it("ages recently saved status back to a steady saved state", async () => {

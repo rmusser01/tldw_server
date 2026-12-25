@@ -1,7 +1,8 @@
-import { MessageCircle, Star, StarOff } from "lucide-react"
-import { useMemo } from "react"
-import { Tooltip } from "antd"
+import { MessageCircle, Pen, Star, StarOff } from "lucide-react"
+import React, { useMemo } from "react"
+import { Checkbox, Tooltip } from "antd"
 import { useTranslation } from "react-i18next"
+import { SyncStatusBadge } from "./SyncStatusBadge"
 import type { PromptRowVM } from "./prompt-workspace-types"
 
 export type PromptGalleryDensity = "rich" | "compact"
@@ -36,14 +37,32 @@ interface PromptGalleryCardProps {
   prompt: PromptRowVM
   onClick: () => void
   density?: PromptGalleryDensity
+  selected?: boolean
+  selectionDisabled?: boolean
+  onToggleSelect?: (selected: boolean) => void
   onToggleFavorite?: (nextFavorite: boolean) => void
+  onUseInChat?: () => void
+  onEdit?: () => void
+  renderActions?: () => React.ReactNode
+  isOnline?: boolean
+  onOpenConflictResolution?: () => void
+  onRetrySync?: () => void
 }
 
 export function PromptGalleryCard({
   prompt,
   onClick,
   density = "rich",
-  onToggleFavorite
+  selected = false,
+  selectionDisabled = false,
+  onToggleSelect,
+  onToggleFavorite,
+  onUseInChat,
+  onEdit,
+  renderActions,
+  isOnline = true,
+  onOpenConflictResolution,
+  onRetrySync
 }: PromptGalleryCardProps) {
   const { t } = useTranslation(["settings"])
   const displayName = prompt.title || "Untitled prompt"
@@ -58,52 +77,60 @@ export function PromptGalleryCard({
   )
 
   return (
-    <div
-      role="button"
-      tabIndex={0}
+    <article
       data-testid={`prompt-gallery-card-${prompt.id}`}
-      className={`group flex w-full flex-col items-center gap-2 rounded-lg border border-border bg-surface p-3 transition-all motion-reduce:transition-none hover:border-primary/30 hover:bg-surface2 hover:shadow-md focus:outline-none focus:ring-2 focus:ring-focus focus:ring-offset-2 focus:ring-offset-bg ${
-        isCompact ? "min-h-[168px]" : "min-h-[220px]"
-      }`}
-      onClick={onClick}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault()
-          onClick()
-        }
-      }}
-      aria-label={
-        prompt.kind === "recipe"
-          ? t("managePrompts.recipe.cardOpenLabel", {
-              defaultValue: "Open recipe editor for {{name}}",
-              name: displayName
-            })
-          : `Click to preview ${displayName}`
-      }
+      className={`group relative flex w-full flex-col gap-2.5 rounded-lg border bg-surface p-3 transition-all motion-reduce:transition-none hover:border-primary/40 hover:bg-surface2/60 hover:shadow-sm ${
+        selected ? "border-primary ring-2 ring-primary/20" : "border-border"
+      } ${isCompact ? "min-h-[176px]" : "min-h-[232px]"}`}
     >
-      {/* Avatar */}
-      <div
-        className={`relative aspect-square w-full ${isCompact ? "max-w-[102px]" : "max-w-[120px]"}`}
-      >
+      {/* Top bar: selection checkbox + sync badge + favorite */}
+      <div className="flex items-center justify-between gap-1.5">
+        <div className="flex items-center gap-1.5">
+          {onToggleSelect && (
+            <Checkbox
+              checked={selected}
+              disabled={selectionDisabled}
+              onChange={(e) => onToggleSelect(e.target.checked)}
+              aria-label={`Select ${displayName}`}
+              data-testid={`prompt-gallery-select-${prompt.id}`}
+            />
+          )}
+          <div className={isOnline ? "" : "opacity-60"}>
+            <SyncStatusBadge
+              syncStatus={prompt.syncStatus}
+              sourceSystem={prompt.sourceSystem}
+              serverId={prompt.serverId}
+              compact
+              onClick={
+                isOnline && prompt.syncStatus === "conflict"
+                  ? onOpenConflictResolution
+                  : undefined
+              }
+              onRetry={
+                isOnline &&
+                (prompt.syncStatus === "pending" || prompt.syncStatus === "error")
+                  ? onRetrySync
+                  : undefined
+              }
+            />
+          </div>
+        </div>
         {onToggleFavorite && (
           <Tooltip title={prompt.favorite ? "Remove favorite" : "Add favorite"}>
             <button
               type="button"
               data-testid={`prompt-gallery-favorite-${prompt.id}`}
-              className={`absolute -right-1 -top-1 z-10 inline-flex items-center justify-center rounded-full border bg-surface p-1 shadow-sm transition ${
+              className={`inline-flex min-h-8 min-w-8 items-center justify-center rounded-full border bg-surface p-1.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
                 prompt.favorite
-                  ? "border-primary/40 text-primary"
-                  : "border-border text-text-muted hover:text-primary"
+                  ? "border-primary/40 text-primary-text"
+                  : "border-border text-text-muted hover:text-primary-text"
               }`}
               aria-label={
                 prompt.favorite
                   ? `Remove ${displayName} from favorites`
                   : `Add ${displayName} to favorites`
               }
-              onClick={(event) => {
-                event.stopPropagation()
-                onToggleFavorite(!prompt.favorite)
-              }}
+              onClick={() => onToggleFavorite(!prompt.favorite)}
             >
               {prompt.favorite ? (
                 <Star className="h-3.5 w-3.5 fill-current" />
@@ -113,78 +140,126 @@ export function PromptGalleryCard({
             </button>
           </Tooltip>
         )}
-        <div
-          data-testid="prompt-gallery-fallback-avatar"
-          className="flex h-full w-full items-center justify-center rounded-lg ring-2 ring-border/70 group-hover:ring-primary/30"
-          style={{
-            backgroundColor: fallbackTokens.backgroundColor,
-            color: fallbackTokens.color
-          }}
-        >
-          <span className="text-3xl font-semibold leading-none">
-            {fallbackTokens.initial}
-          </span>
-        </div>
-        {/* Usage count badge */}
-        {prompt.usageCount > 0 && (
-          <Tooltip title={`${prompt.usageCount} usage(s)`}>
-            <div
-              data-testid={`prompt-gallery-usage-${prompt.id}`}
-              className="absolute -bottom-1 -right-1 flex items-center gap-0.5 rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-medium text-white shadow-sm"
-            >
-              <MessageCircle className="h-3 w-3" />
-              <span>{prompt.usageCount > 99 ? "99+" : prompt.usageCount}</span>
-            </div>
-          </Tooltip>
-        )}
       </div>
 
-      {/* Title */}
-      <Tooltip title={displayName} placement="bottom">
-        <span className="w-full truncate text-center text-sm font-medium text-text group-hover:text-primary">
-          {displayName}
-        </span>
-      </Tooltip>
-
-      {prompt.kind === "recipe" && (
-        <div className="flex items-center justify-center gap-1">
-          <span className="rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-[10px] font-semibold text-primary">
-            {t("managePrompts.recipe.badge", { defaultValue: "Recipe" })}
-          </span>
-          <span className="text-[10px] font-medium text-text-muted">
-            {prompt.recipeTarget === "system"
-              ? t("managePrompts.recipe.targetSystem", {
-                  defaultValue: "System"
-                })
-              : t("managePrompts.recipe.targetUser", {
-                  defaultValue: "User"
-                })}
-          </span>
+      {/* Clickable card body — sibling of interactive buttons (zero nested buttons) */}
+      <button
+        type="button"
+        onClick={onClick}
+        className="flex flex-1 flex-col items-center gap-2 text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus rounded-md"
+        aria-label={
+          prompt.kind === "recipe"
+            ? t("managePrompts.recipe.cardOpenLabel", {
+                defaultValue: "Open recipe editor for {{name}}",
+                name: displayName
+              })
+            : `Click to preview ${displayName}`
+        }
+      >
+        <div
+          className={`relative aspect-square w-full ${isCompact ? "max-w-[76px]" : "max-w-[92px]"}`}
+        >
+          <div
+            data-testid="prompt-gallery-fallback-avatar"
+            className="flex h-full w-full items-center justify-center rounded-lg ring-2 ring-border/70 group-hover:ring-primary/30"
+            style={{
+              backgroundColor: fallbackTokens.backgroundColor,
+              color: fallbackTokens.color
+            }}
+          >
+            <span className="text-2xl font-semibold leading-none">
+              {fallbackTokens.initial}
+            </span>
+          </div>
+          {prompt.usageCount > 0 && (
+            <Tooltip title={`${prompt.usageCount} usage(s)`}>
+              <div
+                data-testid={`prompt-gallery-usage-${prompt.id}`}
+                className="absolute -bottom-1 -right-1 flex items-center gap-0.5 rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-medium text-primary-foreground shadow-sm"
+              >
+                <MessageCircle className="h-3 w-3" />
+                <span>{prompt.usageCount > 99 ? "99+" : prompt.usageCount}</span>
+              </div>
+            </Tooltip>
+          )}
         </div>
-      )}
 
-      {/* Preview text (rich density only) */}
-      {!isCompact && previewText && (
-        <Tooltip title={previewText} placement="bottom">
-          <p className="w-full line-clamp-2 text-center text-xs leading-5 text-text-muted">
+        <Tooltip title={displayName} placement="bottom">
+          <span className="w-full truncate text-sm font-medium text-text group-hover:text-primary-text">
+            {displayName}
+          </span>
+        </Tooltip>
+
+        {prompt.kind === "recipe" && (
+          <div className="flex items-center justify-center gap-1">
+            <span className="rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-[10px] font-semibold text-primary-text">
+              {t("managePrompts.recipe.badge", { defaultValue: "Recipe" })}
+            </span>
+            <span className="text-[10px] font-medium text-text-muted">
+              {prompt.recipeTarget === "system"
+                ? t("managePrompts.recipe.targetSystem", {
+                    defaultValue: "System"
+                  })
+                : t("managePrompts.recipe.targetUser", {
+                    defaultValue: "User"
+                  })}
+            </span>
+          </div>
+        )}
+
+        {!isCompact && previewText && (
+          <p className="w-full line-clamp-2 text-xs leading-5 text-text-muted">
             {previewText}
           </p>
-        </Tooltip>
-      )}
+        )}
 
-      {/* Keywords (rich density only) */}
-      {!isCompact && displayKeywords.length > 0 && (
-        <div className="mt-0.5 flex w-full flex-wrap justify-center gap-1">
-          {displayKeywords.map((kw) => (
-            <span
-              key={kw}
-              className="rounded-full border border-border/80 bg-surface2 px-2 py-0.5 text-[10px] font-medium text-text-muted"
-            >
-              {kw}
-            </span>
-          ))}
-        </div>
-      )}
-    </div>
+        {!isCompact && displayKeywords.length > 0 && (
+          <div className="mt-0.5 flex w-full flex-wrap justify-center gap-1">
+            {displayKeywords.map((kw) => (
+              <span
+                key={kw}
+                className="rounded-full border border-border/80 bg-surface2 px-2 py-0.5 text-[10px] font-medium text-text-muted"
+              >
+                {kw}
+              </span>
+            ))}
+          </div>
+        )}
+      </button>
+
+      {/* Footer actions: parity with Table row */}
+      <div className="mt-auto flex items-center justify-between gap-1 border-t border-border/60 pt-2">
+        {renderActions ? (
+          <div className="flex w-full items-center justify-end">
+            {renderActions()}
+          </div>
+        ) : (
+          <div className="flex w-full items-center justify-end gap-1">
+            {onEdit && (
+              <button
+                type="button"
+                onClick={onEdit}
+                className="inline-flex min-h-8 items-center gap-1 rounded px-2 py-1 text-xs text-text-muted hover:bg-surface2 hover:text-text"
+                aria-label={`Edit ${displayName}`}
+              >
+                <Pen className="size-3.5" />
+                Edit
+              </button>
+            )}
+            {onUseInChat && (
+              <button
+                type="button"
+                onClick={onUseInChat}
+                className="inline-flex min-h-8 items-center gap-1 rounded bg-primary/10 px-2 py-1 text-xs font-medium text-primary-text hover:bg-primary/20"
+                aria-label={`Use ${displayName} in chat`}
+              >
+                <MessageCircle className="size-3.5" />
+                Use
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    </article>
   )
 }

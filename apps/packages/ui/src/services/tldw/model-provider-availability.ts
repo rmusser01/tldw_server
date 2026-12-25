@@ -1,8 +1,11 @@
+import { parseHttpOrigin } from "@/utils/absolute-url-guard"
+
 /** Provider health as reported by the server, reduced to what the UI can claim. */
 export type ProviderHealthSignal = "working" | "unreachable" | "unknown"
 
 export type ProviderAvailability = {
   default_model?: string
+  endpointOrigin?: string
   health?: ProviderHealthSignal
   is_configured?: boolean
   provider_enabled?: boolean
@@ -183,6 +186,7 @@ export const buildProviderAvailabilityMap = async (
       )
       if (!key) continue
       providerAvailability.set(key, {
+        endpointOrigin: record?.type === "local" ? parseHttpOrigin(record.endpoint) ?? undefined : undefined,
         default_model:
           key === defaultProvider
             ? toNonEmptyProviderString(record?.default_model) ?? undefined

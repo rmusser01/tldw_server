@@ -25,7 +25,13 @@ const io = vi.hoisted(() => ({
   messageError: vi.fn(),
   messageInfo: vi.fn(),
   messageSuccess: vi.fn(),
-  messageWarning: vi.fn()
+  messageWarning: vi.fn(),
+  folderApiAvailable: false,
+  exportServerChat: vi.fn()
+}))
+vi.mock("@/services/chat-transcript-export", () => ({
+  exportServerChat: (...args: unknown[]) => io.exportServerChat(...args),
+  ChatExportTooLargeError: class ChatExportTooLargeError extends Error {}
 }))
 
 vi.mock("react-i18next", () => ({
@@ -47,7 +53,8 @@ vi.mock("react-i18next", () => ({
 }))
 vi.mock("antd", async (importOriginal) => {
   const actual = await importOriginal<typeof import("antd")>()
-  return { ...actual, message: { ...actual.message, error: io.messageError, success: io.messageSuccess, info: io.messageInfo, warning: io.messageWarning } }
+  return { ...actual, message: { ...actual.message, error: io.messageError, success: io.messageSuccess, info: io.messageInfo, warning: io.messageWarning,
+    loading: vi.fn(), destroy: vi.fn() } }
 })
 vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: {
@@ -66,6 +73,9 @@ vi.mock("@/db/dexie/server-chat-mirror", () => ({
 vi.mock("@/db/dexie/helpers", () => ({
   updateHistory: (...args: unknown[]) => io.updateHistory(...args),
   getTitleById: (...args: unknown[]) => io.getTitleById(...args)
+}))
+vi.mock("@/db/dexie/chat-persistence-transaction", () => ({
+  runChatPersistenceTransaction: (_signal: unknown, operation: () => Promise<unknown>) => operation()
 }))
 vi.mock("@/db/dexie/chat", () => ({
   watchOnDeviceHistoryChanges: () => () => {},
@@ -88,15 +98,27 @@ vi.mock("@/store/ui-mode", () => ({
     typeof select === "function" ? select({ mode: "pro" }) : { mode: "pro" }
 }))
 vi.mock("@/store/folder", () => {
-  const state = { getFoldersForConversation: () => [], uiPrefs: {}, folderApiAvailable: false }
   return {
-    useFolderStore: (select?: (value: typeof state) => unknown) =>
-      typeof select === "function" ? select(state) : state
+    useFolderStore: (select?: (value: { getFoldersForConversation: () => []; uiPrefs: object; folderApiAvailable: boolean }) => unknown) => {
+      const state = { getFoldersForConversation: (): [] => [], uiPrefs: {}, folderApiAvailable: io.folderApiAvailable }
+      return typeof select === "function" ? select(state) : state
+    }
   }
 })
 vi.mock("@plasmohq/storage/hook", () => ({ useStorage: () => [288, vi.fn()] }))
 vi.mock("../ModeToggle", () => ({ ModeToggle: () => null }))
-vi.mock("../FolderPickerModal", () => ({ FolderPickerModal: () => null }))
+vi.mock("../FolderPickerModal", () => ({
+  FolderPickerModal: ({ open, conversationId, operation }: { open: boolean; conversationId: string; operation?: { requestScope: { userId: number }; isCurrent: () => boolean } }) =>
+    open ? <div data-testid="folder-picker-target" data-account={operation?.requestScope.userId} data-current={operation?.isCurrent()}>{conversationId}</div> : null
+}))
+vi.mock("../BulkFolderPickerModal", () => ({
+  default: ({ open, conversationIds, operation }: { open: boolean; conversationIds: string[]; operation?: { requestScope: { userId: number }; isCurrent: () => boolean } }) =>
+    open ? <div data-testid="bulk-folder-picker-target" data-account={operation?.requestScope.userId} data-current={operation?.isCurrent()}>{conversationIds.join(",")}</div> : null
+}))
+vi.mock("../BulkTagPickerModal", () => ({
+  default: ({ open, conversationIds, operation }: { open: boolean; conversationIds: string[]; operation?: { requestScope: { userId: number }; isCurrent: () => boolean } }) =>
+    open ? <div data-testid="bulk-tag-picker-target" data-account={operation?.requestScope.userId} data-current={operation?.isCurrent()}>{conversationIds.join(",")}</div> : null
+}))
 vi.mock("@/hooks/useConnectionState", () => ({
   useConnectionState: () => ({ isConnected: true })
 }))
@@ -190,6 +212,7 @@ const openRenameDialog = async (label: string) => {
 
 describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
   beforeEach(() => {
+    io.folderApiAvailable = false
     io.deleteChat.mockReset().mockResolvedValue(undefined)
     io.updateChat.mockReset().mockImplementation(async (_id: string, data: { title: string }) => ({ id: "chat-1", title: data.title, version: 3 }))
     io.restoreChat.mockReset().mockResolvedValue({ id: "chat-1", title: "Quarterly plan", created_at: "2026-10-01T00:00:00Z" })
@@ -214,6 +237,41 @@ describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete" }))
     return screen.findByRole("dialog", { name: "Delete selected chats?" })
   }
+
+  /** Bulk Delete of saved chats only: no dialog, they go to Trash at once (XP-17). */
+  const deleteAllSelected = () => {
+    fireEvent.click(screen.getByRole("button", { name: "Select chats" }))
+    fireEvent.click(screen.getByRole("button", { name: "Select all" }))
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }))
+  }
+
+  // XP-17 review: only a selection that would discard a local or Temporary
+  // tab asks first; saved chats go to Trash at once with one inline Undo.
+  it("moves selected saved chats to Trash without asking and offers one Undo for them", async () => {
+    const props = renderSidebar({ tabs: [serverTab] })
+    deleteAllSelected()
+
+    await waitFor(() => expect(io.deleteChat).toHaveBeenCalledWith("chat-1", { requestScope: owner.snapshot.requestScope }))
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+    const offer = await screen.findByTestId("sidepanel-chat-undo")
+    await waitFor(() => expect(offer).toHaveTextContent('Moved "Quarterly plan" to Trash.'))
+    expect(io.messageSuccess).not.toHaveBeenCalled()
+
+    fireEvent.click(within(offer).getByRole("button", { name: "Undo" }))
+    await waitFor(() => expect(io.restoreChat).toHaveBeenCalledWith("chat-1", { requestScope: owner.snapshot.requestScope }))
+    await waitFor(() =>
+      expect(props.onOpenServerChat).toHaveBeenCalledWith(expect.objectContaining({ id: "chat-1" }))
+    )
+  })
+
+  it("asks first when the selection would close a local tab, then offers Undo for the trashed chats", async () => {
+    renderSidebar()
+    const dialog = await openBulkDialog()
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }))
+
+    const offer = await screen.findByTestId("sidepanel-chat-undo")
+    await waitFor(() => expect(offer).toHaveTextContent('Moved "Quarterly plan" to Trash.'))
+  })
 
   it("names local Temporary discard before accepting one bulk choice, and Cancel closes nothing", async () => {
     const props = renderSidebar({ tabs: [localTab] })
@@ -268,7 +326,7 @@ describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
   })
 
   it("uses the verified request scope for bulk Trash and retains failed server tabs", async () => {
-    io.deleteChat.mockRejectedValue(new Error("Trash unavailable"))
+    io.deleteChat.mockRejectedValue(Object.assign(new Error("private refusal detail"), { status: 403 }))
     const props = renderSidebar()
     const dialog = await openBulkDialog()
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }))
@@ -284,6 +342,9 @@ describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
       })
     )
     expect(screen.getByText("1 selected")).toBeInTheDocument()
+    expect(io.messageError).toHaveBeenCalledWith(
+      "Could not confirm the move to Trash. Your account does not have permission for this action."
+    )
   })
 
   it.each(["server", "local"])(
@@ -447,13 +508,7 @@ describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
       const props = renderSidebar({
         owner: { ...owner, isCurrent: () => current }
       })
-      await chooseTabMenuItem("Quarterly plan", "Delete")
-      const dialog = await screen.findByRole("dialog", {
-        name: "Delete conversation"
-      })
-      fireEvent.click(
-        within(dialog).getByRole("button", { name: "Move to Trash" })
-      )
+      await chooseTabMenuItem("Quarterly plan", "Move to Trash")
       await waitFor(() => expect(io.deleteChat).toHaveBeenCalledTimes(1))
       if (ending === "owner") current = false
       else props.view.unmount()
@@ -476,13 +531,7 @@ describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
           })
       )
     })
-    await chooseTabMenuItem("Quarterly plan", "Delete")
-    const dialog = await screen.findByRole("dialog", {
-      name: "Delete conversation"
-    })
-    fireEvent.click(
-      within(dialog).getByRole("button", { name: "Move to Trash" })
-    )
+    await chooseTabMenuItem("Quarterly plan", "Move to Trash")
     await waitFor(() => expect(props.onCloseTab).toHaveBeenCalled())
     expect(io.removeServerChatMirror).toHaveBeenCalledWith(
       expect.objectContaining({ chatId: "chat-1", ownerKey: "alice-owner" })
@@ -495,9 +544,9 @@ describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
       requestScope: owner.snapshot.requestScope
     })
     // Trash already succeeded; keep its Undo available even when the tab stays open.
-    expect(io.showUndoNotification).toHaveBeenCalledTimes(1)
+    expect(await screen.findByTestId("sidepanel-chat-undo-undo")).toBeInTheDocument()
   })
-  it.each(["cancel", "binding", "owner"])(
+  it.each(["clear", "binding", "owner"])(
     "retires held compact cleanup at %s before any close or aggregate feedback",
     async (ending) => {
       let current = true
@@ -511,13 +560,12 @@ describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
         owner: { ...owner, isCurrent: () => current },
         tabs: [serverTab]
       })
-      const dialog = await openBulkDialog()
-      fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }))
+      deleteAllSelected()
       await waitFor(() => expect(io.removeServerChatMirror).toHaveBeenCalled())
       const lease = io.removeServerChatMirror.mock.calls[0][0]
         .validate_lease as () => boolean
-      if (ending === "cancel")
-        fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }))
+      if (ending === "clear")
+        fireEvent.click(screen.getByRole("button", { name: "Clear" }))
       else if (ending === "owner") current = false
       else
         props.view.rerender(
@@ -543,8 +591,7 @@ describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
       tabs: [serverTab],
       onCloseTab: vi.fn().mockResolvedValue(false)
     })
-    const dialog = await openBulkDialog()
-    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }))
+    deleteAllSelected()
     await waitFor(() => expect(props.onCloseTab).toHaveBeenCalled())
     expect(io.removeServerChatMirror).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -565,50 +612,115 @@ describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
       tabs: [serverTab],
       onCloseTab: vi.fn().mockResolvedValue(true)
     })
-    const dialog = await openBulkDialog()
-    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }))
+    deleteAllSelected()
     await waitFor(() => expect(io.messageWarning).toHaveBeenCalled())
     expect(props.onCloseTab).toHaveBeenCalledTimes(1)
     expect(io.deleteChat).toHaveBeenCalledTimes(1)
     expect(io.messageError).not.toHaveBeenCalled()
-    expect(io.messageSuccess).toHaveBeenCalledWith("Chats moved to trash.")
+    // The inline Undo offer reports the move, in place of a success toast.
+    expect(await screen.findByTestId("sidepanel-chat-undo")).toHaveTextContent("to Trash.")
   })
 
-  it("moves a server chat to Trash, drops its local copy and closes its tab, with Undo", async () => {
+  // XP-17 (#3101, decision 8): Move to Trash happens at once, with no
+  // dialog, and Undo stays inline in the panel until it is dismissed.
+  it("moves a server chat to Trash without asking, drops its local copy and closes its tab, with inline Undo", async () => {
     const props = renderSidebar()
-    await chooseTabMenuItem("Quarterly plan", "Delete")
-    const dialog = await screen.findByRole("dialog", { name: "Delete conversation" })
-    expect(dialog).not.toHaveTextContent(/cannot be undone/i)
-    expect(dialog).toHaveTextContent(/Trash/)
-    fireEvent.click(within(dialog).getByRole("button", { name: "Move to Trash" }))
+    await chooseTabMenuItem("Quarterly plan", "Move to Trash")
 
     await waitFor(() => expect(props.onCloseTab).toHaveBeenCalledWith("tab-server"))
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
     expect(io.deleteChat).toHaveBeenCalledWith("chat-1", { requestScope: owner.snapshot.requestScope })
     expect(io.deleteChat.mock.calls[0][1]).not.toHaveProperty("hardDelete")
     expect(io.removeServerChatMirror).toHaveBeenCalledWith(expect.objectContaining({ chatId: "chat-1", ownerKey: "alice-owner" }))
-    expect(io.showUndoNotification).toHaveBeenCalledTimes(1)
+    expect(io.showUndoNotification).not.toHaveBeenCalled()
 
-    const undo = io.showUndoNotification.mock.calls[0][0] as { title: string; onUndo: () => Promise<void> }
-    expect(undo.title).toBe("Moved to Trash")
-    await act(async () => {
-      await undo.onUndo()
-    })
-    expect(io.restoreChat).toHaveBeenCalledWith("chat-1", { requestScope: owner.snapshot.requestScope })
-    expect(props.onOpenServerChat).toHaveBeenCalledWith(expect.objectContaining({ id: "chat-1", title: "Quarterly plan" }))
+    const offer = await screen.findByTestId("sidepanel-chat-undo")
+    expect(offer).toHaveTextContent('Moved "Quarterly plan" to Trash.')
+    fireEvent.click(within(offer).getByRole("button", { name: "Undo" }))
+
+    await waitFor(() =>
+      expect(io.restoreChat).toHaveBeenCalledWith("chat-1", { requestScope: owner.snapshot.requestScope })
+    )
+    await waitFor(() =>
+      expect(props.onOpenServerChat).toHaveBeenCalledWith(expect.objectContaining({ id: "chat-1", title: "Quarterly plan" }))
+    )
+    await waitFor(() => expect(within(offer).queryByRole("button", { name: "Undo" })).not.toBeInTheDocument())
   })
 
-  it("keeps the tab and the dialog when the server cannot move the chat to Trash", async () => {
+  it("explains a failed restore inline and lets the user retry the same saved chat", async () => {
+    io.restoreChat.mockRejectedValueOnce(Object.assign(new Error("private server detail"), { status: 401 }))
+    const props = renderSidebar()
+    await chooseTabMenuItem("Quarterly plan", "Move to Trash")
+
+    const offer = await screen.findByTestId("sidepanel-chat-undo")
+    const undo = await within(offer).findByRole("button", { name: "Undo" })
+    fireEvent.click(undo)
+
+    const status = within(offer).getByRole("status")
+    await waitFor(() => expect(status).toHaveTextContent("Sign in again or check your API key in Settings."))
+    expect(status).not.toHaveTextContent("private server detail")
+    expect(io.messageError).not.toHaveBeenCalled()
+    expect(props.onOpenServerChat).not.toHaveBeenCalled()
+
+    fireEvent.click(undo)
+    await waitFor(() => expect(status).toHaveTextContent("Chat restored."))
+    expect(props.onOpenServerChat).toHaveBeenCalledTimes(1)
+  })
+
+  it("reports confirmed bulk restores and retries only the other side-panel chat", async () => {
+    io.restoreChat.mockImplementation(async (id: string) => {
+      if (id === "chat-long") throw new Error("Failed to fetch")
+      return { id }
+    })
+    const props = renderSidebar({ tabs: [serverTab, longTab] })
+    deleteAllSelected()
+
+    const offer = await screen.findByTestId("sidepanel-chat-undo")
+    fireEvent.click(await within(offer).findByRole("button", { name: "Undo" }))
+
+    const status = within(offer).getByRole("status")
+    await waitFor(() =>
+      expect(status).toHaveTextContent(`Restored 1 of 2 chats. Could not confirm the restore of "${longTab.label}". Check what was restored before trying again.`)
+    )
+    expect(props.onOpenServerChat).toHaveBeenCalledTimes(1)
+    expect(props.onOpenServerChat).toHaveBeenCalledWith(expect.objectContaining({ id: "chat-1" }))
+
+    io.restoreChat.mockReset().mockResolvedValue({ id: "chat-long" })
+    fireEvent.click(within(offer).getByRole("button", { name: "Undo" }))
+    await waitFor(() => expect(status).toHaveTextContent("Chats restored."))
+    expect(io.restoreChat.mock.calls.map(([id]) => id)).toEqual(["chat-long"])
+  })
+
+  it("does not reopen a side-panel chat after its pending Undo was dismissed", async () => {
+    let finishRestore!: (chat: { id: string }) => void
+    io.restoreChat.mockImplementationOnce(
+      () => new Promise<{ id: string }>((resolve) => { finishRestore = resolve })
+    )
+    const props = renderSidebar()
+    await chooseTabMenuItem("Quarterly plan", "Move to Trash")
+
+    const offer = await screen.findByTestId("sidepanel-chat-undo")
+    fireEvent.click(await within(offer).findByRole("button", { name: "Undo" }))
+    await waitFor(() => expect(io.restoreChat).toHaveBeenCalledTimes(1))
+    fireEvent.click(within(offer).getByRole("button", { name: "Dismiss" }))
+
+    await act(async () => finishRestore({ id: "chat-1" }))
+
+    expect(props.onOpenServerChat).not.toHaveBeenCalled()
+    expect(within(offer).getByRole("status")).toBeEmptyDOMElement()
+  })
+
+  it("keeps the tab and offers no Undo when the server cannot move the chat to Trash", async () => {
     io.deleteChat.mockRejectedValue(new Error("HTTP 500"))
     const props = renderSidebar()
-    await chooseTabMenuItem("Quarterly plan", "Delete")
-    const dialog = await screen.findByRole("dialog", { name: "Delete conversation" })
-    fireEvent.click(within(dialog).getByRole("button", { name: "Move to Trash" }))
+    await chooseTabMenuItem("Quarterly plan", "Move to Trash")
 
-    await waitFor(() => expect(io.messageError).toHaveBeenCalled())
+    await waitFor(() => expect(io.messageError).toHaveBeenCalledWith(
+      'Could not confirm whether "Quarterly plan" moved to Trash. Refresh Chat history and check Trash before trying again.'
+    ))
     expect(props.onCloseTab).not.toHaveBeenCalled()
     expect(io.removeServerChatMirror).not.toHaveBeenCalled()
-    expect(io.showUndoNotification).not.toHaveBeenCalled()
-    expect(isClosing(screen.getByRole("dialog", { name: "Delete conversation" }))).toBe(false)
+    expect(screen.queryByTestId("sidepanel-chat-undo-undo")).not.toBeInTheDocument()
   })
 
   it("offers 'Close tab' rather than 'Delete' for a tab with no server chat", async () => {
@@ -634,17 +746,115 @@ describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
     expect(io.updateHistory).toHaveBeenCalledWith("mirror-1", "Q4 plan")
   })
 
-  it("keeps the old name when the server rename fails", async () => {
-    io.updateChat.mockRejectedValue(new Error("HTTP 409"))
+  it("keeps the draft editable when the server rename is unconfirmed", async () => {
+    io.updateChat.mockRejectedValue(Object.assign(new Error("private transport detail"), { status: 504 }))
     renderSidebar()
     const { dialog, textbox } = await openRenameDialog("Quarterly plan")
     fireEvent.change(textbox, { target: { value: "Q4 plan" } })
     fireEvent.click(within(dialog).getByRole("button", { name: "Save" }))
 
-    await waitFor(() => expect(io.messageError).toHaveBeenCalled())
+    await waitFor(() => expect(io.messageError).toHaveBeenCalledWith(
+      "Could not confirm the chat title change. Refresh Chat history and check the saved chat before trying again."
+    ))
     expect(io.renameTab).not.toHaveBeenCalled()
     expect(io.updateHistory).not.toHaveBeenCalled()
     expect(isClosing(screen.getByRole("dialog", { name: "Rename conversation" }))).toBe(false)
+    expect(textbox).toHaveValue("Q4 plan")
+    expect(textbox).toBeEnabled()
+  })
+
+  it("keeps a local-only draft available when its saved title cannot be updated", async () => {
+    io.updateHistory.mockRejectedValue(new Error("private device failure"))
+    renderSidebar()
+    const { dialog, textbox } = await openRenameDialog("Scratch notes")
+    fireEvent.change(textbox, { target: { value: "Ideas" } })
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }))
+
+    await waitFor(() => expect(io.messageError).toHaveBeenCalledWith(
+      "Could not confirm the title on this device. Reopen the chat and try again."
+    ))
+    expect(io.renameTab).not.toHaveBeenCalled()
+    expect(textbox).toHaveValue("Ideas")
+    expect(textbox).toBeEnabled()
+  })
+
+  it("reflects the acknowledged server title when its device copy fails", async () => {
+    io.updateHistory.mockResolvedValueOnce(0)
+    renderSidebar()
+    const { dialog, textbox } = await openRenameDialog("Quarterly plan")
+    fireEvent.change(textbox, { target: { value: "Q4 plan" } })
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }))
+
+    await waitFor(() => expect(io.messageWarning).toHaveBeenCalledWith(
+      "Chat title saved. The copy on this device could not be updated."
+    ))
+    expect(io.renameTab).toHaveBeenCalledWith(serverTab.id, "Q4 plan")
+    expect(io.messageError).not.toHaveBeenCalled()
+  })
+
+  it("ignores a rename acknowledgement after the same tab is rebound and returned", async () => {
+    let acknowledge!: (updated: { title: string }) => void
+    io.updateChat.mockImplementationOnce(() => new Promise((resolve) => { acknowledge = resolve }))
+    const { client, view, ...props } = renderSidebar()
+    const { dialog, textbox } = await openRenameDialog("Quarterly plan")
+    fireEvent.change(textbox, { target: { value: "Retired draft" } })
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(io.updateChat).toHaveBeenCalled())
+    view.rerender(
+      <QueryClientProvider client={client}>
+        <SidepanelChatSidebar {...props} tabs={[{ ...serverTab, serverChatId: "chat-2", historyId: "mirror-2" }, localTab]} />
+      </QueryClientProvider>
+    )
+    view.rerender(
+      <QueryClientProvider client={client}>
+        <SidepanelChatSidebar {...props} />
+      </QueryClientProvider>
+    )
+
+    await act(async () => acknowledge({ title: "Retired draft" }))
+    expect(io.updateHistory).not.toHaveBeenCalled()
+    expect(io.renameTab).not.toHaveBeenCalled()
+    expect(io.messageWarning).not.toHaveBeenCalled()
+  })
+
+  it("opens the single folder picker for the verified tab and retires it on rebind", async () => {
+    const { client, view, ...props } = renderSidebar()
+    await chooseTabMenuItem("Quarterly plan", "Add to folder...")
+    const picker = await screen.findByTestId("folder-picker-target")
+    expect(picker).toHaveTextContent("chat-1")
+    expect(picker).toHaveAttribute("data-account", "1")
+    expect(picker).toHaveAttribute("data-current", "true")
+
+    view.rerender(
+      <QueryClientProvider client={client}>
+        <SidepanelChatSidebar {...props} tabs={[{ ...serverTab, serverChatId: "chat-2", historyId: "mirror-2" }, localTab]} />
+      </QueryClientProvider>
+    )
+    expect(screen.queryByTestId("folder-picker-target")).not.toBeInTheDocument()
+    view.rerender(
+      <QueryClientProvider client={client}>
+        <SidepanelChatSidebar {...props} />
+      </QueryClientProvider>
+    )
+    expect(screen.queryByTestId("folder-picker-target")).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ["Add to folders", "bulk-folder-picker-target"],
+    ["Add tags", "bulk-tag-picker-target"]
+  ])("opens %s for just the verified saved chats in the selection", async (action, pickerId) => {
+    io.folderApiAvailable = true
+    renderSidebar()
+    fireEvent.click(screen.getByRole("button", { name: "Select chats" }))
+    fireEvent.click(screen.getByRole("button", { name: "Select all" }))
+    fireEvent.click(screen.getByRole("button", { name: action }))
+
+    const picker = await screen.findByTestId(pickerId)
+    expect(picker).toHaveTextContent("chat-1")
+    expect(picker).toHaveAttribute("data-account", "1")
+    expect(picker).toHaveAttribute("data-current", "true")
+    fireEvent.click(screen.getByRole("button", { name: "Exit selection" }))
+    expect(screen.queryByTestId(pickerId)).not.toBeInTheDocument()
   })
 
   it("renames a local-only conversation's saved history and its tab", async () => {
@@ -692,5 +902,91 @@ describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
     const { textbox } = await openRenameDialog(longTab.label)
     expect(textbox).toHaveValue(fullTitle)
     expect(io.getTitleById).toHaveBeenCalledWith("mirror-long")
+  })
+})
+
+describe("side-panel tab menu: visible button and server export (CS-09)", () => {
+  beforeEach(() => {
+    io.getChat.mockReset().mockImplementation(async (id: string) => ({ id, title: serverTitles[id] }))
+    io.getTitleById.mockReset().mockImplementation(async (id: string) => localTitles[id] ?? "")
+    io.exportServerChat.mockReset().mockResolvedValue(undefined)
+    io.messageError.mockReset()
+    io.messageSuccess.mockReset()
+  })
+  afterEach(() => {
+    document.body.innerHTML = ""
+  })
+
+  it("opens the same menu from a visible button on the tab", async () => {
+    renderSidebar()
+    const button = screen.getByRole("button", { name: "Chat actions: Quarterly plan" })
+    expect(button).toHaveAttribute("aria-expanded", "false")
+    fireEvent.click(button)
+    await waitFor(() => expect(button).toHaveAttribute("aria-expanded", "true"))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }))
+    expect(await screen.findByRole("dialog", { name: "Rename conversation" })).toBeInTheDocument()
+  })
+
+  it("exports a chat saved only on the server, reading it from the server", async () => {
+    const serverOnly: SidepanelChatTab = { ...serverTab, historyId: null }
+    renderSidebar({ tabs: [serverOnly, localTab] })
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Quarterly plan" }))
+    fireEvent.mouseEnter(await screen.findByRole("menuitem", { name: /^Export/ }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Export as Markdown" }))
+    await waitFor(() =>
+      expect(io.exportServerChat).toHaveBeenCalledWith("chat-1", "markdown", {
+        title: "Quarterly plan",
+        requestScope: owner.snapshot.requestScope,
+        isCurrent: expect.any(Function)
+      })
+    )
+    await waitFor(() => expect(io.messageSuccess).toHaveBeenCalledWith(expect.objectContaining({ content: "Chat exported." })))
+    expect(io.messageError).not.toHaveBeenCalled()
+  })
+
+  it("says when the server export fails", async () => {
+    io.exportServerChat.mockRejectedValue(new Error("HTTP 503"))
+    renderSidebar()
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Quarterly plan" }))
+    fireEvent.mouseEnter(await screen.findByRole("menuitem", { name: /^Export/ }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Export as JSON" }))
+    await waitFor(() => expect(io.messageError).toHaveBeenCalledWith(expect.objectContaining({ content: "Could not export this chat. Try again." })))
+    expect(io.exportServerChat).toHaveBeenCalledWith("chat-1", "json", expect.any(Object))
+  })
+
+  it("does not export a server tab without a verified account", async () => {
+    renderSidebar({ owner: undefined })
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Quarterly plan" }))
+    fireEvent.mouseEnter(await screen.findByRole("menuitem", { name: /^Export/ }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Export as JSON" }))
+    expect(io.exportServerChat).not.toHaveBeenCalled()
+    expect(io.messageError).toHaveBeenCalledWith("Could not verify the active account. Try exporting again.")
+  })
+
+  it("retires an export when the same tab is rebound and returned", async () => {
+    let finish!: () => void
+    io.exportServerChat.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve }))
+    const { client, view, ...props } = renderSidebar()
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Quarterly plan" }))
+    fireEvent.mouseEnter(await screen.findByRole("menuitem", { name: /^Export/ }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Export as JSON" }))
+    const { isCurrent } = io.exportServerChat.mock.calls[0][2]
+    try {
+      expect(isCurrent()).toBe(true)
+      view.rerender(
+        <QueryClientProvider client={client}>
+          <SidepanelChatSidebar {...props} tabs={[{ ...serverTab, serverChatId: "chat-2", historyId: "mirror-2" }, localTab]} />
+        </QueryClientProvider>
+      )
+      view.rerender(
+        <QueryClientProvider client={client}>
+          <SidepanelChatSidebar {...props} />
+        </QueryClientProvider>
+      )
+      expect(isCurrent()).toBe(false)
+    } finally {
+      await act(async () => finish())
+    }
+    expect(io.messageSuccess).not.toHaveBeenCalled()
   })
 })

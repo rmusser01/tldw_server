@@ -11,7 +11,8 @@ import asyncio
 import concurrent.futures
 import os
 import threading
-from collections.abc import AsyncIterator, Iterable, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Iterable, Iterator
+from contextlib import suppress
 from typing import Any, Callable, Optional
 
 from loguru import logger
@@ -34,6 +35,31 @@ _DEFAULT_SYNC_STREAM_QUEUE_SIZE = 16
 _SYNC_STREAM_QUEUE_TIMEOUT_SECONDS = 0.05
 _PROVIDER_STREAM_ERROR_CODE = "provider_unavailable"
 _PROVIDER_STREAM_ERROR_MESSAGE = "The chat service provider is currently unavailable."
+
+
+def close_before_first_read(iterator: Iterator[Any], *resources: Any) -> Iterator[Any]:
+    """Forward reads, including close() when a caller abandons an eager stream before reading.
+
+    Python skips an unstarted generator's finally block. Prime only this guard so
+    close() can release the owners without pulling a provider frame or running a quota check.
+    After the first read the iterator takes over its normal cleanup.
+    """
+
+    def guarded() -> Iterator[Any]:
+        try:
+            yield None
+        except BaseException:
+            for resource in resources:
+                close = getattr(resource, "close", None)
+                if callable(close):
+                    with suppress(Exception):
+                        close()
+            raise
+        yield from iterator
+
+    stream = guarded()
+    next(stream)
+    return stream
 
 
 def _bounded_provider_name(value: Any) -> str:
@@ -199,7 +225,7 @@ async def wrap_sync_stream(
     sync_iter: Iterable[str],
     *,
     max_queue_size: int = _DEFAULT_SYNC_STREAM_QUEUE_SIZE,
-) -> AsyncIterator[str]:
+) -> AsyncGenerator[str, None]:
     """Bridge a sync generator into an async iterator without blocking the event loop."""
     max_queue_size = max(1, int(max_queue_size or _DEFAULT_SYNC_STREAM_QUEUE_SIZE))
     loop = asyncio.get_running_loop()

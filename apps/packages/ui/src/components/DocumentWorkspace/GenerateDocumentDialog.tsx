@@ -1,5 +1,7 @@
 import React from "react"
-import { Alert, Button, Input, Modal } from "antd"
+import { useTranslation } from "react-i18next"
+import { Button, Input, Modal } from "antd"
+import { Alert as DesignSystemAlert } from "@/components/ui/primitives"
 import { ModelSelect } from "@/components/Common/ModelSelect"
 import { useSelectedModel } from "@/hooks/chat/useSelectedModel"
 import { useChatModelCatalog } from "@/hooks/useChatModelCatalog"
@@ -35,6 +37,7 @@ export default function GenerateDocumentDialog({
   onLibrary: () => void
   onOpenSaved: (id: number) => Promise<boolean>
 }) {
+  const { t } = useTranslation(["option", "common"])
   const { selectedModel, selectedModelIsLoading } = useSelectedModel()
   const catalog = useChatModelCatalog()
   const settings = useStoreChatModelSettings()
@@ -258,7 +261,7 @@ export default function GenerateDocumentDialog({
   const locked = Boolean(busy || saved || uncertain)
   return (
     <Modal
-      title="Generate document"
+      title={t("option:documentWorkspace.generateDocument", "Generate document")}
       open
       centered
       width={760}
@@ -273,11 +276,11 @@ export default function GenerateDocumentDialog({
           onClick={onClose}
           disabled={busy === "save" || busy === "open"}
         >
-          Cancel
+          {t("common:cancel", "Cancel")}
         </Button>,
         busy === "generation" ? (
           <Button key="stop" onClick={stop}>
-            Stop
+            {t("common:stop", "Stop")}
           </Button>
         ) : (
           <Button
@@ -285,7 +288,7 @@ export default function GenerateDocumentDialog({
             onClick={() => void generate()}
             disabled={!ready || !instructions.trim() || locked}
           >
-            Generate draft
+            {t("option:documentWorkspace.generateDraft", "Generate draft")}
           </Button>
         ),
         saved?.original ? (
@@ -295,7 +298,7 @@ export default function GenerateDocumentDialog({
             onClick={() => void retryOpen()}
             loading={busy === "open"}
           >
-            Open saved document
+            {t("option:documentWorkspace.openSavedDocument", "Open saved document")}
           </Button>
         ) : (
           <Button
@@ -305,28 +308,32 @@ export default function GenerateDocumentDialog({
             disabled={!draft || locked}
             loading={busy === "save"}
           >
-            Save PDF
+            {t("option:documentWorkspace.savePdf", "Save PDF")}
           </Button>
         )
       ]}
     >
       <div className="space-y-4">
-        <p className="text-sm text-text-secondary">
-          Generate and edit a plain-text draft, then save it as a new PDF. Your
-          current document stays unchanged.
+        <p className="text-sm text-text-muted">
+          {t(
+            "option:documentWorkspace.generateDocumentHint",
+            "Generate and edit a plain-text draft, then save it as a new PDF. Your current document stays unchanged."
+          )}
         </p>
         <ModelSelect showSelectedName />
         {!ready && (
-          <Alert
-            type="info"
-            showIcon
-            title="Select a configured available model to generate a document."
+          <DesignSystemAlert
+            variant="info"
+            title={t(
+              "option:documentWorkspace.selectModelForGenerate",
+              "Select a configured available model to generate a document."
+            )}
           />
         )}
         <label className="block">
-          Document instructions
+          {t("option:documentWorkspace.documentInstructions", "Document instructions")}
           <Input.TextArea
-            aria-label="Document instructions"
+            aria-label={t("option:documentWorkspace.documentInstructions", "Document instructions")}
             value={instructions}
             maxLength={4000}
             rows={3}
@@ -334,8 +341,8 @@ export default function GenerateDocumentDialog({
             onChange={(event) => setInstructions(event.target.value)}
           />
         </label>
-        {error && <Alert type="error" showIcon title={error} />}
-        {notice && <Alert type="info" showIcon title={notice} />}
+        {error && <DesignSystemAlert variant="error" title={error} />}
+        {notice && <DesignSystemAlert variant="info" title={notice} />}
         {(saved || uncertain) && (
           <div className="flex gap-2">
             <Button onClick={onLibrary} disabled={Boolean(busy)}>

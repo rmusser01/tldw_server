@@ -61,6 +61,31 @@ def test_embeddings_jobs_adapter_idempotent_root_and_stage(monkeypatch, tmp_path
     assert stub.xlen(redis_pipeline.stream_name("chunking")) == 1
 
 
+def test_owner_local_media_ids_produce_independent_embedding_roots_and_stages(monkeypatch, tmp_path):
+    from tldw_Server_API.app.core.Embeddings.services import jobs_worker
+
+    _setup_jobs_db(monkeypatch, tmp_path)
+    stub = InMemorySyncRedis(decode_responses=True)
+    monkeypatch.setattr(redis_pipeline, "create_sync_redis_client", lambda **kwargs: stub)
+    adapter = EmbeddingsJobsAdapter()
+    params = {"media_id": 101, "embedding_model": "model", "chunk_size": 128, "chunk_overlap": 8}
+    roots = {owner: adapter.create_job(user_id=owner, **params) for owner in ("21", "31")}
+    assert roots["21"]["uuid"] != roots["31"]["uuid"]
+    stages = {}
+    for owner, root in roots.items():
+        assert adapter.get_job(root["uuid"], owner)
+        assert adapter.get_job(root["uuid"], "31" if owner == "21" else "21") is None
+        assert adapter.create_job(user_id=owner, **params)["uuid"] == root["uuid"]
+        args = dict(job=root, payload={"root_job_uuid": root["uuid"]}, stage="embedding",
+                    user_id=owner, embedding_provider=None, **params)
+        stages[owner] = jobs_worker._enqueue_stage_job(**args)["uuid"]
+        assert jobs_worker._enqueue_stage_job(**args)["uuid"] == stages[owner]
+    assert stages["21"] != stages["31"]
+    forced = adapter.create_job(user_id="21", force_regenerate=True, **params)
+    assert forced["uuid"] not in {root["uuid"] for root in roots.values()}
+    assert stub.xlen(redis_pipeline.stream_name("chunking")) == 3
+
+
 def test_embeddings_jobs_adapter_status_tracks_stage(monkeypatch, tmp_path):
     db_path = _setup_jobs_db(monkeypatch, tmp_path)
     stub = InMemorySyncRedis(decode_responses=True)

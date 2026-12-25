@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any
 
 from loguru import logger
+
 from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     DatabasePaths,
     resolve_trusted_database_path,
@@ -21,17 +23,21 @@ from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
 _SCHEMA_VERSION = 1
 
 
-def _normalize_timestamp(value: Any) -> str:
+def _normalize_timestamp(value: Any, *, default: str | None = None) -> str:
     if isinstance(value, datetime):
         return value.isoformat()
     if isinstance(value, str):
         stripped = value.strip()
         if stripped:
             return stripped
+    if default is not None:
+        return default
     return datetime.utcnow().isoformat()
 
 
-def _normalize_voice_record(record: Mapping[str, Any]) -> dict[str, Any]:
+def _normalize_voice_record(
+    record: Mapping[str, Any], *, default_created_at: str | None = None
+) -> dict[str, Any]:
     voice_id = str(record.get("voice_id") or "").strip()
     if not voice_id:
         raise ValueError("voice_id is required")
@@ -56,7 +62,7 @@ def _normalize_voice_record(record: Mapping[str, Any]) -> dict[str, Any]:
     size_raw = record.get("size_bytes")
     size_bytes = int(size_raw) if size_raw is not None else 0
 
-    created_at = _normalize_timestamp(record.get("created_at"))
+    created_at = _normalize_timestamp(record.get("created_at"), default=default_created_at)
     file_hash = str(record.get("file_hash") or "")
 
     return {
@@ -71,6 +77,7 @@ def _normalize_voice_record(record: Mapping[str, Any]) -> dict[str, Any]:
         "provider": provider,
         "created_at": created_at,
         "file_hash": file_hash,
+        "file_identity": record.get("file_identity") or None,
     }
 
 
@@ -101,26 +108,24 @@ class VoiceRegistryDB:
     def _initialize_schema(self) -> None:
         with self._lock:
             with self._connect() as conn:
-                conn.execute(
-                    "CREATE TABLE IF NOT EXISTS voice_registry_schema_version ("
-                    "id INTEGER PRIMARY KEY CHECK (id = 1), "
-                    "version INTEGER NOT NULL)"
-                )
-                row = conn.execute(
-                    "SELECT version FROM voice_registry_schema_version WHERE id = 1"
+                version_table = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'voice_registry_schema_version'"
                 ).fetchone()
-                current_version = 0
-                if row is None:
+                if version_table is None:
+                    begin_immediate_if_needed(conn)
                     conn.execute(
-                        "INSERT INTO voice_registry_schema_version (id, version) VALUES (1, 0)"
+                        "CREATE TABLE IF NOT EXISTS voice_registry_schema_version ("
+                        "id INTEGER PRIMARY KEY CHECK (id = 1), "
+                        "version INTEGER NOT NULL)"
                     )
-                else:
-                    current_version = int(row["version"] or 0)
-
+                row = conn.execute("SELECT version FROM voice_registry_schema_version WHERE id = 1").fetchone()
+                current_version = int(row["version"] or 0) if row else 0
                 if current_version < 1:
+                    begin_immediate_if_needed(conn)
                     self._apply_migration_v1(conn)
                     conn.execute(
-                        "UPDATE voice_registry_schema_version SET version = ? WHERE id = 1",
+                        "INSERT INTO voice_registry_schema_version (id, version) VALUES (1, ?) "
+                        "ON CONFLICT(id) DO UPDATE SET version = excluded.version WHERE version < excluded.version",
                         (_SCHEMA_VERSION,),
                     )
                 elif current_version > _SCHEMA_VERSION:
@@ -155,41 +160,42 @@ class VoiceRegistryDB:
             )
             """
         )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_voice_registry_user_id ON voice_registry(user_id)"
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_voice_registry_user_path ON voice_registry(user_id, file_path)"
-        )
 
     @staticmethod
-    def _ensure_compat_columns(conn: sqlite3.Connection) -> None:
+    def _column_names(conn: sqlite3.Connection) -> set[str]:
+        return {row["name"] for row in conn.execute("PRAGMA table_info(voice_registry)")}
+
+    @classmethod
+    def _ensure_compat_columns(cls, conn: sqlite3.Connection) -> None:
         expected_columns = {
             "description": "TEXT",
+            "file_identity": "TEXT",
             "sample_rate": "INTEGER",
             "file_hash": "TEXT NOT NULL DEFAULT ''",
-            "updated_at": "TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP",
+            "updated_at": "TEXT NOT NULL DEFAULT ''",
         }
-        rows = conn.execute("PRAGMA table_info(voice_registry)").fetchall()
-        existing = {str(row["name"]) for row in rows}
+        existing = cls._column_names(conn)
+        if expected_columns.keys() - existing and begin_immediate_if_needed(conn):
+            # Another initializer may have completed the upgrade while we waited.
+            existing = cls._column_names(conn)
         for column, ddl in expected_columns.items():
             if column in existing:
                 continue
             conn.execute(f"ALTER TABLE voice_registry ADD COLUMN {column} {ddl}")
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_voice_registry_user_id ON voice_registry(user_id)"
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_voice_registry_user_path ON voice_registry(user_id, file_path)"
-        )
+        if "updated_at" not in existing:
+            # SQLite requires a constant ADD COLUMN default on a populated table.
+            # Both arms of the normal upsert supply CURRENT_TIMESTAMP explicitly.
+            conn.execute("UPDATE voice_registry SET updated_at = COALESCE(NULLIF(created_at, ''), CURRENT_TIMESTAMP)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_voice_registry_user_id ON voice_registry(user_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_voice_registry_user_path ON voice_registry(user_id, file_path)")
 
     @staticmethod
     def _upsert_stmt() -> str:
         return (
             "INSERT INTO voice_registry ("
             "user_id, voice_id, name, description, file_path, format, duration, sample_rate, "
-            "size_bytes, provider, created_at, file_hash, updated_at"
-            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP) "
+            "size_bytes, provider, created_at, file_hash, file_identity, updated_at"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP) "
             "ON CONFLICT(user_id, voice_id) DO UPDATE SET "
             "name = excluded.name, "
             "description = excluded.description, "
@@ -201,6 +207,7 @@ class VoiceRegistryDB:
             "provider = excluded.provider, "
             "created_at = excluded.created_at, "
             "file_hash = excluded.file_hash, "
+            "file_identity = excluded.file_identity, "
             "updated_at = CURRENT_TIMESTAMP"
         )
 
@@ -219,6 +226,7 @@ class VoiceRegistryDB:
             record["provider"],
             record["created_at"],
             record.get("file_hash") or "",
+            record.get("file_identity"),
         )
 
     def upsert_voice(self, user_id: int, record: Mapping[str, Any]) -> None:
@@ -260,29 +268,68 @@ class VoiceRegistryDB:
                     )
                 conn.commit()
 
+    def reconcile_voice(
+        self,
+        user_id: int,
+        voice_id: str,
+        previous: Mapping[str, Any] | None,
+        replacement: Mapping[str, Any] | None,
+        file_still_matches: Callable[[], bool],
+    ) -> bool:
+        """Apply one discovery only if neither the file nor the row changed during probing."""
+        expected = _normalize_voice_record(previous, default_created_at="") if previous else None
+        payload = _normalize_voice_record(replacement) if replacement else None
+        if payload and payload["voice_id"] != voice_id:
+            raise ValueError("Voice identity mismatch")
+        with self._lock, self._connect() as conn:
+            begin_immediate_if_needed(conn)
+            row = conn.execute(
+                "SELECT * FROM voice_registry WHERE user_id = ? AND voice_id = ?",
+                (int(user_id), voice_id),
+            ).fetchone()
+            current = _normalize_voice_record(dict(row), default_created_at="") if row else None
+            if current != expected or not file_still_matches():
+                return False
+            if payload:
+                conn.execute(self._upsert_stmt(), self._params(user_id, payload))
+            else:
+                conn.execute(
+                    "DELETE FROM voice_registry WHERE user_id = ? AND voice_id = ?",
+                    (int(user_id), voice_id),
+                )
+            return True
+
+    @staticmethod
+    def _record(row: sqlite3.Row) -> dict[str, Any]:
+        """Preserve the original shape for clients without a file identity."""
+        record = dict(row)
+        if record.get("file_identity") is None:
+            record.pop("file_identity", None)
+        return record
+
     def get_voice(self, user_id: int, voice_id: str) -> dict[str, Any] | None:
         with self._lock:
             with self._connect() as conn:
                 row = conn.execute(
                     "SELECT voice_id, name, description, file_path, format, duration, sample_rate, "
-                    "size_bytes, provider, created_at, file_hash "
+                    "size_bytes, provider, created_at, file_hash, file_identity "
                     "FROM voice_registry WHERE user_id = ? AND voice_id = ?",
                     (int(user_id), str(voice_id)),
                 ).fetchone()
                 if row is None:
                     return None
-                return dict(row)
+                return self._record(row)
 
     def list_voices(self, user_id: int) -> list[dict[str, Any]]:
         with self._lock:
             with self._connect() as conn:
                 rows = conn.execute(
                     "SELECT voice_id, name, description, file_path, format, duration, sample_rate, "
-                    "size_bytes, provider, created_at, file_hash "
+                    "size_bytes, provider, created_at, file_hash, file_identity "
                     "FROM voice_registry WHERE user_id = ? ORDER BY created_at DESC, voice_id ASC",
                     (int(user_id),),
                 ).fetchall()
-                return [dict(row) for row in rows]
+                return [self._record(row) for row in rows]
 
     def delete_voice(self, user_id: int, voice_id: str) -> bool:
         with self._lock:

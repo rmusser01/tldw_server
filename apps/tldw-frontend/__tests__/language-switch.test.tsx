@@ -44,6 +44,18 @@ it("loads the existing Notes route translations for the selected language", asyn
   )
 })
 
+it("loads the Spanish Collections and Data Tables catalogs and falls back per key", async () => {
+  await ensureLanguageLoaded("es")
+  expect(i18n.getFixedT("es", "collections")("tabs.reading")).toBe("Lista de lectura")
+  expect(i18n.getFixedT("es", "dataTables")("tabs.tables")).toBe("Mis tablas")
+  i18n.addResourceBundle("en", "fallbackTest", { label: "English fallback" })
+  try {
+    expect(i18n.getFixedT("es", "fallbackTest")("label")).toBe("English fallback")
+  } finally {
+    i18n.removeResourceBundle("en", "fallbackTest")
+  }
+})
+
 it("keeps the latest selected language when another language finishes loading", async () => {
   const pending = ensureLanguageLoaded("fr")
   await i18n.changeLanguage("en")

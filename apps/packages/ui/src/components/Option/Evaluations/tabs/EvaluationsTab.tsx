@@ -26,9 +26,10 @@ import {
   useEvaluationDefaults,
   getDefaultEvalSpecForType
 } from "../hooks/useEvaluations"
-import { useDatasetsList } from "../hooks/useDatasets"
+import { useWizardDatasetOptions } from "../hooks/useDatasets"
 import { useEvaluationsStore } from "@/store/evaluations"
 import { CopyButton, CreateEvaluationWizard } from "../components"
+import { EvaluationCatalogPagination } from "../components/EvaluationCatalogPagination"
 import { EvaluationRecoveryCallout } from "../components/EvaluationRecoveryCallout"
 import type { EvaluationSummary } from "@/services/evaluations"
 
@@ -82,14 +83,17 @@ export const EvaluationsTab: React.FC = () => {
     regenerateEvalIdempotencyKey: s.regenerateEvalIdempotencyKey
   }))
 
+  const [cursors, setCursors] = React.useState<string[]>([])
+  const after = cursors.at(-1)
+
   // Queries
   const {
     data: evalListResp,
     isLoading: evalsLoading,
     isError: evalsError,
-    error: evalsErrorValue
-  } =
-    useEvaluationsList({ limit: 20 })
+    error: evalsErrorValue,
+    refetch: reloadEvaluations
+  } = useEvaluationsList({ limit: 20, after })
   const {
     data: evalDetailResp,
     isLoading: evalDetailLoading,
@@ -98,16 +102,18 @@ export const EvaluationsTab: React.FC = () => {
   } =
     useEvaluationDetail(selectedEvalId)
   const { data: evalDefaults } = useEvaluationDefaults()
-  const { data: datasetListResp, isLoading: datasetsLoading } = useDatasetsList()
+  const datasetOptions = useWizardDatasetOptions(createEvalOpen)
 
   // Mutations
   const createEvalMutation = useCreateEvaluation()
   const updateEvalMutation = useUpdateEvaluation()
   const deleteEvalMutation = useDeleteEvaluation()
 
-  const evaluations = evalListResp?.data?.data || []
+  const list = evalListResp?.data
+  const evaluations = list?.data || []
+  const nextCursor = list?.has_more ? list.next_cursor || list.last_id : null
+  const canAdvance = !!nextCursor && !cursors.includes(nextCursor) && evalListResp?.ok !== false
   const evalDetail = evalDetailResp?.data
-  const datasets = datasetListResp?.data?.data || []
 
   // Initialize defaults
   useEffect(() => {
@@ -166,6 +172,7 @@ export const EvaluationsTab: React.FC = () => {
         ? JSON.stringify(detail.metadata, null, 2)
         : undefined
     })
+    form.setFields([{ name: "datasetId", touched: false }])
     setInlineDatasetEnabled(false)
     openCreateEval(selectedEvalId)
   }
@@ -240,7 +247,12 @@ export const EvaluationsTab: React.FC = () => {
       if (editingEvalId) {
         await updateEvalMutation.mutateAsync({
           evalId: editingEvalId,
-          payload
+          payload: {
+            ...payload,
+            dataset_id: !inlineDataset && form.isFieldTouched("datasetId")
+              ? values.datasetId || null
+              : undefined
+          }
         })
       } else {
         await createEvalMutation.mutateAsync({
@@ -303,13 +315,20 @@ export const EvaluationsTab: React.FC = () => {
             endpoint="/api/v1/evaluations"
             error={evalsErrorValue}
             response={evalListResp}
+            primaryAction={{
+              label: t("common:retry", { defaultValue: "Retry" }),
+              onClick: () => void reloadEvaluations()
+            }}
           />
         ) : evaluations.length === 0 ? (
           <Empty
-            description={t("evaluations:emptyList", {
-              defaultValue:
-                "No evaluations yet. Start with Recipes for guided setup, or create a custom evaluation."
-            })}
+            description={
+              cursors.length
+                ? t("evaluations:emptyEvaluationPage", { defaultValue: "No evaluations on this page." })
+                : t("evaluations:emptyList", {
+                    defaultValue: "No evaluations yet. Start with Recipes for guided setup, or create a custom evaluation."
+                  })
+            }
           >
             <Button type="link" onClick={() => setActiveTab("recipes")}>
               {t("evaluations:openRecipesCta", {
@@ -335,10 +354,13 @@ export const EvaluationsTab: React.FC = () => {
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex flex-col">
                     <div className="flex items-center gap-2">
-                      <span className="text-sm font-medium">
+                      <button type="button" aria-pressed={selectedEvalId === ev.id} className="text-left text-sm font-medium">
                         {ev.name || ev.id}
-                      </span>
-                      <CopyButton text={ev.id} />
+                      </button>
+                      <CopyButton
+                        text={ev.id}
+                        ariaLabel={t("evaluations:copyRecordId", { defaultValue: "Copy ID {{id}}", id: ev.id })}
+                      />
                     </div>
                     {ev.description && (
                       <span className="text-xs text-text-subtle">
@@ -365,6 +387,15 @@ export const EvaluationsTab: React.FC = () => {
             ))}
           </div>
         )}
+        <EvaluationCatalogPagination
+          label={t("evaluations:evaluationPages", { defaultValue: "Evaluation pages" })}
+          page={cursors.length + 1}
+          hasNext={canAdvance}
+          onPrevious={() => setCursors((previous) => previous.slice(0, -1))}
+          onNext={() => {
+            if (nextCursor) setCursors([...cursors, nextCursor])
+          }}
+        />
       </Card>
 
       {/* Evaluation Details */}
@@ -489,8 +520,9 @@ export const EvaluationsTab: React.FC = () => {
         <CreateEvaluationWizard
           key={`${createEvalOpen ? "open" : "closed"}-${editingEvalId || "new"}`}
           form={form}
-          datasets={datasets}
-          datasetsLoading={datasetsLoading}
+          datasets={datasetOptions.datasets}
+          datasetsLoading={datasetOptions.loading}
+          datasetPageAction={datasetOptions.pageAction}
           evalDefaults={evalDefaults}
           editingEvalId={editingEvalId}
           evalSpecText={evalSpecText}

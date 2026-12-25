@@ -1,6 +1,6 @@
 # migrate_db.py - Database Migration CLI Tool
 """
-Command-line tool for managing database migrations.
+Command-line tool for managing SQLite Media DB migrations or an explicit custom catalog.
 
 Usage:
     python migrate_db.py status              # Show current version and pending migrations
@@ -40,11 +40,11 @@ def get_default_db_path() -> str:
         ) from exc
 
 
-def show_status(db_path: str):
+def show_status(db_path: str, migrations_dir: Optional[str] = None):
     """Show current database version and migration status"""
-    migrator = DatabaseMigrator(db_path)
+    migrator = DatabaseMigrator(db_path, migrations_dir=migrations_dir)
 
-    current_version = migrator.get_current_version()
+    current_version = migrator.get_current_version(validate_catalog=True)
     print(f"\nDatabase: {db_path}")
     print(f"Current version: {current_version}")
 
@@ -80,9 +80,10 @@ def migrate(
     db_path: str,
     target_version: Optional[int] = None,
     create_backup: bool = True,
+    migrations_dir: Optional[str] = None,
 ) -> None:
     """Run database migrations"""
-    migrator = DatabaseMigrator(db_path)
+    migrator = DatabaseMigrator(db_path, migrations_dir=migrations_dir)
 
     current = migrator.get_current_version()
     target = target_version
@@ -98,7 +99,7 @@ def migrate(
     print(f"\nMigrating database from version {current} to {target}...")
 
     try:
-        result = migrator.migrate_to_version(target, create_backup=create_backup)
+        result = migrator.migrate_to_version(target, create_backup=create_backup, complete_media_schema=True)
 
         if result["status"] == "success":
             print("\n✅ Migration successful!")
@@ -126,11 +127,11 @@ def migrate(
         sys.exit(1)
 
 
-def rollback(db_path: str, target_version: int):
+def rollback(db_path: str, target_version: int, migrations_dir: Optional[str] = None):
     """Rollback database to a previous version"""
-    migrator = DatabaseMigrator(db_path)
+    migrator = DatabaseMigrator(db_path, migrations_dir=migrations_dir)
 
-    current = migrator.get_current_version()
+    current = migrator.get_current_version(validate_catalog=True)
 
     if target_version >= current:
         print(f"Cannot rollback to version {target_version} (current: {current})")
@@ -156,9 +157,10 @@ def rollback(db_path: str, target_version: int):
         sys.exit(1)
 
 
-def verify(db_path: str):
+def verify(db_path: str, migrations_dir: Optional[str] = None):
     """Verify migration integrity"""
-    migrator = DatabaseMigrator(db_path)
+    migrator = DatabaseMigrator(db_path, migrations_dir=migrations_dir)
+    migrator.get_current_version(validate_catalog=True)
 
     print(f"\nVerifying migration integrity for: {db_path}")
 
@@ -189,6 +191,10 @@ def main():
         help="Path to database file"
     )
 
+    parser.add_argument(
+        "--migrations-dir",
+        help="Use an explicit SQL/JSON catalog within the database directory (default: packaged Media DB migrations)",
+    )
     subparsers = parser.add_subparsers(dest="command", help="Commands")
 
     # Status command
@@ -228,16 +234,21 @@ def main():
     if not os.path.exists(args.db_path) and args.command != "migrate":
         print(f"Database not found: {args.db_path}")
         sys.exit(1)
+    if args.migrations_dir and not Path(args.migrations_dir).is_dir():
+        parser.exit(1, f"Migration catalog directory not found: {args.migrations_dir}\n")
 
     # Execute command
-    if args.command == "status":
-        show_status(args.db_path)
-    elif args.command == "migrate":
-        migrate(args.db_path, args.version, create_backup=not args.no_backup)
-    elif args.command == "rollback":
-        rollback(args.db_path, args.version)
-    elif args.command == "verify":
-        verify(args.db_path)
+    try:
+        if args.command == "status":
+            show_status(args.db_path, args.migrations_dir)
+        elif args.command == "migrate":
+            migrate(args.db_path, args.version, create_backup=not args.no_backup, migrations_dir=args.migrations_dir)
+        elif args.command == "rollback":
+            rollback(args.db_path, args.version, args.migrations_dir)
+        elif args.command == "verify":
+            verify(args.db_path, args.migrations_dir)
+    except MigrationError as exc:
+        parser.exit(1, f"Migration error: {exc}\n")
 
 
 if __name__ == "__main__":

@@ -16,22 +16,25 @@ ergonomic CRUD methods for the four manuscript tables introduced in schema V41:
 - ``manuscript_chapters``
 - ``manuscript_scenes``
 
-All public methods use the underlying DB's ``transaction()`` context manager
-and follow the existing optimistic-locking / soft-delete conventions.
+Writes use the underlying DB's transaction context and follow the existing
+optimistic-locking and soft-delete conventions.
 """
 
+import hashlib
 import json  # noqa: E402
-import sqlite3  # noqa: E402
 import uuid  # noqa: E402
 from collections.abc import Mapping, Sequence  # noqa: E402
+from dataclasses import dataclass
 from typing import Any  # noqa: E402
 
 from loguru import logger  # noqa: E402
 
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (  # noqa: E402
     CharactersRAGDB,
     ConflictError,
     InputError,
+    NotFoundError,
 )
 from tldw_Server_API.app.core.Writing.manuscript_annotations import (  # noqa: E402
     VALID_ANNOTATION_CATEGORIES,
@@ -80,9 +83,9 @@ _UPDATABLE_PROJECT_COLS = frozenset({
     "synopsis", "target_word_count", "word_count",
     "settings",  # mapped to settings_json by update_project()
 })
-_UPDATABLE_PART_COLS = frozenset({"title", "sort_order", "synopsis", "word_count"})
+_UPDATABLE_PART_COLS = frozenset({"title", "sort_order", "synopsis"})
 _UPDATABLE_CHAPTER_COLS = frozenset({
-    "title", "status", "sort_order", "synopsis", "pov_character_id", "word_count", "part_id",
+    "title", "status", "sort_order", "synopsis", "pov_character_id", "part_id",
 })
 _UPDATABLE_SCENE_COLS = frozenset({
     "title", "content_json", "content_plain", "status",
@@ -240,6 +243,19 @@ def _word_count(text: str | None) -> int:
 # ---------------------------------------------------------------------------
 
 
+@dataclass(frozen=True, repr=False)
+class ManuscriptAnalysisContext:
+    """The saved narrative and references used to generate one analysis batch."""
+
+    project_id: str
+    scope_type: str
+    scope_id: str
+    text: str
+    characters: str = ""
+    world: str = ""
+    narrative_digest: bytes = b""
+
+
 class ManuscriptDBHelper:
     """High-level CRUD facade for manuscript tables.
 
@@ -284,7 +300,6 @@ class ManuscriptDBHelper:
 
     def __init__(self, db: CharactersRAGDB) -> None:
         self.db = db
-        self._ensure_version_schema()
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -295,34 +310,6 @@ class ManuscriptDBHelper:
 
     def _uuid(self) -> str:
         return str(uuid.uuid4())
-
-    def _ensure_version_schema(self) -> None:
-        """Ensure manuscript manual snapshot storage exists."""
-        with self.db.transaction() as conn:
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS manuscript_versions (
-                    id TEXT PRIMARY KEY,
-                    entity_type TEXT NOT NULL CHECK(entity_type IN ('manuscript','chapter','scene')),
-                    entity_id TEXT NOT NULL,
-                    project_id TEXT NOT NULL REFERENCES manuscript_projects(id) ON DELETE CASCADE,
-                    version_number INTEGER NOT NULL,
-                    label TEXT,
-                    payload_json TEXT NOT NULL,
-                    created_at DATETIME NOT NULL,
-                    client_id TEXT NOT NULL DEFAULT 'unknown',
-                    UNIQUE(entity_type, entity_id, version_number)
-                )
-                """
-            )
-            conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_manuscript_versions_entity "
-                "ON manuscript_versions(entity_type, entity_id, version_number DESC)"
-            )
-            conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_manuscript_versions_project "
-                "ON manuscript_versions(project_id, created_at DESC)"
-            )
 
     @property
     def _client_id(self) -> str:
@@ -392,7 +379,7 @@ class ManuscriptDBHelper:
             params: tuple[Any, ...] = (entity_id,)
         else:
             deleted_clause = " AND deleted = ?"
-            params = (entity_id, 1 if deleted else 0)
+            params = (entity_id, deleted)
         row = conn.execute(
             f"SELECT * FROM {table} WHERE id = ?{deleted_clause}",  # nosec B608
             params,
@@ -500,6 +487,59 @@ class ManuscriptDBHelper:
         "manuscript_plot_lines",
     })
 
+    def _lock_project_in_txn(self, conn: Any, project_id: str) -> None:
+        """Serialize PostgreSQL manuscript mutations and analysis publication per project."""
+        if self.db.backend_type == BackendType.POSTGRESQL:
+            conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
+                (f"manuscript_project:{project_id}",),
+            ).fetchone()
+
+    def _set_pg_repeatable_read_if_fresh(self, conn: Any) -> None:
+        """Use a consistent snapshot for standalone PostgreSQL context reads."""
+        if self.db.backend_type != BackendType.POSTGRESQL:
+            return
+        raw_conn = getattr(conn, "_connection", None)
+        backend = getattr(conn, "_backend", None)
+        status = getattr(getattr(raw_conn, "info", None), "transaction_status", None)
+        state = self.db._connection_state()
+        backend_tx_depth = (
+            getattr(backend, "_tx_depth")(raw_conn)  # noqa: B009 - lazy duck typing
+            if backend is not None and raw_conn is not None and hasattr(backend, "_tx_depth")
+            else 0
+        )
+        if (
+            getattr(state, "tx_depth", 0) == 1
+            and backend_tx_depth == 0
+            and not getattr(raw_conn, "autocommit", False)
+            and getattr(status, "name", None) == "IDLE"
+        ):
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+
+    def _lock_reorder_projects_in_txn(
+        self,
+        conn: Any,
+        table: str,
+        items: Sequence[Mapping[str, Any]],
+        project_id: str | None,
+    ) -> None:
+        """Acquire per-project advisory locks in deterministic order before reordering."""
+        if self.db.backend_type != BackendType.POSTGRESQL:
+            return
+        if project_id is not None:
+            self._lock_project_in_txn(conn, project_id)
+            return
+        project_ids: set[str] = set()
+        for item in items:
+            row = conn.execute(
+                f"SELECT project_id FROM {table} WHERE id = ? AND deleted = 0",  # nosec B608
+                (item["id"],),
+            ).fetchone()
+            if row is not None and row["project_id"]:
+                project_ids.add(row["project_id"])
+        for pid in sorted(project_ids):
+            self._lock_project_in_txn(conn, pid)
+
     def _project_is_active(self, conn: Any, project_id: str) -> bool:
         """Return ``True`` when the project exists and is not soft-deleted."""
         row = conn.execute(
@@ -510,6 +550,7 @@ class ManuscriptDBHelper:
 
     def _assert_active_project(self, conn: Any, project_id: str, label: str = "project") -> None:
         """Raise when a project is missing or soft-deleted."""
+        self._lock_project_in_txn(conn, project_id)
         if not self._project_is_active(conn, project_id):
             raise ConflictError(f"{label.title()} {project_id!r} not found or soft-deleted")
 
@@ -543,6 +584,13 @@ class ManuscriptDBHelper:
         project_column: str = "project_id",
     ) -> dict[str, Any]:
         """Fetch an active descendant row or raise a conflict for writes."""
+        if self.db.backend_type == BackendType.POSTGRESQL:
+            project_row = conn.execute(
+                f"SELECT {project_column} FROM {table} WHERE id = ? AND deleted = 0",  # nosec B608
+                (entity_id,),
+            ).fetchone()
+            if project_row is not None and project_row[project_column]:
+                self._lock_project_in_txn(conn, project_row[project_column])
         row = self._fetch_active_project_owned_row(
             conn,
             table,
@@ -564,10 +612,12 @@ class ManuscriptDBHelper:
         entity_id: str,
         expected_project_id: str,
         label: str = "entity",
+        *,
+        missing_error: type[Exception] = InputError,
     ) -> None:
         """Verify an entity belongs to the expected project.
 
-        Raises :class:`InputError` on missing row, :class:`ConflictError` on mismatch.
+        Raises the caller's missing-target error on an absent row and ConflictError on mismatch.
         """
         if table not in self._PROJECT_CHECK_TABLES:
             raise InputError(f"Internal error: unknown table '{table}'")
@@ -577,7 +627,7 @@ class ManuscriptDBHelper:
             (entity_id,),
         ).fetchone()
         if row is None:
-            raise InputError(f"{label} '{entity_id}' not found or deleted")
+            raise missing_error(f"{label} '{entity_id}' not found or deleted")
         if row["project_id"] != expected_project_id:
             raise ConflictError(f"{label} '{entity_id}' belongs to a different project")
 
@@ -633,6 +683,7 @@ class ManuscriptDBHelper:
             raise ValueError(f"Invalid project status: {status!r}")  # noqa: TRY003
 
         with self.db.transaction() as conn:
+            self._lock_project_in_txn(conn, pid)
             conn.execute(
                 """
                 INSERT INTO manuscript_projects
@@ -667,31 +718,32 @@ class ManuscriptDBHelper:
         offset: int = 0,
     ) -> tuple[list[dict[str, Any]], int]:
         """Return ``(projects, total_count)`` with optional status filter."""
-        with self.db.transaction() as conn:
-            total_row = conn.execute(
-                """
-                SELECT COUNT(*) AS cnt
-                  FROM manuscript_projects
-                 WHERE deleted = 0
-                   AND (? IS NULL OR status = ?)
-                """,
-                (status_filter, status_filter),
-            ).fetchone()
-            total = total_row["cnt"] if total_row else 0
-
-            rows = conn.execute(
-                """
-                SELECT *
-                  FROM manuscript_projects
-                 WHERE deleted = 0
-                   AND (? IS NULL OR status = ?)
-                 ORDER BY last_modified DESC
-                 LIMIT ? OFFSET ?
-                """,
-                (status_filter, status_filter, limit, offset),
-            ).fetchall()
-
-        return [self._project_row_to_dict(r) for r in rows], int(total)
+        # One read preserves the count when the requested page is empty, and
+        # gives SQLite a consistent snapshot without reserving its writer.
+        rows = self.db.execute_query(
+            """
+            WITH totals AS (
+                SELECT COUNT(*) AS project_count FROM manuscript_projects
+                 WHERE deleted = 0 AND status = COALESCE(?, status)
+            ), page AS (
+                SELECT * FROM manuscript_projects
+                 WHERE deleted = 0 AND status = COALESCE(?, status)
+                 ORDER BY last_modified DESC, id LIMIT ? OFFSET ?
+            )
+            SELECT page.*, totals.project_count
+              FROM totals LEFT JOIN page ON TRUE
+             ORDER BY page.last_modified DESC, page.id
+            """,
+            (status_filter, status_filter, limit, offset),
+            read_only=True,
+        ).fetchall()
+        projects = []
+        for row in rows:
+            if row["id"] is not None:
+                project = self._project_row_to_dict(row)
+                del project["project_count"]
+                projects.append(project)
+        return projects, int(rows[0]["project_count"])
 
     def update_project(
         self,
@@ -731,6 +783,7 @@ class ManuscriptDBHelper:
         params.extend([project_id, expected_version])
 
         with self.db.transaction() as conn:
+            self._lock_project_in_txn(conn, project_id)
             cur = conn.execute(
                 f"UPDATE manuscript_projects SET {', '.join(set_parts)} "  # nosec B608
                 "WHERE id = ? AND version = ? AND deleted = 0",
@@ -749,6 +802,7 @@ class ManuscriptDBHelper:
         next_version = expected_version + 1
 
         with self.db.transaction() as conn:
+            self._lock_project_in_txn(conn, project_id)
             cur = conn.execute(
                 "UPDATE manuscript_projects "
                 "SET deleted = 1, last_modified = ?, version = ?, client_id = ? "
@@ -882,7 +936,7 @@ class ManuscriptDBHelper:
 
             cur = conn.execute(
                 "UPDATE manuscript_parts "
-                "SET deleted = 1, last_modified = ?, version = ?, client_id = ? "
+                "SET deleted = 1, word_count = 0, last_modified = ?, version = ?, client_id = ? "
                 "WHERE id = ? AND version = ? AND deleted = 0",
                 (now, next_version, self._client_id, part_id, expected_version),
             )
@@ -895,7 +949,7 @@ class ManuscriptDBHelper:
 
             # Cascade to child chapters
             conn.execute(
-                "UPDATE manuscript_chapters SET deleted = 1, last_modified = ?, client_id = ? "
+                "UPDATE manuscript_chapters SET deleted = 1, word_count = 0, version = version + 1, last_modified = ?, client_id = ? "
                 "WHERE part_id = ? AND deleted = 0",
                 (now, self._client_id, part_id),
             )
@@ -906,15 +960,15 @@ class ManuscriptDBHelper:
                     batch = chapter_ids[i:i + _BATCH]
                     placeholders = ", ".join("?" for _ in batch)
                     conn.execute(
-                        "UPDATE manuscript_scenes SET deleted = 1, last_modified = ?, client_id = ? "
+                        "UPDATE manuscript_scenes SET deleted = 1, version = version + 1, last_modified = ?, client_id = ? "
                         f"WHERE chapter_id IN ({placeholders}) AND deleted = 0",  # nosec B608
                         (now, self._client_id, *batch),
                     )
                 for chapter_id in chapter_ids:
                     self._mark_analyses_stale_in_txn(conn, "chapter", chapter_id)
 
-            if part_row is not None:
-                self._mark_analyses_stale_in_txn(conn, "project", part_row["project_id"])
+            self._adjust_word_count(conn, "manuscript_projects", part_row["project_id"], -part_row["word_count"], now)
+            self._mark_analyses_stale_in_txn(conn, "project", part_row["project_id"])
 
     # ------------------------------------------------------------------
     # Chapters
@@ -1046,6 +1100,11 @@ class ManuscriptDBHelper:
                     entity_id=chapter_id,
                 )
 
+            if "part_id" in updates and updates["part_id"] != current_row["part_id"]:
+                count = current_row["word_count"]
+                self._adjust_word_count(conn, "manuscript_parts", current_row["part_id"], -count, now)
+                self._adjust_word_count(conn, "manuscript_parts", updates["part_id"], count, now)
+
     def soft_delete_chapter(self, chapter_id: str, expected_version: int) -> None:
         """Soft-delete a chapter with optimistic locking.
 
@@ -1064,7 +1123,7 @@ class ManuscriptDBHelper:
             )
             cur = conn.execute(
                 "UPDATE manuscript_chapters "
-                "SET deleted = 1, last_modified = ?, version = ?, client_id = ? "
+                "SET deleted = 1, word_count = 0, last_modified = ?, version = ?, client_id = ? "
                 "WHERE id = ? AND version = ? AND deleted = 0",
                 (now, next_version, self._client_id, chapter_id, expected_version),
             )
@@ -1077,14 +1136,16 @@ class ManuscriptDBHelper:
 
             # Cascade to child scenes
             conn.execute(
-                "UPDATE manuscript_scenes SET deleted = 1, last_modified = ?, client_id = ? "
+                "UPDATE manuscript_scenes SET deleted = 1, version = version + 1, last_modified = ?, client_id = ? "
                 "WHERE chapter_id = ? AND deleted = 0",
                 (now, self._client_id, chapter_id),
             )
 
             self._mark_analyses_stale_in_txn(conn, "chapter", chapter_id)
-            if chapter_row is not None:
-                self._mark_analyses_stale_in_txn(conn, "project", chapter_row["project_id"])
+            delta = -chapter_row["word_count"]
+            self._adjust_word_count(conn, "manuscript_parts", chapter_row["part_id"], delta, now)
+            self._adjust_word_count(conn, "manuscript_projects", chapter_row["project_id"], delta, now)
+            self._mark_analyses_stale_in_txn(conn, "project", chapter_row["project_id"])
 
     # ------------------------------------------------------------------
     # Scenes
@@ -1132,7 +1193,7 @@ class ManuscriptDBHelper:
                     status, now, now, self._client_id,
                 ),
             )
-            self._propagate_word_counts(conn, chapter_id, project_id)
+            self._adjust_scene_ancestors(conn, chapter_id, project_id, wc, now)
             self._mark_scene_family_analyses_stale_in_txn(
                 conn,
                 chapter_id=chapter_id,
@@ -1191,7 +1252,7 @@ class ManuscriptDBHelper:
 
         # If content_plain changed, recompute word count
         if "content_plain" in updates:
-            updates["word_count"] = _word_count(updates["content_plain"])
+            updates = {**updates, "word_count": _word_count(updates["content_plain"])}
 
         set_parts: list[str] = []
         params: list[Any] = []
@@ -1223,9 +1284,13 @@ class ManuscriptDBHelper:
                     entity_id=scene_id,
                 )
 
-            # Propagate if the scene body changed.
+            if "word_count" in updates:
+                self._adjust_scene_ancestors(
+                    conn, current_row["chapter_id"], current_row["project_id"],
+                    updates["word_count"] - current_row["word_count"], now,
+                )
+            # A content edit also invalidates analysis when its length is unchanged.
             if "content_plain" in updates or "content_json" in updates:
-                self._propagate_word_counts(conn, current_row["chapter_id"], current_row["project_id"])
                 self._mark_scene_family_analyses_stale_in_txn(
                     conn,
                     scene_id=scene_id,
@@ -1261,7 +1326,7 @@ class ManuscriptDBHelper:
             )
 
             if row:
-                self._propagate_word_counts(conn, row["chapter_id"], row["project_id"])
+                self._adjust_scene_ancestors(conn, row["chapter_id"], row["project_id"], -row["word_count"], now)
                 self._mark_scene_family_analyses_stale_in_txn(
                     conn,
                     scene_id=scene_id,
@@ -1817,31 +1882,31 @@ class ManuscriptDBHelper:
         """List manual snapshots for a manuscript/chapter/scene."""
         normalized_type = self._normalize_entity_type(entity_type)
         self._validate_version_entity_type(normalized_type)
-        with self.db.transaction() as conn:
-            rows = conn.execute(
-                """
-                SELECT * FROM manuscript_versions
-                 WHERE entity_type = ? AND entity_id = ?
-                 ORDER BY version_number DESC
-                """,
-                (normalized_type, entity_id),
-            ).fetchall()
+        rows = self.db.execute_query(
+            """
+            SELECT * FROM manuscript_versions
+             WHERE entity_type = ? AND entity_id = ?
+             ORDER BY version_number DESC
+            """,
+            (normalized_type, entity_id),
+            read_only=True,
+        ).fetchall()
         return [self._version_row_to_dict(row) for row in rows]
 
     def get_version(self, entity_type: str, entity_id: str, version_number: int) -> dict[str, Any]:
         """Fetch a single manual snapshot."""
         normalized_type = self._normalize_entity_type(entity_type)
         self._validate_version_entity_type(normalized_type)
-        with self.db.transaction() as conn:
-            row = conn.execute(
-                """
-                SELECT * FROM manuscript_versions
-                 WHERE entity_type = ? AND entity_id = ? AND version_number = ?
-                """,
-                (normalized_type, entity_id, version_number),
-            ).fetchone()
+        row = self.db.execute_query(
+            """
+            SELECT * FROM manuscript_versions
+             WHERE entity_type = ? AND entity_id = ? AND version_number = ?
+            """,
+            (normalized_type, entity_id, version_number),
+            read_only=True,
+        ).fetchone()
         if row is None:
-            raise InputError("manuscript version not found")
+            raise NotFoundError("manuscript version not found")
         return self._version_row_to_dict(row)
 
     def restore_version(
@@ -1942,6 +2007,10 @@ class ManuscriptDBHelper:
         now = self._now()
         with self.db.transaction() as conn:
             row = self._fetch_entity_row(conn, normalized_type, entity_id, deleted=True)
+            if self.db.backend_type == BackendType.POSTGRESQL:
+                project_id = entity_id if normalized_type == "project" else row["project_id"]
+                self._lock_project_in_txn(conn, project_id)
+                row = self._fetch_entity_row(conn, normalized_type, entity_id, deleted=True)
             if expected_version is not None and int(row["version"]) != int(expected_version):
                 raise ConflictError(
                     f"{label.title()} {entity_id!r} restore failed (version conflict).",
@@ -1962,6 +2031,7 @@ class ManuscriptDBHelper:
                                 entity_id=entity_id,
                             )
                 elif normalized_type == "scene":
+                    self._fetch_entity_row(conn, "project", row["project_id"], deleted=False)
                     parent = self._fetch_entity_row(conn, "chapter", row["chapter_id"], deleted=False)
                     if parent["project_id"] != row["project_id"]:
                         raise ConflictError(
@@ -1989,7 +2059,7 @@ class ManuscriptDBHelper:
                     entity_id=entity_id,
                 )
             if normalized_type == "scene":
-                self._propagate_word_counts(conn, row["chapter_id"], row["project_id"])
+                self._adjust_scene_ancestors(conn, row["chapter_id"], row["project_id"], row["word_count"], now)
                 self._mark_scene_family_analyses_stale_in_txn(
                     conn,
                     scene_id=entity_id,
@@ -1999,88 +2069,46 @@ class ManuscriptDBHelper:
             restored = self._fetch_entity_row(conn, normalized_type, entity_id, deleted=False)
         return restored
 
+    def _project_analysis_scenes(self, conn: Any, project_id: str) -> list:
+        return conn.execute(
+            "SELECT s.id, s.chapter_id, s.content_json, s.content_plain "
+            "FROM manuscript_scenes s "
+            "JOIN manuscript_chapters c ON c.id = s.chapter_id AND c.deleted = 0 "
+            "LEFT JOIN manuscript_parts p ON p.id = c.part_id AND p.deleted = 0 "
+            "WHERE s.project_id = ? AND s.deleted = 0 "
+            "ORDER BY COALESCE(p.sort_order, -1), COALESCE(p.id, ''), c.sort_order, c.id, s.sort_order, s.id",
+            (project_id,),
+        ).fetchall()
+
     def get_all_scene_texts(self, project_id: str) -> list[str]:
-        """Get all scene plain texts for a project in narrative order (single query)."""
+        """Get all scene plain texts for a project in narrative order."""
         with self.db.transaction() as conn:
             if not self._project_is_active(conn, project_id):
                 return []
-            cur = conn.execute(
-                "SELECT s.content_plain "
-                "FROM manuscript_scenes s "
-                "JOIN manuscript_chapters c ON c.id = s.chapter_id AND c.deleted = 0 "
-                "LEFT JOIN manuscript_parts p ON p.id = c.part_id AND p.deleted = 0 "
-                "WHERE s.project_id = ? AND s.deleted = 0 "
-                "ORDER BY COALESCE(p.sort_order, -1), c.sort_order, s.sort_order",
-                (project_id,),
-            )
-            return [row["content_plain"] for row in cur.fetchall() if row["content_plain"]]
+            return [s["content_plain"] for s in self._project_analysis_scenes(conn, project_id) if s["content_plain"]]
 
     # ------------------------------------------------------------------
     # Word-count propagation
     # ------------------------------------------------------------------
 
-    def _propagate_word_counts(self, conn: sqlite3.Connection, chapter_id: str, project_id: str) -> None:
-        """Cascade word counts: scenes -> chapter -> part (if any) -> project.
-
-        Must be called inside an existing transaction (receives the connection).
-        Bumps ``version`` and ``client_id`` on each parent so that optimistic
-        locking and sync triggers stay consistent with other mutations.
-        """
-        now = self._now()
-
-        # 1. Chapter word count = SUM of its non-deleted scenes
-        ch_wc_row = conn.execute(
-            "SELECT COALESCE(SUM(word_count), 0) AS wc "
-            "FROM manuscript_scenes WHERE chapter_id = ? AND deleted = 0",
-            (chapter_id,),
-        ).fetchone()
-        ch_wc = int(ch_wc_row["wc"]) if ch_wc_row else 0
-
-        conn.execute(
-            "UPDATE manuscript_chapters "
-            "SET word_count = ?, last_modified = ?, version = version + 1, client_id = ? "
-            "WHERE id = ?",
-            (ch_wc, now, self._client_id, chapter_id),
-        )
-
-        # 2. Determine if the chapter belongs to a part
-        ch_row = conn.execute(
-            "SELECT part_id FROM manuscript_chapters WHERE id = ?",
-            (chapter_id,),
-        ).fetchone()
-        part_id = ch_row["part_id"] if ch_row else None
-
-        if part_id:
-            # Part word count = SUM of its non-deleted chapters
-            part_wc_row = conn.execute(
-                "SELECT COALESCE(SUM(word_count), 0) AS wc "
-                "FROM manuscript_chapters WHERE part_id = ? AND deleted = 0",
-                (part_id,),
-            ).fetchone()
-            part_wc = int(part_wc_row["wc"]) if part_wc_row else 0
-
+    def _adjust_word_count(self, conn: Any, table: str, entity_id: str | None, delta: int, now: str) -> None:
+        """Apply a known descendant delta to one ancestor within the project write transaction."""
+        if entity_id and delta:
+            if table not in {"manuscript_chapters", "manuscript_parts", "manuscript_projects"}:
+                raise ValueError(f"Unknown word-count table: {table}")
             conn.execute(
-                "UPDATE manuscript_parts "
-                "SET word_count = ?, last_modified = ?, version = version + 1, client_id = ? "
-                "WHERE id = ?",
-                (part_wc, now, self._client_id, part_id),
+                f"UPDATE {table} SET word_count = word_count + ?, version = version + 1, "  # nosec B608
+                "last_modified = ?, client_id = ? WHERE id = ?",
+                (delta, now, self._client_id, entity_id),
             )
 
-        # 3. Project word count = SUM of its non-deleted scenes
-        #    (authoritative count from scenes, not double-counting via chapters/parts)
-        proj_wc_row = conn.execute(
-            "SELECT COALESCE(SUM(word_count), 0) AS wc "
-            "FROM manuscript_scenes WHERE project_id = ? AND deleted = 0",
-            (project_id,),
-        ).fetchone()
-        proj_wc = int(proj_wc_row["wc"]) if proj_wc_row else 0
-
-        conn.execute(
-            "UPDATE manuscript_projects "
-            "SET word_count = ?, last_modified = ?, version = version + 1, client_id = ? "
-            "WHERE id = ?",
-            (proj_wc, now, self._client_id, project_id),
-        )
+    def _adjust_scene_ancestors(self, conn: Any, chapter_id: str, project_id: str, delta: int, now: str) -> None:
+        """Update the chapter, its optional part, and the project without reading sibling scenes."""
+        if delta:
+            chapter = conn.execute("SELECT part_id FROM manuscript_chapters WHERE id = ?", (chapter_id,)).fetchone()
+            self._adjust_word_count(conn, "manuscript_chapters", chapter_id, delta, now)
+            self._adjust_word_count(conn, "manuscript_parts", chapter["part_id"], delta, now)
+            self._adjust_word_count(conn, "manuscript_projects", project_id, delta, now)
 
     # ------------------------------------------------------------------
     # Project structure
@@ -2235,20 +2263,32 @@ class ManuscriptDBHelper:
         now = self._now()
 
         with self.db.transaction() as conn:
+            self._lock_reorder_projects_in_txn(conn, table, items, project_id)
             if project_id is not None:
                 self._assert_active_project(conn, project_id)
             current_rows: list[dict[str, Any]] = []
+            next_versions: dict[str, int] = {}
             for item in items:
                 row = conn.execute(
                     f"SELECT * FROM {table} WHERE id = ? AND deleted = 0",  # nosec B608
                     (item["id"],),
                 ).fetchone()
                 if row is None:
-                    raise ValueError(f"{entity_type} {item['id']!r} not found")
+                    raise NotFoundError(f"{entity_type} {item['id']!r} not found")
                 if project_id is not None and row["project_id"] != project_id:
-                    raise ValueError(
-                        f"{entity_type} {item['id']!r} does not belong to project {project_id!r}"
+                    raise ConflictError(
+                        f"{entity_type.title()} belongs to a different project",
+                        entity=table,
+                        entity_id=item["id"],
                     )
+                current_version = next_versions.get(item["id"], row["version"])
+                if item.get("version") is not None and item["version"] != current_version:
+                    raise ConflictError(
+                        f"{entity_type.title()} reorder failed (version conflict).",
+                        entity=table,
+                        entity_id=item["id"],
+                    )
+                next_versions[item["id"]] = current_version + 1
                 if (
                     entity_type == "chapter"
                     and "part_id" in item
@@ -2261,24 +2301,16 @@ class ManuscriptDBHelper:
                         item["part_id"],
                         effective_project_id,
                         "part",
+                        missing_error=NotFoundError,
                     )
                 current_rows.append(dict(row))
-
-            if entity_type == "chapter":
-                for item, row in zip(items, current_rows, strict=True):
-                    if "part_id" not in item or item["part_id"] is None:
-                        continue
-                    self._assert_same_project(
-                        conn,
-                        "manuscript_parts",
-                        item["part_id"],
-                        row["project_id"],
-                        "part",
-                    )
 
             stale_project_ids: set[str] = set()
             stale_chapter_ids: set[str] = set()
 
+            # The API accepts multiple moves of the same chapter in one batch.
+            part_by_chapter = {row["id"]: row["part_id"] for row in current_rows} if entity_type == "chapter" else {}
+            part_deltas: dict[str, int] = {}
             for item, row in zip(items, current_rows, strict=True):
                 item_id = item["id"]
                 sort_order = item["sort_order"]
@@ -2288,21 +2320,31 @@ class ManuscriptDBHelper:
                 version_params = (expected_version,) if expected_version is not None else ()
 
                 if entity_type == "chapter" and "part_id" in item:
+                    old_part = part_by_chapter[item_id]
+                    new_part = item["part_id"]
+                    if old_part != new_part:
+                        if old_part:
+                            part_deltas[old_part] = part_deltas.get(old_part, 0) - row["word_count"]
+                        if new_part:
+                            part_deltas[new_part] = part_deltas.get(new_part, 0) + row["word_count"]
+                        part_by_chapter[item_id] = new_part
                     cur = conn.execute(
                         f"UPDATE {table} SET sort_order = ?, part_id = ?, "  # nosec B608
-                        "last_modified = ?, version = version + 1 "
+                        "last_modified = ?, client_id = ?, version = version + 1 "
                         f"WHERE id = ? AND deleted = 0{version_clause}",
-                        (sort_order, item["part_id"], now, item_id) + version_params,
+                        (sort_order, item["part_id"], now, self._client_id, item_id) + version_params,
                     )
                 else:
                     cur = conn.execute(
                         f"UPDATE {table} SET sort_order = ?, "  # nosec B608
-                        "last_modified = ?, version = version + 1 "
+                        "last_modified = ?, client_id = ?, version = version + 1 "
                         f"WHERE id = ? AND deleted = 0{version_clause}",
-                        (sort_order, now, item_id) + version_params,
+                        (sort_order, now, self._client_id, item_id) + version_params,
                     )
 
-                if expected_version is not None and cur.rowcount == 0:
+                if cur.rowcount == 0:
+                    if expected_version is None:
+                        raise NotFoundError(f"{entity_type} {item_id!r} not found")
                     raise ConflictError(
                         f"{entity_type.title()} {item_id!r} reorder failed "
                         f"(version conflict or not found).",
@@ -2316,6 +2358,8 @@ class ManuscriptDBHelper:
                 else:
                     stale_project_ids.add(row["project_id"])
 
+            for part_id, delta in part_deltas.items():
+                self._adjust_word_count(conn, "manuscript_parts", part_id, delta, now)
             for chapter_id in stale_chapter_ids:
                 self._mark_analyses_stale_in_txn(conn, "chapter", chapter_id)
             for project_id in stale_project_ids:
@@ -2399,9 +2443,9 @@ class ManuscriptDBHelper:
                   FROM manuscript_characters
                  WHERE project_id = ?
                    AND deleted = 0
-                   AND (? IS NULL OR role = ?)
-                   AND (? IS NULL OR cast_group = ?)
-                 ORDER BY sort_order
+                   AND (CAST(? AS TEXT) IS NULL OR role = ?)
+                   AND (CAST(? AS TEXT) IS NULL OR cast_group = ?)
+                 ORDER BY sort_order, id
                 """,
                 (
                     project_id,
@@ -2768,7 +2812,7 @@ class ManuscriptDBHelper:
             if not self._project_is_active(conn, project_id):
                 return []
             rows = conn.execute(
-                f"SELECT * FROM manuscript_world_info WHERE {where} ORDER BY sort_order",  # nosec B608
+                f"SELECT * FROM manuscript_world_info WHERE {where} ORDER BY sort_order, id",  # nosec B608
                 params,
             ).fetchall()
 
@@ -3532,6 +3576,66 @@ class ManuscriptDBHelper:
     # AI Analyses
     # ------------------------------------------------------------------
 
+    def get_analysis_context(self, scope_type: str, scope_id: str) -> ManuscriptAnalysisContext | None:
+        """Capture the complete input under a short transaction, released before generation."""
+        with self.db.transaction() as conn:
+            self._set_pg_repeatable_read_if_fresh(conn)
+            characters = world = ""
+            if scope_type == "scene":
+                scene = self._fetch_active_project_owned_row(conn, "manuscript_scenes", scope_id)
+                if scene is None or not self._analysis_scope_is_active(
+                    conn, scope_type=scope_type, scope_id=scope_id, project_id=scene["project_id"]
+                ):
+                    return None
+                project_id = scene["project_id"]
+                scenes = [scene]
+            elif scope_type == "chapter":
+                chapter = self.get_chapter(scope_id)
+                if chapter is None:
+                    return None
+                project_id = chapter["project_id"]
+                scenes = conn.execute(
+                    "SELECT id, chapter_id, content_json, content_plain FROM manuscript_scenes "
+                    "WHERE chapter_id = ? AND deleted = 0 ORDER BY sort_order, id", (scope_id,),
+                ).fetchall()
+            elif scope_type == "project":
+                if not self._project_is_active(conn, scope_id):
+                    return None
+                project_id = scope_id
+                scenes = self._project_analysis_scenes(conn, scope_id)
+                characters = ", ".join(f"{r['name']} ({r['role']})" for r in self.list_characters(scope_id))
+                world = ", ".join(f"{r['name']} ({r['kind']})" for r in self.list_world_info(scope_id))
+            else:
+                raise InputError("Unsupported manuscript analysis scope")
+            # Content or scene order changes invalidate an analysis; cosmetic edits do not.
+            digest = hashlib.sha256()
+            for row in scenes:
+                inputs = (row["id"], row["chapter_id"], row["content_plain"], row["content_json"])
+                digest.update(json.dumps(inputs).encode("ascii"))
+            text = "\n\n".join(r["content_plain"] or "" for r in scenes if scope_type != "project" or r["content_plain"])
+            return ManuscriptAnalysisContext(project_id, scope_type, scope_id, text, characters, world, digest.digest())
+
+    def publish_analyses(
+        self, context: ManuscriptAnalysisContext, results: list[tuple[str, dict, float | None]],
+        *, provider: str | None, model: str | None,
+    ) -> list[dict[str, Any]]:
+        """Verify the input and publish the whole batch under the same writer transaction."""
+        with self.db.transaction() as conn:
+            self._lock_project_in_txn(conn, context.project_id)
+            if self.get_analysis_context(context.scope_type, context.scope_id) != context:
+                raise ConflictError("Manuscript analysis input changed during generation. Retry with current content.")
+            analyses = []
+            for kind, result, score in results:
+                analysis_id = self.create_analysis(
+                    context.project_id, context.scope_type, context.scope_id, kind, result,
+                    score=score, provider=provider, model=model,
+                )
+                analysis = self.get_analysis(analysis_id)
+                if analysis is None:
+                    raise ConflictError("Manuscript analysis is no longer visible")
+                analyses.append(analysis)
+            return analyses
+
     def create_analysis(
         self,
         project_id: str,
@@ -3613,10 +3717,10 @@ class ManuscriptDBHelper:
                   FROM manuscript_ai_analyses
                  WHERE project_id = ?
                    AND deleted = 0
-                   AND (? = 1 OR stale = 0)
-                   AND (? IS NULL OR scope_type = ?)
-                   AND (? IS NULL OR scope_id = ?)
-                   AND (? IS NULL OR analysis_type = ?)
+                   AND (? OR stale = FALSE)
+                   AND (CAST(? AS TEXT) IS NULL OR scope_type = ?)
+                   AND (CAST(? AS TEXT) IS NULL OR scope_id = ?)
+                   AND (CAST(? AS TEXT) IS NULL OR analysis_type = ?)
                    AND (
                         scope_type = 'project'
                         OR (
@@ -3658,7 +3762,7 @@ class ManuscriptDBHelper:
                 """,
                 (
                     project_id,
-                    1 if include_stale else 0,
+                    include_stale,
                     scope_type,
                     scope_type,
                     scope_id,
@@ -3679,26 +3783,19 @@ class ManuscriptDBHelper:
 
         Returns the count of rows updated.
         """
-        now = self._now()
         with self.db.transaction() as conn:
-            cur = conn.execute(
-                "UPDATE manuscript_ai_analyses "
-                "SET stale = 1, last_modified = ?, version = version + 1, client_id = ? "
-                "WHERE scope_type = ? AND scope_id = ? AND stale = 0 AND deleted = 0",
-                (now, self._client_id, scope_type, scope_id),
-            )
-            return cur.rowcount
+            return self._mark_analyses_stale_in_txn(conn, scope_type, scope_id)
 
     def _mark_analyses_stale_in_txn(self, conn: Any, scope_type: str, scope_id: str) -> int:
         """Mark analyses stale within an existing transaction (no new txn opened)."""
         now = self._now()
         cur = conn.execute(
             "UPDATE manuscript_ai_analyses "
-            "SET stale = 1, last_modified = ?, version = version + 1, client_id = ? "
-            "WHERE scope_type = ? AND scope_id = ? AND stale = 0 AND deleted = 0",
+            "SET stale = TRUE, last_modified = ?, version = version + 1, client_id = ? "
+            "WHERE scope_type = ? AND scope_id = ? AND stale = FALSE AND deleted = 0",
             (now, self._client_id, scope_type, scope_id),
         )
-        return cur.rowcount
+        return int(cur.rowcount)
 
     def _mark_scene_family_analyses_stale_in_txn(
         self,

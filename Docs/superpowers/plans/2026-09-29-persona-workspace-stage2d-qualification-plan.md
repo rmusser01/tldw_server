@@ -10,7 +10,17 @@
 
 **Spec:** [Stage 2 contract](../../Design/2026-09-13-persona-workspace-choice-provenance-design.md), [Stage 2C refresh](../../Design/2026-09-27-persona-workspace-strict-startup-refresh.md), [parity assessment](../../Design/2026-09-13-persona-workspace-parity-assessment.md).
 
-**Tracking:** TASK-13245.9 is documentation-only planning. The requester approved the review corrections and execution under TASK-13245.10; parent TASK-13245 and #2950 remain open. Qualification is not delivery or broader parity completion.
+**Tracking:** TASK-13245.9 covered planning. Scoped qualification and delivery under TASK-13245.10 through .14 are complete. Parent TASK-13245 and #2950 remain open.
+
+## Delivery Closeout (2026-12-01)
+
+[PR #3055](https://github.com/rmusser01/tldw_server/pull/3055) merged into `dev` on 2026-10-04 at `bf8f2ad6a42ad6396376020876a5f6a709ec6b34` from head `e08457f13501f61f8a0eebb8fe0f40923ad5c722`. All seven required checks passed, Qodo had zero active findings, and all review threads were resolved. The separate [native Jobs run](https://github.com/rmusser01/tldw_server/actions/runs/37221350150) passed on that same head with the recorded exclusions. [Delivery record](https://github.com/rmusser01/tldw_server/issues/2950#issuecomment-5983295679).
+
+The later nonrequired full CI run failed the privilege snapshot and offline email fixture tests. [PR #3179](https://github.com/rmusser01/tldw_server/pull/3179) refreshed the snapshot for the quota dependency. [PR #3084](https://github.com/rmusser01/tldw_server/pull/3084) kept AuthNZ accounting outside the offline email harness. Both original cases passed on `dev` at `13f7874214584bea9b98c6fd082800a787f792f7`. The local reruns skipped PostgreSQL cases without a database and two Whisper-backed transcript cases. The complete hosted results for the original merge remain recorded separately.
+
+This closeout records delivered qualification for ordinary Workspace-scoped chat. The [parity plan](2026-09-13-persona-workspace-parity-implementation-plan.md) tracks Stages 3-5 and the remaining provisioning-dependent acceptance. Earlier qualification and publication states below are historical.
+
+## Pre-Merge Qualification History
 
 **Current Resume:** Actual dev remains `502da5bf0ccd1bc3aa4323e0d0fc430f36821a78`. All seventeen commits replayed identically without conflicts to source `74cfdb444c7e59acce9b6b4c4219f4eca2e6b1ad`; the qualified test/documentation successor is published at `83c6c3a936118368c416359939d1e462e98599bc`. Recovery `codex/persona-stage2d-pre-dev3162-resume-20261004` and retained stash `0f2b49a8ebb72b1a91ccfe8061dd9b436a809a5f` remain intact. That published tree's complete 258-whole-suite batch passed 5,867 of 5,885 unique cases, with 16 unchanged ordinary skips, two unchanged Redis xfails, 221 warnings and zero failures/errors in 3,160.47s, seed 3105519011. Every earlier 5,397 identity and all 252 original child cases remain, including required official PostgreSQL cases without unavailable-backend skips. Complete suite and 207 dependency hashes matched that publication tree. This result is retained evidence for `83c6c3a`, not a new full-matrix run on the typing-only successor described next.
 
@@ -56,7 +66,7 @@ During execution, attach exact node ids, source SHA, command, counts and log ref
 **Goal:** Establish supported fields and explicit-prompt precedence without weakening persisted identity or required Persona sections.
 **Success Criteria:** Provider-visible explicit/non-explicit prompt assertions, preview/runtime agreement and bounded source-backed Chatbook dispositions.
 **Tests:** Existing two prompt files, then the explicit-prompt regression below.
-**Status:** Local qualification complete under TASK-13245.10; delivery remains open.
+**Status:** Delivered in PR #3055.
 
 **Files:** Inspect `tldw_Server_API/app/core/Chat/chat_service.py` (`_build_persona_chat_projection`, `apply_prompt_templating`), shared Persona prompt assembly and the two prompt test files above. Extend existing tests only when coverage is missing; record results in this plan and the parity assessment without replacing historical evidence.
 
@@ -100,7 +110,7 @@ def test_explicit_prompt_preserves_persona_boundary_guidance(
 **Goal:** Prove startup choice survives first-send, resume and default edits while current admission and memory rules hold.
 **Success Criteria:** Every Stage 2 regression row has fresh behavior evidence or an explicit open gap; no silent fallback or read-only memory write.
 **Tests:** Inventory suites and narrowly added cases in the existing Persona conversation integration file.
-**Status:** Local actual-dev qualification complete under TASK-13245.10; exact-head hosted checks/review and normal child merge remain open.
+**Status:** Delivered in PR #3055.
 
 - [x] Reuse real Workspace/default DB operations and `start_workspace_chat` to create inherited chats, then call `/api/v1/chat/completions` with the existing mocked-provider fixture. Assert persisted conversation id, assistant id, mode and startup source before/after the turn; do not stub admission or manufacture provenance.
 - [x] For read-only and owner-confirmed read-write defaults, edit the Workspace default after accepted startup and send/resume the original chat. Binding/origin stays original; memory writes obey saved mode and current policy. Reuse actual `memory_integration` capture assertions from the existing memory tests, not mode labels alone. The real personalization opt-out preserves the saved chat and disables new memory writes, including for saved read-write mode.
@@ -144,12 +154,12 @@ DB suites reuse their parameterized `db_factory`/equivalent fixtures backed by t
 **Goal:** Close Stage 2D with precise release evidence, not deployment or full parity certification.
 **Success Criteria:** Matrix, runbook and tracking agree with tested behavior and actual merged commits; broader stages stay open.
 **Tests:** Registered migration/RLS/process, lifecycle/repair/privacy and docs gates; touched-code Bandit if execution edits Python.
-**Status:** Local operational and actual-dev integration complete; exact-head hosted checks/review and normal child merge remain open.
+**Status:** Scoped verification and delivery complete in PR #3055.
 
 - [x] Reuse [the offline runbook](../../Operations/Workspace_Persona_Strict_Startup_Runbook_2026_09_27.md), [ADR057](../../ADR/057-workspace-chat-strict-startup-receipts.md) and process/migration tests. Final registered versions, response-loss/restart, tombstones, owner RLS and SQLite backup retention pass the executed cases. The runbook requires every writer drained; no production drain or PostgreSQL physical/PITR rehearsal is claimed. Parent PostgreSQL logical-dump evidence remains historical, not rerun here.
 - [x] Record SHAs, commands, durations, counts and exclusions. Changed tests pass lint/compilation and touched-scope Bandit; complete docs checks precede the final result-only prose. Retain earlier failed runs and their dispositions, and require fresh checks after child integration.
-- [x] After #3041 merged, rebased this stack onto actual dev `85ede1f1df10c03505c603e4183920edcb7cbfef`, retargeted #3055 to dev and reran affected gates. Recovery refs/shared dirty checkout are preserved. This child's own requester-written Change summary is approved and remains verbatim; fresh hosted checks/review and normal merge are separate open gates.
-- [ ] Only after qualification delivery update TASK-13245, canonical plan, assessment and #2950 with fresh Stage 2D evidence. Keep Stage 3 tool profiles, Stage 4 provisioning, Stage 5 Research normal/RAG adoption and other parity differences open. Closing the planning task proves only this plan deliverable.
+- [x] Pre-merge retargeting checkpoint: after #3041 merged, rebased this stack onto actual dev `85ede1f1df10c03505c603e4183920edcb7cbfef`, retargeted #3055 to dev and reran affected gates. Recovery refs/shared dirty checkout are preserved. The child's requester-written Change summary was retained verbatim. The later exact-head hosted and merge evidence is in the delivery closeout above.
+- [x] Record the delivered Stage 2D evidence in TASK-13245, the [canonical plan](2026-09-13-persona-workspace-parity-implementation-plan.md), the [assessment](../../Design/2026-09-13-persona-workspace-parity-assessment.md), and the [#2950 delivery record](https://github.com/rmusser01/tldw_server/issues/2950#issuecomment-5983295679). Stage 3 tool profiles, Stage 4 provisioning, Stage 5 Research normal/RAG adoption and other parity differences remain open.
 
 ## Planning Verification
 
@@ -179,8 +189,8 @@ This is a fresh integration of the upstream per-user quota change, not a child-a
 - [x] Qualify the separate whole real-Redis TTL suite: four passed, ten warnings, no failures/errors/skips, 3.87s pytest wall time and 2.342s JUnit suite time, seed 3105519004. The installed Redis 8.6.2 ran in one owned private loopback process with persistence disabled and was terminated afterward; shared Redis and Docker services were untouched. All seven source hashes remain unchanged. These four identities are outside the 205-file matrix, not combined/order/xdist, cluster, reload, lease or production-window timing parity.
 - [x] Run the native canonical OpenAPI check against the unchanged upstream fingerprint and the native shard guard: 837 shard paths, 4,958 test files, four ignored, baseline 44, zero newly uncovered. The first scratch snapshot stopped before the OpenAPI helper on a tracked directory symlink; the corrected snapshot hashes link targets without dereferencing, uses fresh paths, and confirms all tracked bytes/targets unchanged across the successful check.
 - [x] Finish the fresh 258-whole-suite qualification on actual `502da5` plus the pinned test corrections, retaining all 205 earlier suites and their complete contracts. Reconcile all 5,885 unique identities: 5,867 passed, 16 unchanged skips, two unchanged xfails, 221 warnings, no failures/errors, 3,160.47s, seed 3105519011. All 252 child cases pass with official required live-PG/SQLite fixtures, owned pre-interpreter controller/gateway paths, distinct PostgreSQL selectors, two loadfile workers and no worker restarts/retries. Both serial app/tool orders and both native workers' editor source provenance pass. Preserve every interrupted/failed prerequisite artifact; none is relabelled green.
-- [ ] Record completed qualification through official Backlog, run fresh full Docs/prompt/required-workflow guards and exact committed publication-tree checks, obtain independent final review, then publish the qualified successor once with an exact remote-head lease.
-- [ ] Read fresh exact-new-head Qodo/formal/inline/discussion feedback, address every actual issue, require all seven current trusted dev gates and the latest real license audit, freshly confirm actual dev/up-to-date eligibility, and merge normally. Do not use `f4c450` checks for this successor.
+- [x] Record completed qualification through official Backlog, run fresh full Docs/prompt/required-workflow guards and exact committed publication-tree checks, obtain independent final review, then publish the qualified successor once with an exact remote-head lease.
+- [x] Read fresh exact-new-head Qodo/formal/inline/discussion feedback, address every actual issue, require all seven current trusted dev gates and the latest real license audit, freshly confirm actual dev/up-to-date eligibility, and merge normally. Do not use `f4c450` checks for this successor.
 
 Published `f4c450` Qodo explicitly reports zero active groups and four historical Resolved; CodeRabbit skips the nondefault base and is not review evidence. All seven formatting findings were verified against their corrected source and dispositioned; the complete current inventory has zero open threads. Its dedicated native Jobs run 37173660450 completed successfully. Complete downloaded JUnit reports contain SQLite 1,216 passed/four explicit SSE-or-crypto skips (1,220 unique cases, 688.11s) and PostgreSQL 540 passed/three explicit outbox-or-stress opt-in skips (543 unique cases, 1,013.802s), with no failures/errors. Backend identities overlap and are not summed. These are exact-`f4c450` results, not new-base AuthNZ migrations, unexecuted encryption/SSE/stress, live Redis, real-provider, full browser/parity or deployment certification. The rejected public-report payload remains local and untouched; no such report is posted by this checkpoint. Existing historical failure, approval-dependent operational, recovery and broader-parity bounds remain preserved.
 

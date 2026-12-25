@@ -81,13 +81,22 @@ describe("matchesServerPromptSearch", () => {
 })
 
 describe("resolveServerPromptApplication", () => {
-  it("applies system text as a system prompt, like a pulled local copy", () => {
+  it("preserves both parts of a dual prompt", () => {
     expect(
       resolveServerPromptApplication({
         system_prompt: "Be terse.",
         user_prompt: "Summarise"
       })
-    ).toEqual({ kind: "system", content: "Be terse." })
+    ).toEqual({ kind: "system", content: "Be terse.", userContent: "Summarise" })
+  })
+
+  it("applies only the system text when the user prompt is blank", () => {
+    expect(
+      resolveServerPromptApplication({
+        system_prompt: "Be terse.",
+        user_prompt: "   "
+      })
+    ).toStrictEqual({ kind: "system", content: "Be terse." })
   })
 
   it("applies user text as a quick prompt when there is no system text", () => {

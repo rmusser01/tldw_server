@@ -4,6 +4,7 @@ import ast
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,7 @@ from typing import Any
 import pytest
 
 from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.core.Jobs.operations.contracts import ExpiredLeasePolicy
 
 pytestmark = pytest.mark.unit
 
@@ -424,6 +426,17 @@ def _counter(manager: JobManager, *, domain: str, job_type: str) -> tuple[int, i
         conn.close()
 
 
+def _committed_queue_counts(
+    manager: JobManager, *, domain: str, queue: str, job_type: str
+) -> tuple[int, int, int]:
+    """Count the committed job rows independently of the queue counters."""
+
+    rows = manager.list_jobs(domain=domain, queue=queue, job_type=job_type)
+    queued = [row for row in rows if row["status"] == "queued"]
+    ready = sum(row["available_at"] is None for row in queued)
+    return ready, len(queued) - ready, sum(row["status"] == "processing" for row in rows)
+
+
 def _counter_row_count(manager: JobManager, *, domain: str, job_type: str) -> int:
     conn = manager._connect()
     try:
@@ -579,7 +592,7 @@ def _set_completion_token(manager: JobManager, job_id: int, token: str) -> None:
 
 
 def _disable_acquire_preflight(manager: JobManager, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(manager, "_get_queue_flags", lambda *_args: {"paused": False, "drain": False})
+    monkeypatch.setattr(manager, "_get_queue_flags", lambda *_args, **_kwargs: {"paused": False, "drain": False})
     monkeypatch.setattr(manager, "_reconcile_terminal_dependents", lambda **_kwargs: 0)
     monkeypatch.setattr(manager, "_recover_expired_processing_jobs", lambda **_kwargs: 0)
 
@@ -860,6 +873,109 @@ def test_naturally_due_scheduled_job_decrements_stored_scheduled_bucket(
     assert _counter(manager, domain=domain, job_type="work") == (0, 0, 1)
 
 
+def _assert_queue_counts(manager: JobManager, domain: str, expected: tuple[int, int, int]) -> None:
+    """Check both persisted counters and the independent query over job rows."""
+    (row,) = manager.get_queue_stats(domain=domain, queue="default", job_type="work")
+    assert (row["queued"], row["scheduled"], row["processing"]) == expected
+    assert _counter(manager, domain=domain, job_type="work") == expected
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+@pytest.mark.parametrize("key", [None, "stable-key"], ids=["plain", "keyed"])
+@pytest.mark.parametrize("offset", [None, -1, 1], ids=["immediate", "past", "future"])
+def test_admission_counts_each_job_once_in_its_acquirable_bucket(
+    backend: str,
+    key: str | None,
+    offset: int | None,
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("JOBS_COUNTERS_ENABLED", "true")
+    manager = _manager(backend, request=request, tmp_path=tmp_path, name="admit")
+    domain = "counter-admission"
+    available_at = None if offset is None else datetime.now(timezone.utc) + timedelta(days=offset)
+    fields = {
+        "domain": domain,
+        "queue": "default",
+        "job_type": "work",
+        "payload": {},
+        "owner_user_id": "owner",
+        "available_at": available_at,
+        "idempotency_key": key,
+    }
+    job = manager.create_job(**fields)
+    expected = (0, 1, 0) if offset == 1 else (1, 0, 0)
+    _assert_queue_counts(manager, domain, expected)
+    if key:
+        assert manager.create_job(**fields)["id"] == job["id"]
+        assert len(manager.list_jobs(domain=domain, status="queued")) == 1
+        _assert_queue_counts(manager, domain, expected)
+    lease = manager.acquire_next_job(domain=domain, queue="default", worker_id="reader", lease_seconds=30)
+    if offset == 1:
+        assert lease is None
+        _assert_queue_counts(manager, domain, expected)
+    else:
+        assert lease is not None and lease["id"] == job["id"]
+        _assert_queue_counts(manager, domain, (0, 0, 1))
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+@pytest.mark.parametrize("scheduled", [False, True], ids=["ready", "scheduled"])
+def test_repeat_cancellation_leaves_other_job_in_its_bucket(
+    backend: str,
+    scheduled: bool,
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("JOBS_COUNTERS_ENABLED", "true")
+    manager = _manager(backend, request=request, tmp_path=tmp_path, name="cancel")
+    domain = "counter-cancel"
+    available_at = datetime.now(timezone.utc) + timedelta(days=1) if scheduled else None
+    fields = {
+        "domain": domain,
+        "queue": "default",
+        "job_type": "work",
+        "payload": {},
+        "owner_user_id": "owner",
+        "available_at": available_at,
+    }
+    first = manager.create_job(**fields)
+    manager.create_job(**fields)
+    assert manager.cancel_job(first["id"])
+    expected = (0, 1, 0) if scheduled else (1, 0, 0)
+    _assert_queue_counts(manager, domain, expected)
+    assert not manager.cancel_job(first["id"])
+    _assert_queue_counts(manager, domain, expected)
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+def test_release_only_moves_counters_for_the_current_lease(
+    backend: str,
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("JOBS_COUNTERS_ENABLED", "true")
+    manager = _manager(backend, request=request, tmp_path=tmp_path, name="release")
+    domain = "counter-release"
+    for _ in range(2):
+        manager.create_job(domain=domain, queue="default", job_type="work", payload={}, owner_user_id="owner")
+    leases = [
+        manager.acquire_next_job(domain=domain, queue="default", worker_id="reader", lease_seconds=30)
+        for _ in range(2)
+    ]
+    first, other = leases
+    assert first is not None and other is not None
+    assert not manager.release_job(first["id"], worker_id="reader", lease_id=other["lease_id"], enforce=True)
+    _assert_queue_counts(manager, domain, (0, 0, 2))
+    assert manager.release_job(first["id"], worker_id="reader", lease_id=first["lease_id"], enforce=True)
+    _assert_queue_counts(manager, domain, (1, 0, 1))
+    assert not manager.release_job(first["id"], worker_id="reader", lease_id=first["lease_id"], enforce=True)
+    _assert_queue_counts(manager, domain, (1, 0, 1))
+
+
 @pytest.mark.parametrize("backend", _BACKENDS)
 @pytest.mark.parametrize("single_update", [False, True], ids=["two-step", "single-update"])
 def test_past_admission_is_normalized_to_ready_null_timestamp(
@@ -1054,6 +1170,64 @@ def test_expired_recovery_normalizes_immediate_retry_to_ready_null_timestamp(
 
 @pytest.mark.parametrize("backend", _BACKENDS)
 @pytest.mark.parametrize("single_update", [False, True], ids=["two-step", "single-update"])
+def test_repeated_processing_reclaim_preserves_mixed_queue_counts(
+    backend: str,
+    single_update: bool,
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("JOBS_COUNTERS_ENABLED", "true")
+    _configure_acquire(monkeypatch, backend=backend, single_update=single_update)
+    manager = _manager(backend, request=request, tmp_path=tmp_path, name="reclaim-counts")
+    scope = {"domain": "reclaim-counts", "queue": "default", "job_type": "work"}
+
+    def check_counts(expected: tuple[int, int, int]) -> None:
+        assert _committed_queue_counts(manager, **scope) == expected
+        assert _counter(manager, domain=scope["domain"], job_type=scope["job_type"]) == expected
+
+    target = manager.create_job(
+        **scope,
+        payload={},
+        owner_user_id="target",
+        expired_lease_policy=ExpiredLeasePolicy.REQUEUE_NO_ATTEMPT,
+    )
+    peer = manager.create_job(**scope, payload={}, owner_user_id="peer")
+    manager.create_job(**scope, payload={}, owner_user_id="waiting")
+    manager.create_job(
+        **scope,
+        payload={},
+        owner_user_id="waiting",
+        available_at=datetime.now(timezone.utc) + timedelta(days=1),
+    )
+    check_counts((3, 1, 0))
+
+    def acquire(owner: str, worker: str) -> dict[str, Any] | None:
+        return manager.acquire_next_job(
+            **scope, owner_user_id=owner, worker_id=worker, lease_seconds=300
+        )
+
+    first = acquire("target", "initial")
+    assert first is not None and first["id"] == target["id"]
+    check_counts((2, 1, 1))
+    ongoing = acquire("peer", "ongoing")
+    assert ongoing is not None and ongoing["id"] == peer["id"]
+    check_counts((1, 1, 2))
+
+    leases = {first["lease_id"]}
+    for attempt in range(3):
+        _expire_lease(manager, int(target["id"]))
+        reclaimed = acquire("target", f"replacement-{attempt}")
+        assert reclaimed is not None and reclaimed["id"] == target["id"]
+        assert reclaimed["lease_id"] not in leases
+        leases.add(reclaimed["lease_id"])
+        assert manager.owns_live_lease(int(target["id"]), reclaimed["lease_id"])
+        assert manager.owns_live_lease(int(peer["id"]), ongoing["lease_id"])
+        check_counts((1, 1, 2))
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+@pytest.mark.parametrize("single_update", [False, True], ids=["two-step", "single-update"])
 def test_concurrent_acquire_rechecks_max_inflight_inside_write_transaction(
     backend: str,
     single_update: bool,
@@ -1121,6 +1295,56 @@ def test_concurrent_acquire_rechecks_max_inflight_inside_write_transaction(
 
     assert sum(job is not None for job in acquired) == 1
     assert _counter(first, domain=domain, job_type="work") == (1, 0, 1)
+
+
+@pytest.mark.parametrize("counters", [False, True], ids=["scan-rows", "count-table"])
+def test_sqlite_enqueue_gauges_publish_only_committed_queue_counts(
+    counters: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tldw_Server_API.app.core.Jobs.manager as manager_module
+
+    monkeypatch.setenv("JOBS_COUNTERS_ENABLED", str(counters).lower())
+    monkeypatch.setenv("JOBS_GAUGES_DEBOUNCE_MS", "0")
+    manager = JobManager(tmp_path / "enqueue-gauges.db")
+    scope = {"domain": "enqueue-gauges", "queue": "default", "job_type": "work"}
+    samples = []
+
+    def observe(
+        domain: str, queue: str, job_type: str, queued: int, processing: int, backlog: int, scheduled: int
+    ) -> None:
+        visible = _committed_queue_counts(manager, domain=domain, queue=queue, job_type=job_type)
+        samples.append(((queued, scheduled, processing, backlog), visible))
+
+    monkeypatch.setattr(manager_module, "set_queue_gauges", observe)
+    manager.create_job(**scope, payload={}, owner_user_id="owner")
+    first = ((1, 0, 0, 1), (1, 0, 0))
+    assert samples == [first]
+
+    manager.create_job(
+        **scope,
+        payload={},
+        owner_user_id="owner",
+        idempotency_key="future",
+        available_at=datetime.now(timezone.utc) + timedelta(days=1),
+    )
+    second = ((1, 1, 0, 2), (1, 1, 0))
+    assert samples == [first, second]
+
+    # Fail the commit after the job, created event, and optional counter have all been written.
+    with closing(manager._connect()) as conn, conn:
+        conn.execute(
+            "CREATE TABLE deferred_enqueue_check ("
+            "job_id INTEGER REFERENCES jobs(id) DEFERRABLE INITIALLY DEFERRED)"
+        )
+        conn.execute(
+            "CREATE TRIGGER reject_enqueue AFTER INSERT ON jobs BEGIN "
+            "INSERT INTO deferred_enqueue_check(job_id) VALUES (-1); END"
+        )
+    with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY constraint failed"):
+        manager.create_job(**scope, payload={}, owner_user_id="owner")
+
+    assert _committed_queue_counts(manager, **scope) == (1, 1, 0)
+    assert samples == [first, second]
 
 
 @pytest.mark.parametrize("idempotency_key", [None, "same"], ids=["plain", "idempotent"])
@@ -1846,3 +2070,232 @@ def test_reschedule_candidates_are_grouped_inside_each_adapter(
         set_now=False,
         delta_seconds=60,
     ) == 1
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+@pytest.mark.parametrize("single_update", [False, True], ids=["two-step", "single-update"])
+@pytest.mark.parametrize("policy", ["breached", "under", "disabled"])
+def test_queue_latency_sla_belongs_to_first_claim(
+    backend: str, single_update: bool, policy: str,
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = _manager(backend, request=request, tmp_path=tmp_path, name="first-latency")
+    _configure_acquire(monkeypatch, backend=backend, single_update=single_update)
+    scope = {"domain": "latency", "queue": "default", "job_type": "work"}
+    manager.upsert_sla_policy(
+        **scope, max_queue_latency_seconds=7200 if policy == "under" else 1,
+        enabled=policy != "disabled",
+    )
+    lookups = []
+    lookup = manager._get_sla_policy
+
+    def trace_lookup(*args):
+        lookups.append(args)
+        return lookup(*args)
+
+    metrics = []
+    samples = []
+    monkeypatch.setattr(manager, "_get_sla_policy", trace_lookup)
+    monkeypatch.setattr("tldw_Server_API.app.core.Jobs.manager.increment_sla_breach", lambda labels, kind: metrics.append(kind))
+    monkeypatch.setattr("tldw_Server_API.app.core.Jobs.manager.observe_queue_latency", lambda job, *args: samples.append(job["id"]))
+
+    queued = manager.create_job(**scope, payload={}, owner_user_id="owner")
+    assert lookups == []
+    with closing(manager._connect()) as conn, conn:
+        if backend == "postgres":
+            with manager._pg_cursor(conn) as cur:
+                cur.execute("UPDATE jobs SET created_at=NOW() - INTERVAL '1 hour' WHERE id=%s", (queued["id"],))
+        else:
+            conn.execute("UPDATE jobs SET created_at=DATETIME('now','-1 hour') WHERE id=?", (queued["id"],))
+
+    first = manager.acquire_next_job(**scope, worker_id="one", lease_seconds=30)
+    assert first and first["id"] == queued["id"]
+    assert manager.release_job(queued["id"], worker_id="one", lease_id=first["lease_id"], enforce=True)
+    # The first measurement was conclusive even if a policy changes before work resumes.
+    manager.upsert_sla_policy(**scope, max_queue_latency_seconds=0, enabled=True)
+    second = manager.acquire_next_job(**scope, worker_id="two", lease_seconds=30)
+    assert second and second["lease_id"] != first["lease_id"]
+    expected = 1 if policy == "breached" else 0
+    assert len(lookups) == 1
+    tags = manager.list_job_attachments(queued["id"], job_uuid=queued["uuid"])
+    assert len([tag for tag in tags if "SLA breach: queue_latency=" in (tag.get("content_text") or "")]) == expected
+    assert metrics == ["queue_latency"] * expected
+    assert samples == [queued["id"]]
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+def test_latency_upgrade_recognizes_live_job_claim_history(
+    backend: str, request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Seed only known claims, and retry a failed upgrade without losing its history."""
+    from tldw_Server_API.app.core.DB_Management.jobs_workflow_migrations import table_statements
+    from tldw_Server_API.app.core.Jobs import migrations, pg_migrations
+
+    manager = _manager(backend, request=request, tmp_path=tmp_path, name="upgrade-latency")
+    scope = {"domain": "upgrade", "queue": "default", "job_type": "work"}
+    jobs = [manager.create_job(**scope, payload={}, owner_user_id="owner") for _ in range(9)]
+    fresh, released, active, annotated, recovered, prepared, failed, workflow, cancelled = jobs
+    with closing(manager._connect()) as conn, conn:
+        def sql(statement, params=()):
+            if backend == "postgres":
+                with manager._pg_cursor(conn) as cur:
+                    cur.execute(statement.replace("?", "%s"), params)
+            else:
+                conn.execute(statement, params)
+
+        sql("ALTER TABLE jobs DROP COLUMN claim_count")
+        sql("UPDATE jobs SET created_at='2024-01-01T12:00:00+00:00'")
+        sql("UPDATE jobs SET status='processing', acquired_at=CURRENT_TIMESTAMP WHERE id=?", (active["id"],))
+        sql("UPDATE jobs SET status='cancelled' WHERE id=?", (cancelled["id"],))
+        sql("UPDATE jobs SET no_attempt_recovery_fingerprint=? WHERE id=?", ("a" * 64, recovered["id"]))
+        sql("UPDATE jobs SET prepared_disposition_fingerprint=? WHERE id=?", ("a" * 64, prepared["id"]))
+        sql("""UPDATE jobs SET failure_timeline='[{"error":"previous attempt"}]' WHERE id=?""", (failed["id"],))
+        # An older job with the same numeric ID is not evidence for the current one.
+        for job, stamp in [(fresh, "2024-01-01T14:00:00+03:00"), (released, "2024-01-01 12:00:10+00:00")]:
+            sql(
+                "INSERT INTO job_events (job_id,domain,queue,job_type,event_type,created_at) "
+                "VALUES (?,'upgrade','default','work','job.acquired',?)", (job["id"], stamp),
+            )
+        sql(
+            "INSERT INTO job_attachments (job_id,kind,content_text,created_at) "
+            "VALUES (?,'tag','SLA breach: queue_latency=1.000s > 0.100s', '2024-01-01 12:00:10+00:00')",
+            (annotated["id"],),
+        )
+        sql(table_statements(backend)["job_workflow_roots"])
+        sql(
+            "INSERT INTO job_workflow_roots "
+            "(owner_user_id,job_uuid,domain,queue,job_type,payload_field,reference_id,idempotency_key,"
+            "max_retries,expired_lease_policy,no_progress_limit,current_epoch) "
+            "VALUES ('owner',?,'upgrade','default','work','ref',?,'work',2,'requeue_no_attempt',1,1)",
+            (workflow["uuid"], workflow["uuid"]),
+        )
+
+    def upgrade():
+        if backend == "postgres":
+            pg_migrations.ensure_jobs_tables_pg(manager.db_url)
+        else:
+            migrations.ensure_jobs_tables(manager.db_path)
+
+    source = pg_migrations if backend == "postgres" else migrations
+    with monkeypatch.context() as patch:
+        patch.setattr(source, "SEED_PRIOR_CLAIMS_SQL", "UPDATE jobs SET claim_count = missing_historical_marker")
+        with pytest.raises((RuntimeError, sqlite3.OperationalError)):
+            upgrade()
+    assert "claim_count" not in manager.get_job(fresh["id"])
+    for _ in range(2):
+        upgrade()
+        assert [manager.get_job(job["id"])["claim_count"] for job in jobs] == [0, 1, 1, 1, 1, 1, 1, 1, 0]
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+@pytest.mark.parametrize("outbox", ["enabled", "disabled", "failing"])
+def test_first_claim_breach_uses_bound_store_and_committed_observers(
+    backend, outbox, request, tmp_path, monkeypatch,
+):
+    import json
+
+    from tldw_Server_API.app.core.Jobs import manager as manager_module
+
+    jm = _manager(backend, request=request, tmp_path=tmp_path, name="observed")
+    monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "ambient.db"))
+    monkeypatch.delenv("JOBS_DB_URL", raising=False)
+    monkeypatch.setenv("JOBS_EVENTS_OUTBOX", "0" if outbox == "disabled" else "1")
+    scope = {"domain": "latency", "queue": "default", "job_type": "work"}
+    jm.upsert_sla_policy(**scope, max_queue_latency_seconds=1, enabled=True)
+    queued = jm.create_job(**scope, payload={}, owner_user_id="owner", request_id="request", trace_id="trace")
+    with closing(jm._connect()) as conn, conn:
+        if backend == "postgres":
+            with jm._pg_cursor(conn) as cur:
+                cur.execute("UPDATE jobs SET created_at=NOW() - INTERVAL '1 hour' WHERE id=%s", (queued["id"],))
+        else:
+            conn.execute("UPDATE jobs SET created_at=DATETIME('now','-1 hour') WHERE id=?", (queued["id"],))
+
+    filters = {"after_id": 0, "job_id": queued["id"], "event_types": ["job.sla_breached"]}
+    seen = []
+    metrics = []
+
+    def observe(event, *, job, attrs):
+        if event == "job.sla_breached":
+            # Read on separate connections, which can see only the committed annotation and outbox.
+            seen.append((job["owner_user_id"], attrs["kind"], len(jm.list_job_events_after(**filters)),
+                         len(jm.list_job_attachments(queued["id"]))))
+
+    monkeypatch.setattr(manager_module, "observe_job_event", observe)
+    monkeypatch.setattr(manager_module, "increment_sla_breach", lambda labels, kind: metrics.append(kind))
+    if outbox == "failing":
+        insert = manager_module._insert_lifecycle_event
+
+        def fail_event(executor, **kwargs):
+            if kwargs["event_type"] == "job.sla_breached":
+                executor.execute("INSERT INTO missing_sla_test_table VALUES (1)")
+            return insert(executor, **kwargs)
+
+        monkeypatch.setattr(manager_module, "_insert_lifecycle_event", fail_event)
+
+    first = jm.acquire_next_job(**scope, worker_id="one", lease_seconds=30)
+    assert first and jm.release_job(queued["id"], worker_id="one", lease_id=first["lease_id"], enforce=True)
+    assert jm.acquire_next_job(**scope, worker_id="two", lease_seconds=30)
+    events = jm.list_job_events_after(**filters)
+    assert len(events) == (1 if outbox == "enabled" else 0)
+    if events:
+        event = events[0]
+        assert (event["owner_user_id"], event["request_id"], event["trace_id"]) == ("owner", "request", "trace")
+        attrs = event["attrs_json"]
+        attrs = json.loads(attrs) if isinstance(attrs, str) else attrs
+        assert attrs["kind"] == "queue_latency" and attrs["value"] > attrs["threshold"] == 1
+    assert len(jm.list_job_attachments(queued["id"])) == (0 if outbox == "failing" else 1)
+    assert seen == ([] if outbox == "failing" else [("owner", "queue_latency", len(events), 1)])
+    assert metrics == ([] if outbox == "failing" else ["queue_latency"])
+    assert JobManager(tmp_path / "ambient.db").list_job_events_after(**filters) == []
+
+
+def test_first_claim_unrepresentable_utc_observation_returns_committed_lease(tmp_path):
+    jm = JobManager(tmp_path / "legacy.db")
+    scope = {"domain": "latency", "queue": "default", "job_type": "work"}
+    job = jm.create_job(**scope, payload={}, owner_user_id="owner")
+    with closing(jm._connect()) as conn, conn:
+        conn.execute("UPDATE jobs SET created_at=? WHERE id=?", ("0001-01-01T00:00:00+01:00", job["id"]))
+    acquired = jm.acquire_next_job(**scope, worker_id="one", lease_seconds=30)
+    assert acquired and acquired["lease_id"] == jm.get_job(job["id"])["lease_id"]
+
+
+@pytest.mark.pg_jobs
+def test_first_claim_breach_respects_postgres_runtime_owner(jobs_pg_dsn, monkeypatch):
+    from uuid import uuid4
+
+    import psycopg
+
+    from tldw_Server_API.app.core.Jobs.pg_migrations import ensure_jobs_rls_policies_pg
+
+    installer = JobManager(backend="postgres", db_url=jobs_pg_dsn)
+    scope = {"domain": "latency", "queue": "default", "job_type": "work"}
+    monkeypatch.setenv("JOBS_EVENTS_OUTBOX", "1")
+    installer.upsert_sla_policy(**scope, max_queue_latency_seconds=1, enabled=True)
+    queued = installer.create_job(**scope, payload={}, owner_user_id="owner")
+    with closing(installer._connect()) as conn, conn:
+        conn.execute("UPDATE jobs SET created_at=NOW() - INTERVAL '1 hour' WHERE id=%s", (queued["id"],))
+    filters = {"after_id": 0, "job_id": queued["id"], "event_types": ["job.sla_breached"]}
+    role = f"jobs_latency_{uuid4().hex[:12]}"
+    monkeypatch.setenv("JOBS_PG_RLS_ENABLE", "true")
+    monkeypatch.setenv("JOBS_PG_RLS_ROLE", role)
+    monkeypatch.setenv("JOBS_PG_SKIP_SCHEMA_INIT", "true")
+    try:
+        ensure_jobs_rls_policies_pg(jobs_pg_dsn)
+        runtime = JobManager(backend="postgres", db_url=jobs_pg_dsn)
+        with runtime._connect() as conn, runtime._pg_cursor(conn) as cur:
+            cur.execute("SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user")
+            assert cur.fetchone() == {"rolname": role, "rolsuper": False, "rolbypassrls": False}
+        with runtime.scoped_rls_context(is_admin=False, domain_allowlist="latency", owner_user_id="owner"):
+            assert runtime.acquire_next_job(**scope, owner_user_id="owner", worker_id="reader", lease_seconds=30)
+            assert len(runtime.list_job_attachments(queued["id"])) == 1
+            events = runtime.list_job_events_after(**filters)
+            assert len(events) == 1 and events[0]["owner_user_id"] == "owner"
+        for owner, domain in (("other", "latency"), (None, "latency"), ("owner", "other-domain")):
+            with runtime.scoped_rls_context(is_admin=False, domain_allowlist=domain, owner_user_id=owner):
+                assert runtime.list_job_events_after(**filters) == []
+                assert runtime.list_job_attachments(queued["id"]) == []
+    finally:
+        with psycopg.connect(jobs_pg_dsn, autocommit=True) as conn:
+            identifier = psycopg.sql.Identifier(role)
+            conn.execute(psycopg.sql.SQL("DROP OWNED BY {}").format(identifier))
+            conn.execute(psycopg.sql.SQL("DROP ROLE {}").format(identifier))

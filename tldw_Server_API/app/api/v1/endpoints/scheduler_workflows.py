@@ -6,16 +6,26 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 from loguru import logger
 from pydantic import BaseModel, Field
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal, get_request_user, RequirePermission, TokenScopeGuard, User
 
+import tldw_Server_API.app.core.Scheduler as _Scheduler
+import tldw_Server_API.app.services.workflows_scheduler as _workflows_scheduler
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
+    RequirePermission,
+    TokenScopeGuard,
+    User,
+    get_auth_principal,
+    get_request_user,
+)
 from tldw_Server_API.app.core.AuthNZ.permissions import WORKFLOWS_ADMIN
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
-from tldw_Server_API.app.core.Scheduler import SchedulerError, get_global_scheduler
+from tldw_Server_API.app.core.Scheduler import SchedulerError
 from tldw_Server_API.app.services.workflows_scheduler import (
     build_schedule_payload,
     ensure_schedule_queue_worker,
-    get_workflows_scheduler,
     resolve_schedule_submission_target,
+)
+from tldw_Server_API.app.services.workflows_scheduler import (
+    get_workflows_scheduler as get_workflows_scheduler,
 )
 
 router = APIRouter(prefix="/api/v1/scheduler/workflows", tags=["scheduler", "workflows"])
@@ -141,7 +151,7 @@ async def create_schedule(
     current_user: User = Depends(get_request_user),
 ):
     _validate_cron_or_422(body.cron, body.timezone)
-    svc = get_workflows_scheduler()
+    svc = _workflows_scheduler.get_workflows_scheduler()
     tenant_id = _tenant_id_for_user(current_user)
     sid = svc.create(
         tenant_id=tenant_id,
@@ -181,7 +191,7 @@ async def admin_rescan(
     admin principal. Returns the number of registered APScheduler jobs after
     rescan.
     """
-    svc = get_workflows_scheduler()
+    svc = _workflows_scheduler.get_workflows_scheduler()
     try:
         await svc._rescan_once()  # type: ignore[attr-defined]
     except Exception as e:
@@ -206,7 +216,7 @@ async def list_schedules(
     offset: int = Query(0, ge=0),
     current_user: User = Depends(get_request_user),
 ):
-    svc = get_workflows_scheduler()
+    svc = _workflows_scheduler.get_workflows_scheduler()
     tenant_id = _tenant_id_for_user(current_user)
     is_admin = _is_scheduler_admin_user(current_user)
     user_filter: str | None = None
@@ -258,7 +268,7 @@ async def get_schedule(
     schedule_id: str,
     current_user: User = Depends(get_request_user),
 ):
-    svc = get_workflows_scheduler()
+    svc = _workflows_scheduler.get_workflows_scheduler()
     s = svc.get(schedule_id)
     if not s:
         raise HTTPException(status_code=404, detail="Not found")
@@ -267,7 +277,7 @@ async def get_schedule(
         raise HTTPException(status_code=403, detail="Forbidden")
     import json
     # Best-effort: compute next_run_at if missing (e.g., freshly created)
-    if not s.next_run_at:
+    if s.enabled and not s.next_run_at:
         try:
             from apscheduler.triggers.cron import CronTrigger
             tz = s.timezone or os.getenv("WORKFLOWS_SCHEDULER_TZ", "UTC")
@@ -320,7 +330,7 @@ async def update_schedule(
     body: ScheduleUpdateRequest,
     current_user: User = Depends(get_request_user),
 ):
-    svc = get_workflows_scheduler()
+    svc = _workflows_scheduler.get_workflows_scheduler()
     s = svc.get(schedule_id)
     if not s:
         raise HTTPException(status_code=404, detail="Not found")
@@ -330,10 +340,10 @@ async def update_schedule(
     update: dict[str, Any] = {}
     if body.name is not None:
         update["name"] = body.name
-    if body.cron is not None or body.timezone is not None:
+    if body.cron is not None or body.timezone is not None or body.enabled is True:
         _validate_cron_or_422(
             body.cron if body.cron is not None else s.cron,
-            body.timezone if body.timezone is not None else s.timezone,
+            body.timezone if body.timezone is not None else (s.timezone or None),
         )
     if body.cron is not None:
         update["cron"] = body.cron
@@ -355,6 +365,10 @@ async def update_schedule(
         update["coalesce"] = bool(body.coalesce)
     if body.require_online is not None:
         update["require_online"] = bool(body.require_online)
+    if s.managed_watchlist_job_id is not None and any(
+        key in update for key in ("cron", "timezone", "enabled", "inputs")
+    ):
+        raise HTTPException(status_code=409, detail="edit_managed_schedule_in_watchlists")
     ok = svc.update(schedule_id, update)
     return {"ok": bool(ok)}
 
@@ -368,7 +382,7 @@ async def delete_schedule(
     schedule_id: str,
     current_user: User = Depends(get_request_user),
 ):
-    svc = get_workflows_scheduler()
+    svc = _workflows_scheduler.get_workflows_scheduler()
     s = svc.get(schedule_id)
     if not s:
         return {"ok": False}
@@ -388,7 +402,7 @@ async def run_now(
     schedule_id: str,
     current_user: User = Depends(get_request_user),
 ):
-    svc = get_workflows_scheduler()
+    svc = _workflows_scheduler.get_workflows_scheduler()
     s = svc.get(schedule_id)
     if not s:
         raise HTTPException(status_code=404, detail="Not found")
@@ -399,7 +413,7 @@ async def run_now(
     payload = build_schedule_payload(s)
     handler_name, queue_name = resolve_schedule_submission_target(payload)
     # Use the global scheduler instance to avoid duplicate worker pools
-    core = await get_global_scheduler()
+    core = await _Scheduler.get_global_scheduler()
     try:
         await ensure_schedule_queue_worker(core, queue_name)
     except SchedulerError as exc:
@@ -445,14 +459,10 @@ async def dry_run_schedule(body: DryRunRequest, current_user: User = Depends(get
         "next_run_at": nxt.isoformat() if nxt else None,
         "inputs_preview": body.inputs,
     }
+
+
 def _validate_cron_or_422(cron: str, timezone: str | None) -> None:
     try:
-        from apscheduler.triggers.cron import CronTrigger
-        CronTrigger.from_crontab(cron, timezone=timezone or "UTC")
-    except Exception as e:
-        raise HTTPException(
-            status_code=422,
-            detail=(
-                f"Invalid cron or timezone. Timezone must be an IANA name. Details: {e}"
-            ),
-        ) from e
+        _workflows_scheduler.schedule_cron_trigger(cron, timezone)
+    except _workflows_scheduler.InvalidScheduleTiming as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc

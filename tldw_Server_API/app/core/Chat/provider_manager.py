@@ -361,6 +361,21 @@ def get_provider_manager() -> Optional[ProviderManager]:
     """Get the global provider manager instance."""
     return _provider_manager
 
+
+def _set_provider_manager_locked(value: Optional[ProviderManager]) -> None:
+    """Publish the startup owner while the caller holds the initialization lock."""
+    global _provider_manager
+    _provider_manager = value
+
+
+async def release_provider_manager(manager: ProviderManager, previous: Optional[ProviderManager]) -> None:
+    """Roll back one startup replacement without displacing a later owner."""
+    with _provider_manager_init_lock:
+        if _provider_manager is manager:
+            _set_provider_manager_locked(previous)
+    await manager.stop_health_checks()
+
+
 def initialize_provider_manager(providers: list[str], primary_provider: Optional[str] = None):
     """
     Initialize the global provider manager.
@@ -372,7 +387,7 @@ def initialize_provider_manager(providers: list[str], primary_provider: Optional
         providers: List of available providers
         primary_provider: Primary provider to use
     """
-    global _provider_manager
     with _provider_manager_init_lock:
-        _provider_manager = ProviderManager(providers, primary_provider)
-        return _provider_manager
+        manager = ProviderManager(providers, primary_provider)
+        _set_provider_manager_locked(manager)
+        return manager

@@ -2,13 +2,16 @@
 # Simplified configuration system for embeddings module
 
 import copy
+import dataclasses
+import math
 import os
+import sys
 from dataclasses import asdict, dataclass, field
-from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, get_type_hints
 
 import yaml
 from loguru import logger
+from pydantic import TypeAdapter, ValidationError
 
 from tldw_Server_API.app.core.config import get_config_section
 from tldw_Server_API.app.core.config_utils import (
@@ -59,13 +62,28 @@ class ResourceConfig:
     warmup_models: list[str] = field(default_factory=list)
 
 
+def validate_batching_limits(max_batch_size: int, batch_timeout_ms: float) -> None:
+    """Check that the worker can collect a batch and compute a finite deadline."""
+    if isinstance(max_batch_size, bool) or not isinstance(max_batch_size, int) or max_batch_size < 1:
+        raise ValueError("batching.max_batch_size must be a positive integer")
+    if (
+        isinstance(batch_timeout_ms, bool)
+        or not isinstance(batch_timeout_ms, (int, float))
+        or not 0 <= batch_timeout_ms <= sys.float_info.max
+    ):
+        raise ValueError("batching.batch_timeout_ms must be a finite, nonnegative number of milliseconds")
+
+
 @dataclass
 class BatchingConfig:
     """Request batching configuration"""
     enabled: bool = True
     max_batch_size: int = 32
-    batch_timeout_ms: int = 100
+    batch_timeout_ms: float = 100
     adaptive_batching: bool = True
+
+    def __post_init__(self) -> None:
+        validate_batching_limits(self.max_batch_size, self.batch_timeout_ms)
 
 
 @dataclass
@@ -176,6 +194,11 @@ class EmbeddingsConfig:
         """Validate configuration and return list of issues"""
         issues = []
 
+        try:
+            validate_batching_limits(self.batching.max_batch_size, self.batching.batch_timeout_ms)
+        except ValueError as exc:
+            issues.append(str(exc))
+
         # Check for at least one enabled provider
         if not self.get_enabled_providers():
             issues.append("No enabled providers configured")
@@ -240,6 +263,53 @@ def create_default_config() -> EmbeddingsConfig:
     )
 
 
+def _validate_explicit_preset(data: dict[str, Any]) -> None:
+    """Check the supplied YAML before higher-precedence overrides can hide an invalid value."""
+    sections = {
+        "cache": CacheConfig, "resources": ResourceConfig, "batching": BatchingConfig,
+        "security": SecurityConfig, "monitoring": MonitoringConfig,
+    }
+
+    positive_limits = {"max_models_in_memory", "max_memory_gb", "max_batch_size", "max_input_length"}
+
+    def check_fields(section: str, values: Any, model: type) -> None:
+        if not isinstance(values, dict):
+            raise ValueError(f"EMBEDDINGS_CONFIG_PATH requires a mapping for {section}")
+        hints = get_type_hints(model, include_extras=True)
+        types = {option.name: hints[option.name] for option in dataclasses.fields(model)}
+        for key, value in values.items():
+            if key not in types:
+                raise ValueError(f"EMBEDDINGS_CONFIG_PATH contains an unknown option in {section}")
+            try:
+                checked: object = TypeAdapter(types[key]).validate_python(value, strict=True)
+            except ValidationError:
+                raise ValueError(f"EMBEDDINGS_CONFIG_PATH has an invalid value for {section}.{key}") from None
+            if key in positive_limits and (
+                not isinstance(checked, (int, float)) or checked <= 0 or not math.isfinite(checked)
+            ):
+                raise ValueError(f"EMBEDDINGS_CONFIG_PATH requires a finite positive {section}.{key}")
+
+    for name, model in sections.items():
+        if name in data:
+            check_fields(name, data[name], model)
+    check_fields("root", {k: v for k, v in data.items() if k not in sections and k != "providers"}, EmbeddingsConfig)
+    providers = data.get("providers", [])
+    if isinstance(providers, dict):
+        for name, options in providers.items():
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError("EMBEDDINGS_CONFIG_PATH requires named providers")
+            check_fields("providers", options, ProviderConfig)
+            if not options.get("name", name).strip():
+                raise ValueError("EMBEDDINGS_CONFIG_PATH requires named providers")
+    elif isinstance(providers, list):
+        for options in providers:
+            check_fields("providers", options, ProviderConfig)
+            if not options.get("name", "").strip():
+                raise ValueError("EMBEDDINGS_CONFIG_PATH requires a name for each provider")
+    else:
+        raise ValueError("EMBEDDINGS_CONFIG_PATH requires a list or mapping of providers")
+
+
 def load_config(path: Optional[str] = None) -> EmbeddingsConfig:
     """
     Load configuration from file or create default.
@@ -251,12 +321,11 @@ def load_config(path: Optional[str] = None) -> EmbeddingsConfig:
         EmbeddingsConfig instance
     """
     override_path = path or os.getenv("EMBEDDINGS_CONFIG_PATH")
-    if override_path:
-        override_obj = Path(override_path).expanduser()
-        if not override_obj.exists():
-            logger.warning(f"Embeddings config override not found: {override_obj}")
-
     yaml_config, yaml_path = load_module_yaml("embeddings", filename_override=override_path)
+    if override_path:
+        if not yaml_config:
+            raise ValueError("Check EMBEDDINGS_CONFIG_PATH for a readable, nonempty YAML mapping")
+        _validate_explicit_preset(yaml_config)
     if yaml_config:
         base_data = dict(yaml_config)
         base_source = "yaml"
@@ -271,7 +340,7 @@ def load_config(path: Optional[str] = None) -> EmbeddingsConfig:
 
     cfg_txt = _load_config_txt_overrides()
     env_overrides = _load_env_overrides()
-    providers = base_data.pop("providers", [])
+    providers = copy.deepcopy(base_data.pop("providers", []))
     if isinstance(providers, dict):
         normalized: list[dict[str, Any]] = []
         for name, provider_cfg in providers.items():
@@ -474,8 +543,8 @@ resources:
 # Request batching
 batching:
   enabled: true
-  max_batch_size: 32
-  batch_timeout_ms: 100
+  max_batch_size: 32  # Positive integer
+  batch_timeout_ms: 100  # Initial collection window in milliseconds (zero collects immediately)
   adaptive_batching: true
 
 # Security

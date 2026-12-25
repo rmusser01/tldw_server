@@ -5,14 +5,16 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
-from typing import Any, Awaitable, Callable, Optional
+from typing import Any
 
 from loguru import logger
 from mcp_unified.federation.resource_payloads import (
     normalize_external_resource_list,
     normalize_external_resource_read,
 )
+from mcp_unified.federation.tool_discovery import discover_tools
 
 from tldw_Server_API.app.core.exceptions import NetworkError
 
@@ -35,7 +37,7 @@ class WebSocketExternalMCPAdapter(ExternalMCPTransportAdapter):
     def __init__(
         self,
         server_config: ExternalMCPServerConfig,
-        ws_connector: Optional[Callable[..., Awaitable[Any]]] = None,
+        ws_connector: Callable[..., Awaitable[Any]] | None = None,
     ) -> None:
         super().__init__(server_id=server_config.id)
         self.server_config = server_config
@@ -98,29 +100,30 @@ class WebSocketExternalMCPAdapter(ExternalMCPTransportAdapter):
                         f"{self._error_message(error)}"
                     )
                 self._initialized = True
-            except Exception:
-                await self.close()
+            except (Exception, asyncio.CancelledError):
+                await asyncio.shield(self.close())
                 raise
 
     async def close(self) -> None:
         """Close websocket/session and fail any pending requests."""
 
-        reader_task = self._reader_task
-        self._reader_task = None
-        if reader_task is not None:
-            reader_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await reader_task
-
         ws = self._ws
         self._ws = None
-        if ws is not None:
-            with suppress(Exception):
-                await ws.close()
-
+        reader_task = self._reader_task
+        self._reader_task = None
         self._connected = False
         self._initialized = False
         self._fail_pending(RuntimeError(f"External websocket adapter '{self.server_id}' closed"))
+        if reader_task is not None:
+            # A reader that detached the socket is already closing it after a read error.
+            if ws is not None:
+                reader_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await asyncio.shield(reader_task)
+
+        if ws is not None:
+            with suppress(Exception):
+                await ws.close()
 
     async def health_check(self) -> dict[str, bool]:
         return {
@@ -131,49 +134,7 @@ class WebSocketExternalMCPAdapter(ExternalMCPTransportAdapter):
 
     async def list_tools(self) -> list[ExternalToolDefinition]:
         await self._ensure_connected()
-        response = await self._jsonrpc_request("tools/list", {})
-
-        if response.get("error"):
-            raise RuntimeError(
-                f"External MCP tools/list failed for '{self.server_id}': "
-                f"{self._error_message(response['error'])}"
-            )
-
-        result = response.get("result") or {}
-        raw_tools: list[Any]
-        if isinstance(result, dict):
-            raw_tools = result.get("tools") or []
-        elif isinstance(result, list):
-            raw_tools = result
-        else:
-            raw_tools = []
-
-        tools: list[ExternalToolDefinition] = []
-        for item in raw_tools:
-            if not isinstance(item, dict):
-                continue
-            name = item.get("name")
-            if not isinstance(name, str) or not name.strip():
-                continue
-            input_schema = item.get("inputSchema")
-            if not isinstance(input_schema, dict):
-                input_schema = {"type": "object"}
-            metadata = item.get("metadata")
-            if not isinstance(metadata, dict):
-                metadata = {}
-            description = item.get("description")
-            if not isinstance(description, str):
-                description = ""
-            tools.append(
-                ExternalToolDefinition(
-                    name=name,
-                    description=description,
-                    input_schema=input_schema,
-                    metadata=metadata,
-                )
-            )
-
-        return tools
+        return await discover_tools(self._jsonrpc_request)
 
     async def list_resources(self) -> list[dict[str, Any]]:
         """Discover external resources and return normalized descriptors."""
@@ -191,7 +152,7 @@ class WebSocketExternalMCPAdapter(ExternalMCPTransportAdapter):
     async def read_resource(
         self,
         uri: str,
-        context: Optional[Any] = None,
+        context: Any | None = None,
     ) -> dict[str, Any]:
         """Read one external resource."""
         del context
@@ -210,7 +171,7 @@ class WebSocketExternalMCPAdapter(ExternalMCPTransportAdapter):
         self,
         tool_name: str,
         arguments: dict[str, Any],
-        context: Optional[Any] = None,
+        context: Any | None = None,
         runtime_auth: BrokeredExternalCredential | None = None,
     ) -> ExternalToolCallResult:
         del context  # context is reserved for future adapter-aware policy hooks
@@ -316,9 +277,9 @@ class WebSocketExternalMCPAdapter(ExternalMCPTransportAdapter):
     async def _reader_loop(self) -> None:
         """Receive websocket messages and dispatch JSON-RPC responses by id."""
 
-        ws = self._ws
-        if ws is None:
+        if self._ws is None:
             return
+        ws = self._ws
 
         failure: Exception | None = None
         try:
@@ -338,12 +299,15 @@ class WebSocketExternalMCPAdapter(ExternalMCPTransportAdapter):
                 exc,
             )
         finally:
-            self._connected = False
-            self._initialized = False
-            self._ws = None
-            if failure is None:
-                failure = RuntimeError(f"External websocket reader closed for '{self.server_id}'")
-            self._fail_pending(failure)
+            if self._ws is ws:
+                self._ws = None
+                self._connected = False
+                self._initialized = False
+                if failure is None:
+                    failure = RuntimeError(f"External websocket reader closed for '{self.server_id}'")
+                self._fail_pending(failure)
+                with suppress(Exception):
+                    await ws.close()
 
     @staticmethod
     def _decode_payload(raw_message: Any) -> dict[str, Any] | None:
@@ -397,13 +361,13 @@ class WebSocketExternalMCPAdapter(ExternalMCPTransportAdapter):
             timeout = float(self.server_config.timeouts.request_seconds)
             return await asyncio.wait_for(future, timeout=timeout)
         except asyncio.TimeoutError as exc:
-            self._pending.pop(key, None)
             raise TimeoutError(
                 f"External MCP request timed out for server '{self.server_id}' method '{method}'"
             ) from exc
-        except Exception:
-            self._pending.pop(key, None)
-            raise
+        finally:
+            if self._pending.get(key) is future:
+                del self._pending[key]
+                future.cancel()
 
     def _fail_pending(self, exc: Exception) -> None:
         pending = list(self._pending.values())

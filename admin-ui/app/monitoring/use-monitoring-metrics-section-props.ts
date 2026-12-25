@@ -1,5 +1,6 @@
 import { useMemo, type ComponentProps } from 'react';
 import type {
+  HistoryIssue,
   MonitoringMetricSeriesKey,
   MonitoringMetricsSeriesVisibility,
   MonitoringTimeRangeOption,
@@ -24,6 +25,8 @@ type UseMonitoringMetricsSectionPropsArgs = {
   onApplyCustomRange: () => Promise<boolean> | boolean | void;
   metricsHistory: MetricsHistoryPoint[];
   rangeLabel: string;
+  historyLoading?: boolean;
+  historyIssue?: HistoryIssue | null;
   seriesVisibility: MonitoringMetricsSeriesVisibility;
   onToggleSeries: (seriesKey: MonitoringMetricSeriesKey) => void;
   metrics: Metric[];
@@ -42,6 +45,8 @@ export const useMonitoringMetricsSectionProps = ({
   onApplyCustomRange,
   metricsHistory,
   rangeLabel,
+  historyLoading,
+  historyIssue,
   seriesVisibility,
   onToggleSeries,
   metrics,
@@ -63,6 +68,8 @@ export const useMonitoringMetricsSectionProps = ({
       metricsChartProps: {
         metricsHistory,
         rangeLabel,
+        historyLoading,
+        historyIssue,
         seriesVisibility,
         onToggleSeries,
       },
@@ -84,6 +91,8 @@ export const useMonitoringMetricsSectionProps = ({
       onToggleSeries,
       options,
       rangeLabel,
+      historyLoading,
+      historyIssue,
       rangeValidationError,
       seriesVisibility,
       timeRange,

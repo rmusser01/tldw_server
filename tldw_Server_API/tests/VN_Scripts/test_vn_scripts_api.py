@@ -2,35 +2,40 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from threading import Event, get_ident
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from httpx import ASGITransport, AsyncClient
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
-from tldw_Server_API.app.api.v1.endpoints.vn_scripts import (
-    _resolve_accessible_audio_refs,
-    router as vn_scripts_router,
-)
 from tldw_Server_API.app.api.v1.endpoints.vn_capabilities import router as vn_capabilities_router
+from tldw_Server_API.app.api.v1.endpoints.vn_scripts import _resolve_accessible_audio_refs
+from tldw_Server_API.app.api.v1.endpoints.vn_scripts import router as vn_scripts_router
 from tldw_Server_API.app.api.v1.schemas.vn_asset_schemas import (
     VNAssetPackCreate,
     VNAssetReviewRequest,
     VNAssetSlotCreate,
 )
-from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.settings import Settings
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.VNAssetPacks_DB import VNAssetPacksRepository
 from tldw_Server_API.app.core.DB_Management.VNPolicy_DB import (
     LOCAL_DEFAULT_POLICY_DEFINITION,
     STORY_DEFAULT_GENERATION_DEFINITION,
-    VNProfileSnapshotRepository,
     VNPolicyProfileStore,
+    VNProfileSnapshotRepository,
 )
+from tldw_Server_API.app.core.DB_Management.VNScripts_DB import VNScriptsRepository
 from tldw_Server_API.app.core.VN_Assets.service import VNAssetPackService
+from tldw_Server_API.app.core.VN_Scripts import service as script_service
 from tldw_Server_API.app.core.VN_Scripts.templates import list_template_catalog
 
 pytestmark = pytest.mark.integration
@@ -67,11 +72,11 @@ def authnz_pool(tmp_path) -> Iterator[DatabasePool]:
 
 
 @pytest.fixture
-def client(
+def scripts_app(
     chacha_dbs: dict[int, CharactersRAGDB],
     current_user: dict[str, Any],
     authnz_pool: DatabasePool,
-) -> Iterator[TestClient]:
+) -> FastAPI:
     app = FastAPI()
     app.include_router(vn_capabilities_router, prefix="/api/v1/vn")
     app.include_router(vn_scripts_router, prefix="/api/v1/vn")
@@ -89,7 +94,12 @@ def client(
     app.dependency_overrides[get_chacha_db_for_user] = override_chacha_db
     app.dependency_overrides[get_db_pool] = override_db_pool
 
-    with TestClient(app) as test_client:
+    return app
+
+
+@pytest.fixture
+def client(scripts_app: FastAPI) -> Iterator[TestClient]:
+    with TestClient(scripts_app) as test_client:
         yield test_client
 
 
@@ -539,6 +549,169 @@ def test_snippet_apply_stale_revision_conflicts_before_anchor_validation(
     assert details["current_revision"] == 2
 
 
+@pytest.fixture
+def script_selects(chacha_dbs: dict[int, CharactersRAGDB], monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Trace VN reads on each thread-local connection acquired for this test database."""
+    statements: list[str] = []
+    db = chacha_dbs[42]
+    get_connection = db.get_connection
+
+    def record(sql: str) -> None:
+        normalized = " ".join(sql.lower().split())
+        if normalized.startswith("select ") and ("vn_scripts" in normalized or "vn_script_drafts" in normalized):
+            statements.append(normalized)
+
+    def traced_connection() -> Any:
+        connection = get_connection()
+        connection.set_trace_callback(record)
+        return connection
+
+    monkeypatch.setattr(db, "get_connection", traced_connection)
+    return statements
+
+
+def test_metadata_page_uses_two_reads_without_draft_data(
+    client: TestClient, chacha_dbs: dict[int, CharactersRAGDB], script_selects: list[str]
+) -> None:
+    db = chacha_dbs[42]
+    repo = VNScriptsRepository.initialized(db)
+    fields = {
+        "primary_asset_pack_id": 7,
+        "policy_profile_id": "local_default",
+        "generation_profile_id": "story_default",
+        "generation_profiles": {"voice": "alternate"},
+        "initial_draft": {"note": "stored program"},
+        "initial_diagnostics": {"valid": False, "errors": [{"code": "stored"}], "warnings": []},
+    }
+    ids = [repo.create_script(owner_user_id=42, title=f"Script {n}", **fields)["id"] for n in range(100)]
+    repo.create_script(owner_user_id=7, title="Other owner", **fields)
+    deleted = repo.create_script(owner_user_id=42, title="Deleted", **fields)
+    repo.soft_delete_script(deleted["id"], owner_user_id=42)
+    with db.transaction() as conn:
+        conn.execute("UPDATE vn_scripts SET updated_at = '2025-01-01'")
+        conn.execute("UPDATE vn_scripts SET updated_at = '2025-02-01' WHERE id = ?", (ids[0],))
+    ordered = [ids[0], *reversed(ids[1:])]
+    for limit, offset in ((100, 0), (1, 0), (3, 98), (3, 100)):
+        script_selects.clear()
+        response = client.get("/api/v1/vn/vn-scripts/scripts", params={"limit": limit, "offset": offset})
+        assert response.status_code == 200
+        page = response.json()
+        assert len(script_selects) == 2, script_selects
+        assert all("vn_script_drafts" not in query for query in script_selects)
+        assert [item["id"] for item in page["items"]] == ordered[offset : offset + limit]
+        next_offset = offset + limit if offset + limit < 100 else None
+        assert (page["total"], page["next_offset"], page["has_more"]) == (100, next_offset, next_offset is not None)
+        if page["items"] and offset == 0:
+            assert page["items"][0] == {
+                "id": ids[0],
+                "title": "Script 0",
+                "description": None,
+                "status": "draft",
+                "primary_asset_pack_id": 7,
+                "policy_profile_id": "local_default",
+                "generation_profile_id": "story_default",
+                "generation_profiles": {"default": "story_default", "voice": "alternate"},
+                "content_rating": "general",
+            }
+
+    detailed, total = repo.list_scripts(owner_user_id=42, limit=1)
+    assert total == 100
+    assert detailed[0]["draft"] == repo.get_draft(ids[0], owner_user_id=42)
+    assert detailed[0]["draft"]["draft"] == fields["initial_draft"]
+    assert detailed[0]["draft"]["diagnostics"] == fields["initial_diagnostics"]
+    assert detailed[0]["draft"]["revision"] == 1
+
+
+def test_stored_graph_reads_one_authoritative_script_and_draft(
+    client: TestClient, chacha_dbs: dict[int, CharactersRAGDB], script_selects: list[str]
+) -> None:
+    asset_pack_id, _ = _create_asset_pack(chacha_dbs[42])
+    script_id = _create_script(client, asset_pack_id=asset_pack_id)
+    url = f"/api/v1/vn/vn-scripts/scripts/{script_id}/draft"
+    saved = client.put(url, json={"if_revision": 0, "draft": _program(asset_pack_id)})
+    assert saved.status_code == 200
+    script_selects.clear()
+    response = client.get(f"{url}/graph")
+    assert response.status_code == 200
+    assert response.json()["base_revision"] == saved.json()["revision"]
+    assert len(script_selects) == 1, script_selects
+    assert "vn_scripts" in script_selects[0] and "vn_script_drafts" in script_selects[0]
+
+
+def test_stored_graph_reuses_revision_while_audio_lookup_is_suspended(
+    client: TestClient, chacha_dbs: dict[int, CharactersRAGDB], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from tldw_Server_API.app.api.v1.endpoints.vn_scripts import _generated_files_repo
+
+    asset_pack_id, _ = _create_asset_pack(chacha_dbs[42])
+    script_id = _create_script(client, asset_pack_id=asset_pack_id)
+    url = f"/api/v1/vn/vn-scripts/scripts/{script_id}/draft"
+    pause = Event()
+    started = Event()
+    release = Event()
+
+    class AudioFiles:
+        async def get_files_by_ids(self, ids: list[int]) -> list[dict[str, Any]]:
+            if ids == [11] and pause.is_set():
+                started.set()
+                if not await asyncio.to_thread(release.wait, 10):
+                    pytest.fail("Graph audio lookup never resumed")
+            return [{"id": file_id, "user_id": 42, "mime_type": "audio/mpeg"} for file_id in ids]
+
+    def program(label: str, file_id: int) -> dict[str, Any]:
+        return {
+            **_program(asset_pack_id),
+            "entry_label": label,
+            "labels": {label: [{"op": "play_bgm", "media_ref": label}, {"op": "end"}]},
+            "media_refs": {label: {"generated_file_id": file_id, "mime_type": "audio/mpeg"}},
+        }
+
+    monkeypatch.setitem(client.app.dependency_overrides, _generated_files_repo, AudioFiles)
+    first = client.put(url, json={"if_revision": 0, "draft": program("first", 11)})
+    assert first.json()["diagnostics"]["valid"] is True
+    original = client.get(f"{url}/graph").json()
+    pause.set()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(client.get, f"{url}/graph")
+        try:
+            assert started.wait(10), "Graph did not reach its audio lookup"
+            edited = client.put(url, json={"if_revision": 1, "draft": program("second", 22)})
+            assert edited.status_code == 200
+            assert edited.json()["revision"] == 2
+        finally:
+            release.set()
+        observed = pending.result(timeout=10)
+    assert observed.status_code == 200
+    assert observed.json() == original
+    assert (
+        original["base_revision"],
+        original["outline"]["entry_label"],
+        original["validation_diagnostics"]["valid"],
+    ) == (1, "first", True)
+    latest = client.get(f"{url}/graph").json()
+    assert (latest["base_revision"], latest["outline"]["entry_label"], latest["validation_diagnostics"]["valid"]) == (
+        2,
+        "second",
+        True,
+    )
+    assert client.get(url).json() == edited.json()
+
+
+def test_stored_graph_requires_an_owned_draft(client: TestClient, chacha_dbs: dict[int, CharactersRAGDB]) -> None:
+    db = chacha_dbs[42]
+    asset_pack_id, _ = _create_asset_pack(db)
+    script_id = _create_script(client, asset_pack_id=asset_pack_id)
+    url = f"/api/v1/vn/vn-scripts/scripts/{script_id}"
+    with db.transaction() as conn:
+        conn.execute("UPDATE vn_script_drafts SET owner_user_id = 7 WHERE script_id = ?", (script_id,))
+    assert client.get(url).status_code == 200
+    assert client.get(f"{url}/draft").status_code == 404
+    assert client.get(f"{url}/draft/graph").status_code == 404
+
+
 def test_draft_graph_endpoint_returns_stored_graph(
     client: TestClient,
     chacha_dbs: dict[int, CharactersRAGDB],
@@ -762,10 +935,17 @@ def test_version_playtest_endpoint_uses_published_snapshot(
 ) -> None:
     asset_pack_id, slot_key = _create_asset_pack(chacha_dbs[42])
     script_id = _create_script(client, asset_pack_id=asset_pack_id)
+    draft = _program(asset_pack_id, slot_key=slot_key)
+    draft["labels"] = {
+        "start": [{"op": "jump", "target": "middle"}],
+        "middle": [{"op": "jump", "target": "ending"}],
+        "ending": draft["labels"]["start"],
+    }
     client.put(
         f"/api/v1/vn/vn-scripts/scripts/{script_id}/draft",
-        json={"if_revision": 0, "draft": _program(asset_pack_id, slot_key=slot_key)},
+        json={"if_revision": 0, "draft": draft},
     )
+    draft_response = client.post(f"/api/v1/vn/vn-scripts/scripts/{script_id}/draft/playtest", json={})
     publish_response = client.post(
         f"/api/v1/vn/vn-scripts/scripts/{script_id}/publish",
         json={
@@ -789,6 +969,13 @@ def test_version_playtest_endpoint_uses_published_snapshot(
     assert payload["version_id"] == version_id
     assert payload["validation_context_source"] == "published_version_snapshot"
     assert payload["runtime_ready"] is True
+    assert draft_response.status_code == 200
+    for report in (draft_response.json(), payload):
+        assert report["visited_labels"] == ["ending", "middle", "start"]
+        assert report["unvisited_labels"] == []
+        assert report["summary"]["visited_label_count"] == 3
+        assert report["summary"]["unvisited_label_count"] == 0
+        assert report["summary"]["execution_segments"] == 1
 
 
 def test_graph_preview_malformed_supplied_draft_shape_returns_vn_error(
@@ -1080,6 +1267,165 @@ def test_create_accepts_admin_created_profile_rows(
     assert response.json()["generation_profile_id"] == "custom_story"
 
 
+@pytest.mark.parametrize("named_count", [15, 16, 17])
+@pytest.mark.parametrize("explicit_default", [False, True])
+def test_generation_profile_alias_boundaries(client, chacha_dbs, named_count, explicit_default):
+    pack_id, _ = _create_asset_pack(chacha_dbs[42])
+    scripts_url = "/api/v1/vn/vn-scripts/scripts"
+    script_id = _create_script(client, asset_pack_id=pack_id)
+    original = client.get(f"{scripts_url}/{script_id}").json()
+    aliases = {f"alias_{n}": "story_default" for n in range(named_count)}
+    canonical_map = {"default": "story_default", **aliases}
+    request_map = canonical_map if explicit_default else aliases
+    fields = {"title": "Profile boundary", "generation_profiles": request_map}
+    payload = {**fields, "primary_asset_pack_id": pack_id}
+    create = client.post(scripts_url, json=payload)
+    patch = client.patch(f"{scripts_url}/{script_id}", json=fields)
+    template = client.post("/api/v1/vn/vn-scripts/templates/linear_scene/scripts", json=payload)
+
+    if named_count > 16 or explicit_default:
+        reason = "generation_profile_map_too_large" if named_count > 16 else "generation_profile_default_reserved"
+        for response in (create, patch, template):
+            assert (response.status_code, response.json()["detail"]["details"]["reason"]) == (400, reason)
+        assert client.get(scripts_url).json()["items"] == [original]
+        assert client.get(f"{scripts_url}/{script_id}").json() == original
+        assert chacha_dbs[42].execute_query("SELECT COUNT(*) FROM vn_script_drafts").fetchone()[0] == 1
+        return
+
+    assert (create.status_code, patch.status_code, template.status_code) == (201, 200, 201)
+    expected_scripts = [create.json(), patch.json(), template.json()["script"]]
+    for script in expected_scripts:
+        assert script["generation_profiles"] == canonical_map
+        assert client.get(f"{scripts_url}/{script['id']}").json()["generation_profiles"] == canonical_map
+    listed = client.get(scripts_url).json()
+    assert listed["total"] == 3
+    assert [item["generation_profiles"] for item in listed["items"]] == [canonical_map] * 3
+
+
+def test_read_legacy_script_with_sixteen_distinct_aliases(client, chacha_dbs):
+    from json import dumps
+
+    db = chacha_dbs[42]
+    pack_id, _ = _create_asset_pack(db)
+    script_id = _create_script(client, asset_pack_id=pack_id)
+    stored = {"default": "story_default", **{f"alias_{n}": f"old_profile_{n}" for n in range(16)}}
+    with db.transaction() as conn:
+        conn.execute("UPDATE vn_scripts SET generation_profile_ids_json = ? WHERE id = ?", (dumps(stored), script_id))
+    url = "/api/v1/vn/vn-scripts/scripts"
+    assert client.get(f"{url}/{script_id}").json()["generation_profiles"] == stored
+    assert client.get(url).json()["items"][0]["generation_profiles"] == stored
+
+
+@pytest.fixture
+def generation_profile_reads(authnz_pool, monkeypatch) -> list[str]:
+    store = VNPolicyProfileStore(authnz_pool)
+
+    async def seed():
+        await store.initialize()
+        for profile_id in ("alternate", "disabled"):
+            await store.create_generation_profile(
+                profile_id=profile_id,
+                display_name=profile_id,
+                definition=STORY_DEFAULT_GENERATION_DEFINITION,
+            )
+        await store.disable_generation_profile("disabled")
+
+    asyncio.run(seed())
+    reads = []
+    get_profile = VNPolicyProfileStore.get_generation_profile
+
+    async def record_read(self, profile_id, *, include_disabled=False):
+        # Definition bootstrap checks also see disabled records. Authoring only reads enabled ones.
+        if not include_disabled:
+            reads.append(profile_id)
+        return await get_profile(self, profile_id, include_disabled=include_disabled)
+
+    monkeypatch.setattr(VNPolicyProfileStore, "get_generation_profile", record_read)
+    return reads
+
+
+def test_authoring_reads_each_distinct_generation_profile_once(client, chacha_dbs, generation_profile_reads):
+    reads = generation_profile_reads
+    pack_id, _ = _create_asset_pack(chacha_dbs[42])
+    url = "/api/v1/vn/vn-scripts/scripts"
+    aliases = {f"alias_{n}": "story_default" for n in range(16)}
+    payload = {"title": "Repeated profiles", "primary_asset_pack_id": pack_id, "generation_profiles": aliases}
+    created = client.post(url, json=payload)
+    assert reads == ["story_default"]
+    assert created.status_code == 201
+    assert created.json()["generation_profiles"] == {"default": "story_default", **aliases}
+
+    reads.clear()
+    template = client.post("/api/v1/vn/vn-scripts/templates/linear_scene/scripts", json=payload)
+    assert template.status_code == 201
+    assert reads == ["story_default"]
+
+    reads.clear()
+    target = f"{url}/{created.json()['id']}"
+    mixed = {"one": "alternate", "two": "story_default", "three": "alternate"}
+    patched = client.patch(target, json={"generation_profile_id": "story_default", "generation_profile_ids": mixed})
+    assert patched.json()["generation_profiles"] == {"default": "story_default", **mixed}
+    assert reads == ["story_default", "alternate"]
+
+    reads.clear()
+    assert client.get(f"{target}/draft/graph").status_code == 200
+    assert sorted(reads) == ["alternate", "story_default"]
+
+    reads.clear()
+    assert (
+        client.patch(target, json={"generation_profiles": {"one": "alternate", "two": "alternate"}}).status_code == 200
+    )
+    assert reads == ["alternate"]
+
+
+@pytest.mark.parametrize(
+    ("bad_map", "reason", "expected_reads"),
+    [
+        ({"one": "disabled", "unused": "alternate"}, "generation_profile_not_found", ["disabled"]),
+        ({"one": "missing", "unused": "alternate"}, "generation_profile_not_found", ["missing"]),
+        ({"first": "alternate", "Bad key": "missing"}, "generation_profile_key_invalid", []),
+        ({"one": ""}, "generation_profile_id_invalid", []),
+        ({"one": "p" * 81}, "generation_profile_id_invalid", []),
+        ({"default": "alternate"}, "generation_profile_default_reserved", []),
+    ],
+)
+def test_invalid_profile_map_reads_only_needed_ids_and_keeps_data(
+    client,
+    chacha_dbs,
+    generation_profile_reads,
+    bad_map,
+    reason,
+    expected_reads,
+):
+    reads = generation_profile_reads
+    pack_id, _ = _create_asset_pack(chacha_dbs[42])
+    url = "/api/v1/vn/vn-scripts/scripts"
+    script_id = _create_script(client, asset_pack_id=pack_id)
+    before = client.get(f"{url}/{script_id}").json()
+    fields = {"title": "Rejected", "generation_profiles": bad_map}
+    reads.clear()
+    create = client.post(url, json={**fields, "primary_asset_pack_id": pack_id})
+    assert (create.status_code, create.json()["detail"]["details"]["reason"]) == (400, reason)
+    assert reads == (["story_default", *expected_reads] if expected_reads else [])
+    reads.clear()
+    patch = client.patch(f"{url}/{script_id}", json=fields)
+    assert (patch.status_code, patch.json()["detail"]["details"]["reason"]) == (400, reason)
+    assert reads == expected_reads
+    assert client.get(url).json()["items"] == [before]
+
+
+@pytest.mark.parametrize("malformed", [["story_default"], {"alias": 42}])
+def test_malformed_profile_map_types_fail_request_validation(client, chacha_dbs, generation_profile_reads, malformed):
+    pack_id, _ = _create_asset_pack(chacha_dbs[42])
+    url = "/api/v1/vn/vn-scripts/scripts"
+    response = client.post(
+        url, json={"title": "Invalid map", "primary_asset_pack_id": pack_id, "generation_profiles": malformed}
+    )
+    assert response.status_code == 422
+    assert generation_profile_reads == []
+    assert client.get(url).json()["total"] == 0
+
+
 def test_script_api_round_trips_authored_generation_profile_map(
     client: TestClient,
     chacha_dbs: dict[int, CharactersRAGDB],
@@ -1285,6 +1631,118 @@ def test_draft_and_publish_use_custom_authnz_profile_versions(
     assert generation_snapshot["profile_version"] == 2
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("target", "operation", "method", "suffix"),
+    [
+        (VNScriptsRepository, "list_scripts", "GET", ""),
+        (VNScriptsRepository, "get_script", "GET", "/{script_id}/draft/graph"),
+        (script_service, "build_script_authoring_graph", "GET", "/{script_id}/draft/graph"),
+        (script_service, "build_script_playtest", "POST", "/{script_id}/draft/playtest"),
+    ],
+)
+async def test_authoring_keeps_heartbeat_responsive(
+    scripts_app: FastAPI,
+    chacha_dbs: dict[int, CharactersRAGDB],
+    monkeypatch: pytest.MonkeyPatch,
+    target: Any,
+    operation: str,
+    method: str,
+    suffix: str,
+) -> None:
+    """A heartbeat must finish while an owned script read or traversal is paused."""
+    db = chacha_dbs[42]
+    asset, _ = _create_asset_pack(db)
+    script = script_service.VNScriptService(db, owner_user_id=42).create_script(
+        title="Archive Door", primary_asset_pack_id=asset, initial_draft=_program(asset)
+    )
+    loop = asyncio.get_running_loop()
+    loop_thread = get_ident()
+    entered = asyncio.Event()
+    release = Event()
+    original = getattr(target, operation)
+
+    def paused(*args: Any, **kwargs: Any) -> Any:
+        loop.call_soon_threadsafe(entered.set)
+        assert get_ident() != loop_thread, f"{operation} blocked the API event loop"
+        assert release.wait(10)
+        return original(*args, **kwargs)
+
+    @scripts_app.get("/heartbeat")
+    async def heartbeat() -> bool:
+        return True
+
+    monkeypatch.setattr(target, operation, paused)
+    async with AsyncClient(transport=ASGITransport(app=scripts_app), base_url="http://test") as api:
+        url = "/api/v1/vn/vn-scripts/scripts" + suffix.format(script_id=script["id"])
+        pending = asyncio.create_task(api.request(method, url, json={} if method == "POST" else None))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=10)
+            response = await asyncio.wait_for(api.get("/heartbeat"), timeout=5)
+            assert response.json() is True
+        finally:
+            release.set()
+            result = await pending
+        assert result.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_cancelled_save_finishes_only_the_owners_sqlite_transaction(
+    scripts_app: FastAPI,
+    chacha_dbs: dict[int, CharactersRAGDB],
+    current_user: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cancellation during a write leaves a complete revision and no lingering lock."""
+    db = chacha_dbs[42]
+    asset, _ = _create_asset_pack(db)
+    script = script_service.VNScriptService(db, owner_user_id=42).create_script(
+        title="Archive Door", primary_asset_pack_id=asset
+    )
+    url = f"/api/v1/vn/vn-scripts/scripts/{script['id']}/draft"
+    payload = {"draft": _program(asset), "if_revision": 0}
+    loop = asyncio.get_running_loop()
+    main_connection = db.get_connection()
+    writing, committed = asyncio.Event(), asyncio.Event()
+    release = Event()
+    transaction = db.transaction
+
+    @contextmanager
+    def pause_before_commit(**kwargs: Any) -> Iterator[Any]:
+        with transaction(**kwargs) as conn:
+            before = conn.total_changes
+            yield conn
+            if conn.total_changes == before or release.is_set():
+                return
+            loop.call_soon_threadsafe(writing.set)
+            assert conn is not main_connection and conn.in_transaction
+            assert release.wait(10)
+        assert not conn.in_transaction
+        loop.call_soon_threadsafe(committed.set)
+
+    monkeypatch.setattr(db, "transaction", pause_before_commit)
+    async with AsyncClient(transport=ASGITransport(app=scripts_app), base_url="http://test") as api:
+        pending = asyncio.create_task(api.put(url, json=payload))
+        try:
+            await asyncio.wait_for(writing.wait(), timeout=10)
+            pending.cancel()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        await asyncio.wait_for(committed.wait(), timeout=10)
+        current_user["id"] = 7
+        assert (await api.get(url)).status_code == 404
+        current_user["id"] = 42
+        saved = (await api.get(url)).json()
+        assert saved["revision"] == 1 and saved["draft"] == payload["draft"]
+        stale = await api.put(url, json=payload)
+        assert stale.status_code == 409
+        assert stale.json()["detail"]["details"]["reason"] == "draft_revision_conflict"
+        updated = await api.put(url, json={**payload, "if_revision": 1})
+        assert updated.json()["revision"] == 2
+
+
 def test_script_crud_delete_and_owner_scoping(
     client: TestClient,
     chacha_dbs: dict[int, CharactersRAGDB],
@@ -1349,6 +1807,133 @@ def test_draft_save_validate_and_diagnostics(
     assert validate_response.json()["errors"][0]["code"] == "jump_target_missing"
     assert diagnostics_response.status_code == 200
     assert diagnostics_response.json()["revision"] == 1
+    assert diagnostics_response.json()["diagnostics"] == save_response.json()["diagnostics"]
+
+
+def test_saved_validation_refreshes_only_the_current_revision(
+    client: TestClient, chacha_dbs: dict[int, CharactersRAGDB], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.api.v1.endpoints import vn_scripts
+
+    asset, _ = _create_asset_pack(chacha_dbs[42])
+    script_id = _create_script(client, asset_pack_id=asset)
+    url = f"/api/v1/vn/vn-scripts/scripts/{script_id}/draft"
+    program = _program(asset)
+    program["media_refs"] = {"opening": {"generated_file_id": 15}}
+    program["labels"]["start"].insert(0, {"op": "play_bgm", "media_ref": "opening"})
+    files = AsyncMock()
+    files.get_files_by_ids.return_value = []
+    monkeypatch.setitem(client.app.dependency_overrides, vn_scripts._generated_files_repo, lambda: files)
+    saved = client.put(url, json={"if_revision": 0, "draft": program}).json()
+    assert saved["diagnostics"]["valid"] is False
+
+    files.get_files_by_ids.return_value = [{"id": 15, "mime_type": "audio/mpeg", "user_id": 42, "is_deleted": False}]
+    response = client.post(url + "/validate", json={})
+    assert response.status_code == 200 and response.json()["valid"]
+    current = client.get(url).json()
+    assert current["revision"] == saved["revision"] and current["diagnostics"] == response.json()
+
+
+def _pause_first_saved_validation(
+    monkeypatch: pytest.MonkeyPatch, expected: dict[str, Any],
+) -> tuple[Event, Event]:
+    """Hold the first loaded snapshot before validation while another request updates it."""
+    loaded, resume = Event(), Event()
+    validate = script_service.VNScriptService.validate_loaded_draft
+
+    def pause_after_snapshot(service, script, draft=None, **kwargs):
+        if not loaded.is_set():
+            assert draft is None and script["draft"]["draft"] == expected
+            loaded.set()
+            assert resume.wait(10)
+        return validate(service, script, draft, **kwargs)
+
+    monkeypatch.setattr(script_service.VNScriptService, "validate_loaded_draft", pause_after_snapshot)
+    return loaded, resume
+
+
+@pytest.mark.parametrize("change", ["save", "delete"])
+def test_saved_validation_interleaved_with_another_request(
+    client: TestClient, chacha_dbs: dict[int, CharactersRAGDB], current_user: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch, change: str,
+) -> None:
+    asset, _ = _create_asset_pack(chacha_dbs[42])
+    script_id = _create_script(client, asset_pack_id=asset)
+    script_url = f"/api/v1/vn/vn-scripts/scripts/{script_id}"
+    url = script_url + "/draft"
+    original = _program(asset)
+    assert client.put(url, json={"if_revision": 0, "draft": original}).json()["diagnostics"]["valid"]
+    current_user["id"] = 7
+    assert client.post(url + "/validate", json={}).status_code == 404
+    current_user["id"] = 42
+    loaded, resume = _pause_first_saved_validation(monkeypatch, original)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        validation = worker.submit(client.post, url + "/validate", json={})
+        try:
+            assert loaded.wait(10)
+            if change == "save":
+                newer = _program(asset)
+                newer["entry_label"] = "missing"
+                changed = client.put(url, json={"if_revision": 1, "draft": newer}).json()
+                assert changed["revision"] == 2 and changed["diagnostics"]["valid"] is False
+            else:
+                assert client.delete(script_url).status_code == 204
+        finally:
+            resume.set()
+        response = validation.result(timeout=10)
+    if change == "save":
+        assert response.status_code == 409
+        assert response.json()["detail"]["details"] == {"reason": "draft_revision_conflict", "current_revision": 2}
+        assert client.get(url).json() == changed
+    else:
+        assert response.status_code == 404
+        assert client.post(url + "/validate", json={"draft": original}).status_code == 404
+
+
+@pytest.mark.parametrize("field", ["primary_asset_pack_id", "generation_profiles", "policy_profile_id", "content_rating", "title"])
+def test_saved_validation_checks_concurrent_script_metadata(client, chacha_dbs, monkeypatch, field):
+    db = chacha_dbs[42]
+    asset, _ = _create_asset_pack(db)
+    script_id = _create_script(client, asset_pack_id=asset)
+    script_url = f"/api/v1/vn/vn-scripts/scripts/{script_id}"
+    draft_url = script_url + "/draft"
+    saved = client.put(draft_url, json={"if_revision": 0, "draft": _program(asset)}).json()
+    assert saved["revision"] == 1 and saved["diagnostics"]["valid"]
+    if field == "primary_asset_pack_id":
+        pack = VNAssetPacksRepository.initialized(db).get_pack(asset)
+        value = VNAssetPackService(db, owner_user_id=42).create_pack(
+            VNAssetPackCreate(title="Other pack", primary_character_id=pack["primary_character_id"])
+        ).id
+    else:
+        value = {
+            "generation_profiles": {"voice": "story_default"},
+            "policy_profile_id": "strict_hosted",
+            "content_rating": "teen",
+            "title": "Renamed",
+        }[field]
+
+    loaded, resume = _pause_first_saved_validation(monkeypatch, _program(asset))
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        pending = worker.submit(client.post, draft_url + "/validate", json={})
+        try:
+            assert loaded.wait(10)
+            client.patch(script_url, json={field: value}).raise_for_status()
+            fresh = client.post(draft_url + "/validate", json={}).raise_for_status().json()
+        finally:
+            resume.set()
+        response = pending.result(timeout=10)
+
+    if field == "title":
+        assert response.status_code == 200
+    else:
+        assert response.status_code == 409
+        assert response.json()["detail"]["details"] == {
+            "reason": "draft_validation_context_changed", "current_revision": 1,
+        }
+    if field == "primary_asset_pack_id":
+        assert not fresh["valid"]
+    current = client.get(draft_url).json()
+    assert current["revision"] == 1 and current["diagnostics"] == fresh
 
 
 def test_publish_versions_manifest_snapshot_and_policy_evaluate(
