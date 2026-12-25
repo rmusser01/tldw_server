@@ -13,8 +13,9 @@ import hmac
 import json
 import os
 import time
+import zlib
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 
@@ -45,11 +46,13 @@ _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS = (
     ValueError,
     UnicodeDecodeError,
     json.JSONDecodeError,
+    httpx.HTTPError,
+    zlib.error,
 )
 
 
 def _adapter_error_message(operation: str, exc: BaseException) -> str:
-    if isinstance(exc, TimeoutError):
+    if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
         return f"{operation} timed out"
     return f"{operation} failed"
 
@@ -119,25 +122,108 @@ async def run_notify_adapter(config: dict[str, Any], context: dict[str, Any]) ->
         return {"dispatched": False, "error": _adapter_error_message("Notification dispatch", e)}
 
 
-def _read_webhook_body(response: httpx.Response, max_bytes: int | None) -> bytes | None:
+_SENSITIVE_REDIRECT_HEADERS = frozenset(
+    {
+        "authorization",
+        "proxy-authorization",
+        "cookie",
+        "x-api-key",
+        "x-workflows-signature",
+        "x-hub-signature-256",
+    }
+)
+_BODY_REDIRECT_HEADERS = frozenset(
+    {
+        "content-type",
+        "content-length",
+        "content-encoding",
+        "x-workflows-signature",
+        "x-hub-signature-256",
+    }
+)
+
+
+def _url_origin(url: str) -> tuple[str, str, int | None]:
+    parsed = urlparse(url)
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    port = parsed.port
+    if port is None:
+        port = 443 if scheme == "https" else (80 if scheme == "http" else None)
+    return scheme, host, port
+
+
+def _decompress_stream_bounded(
+    response: httpx.Response,
+    encoding: str,
+    max_bytes: int,
+) -> bytes | None:
+    """Incrementally decompress gzip/deflate wire chunks with strict output byte cap."""
+    wbits = (zlib.MAX_WBITS | 16) if "gzip" in encoding else zlib.MAX_WBITS
+    decompressor = zlib.decompressobj(wbits)
+    tried_raw_deflate = False
+    body = bytearray()
+    for raw_chunk in response.iter_raw():
+        if not raw_chunk:
+            continue
+        remaining = max_bytes - len(body)
+        try:
+            out = decompressor.decompress(raw_chunk, remaining + 1)
+        except zlib.error:
+            if not tried_raw_deflate and encoding == "deflate" and not body:
+                tried_raw_deflate = True
+                decompressor = zlib.decompressobj(-zlib.MAX_WBITS)
+                out = decompressor.decompress(raw_chunk, remaining + 1)
+            else:
+                raise
+        if len(out) > remaining or decompressor.unconsumed_tail:
+            return None
+        body.extend(out)
+    remaining = max_bytes - len(body)
+    flushed = decompressor.flush(remaining + 1)
+    if len(flushed) > remaining or decompressor.unconsumed_tail:
+        return None
+    body.extend(flushed)
+    return bytes(body)
+
+
+def _read_webhook_body(
+    response: httpx.Response,
+    max_bytes: int | None,
+    *,
+    method: str = "",
+) -> bytes | None:
     """Return accepted bytes or stop at the first indication of an oversized response."""
+    if method.upper() == "HEAD" or response.status_code in (204, 304):
+        return b""
     if max_bytes is None:
-        content: bytes = response.read()
-        return content
+        content: bytes | None = response.read()
+        return b"" if content is None else content
+    if max_bytes < 0:
+        raise ValueError("max_bytes must be non-negative")
+
+    encoding = (response.headers.get("content-encoding") or "").strip().lower()
     declared = response.headers.get("content-length")
-    if declared:
+    if declared and encoding in ("", "identity"):
         try:
             if int(declared) > max_bytes:
                 return None
         except ValueError:
-            # An unusable size header cannot replace counting the decoded chunks.
             pass
-    body = bytearray()
-    for chunk in response.iter_bytes():
-        if len(chunk) > max_bytes - len(body):
-            return None
-        body.extend(chunk)
-    return bytes(body)
+
+    if encoding in ("", "identity"):
+        body = bytearray()
+        for chunk in response.iter_raw():
+            if len(chunk) > max_bytes - len(body):
+                return None
+            body.extend(chunk)
+        return bytes(body)
+
+    if encoding in ("gzip", "x-gzip", "deflate"):
+        return _decompress_stream_bounded(response, encoding, max_bytes)
+
+    # Reject encodings without bounded incremental decompression when max_bytes is enforced.
+    return None
 
 
 @registry.register(
@@ -462,14 +548,26 @@ async def run_webhook_adapter(config: dict[str, Any], context: dict[str, Any]) -
 
             timeout_val = float(config.get("timeout_seconds") or os.getenv("WORKFLOWS_WEBHOOK_TIMEOUT", "10"))
             follow_redirects = bool(config.get("follow_redirects") or config.get("allow_redirects") or False)
+            raw_max_redirects = config.get("max_redirects")
+            if raw_max_redirects is None:
+                raw_max_redirects = os.getenv("HTTP_MAX_REDIRECTS", "5")
             try:
-                max_redirects = int(config.get("max_redirects") or os.getenv("HTTP_MAX_REDIRECTS", "5"))
+                max_redirects = int(raw_max_redirects)
             except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
                 max_redirects = int(os.getenv("HTTP_MAX_REDIRECTS", "5"))
-            try:
-                max_bytes = int(config.get("max_bytes")) if config.get("max_bytes") is not None else None
-            except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
-                max_bytes = None
+            max_redirects = max(0, max_redirects)
+
+            raw_max_bytes = config.get("max_bytes")
+            max_bytes: int | None = None
+            if raw_max_bytes is not None:
+                if isinstance(raw_max_bytes, bool):
+                    return {"dispatched": False, "error": "invalid_max_bytes"}
+                try:
+                    max_bytes = int(raw_max_bytes)
+                except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
+                    return {"dispatched": False, "error": "invalid_max_bytes"}
+                if max_bytes < 0:
+                    return {"dispatched": False, "error": "invalid_max_bytes"}
             try:
                 client_ctx = _wf_create_client(timeout=timeout_val, trust_env=False)
             except TypeError:
@@ -480,6 +578,10 @@ async def run_webhook_adapter(config: dict[str, Any], context: dict[str, Any]) -
                 redirects = 0
                 method_cur = method
                 req_kwargs_cur = dict(req_kwargs)
+                headers_cur = dict(headers_r)
+                if max_bytes is not None:
+                    headers_cur = {k: v for k, v in headers_cur.items() if k.lower() != "accept-encoding"}
+                    headers_cur["Accept-Encoding"] = "identity"
                 while True:
                     if not _global_allows(cur_url):
                         _record_blocked(cur_url)
@@ -488,16 +590,16 @@ async def run_webhook_adapter(config: dict[str, Any], context: dict[str, Any]) -
                     if not step_allowed:
                         _record_blocked(cur_url)
                         return {"dispatched": False, "error": "blocked_egress", "reason": reason}
-                    with client.stream(
-                        method_cur,
-                        cur_url,
-                        headers=headers_r,
-                        follow_redirects=False,
-                        extensions={"tldw_bounded_response": True},
+                    stream_kwargs: dict[str, Any] = {
+                        "headers": headers_cur,
+                        "follow_redirects": False,
                         **req_kwargs_cur,
-                    ) as resp:
+                    }
+                    if max_bytes is not None:
+                        stream_kwargs["extensions"] = {"tldw_bounded_response": True}
+                    with client.stream(method_cur, cur_url, **stream_kwargs) as resp:
                         if not follow_redirects or resp.status_code not in (301, 302, 303, 307, 308):
-                            body_bytes = _read_webhook_body(resp, max_bytes)
+                            body_bytes = _read_webhook_body(resp, max_bytes, method=method_cur)
                             break
                         location = resp.headers.get("location")
                     if not location:
@@ -505,15 +607,29 @@ async def run_webhook_adapter(config: dict[str, Any], context: dict[str, Any]) -
                     redirects += 1
                     if redirects > max_redirects:
                         return {"dispatched": False, "error": "redirects_exceeded"}
+                    prev_url = cur_url
                     try:
-                        from urllib.parse import urljoin
-
                         cur_url = urljoin(cur_url, location)
                     except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
                         cur_url = location
+                    prev_origin = _url_origin(prev_url)
+                    next_origin = _url_origin(cur_url)
+                    if (
+                        prev_origin[0] == "https"
+                        and next_origin[0] == "http"
+                        and not env_flag_enabled("HTTP_ALLOW_SCHEME_DOWNGRADE")
+                    ):
+                        return {"dispatched": False, "error": "redirect_scheme_downgrade"}
+                    if prev_origin != next_origin:
+                        headers_cur = {
+                            k: v for k, v in headers_cur.items() if k.lower() not in _SENSITIVE_REDIRECT_HEADERS
+                        }
                     if resp.status_code in (301, 302, 303) and method_cur not in ("GET", "HEAD"):
                         method_cur = "GET"
                         req_kwargs_cur = {k: v for k, v in req_kwargs_cur.items() if k == "params"}
+                        headers_cur = {
+                            k: v for k, v in headers_cur.items() if k.lower() not in _BODY_REDIRECT_HEADERS
+                        }
 
                 ok = 200 <= resp.status_code < 300
                 # Metrics for success/failure
@@ -528,15 +644,24 @@ async def run_webhook_adapter(config: dict[str, Any], context: dict[str, Any]) -
                 except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
                     pass
                 out: dict[str, Any] = {"dispatched": ok, "status_code": resp.status_code}
+                parsed_json = False
                 if body_bytes is None:
                     out.update(dispatched=False, error="response_too_large")
                 else:
                     try:
-                        text = body_bytes.decode(resp.encoding or "utf-8", errors="replace")
+                        enc = resp.encoding or "utf-8"
                     except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
-                        text = ""
+                        enc = "utf-8"
                     try:
-                        out["response_json"] = json.loads(text) if text else None
+                        text = body_bytes.decode(enc, errors="replace")
+                    except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
+                        text = body_bytes.decode("utf-8", errors="replace")
+                    try:
+                        if text:
+                            out["response_json"] = json.loads(text)
+                            parsed_json = True
+                        else:
+                            out["response_json"] = None
                     except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
                         out["response_text"] = text
 
@@ -562,7 +687,7 @@ async def run_webhook_adapter(config: dict[str, Any], context: dict[str, Any]) -
                                 config.get("save_response_json") or config.get("save_response_body")
                             ):
                                 body_path = art_dir / "webhook_response_body.json"
-                                is_json = bool(body_bytes) and "response_json" in out
+                                is_json = parsed_json
                                 body_mime = "application/json" if is_json else "text/plain"
                                 # Pretty printing can expand a small accepted body past the limit.
                                 if max_bytes is not None:
