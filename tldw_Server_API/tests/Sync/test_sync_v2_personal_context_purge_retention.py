@@ -49,6 +49,7 @@ from tldw_Server_API.app.core.Personalization.personal_context_repository_models
 from tldw_Server_API.app.core.Personalization.personal_context_service import (
     PersonalContextService,
 )
+from tldw_Server_API.app.core.Sync.v2 import service as sync_service_module
 from tldw_Server_API.app.core.Sync.v2.models import (
     SyncConflictCreate,
     SyncDatasetCreate,
@@ -2611,11 +2612,10 @@ def test_linked_device_with_an_old_generation_is_told_its_request_is_stale(
 def test_completed_signed_purge_does_not_pin_its_barrier_publication(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The relay retires old barrier rows after a later purge; the receipt must allow it."""
+    """The relay may retire the old barrier row, and an exact replay stays answerable."""
 
     purge = _SignedPurge(tmp_path, monkeypatch, devices=("signer",))
     purge.submit()
-    _drain(purge.runtime)
     purge.acknowledge("signer")
     with purge.runtime.personal_db.transaction() as connection:
         assert connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
@@ -2623,6 +2623,166 @@ def test_completed_signed_purge_does_not_pin_its_barrier_publication(
             "DELETE FROM personal_context_publication_rows WHERE role = 'purge_barrier'"
         )
         assert deleted.rowcount == 1
+
+    assert purge.submit().state == "acknowledged"
+
+
+def test_revocation_finishes_a_purge_behind_a_long_publication_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One bounded relay pass retires at most 100 old rows, so revocation must keep going."""
+
+    purge = _SignedPurge(tmp_path, monkeypatch, devices=("signer",))
+    runtime = purge.runtime
+    monkeypatch.setattr(runtime.canonical, "_workspace_access", lambda _workspace_id: True)
+    for index in range(55):
+        runtime.canonical.create_workspace_scope(f"workspace-{index}", f"label {index}")
+    _drain(runtime)
+    with runtime.personal_db.transaction() as connection:
+        assert connection.execute(
+            "SELECT count(*) FROM personal_context_publication_rows"
+        ).fetchone()[0] > 100
+    purge.identity = replace(
+        purge.identity, expected_manifest_version=runtime.canonical.get_manifest().current_version_id,
+    )
+    purge.signature = purge._sign("signer", purge_signature_message(purge.identity))
+    monkeypatch.setattr(sync_service_module, "_SIGNED_PURGE_RESUME_SECONDS", 60)
+    assert purge.submit().state == "barrier_pending"
+
+    runtime.service.revoke_device(user_id="user-a", device_id="signer")
+
+    assert not purge.history_is_readable()
+    assert purge.fence_released()
+
+
+@pytest.mark.parametrize("trigger", ["acknowledgment", "replay", "confirmation"])
+def test_sync_writer_makes_signed_purge_cleanup_retryable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trigger: str,
+) -> None:
+    purge = _SignedPurge(tmp_path, monkeypatch, devices=("signer",))
+    runtime = purge.runtime
+    purge.submit()
+    _drain(runtime)
+    if trigger != "acknowledgment":
+        runtime.store.revoke_device(user_id="user-a", device_id="signer")
+    writer = sqlite3.connect(tmp_path / "sync.db", isolation_level=None)
+    shred = runtime.service.shred_authorized_personal_context_history
+
+    def shred_behind_a_writer(claim: object) -> object:
+        runtime.store.db.backend.get_pool().get_connection().execute("PRAGMA busy_timeout = 100")
+        writer.execute("BEGIN IMMEDIATE")
+        return shred(claim)
+
+    try:
+        with monkeypatch.context() as scoped:
+            scoped.setattr(runtime.service, "shred_authorized_personal_context_history", shred_behind_a_writer)
+            with pytest.raises(SyncStoreError, match="^personal_context_purge_retention_pending$"):
+                if trigger == "acknowledgment":
+                    purge.acknowledge("signer")
+                elif trigger == "replay":
+                    purge.submit()
+                else:
+                    runtime.service.resume_signed_personal_context_purge(user_id="user-a")
+    finally:
+        writer.execute("ROLLBACK")
+        writer.close()
+
+    assert purge.submit().state == "acknowledged"
+    assert not purge.history_is_readable()
+
+
+def test_overlapping_revocations_still_finish_the_signed_purge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An attempt that is not ready must not hold the cleanup claim another one needs."""
+
+    purge = _SignedPurge(tmp_path, monkeypatch)
+    runtime = purge.runtime
+    purge.submit()
+    _drain(runtime)
+    finish = runtime.canonical.finish_signed_purge_cleanup
+    is_ready = runtime.store.db._signed_personal_context_purge_ready
+    overlapped = []
+
+    def revoke_the_other_once() -> None:
+        if not overlapped:
+            overlapped.append(True)
+            runtime.service.revoke_device(user_id="user-a", device_id="second")
+
+    def ready_then_overlap(**kwargs: object) -> bool:
+        ready = is_ready(**kwargs)
+        revoke_the_other_once()
+        return ready
+
+    def finish_with_overlap(*args: object, cleanup, **kwargs: object) -> object:
+        def shred(claim: object) -> object:
+            result = cleanup(claim)
+            revoke_the_other_once()
+            return result
+
+        return finish(*args, cleanup=shred, **kwargs)
+
+    monkeypatch.setattr(runtime.store.db, "_signed_personal_context_purge_ready", ready_then_overlap)
+    monkeypatch.setattr(runtime.canonical, "finish_signed_purge_cleanup", finish_with_overlap)
+
+    runtime.service.revoke_device(user_id="user-a", device_id="signer")
+
+    assert overlapped
+    assert not purge.history_is_readable()
+    assert purge.fence_released()
+
+
+def test_unexpected_resume_failure_never_fails_a_revocation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    purge = _SignedPurge(tmp_path, monkeypatch, devices=("signer",))
+    purge.submit()
+
+    def fail(*, user_id: str) -> bool:
+        raise RuntimeError(f"unexpected failure for {user_id}")
+
+    monkeypatch.setattr(purge.runtime.service, "resume_signed_personal_context_purge", fail)
+
+    revoked = purge.runtime.service.revoke_device(user_id="user-a", device_id="signer")
+
+    assert revoked.status == "revoked"
+
+
+def test_confirmed_purge_endpoint_resumes_and_explains_a_signed_purge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.api.v1.API_Deps import personal_context_deps
+    from tldw_Server_API.app.core.Sync.v2 import factory
+
+    purge = _SignedPurge(tmp_path, monkeypatch, devices=("signer",))
+    runtime = purge.runtime
+    purge.submit()
+    _drain(runtime)
+    monkeypatch.setattr(factory, "sync_v2_service_for_user", lambda _user_id: runtime.service)
+    app = FastAPI()
+    app.include_router(router, prefix="/api/v1/personal-context")
+    app.dependency_overrides[get_personal_context_service] = lambda: (
+        personal_context_deps.personal_context_service_for_user("user-a", database=runtime.personal_db)
+    )
+    request = {"mode": "everywhere", "confirmation": "DELETE EVERYWHERE", "expected_purge_generation": 1}
+
+    def busy(_claim: object) -> object:
+        raise SyncStoreError("Personal Context cleanup WAL checkpoint is incomplete")
+
+    with TestClient(app) as client:
+        waiting = client.post("/api/v1/personal-context/purge", json=request)
+        assert (waiting.status_code, waiting.json()["detail"]) == (409, {"code": "profile_purge_pending"})
+        runtime.store.revoke_device(user_id="user-a", device_id="signer")
+        with monkeypatch.context() as scoped:
+            scoped.setattr(runtime.service, "shred_authorized_personal_context_history", busy)
+            retry = client.post("/api/v1/personal-context/purge", json=request)
+        assert (retry.status_code, retry.json()["detail"]) == (
+            409, {"code": "personal_context_purge_retention_pending"},
+        )
+        done = client.post("/api/v1/personal-context/purge", json=request)
+    assert done.status_code == 200
+    assert done.json()["purge_generation"] == 1
+    assert not purge.history_is_readable()
 
 
 @pytest.mark.parametrize(("message", "status_code", "code"), [

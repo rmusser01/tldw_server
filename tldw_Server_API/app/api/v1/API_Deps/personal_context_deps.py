@@ -96,11 +96,19 @@ def personal_context_service_for_user(
     def resume_signed_purge() -> bool:
         """Let the owner's typed confirmation finish a signed purge no device still blocks."""
 
+        from tldw_Server_API.app.core.exceptions import ProfileUnsupportedOperationError
         from tldw_Server_API.app.core.Sync.v2.factory import sync_v2_service_for_user
+        from tldw_Server_API.app.core.Sync.v2.store import SyncStoreError
 
-        return sync_v2_service_for_user(str(user_id)).resume_signed_personal_context_purge(
-            user_id=str(user_id)
-        )
+        try:
+            return sync_v2_service_for_user(str(user_id)).resume_signed_personal_context_purge(
+                user_id=str(user_id)
+            )
+        except SyncStoreError as exc:
+            # Tell a busy store (retry) apart from a device that still owes its ACK.
+            if str(exc) == "personal_context_purge_retention_pending":
+                raise ProfileUnsupportedOperationError(str(exc)) from exc
+            raise ProfileUnsupportedOperationError("profile_purge_pending") from exc
 
     service.set_after_commit_purge_cleanup(purge_cleanup_after_commit)
     service.set_signed_purge_resume(resume_signed_purge)
