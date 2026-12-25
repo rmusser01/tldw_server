@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 
 import { useEffect } from 'react';
-import { OrgContextProvider, OrgContextSwitcher, useOrgContext } from './OrgContextSwitcher';
+import { OrgContextBanner, OrgContextProvider, OrgContextSwitcher, useOrgContext } from './OrgContextSwitcher';
 import { setScopedItem } from '@/lib/scoped-storage';
 
 const apiMock = vi.hoisted(() => ({
@@ -11,6 +11,11 @@ const apiMock = vi.hoisted(() => ({
 }));
 
 const usePermissionsMock = vi.hoisted(() => vi.fn());
+const usePathnameMock = vi.hoisted(() => vi.fn(() => '/'));
+
+vi.mock('next/navigation', () => ({
+  usePathname: () => usePathnameMock(),
+}));
 
 vi.mock('@/lib/api-client', () => ({
   api: apiMock,
@@ -25,6 +30,7 @@ describe('OrgContextProvider', () => {
     cleanup();
     localStorage.clear();
     apiMock.getOrganizations.mockReset();
+    usePathnameMock.mockReturnValue('/');
   });
 
   afterEach(() => {
@@ -127,5 +133,40 @@ describe('OrgContextProvider', () => {
     expect(label.className).toContain('truncate');
     expect(label.className).toContain('max-w-[170px]');
     expect(label.className).not.toContain('max-w-[120px]');
+  });
+
+  it('displays dashboard scope transparency note in OrgContextBanner on / and stays concise on other routes', async () => {
+    apiMock.getOrganizations.mockResolvedValue([
+      { id: 7, name: 'Acme Workspace', slug: 'acme' },
+    ]);
+    usePermissionsMock.mockReturnValue({
+      isSuperAdmin: () => false,
+      isAdmin: () => true,
+      user: { id: 9, role: 'admin' },
+      loading: false,
+    });
+
+    usePathnameMock.mockReturnValue('/');
+    const { rerender } = render(
+      <OrgContextProvider>
+        <OrgContextBanner />
+      </OrgContextProvider>,
+    );
+
+    const banner = await screen.findByTestId('org-context-banner');
+    expect(banner.textContent).toContain('Viewing: Acme Workspace');
+    expect(screen.getByTestId('org-context-scope-note').textContent).toBe(
+      'Users, Usage, and Audit panels are scoped to this organization; platform health and system metrics remain instance-wide.',
+    );
+
+    usePathnameMock.mockReturnValue('/users');
+    rerender(
+      <OrgContextProvider>
+        <OrgContextBanner />
+      </OrgContextProvider>,
+    );
+
+    expect(screen.getByTestId('org-context-banner').textContent).toContain('Viewing: Acme Workspace');
+    expect(screen.queryByTestId('org-context-scope-note')).toBeNull();
   });
 });

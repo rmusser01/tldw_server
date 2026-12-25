@@ -196,6 +196,7 @@ function MobileHeader() {
 
 // Sidebar content (shared between mobile and desktop)
 interface SidebarContentProps {
+  isMobile?: boolean;
   onNavigate?: () => void;
   accessibleSections: NavigationSection[];
   activeHref: string | null;
@@ -206,6 +207,7 @@ interface SidebarContentProps {
 }
 
 function SidebarContent({
+  isMobile = false,
   onNavigate,
   accessibleSections,
   activeHref,
@@ -252,23 +254,25 @@ function SidebarContent({
 
   return (
     <>
-      {/* Header - hidden on mobile since we have MobileHeader */}
-      <div className="hidden lg:flex h-16 items-center justify-between gap-2 border-b px-4">
-        <h1 className="text-lg font-bold truncate">tldw Admin</h1>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={onOpenCommandPalette}
-          aria-label="Quick jump (Cmd+K)"
-          title="Quick jump (⌘K)"
-          className="h-8 shrink-0 gap-1.5 px-2 text-xs text-muted-foreground"
-        >
-          <Search className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>Quick jump</span>
-          <kbd className="rounded border bg-muted px-1 py-0.5 font-mono text-[10px]">⌘K</kbd>
-        </Button>
-      </div>
+      {/* Header - omitted in mobile drawer since MobileSidebar renders its own header */}
+      {!isMobile && (
+        <div className="hidden lg:flex h-16 items-center justify-between gap-2 border-b px-4">
+          <h1 className="text-lg font-bold truncate">tldw Admin</h1>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onOpenCommandPalette}
+            aria-label="Quick jump (Cmd+K)"
+            title="Quick jump (⌘K)"
+            className="h-8 shrink-0 gap-1.5 px-2 text-xs text-muted-foreground"
+          >
+            <Search className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Quick jump</span>
+            <kbd className="rounded border bg-muted px-1 py-0.5 font-mono text-[10px]">⌘K</kbd>
+          </Button>
+        </div>
+      )}
 
       {/* User info */}
       {user && (
@@ -376,7 +380,7 @@ function SidebarContent({
           <KeyboardShortcutsButton />
           <ThemeToggle />
         </div>
-        <p className="px-1 text-xs text-muted-foreground" data-testid="sidebar-shortcuts-hint">
+        <p className="hidden lg:block px-1 text-xs text-muted-foreground" data-testid="sidebar-shortcuts-hint">
           Press ? for shortcuts
         </p>
         <Button
@@ -493,21 +497,38 @@ function MobileSidebar(props: Omit<SidebarContentProps, 'onNavigate'>) {
         tabIndex={-1}
       >
         {/* Close button */}
-        <div className="flex h-14 items-center justify-between border-b px-4">
-          <h1 className="text-lg font-bold">tldw Admin</h1>
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={close}
-            aria-label="Close navigation menu"
-            ref={closeButtonRef}
-          >
-            <X className="h-5 w-5" aria-hidden="true" />
-          </Button>
+        <div className="flex h-14 items-center justify-between gap-2 border-b px-4">
+          <h1 className="text-lg font-bold truncate">tldw Admin</h1>
+          <div className="flex items-center gap-1">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                close();
+                props.onOpenCommandPalette();
+              }}
+              aria-label="Quick jump (Cmd+K)"
+              title="Quick jump (⌘K)"
+              className="h-8 shrink-0 gap-1.5 px-2 text-xs text-muted-foreground"
+            >
+              <Search className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Quick jump</span>
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={close}
+              aria-label="Close navigation menu"
+              ref={closeButtonRef}
+            >
+              <X className="h-5 w-5" aria-hidden="true" />
+            </Button>
+          </div>
         </div>
 
         <div className="flex flex-col h-[calc(100%-3.5rem)]">
-          <SidebarContent {...props} onNavigate={close} />
+          <SidebarContent {...props} isMobile onNavigate={close} />
         </div>
       </div>
     </>
@@ -735,7 +756,7 @@ export function ResponsiveLayout({ children }: ResponsiveLayoutProps) {
           {(showShortcutBanner || showBreadcrumbs) && (
             <div className="space-y-3 px-4 pt-3 lg:px-8 lg:pt-5">
               {showShortcutBanner && (
-                <Alert data-testid="shortcuts-tip-banner">
+                <Alert role="note" data-testid="shortcuts-tip-banner">
                   <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
                     <span>
                       Tip: Use keyboard shortcuts for faster navigation. Press ? for help.

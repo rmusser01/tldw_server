@@ -42,7 +42,6 @@ export default function MonitoringPageHeader({
         {lastUpdatedLabel && (
           <span
             className="text-sm text-muted-foreground"
-            aria-live="polite"
             data-testid="last-updated-label"
           >
             {lastUpdatedLabel}

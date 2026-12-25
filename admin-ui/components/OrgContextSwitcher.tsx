@@ -1,6 +1,7 @@
 'use client';
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState, ReactNode } from 'react';
+import { usePathname } from 'next/navigation';
 import { Building2, ChevronDown, Check } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -243,18 +244,28 @@ export function useOrgFilteredData<T extends { org_id?: number }>(data: T[]): T[
 // Banner component showing the active org context near page headers
 export function OrgContextBanner() {
   const { selectedOrg } = useOrgContext();
+  const pathname = usePathname();
 
   if (!selectedOrg) {
     return null;
   }
 
+  const isDashboard = pathname === '/';
+
   return (
     <div
       data-testid="org-context-banner"
-      className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/50 px-2.5 py-1 text-xs text-muted-foreground"
+      className="inline-flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-border bg-muted/50 px-2.5 py-1 text-xs text-muted-foreground"
     >
-      <Building2 className="h-3 w-3" aria-hidden="true" />
-      <span>Viewing: <span className="font-medium text-foreground">{selectedOrg.name}</span></span>
+      <span className="inline-flex items-center gap-1.5">
+        <Building2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+        <span>Viewing: <span className="font-medium text-foreground">{selectedOrg.name}</span></span>
+      </span>
+      {isDashboard && (
+        <span className="border-l border-border pl-2" data-testid="org-context-scope-note">
+          Users, Usage, and Audit panels are scoped to this organization; platform health and system metrics remain instance-wide.
+        </span>
+      )}
     </div>
   );
 }

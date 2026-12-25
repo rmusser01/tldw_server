@@ -255,10 +255,10 @@ export default function AlertsPanel({
                     <Button
                       variant="ghost"
                       size="sm"
-                      disabled={!localActionsEnabled}
+                      disabled={!localActionsEnabled || alert.severity === 'critical'}
                       onClick={() => onEscalate(alert)}
-                      title="Escalate"
-                      aria-label="Escalate"
+                      title={alert.severity === 'critical' ? 'Already at critical severity' : 'Escalate'}
+                      aria-label={alert.severity === 'critical' ? 'Already at critical severity' : 'Escalate'}
                     >
                       Escalate
                     </Button>

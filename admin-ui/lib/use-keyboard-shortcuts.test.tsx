@@ -40,7 +40,7 @@ describe('keyboard shortcut navigation', () => {
     expect(onBlocked).toHaveBeenCalledOnce();
   });
 
-  it('opens shortcuts help on ? without requiring shiftKey', () => {
+  it('opens shortcuts help on ? without requiring shiftKey and lists Quick jump in General', () => {
     render(
       <KeyboardShortcutsProvider>
         <div>App</div>
@@ -50,6 +50,8 @@ describe('keyboard shortcut navigation', () => {
     fireEvent.keyDown(window, { key: '?', shiftKey: false });
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(screen.getByText('Keyboard Shortcuts')).toBeInTheDocument();
+    expect(screen.getByText('Quick jump to any page')).toBeInTheDocument();
+    expect(screen.getByText('⌘K / Ctrl+K')).toBeInTheDocument();
   });
 
   it('honors a 2000ms chord timeout for g+<key> navigation and renders prefix indicator at bottom-4 left-4', () => {

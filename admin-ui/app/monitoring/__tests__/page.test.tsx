@@ -653,7 +653,7 @@ describe('MonitoringPage', () => {
     });
   });
 
-  it('renders Alerts before Alert Rules, wraps alert diagnostics with snooze aria-label, omits dead CTA, and uses chart-5 token for Queue Depth', async () => {
+  it('renders Alerts before Alert Rules, wraps alert diagnostics with snooze aria-label, omits dead CTA, and uses distinct chart-6 token for Queue Depth', async () => {
     const longDiagnosticMessage =
       'Database connection pool exhausted while draining background ingestion workers on primary replica shard 04';
     apiMock.getAlerts.mockResolvedValue([
@@ -686,7 +686,9 @@ describe('MonitoringPage', () => {
       screen.queryByRole('button', { name: 'Create Alert Rule for common patterns' })
     ).toBeNull();
 
+    const activeConnectionsLine = screen.getByTestId('chart-line-activeConnections');
     const queueDepthLine = screen.getByTestId('chart-line-queueDepth');
-    expect(queueDepthLine.getAttribute('data-stroke')).toBe('hsl(var(--chart-5))');
+    expect(activeConnectionsLine.getAttribute('data-stroke')).toBe('hsl(var(--chart-5))');
+    expect(queueDepthLine.getAttribute('data-stroke')).toBe('hsl(var(--chart-6))');
   });
 });

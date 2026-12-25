@@ -155,7 +155,7 @@ function UsersPageContent() {
   const router = useRouter();
   const confirm = useConfirm();
   const promptPrivilegedAction = usePrivilegedActionDialog();
-  const { success, error: showError } = useToast();
+  const { success, error: showError, warning } = useToast();
   const { selectedOrg } = useOrgContext();
   const { user: currentUser } = usePermissions();
   const requirePasswordReauth = !isSingleUserMode();
@@ -292,7 +292,7 @@ function UsersPageContent() {
       if (result.email_sent) {
         success('Invitation sent', `Invite email sent to ${inviteEmail.trim()}.`);
       } else {
-        success(
+        warning(
           'Invitation created',
           `Invitation created for ${inviteEmail.trim()}, but email could not be sent. ${result.email_error || 'Check email configuration.'}`,
         );
@@ -346,7 +346,7 @@ function UsersPageContent() {
       if (result.email_sent) {
         success('Invitation resent', `Invite email resent to ${inv.email}.`);
       } else {
-        success(
+        warning(
           'Invitation renewed',
           `Token renewed for ${inv.email}, but email could not be sent. ${result.email_error || 'Check email configuration.'}`,
         );
@@ -625,7 +625,13 @@ function UsersPageContent() {
     bulkPending.current = true;
     setBulkAction(action);
     try {
-      const approval = await promptPrivilegedAction({ title, message, confirmText: label, requirePassword: requirePasswordReauth });
+      const approval = await promptPrivilegedAction({
+        title,
+        message,
+        confirmText: label,
+        ...(action === 'delete' || action === 'mfa-clear' ? { confirmVariant: 'destructive' as const } : {}),
+        requirePassword: requirePasswordReauth,
+      });
       if (!approval || !active.current) return;
       const audit = {
         reason: approval.reason,
@@ -775,6 +781,7 @@ function UsersPageContent() {
       title: 'Delete User',
       message: `Delete ${user.username || user.email}? This cannot be undone.`,
       confirmText: 'Delete',
+      confirmVariant: 'destructive',
       requirePassword: requirePasswordReauth,
     });
     if (!approval) return;

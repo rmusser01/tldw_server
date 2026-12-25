@@ -6,6 +6,8 @@ import { requestSensitiveNavigation } from './use-sensitive-navigation-guard';
 
 interface ShortcutConfig {
   key: string;
+  displayKey?: string;
+  helpOnly?: boolean;
   ctrlKey?: boolean;
   metaKey?: boolean;
   shiftKey?: boolean;
@@ -149,7 +151,15 @@ export function useKeyboardShortcuts() {
       description: 'Go to Logs',
       category: 'Navigation',
     },
-    // Help
+    // Help & General
+    {
+      key: 'mod+k',
+      displayKey: '⌘K / Ctrl+K',
+      helpOnly: true,
+      action: () => {},
+      description: 'Quick jump to any page',
+      category: 'General',
+    },
     {
       key: '?',
       action: () => setIsHelpOpen(true),
@@ -236,7 +246,7 @@ export function useKeyboardShortcuts() {
 
       // Handle single-key shortcuts
       const shortcut = shortcuts.find((s) => {
-        if (s.key.includes(' ')) return false; // Skip multi-key shortcuts
+        if (s.helpOnly || s.key.includes(' ')) return false; // Skip help-only and multi-key shortcuts
         return (
           s.key.toLowerCase() === key &&
           !!s.ctrlKey === event.ctrlKey &&
@@ -295,6 +305,10 @@ export function getShortcutGroups(shortcuts: ShortcutConfig[]) {
 
 // Format shortcut key for display
 export function formatShortcutKey(shortcut: ShortcutConfig): string {
+  if (shortcut.displayKey) {
+    return shortcut.displayKey;
+  }
+
   const parts: string[] = [];
 
   if (shortcut.ctrlKey) parts.push('Ctrl');

@@ -339,4 +339,49 @@ describe('OrganizationsPage critical CRUD controls', () => {
       expect(within(betaRow).queryByText('Deleting...')).toBeNull();
     });
   });
+
+  it('applies destructive styling to row and bulk Delete buttons, emits create toast, and clears deleteFailures on Clear selection', async () => {
+    const user = userEvent.setup();
+    apiMock.createOrganization.mockResolvedValueOnce({ id: 2, name: 'Gamma Labs', slug: 'gamma-labs' });
+    apiMock.deleteOrganization.mockRejectedValueOnce(new Error('Org has active billing'));
+
+    render(<OrganizationsPage />);
+
+    const row = (await screen.findByText('Acme Inc')).closest('tr') as HTMLElement;
+    const rowDeleteBtn = within(row).getByRole('button', { name: 'Delete' });
+    expect(rowDeleteBtn.className).toContain('border-red-600/50');
+    expect(rowDeleteBtn.className).toContain('text-red-700');
+    expect(rowDeleteBtn.className).toContain('dark:text-red-300');
+
+    // Select org to reveal bulk bar and verify bulk Delete button styling
+    await user.click(screen.getByRole('checkbox', { name: 'Select organization Acme Inc' }));
+    const bulkDeleteBtn = screen
+      .getAllByRole('button', { name: 'Delete', exact: true })
+      .find((item) => !item.closest('tr'))!;
+    expect(bulkDeleteBtn.className).toContain('border-red-600/50');
+    expect(bulkDeleteBtn.className).toContain('text-red-700');
+    expect(bulkDeleteBtn.className).toContain('dark:text-red-300');
+
+    // Trigger bulk delete failure, then clear selection to clear deleteFailures alert
+    await user.click(bulkDeleteBtn);
+    expect((await screen.findByRole('alert')).textContent).toMatch(/Org has active billing/);
+    await user.click(screen.getByRole('button', { name: 'Clear selection' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    // Create organization emits success toast
+    await user.click(screen.getByRole('button', { name: /New Organization/i }));
+    await user.type(screen.getByLabelText(/Organization Name/i), 'Gamma Labs');
+    await user.click(screen.getByRole('button', { name: 'Create Organization' }));
+
+    await waitFor(() => {
+      expect(apiMock.createOrganization).toHaveBeenCalledWith({
+        name: 'Gamma Labs',
+        slug: 'gamma-labs',
+      });
+    });
+    expect(toastSuccessMock).toHaveBeenCalledWith(
+      'Organization created',
+      'Gamma Labs has been created.',
+    );
+  });
 });

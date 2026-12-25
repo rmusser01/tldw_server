@@ -57,6 +57,11 @@ exports[`dark mode contrast tokens > keeps dark mode token values stable 1`] = `
     84,
     66,
   ],
+  "chart-6": [
+    340,
+    82,
+    67,
+  ],
   "destructive": [
     0,
     62.8,

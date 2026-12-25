@@ -14,17 +14,30 @@ describe('StatusIndicator', () => {
     expect(container.querySelector('svg[aria-hidden="true"]')).toBeInTheDocument();
 
     rerender(<StatusIndicator status="uncertain" label="Outcome unverified" announce />);
-    expect(screen.getByRole('status')).toHaveTextContent('Outcome unverified');
+    const uncertainStatus = screen.getByRole('status');
+    expect(uncertainStatus).toHaveTextContent('Outcome unverified');
     expect(container.querySelector('svg[aria-hidden="true"]')).toBeInTheDocument();
+    expect(uncertainStatus.querySelector('.bg-uncertain')).not.toBeNull();
+    expect(screen.getByText('Outcome unverified').className).toContain('text-uncertain');
+    expect(screen.getByText('Outcome unverified').className).not.toContain('text-amber-800');
   });
 
-  it('supports custom label override and preserves accessible label when text is hidden', () => {
-    const { rerender } = render(<StatusIndicator status="healthy" label="All systems nominal" />);
+  it('supports custom label override, role="img" when icon-only without announce, and motion-safe pulse on running', () => {
+    const { container, rerender } = render(<StatusIndicator status="healthy" label="All systems nominal" />);
     expect(screen.getByText('All systems nominal')).toBeInTheDocument();
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
+
+    rerender(<StatusIndicator status="failed" showText={false} />);
+    expect(screen.queryByText('Failed')).not.toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Failed' })).toBeInTheDocument();
 
     rerender(<StatusIndicator status="failed" showText={false} announce />);
     expect(screen.queryByText('Failed')).not.toBeInTheDocument();
     expect(screen.getByRole('status')).toHaveAttribute('aria-label', 'Failed');
+
+    rerender(<StatusIndicator status="running" />);
+    const dot = container.querySelector('.rounded-full') as HTMLElement;
+    expect(dot.className).toContain('motion-safe:animate-pulse');
+    expect(dot.className.split(/\s+/)).not.toContain('animate-pulse');
   });
 });

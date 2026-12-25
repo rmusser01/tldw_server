@@ -212,4 +212,37 @@ describe('DashboardPage accessibility', () => {
     expect(screen.getByRole('region', { name: 'Quick actions' })).toBeInTheDocument();
     expect(screen.getByText('Security Overview')).toBeInTheDocument();
   });
+
+  it('uses WCAG AA text-success and text-warning tokens in Security Overview instead of text-green-500 / text-yellow-500', async () => {
+    apiMock.getSecurityHealth.mockResolvedValueOnce({
+      risk_score: 52,
+      recent_security_events: 4,
+      failed_logins_24h: 2,
+      suspicious_activity: 3,
+      mfa_adoption_rate: 80,
+    });
+    const { unmount } = render(<DashboardPage />);
+
+    const riskWarning = await screen.findByText('52');
+    expect(riskWarning.className).toContain('text-warning');
+    expect(riskWarning.className).not.toContain('text-yellow-500');
+
+    const suspiciousWarning = screen.getByText('3');
+    expect(suspiciousWarning.className).toContain('text-warning');
+    expect(suspiciousWarning.className).not.toContain('text-yellow-500');
+
+    unmount();
+    apiMock.getSecurityHealth.mockResolvedValueOnce({
+      risk_score: 12,
+      recent_security_events: 1,
+      failed_logins_24h: 0,
+      suspicious_activity: 0,
+      mfa_adoption_rate: 95,
+    });
+    render(<DashboardPage />);
+
+    const riskSuccess = await screen.findByText('12');
+    expect(riskSuccess.className).toContain('text-success');
+    expect(riskSuccess.className).not.toContain('text-green-500');
+  });
 });

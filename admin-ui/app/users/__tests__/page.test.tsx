@@ -13,6 +13,7 @@ const confirmMock = vi.hoisted(() => vi.fn());
 const privilegedActionMock = vi.hoisted(() => vi.fn());
 const toastSuccessMock = vi.hoisted(() => vi.fn());
 const toastErrorMock = vi.hoisted(() => vi.fn());
+const toastWarningMock = vi.hoisted(() => vi.fn());
 const toastInfoMock = vi.hoisted(() => vi.fn());
 
 const permissionUser = vi.hoisted(() => ({
@@ -67,6 +68,7 @@ vi.mock('@/components/ui/toast', () => ({
   useToast: () => ({
     success: toastSuccessMock,
     error: toastErrorMock,
+    warning: toastWarningMock,
     info: toastInfoMock,
   }),
 }));
@@ -145,6 +147,7 @@ beforeEach(() => {
   });
   toastSuccessMock.mockClear();
   toastErrorMock.mockClear();
+  toastWarningMock.mockClear();
   toastInfoMock.mockClear();
 
   const defaultUsers = [
@@ -807,6 +810,97 @@ describe('UsersPage', () => {
 
     await waitFor(() => {
       expect(apiMock.resendInvitation).toHaveBeenCalledWith('inv-click');
+    });
+  });
+
+  it('emits a persistent warning toast instead of success when invite or resend email delivery fails', async () => {
+    const user = userEvent.setup();
+    apiMock.inviteUser.mockResolvedValueOnce({
+      id: 'inv-unsent',
+      email: 'unsent@example.com',
+      role: 'user',
+      status: 'pending',
+      email_sent: false,
+      email_error: 'SMTP unreachable',
+    });
+    apiMock.resendInvitation.mockResolvedValueOnce({
+      id: 'inv-001',
+      email: 'invited@example.com',
+      role: 'user',
+      status: 'pending',
+      email_sent: false,
+      email_error: 'SMTP timeout',
+      resend_count: 1,
+      last_resent_at: '2026-03-27T12:00:00Z',
+    });
+
+    render(<UsersPage />);
+
+    await user.click(await screen.findByRole('button', { name: /invite user/i }));
+    await user.type(screen.getByLabelText('Email address'), 'unsent@example.com');
+    await user.click(screen.getByRole('button', { name: /send invitation/i }));
+
+    await waitFor(() => {
+      expect(toastWarningMock).toHaveBeenCalledWith(
+        'Invitation created',
+        expect.stringContaining('SMTP unreachable'),
+      );
+    });
+    expect(toastSuccessMock).not.toHaveBeenCalled();
+
+    toastWarningMock.mockClear();
+    const row = await screen.findByTestId('direct-invitation-row-inv-001');
+    await user.click(within(row).getByLabelText('Resend invitation'));
+
+    await waitFor(() => {
+      expect(toastWarningMock).toHaveBeenCalledWith(
+        'Invitation renewed',
+        expect.stringContaining('SMTP timeout'),
+      );
+    });
+    expect(toastSuccessMock).not.toHaveBeenCalled();
+  });
+
+  it('passes confirmVariant destructive to privileged action dialogs for delete, bulk delete, and bulk Clear MFA', async () => {
+    const user = userEvent.setup();
+    render(<UsersPage />);
+
+    const bobRow = (await screen.findByRole('checkbox', { name: /select user bob/i })).closest('tr') as HTMLElement;
+    await user.click(within(bobRow).getByRole('button', { name: 'Delete user' }));
+
+    await waitFor(() => {
+      expect(privilegedActionMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'Delete User',
+          confirmVariant: 'destructive',
+        }),
+      );
+    });
+
+    privilegedActionMock.mockClear();
+    await user.click(screen.getByRole('checkbox', { name: /select user bob/i }));
+    await user.click(screen.getByRole('button', { name: 'Clear MFA' }));
+
+    await waitFor(() => {
+      expect(privilegedActionMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'Clear MFA requirement for selected users',
+          confirmVariant: 'destructive',
+        }),
+      );
+    });
+
+    privilegedActionMock.mockClear();
+    await user.click(screen.getByRole('checkbox', { name: /select user bob/i }));
+    await user.click(screen.getByRole('button', { name: 'Delete' }));
+
+    await waitFor(() => {
+      expect(privilegedActionMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'Delete selected users',
+          confirmVariant: 'destructive',
+        }),
+      );
     });
   });
 

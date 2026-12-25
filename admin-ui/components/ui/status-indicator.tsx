@@ -72,6 +72,11 @@ const TONE_NEUTRAL = {
   text: 'text-slate-700 dark:text-slate-300',
 };
 
+const TONE_UNCERTAIN = {
+  dot: 'bg-uncertain',
+  text: 'text-uncertain',
+};
+
 const statusConfig: Record<StatusType, StatusConfig> = {
   healthy: { icon: CheckCircle2, ...TONE_EMERALD, label: 'Healthy' },
   warning: { icon: AlertTriangle, ...TONE_AMBER, label: 'Warning' },
@@ -85,14 +90,14 @@ const statusConfig: Record<StatusType, StatusConfig> = {
   pending: { icon: Clock, ...TONE_BLUE, label: 'Pending' },
   running: {
     icon: Loader2,
-    dot: `${TONE_BLUE.dot} animate-pulse`,
+    dot: `${TONE_BLUE.dot} motion-safe:animate-pulse`,
     text: TONE_BLUE.text,
     label: 'Running',
   },
   completed: { icon: CheckCircle2, ...TONE_EMERALD, label: 'Completed' },
   confirmed: { icon: CheckCircle2, ...TONE_EMERALD, label: 'Confirmed' },
   failed: { icon: XCircle, ...TONE_RED, label: 'Failed' },
-  uncertain: { icon: HelpCircle, ...TONE_AMBER, label: 'Uncertain' },
+  uncertain: { icon: HelpCircle, ...TONE_UNCERTAIN, label: 'Uncertain' },
   expired: { icon: CircleSlash, ...TONE_NEUTRAL, label: 'Expired' },
 };
 
@@ -121,7 +126,7 @@ const StatusIndicator = React.forwardRef<HTMLSpanElement, StatusIndicatorProps>(
       <span
         ref={ref}
         className={cn('inline-flex items-center gap-1.5', className)}
-        role={announce ? 'status' : undefined}
+        role={announce ? 'status' : !showText ? 'img' : undefined}
         aria-label={announce || !showText ? displayLabel : undefined}
         {...props}
       >

@@ -200,14 +200,17 @@ describe('ResponsiveLayout mobile navigation', () => {
     expect(screen.queryByTestId('shortcuts-tip-banner')).toBeNull();
   });
 
-  it('shows sidebar keyboard hint text', () => {
+  it('shows sidebar keyboard hint text hidden on mobile', () => {
     render(
       <ResponsiveLayout>
         <div>Page content</div>
       </ResponsiveLayout>
     );
 
-    expect(screen.getByTestId('sidebar-shortcuts-hint').textContent).toContain('Press ? for shortcuts');
+    const hint = screen.getByTestId('sidebar-shortcuts-hint');
+    expect(hint.textContent).toContain('Press ? for shortcuts');
+    expect(hint.className).toContain('hidden');
+    expect(hint.className).toContain('lg:block');
   });
 
   it('hides debug navigation from plain admins in multi-user mode', () => {
@@ -425,7 +428,7 @@ describe('ResponsiveLayout mobile navigation', () => {
     expect(localStorage.getItem('admin_nav_collapsed_v1')).toBeNull();
   });
 
-  it('wires Quick jump Cmd+K trigger, KeyboardShortcutsButton, and updated ? tip banner', () => {
+  it('wires Quick jump Cmd+K trigger on desktop and mobile, KeyboardShortcutsButton, and calm role="note" ? tip banner', () => {
     render(
       <ResponsiveLayout>
         <div>Page content</div>
@@ -433,12 +436,21 @@ describe('ResponsiveLayout mobile navigation', () => {
     );
 
     const tipBanner = screen.getByTestId('shortcuts-tip-banner');
+    expect(tipBanner.getAttribute('role')).toBe('note');
     expect(tipBanner.textContent).toContain('Press ? for help.');
     expect(tipBanner.textContent).not.toContain('Shift+?');
 
     expect(screen.getByRole('button', { name: /shortcuts/i })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /quick jump/i }));
+    expect(screen.getByRole('combobox', { name: 'Search pages' })).toBeInTheDocument();
+
+    // Close palette, open mobile sidebar, and trigger Quick jump from mobile drawer
+    fireEvent.keyDown(document, { key: 'Escape' });
+    fireEvent.click(screen.getByRole('button', { name: 'Open navigation menu' }));
+    const mobileDialog = screen.getByRole('dialog', { name: 'Main navigation' });
+    fireEvent.click(within(mobileDialog).getByRole('button', { name: /quick jump/i }));
+    expect(screen.queryByRole('dialog', { name: 'Main navigation' })).toBeNull();
     expect(screen.getByRole('combobox', { name: 'Search pages' })).toBeInTheDocument();
   });
 

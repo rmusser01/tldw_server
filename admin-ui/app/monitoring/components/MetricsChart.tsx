@@ -39,7 +39,7 @@ const SERIES_DEFINITIONS: SeriesDefinition[] = [
   { key: 'diskUsage', label: 'Disk %', color: 'hsl(var(--chart-3))', axis: 'percent' },
   { key: 'throughput', label: 'Requests/s', color: 'hsl(var(--chart-4))', axis: 'count' },
   { key: 'activeConnections', label: 'Auth DB connections', color: 'hsl(var(--chart-5))', axis: 'count' },
-  { key: 'queueDepth', label: 'Queue Depth', color: 'hsl(var(--chart-5))', axis: 'count' },
+  { key: 'queueDepth', label: 'Queue Depth', color: 'hsl(var(--chart-6))', axis: 'count' },
 ];
 
 const formatCount = (value: unknown): string => {

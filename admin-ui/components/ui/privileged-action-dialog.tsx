@@ -1,6 +1,6 @@
 'use client';
 
-import { createContext, FormEvent, ReactNode, useCallback, useContext, useState } from 'react';
+import { createContext, FormEvent, ReactNode, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   Dialog,
   DialogContent,
@@ -9,6 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { useConfirmationFocus } from './use-confirmation-focus';
 import { Input } from '@/components/ui/input';
@@ -29,6 +30,8 @@ export interface PrivilegedActionOptions {
   requiredConfirmationText?: string;
   confirmationLabel?: string;
   reasonMaxLength?: number;
+  onConfirm?: (result: PrivilegedActionResult) => Promise<void> | void;
+  loadingText?: string;
 }
 
 export interface PrivilegedActionResult {
@@ -61,9 +64,23 @@ export function PrivilegedActionDialogProvider({ children }: ProviderProps) {
   const [reason, setReason] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
   const [confirmationText, setConfirmationText] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const submittingRef = useRef(false);
+  const mountedRef = useRef(true);
   const [resolveRef, setResolveRef] = useState<((value: PrivilegedActionResult | null) => void) | null>(null);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const closeDialog = useCallback((value: PrivilegedActionResult | null) => {
+    submittingRef.current = false;
+    setSubmitting(false);
+    setSubmitError(null);
     setIsOpen(false);
     setReason('');
     setAdminPassword('');
@@ -72,8 +89,16 @@ export function PrivilegedActionDialogProvider({ children }: ProviderProps) {
     setResolveRef(null);
   }, [resolveRef]);
 
+  const handleCancel = useCallback(() => {
+    if (submittingRef.current) return;
+    closeDialog(null);
+  }, [closeDialog]);
+
   const prompt = useCallback((nextOptions: PrivilegedActionOptions) => {
     capture();
+    submittingRef.current = false;
+    setSubmitting(false);
+    setSubmitError(null);
     setOptions(nextOptions);
     setReason('');
     setAdminPassword('');
@@ -115,24 +140,76 @@ export function PrivilegedActionDialogProvider({ children }: ProviderProps) {
   const showRequirementsSummary = !confirmationOnly || requiresTypedConfirmation;
   const requirementsId = 'privileged-action-requirements';
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!canSubmit) return;
-    closeDialog({ reason: trimmedReason, adminPassword: trimmedPassword });
+    if (!canSubmit || submittingRef.current) return;
+    const result: PrivilegedActionResult = {
+      reason: trimmedReason,
+      adminPassword: trimmedPassword,
+    };
+    if (!options?.onConfirm) {
+      closeDialog(result);
+      return;
+    }
+
+    submittingRef.current = true;
+    setSubmitting(true);
+    setSubmitError(null);
+    try {
+      await options.onConfirm(result);
+      if (mountedRef.current) {
+        closeDialog(result);
+      }
+    } catch (error: unknown) {
+      submittingRef.current = false;
+      if (mountedRef.current) {
+        setSubmitting(false);
+        const message =
+          error instanceof Error && error.message
+            ? error.message
+            : 'Action failed. Please try again.';
+        setSubmitError(message);
+      }
+    }
   };
 
   return (
     <PrivilegedActionContext.Provider value={{ prompt }}>
       {children}
 
-      <Dialog open={isOpen} onOpenChange={(open) => !open && closeDialog(null)}>
-        <DialogContent className="sm:max-w-lg" onCloseAutoFocus={restore}>
+      <Dialog
+        open={isOpen}
+        onOpenChange={(open) => {
+          if (!open) handleCancel();
+        }}
+      >
+        <DialogContent
+          className="sm:max-w-lg"
+          onCloseAutoFocus={restore}
+          onEscapeKeyDown={(event) => {
+            if (submitting) event.preventDefault();
+          }}
+          onPointerDownOutside={(event) => {
+            if (submitting) event.preventDefault();
+          }}
+          onInteractOutside={(event) => {
+            if (submitting) event.preventDefault();
+          }}
+        >
           <DialogHeader>
             <DialogTitle>{options?.title || 'Privileged action'}</DialogTitle>
             <DialogDescription>{options?.message}</DialogDescription>
           </DialogHeader>
 
           <form onSubmit={handleSubmit} className="space-y-4">
+            {submitError && (
+              <Alert
+                variant="destructive"
+                className="border-red-300 bg-red-50 text-red-900 dark:border-red-800 dark:bg-red-950/60 dark:text-red-200"
+              >
+                <AlertDescription>{submitError}</AlertDescription>
+              </Alert>
+            )}
             {(!confirmationOnly || requiresTypedConfirmation) && (
               <div className="space-y-4">
                 {!confirmationOnly && (
@@ -156,10 +233,11 @@ export function PrivilegedActionDialogProvider({ children }: ProviderProps) {
                       </div>
                       <textarea
                         id="privileged-action-reason"
-                        className="min-h-24 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                        className="min-h-24 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
                         value={reason}
                         onChange={(event) => setReason(event.target.value)}
                         placeholder="Describe why this action is necessary"
+                        disabled={submitting}
                       />
                       <p className="text-xs text-muted-foreground">
                         Required for auditability. Use at least {REASON_MIN_LENGTH} characters.
@@ -176,6 +254,7 @@ export function PrivilegedActionDialogProvider({ children }: ProviderProps) {
                           onChange={(event) => setAdminPassword(event.target.value)}
                           placeholder="Re-enter your password"
                           autoComplete="current-password"
+                          disabled={submitting}
                         />
                         <p className="text-xs text-muted-foreground">
                           Required to reauthenticate before this high-risk action.
@@ -202,6 +281,7 @@ export function PrivilegedActionDialogProvider({ children }: ProviderProps) {
                       placeholder={requiredConfirmation}
                       autoComplete="off"
                       spellCheck={false}
+                      disabled={submitting}
                     />
                   </div>
                 )}
@@ -224,13 +304,15 @@ export function PrivilegedActionDialogProvider({ children }: ProviderProps) {
             )}
 
             <DialogFooter className="gap-2 sm:gap-0">
-              <Button type="button" variant="outline" onClick={() => closeDialog(null)}>
+              <Button type="button" variant="outline" onClick={handleCancel} disabled={submitting}>
                 {options?.cancelText || 'Cancel'}
               </Button>
               <Button
                 type="submit"
                 variant={options?.confirmVariant ?? 'default'}
-                disabled={!canSubmit}
+                disabled={!canSubmit || submitting}
+                loading={submitting}
+                loadingText={options?.loadingText}
                 aria-describedby={showRequirementsSummary ? requirementsId : undefined}
               >
                 {options?.confirmText || 'Confirm'}

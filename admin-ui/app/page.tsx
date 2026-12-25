@@ -732,8 +732,8 @@ function OrganizationDashboard({
                       !hasSecurityHealth
                         ? 'text-muted-foreground'
                         : ((securityHealth?.risk_score ?? 0) >= 70 ? 'text-red-500' :
-                          (securityHealth?.risk_score ?? 0) >= 40 ? 'text-yellow-500' :
-                          'text-green-500')
+                          (securityHealth?.risk_score ?? 0) >= 40 ? 'text-warning' :
+                          'text-success')
                     }`}>
                       {hasSecurityHealth ? securityHealth.risk_score : '—'}
                     </span>
@@ -759,7 +759,7 @@ function OrganizationDashboard({
                   <p className="text-xs text-muted-foreground">Suspicious Activity</p>
                   <p className={`text-2xl font-bold ${
                     !hasSecurityHealth ? 'text-muted-foreground' :
-                    (securityHealth?.suspicious_activity ?? 0) > 0 ? 'text-yellow-500' : ''
+                    (securityHealth?.suspicious_activity ?? 0) > 0 ? 'text-warning' : ''
                   }`}>
                     {hasSecurityHealth ? securityHealth.suspicious_activity : '—'}
                   </p>

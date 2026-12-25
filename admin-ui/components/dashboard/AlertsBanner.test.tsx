@@ -161,4 +161,19 @@ describe('AlertsBanner', () => {
     expect(infoBanner.className).toContain('dark:bg-blue-950/60');
     expect(infoBanner.className).toContain('dark:border-blue-800');
   });
+
+  it('shows Acknowledging... loading state on Acknowledge All button while acknowledging', () => {
+    render(
+      <AlertsBanner
+        alerts={[{ severity: 'warning', id: '1' }]}
+        acknowledging
+        onAcknowledgeAll={vi.fn()}
+      />
+    );
+
+    const btn = screen.getByTestId('acknowledge-alerts-btn');
+    expect(btn).toBeDisabled();
+    expect(btn.getAttribute('aria-busy')).toBe('true');
+    expect(btn.textContent).toContain('Acknowledging...');
+  });
 });

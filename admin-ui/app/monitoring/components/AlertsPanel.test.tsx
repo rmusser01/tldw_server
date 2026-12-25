@@ -235,4 +235,28 @@ describe('AlertsPanel', () => {
     expect(warningBadge.className).toContain('text-warning');
     expect(warningBadge.className).toContain('border-warning-border');
   });
+
+  it('disables Escalate with an explanatory label when alert severity is already critical', () => {
+    const onEscalate = vi.fn();
+    render(
+      <AlertsPanel
+        alerts={[{ ...baseAlert, id: 'alert-crit', severity: 'critical' }]}
+        history={[]}
+        showSnoozed={false}
+        assignableUsers={[]}
+        loading={false}
+        onToggleShowSnoozed={vi.fn()}
+        onAcknowledge={vi.fn()}
+        onDismiss={vi.fn()}
+        onAssign={vi.fn()}
+        onSnooze={vi.fn()}
+        onEscalate={onEscalate}
+        localActionsEnabled
+      />
+    );
+
+    const escalateBtn = screen.getByRole('button', { name: 'Already at critical severity' });
+    expect(escalateBtn).toBeDisabled();
+    expect(escalateBtn.getAttribute('title')).toBe('Already at critical severity');
+  });
 });
