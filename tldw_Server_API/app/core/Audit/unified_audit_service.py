@@ -2105,7 +2105,12 @@ class UnifiedAuditService:
             return False
 
     async def _take_over_from_dead_loop(self, current_loop: asyncio.AbstractEventLoop) -> None:
-        """Replace the locks and connection still bound to a dead owner loop."""
+        """Replace the locks, tasks and connection still bound to a dead owner loop."""
+        for task in (self._flush_task, self._cleanup_task, self._replay_task):
+            if task is not None:
+                with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
+                    task.cancel()
+        self._flush_task = self._cleanup_task = self._replay_task = None
         self.buffer_lock = asyncio.Lock()
         self._flush_lock = asyncio.Lock()
         self._pool_lock = asyncio.Lock()
@@ -2114,8 +2119,12 @@ class UnifiedAuditService:
         self._owner_loop = current_loop
         pool, self._db_pool = self._db_pool, None
         if pool:
+            # Its worker thread dies if it was mid-statement when the loop closed, so nothing may
+            # confirm the close. Since aiosqlite 0.22, close() then hangs even when cancelled.
             with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
-                await pool.close()
+                closing = pool.stop() if hasattr(pool, "stop") else asyncio.ensure_future(pool.close())
+                if closing is not None:
+                    await asyncio.wait({closing}, timeout=2)
 
     async def stop(self):
         """Stop background tasks and flush remaining events"""

@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager
 from io import StringIO
 import tempfile
 import sqlite3
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -2275,6 +2276,64 @@ def test_overlapping_stops_after_a_dead_loop_both_finish(tmp_path, monkeypatch):
 
     asyncio.run(stop_twice())
     assert _saved_resource_ids(db_path) == ["in-flight", "buffered"]
+
+
+@pytest.mark.parametrize("method", ["stop", "initialize"])
+def test_loop_that_closed_during_a_statement_does_not_hang_the_next_one(tmp_path, method):
+    """The connection's worker thread dies when it reports to a closed loop, so it can never confirm a close."""
+    service = UnifiedAuditService(db_path=str(tmp_path / "audit.db"), flush_interval=60.0, inline_io=False)
+
+    async def leave_statement_running():
+        await service.initialize(start_background_tasks=False)
+        started, release = threading.Event(), threading.Event()
+
+        def wait_in_sqlite():
+            started.set()
+            release.wait(10)
+
+        await service._db_pool.create_function("wait_in_sqlite", 0, wait_in_sqlite)
+        task = asyncio.create_task(service._db_pool.execute("SELECT wait_in_sqlite()"))
+        await asyncio.to_thread(started.wait, 5)
+        return task, release, service._db_pool
+
+    owner_loop = asyncio.new_event_loop()
+    _task, release, connection = owner_loop.run_until_complete(leave_statement_running())
+    owner_loop.close()
+    worker = getattr(connection, "_thread", connection)
+    with patch.object(threading, "excepthook"):
+        release.set()
+        worker.join(5)
+    assert not worker.is_alive()
+
+    async def take_over():
+        # A daemon thread's loop is abandoned on failure, so a hang cannot block the whole run.
+        await getattr(service, method)()
+        if method == "initialize":
+            assert not service._flush_task.done()
+            await service.stop()
+
+    done = threading.Event()
+    runner = threading.Thread(target=lambda: (asyncio.run(take_over()), done.set()), daemon=True)
+    runner.start()
+    assert done.wait(20), f"{method}() did not finish"
+
+
+def test_initialize_on_a_new_loop_restarts_background_tasks(tmp_path):
+    """Tasks left on a dead loop never run again."""
+    service = UnifiedAuditService(db_path=str(tmp_path / "audit.db"), flush_interval=60.0, inline_io=False)
+    owner_loop = asyncio.new_event_loop()
+    owner_loop.run_until_complete(service.initialize())
+    old = (service._flush_task, service._cleanup_task, service._replay_task)
+    owner_loop.close()
+
+    async def reuse():
+        await service.initialize()
+        new = (service._flush_task, service._cleanup_task, service._replay_task)
+        assert all(task.get_loop() is asyncio.get_running_loop() for task in new)
+        await service.stop()
+
+    asyncio.run(reuse())
+    assert all(old)
 
 
 @pytest.mark.asyncio
