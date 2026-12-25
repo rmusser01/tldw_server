@@ -86,7 +86,9 @@ const AUDIO_MODEL_HINTS = [
   "whispercpp",
   "whisperspeech",
   "fasterwhisper",
-  "distilwhisper"
+  "distilwhisper",
+  "crisperwhisper",
+  "phowhisper"
 ]
 
 const NON_CHAT_MODEL_HINTS = ["rerank", "moderation", "safety"]
@@ -95,6 +97,8 @@ const NON_CHAT_MODEL_HINTS = ["rerank", "moderation", "safety"]
 // they only count as a whole name part. The other hints may match inside compounds
 // such as "cogvideox". llm_providers.py repeats these lists; keep the two in step.
 const WHOLE_WORD_MODEL_HINTS = new Set([
+  "ttsd",
+  "voicechat",
   "whisper",
   "flux",
   "recraft",

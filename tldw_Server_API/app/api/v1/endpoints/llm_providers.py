@@ -1750,6 +1750,8 @@ _AUDIO_MODEL_HINTS = (
     "whisperspeech",
     "fasterwhisper",
     "distilwhisper",
+    "crisperwhisper",
+    "phowhisper",
 )
 _NON_CHAT_MODEL_HINTS = (
     "rerank",
@@ -1760,6 +1762,8 @@ _NON_CHAT_MODEL_HINTS = (
 # they only count as a whole name part. The other hints may match inside compounds
 # such as "cogvideox". TldwModels.ts repeats these lists; keep the two in step.
 _WHOLE_WORD_MODEL_HINTS = frozenset({
+    "ttsd",
+    "voicechat",
     "whisper",
     "flux",
     "recraft",

@@ -36,6 +36,8 @@ pytestmark = pytest.mark.unit
         "embedded-systems-coder-7b",
         "horse-whisperer-7b",
         "nightwhisper",
+        "scottsdale-7b",
+        "invoicechat-7b",
         "gpt-4o-mini",
     ],
 )
@@ -101,6 +103,8 @@ def test_media_hint_inside_a_longer_word_stays_chat(name):
         ("whisperkit-coreml", "audio"),
         ("whispercpp", "audio"),
         ("whisperspeech", "audio"),
+        ("nyrahealth/faster_CrisperWhisper", "audio"),
+        ("vinai/PhoWhisper-large", "audio"),
         ("gpt-4o-transcribe", "audio"),
         ("bge-reranker-v2-m3", "other"),
         ("omni-moderation-latest", "other"),

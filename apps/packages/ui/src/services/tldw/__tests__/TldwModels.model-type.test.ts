@@ -56,6 +56,8 @@ describe("model type inference from names", () => {
     "embedded-systems-coder-7b",
     "horse-whisperer-7b",
     "nightwhisper",
+    "scottsdale-7b",
+    "invoicechat-7b",
     "gpt-4o-mini"
   ])("keeps %s as a chat model", async (name) => {
     expect(await typeOf(name)).toBe("chat")
@@ -117,6 +119,8 @@ describe("model type inference from names", () => {
     ["whisperkit-coreml", "other"],
     ["whispercpp", "other"],
     ["whisperspeech", "other"],
+    ["nyrahealth/faster_CrisperWhisper", "other"],
+    ["vinai/PhoWhisper-large", "other"],
     ["gpt-4o-transcribe", "other"],
     ["bge-reranker-v2-m3", "other"],
     ["omni-moderation-latest", "other"],
