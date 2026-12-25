@@ -18,6 +18,13 @@ from tldw_Server_API.app.core.Web_Scraping.orchestration.crawl_context import Cr
 from tldw_Server_API.app.core.Web_Scraping.runtime.controls import ParentStop, WorkHandle
 
 
+def test_remaining_time_never_exceeds_the_limit_within_one_clock_tick():
+    """The checkpoint store rejects more time than the limit, which would lose the continuation."""
+    now, limits = 600.001, CrawlLimits(execution_seconds=1_800)
+    assert (now + limits.execution_seconds) - now > limits.execution_seconds  # rounds up
+    assert CrawlContext(limits, clock=lambda: now).snapshot().remaining_seconds == limits.execution_seconds
+
+
 @pytest.mark.asyncio
 async def test_scoped_owned_handles_snapshot_prunes_only_actual_drain(ctx):
     loop = asyncio.get_running_loop()

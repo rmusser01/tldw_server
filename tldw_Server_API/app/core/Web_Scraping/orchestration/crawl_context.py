@@ -242,9 +242,11 @@ class CrawlContext:
     def snapshot(self) -> BudgetSnapshot:
         """Return an immutable known-accounting snapshot without suppressing cleanup."""
         with self._lock:
+            # Within one clock tick, (now + limit) - now can round to just over the limit.
+            remaining = min(self._limits.execution_seconds, self._deadline - self._clock())
             return BudgetSnapshot(
                 **self._counts,
-                remaining_seconds=max(0.0, self._deadline - self._clock()),
+                remaining_seconds=max(0.0, remaining),
                 accounting_complete=self._accounting_complete,
             )
 
