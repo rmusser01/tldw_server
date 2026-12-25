@@ -2030,9 +2030,7 @@ class SyncV2Service:
         """An archive may finish only its exact previously authorized signed relay."""
 
         dataset = self.store.get_dataset(dataset_id, owner_user_id=user_id)
-        if dataset is not None and dataset.scope_type == "personal":
-            if dataset.archived_at is None:
-                return dataset
+        if dataset is not None and dataset.scope_type == "personal" and dataset.archived_at is not None:
             state = dataset.metadata.get("personal_context")
             if isinstance(state, Mapping):
                 profile_id, generation = state.get("profile_id"), state.get("purge_generation")

@@ -2702,6 +2702,34 @@ def test_resume_reports_an_unrelayed_barrier_only_when_no_device_blocks_it(
     assert not purge.history_is_readable()
 
 
+def test_notes_recovery_pause_holds_the_relay_without_losing_a_signed_purge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Active datasets keep the shared access check; only an archive gets the narrow signed exception."""
+
+    from tldw_Server_API.app.core.DB_Management.notes_deletion_ledger import LedgerUnavailable
+
+    purge = _SignedPurge(tmp_path, monkeypatch, devices=("signer",))
+    runtime = purge.runtime
+
+    class Paused:
+        def require_ready(self, *_args, **_kwargs) -> None:
+            raise LedgerUnavailable("paused")
+
+    row = SimpleNamespace(profile_id=purge.manifest.profile_id, domain="personal_context.record")
+    with monkeypatch.context() as scoped:
+        scoped.setattr(runtime.service, "notes_deletion_home", Paused())
+        with pytest.raises(LedgerUnavailable):
+            runtime.service._personal_context_relay_dataset(
+                user_id="user-a", dataset_id="dataset-a", row=row,
+            )
+        assert purge.submit().state == "barrier_pending"
+        assert purge.history_is_readable()
+
+    purge.acknowledge("signer")
+    assert not purge.history_is_readable()
+
+
 def test_overlapping_revocations_still_finish_the_signed_purge(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
