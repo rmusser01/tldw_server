@@ -190,6 +190,7 @@ class SupervisedPolicy:
     metadata: dict[str, Any] | None = None
     created_at: str = ""
     updated_at: str = ""
+    guardian_user_id: str | None = None  # populated by the active relationship join
 
 
 @dataclass
@@ -1232,7 +1233,7 @@ class GuardianDB:
             conn = self._connect()
             try:
                 rows = conn.execute(
-                    """SELECT sp.* FROM supervised_policies sp
+                    """SELECT sp.*, gr.guardian_user_id FROM supervised_policies sp
                        JOIN guardian_relationships gr ON sp.relationship_id = gr.id
                        WHERE gr.dependent_user_id = ?
                        AND gr.status = 'active'
@@ -1240,7 +1241,7 @@ class GuardianDB:
                        ORDER BY sp.created_at""",
                     (str(dependent_user_id),),
                 ).fetchall()
-                return [self._row_to_policy(r) for r in rows]
+                return [self._row_to_policy(r, guardian_user_id=r["guardian_user_id"]) for r in rows]
             finally:
                 conn.close()
 
@@ -1306,7 +1307,7 @@ class GuardianDB:
                 conn.close()
 
     @staticmethod
-    def _row_to_policy(row: sqlite3.Row) -> SupervisedPolicy:
+    def _row_to_policy(row: sqlite3.Row, *, guardian_user_id: str | None = None) -> SupervisedPolicy:
         meta = None
         raw_meta = row["metadata"]
         if raw_meta:
@@ -1321,6 +1322,7 @@ class GuardianDB:
         return SupervisedPolicy(
             id=row["id"],
             relationship_id=row["relationship_id"],
+            guardian_user_id=guardian_user_id,
             governance_policy_id=governance_policy_id,
             policy_type=row["policy_type"],
             category=row["category"],

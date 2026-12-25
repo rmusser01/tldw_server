@@ -14,6 +14,11 @@ from tldw_Server_API.app.core.DB_Management.TopicMonitoring_DB import TopicAlert
 from tldw_Server_API.app.core.Monitoring.notification_service import NotificationService
 
 
+@pytest.fixture(autouse=True)
+def _digest_database(tmp_path, monkeypatch):
+    monkeypatch.setenv("MONITORING_ALERTS_DB", str(tmp_path / "alerts.db"))
+
+
 def _retry_error(message: str) -> RetryError:
     attempt = Future(3)
     attempt.set_exception(RuntimeError(message))
