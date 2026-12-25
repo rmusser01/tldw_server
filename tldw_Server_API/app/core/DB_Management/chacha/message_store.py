@@ -890,6 +890,8 @@ class MessageStore:
             self._require_history_tip(fresh, parent, history_branch)
             data.update(conversation_id=conversation_id, parent_message_id=parent, client_id=owner_client_id)
             mid = self.add_message(data, conn=active)
+            if mid is None:
+                raise HistorySelectionError("message_not_found")
             if data.get("tool_calls") is not None or data.get("extra_metadata") is not None:
                 self._add_message_metadata_with_conn(mid, data.get("tool_calls"), data.get("extra_metadata"), active)
             scope = dict(
@@ -983,7 +985,7 @@ class MessageStore:
             )
             parent = body["messages"][-1]["id"] if body["messages"] else None
             self._require_history_tip(fresh, parent, history_branch)
-            chain = []
+            chain: list[dict[str, str]] = []
             for message in messages:
                 data = dict(message)
                 if "parent_message_id" in data and data["parent_message_id"] != parent:
@@ -995,6 +997,8 @@ class MessageStore:
                     client_id=owner_client_id,
                 )
                 mid = self.add_message(data, conn=active)
+                if mid is None:
+                    raise HistorySelectionError("message_not_found")
                 if data.get("tool_calls") is not None or data.get("extra_metadata") is not None:
                     self._add_message_metadata_with_conn(mid, data.get("tool_calls"), data.get("extra_metadata"), active)
                 self._write_history_authority(
@@ -1267,6 +1271,8 @@ class MessageStore:
                 conversation_id=conversation_id, parent_message_id=binding["input_message_id"], client_id=owner_client_id
             )
             mid = self.add_message(data, conn=active)
+            if mid is None:
+                raise HistorySelectionError("message_not_found")
             if data.get("tool_calls") is not None or data.get("extra_metadata") is not None:
                 self._add_message_metadata_with_conn(mid, data.get("tool_calls"), data.get("extra_metadata"), active)
             result_authority = {
@@ -1365,6 +1371,8 @@ class MessageStore:
             data.update(conversation_id=conversation_id, parent_message_id=question_id,
                         client_id=owner_client_id)
             mid = self.add_message(data, conn=active)
+            if mid is None:
+                raise HistorySelectionError("message_not_found")
             if data.get("tool_calls") is not None or data.get("extra_metadata") is not None:
                 self._add_message_metadata_with_conn(mid, data.get("tool_calls"), data.get("extra_metadata"), active)
             authority = {
@@ -2119,7 +2127,7 @@ class MessageStore:
                     if isinstance(img_bytes, memoryview):
                         record["image_data"] = img_bytes.tobytes()
                     images_by_message.setdefault(str(record.get("message_id")), []).append(record)
-            return images_by_message  # noqa: TRY300
+            return images_by_message
         except CharactersRAGDBError as e:
             logger.error(f"Failed to fetch images for message batch: {e}")
             return images_by_message
@@ -2344,6 +2352,94 @@ class MessageStore:
             failure_type,
         )
         raise CharactersRAGDBError("Source-message projection failed.")
+
+    def get_continuation_window(
+        self, conversation_id: str, anchor_id: str, limit: int, *, require_tip: bool
+    ) -> list[dict[str, Any]]:
+        """Validate active parent links, then hydrate just the newest selected messages."""
+        # UNION visits each stable link once, even for a cycle. Stop at a foreign
+        # parent so the caller can reject the edge without following its ancestry.
+        cursor = self._ctx.execute_query(
+            """
+            WITH RECURSIVE ancestry(id, conversation_id, parent_id) AS (
+                SELECT m.id, m.conversation_id, NULLIF(TRIM(m.parent_message_id), '')
+                FROM messages m JOIN conversations c ON c.id = m.conversation_id
+                WHERE m.id = ? AND m.conversation_id = ? AND m.deleted = FALSE AND c.deleted = FALSE
+                UNION
+                SELECT p.id, p.conversation_id, NULLIF(TRIM(p.parent_message_id), '')
+                FROM ancestry a JOIN messages p ON p.id = a.parent_id
+                JOIN conversations c ON c.id = p.conversation_id
+                WHERE a.conversation_id = ? AND p.deleted = FALSE AND c.deleted = FALSE
+            )
+            SELECT id, conversation_id, parent_id FROM ancestry
+            """,
+            (anchor_id, conversation_id, conversation_id),
+        )
+        links = {
+            self._row_value(row, "id"): (
+                self._row_value(row, "conversation_id", 1),
+                self._row_value(row, "parent_id", 2),
+            )
+            for row in cursor.fetchall()
+        }
+        if anchor_id not in links:
+            raise NotFoundError("Continuation anchor message was not found.")
+        if require_tip:
+            tip = self._ctx.execute_query(
+                """
+                SELECT id FROM messages WHERE conversation_id = ? AND deleted = FALSE
+                ORDER BY timestamp DESC, last_modified DESC, id DESC LIMIT 1
+                """,
+                (conversation_id,),
+            ).fetchone()
+            if not tip or self._row_value(tip, "id") != anchor_id:
+                raise ConflictError(
+                    "Append continuation requires the anchor to be the latest message in the conversation."
+                )
+
+        selected: list[str] = []
+        visited: set[str] = set()
+        current = anchor_id
+        while current in links:
+            if current in visited:
+                raise ConflictError("Detected a cycle while resolving continuation ancestry.")
+            visited.add(current)
+            owner, parent = links[current]
+            if owner != conversation_id:
+                raise ConflictError("Continuation parent chain crossed conversation boundary.")
+            if len(selected) < limit:
+                selected.append(current)
+            current = parent
+        return self._load_continuation_messages(conversation_id, selected)
+
+    def _load_continuation_messages(self, conversation_id: str, ids: list[str]) -> list[dict[str, Any]]:
+        """Return the selected messages in chain order, independent of timestamps."""
+        if not ids:
+            return []
+        messages: dict[str, dict[str, Any]] = {}
+        for start in range(0, len(ids), 500):
+            page = ids[start : start + 500]
+            placeholders = ",".join("?" * len(page))
+            cursor = self._ctx.execute_query(
+                "SELECT m.id, m.conversation_id, m.parent_message_id, m.sender, m.content, "
+                "m.image_data, m.image_mime_type, m.timestamp, m.ranking, m.last_modified, "
+                "m.version, m.client_id, m.deleted FROM messages m "
+                "JOIN conversations c ON c.id = m.conversation_id "
+                "WHERE m.conversation_id = ? AND m.deleted = FALSE AND c.deleted = FALSE "
+                f"AND m.id IN ({placeholders})",  # nosec B608 - placeholders only
+                (conversation_id, *page),
+            )
+            columns = [column[0] for column in cursor.description]
+            for row in cursor.fetchall():
+                record = dict(row) if isinstance(row, dict) else dict(zip(columns, row, strict=True))
+                if isinstance(record["image_data"], memoryview):
+                    record["image_data"] = record["image_data"].tobytes()
+                messages[record["id"]] = record
+
+        if len(messages) != len(ids):
+            raise ConflictError("Continuation history changed during selection.")
+        images = self.get_message_images_map(ids)
+        return [dict(messages[mid], images=images.get(mid, [])) for mid in ids]
 
     def get_message_conversation_id(self, message_id: str) -> str | None:
         """Return the conversation_id for a message if it exists and is not deleted."""
@@ -2735,8 +2831,21 @@ class MessageStore:
         self._ctx.db.ensure_message_metadata_table()
         if owner_client_id is None and self._ctx.backend_type == BackendType.POSTGRESQL:
             owner_client_id = str(self._ctx.client_id)
-        deleted_clause = "" if include_deleted else "AND m.deleted = FALSE AND c.deleted = FALSE"
-        owner_clause = "" if owner_client_id is None else "AND c.client_id = ?"
+        # Use a half-open prefix range, so %, _ and case in a stable ID are
+        # literal. The suffix always ends in ASCII "_" on both backends.
+        prefix = f"{stable_message_id}__sync_conflict__"
+        upper = prefix[:-1] + chr(ord("_") + 1)
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            candidates = (
+                'SELECT id FROM messages WHERE id COLLATE "C" >= ? AND id COLLATE "C" < ? '
+                "UNION ALL SELECT message_id FROM message_metadata WHERE chacha_sync_stable_id(extra_json) = ?"
+            )
+        else:
+            candidates = (
+                "SELECT id FROM messages WHERE id >= ? AND id < ? "
+                "UNION ALL SELECT message_id FROM message_metadata WHERE "
+                "CASE WHEN json_valid(extra_json) THEN json_extract(extra_json, '$.sync_v2.stable_message_id') END = ?"
+            )
         query = (
             "SELECT m.id, m.conversation_id, m.parent_message_id, m.sender, m.content, "
             "m.image_data, m.image_mime_type, m.timestamp, m.ranking, m.last_modified, "
@@ -2744,14 +2853,17 @@ class MessageStore:
             "FROM messages m "
             "LEFT JOIN message_metadata mm ON mm.message_id = m.id "
             "JOIN conversations c ON c.id = m.conversation_id "
-            f"WHERE 1 = 1 {deleted_clause} {owner_clause} "  # nosec B608
-            "ORDER BY m.timestamp ASC, m.last_modified ASC, m.id ASC"
+            "WHERE m.id IN (SELECT id FROM messages WHERE id = ? UNION ALL "
         )
-        cursor = (
-            self._ctx.execute_query(query)
-            if owner_client_id is None
-            else self._ctx.execute_query(query, (str(owner_client_id),))
-        )
+        query += candidates + ")"
+        params = [stable_message_id, prefix, upper, stable_message_id]
+        if not include_deleted:
+            query += " AND m.deleted = FALSE AND c.deleted = FALSE"
+        if owner_client_id is not None:
+            query += " AND c.client_id = ?"
+            params.append(str(owner_client_id))
+        query += " ORDER BY m.timestamp ASC, m.last_modified ASC, m.id ASC"
+        cursor = self._ctx.execute_query(query, tuple(params))
         rows = cursor.fetchall()
         columns = [col[0] for col in cursor.description] if cursor.description else []
         results: list[dict[str, Any]] = []
@@ -2763,9 +2875,7 @@ class MessageStore:
             tool_calls = json.loads(record.pop("tool_calls_json") or "null")
             metadata = {"tool_calls": tool_calls, "extra": extra}
             sync_meta = extra.get("sync_v2") if isinstance(extra, dict) else None
-            fallback_match = record["id"] == stable_message_id or str(record["id"]).startswith(
-                f"{stable_message_id}__sync_conflict__"
-            )
+            fallback_match = record["id"] == stable_message_id or str(record["id"]).startswith(prefix)
             metadata_match = isinstance(sync_meta, dict) and sync_meta.get("stable_message_id") == stable_message_id
             if not metadata_match and not fallback_match:
                 continue
@@ -3626,29 +3736,55 @@ class MessageStore:
         Raises:
             CharactersRAGDBError: For database search errors.
         """
+        return self._query_message_content(content_query, conversation_id, limit=limit, offset=offset)
+
+    def count_messages_by_content(self, content_query: str, conversation_id: str) -> int:
+        """Count all eligible hits even when the requested page is empty."""
+        rows = self._query_message_content(content_query, conversation_id, count_only=True)
+        return int(rows[0]["total"]) if rows else 0
+
+    def _query_message_content(
+        self,
+        content_query: str,
+        conversation_id: str | None,
+        *,
+        limit: int = 10,
+        offset: int = 0,
+        count_only: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Use identical visibility filters and FTS normalization for counts and pages."""
         if self._ctx.backend_type == BackendType.POSTGRESQL:
             tsquery = FTSQueryTranslator.normalize_query(content_query, 'postgresql')
             if not tsquery:
                 logger.debug("Message content query normalized to empty tsquery for input '{}'", content_query)
                 return []
 
+            projection = (
+                "SELECT COUNT(*) AS total"
+                if count_only
+                else "SELECT m.*, c.title AS conversation_title, "
+                "ts_rank(m.messages_fts_tsv, to_tsquery('english', ?)) AS rank"
+            )
             base_query = [
-                "SELECT m.*, c.title AS conversation_title, ts_rank(m.messages_fts_tsv, to_tsquery('english', ?)) AS rank",
+                projection,
                 "FROM messages m",
                 "JOIN conversations c ON c.id = m.conversation_id",
                 "WHERE m.deleted = FALSE",
                 "AND c.deleted = FALSE AND c.client_id = ?",
                 "AND m.messages_fts_tsv @@ to_tsquery('english', ?)",
             ]
-            params_list: list[Any] = [tsquery, self._ctx.client_id, tsquery]
+            params_list: list[Any] = [self._ctx.client_id, tsquery]
+            if not count_only:
+                params_list.insert(0, tsquery)
 
             if conversation_id:
                 base_query.append("AND m.conversation_id = ?")
                 params_list.append(conversation_id)
 
-            base_query.append("ORDER BY rank DESC, m.last_modified DESC")
-            base_query.append("LIMIT ? OFFSET ?")
-            params_list.extend([limit, offset])
+            if not count_only:
+                base_query.append("ORDER BY rank DESC, m.last_modified DESC, m.id DESC")
+                base_query.append("LIMIT ? OFFSET ?")
+                params_list.extend([limit, offset])
 
             try:
                 cursor = self._ctx.execute_query("\n".join(base_query), tuple(params_list))
@@ -3661,8 +3797,8 @@ class MessageStore:
         safe_search_term = f'"{safe_literal}"' if '"' in content_query else safe_literal
         if not safe_search_term.strip():
             return []
-        base_query = """
-                     SELECT m.*, c.title AS conversation_title
+        projection = "SELECT COUNT(*) AS total" if count_only else "SELECT m.*, c.title AS conversation_title"
+        sqlite_query = projection + """
                      FROM messages_fts, messages m
                      JOIN conversations c ON c.id = m.conversation_id
                      WHERE messages_fts.rowid = m.rowid \
@@ -3672,16 +3808,17 @@ class MessageStore:
                      """
         params_list = [safe_search_term]
         if conversation_id:
-            base_query += " AND m.conversation_id = ?"
+            sqlite_query += " AND m.conversation_id = ?"
             params_list.append(conversation_id)
 
-        base_query += " ORDER BY bm25(messages_fts) ASC, m.last_modified DESC LIMIT ? OFFSET ?"
-        params_list.extend([limit, offset])
+        if not count_only:
+            sqlite_query += " ORDER BY bm25(messages_fts) ASC, m.last_modified DESC, m.id DESC LIMIT ? OFFSET ?"
+            params_list.extend([limit, offset])
 
         try:
             try:
                 # Retain valid FTS syntax; normalize only prose parse failures.
-                rows = self._ctx.get_connection().execute(base_query, tuple(params_list)).fetchall()
+                rows = self._ctx.get_connection().execute(sqlite_query, tuple(params_list)).fetchall()
             except sqlite3.OperationalError as exc:
                 if not any(marker in str(exc).lower() for marker in ("fts5: syntax error", "no such column:")):
                     raise
@@ -3689,9 +3826,13 @@ class MessageStore:
                 if normalized == safe_search_term:
                     raise
                 params_list[0] = normalized
-                rows = self._ctx.get_connection().execute(base_query, tuple(params_list)).fetchall()
+                rows = self._ctx.get_connection().execute(sqlite_query, tuple(params_list)).fetchall()
             return [dict(row) for row in rows]
         except sqlite3.Error as exc:
+            # A malformed expression such as a bare AND has no page of hits after
+            # normalization. Only that syntax failure can safely yield a zero count.
+            if count_only and isinstance(exc, sqlite3.OperationalError) and "fts5: syntax error" in str(exc).lower():
+                return []
             raise CharactersRAGDBError(f"Message search failed: {exc}") from exc  # noqa: TRY003
         except CharactersRAGDBError as e:
             logger.error("Error searching messages for content '{}': {}", safe_search_term, e)
@@ -4054,6 +4195,57 @@ class MessageStore:
         except _CHACHA_NONCRITICAL_EXCEPTIONS as e:
             logger.warning(f"get_message_rag_context failed for {message_id}: {e}")
             return None
+
+    def get_conversation_citations(self, conversation_id: str) -> list[dict[str, Any]]:
+        """Read the active conversation's bibliography in message order in one snapshot."""
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            query = """
+                SELECT m.id, m.timestamp,
+                       CAST(CAST(mm.extra_json AS JSON) -> 'rag_context' -> 'retrieved_documents' AS TEXT) AS documents
+            """
+        else:
+            query = """
+                SELECT m.id, m.timestamp,
+                       json_extract(mm.extra_json, '$.rag_context.retrieved_documents') AS documents
+            """
+        query += """
+            FROM messages m
+            JOIN conversations c ON c.id = m.conversation_id
+            JOIN message_metadata mm ON mm.message_id = m.id
+            WHERE m.conversation_id = ? AND m.deleted = FALSE AND c.deleted = FALSE
+              AND mm.extra_json IS NOT NULL
+        """
+        owner_filter, owner_params = self._ctx.owner_filter(self._ctx.owner_user_id, "c", table="conversations")
+        query += owner_filter + " ORDER BY m.timestamp, m.last_modified, m.id"
+        citations: dict[Any, dict[str, Any]] = {}
+        try:
+            self._ctx.db.ensure_message_metadata_table()
+            cursor = self._ctx.execute_query(
+                query, (conversation_id, *owner_params), read_only=True, log_params=False, log_errors=False
+            )
+            while rows := cursor.fetchmany(256):
+                for row in rows:
+                    documents = self._metadata_json_value(self._row_value(row, "documents", 2))
+                    if not isinstance(documents, list):
+                        continue
+                    message_id = self._row_value(row, "id")
+                    for doc in documents:
+                        if not isinstance(doc, dict):
+                            continue
+                        # Unidentified documents are independent, even alongside a real "anon_0" ID.
+                        key = doc.get("id") or doc.get("chunk_id") or object()
+                        if key not in citations:
+                            citations[key] = {
+                                **doc,
+                                "message_ids": [message_id],
+                                "first_cited_at": self._row_value(row, "timestamp", 1),
+                            }
+                        elif citations[key]["message_ids"][-1] != message_id:
+                            # Every message contributes exactly one row, so repeats are contiguous.
+                            citations[key]["message_ids"].append(message_id)
+        except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
+            raise CharactersRAGDBError("Conversation citations could not be read completely.") from exc
+        return list(citations.values())
 
     def get_messages_with_rag_context(
         self,

@@ -6,9 +6,9 @@ from contextlib import closing
 
 import pytest
 
+from tldw_Server_API.app.core.DB_Management import sync_owner_storage
 from tldw_Server_API.app.core.DB_Management.notes_deletion_home import require_owner_notes_reads
 from tldw_Server_API.app.core.DB_Management.notes_deletion_ledger import NotePurgeSelection
-from tldw_Server_API.app.core.Sync.v2 import factory
 from tldw_Server_API.tests.e2e import test_notes_deletion_sync_admission as recovery
 from tldw_Server_API.tests.e2e import test_notes_first_link_capture as first
 
@@ -48,7 +48,7 @@ def _captured(enrolled, monkeypatch):
     db = h.chacha_db
     monkeypatch.setenv("AUTH_MODE", "single_user")
     monkeypatch.setenv("SINGLE_USER_TEST_API_KEY", secrets.token_urlsafe(32))
-    monkeypatch.setattr(factory, "_chacha_notes_db_for_user", lambda owner: db)
+    monkeypatch.setattr(sync_owner_storage, "chacha_notes_db_for_user", lambda owner: db)
     monkeypatch.setenv("SYNC_V2_SQLITE_PATH", str(h.service.store.db.backend.config.sqlite_path))
     note = db.add_note("Private original", "unpublished sample")
     survivor = db.add_note("Other", "keep this")

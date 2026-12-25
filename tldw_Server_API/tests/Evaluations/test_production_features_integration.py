@@ -297,6 +297,16 @@ async def webhook_manager(temp_db_path):
     yield manager
 
 
+@pytest.fixture
+def delivery_evaluation(temp_db_path):
+    """Provide real evaluation parents for the SQLite delivery history references."""
+    from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
+
+    db = EvaluationsDatabase(str(temp_db_path))
+    for evaluation_id, user in (("eval_123", "delivery_user"), ("eval_failed_123", "retry_user")):
+        db.store_unified_evaluation(evaluation_id, "Delivery", "geval", {}, {}, user_id=user)
+
+
 class TestWebhookManager:
     """Test webhook management and delivery."""
 
@@ -344,9 +354,8 @@ class TestWebhookManager:
 
     @pytest.mark.asyncio
     @pytest.mark.integration
-    async def test_webhook_delivery(self, webhook_manager, webhook_receiver_server):
-        """Test webhook delivery using a real local receiver (no mocks)."""
-        import asyncio
+    async def test_webhook_delivery(self, webhook_manager, webhook_receiver_server, local_webhook_target, delivery_evaluation):
+        """Test webhook delivery using a real local receiver with a fixture-only target."""
         # Skip guard: if loopback sockets cannot bind in this environment, skip
         try:
             from aiohttp import web
@@ -399,51 +408,8 @@ class TestWebhookManager:
             {"score": 0.95, "model": "gpt-4"}
         )
 
-        # Allow async delivery to complete
-        await asyncio.sleep(0.5)
-
         received = webhook_receiver_server["received"]
-        if not received:
-            recent_errors = webhook_manager.db_adapter.fetch_all(
-                """
-                SELECT status_code, error_message
-                FROM webhook_deliveries
-                ORDER BY id DESC
-                LIMIT 1
-                """
-            )
-            status_code = None
-            error_message = ""
-            if recent_errors:
-                last = recent_errors[0]
-                try:
-                    status_code = last.get("status_code")
-                except Exception:
-                    status_code = None
-                try:
-                    raw_error = last.get("error_message")
-                    error_message = (raw_error or "").lower()
-                except Exception:
-                    error_message = ""
-            sandbox_denied = any(
-                token in error_message
-                for token in (
-                    "permission denied",
-                    "operation not permitted",
-                    "connection refused",
-                    "cannot connect",
-                    "network is unreachable",
-                    "blocked by policy",
-                    "connect call failed",
-                    "clientconnectorerror",
-                )
-            )
-            # Treat missing or server-error responses as environmental blocks
-            if sandbox_denied or status_code is None or (isinstance(status_code, int) and status_code >= 500):
-                detail = error_message or f"status_code={status_code}"
-                pytest.skip(f"Local webhook delivery blocked by sandbox: {detail}")
-
-        assert len(received) >= 1
+        assert len(received) == 1, await webhook_manager.get_webhook_status(user_id)
         # Validate headers and payload
         headers = received[0]["headers"]
         assert any(h.lower() == "x-webhook-signature" for h in headers)
@@ -454,9 +420,8 @@ class TestWebhookManager:
 
     @pytest.mark.asyncio
     @pytest.mark.integration
-    async def test_webhook_retry_on_failure(self, webhook_manager, flaky_webhook_receiver_server):
-        """Test webhook retry logic with a real flaky receiver (no mocks)."""
-        import asyncio
+    async def test_webhook_retry_on_failure(self, webhook_manager, flaky_webhook_receiver_server, local_webhook_target, delivery_evaluation):
+        """Test webhook retry logic with a real flaky receiver with a fixture-only target."""
         # Skip guard: if loopback sockets cannot bind in this environment, skip
         try:
             from aiohttp import web
@@ -509,51 +474,8 @@ class TestWebhookManager:
             {"error": "Model timeout"}
         )
 
-        # Wait for retries to complete
-        await asyncio.sleep(0.6)
-
         received = flaky_webhook_receiver_server["received"]
-        if len(received) < 3:
-            recent_errors = webhook_manager.db_adapter.fetch_all(
-                """
-                SELECT status_code, error_message
-                FROM webhook_deliveries
-                ORDER BY id DESC
-                LIMIT 1
-                """
-            )
-            status_code = None
-            error_message = ""
-            if recent_errors:
-                last = recent_errors[0]
-                try:
-                    status_code = last.get("status_code")
-                except Exception:
-                    status_code = None
-                try:
-                    raw_error = last.get("error_message")
-                    error_message = (raw_error or "").lower()
-                except Exception:
-                    error_message = ""
-            sandbox_denied = any(
-                token in error_message
-                for token in (
-                    "permission denied",
-                    "operation not permitted",
-                    "connection refused",
-                    "cannot connect",
-                    "network is unreachable",
-                    "blocked by policy",
-                    "connect call failed",
-                    "clientconnectorerror",
-                )
-            )
-            if sandbox_denied or status_code is None or (isinstance(status_code, int) and status_code >= 500):
-                detail = error_message or f"status_code={status_code}"
-                pytest.skip(f"Local webhook retry testing blocked by sandbox: {detail}")
-
-        # Expect at least 3 attempts
-        assert len(received) >= 3
+        assert len(received) == 3, await webhook_manager.get_webhook_status(user_id)
         # Ensure attempts were recorded with correct sequencing
         attempts = [r.get("attempt") for r in received]
         assert attempts[:3] == [1, 2, 3]
@@ -772,24 +694,25 @@ class TestIntegration:
                 )
 
         # 4. Send webhook notification (mocked)
-        class _DummyResp:
-            def __init__(self, status_code: int, text: str = "ok"):
-                self.status_code = status_code
-                self.text = text
+        from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
+        from tldw_Server_API.app.core.Evaluations.webhook_transport import WebhookResponse
 
-            async def aclose(self):
-                return None
+        EvaluationsDatabase(str(db_path)).store_unified_evaluation(
+            "eval_integration_001", "Integration", "geval", {}, {}, user_id=user_id,
+        )
 
         with patch(
-            "tldw_Server_API.app.core.Evaluations.webhook_manager.afetch",
-            new=AsyncMock(return_value=_DummyResp(200)),
-        ):
+            "tldw_Server_API.app.core.Evaluations.webhook_manager.send_webhook_request",
+            new=AsyncMock(return_value=WebhookResponse(200, "ok")),
+        ) as delivered:
             await webhook_manager.send_webhook(
                 user_id,
                 WebhookEvent.EVALUATION_COMPLETED,
                 "eval_integration_001",
                 {"score": 0.85}
             )
+
+        delivered.assert_awaited_once()
 
         # 5. Check usage
         usage = await rate_limiter.get_usage_summary(user_id)

@@ -124,7 +124,39 @@ class McpHubCapabilityResolutionService:
         resolution_intent: str = "allow",
     ) -> CapabilityResolutionResult:
         """Resolve capabilities using the highest-precedence active mapping in scope."""
-        metadata_map = dict(metadata or {})
+        names = _unique(_as_str_list(capability_names))
+        mappings = await self._load_mappings(names, metadata)
+        return self._apply_mappings(names, mappings, resolution_intent)
+
+    async def resolve_policy_capabilities(
+        self,
+        *,
+        allow: list[str],
+        deny: list[str],
+        metadata: dict[str, Any] | None,
+    ) -> tuple[CapabilityResolutionResult, CapabilityResolutionResult]:
+        """Read one mapping snapshot while keeping both intent lists independent."""
+        allowed = _unique(_as_str_list(allow))
+        denied = _unique(_as_str_list(deny))
+        mappings = await self._load_mappings(_unique(allowed + denied), metadata)
+        return self._apply_mappings(allowed, mappings, "allow"), self._apply_mappings(denied, mappings, "deny")
+
+    async def _load_mappings(self, names: list[str], metadata: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+        """Keep singular IDs first within each scope, followed by global fallback."""
+        if not names:
+            return {}
+        scope_metadata = metadata or {}
+        scopes: list[tuple[str, int | None]] = [
+            ("team", owner) for owner in _collect_scope_ids(scope_metadata, "team_id", "team_ids")
+        ]
+        scopes.extend(("org", owner) for owner in _collect_scope_ids(scope_metadata, "org_id", "org_ids"))
+        scopes.append(("global", None))
+        return await self.repo.find_active_capability_mappings(capability_names=names, scopes=scopes)
+
+    def _apply_mappings(
+        self, names: list[str], mappings: dict[str, dict[str, Any]], resolution_intent: str
+    ) -> CapabilityResolutionResult:
+        """Merge effects and emit warnings in authored order, regardless of row order."""
         resolved_capabilities: list[str] = []
         unresolved_capabilities: list[str] = []
         resolved_policy_document: dict[str, Any] = {}
@@ -133,11 +165,8 @@ class McpHubCapabilityResolutionService:
         supported_environment_requirements: list[str] = []
         unsupported_environment_requirements: list[str] = []
 
-        for capability_name in _unique(_as_str_list(capability_names)):
-            mapping = await self._find_best_mapping(
-                capability_name=capability_name,
-                metadata=metadata_map,
-            )
+        for capability_name in names:
+            mapping = mappings.get(capability_name)
             if mapping is None:
                 unresolved_capabilities.append(capability_name)
                 if str(resolution_intent or "").strip().lower() == "deny":
@@ -187,37 +216,6 @@ class McpHubCapabilityResolutionService:
             warnings=warnings,
             supported_environment_requirements=supported_environment_requirements,
             unsupported_environment_requirements=unsupported_environment_requirements,
-        )
-
-    async def _find_best_mapping(
-        self,
-        *,
-        capability_name: str,
-        metadata: dict[str, Any],
-    ) -> dict[str, Any] | None:
-        """Return the first active mapping found in team, org, then global scope order."""
-        for team_id in _collect_scope_ids(metadata, "team_id", "team_ids"):
-            mapping = await self.repo.find_active_capability_mapping(
-                owner_scope_type="team",
-                owner_scope_id=team_id,
-                capability_name=capability_name,
-            )
-            if mapping is not None:
-                return mapping
-
-        for org_id in _collect_scope_ids(metadata, "org_id", "org_ids"):
-            mapping = await self.repo.find_active_capability_mapping(
-                owner_scope_type="org",
-                owner_scope_id=org_id,
-                capability_name=capability_name,
-            )
-            if mapping is not None:
-                return mapping
-
-        return await self.repo.find_active_capability_mapping(
-            owner_scope_type="global",
-            owner_scope_id=None,
-            capability_name=capability_name,
         )
 
     @staticmethod

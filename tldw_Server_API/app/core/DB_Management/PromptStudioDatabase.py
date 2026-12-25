@@ -10,7 +10,7 @@ import sqlite3
 import threading
 from collections.abc import Callable, Iterable, Iterator
 from configparser import ConfigParser
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional, Union
@@ -97,7 +97,7 @@ def _read_prompt_studio_migrations(filenames: Iterable[str]) -> dict[str, str]:
         try:
             scripts[filename] = path.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as exc:
-            raise SchemaError(f"Cannot read required Prompt Studio migration {path}: {exc}") from exc  # noqa: TRY003
+            raise SchemaError(f"Cannot read required Prompt Studio migration {path}: {exc}") from exc
     return scripts
 
 
@@ -426,6 +426,10 @@ class BackendPromptStudioDatabaseBase:
         self.db_path = Path(db_path) if not isinstance(db_path, Path) else db_path
         self.db_path_str = str(self.db_path)
         self._local = threading.local()
+        # Keep the thread object, not its recyclable numeric ID. A worker can
+        # exit before the request that borrowed its reader has finished.
+        self._reader_lock = threading.Lock()
+        self._readers: dict[threading.Thread, PromptStudioBackendConnectionWrapper] = {}
         self._write_lock = threading.RLock()
         self._sync_log_available: Optional[bool] = None
 
@@ -483,9 +487,15 @@ class BackendPromptStudioDatabaseBase:
             logger.warning("Error returning backend connection to pool: {}", exc)
 
     def _get_thread_connection(self) -> PromptStudioBackendConnectionWrapper:
-        wrapper: Optional[PromptStudioBackendConnectionWrapper] = getattr(self._local, 'conn', None)
-        if wrapper is not None and not wrapper.closed:
-            return wrapper
+        thread = threading.current_thread()
+        with self._reader_lock:
+            wrapper = self._readers.get(thread)
+            if wrapper is not None and not wrapper.closed:
+                return wrapper
+            if wrapper is not None:
+                del self._readers[thread]
+        if wrapper is not None:
+            self._release_connection(wrapper, discard=True)
 
         raw_conn = self._open_new_connection()
         # Apply per-tenant session guard for PostgreSQL (RLS via current_setting('app.current_user_id'))
@@ -496,7 +506,8 @@ class BackendPromptStudioDatabaseBase:
                 self.backend.get_pool().return_connection(raw_conn)
             raise
         wrapper = PromptStudioBackendConnectionWrapper(self, raw_conn)
-        self._local.conn = wrapper
+        with self._reader_lock:
+            self._readers[thread] = wrapper
         logger.debug(
             'Acquired Prompt Studio backend connection ({}) for thread {}',
             self.backend_type.value,
@@ -508,10 +519,28 @@ class BackendPromptStudioDatabaseBase:
         return self._get_thread_connection()
 
     def close_connection(self) -> None:
-        wrapper: Optional[PromptStudioBackendConnectionWrapper] = getattr(self._local, 'conn', None)
-        if wrapper is None:
-            return
+        """Return only the calling thread's reader."""
+        with self._reader_lock:
+            wrapper = self._readers.pop(threading.current_thread(), None)
+        if wrapper is not None:
+            self._return_reader(wrapper)
 
+    def detach_readers(self, thread: threading.Thread | None = None) -> Callable[[], None]:
+        """Detach idle readers now and return them to the pool outside lease locks."""
+        cleanup = ExitStack()
+        with self._reader_lock:
+            if thread is None:
+                for wrapper in self._readers.values():
+                    cleanup.callback(self._return_reader, wrapper)
+                self._readers.clear()
+            else:
+                reader = self._readers.pop(thread, None)
+                if reader is not None:
+                    cleanup.callback(self._return_reader, reader)
+        return cleanup.close
+
+    def _return_reader(self, wrapper: PromptStudioBackendConnectionWrapper) -> None:
+        """Reset a detached reader before returning it to its shared pool."""
         discard = False
         try:
             # Cached backend connections execute reads as external connections,
@@ -529,12 +558,8 @@ class BackendPromptStudioDatabaseBase:
                         type(exc).__name__,
                     )
         finally:
-            try:
-                # A rollback failure makes the checkout unsafe to reuse. The
-                # pool still owns disposal/bookkeeping for that connection.
-                self._release_connection(wrapper, discard=discard)
-            finally:
-                self._local.conn = None
+            # The pool owns disposal/bookkeeping even when rollback fails.
+            self._release_connection(wrapper, discard=discard)
 
     def close(self) -> None:
         self.close_connection()
@@ -546,7 +571,7 @@ class BackendPromptStudioDatabaseBase:
         return writers.get(_current_write_task()) if writers else None
 
     @contextmanager
-    def transaction(self) -> Iterable[PromptStudioBackendConnectionWrapper]:
+    def transaction(self) -> Iterator[PromptStudioBackendConnectionWrapper]:
         owner = self._active_write_connection
         if owner is not None:
             with _nested_transaction(owner) as conn:
@@ -782,7 +807,7 @@ class _BackendPromptStudioDatabase(PromptStudioSessionOps, BackendPromptStudioDa
                     connection=conn,
                 )
             except BackendDatabaseError as exc:
-                raise SchemaError(f"Failed to ensure Prompt Studio job and optimization columns: {exc}") from exc  # noqa: TRY003
+                raise SchemaError(f"Failed to ensure Prompt Studio job and optimization columns: {exc}") from exc
         self._ensure_postgres_fts()
 
     def _ensure_extensions(self, conn) -> None:
@@ -1039,7 +1064,7 @@ class _SQLitePromptStudioDatabase(PromptStudioSessionOps, PromptsDatabase):
             and hasattr(self._local, "write_task")
             and self._local.write_task is not _current_write_task()
         ):
-            raise ConflictError("Another operation owns this SQLite write transaction")  # noqa: TRY003
+            raise ConflictError("Another operation owns this SQLite write transaction")
         return conn
 
     @property
@@ -1048,7 +1073,7 @@ class _SQLitePromptStudioDatabase(PromptStudioSessionOps, PromptsDatabase):
         return conn if conn.in_transaction else None
 
     @contextmanager
-    def transaction(self) -> Iterable[sqlite3.Connection]:
+    def transaction(self) -> Iterator[sqlite3.Connection]:
         owner = self._active_write_connection
         if owner is not None:
             with _nested_transaction(owner) as conn:
@@ -1251,7 +1276,7 @@ class _SQLitePromptStudioDatabase(PromptStudioSessionOps, PromptsDatabase):
                 try:
                     execute_sqlite_script(conn, sql)
                 except sqlite3.Error as exc:
-                    raise SchemaError(f"Migration {filename} failed: {exc}") from exc  # noqa: TRY003
+                    raise SchemaError(f"Migration {filename} failed: {exc}") from exc
 
     # --- Idempotency helpers (SQLite) ---
     ####################################################################################################################
@@ -1405,6 +1430,10 @@ class PromptStudioDatabase:
 
     def get_project(self, project_id: int, include_deleted: bool = False) -> Optional[dict[str, Any]]:
         return ProjectsRepository(self._impl).get(project_id, include_deleted)
+
+    def get_project_stats(self, project_id: int) -> dict[str, Any]:
+        """Read the project totals from a single database snapshot."""
+        return ProjectsRepository(self._impl).stats(project_id)
 
     def list_projects(
         self,
@@ -1722,6 +1751,10 @@ class PromptStudioDatabase:
     def get_test_run(self, run_id: int) -> Optional[dict[str, Any]]:
         """Read a saved execution snapshot with its original prompt version."""
         return TestRunsRepository(self._impl).get(run_id)
+
+    def get_report_runs(self, project_id: int, run_ids: list[int]) -> list[dict[str, Any]]:
+        """Read the stored runs referenced by an evaluation in this project."""
+        return TestRunsRepository(self._impl).for_report(project_id, run_ids)
 
     def list_test_runs(self, project_id: int, *, page: int = 1, per_page: int = 20) -> dict[str, Any]:
         """Read a bounded, stable project history page without executing tests."""
