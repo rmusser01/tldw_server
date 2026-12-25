@@ -8,6 +8,7 @@ Tables:
   - monitoring_watchlists
   - monitoring_watchlist_rules
   - topic_alerts
+  - monitoring_digest_items
 
 topic_alerts columns (key subset):
   - id INTEGER PRIMARY KEY AUTOINCREMENT
@@ -42,6 +43,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from loguru import logger
 from tldw_Server_API.app.core.DB_Management.db_path_utils import (
@@ -214,6 +216,23 @@ class TopicMonitoringDB:
                     )
                     """
                 )
+                conn.execute(
+                    """CREATE TABLE IF NOT EXISTS monitoring_digest_items (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        recipient TEXT NOT NULL,
+                        due_at INTEGER NOT NULL,
+                        payload TEXT NOT NULL,
+                        claim TEXT,
+                        lease_until REAL NOT NULL DEFAULT 0
+                    )"""
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_digest_recipient "
+                    "ON monitoring_digest_items(recipient, id)"
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_digest_due ON monitoring_digest_items(due_at)"
+                )
                 if self._watchlist_rules_pk_needs_migration(conn):
                     self._migrate_watchlist_rules_schema(conn)
                 conn.execute(
@@ -354,6 +373,83 @@ class TopicMonitoringDB:
             else:
                 conn.execute("BEGIN")
             yield conn
+
+    @staticmethod
+    def _trim_digest(conn: sqlite3.Connection, recipient: str, limit: int) -> None:
+        # Bound the waiting queue independently while a delivery is in flight.
+        conn.execute(
+            """DELETE FROM monitoring_digest_items WHERE id IN (
+                   SELECT id FROM monitoring_digest_items
+                   WHERE recipient = ? AND claim IS NULL ORDER BY id DESC LIMIT -1 OFFSET ?
+               )""",
+            (recipient, limit),
+        )
+
+    def enqueue_digest(self, recipient: str, payload: dict[str, Any], due_at: int, limit: int) -> None:
+        """Persist a sanitized notification and keep the newest waiting items."""
+        encoded = json.dumps(payload, ensure_ascii=False)
+        with self.watchlist_transaction() as conn:
+            conn.execute(
+                "INSERT INTO monitoring_digest_items(recipient, payload, due_at) VALUES (?, ?, ?)",
+                (recipient, encoded, due_at),
+            )
+            self._trim_digest(conn, recipient, limit)
+
+    def claim_digest(
+        self, *, recipient: str | None, start: str, now: float, due_only: bool
+    ) -> tuple[str, str, list[dict[str, Any]]] | None:
+        """Lease one recipient atomically, then release SQLite before doing sink I/O."""
+        cutoff = now if due_only else 2**63 - 1
+        with self.watchlist_transaction() as conn:
+            row = conn.execute(
+                """SELECT d.recipient, d.claim FROM monitoring_digest_items d
+                   WHERE d.recipient >= ? AND (? IS NULL OR d.recipient = ?) AND d.due_at <= ?
+                     AND NOT EXISTS (SELECT 1 FROM monitoring_digest_items busy
+                                     WHERE busy.recipient = d.recipient AND busy.lease_until > ?)
+                   ORDER BY d.recipient, d.claim IS NULL, d.id LIMIT 1""",
+                (start, recipient, recipient, cutoff, now),
+            ).fetchone()
+            if row is None:
+                return None
+            key = str(row["recipient"])
+            # Retry an abandoned batch separately. Absorbing new arrivals into
+            # each expired lease would grow the in-flight batch on every crash.
+            claim = uuid4().hex
+            conn.execute(
+                "UPDATE monitoring_digest_items SET claim = ?, lease_until = ? "
+                "WHERE recipient = ? AND due_at <= ? AND claim IS ?",
+                (claim, now + 300, key, cutoff, row["claim"]),
+            )
+            rows = conn.execute(
+                "SELECT payload FROM monitoring_digest_items WHERE recipient = ? AND claim = ? ORDER BY id",
+                (key, claim),
+            )
+            return key, claim, [json.loads(item["payload"]) for item in rows]
+
+    def finish_digest(self, recipient: str, claim: str, *, delivered: bool, limit: int) -> None:
+        """Acknowledge just this lease, preserving items queued during delivery."""
+        with self.watchlist_transaction() as conn:
+            if delivered:
+                conn.execute(
+                    "DELETE FROM monitoring_digest_items WHERE recipient = ? AND claim = ?",
+                    (recipient, claim),
+                )
+            else:
+                conn.execute(
+                    "UPDATE monitoring_digest_items SET claim = NULL, lease_until = 0 "
+                    "WHERE recipient = ? AND claim = ?",
+                    (recipient, claim),
+                )
+                self._trim_digest(conn, recipient, limit)
+
+    def digest_count(self, recipient: str | None = None) -> int:
+        """Count retained notifications including any outstanding delivery."""
+        with self.watchlist_transaction(write=False) as conn:
+            row = conn.execute(
+                "SELECT count(*) FROM monitoring_digest_items WHERE ? IS NULL OR recipient = ?",
+                (recipient, recipient),
+            ).fetchone()
+            return int(row[0])
 
     def list_watchlists(
         self,

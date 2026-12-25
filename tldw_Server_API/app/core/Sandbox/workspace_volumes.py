@@ -23,6 +23,7 @@ class WorkspaceVolumeBinding:
     state: str
     display_name: str | None = None
     reason_code: str | None = None
+    root_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -118,6 +119,7 @@ class SandboxWorkspaceVolumeService:
             state=volume.state.value,
             display_name=volume.display_name,
             reason_code=_reason_code(volume),
+            root_id=volume.root_id,
         )
 
     def resolve_workspace_volume_mount(

@@ -449,7 +449,7 @@ async def _verify_workspace_ownership(workspace_id: str, user: User) -> None:
         # In single-user mode, workspace validation may not be available
         from ....core.AuthNZ.settings import get_settings
 
-        if get_settings().auth_mode == "single_user":
+        if get_settings().AUTH_MODE == "single_user":
             logger.warning("Workspace ownership check skipped in single-user mode")
             return
         logger.error("Workspace ownership check failed")

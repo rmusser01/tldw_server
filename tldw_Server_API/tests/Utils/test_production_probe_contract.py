@@ -36,8 +36,23 @@ EXPECTED_CREDENTIAL_VOLUME = {
 }
 
 
+class _ComposeSafeLoader(yaml.SafeLoader):
+    """SafeLoader subclass that supports Docker Compose `!reset` override tags."""
+
+
+def _construct_compose_reset(loader: yaml.SafeLoader, node: yaml.Node) -> object:
+    if isinstance(node, yaml.SequenceNode):
+        return loader.construct_sequence(node)
+    if isinstance(node, yaml.MappingNode):
+        return loader.construct_mapping(node)
+    return loader.construct_scalar(node)
+
+
+_ComposeSafeLoader.add_constructor("!reset", _construct_compose_reset)
+
+
 def _yaml(path: Path) -> dict:
-    loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+    loaded = yaml.load(path.read_text(encoding="utf-8"), Loader=_ComposeSafeLoader)  # nosec B506
     assert isinstance(loaded, dict)
     return loaded
 

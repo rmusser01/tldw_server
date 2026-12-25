@@ -146,31 +146,46 @@ def test_create_session_invalid_repo(tmp_path: Path) -> None:
 # Environment sanitisation
 # ---------------------------------------------------------------------------
 
-def test_safe_env_strips_sensitive_vars() -> None:
-    """Sensitive env vars are stripped from child processes."""
-    fake_env = {
+def test_safe_env_inherits_only_platform_values() -> None:
+    """A new service variable must be private without updating the runner."""
+    platform = {
         "PATH": "/usr/bin",
-        "HOME": "/home/user",
-        "ANTHROPIC_API_KEY": "secret",
-        "AWS_ACCESS_KEY_ID": "AKIA...",
-        "HARMLESS_VAR": "hello",
+        "TMPDIR": "/worktree/temp",
+        "LANG": "C",
+        "LC_CTYPE": "C",
+        "LC_ALL": "C",
+        "TZ": "UTC",
     }
-    with mock.patch.dict(os.environ, fake_env, clear=True):
-        env = WorktreeRunner._safe_env()
-        assert "PATH" in env
-        assert "HARMLESS_VAR" in env
-        for sensitive in ("HOME", "ANTHROPIC_API_KEY", "AWS_ACCESS_KEY_ID"):
-            assert sensitive not in env
+    private = dict.fromkeys(
+        (
+            "HOME",
+            "ANTHROPIC_API_KEY",
+            "AWS_ACCESS_KEY_ID",
+            "JWT_SECRET_KEY",
+            "COHERE_API_KEY",
+            "NEW_SERVICE_SETTING",
+            "LC_PRIVATE",
+            "GIT_AUTHOR_EMAIL",
+        ),
+        "parent-only",
+    )
+    with mock.patch.dict(os.environ, {**platform, **private}, clear=True):
+        assert WorktreeRunner._safe_env() == platform
 
 
-def test_safe_env_strips_from_extra_too() -> None:
-    """Sensitive vars passed via extra_env are also stripped."""
-    with mock.patch.dict(os.environ, {"PATH": "/usr/bin"}, clear=True):
-        env = WorktreeRunner._safe_env(
-            extra_env={"OPENAI_API_KEY": "sk-...", "MY_VAR": "ok"},
-        )
-        assert "OPENAI_API_KEY" not in env
-        assert env["MY_VAR"] == "ok"
+def test_safe_env_accepts_explicit_run_values_except_protected_names() -> None:
+    """Only the values supplied by the run are eligible for extra keys."""
+    protected = ("OPENAI_API_KEY", "jwt_secret_key", "COHERE_API_KEY", "HOME")
+    extra = dict.fromkeys(protected, "ignored")
+    extra.update(MY_VAR="ok", LANG="C")
+    with mock.patch.dict(os.environ, {"PATH": "/bin", "LANG": "en_US.UTF-8"}, clear=True):
+        assert WorktreeRunner._safe_env(extra) == {"PATH": "/bin", "LANG": "C", "MY_VAR": "ok"}
+
+
+def test_safe_env_provides_path_for_git_bootstrap() -> None:
+    """A minimal server environment still supports Git and basic commands."""
+    with mock.patch.dict(os.environ, {}, clear=True):
+        assert WorktreeRunner._safe_env() == {"PATH": os.defpath}
 
 
 # ---------------------------------------------------------------------------

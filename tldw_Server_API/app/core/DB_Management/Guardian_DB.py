@@ -190,6 +190,7 @@ class SupervisedPolicy:
     metadata: dict[str, Any] | None = None
     created_at: str = ""
     updated_at: str = ""
+    guardian_user_id: str | None = None  # populated by the active relationship join
 
 
 @dataclass
@@ -264,6 +265,61 @@ class SelfMonitoringRule:
     deactivation_requested_at: str | None = None  # ISO timestamp of deactivation request
     created_at: str = ""
     updated_at: str = ""
+
+    def validate_protection(self, **changes: Any) -> None:
+        mode = changes.get("bypass_protection", self.bypass_protection)
+        if mode not in ("none", "cooldown", "confirmation", "partner_approval"):
+            raise ValueError("Invalid bypass protection")
+        if mode == "partner_approval":
+            partner = changes.get("bypass_partner_user_id", self.bypass_partner_user_id)
+            if not partner or partner != partner.strip() or partner == self.user_id:
+                raise ValueError("Choose another user as the designated partner")
+
+    def can_disable(self) -> bool:
+        """Check direct deactivation against the current request, never rule age."""
+        if not self.enabled or self.bypass_protection == "none":
+            return True
+        if self.bypass_protection != "cooldown":
+            return False
+        if self.cooldown_minutes <= 0:
+            return True
+        try:
+            if self.pending_deactivation_at:
+                deadline = datetime.fromisoformat(self.pending_deactivation_at)
+            elif self.deactivation_requested_at:
+                deadline = datetime.fromisoformat(self.deactivation_requested_at) + timedelta(
+                    minutes=self.cooldown_minutes
+                )
+            else:
+                return False
+            return datetime.now(timezone.utc) >= deadline
+        except (TypeError, ValueError, OverflowError):
+            return False
+
+    def check_lifecycle_change(self, updates: dict[str, Any] | None = None) -> None:
+        """Guard deletion or effective changes to activation, matching or protection."""
+        if updates is not None:
+            lifecycle = {
+                "enabled", "cooldown_minutes", "bypass_protection", "bypass_partner_user_id",
+                "patterns", "pattern_type", "except_patterns", "rule_type", "action", "phase",
+                "governance_policy_id", "min_context_length", "escalation_session_threshold",
+                "escalation_session_action", "escalation_window_days", "escalation_window_threshold",
+                "escalation_window_action", "notification_frequency", "display_mode",
+                "notification_channels", "webhook_url", "trusted_contact_email",
+                "crisis_resources_enabled",
+            }
+            if not any(getattr(self, key) != updates[key] for key in lifecycle.intersection(updates)):
+                return
+        if not self.can_disable():
+            raise ValueError("Complete the rule's deactivation process before changing or deleting it")
+        if updates is not None:
+            self.validate_protection(**updates)
+            # No stale consent may survive reactivation or a change of protection.
+            updates.update(
+                pending_deactivation_at=None,
+                deactivation_confirmation_token=None,
+                deactivation_requested_at=None,
+            )
 
 
 @dataclass
@@ -1232,7 +1288,7 @@ class GuardianDB:
             conn = self._connect()
             try:
                 rows = conn.execute(
-                    """SELECT sp.* FROM supervised_policies sp
+                    """SELECT sp.*, gr.guardian_user_id FROM supervised_policies sp
                        JOIN guardian_relationships gr ON sp.relationship_id = gr.id
                        WHERE gr.dependent_user_id = ?
                        AND gr.status = 'active'
@@ -1240,7 +1296,7 @@ class GuardianDB:
                        ORDER BY sp.created_at""",
                     (str(dependent_user_id),),
                 ).fetchall()
-                return [self._row_to_policy(r) for r in rows]
+                return [self._row_to_policy(r, guardian_user_id=r["guardian_user_id"]) for r in rows]
             finally:
                 conn.close()
 
@@ -1306,7 +1362,7 @@ class GuardianDB:
                 conn.close()
 
     @staticmethod
-    def _row_to_policy(row: sqlite3.Row) -> SupervisedPolicy:
+    def _row_to_policy(row: sqlite3.Row, *, guardian_user_id: str | None = None) -> SupervisedPolicy:
         meta = None
         raw_meta = row["metadata"]
         if raw_meta:
@@ -1321,6 +1377,7 @@ class GuardianDB:
         return SupervisedPolicy(
             id=row["id"],
             relationship_id=row["relationship_id"],
+            guardian_user_id=guardian_user_id,
             governance_policy_id=governance_policy_id,
             policy_type=row["policy_type"],
             category=row["category"],
@@ -1662,6 +1719,7 @@ class GuardianDB:
             created_at=now,
             updated_at=now,
         )
+        rule.validate_protection()
         with self._lock:
             conn = self._connect()
             try:
@@ -1744,9 +1802,44 @@ class GuardianDB:
             finally:
                 conn.close()
 
+    @contextmanager
+    def _rule_write(self, rule_id: str) -> Iterator[tuple[sqlite3.Connection, SelfMonitoringRule | None]]:
+        """Serialize decisions across request-local handles before reading state."""
+        with self._lock, closing(self._connect()) as conn, conn:
+            begin_immediate_if_needed(conn)
+            row = conn.execute("SELECT * FROM self_monitoring_rules WHERE id = ?", (rule_id,)).fetchone()
+            yield conn, self._row_to_self_monitoring_rule(row) if row else None
+
+    def consume_rule_deactivation(
+        self, rule_id: str, actor_id: str, token: str, *, partner: bool, owner_user_id: str | None = None,
+    ) -> str:
+        """Consume exactly the current pending confirmation and return its owner."""
+        with self._rule_write(rule_id) as (conn, rule):
+            if rule is None or (owner_user_id is not None and rule.user_id != owner_user_id):
+                raise ValueError("Rule not found")
+            mode = "partner_approval" if partner else "confirmation"
+            if rule.bypass_protection != mode or not rule.enabled or not rule.deactivation_requested_at:
+                raise ValueError("No pending deactivation request")
+            if partner:
+                if actor_id != rule.bypass_partner_user_id or actor_id == rule.user_id:
+                    raise ValueError("Not the designated partner")
+            elif actor_id != rule.user_id:
+                raise ValueError("Not your rule")
+            if not token or token != rule.deactivation_confirmation_token:
+                raise ValueError("Invalid confirmation token")
+            conn.execute(
+                """UPDATE self_monitoring_rules SET enabled = 0, pending_deactivation_at = NULL,
+                   deactivation_confirmation_token = NULL, deactivation_requested_at = NULL,
+                   updated_at = ? WHERE id = ?""",
+                (_utcnow_iso(), rule_id),
+            )
+            return rule.user_id
+
     def update_self_monitoring_rule(
         self,
         rule_id: str,
+        *,
+        expected_rule: SelfMonitoringRule | None = None,
         **kwargs: Any,
     ) -> bool:
         allowed_fields = {
@@ -1771,6 +1864,15 @@ class GuardianDB:
             raise ValueError(f"Invalid phase: {updates['phase']}")
         if "severity" in updates and updates["severity"] not in ("info", "warning", "critical"):
             raise ValueError(f"Invalid severity: {updates['severity']}")
+        with self._rule_write(rule_id) as (conn, rule):
+            if rule is None or (expected_rule is not None and rule != expected_rule):
+                return False
+            rule.check_lifecycle_change(updates)
+            return self._apply_rule_updates(conn, rule_id, updates)
+
+    @staticmethod
+    def _apply_rule_updates(conn: sqlite3.Connection, rule_id: str, updates: dict[str, Any]) -> bool:
+        """Write the allowlisted fields on the transaction that checked the rule."""
         now = _utcnow_iso()
         set_clauses = []
         params: list[Any] = []
@@ -1788,31 +1890,23 @@ class GuardianDB:
         params.append(now)
         params.append(rule_id)
         set_clause_sql = ", ".join(set_clauses)
-        with self._lock:
-            conn = self._connect()
-            try:
-                result = conn.execute(
-                    f"UPDATE self_monitoring_rules SET {set_clause_sql} WHERE id = ?",  # nosec B608
-                    params,
-                )
-                return (result.rowcount or 0) > 0
-            finally:
-                conn.close()
+        result = conn.execute(
+            f"UPDATE self_monitoring_rules SET {set_clause_sql} WHERE id = ?",  # nosec B608 -- allowlisted fields, bound values
+            params,
+        )
+        return (result.rowcount or 0) > 0
 
-    def delete_self_monitoring_rule(self, rule_id: str) -> bool:
-        with self._lock:
-            conn = self._connect()
-            try:
-                # Also clean up alerts and escalation state
-                conn.execute("DELETE FROM self_monitoring_alerts WHERE rule_id = ?", (rule_id,))
-                conn.execute("DELETE FROM escalation_state WHERE rule_id = ?", (rule_id,))
-                result = conn.execute(
-                    "DELETE FROM self_monitoring_rules WHERE id = ?",
-                    (rule_id,),
-                )
-                return (result.rowcount or 0) > 0
-            finally:
-                conn.close()
+    def delete_self_monitoring_rule(
+        self, rule_id: str, *, expected_rule: SelfMonitoringRule | None = None,
+    ) -> bool:
+        with self._rule_write(rule_id) as (conn, rule):
+            if rule is None or (expected_rule is not None and rule != expected_rule):
+                return False
+            rule.check_lifecycle_change()
+            conn.execute("DELETE FROM self_monitoring_alerts WHERE rule_id = ?", (rule_id,))
+            conn.execute("DELETE FROM escalation_state WHERE rule_id = ?", (rule_id,))
+            conn.execute("DELETE FROM self_monitoring_rules WHERE id = ?", (rule_id,))
+            return True
 
     @staticmethod
     def _row_to_self_monitoring_rule(row: sqlite3.Row) -> SelfMonitoringRule:
