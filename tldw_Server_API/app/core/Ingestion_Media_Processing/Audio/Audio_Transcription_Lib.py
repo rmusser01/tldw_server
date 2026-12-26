@@ -26,12 +26,12 @@ import os
 import queue
 import re
 import shutil
-import subprocess
+import subprocess  # nosec B404 - local FFmpeg and ffprobe only
 import tempfile
 import threading
 import time
+import wave
 from collections.abc import Sequence
-from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Optional, Union
@@ -566,15 +566,6 @@ def _default_transcript_cache_root() -> Path:
         return root
 
 
-def _sanitize_transcription_model_name(model_name: str) -> str:
-    """
-    Return a filesystem-safe transcription model identifier for cache files.
-    """
-    return "".join(
-        c if c.isalnum() or c in ("-", "_") else "_" for c in str(model_name)
-    )
-
-
 def _assert_no_symlink(path: Path, *, label: str) -> None:
     """
     Raise ValueError if the path or any existing parent is a symlink.
@@ -954,9 +945,11 @@ def prune_transcript_cache(
     Args:
         cache_dir: Directory containing transcript cache files.
         current_file: File that was just written; always preserved.
-        max_age_days: Delete files older than this many days (None disables).
-        max_total_mb: Delete oldest files until total size is under limit (None disables).
-        max_files_per_source: Keep only the newest N files per base source (None disables).
+        max_age_days: Delete files older than this many days.
+        max_total_mb: Delete oldest files until total size is under limit.
+        max_files_per_source: Keep only the newest N files per source across models.
+
+    None and nonpositive values disable each corresponding limit.
     """
     if DISABLE_TRANSCRIPT_CACHE_PRUNING:
         global _PRUNE_DISABLED_LOGGED
@@ -972,69 +965,157 @@ def prune_transcript_cache(
     except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS:
         return
 
-    files = sorted(
-        cache_dir.glob("*-whisper_model-*.segments*.json"),
-        key=lambda p: p.stat().st_mtime if p.exists() else 0,
-        reverse=True,
-    )
-    if current_file:
-        files = [f for f in files if f.exists()]
-
-    now = datetime.now().timestamp()
-
-    def _unlink(path: Path):
+    # Only known transcript artifacts participate. Older names lack a
+    # verified input fingerprint, so they are eligible for eviction only.
+    entries = []
+    for path in cache_dir.glob("*.json"):
+        match = _TRANSCRIPT_ARTIFACT.fullmatch(path.name)
+        if not match or path.is_symlink() or not path.is_file():
+            continue
         try:
-            path.unlink(missing_ok=True)  # type: ignore[arg-type]
-        except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS:
-            pass
+            stat = path.stat()
+        except FileNotFoundError:
+            continue
+        entries.append((path, match["source"], stat.st_mtime, stat.st_size))
 
-    # Age-based pruning
-    if max_age_days is not None and max_age_days >= 0:
-        cutoff = now - (max_age_days * 86400)
-        for f in list(files):
-            if f == current_file:
-                continue
-            try:
-                if f.stat().st_mtime < cutoff:
-                    _unlink(f)
-                    files.remove(f)
-            except FileNotFoundError:
-                files.remove(f)
+    def _unlink(path: Path) -> None:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as exc:
+            logging.debug(f"Could not evict cached transcript: {exc}")
 
-    # Per-source limit (group by base name before ".segments")
-    if max_files_per_source is not None and max_files_per_source > 0:
-        grouped: dict[str, list[Path]] = {}
-        for f in files:
-            key = f.name.split(".segments")[0]
-            grouped.setdefault(key, []).append(f)
-        for paths in grouped.values():
-            # paths already sorted newest→oldest
-            for old in paths[max_files_per_source:]:
-                if old == current_file:
-                    continue
-                _unlink(old)
-                files.remove(old)
+    # Reserve a slot for the current file even if its timestamp is older.
+    entries.sort(key=lambda item: (item[0] == current_file, item[2], item[0].name), reverse=True)
+    cutoff = time.time() - max_age_days * 86400 if max_age_days and max_age_days > 0 else None
+    counts: dict[str, int] = {}
+    retained = []
+    for path, source, modified, size in entries:
+        count = counts.get(source, 0)
+        expired = cutoff is not None and modified < cutoff
+        full = max_files_per_source is not None and max_files_per_source > 0 and count >= max_files_per_source
+        if path != current_file and (expired or full):
+            _unlink(path)
+            continue
+        counts[source] = count + 1
+        retained.append((path, size))
 
-    # Total size pruning
     if max_total_mb is not None and max_total_mb > 0:
-        def _file_size(path: Path) -> int:
-            try:
-                return path.stat().st_size
-            except FileNotFoundError:
-                return 0
+        total_bytes = sum(size for _, size in retained)
+        for path, size in reversed(retained):
+            if total_bytes <= max_total_mb * 1024 * 1024:
+                break
+            if path != current_file:
+                _unlink(path)
+                total_bytes -= size
 
-        # Re-sort oldest→newest for eviction
-        files_sorted_oldest = sorted(files, key=lambda p: p.stat().st_mtime if p.exists() else 0)
-        total_bytes = sum(_file_size(f) for f in files)
-        limit_bytes = max_total_mb * 1024 * 1024
-        idx = 0
-        while total_bytes > limit_bytes and idx < len(files_sorted_oldest):
-            victim = files_sorted_oldest[idx]
-            idx += 1
-            if victim == current_file:
-                continue
-            total_bytes -= _file_size(victim)
-            _unlink(victim)
+
+_TRANSCRIPT_ARTIFACT = re.compile(
+    r"(?P<source>.+)-(?:whisper|transcription)_model-.+"
+    r"\.(?:segments(?:_pretty|_old|_new|[0-9]+)?|diarized)\.json"
+)
+
+
+def _transcript_cache_path(
+    source: Path,
+    audio: Path,
+    *,
+    base_dir: Path | None,
+    model: str,
+    language: str | None,
+    vad: bool,
+    hotwords: Sequence[str] | str | None,
+    offset: int,
+    end_seconds: int | None,
+    diarization: dict[str, Any] | None,
+) -> Path | None:
+    """Bind reuse to the original source and effective input, independent of temporary names."""
+    if not PERSIST_TRANSCRIPTS_DEFAULT:
+        return None
+    try:
+        from .Audio_Custom_Vocabulary import initial_prompt_if_enabled, load_replacements
+        from .stt_provider_adapter import get_stt_provider_registry
+
+        source = source.resolve()
+        source_id = hashlib.sha256(os.fsencode(source)).hexdigest()
+        with source.open("rb") as stream:
+            content = hashlib.file_digest(stream, "sha256").hexdigest()
+        settings = {
+            "source": content,
+            "offset": float(offset),
+            "end": float(end_seconds) if end_seconds is not None else None,
+            "model": model,
+            "route": get_stt_provider_registry().resolve_provider_for_model(model or ""),
+            "language": language,
+            "vad": vad,
+            "hotwords": _normalize_hotwords(hotwords),
+            "diarization": diarization,
+            "device": processing_choice,
+            "compute": WHISPER_COMPUTE_TYPE_OVERRIDE,
+            "stt": {
+                key: value for key, value in get_stt_config().items()
+                if not key.endswith("_api_key") and "transcript_cache" not in key
+            },
+            "prompt": initial_prompt_if_enabled(),
+            "replacements": list(load_replacements().items()),
+        }
+        if audio != source:
+            with audio.open("rb") as stream:
+                settings["converted"] = hashlib.file_digest(stream, "sha256").hexdigest()
+        encoded = json.dumps(settings, sort_keys=True, separators=(",", ":")).encode()
+        digest = hashlib.sha256(encoded).hexdigest()
+        kind = "diarized" if diarization is not None else "segments"
+        cache_dir = _resolve_transcript_cache_dir(audio, base_dir=base_dir)
+        return cache_dir / f"stt-v2-{source_id}-transcription_model-{digest}.{kind}.json"
+    except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS as exc:
+        logging.debug(f"Skipping transcript cache for unverifiable input: {exc}")
+        return None
+
+
+def _load_cached_segments(path: Path | None, *, overwrite: bool) -> list[dict] | None:
+    """Treat missing, expired or malformed artifacts as cache misses."""
+    if path is None or overwrite or not path.is_file():
+        return None
+    try:
+        _assert_no_symlink(path, label="Transcript cache file")
+        if (
+            not DISABLE_TRANSCRIPT_CACHE_PRUNING
+            and CACHE_MAX_AGE_DAYS > 0
+            and path.stat().st_mtime < time.time() - CACHE_MAX_AGE_DAYS * 86400
+        ):
+            return None
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        segments = payload.get("segments") if isinstance(payload, dict) else None
+        if isinstance(segments, list) and segments and all(
+            isinstance(segment, dict) and isinstance(segment.get("Text"), str) for segment in segments
+        ):
+            return segments
+    except (OSError, ValueError) as exc:
+        logging.debug(f"Discarding unreadable transcript cache entry: {exc}")
+    return None
+
+
+def _save_cached_segments(path: Path | None, segments: list[dict]) -> None:
+    """Publish complete results atomically and protect this write during pruning."""
+    if path is None or not segments:
+        return
+    try:
+        _assert_no_symlink(path, label="Transcript cache file")
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, delete_on_close=False,
+        ) as output:
+            json.dump({"segments": segments}, output, ensure_ascii=False)
+            output.close()
+            os.replace(output.name, path)
+        prune_transcript_cache(
+            path.parent,
+            current_file=path,
+            max_age_days=CACHE_MAX_AGE_DAYS,
+            max_files_per_source=CACHE_MAX_FILES_PER_SOURCE,
+            max_total_mb=CACHE_MAX_TOTAL_MB,
+        )
+    except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS as exc:
+        logging.debug(f"Failed to persist transcript cache artifact: {exc}")
+
 
 #######################################################################################################################
 # Function Definitions
@@ -1085,11 +1166,8 @@ def perform_transcription(
     ):
     """
     Converts a video or audio file to WAV format, performs transcription,
-    and optionally attempts diarization (currently a placeholder).
-
-    The function handles file existence checks and error management throughout
-    the process. If diarization is requested, it's currently a non-functional
-    placeholder and will likely return with the audio path but no segments.
+    and optionally applies speaker diarization. Only verified, versioned
+    artifacts are reused when transcript persistence is enabled.
 
     Args:
         video_path: The file path to the video or audio file to be processed.
@@ -1101,8 +1179,6 @@ def perform_transcription(
         vad_use: A boolean indicating whether to use Voice Activity Detection
             (VAD) during transcription.
         diarize: A boolean indicating whether to perform speaker diarization.
-            (Note: Diarization functionality is currently a FIXME placeholder
-            and not fully implemented).
         overwrite: A boolean indicating whether to overwrite existing
             transcription files. If False and a relevant transcription file
             exists, it will be loaded.
@@ -1132,9 +1208,10 @@ def perform_transcription(
         - `(audio_file_path, segments_list)`: On successful conversion and transcription.
         - `(None, None)`: On critical failure (e.g., media conversion fails).
         - `(audio_file_path, None)`: If conversion succeeds but transcription fails,
-          or if diarization is attempted and fails (as it's a placeholder).
+          or produces no segments.
     """
-    audio_file_path = None  # Track generated WAV path even if conversion fails early
+    audio_file_path = None
+    owned_conversion: Path | None = None
     try:
         logging.info(f"Initiating transcription process for: {video_path}")
         base_dir_path = None
@@ -1165,7 +1242,9 @@ def perform_transcription(
                 video_path,
                 offset=offset,
                 end_time=end_seconds,
-                overwrite=overwrite,
+                # Refresh the transcript, not the immutable input to STT.
+                # Transformations always use a fresh request-owned file.
+                overwrite=False,
                 base_dir=base_dir_path,
                 cancel_check=cancel_check,
             )
@@ -1193,23 +1272,23 @@ def perform_transcription(
             audio_path_obj = safe_audio_path
             audio_file_path = str(safe_audio_path)
         _assert_no_symlink(audio_path_obj, label="Audio output path")
-        cache_dir = _resolve_transcript_cache_dir(audio_path_obj, base_dir=base_dir_path)
-        transcription_model_sanitized = _sanitize_transcription_model_name(transcription_model)
-        hotwords_suffix = _hotwords_cache_suffix(hotwords)
-        segments_json_path = (
-            cache_dir
-            / (
-                f"{audio_path_obj.stem}-transcription_model-"
-                f"{transcription_model_sanitized}{hotwords_suffix}.segments.json"
+        if audio_path_obj != Path(video_path).resolve():
+            owned_conversion = audio_path_obj
+        _check_cancel(cancel_check, label="post-conversion")
+
+        def cache_path(diarization: dict[str, Any] | None = None) -> Path | None:
+            return _transcript_cache_path(
+                Path(video_path),
+                audio_path_obj,
+                base_dir=base_dir_path,
+                model=transcription_model,
+                language=transcription_language,
+                vad=vad_use,
+                hotwords=hotwords,
+                offset=offset,
+                end_seconds=end_seconds,
+                diarization=diarization,
             )
-        )
-        diarized_json_path = (
-            cache_dir
-            / (
-                f"{audio_path_obj.stem}-transcription_model-"
-                f"{transcription_model_sanitized}{hotwords_suffix}.diarized.json"
-            )
-        )
 
         # --- Perform Diarization and Combination (if requested) ---
         if diarize:
@@ -1227,29 +1306,10 @@ def perform_transcription(
                 diarize = False  # Fall back to regular transcription
 
             else:
-                # Check if diarized file already exists
-                if os.path.exists(diarized_json_path) and not overwrite:
-                    _assert_no_symlink(diarized_json_path, label="Diarized transcript cache file")
-                    logging.info(f"Diarized file already exists (overwrite=False): {diarized_json_path}")
-                    try:
-                        with open(diarized_json_path, encoding='utf-8') as file:
-                            loaded_data = json.load(file)
-                        if isinstance(loaded_data, dict) and "segments" in loaded_data:
-                            segments = loaded_data["segments"]
-                        elif isinstance(loaded_data, list):
-                            segments = loaded_data
-                        else:
-                            raise ValueError("Diarized JSON structure is not valid")
-
-                        # Basic validation
-                        if isinstance(segments, list) and all(isinstance(s, dict) and 'Text' in s for s in segments):
-                            logging.debug("Loaded valid diarized segments from existing file.")
-                            return audio_file_path, segments
-                        else:
-                            logging.warning(f"Existing diarized file {diarized_json_path} has invalid format")
-                    except (json.JSONDecodeError, ValueError, TypeError, KeyError) as e:
-                        logging.warning(f"Failed to read/parse existing diarized file: {e}")
-                        # Continue to regenerate
+                diarized_json_path = cache_path(diarization_config)
+                cached = _load_cached_segments(diarized_json_path, overwrite=overwrite)
+                if cached is not None:
+                    return audio_file_path, cached
 
                 # Optional: NeMo multitalk diarization (coupled Parakeet ASR)
                 if backend == "nemo_multitalk":
@@ -1295,19 +1355,17 @@ def perform_transcription(
                             diarized_result = transcribe_with_nemo_multitalk(
                                 audio_file_path,
                                 diarization_config,
-                                output_path=str(diarized_json_path),
+                                output_path=None,
                             )
 
                             if isinstance(diarized_result, dict) and diarized_result.get("segments"):
                                 final_segments = diarized_result["segments"]
-                                _assert_no_symlink(diarized_json_path, label="Diarized transcript cache file")
-                                with open(diarized_json_path, 'w', encoding='utf-8') as f:
-                                    json.dump({'segments': final_segments}, f, ensure_ascii=False, indent=2)
-
-                                logging.info(f"NeMo multitalk diarization successful. Saved to {diarized_json_path}")
+                                _save_cached_segments(diarized_json_path, final_segments)
                                 return audio_file_path, final_segments
 
                             logging.warning("NeMo multitalk diarization returned no segments; falling back.")
+                        except TranscriptionCancelled:
+                            raise
                         except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS as exc:
                             logging.error(f"NeMo multitalk diarization failed: {exc}")
 
@@ -1348,17 +1406,16 @@ def perform_transcription(
                         if diarized_segments and 'segments' in diarized_segments:
                             final_segments = diarized_segments['segments']
 
-                            # Save diarized results
-                            _assert_no_symlink(diarized_json_path, label="Diarized transcript cache file")
-                            with open(diarized_json_path, 'w', encoding='utf-8') as f:
-                                json.dump({'segments': final_segments}, f, ensure_ascii=False, indent=2)
-
-                            logging.info(f"Diarization successful. Saved to {diarized_json_path}")
+                            # Do not save an embedding fallback as a successful NeMo result.
+                            if backend != "nemo_multitalk":
+                                _save_cached_segments(diarized_json_path, final_segments)
                             return audio_file_path, final_segments
                         else:
                             logging.warning("Diarization returned no segments")
                             return audio_file_path, transcription_segments
 
+                    except TranscriptionCancelled:
+                        raise
                     except DiarizationError as e:
                         logging.error(f"Diarization failed for {audio_file_path}: {e}")
                         logging.warning("Proceeding with transcription only due to diarization error.")
@@ -1376,29 +1433,10 @@ def perform_transcription(
         # 4. Handle Non-Diarized Path
         if not diarize:
             logging.info(f"Processing without diarization for {audio_file_path}")
-            # Check if non-diarized JSON exists
-            if os.path.exists(segments_json_path) and not overwrite:
-                _assert_no_symlink(segments_json_path, label="Transcript cache file")
-                logging.info(f"Segments file already exists (overwrite=False): {segments_json_path}")
-                try:
-                    with open(segments_json_path, encoding='utf-8') as file:
-                        loaded_data = json.load(file)
-                    # Handle potential structures: {'segments': [...]} or just [...]
-                    if isinstance(loaded_data, dict) and "segments" in loaded_data:
-                        segments = loaded_data["segments"]
-                    elif isinstance(loaded_data, list):
-                        segments = loaded_data
-                    else:
-                        raise ValueError("JSON structure is not a list or {'segments': list}")
-
-                    # Basic validation
-                    if isinstance(segments, list) and all(isinstance(s, dict) and 'Text' in s for s in segments):
-                        logging.debug("Loaded valid segments from existing file.")
-                        return audio_file_path, segments
-                    else:
-                        logging.warning(f"Existing segments file {segments_json_path} has invalid format, regenerating.")
-                except (json.JSONDecodeError, ValueError, TypeError, KeyError) as e:
-                    logging.warning(f"Failed to read/parse existing segments file {segments_json_path}: {e}. Regenerating.")
+            segments_json_path = cache_path()
+            cached = _load_cached_segments(segments_json_path, overwrite=overwrite)
+            if cached is not None:
+                return audio_file_path, cached
 
             # Generate new transcription (or overwrite existing)
             logging.info(f"Generating/Overwriting transcription for {audio_file_path}")
@@ -1416,19 +1454,14 @@ def perform_transcription(
                 logging.error(f"Transcription generation failed for {audio_file_path} (no segments)")
                 return audio_file_path, None  # Return path, None segments
 
-            # Persist a cache artifact keyed by model + hotwords to avoid
-            # cross-contaminating hotword-guided transcripts.
-            try:
-                _assert_no_symlink(segments_json_path, label="Transcript cache file")
-                with open(segments_json_path, "w", encoding="utf-8") as f:
-                    json.dump({"segments": segments}, f, ensure_ascii=False, indent=2)
-            except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS as cache_err:
-                logging.debug(f"Failed to persist transcript cache artifact: {cache_err}")
-
+            _save_cached_segments(segments_json_path, segments)
             logging.info(f"Successfully generated/loaded transcription for {audio_file_path}")
             return audio_file_path, segments
 
     except TranscriptionCancelled:
+        # The caller never receives the output path on cancellation.
+        if owned_conversion is not None:
+            _discard_conversion(owned_conversion)
         raise
     except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS as e:
         # Catch-all for unexpected errors during the process
@@ -1481,7 +1514,10 @@ def re_generate_transcription(
             whisper_model=whisper_model,
             selected_source_lang=selected_source_lang,  # Ensure language is passed
             vad_filter=vad_filter,
-            diarize=False,  # Explicitly false for non-diarized regeneration
+            diarize=False,
+            # Ingestion owns the versioned artifact. The converted path may
+            # be unique to this request and must not form a retention group.
+            persist_segments=False,
             base_dir=base_dir,
             cancel_check=cancel_check,
         )
@@ -1968,24 +2004,6 @@ def _normalize_hotwords(hotwords: Optional[Sequence[str] | str]) -> Optional[lis
     return out or None
 
 
-def _hotwords_cache_suffix(hotwords: Optional[Sequence[str] | str]) -> str:
-    """
-    Return a short, stable cache-key suffix derived from hotwords.
-
-    When hotwords are provided, caching must differentiate between different
-    hotword sets to avoid reusing an incompatible transcript.
-    """
-    hotwords_norm = _normalize_hotwords(hotwords)
-    if not hotwords_norm:
-        return ""
-    canonical = sorted({str(x).strip() for x in hotwords_norm if str(x).strip()})
-    if not canonical:
-        return ""
-    raw = json.dumps(canonical, ensure_ascii=True, separators=(",", ":"))
-    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
-    return f"-hotwords-{digest}"
-
-
 def run_stt_batch_via_registry(
     audio_file_path: str,
     transcription_model: str,
@@ -2002,7 +2020,7 @@ def run_stt_batch_via_registry(
 
     This helper centralizes provider/model resolution for ingestion-style flows.
     For Whisper-family models it delegates to `re_generate_transcription` to
-    preserve existing caching behaviour; for other providers it uses the
+    normalize errors. For other providers it uses the
     adapter-based `transcribe_batch` implementation.
 
     Hotwords are passed through to providers that support them (for example
@@ -2018,7 +2036,7 @@ def run_stt_batch_via_registry(
     hotwords_norm = _normalize_hotwords(hotwords)
 
     # Whisper-family models: reuse the canonical regeneration helper so that
-    # transcript cache files and error semantics remain unchanged.
+    # failures follow the same normalization as direct regeneration.
     if provider == "faster-whisper":
         _check_cancel(cancel_check, label="stt batch")
         _, segments = re_generate_transcription(
@@ -4265,17 +4283,6 @@ def speech_to_text(
 
     try:
         _check_cancel(cancel_check, label="speech-to-text")
-        out_file = prettified_out_file = None
-        cache_dir = None
-        if file_path is not None:
-            cache_dir = _resolve_transcript_cache_dir(
-                file_path,
-                base_dir=base_dir_resolved,
-            )
-            sanitized_whisper_model_name = sanitize_filename(whisper_model)
-            out_file = cache_dir / f"{file_path.stem}-whisper_model-{sanitized_whisper_model_name}.segments.json"
-            prettified_out_file = cache_dir / f"{file_path.stem}-whisper_model-{sanitized_whisper_model_name}.segments_pretty.json"
-
         options = {'beam_size': 5, 'best_of': 5, 'vad_filter': vad_filter}  # Simplified beam options
         if selected_source_lang:
             options["language"] = selected_source_lang
@@ -4371,9 +4378,12 @@ def speech_to_text(
         log_counter("speech_to_text_success", labels={"file_path": file_path_label, "model": whisper_model, "segments": len(segments)})
 
         # Persist transcription to disk for cache-aware callers (unless disabled)
-        _persist_allowed = (file_path is not None) and (PERSIST_TRANSCRIPTS_DEFAULT if persist_segments is None else persist_segments)
-        if _persist_allowed and out_file and prettified_out_file:
+        if file_path is not None and PERSIST_TRANSCRIPTS_DEFAULT and persist_segments is not False:
             try:
+                cache_dir = _resolve_transcript_cache_dir(file_path, base_dir=base_dir_resolved)
+                stem = f"{file_path.stem}-whisper_model-{sanitize_filename(whisper_model)}"
+                out_file = cache_dir / f"{stem}.segments.json"
+                prettified_out_file = cache_dir / f"{stem}.segments_pretty.json"
                 _assert_no_symlink(out_file, label="Transcript cache file")
                 payload = {"segments": segments}
                 with open(out_file, "w", encoding="utf-8") as f:
@@ -4386,7 +4396,7 @@ def speech_to_text(
                     logging.debug(f"Failed to write prettified transcription file: {prettify_err}")
 
                 prune_transcript_cache(
-                    cache_dir if cache_dir is not None else file_path.parent,
+                    cache_dir,
                     current_file=out_file,
                     max_age_days=cache_max_age_days if cache_max_age_days is not None else CACHE_MAX_AGE_DAYS,
                     max_total_mb=cache_max_total_mb if cache_max_total_mb is not None else CACHE_MAX_TOTAL_MB,
@@ -4609,7 +4619,7 @@ def validate_audio_file(file_path: str, *, base_dir: Optional[Path] = None) -> t
             ffprobe_cmd = str(candidate) if candidate.exists() else "ffprobe"
 
         # Use ffprobe to check for audio streams
-        result = subprocess.run(
+        result = subprocess.run(  # nosec B603 - ffprobe receives separate arguments without a shell
             [ffprobe_cmd, "-v", "error", "-select_streams", "a:0",
              "-show_entries", "stream=codec_name,channels,sample_rate",
              "-of", "json", str(path)],
@@ -4651,8 +4661,38 @@ def validate_audio_file(file_path: str, *, base_dir: Optional[Path] = None) -> t
         # conversion/transcription to attempt processing and surface any errors.
         return True, f"Validation warning: {str(e)}"
 
-#DEBUG
-#@profile
+
+def _discard_conversion(path: Path) -> None:
+    """Release a request-owned output without masking the original error."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        logging.warning(f"Could not remove incomplete audio conversion: {exc}")
+
+
+def _is_compatible_wav(source: Path) -> bool:
+    """Allow direct STT input only for a nonempty, mono 16 kHz signed PCM WAV."""
+    if source.suffix.lower() != ".wav":
+        return False
+    try:
+        with wave.open(str(source), "rb") as stream:
+            frames = stream.getnframes()
+            if (
+                stream.getcomptype() != "NONE"
+                or stream.getframerate() != 16000
+                or stream.getnchannels() != 1
+                or stream.getsampwidth() != 2
+                or frames == 0
+            ):
+                return False
+            # The header can claim more PCM than the file actually contains.
+            stream.setpos(frames - 1)
+            return len(stream.readframes(1)) == stream.getsampwidth()
+    except (wave.Error, EOFError, OSError):
+        # Let ffmpeg handle formats unsupported by the standard library.
+        return False
+
+
 @timeit
 def convert_to_wav(
     video_file_path: str,
@@ -4667,8 +4707,8 @@ def convert_to_wav(
 
     The output WAV file is 16kHz, mono, 16-bit PCM signed little-endian,
     which is suitable for many speech recognition systems, including Whisper.
-    The output file is saved in the same directory as the input file with
-    a ".wav" extension.
+    A compatible untrimmed source may be returned directly. Otherwise the
+    caller owns a unique WAV beside the source and is responsible for cleanup.
 
     Args:
         video_file_path: The path to the input video or audio file.
@@ -4676,9 +4716,8 @@ def convert_to_wav(
             file. ffmpeg's `-ss` parameter will be set to this value.
         end_time: Optional absolute end time in seconds. When provided, only the
             portion between `offset` and `end_time` is converted.
-        overwrite: If True, overwrite the output WAV file if it already
-            exists. If False and the file exists, the conversion is skipped,
-            and the path to the existing file is returned.
+        overwrite: If True, force a fresh conversion even for a compatible WAV.
+            Existing files are never overwritten.
         base_dir: Optional base directory used to validate local input/output
             paths. When provided, the input must resolve within this directory.
         cancel_check: Optional callable that returns True when conversion should
@@ -4714,47 +4753,19 @@ def convert_to_wav(
         raise ConversionError(str(exc)) from exc
     _check_cancel(cancel_check, label="conversion preflight")
 
-    # Output path in the same directory as input
-    out_path = input_path.with_suffix(".wav")
-
-    # Avoid in-place writes when input is already a .wav
-    # If input and output resolve to the same file and overwrite is False, skip conversion.
-    # If overwrite is True, choose a different output filename to prevent FFmpeg in-place editing.
-    try:
-        same_path = out_path.resolve() == input_path.resolve()
-    except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS:
-        same_path = str(out_path) == str(input_path)
-    if same_path:
-        if not overwrite:
-            logging.info(
-                f"Skipping conversion for WAV input (overwrite=False): {out_path}"
-            )
-            log_counter("convert_to_wav_skipped", labels={"file_path": video_file_path})
-            return str(out_path)
-        else:
-            # Select a new output filename in the same directory
-            alt_out_path = input_path.with_name(f"{input_path.stem}_16k_mono.wav")
-            out_path = alt_out_path
-
-    if out_path.exists():
-        try:
-            _assert_no_symlink(out_path, label="Audio output path")
-        except ValueError as exc:
-            raise ConversionError(str(exc)) from exc
-
-    if out_path.exists() and not overwrite:
-        logging.info(f"Skipping conversion as WAV file already exists and overwrite=False: {out_path}")
-        log_counter("convert_to_wav_skipped", labels={"file_path": video_file_path})
-        return str(out_path)
-
+    if not math.isfinite(offset) or offset < 0:
+        raise ConversionError("Offset must be a finite, nonnegative number of seconds.")
+    duration_seconds = None
     if end_time is not None:
-        if end_time <= offset:
+        if not math.isfinite(end_time) or end_time <= offset:
             raise ConversionError(
                 f"Invalid end time ({end_time}) provided; must be greater than offset ({offset})."
             )
         duration_seconds = end_time - offset
-    else:
-        duration_seconds = None
+
+    if not overwrite and offset == 0 and end_time is None and _is_compatible_wav(input_path):
+        log_counter("convert_to_wav_skipped", labels={"file_path": video_file_path})
+        return str(input_path)
 
     # Determine ffmpeg executable path (honors FFMPEG_PATH and project Bin/)
     try:
@@ -4771,7 +4782,7 @@ def convert_to_wav(
     global _FFMPEG_VERSION_CHECKED, _FFMPEG_CMD_FOR_VERSION
     try:
         if not _FFMPEG_VERSION_CHECKED or ffmpeg_cmd != _FFMPEG_CMD_FOR_VERSION:
-            subprocess.run(
+            subprocess.run(  # nosec B603 - fixed version probe on the resolved FFmpeg binary
                 [ffmpeg_cmd, "-version"],
                 check=True,
                 capture_output=True,
@@ -4809,7 +4820,7 @@ def convert_to_wav(
                     # Try to detect actual format using ffprobe
                     try:
                         ffprobe_cmd = ffmpeg_cmd.replace('ffmpeg', 'ffprobe') if 'ffmpeg' in ffmpeg_cmd else 'ffprobe'
-                        probe_result = subprocess.run(
+                        probe_result = subprocess.run(  # nosec B603 - fixed format probe with the input path as a separate argument
                             [ffprobe_cmd, "-v", "error", "-show_entries", "format=format_name",
                              "-of", "default=noprint_wrappers=1:nokey=1", str(input_path)],
                             capture_output=True,
@@ -4840,6 +4851,10 @@ def convert_to_wav(
                     raise ConversionError(f"Audio file '{input_path.name}' is corrupted or invalid: {validation_msg}")
             # For other issues, continue anyway as FFmpeg might still handle it
 
+    # A same-stem WAV can be an unrelated upload or a different clip. Reserve
+    # our own output only after preflight so concurrent requests cannot collide.
+    with tempfile.NamedTemporaryFile(dir=input_path.parent, prefix="stt-", suffix=".wav", delete=False) as output:
+        out_path = Path(output.name)
     logging.info(f"Starting conversion to WAV: '{input_path.name}' -> '{out_path.name}'")
 
     # Enhanced command with better detection parameters
@@ -4863,14 +4878,14 @@ def convert_to_wav(
 
     def _run_ffmpeg_command(cmd: list[str], *, label: str) -> subprocess.CompletedProcess:
         if cancel_check is None:
-            return subprocess.run(
+            return subprocess.run(  # nosec B603 - local conversion argument list built above, shell disabled
                 cmd,
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 check=False,
             )
-        proc = subprocess.Popen(
+        proc = subprocess.Popen(  # nosec B603 - same argument list with cancellable process ownership
             cmd,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
@@ -4900,6 +4915,7 @@ def convert_to_wav(
                 except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS as exc:
                     logging.debug(f"Failed to terminate ffmpeg process in {label}: {exc}")
 
+    converted = False
     try:
         _check_cancel(cancel_check, label="ffmpeg conversion")
         result = _run_ffmpeg_command(command, label="ffmpeg conversion")
@@ -4946,36 +4962,28 @@ def convert_to_wav(
             else:
                 # Both attempts failed, use original error for reporting
                 error_details = result.stderr or result.stdout or "No output captured"
-                # Clean up potentially corrupted output file
-                if out_path.exists():
-                    with contextlib.suppress(OSError):
-                        out_path.unlink()
                 raise ConversionError(f"FFmpeg conversion failed (code {result.returncode}) for '{input_path.name}'. Error: {error_details.strip()}")
-        else:
-            logging.info(f"Conversion to WAV completed successfully: {out_path}")
-            if result.stderr: # Log warnings even on success
-                logging.warning(f"FFmpeg potential warnings for '{input_path.name}': {result.stderr.strip()}")
-            log_counter("convert_to_wav_success", labels={"file_path": video_file_path})
-
+        # FFmpeg exits successfully with only a WAV header for a trim past EOF.
+        if not _is_compatible_wav(out_path):
+            raise ConversionError("FFmpeg produced an empty or invalid WAV file.")
+        logging.info(f"Conversion to WAV completed successfully: {out_path}")
+        if result.stderr:
+            logging.warning(f"FFmpeg potential warnings for '{input_path.name}': {result.stderr.strip()}")
+        log_counter("convert_to_wav_success", labels={"file_path": video_file_path})
+        converted = True
     except TranscriptionCancelled:
-         if out_path.exists():
-             with contextlib.suppress(OSError):
-                 out_path.unlink()
-         raise
+        raise
     except ConversionError:
-         # Re-raise ConversionError explicitly to ensure it's caught
-         log_counter("convert_to_wav_error", labels={"file_path": video_file_path, "error": "ffmpeg_failed"})
-         raise
+        log_counter("convert_to_wav_error", labels={"file_path": video_file_path, "error": "ffmpeg_failed"})
+        raise
     except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS as e:
-        # Catch other potential errors like permissions, etc.
         error_msg = f"Unexpected error during ffmpeg execution for '{input_path.name}': {e}"
         logging.error(error_msg, exc_info=True)
         log_counter("convert_to_wav_error", labels={"file_path": video_file_path, "error": str(e)})
-        # Clean up potentially corrupted output file
-        if out_path.exists():
-             with contextlib.suppress(OSError):
-                 out_path.unlink()
-        raise ConversionError(error_msg) from e # Wrap other errors in ConversionError
+        raise ConversionError(error_msg) from e
+    finally:
+        if not converted:
+            _discard_conversion(out_path)
 
     conversion_time = time.time() - start_time
     log_histogram("convert_to_wav_duration", conversion_time, labels={"file_path": video_file_path})
