@@ -397,6 +397,20 @@ def _grant_required_auth_runtime(owner, config):
         conn.execute(sql.SQL("GRANT USAGE,SELECT ON SEQUENCE public.resource_daily_ledger_id_seq TO {}").format(role))
 
 
+def test_initialize_alone_prepares_the_restricted_startup(migrated_runtime, pg_restricted_backend):
+    """The documented owner command must leave nothing for an owner server start to add."""
+    owner, runtime_dir, env, _ids = migrated_runtime
+    _grant_required_auth_runtime(owner, pg_restricted_backend.config)
+    guards = owner.execute(
+        "SELECT tgname FROM pg_trigger WHERE tgrelid = to_regclass('public.resource_daily_ledger') AND NOT tgisinternal"
+    ).rows
+    assert "evaluation_snapshot_guard" in {row["tgname"] for row in guards}
+    before = _snapshot(owner)
+    result = _run_runtime(runtime_dir, env, _STARTUP_SCRIPT)
+    assert result["complete"], result
+    assert _snapshot(owner) == before
+
+
 def test_migrated_authnz_startup_extras_serve_without_owner_authority(migrated_runtime, pg_restricted_backend):
     """Normal startup must admit a complete migrated schema without replaying owner DDL."""
     owner, runtime_dir, env, _ids = migrated_runtime

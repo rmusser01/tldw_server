@@ -554,7 +554,9 @@ class PostgreSQLBackend(DatabaseBackend):
             logger.bind(exception_type=type(exc).__name__).warning(
                 "Failed to configure PostgreSQL session scope settings"
             )
-            raise DatabaseError("PostgreSQL session scope could not be applied") from None
+            error = DatabaseError("PostgreSQL session scope could not be applied")
+            error.sqlstate = getattr(exc, "sqlstate", None)
+            raise error from None
 
     def _tx_depth(self, connection: Any) -> int:
         return self._managed_tx_depths.get(id(connection), 0)

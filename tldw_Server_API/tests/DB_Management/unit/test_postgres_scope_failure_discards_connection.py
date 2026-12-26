@@ -183,6 +183,26 @@ def test_chacha_failed_owner_binding_discards_checkout(failure):
     pool.get_connection.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "failure,transient", [(psycopg.errors.AdminShutdown, True), (psycopg.errors.InsufficientPrivilege, False)]
+)
+def test_scope_failure_keeps_only_the_error_code_for_retries(
+    wired: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, failure: type[psycopg.Error], transient: bool
+) -> None:
+    """Claims jobs retry after a database restart, so the code must survive the redaction."""
+    from tldw_Server_API.app.core.Claims_Extraction.claims_job_handlers import _is_transient_claims_storage_error
+
+    def fail(*_args: object) -> None:
+        raise failure("private driver text")
+
+    monkeypatch.setattr(_Cursor, "execute", fail)
+    with pytest.raises(DatabaseError, match="scope") as caught:
+        wired.pool.get_connection()
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__
+    assert "private driver text" not in str(caught.value)
+    assert _is_transient_claims_storage_error(caught.value) is transient
+
+
 @pytest.mark.parametrize("component", ["reset", "row_security", "gucs", "scope_context"])
 def test_scope_fault_never_rolls_back_and_retries_the_callers_work(
     wired: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, component: str

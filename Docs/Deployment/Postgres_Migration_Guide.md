@@ -25,7 +25,7 @@ engine conversion.
 `USER_DB_BASE_DIR` is defined in `tldw_Server_API.app.core.config` (defaults to `Databases/user_databases/` under the project root). Override via environment variable or `Config_Files/config.txt` as needed.
 Replace `<content-db>.db` with your configured per-user content DB filename in the examples below.
 
-### ChaChaNotes schema 98 with a separate runtime role
+### ChaChaNotes schema upgrade with a separate runtime role
 
 PostgreSQL schema 98 and SQLite schema 92 converge the Chat and dev workspace catalogs,
 including installations already on dev's Workspace tool revision schema. The upgrade retains

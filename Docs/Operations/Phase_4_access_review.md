@@ -30,7 +30,7 @@ The RLS guard went from 293 to 278 baseline names. They include the 252 follow-u
 ## Rollout and verification
 
 1. Back up both database families. Drain old workers and pause traffic before migration. Old code does not set the new credential scope.
-2. Run these four commands from the repository root with the deployment's real environment, using the PostgreSQL schema owner. The owner must be `NOSUPERUSER NOBYPASSRLS`, or the third command ends with an error. Run all four, and continue only when each one exits without an error.
+2. Run these four commands from the repository root with the deployment's real environment, but with the PostgreSQL schema owner as the login. `DATABASE_URL` carries the login for the first two commands, and the PostgreSQL content settings (`TLDW_CONTENT_PG_*`, `TLDW_PG_*` or `config.txt`) for the last two. The owner must be `NOSUPERUSER NOBYPASSRLS`, or the third command ends with an error. First confirm that the content settings select PostgreSQL, because with SQLite the last two commands succeed without touching the server. Run all four, and continue only when each one exits without an error and the first logs no warning about missing tables.
 
    ```bash
    # Accounts and provider credentials (accounts database)
@@ -44,8 +44,9 @@ The RLS guard went from 293 to 278 baseline names. They include the 252 follow-u
    ```
 
    - If accounts and content use separate databases, set `DATABASE_URL` to the content database for the second command only. That command does not read `TLDW_CONTENT_PG_*` or `config.txt`. With the accounts address it would change the accounts database and still report success.
-   - Grant the serving role its usual access to tables these commands create, for example `byok_validation_runs`, unless default privileges already do. The [migration guide](../Deployment/Postgres_Migration_Guide.md#chachanotes-schema-98-with-a-separate-runtime-role) lists the grants for chats.
-   - The task scheduler is not part of these commands. It creates and updates its tables each time it connects. If `SCHEDULER_DATABASE_URL` or `WORKFLOWS_SCHEDULER_DATABASE_URL` points to PostgreSQL, use a role that owns the scheduler tables. The restricted serving role is refused.
+   - Grant the serving role its usual access to tables these commands create, for example `byok_validation_runs`, unless default privileges already do. The [migration guide](../Deployment/Postgres_Migration_Guide.md#chachanotes-schema-upgrade-with-a-separate-runtime-role) lists the grants for chats.
+   - The schedulers are not part of these commands. They create and update their tables each time they connect, so the restricted serving role is refused. This also applies to workflow schedules when only `DATABASE_URL` is set and points to PostgreSQL. Use a separate role that owns nothing but a scheduler database (`WORKFLOWS_SCHEDULER_DATABASE_URL`, `SCHEDULER_DATABASE_URL`), keep workflow schedules in SQLite (`WORKFLOWS_SCHEDULER_SQLITE_PATH`), or turn them off (`WORKFLOWS_SCHEDULER_ENABLED=false`).
+   - Known limit: Watchlists and Evaluations also create their tables on first use and do not work with the restricted role while content is in PostgreSQL. TASK-18285 tracks this.
    - If you come from an older release, also follow the "Before upgrading" notes in the [changelog](../../CHANGELOG.md), for example the one for the Workflows database.
 
    Verify enabled and forced policies on the five provider and twelve content tables before resuming traffic. Review existing policy expressions and stop on unexpected policy definitions.

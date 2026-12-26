@@ -535,17 +535,22 @@ async def setup_database():
 
             from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
             from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import (
+                ensure_admin_monitoring_tables_pg,
                 ensure_admin_webhook_canonical_tables_pg,
                 ensure_api_keys_tables_pg,
                 ensure_authnz_core_tables_pg,
+                ensure_authnz_lockout_tables_pg,
+                ensure_authnz_token_blacklist_pg,
                 ensure_billing_tables_pg,
                 ensure_generated_files_table_pg,
                 ensure_notification_permissions_pg,
                 ensure_org_stt_settings_pg,
                 ensure_provider_credentials_pg,
+                ensure_resource_daily_ledger_pg,
                 ensure_sharing_tables_pg,
                 ensure_storage_quota_overrides_backfill_pg,
                 ensure_usage_tables_pg,
+                ensure_user_timestamp_timezones_pg,
                 ensure_virtual_key_counters_pg,
             )
 
@@ -554,6 +559,17 @@ async def setup_database():
             # Ensure core AuthNZ tables (audit_logs, sessions, registration_codes, RBAC, orgs/teams)
             if not await ensure_authnz_core_tables_pg(pool):
                 raise RuntimeError("Failed to ensure Postgres AuthNZ core tables")
+
+            # A restricted server only checks these at startup, so the owner must create them here.
+            for label, ensure in (
+                ("user timestamp time zones", ensure_user_timestamp_timezones_pg),
+                ("login lockout tables", ensure_authnz_lockout_tables_pg),
+                ("token blacklist", ensure_authnz_token_blacklist_pg),
+                ("resource daily ledger", ensure_resource_daily_ledger_pg),
+                ("admin monitoring tables", ensure_admin_monitoring_tables_pg),
+            ):
+                if not await ensure(pool):
+                    raise RuntimeError(f"Failed to ensure Postgres {label}")
 
             if not await ensure_org_stt_settings_pg(pool):
                 raise RuntimeError("Failed to ensure Postgres org STT settings")
