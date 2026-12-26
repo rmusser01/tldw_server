@@ -1,7 +1,7 @@
 ---
 id: TASK-17985
 title: Answer 503 when a request finds no PostgreSQL connection
-status: In Progress
+status: Done
 labels:
 - database
 - postgresql
@@ -39,19 +39,21 @@ Known limits: endpoints that catch the database error and answer 500 themselves 
 
 Stacked on PR 6031 (TASK-17920).
 Renumbered from TASK-17921, which PR 6038 also used.
+Verification: each behaviour test failed before its change (15, then 6 after the review). On the final code 787 focused tests pass and 4 fail; the 4, in test_acp_schedules.py, also fail on the base commit. The CI lint suite, commit hooks, Bandit and the ruff and mypy ratchets report nothing new. Not run: run_local_ci.py and the full test suite.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+A request that finds no PostgreSQL connection answers 503 database_unavailable, through one app-level handler and the shared database-error mapper. Admin rescans no longer report success in an outage, and a schedule saved just before the connection is lost is reported as created.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
