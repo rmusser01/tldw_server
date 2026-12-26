@@ -2559,6 +2559,10 @@ class SyncDatabase:
             from .notes_purge_registration import ensure_schema as ensure_notes_purge_schema
 
             ensure_notes_purge_schema(self, conn)
+            if self.backend_type == BackendType.POSTGRESQL:
+                from .backends.pg_rls_policies import ensure_sync_notes_purge_rls
+
+                ensure_sync_notes_purge_rls(self.backend, connection=conn)
             self._ensure_background_sync_tables(connection=conn)
             self._ensure_envelope_m1_columns(connection=conn)
             self._ensure_sync_object_state_table(connection=conn)

@@ -5,7 +5,8 @@ from __future__ import annotations
 import base64
 import json
 import sqlite3
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -20,12 +21,31 @@ from .notes_deletion_ledger import (
     LedgerUnavailable,
     NotesDeletionLedger,
 )
+from .scope_context import get_scope, scoped_context
 
 if TYPE_CHECKING:
     from .backends.base import DatabaseConfig
     from .Sync_DB import SyncDatabase
 
 publication_pins: ContextVar[dict | None] = ContextVar("notes_publication_pins", default=None)
+
+
+@contextmanager
+def sync_owner_rls_scope(owner_id: str | int | None) -> Iterator[None]:
+    """Install single-owner RLS scope for internal/CLI paths without overriding an active request scope.
+
+    When an authenticated request already established ``scope_context.user_id``, this helper is a
+    strict no-op so no caller can escalate across tenants under PostgreSQL forced RLS (ADR-351).
+    """
+    active = get_scope()
+    if active is not None and active.user_id is not None:
+        yield
+        return
+    if owner_id is None or not str(owner_id).strip():
+        yield
+        return
+    with scoped_context(user_id=owner_id):
+        yield
 
 
 def _pin_publication(row: dict, local: str | None, head: LedgerStamp) -> None:
@@ -365,13 +385,15 @@ def _existing_owner_rows(owner_id: str, config: DatabaseConfig) -> list[dict]:
     select = "SELECT * FROM sync_notes_deletion_home WHERE owner_id=?"
     if config.backend_type == BackendType.POSTGRESQL:
         backend = DatabaseBackendFactory.create_backend(config)
-        conn = backend.connect()
         try:
-            if not backend.table_exists("sync_notes_deletion_home", connection=conn):
-                return []
-            return backend.execute(select, (owner_id,), connection=conn).rows
+            with sync_owner_rls_scope(owner_id), backend.transaction() as conn:
+                if not backend.table_exists("sync_notes_deletion_home", connection=conn):
+                    return []
+                return backend.execute(select, (owner_id,), connection=conn).rows
         finally:
-            backend.disconnect(conn)
+            pool = getattr(backend, "get_pool", None)
+            if callable(pool):
+                pool().close_all()
     if not config.sqlite_path or config.sqlite_path == ":memory:":
         return []
     db_path = Path(config.sqlite_path).expanduser().resolve()
@@ -469,8 +491,9 @@ def _enroll_from_cli() -> None:
     try:
         if not sync_v2_storage_exists_for_user(args.owner_id):
             raise LedgerUnavailable("Existing Notes home was not found")
-        db = SyncDatabase(user_id=args.owner_id)
-        NotesDeletionHome(db).enroll(args.owner_id, args.dataset_id)
+        with sync_owner_rls_scope(args.owner_id):
+            db = SyncDatabase(user_id=args.owner_id)
+            NotesDeletionHome(db).enroll(args.owner_id, args.dataset_id)
     except (LedgerUnavailable, DatabaseError):
         parser.exit(1, "Enrollment refused. Verify the existing home, independent pin and empty ledger.\n")
 
