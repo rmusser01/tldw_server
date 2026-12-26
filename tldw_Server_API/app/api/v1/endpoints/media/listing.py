@@ -36,6 +36,7 @@ from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
 from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_DELETE
 from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.DB_Management.backends.base import ConnectionUnavailableError
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     count_trashed_media,
     list_trashed_media_ids,
@@ -502,7 +503,7 @@ async def list_media_endpoint(
             total_items=total_items, total_pages=total_pages, include_keywords=include_keywords,
             trash=False, include_media_types=include_media_types,
         )
-    except HTTPException:
+    except (HTTPException, ConnectionUnavailableError):
         raise
     except Exception as exc:
         logger.error("Error listing media")
@@ -585,7 +586,7 @@ async def list_media_trash_endpoint(
             total_items=total_items, total_pages=total_pages, include_keywords=include_keywords,
             trash=True,
         )
-    except HTTPException:
+    except (HTTPException, ConnectionUnavailableError):
         raise
     except Exception as exc:
         logger.error("Error listing trashed media")
@@ -659,6 +660,8 @@ async def empty_media_trash_endpoint(
             "failed_ids": failed_ids,
             "remaining_count": remaining_count,
         }
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except Exception as exc:
         logger.error("Error emptying media trash")
         raise HTTPException(
@@ -888,7 +891,7 @@ async def search_by_metadata(
             return {}
 
         return payload
-    except HTTPException:
+    except (HTTPException, ConnectionUnavailableError):
         raise
     except Exception as exc:
         logger.error("Metadata search error")
@@ -1029,7 +1032,7 @@ async def get_by_identifier(
             return {}
 
         return payload
-    except HTTPException:
+    except (HTTPException, ConnectionUnavailableError):
         raise
     except Exception as exc:
         logger.error("Identifier lookup error")
@@ -1215,7 +1218,7 @@ async def search_media_items(
             default_detail="A database error occurred during the search.",
             log_error=False,
         ) from exc
-    except HTTPException:
+    except (HTTPException, ConnectionUnavailableError):
         raise
     except Exception as exc:
         logger.error("Unexpected media search failure (error_type={})", exception_type_for_log(exc))

@@ -59,7 +59,7 @@ from tldw_Server_API.app.core.Audiobooks.tag_parser import (
     parse_tagged_text,
 )
 from tldw_Server_API.app.core.config import get_config_value
-from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
+from tldw_Server_API.app.core.DB_Management.backends.base import ConnectionUnavailableError, DatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Books.Book_Processing_Lib import (
@@ -888,6 +888,8 @@ async def list_audiobook_projects(
     try:
         rows = collections_db.list_audiobook_projects(limit=limit, offset=offset)
         total = collections_db.count_audiobook_projects()
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except Exception as exc:
         logger.exception("Failed to list audiobook projects")
         raise HTTPException(status_code=500, detail="audiobook_project_list_failed") from exc
@@ -920,6 +922,8 @@ async def get_audiobook_project(
         row = _resolve_project_row(collections_db, project_ref)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="audiobook_project_not_found") from exc
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except Exception as exc:
         logger.exception("Failed to fetch audiobook project")
         raise HTTPException(status_code=500, detail="audiobook_project_fetch_failed") from exc
@@ -948,6 +952,8 @@ async def list_audiobook_project_chapters(
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="audiobook_project_not_found") from exc
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except Exception as exc:
         logger.exception("Failed to list audiobook chapters")
         raise HTTPException(status_code=500, detail="audiobook_chapters_list_failed") from exc
@@ -1005,6 +1011,8 @@ async def list_audiobook_project_artifacts(
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="audiobook_project_not_found") from exc
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except Exception as exc:
         logger.exception("Failed to list audiobook artifacts")
         raise HTTPException(status_code=500, detail="audiobook_artifacts_list_failed") from exc
@@ -1061,6 +1069,8 @@ async def create_voice_profile(
             default_speed=request.default_speed,
             chapter_overrides_json=overrides_json,
         )
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except Exception as exc:
         logger.exception("Failed to create audiobook voice profile")
         raise HTTPException(status_code=500, detail="voice_profile_create_failed") from exc
@@ -1088,6 +1098,8 @@ async def list_voice_profiles(
     try:
         rows = collections_db.list_voice_profiles(limit=limit, offset=offset)
         total = collections_db.count_voice_profiles()
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except Exception as exc:
         logger.exception("Failed to list audiobook voice profiles")
         raise HTTPException(status_code=500, detail="voice_profile_list_failed") from exc
@@ -1136,6 +1148,8 @@ async def delete_voice_profile(
         collections_db.delete_voice_profile(profile_id)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="voice_profile_not_found") from exc
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except Exception as exc:
         logger.exception("Failed to delete audiobook voice profile")
         raise HTTPException(status_code=500, detail="voice_profile_delete_failed") from exc
@@ -1236,6 +1250,8 @@ async def export_subtitles(
         if cached_row is not None and content is None:
             try:
                 collections_db.delete_output_artifact(cached_row.id, hard=True)
+            except ConnectionUnavailableError:
+                raise  # the app answers 503
             except (DatabaseError, *_AUDIOBOOKS_DB_OPERATION_EXCEPTIONS) as exc:
                 logger.warning("audiobook subtitles: failed to prune missing cache output")
                 raise HTTPException(status_code=500, detail="subtitle_publication_failed") from exc
@@ -1292,6 +1308,8 @@ async def export_subtitles(
         if not exc.retryable:
             raise HTTPException(status_code=413, detail=str(exc)) from exc
         raise HTTPException(status_code=500, detail="subtitle_publication_failed") from exc
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except (DatabaseError, *_AUDIOBOOKS_DB_OPERATION_EXCEPTIONS) as exc:
         logger.warning("audiobook subtitles: failed to publish subtitle")
         raise HTTPException(status_code=500, detail="subtitle_publication_failed") from exc

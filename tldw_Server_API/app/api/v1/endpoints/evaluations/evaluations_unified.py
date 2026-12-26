@@ -61,7 +61,7 @@ from tldw_Server_API.app.core.custom_openai_providers import (
     custom_openai_provider_number,
     custom_openai_section_name,
 )
-from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
+from tldw_Server_API.app.core.DB_Management.backends.base import ConnectionUnavailableError, DatabaseError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 
 # Import additional services
@@ -716,6 +716,8 @@ async def delete_embeddings_abtest(
             created_by=identity.created_by,
             delete_key=idempotency_key,
         )
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except (DatabaseError, sqlite3.Error, *_EVALS_NONCRITICAL_EXCEPTIONS) as exc:
         logger.warning("A/B test cleanup failed for {}: {}", test_id, type(exc).__name__)
         raise HTTPException(status_code=500, detail="Failed to delete A/B test") from exc

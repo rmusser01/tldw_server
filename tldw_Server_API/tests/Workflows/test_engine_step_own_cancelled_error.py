@@ -9,9 +9,9 @@ import contextlib
 import sqlite3
 from unittest.mock import MagicMock, patch
 
-import psycopg
 import pytest
 
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
 from tldw_Server_API.app.core.Workflows import engine as engine_module
 from tldw_Server_API.app.core.Workflows.adapters.control import flow
@@ -31,14 +31,7 @@ _PARALLEL_FAIL_FAST = {
 _PLAIN = {"id": "s", "type": "summarize", "config": {"n": 0}}
 
 
-class PoolTimeout(psycopg.OperationalError):
-    """psycopg_pool.PoolTimeout's shape: the PostgreSQL pool raises it unwrapped from getconn() when it is exhausted.
-
-    A stand-in that pins the shape (a psycopg.OperationalError subclass) rather than psycopg_pool's import path.
-    """
-
-
-_UNREADABLE_FLAG = [sqlite3.OperationalError("database is locked"), PoolTimeout("couldn't get a connection after 30.00 sec")]
+_UNREADABLE_FLAG = [sqlite3.OperationalError("database is locked"), DatabaseError("PostgreSQL checkout unavailable")]
 
 
 def _run(db: WorkflowsDatabase, engine: WorkflowEngine, entry: str, step: dict):
@@ -209,11 +202,11 @@ async def _cancel_the_run_task(db: WorkflowsDatabase, entry: str, read_once_the_
 
 @pytest.mark.parametrize("entry", _ENTRIES)
 async def test_a_cancelled_run_task_propagates_when_the_cancel_flag_cannot_be_read(tmp_path, entry) -> None:
-    """A real cancel during a pool outage: before the fix the flag read's PoolTimeout escaped instead (clean review I1)."""
+    """A real cancel during a pool outage: before the fix the flag read's error escaped instead (clean review I1)."""
     db = WorkflowsDatabase(str(tmp_path / "wf.db"))
 
     def pool_exhausted(_run_id):
-        raise PoolTimeout("couldn't get a connection after 30.00 sec")
+        raise DatabaseError("PostgreSQL checkout unavailable")
 
     left = await _cancel_the_run_task(db, entry, pool_exhausted)
 

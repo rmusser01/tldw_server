@@ -73,6 +73,7 @@ from tldw_Server_API.app.core.Data_Tables.publication import (
     recover_table_generation,
     reservation_for_job,
 )
+from tldw_Server_API.app.core.DB_Management.backends.base import ConnectionUnavailableError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError, InputError
 from tldw_Server_API.app.core.exceptions import (
@@ -554,6 +555,8 @@ async def generate_data_table(
             exc=exc,
             generation_job=generation_job,
         )
+        if isinstance(exc, ConnectionUnavailableError):
+            raise  # the app answers 503
         raise HTTPException(status_code=500, detail="Failed to submit data table job") from exc
 
 

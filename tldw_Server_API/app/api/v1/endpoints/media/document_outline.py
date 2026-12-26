@@ -14,6 +14,8 @@ from tldw_Server_API.app.api.v1.schemas.document_outline import (
     DocumentOutlineResponse,
     OutlineEntry,
 )
+from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http, no_connection_was_available
+from tldw_Server_API.app.core.DB_Management.backends.base import ConnectionUnavailableError
 from tldw_Server_API.app.core.Storage.storage_interface import StorageError
 from tldw_Server_API.app.services.media_pdf_original import MAX_PDF_FILE_SIZE as MAX_OUTLINE_FILE_SIZE
 from tldw_Server_API.app.services.media_pdf_original import (
@@ -149,6 +151,8 @@ async def get_document_outline(
     # 1. Verify media item exists
     try:
         media = db.get_media_status_by_id(media_id, include_deleted=False, include_trash=False)
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except Exception as e:
         logger.error("Database error fetching media item")
         raise HTTPException(
@@ -170,6 +174,8 @@ async def get_document_outline(
     try:
         pdf_file = await load_pdf_original(db, media_id, media)
     except OriginalLookupError as exc:
+        if no_connection_was_available(exc):
+            raise map_db_error_to_http(exc) from exc
         logger.error("Database error fetching original file for outline extraction")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

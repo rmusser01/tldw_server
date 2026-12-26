@@ -7,7 +7,7 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
-from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+from tldw_Server_API.app.core.DB_Management.media_db.errors import wrapper_type
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.keywords_repository import KeywordsRepository
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import (
     MEDIA_NONCRITICAL_EXCEPTIONS,
@@ -227,7 +227,7 @@ def search_by_safe_metadata(
         rows = [dict(r) for r in cur.fetchall()]
     except _MEDIA_NONCRITICAL_EXCEPTIONS as exc:
         logger.error(f"Metadata search failed: {exc}", exc_info=True)
-        raise DatabaseError(f"Failed metadata search: {exc}") from exc  # noqa: TRY003
+        raise wrapper_type(exc)(f"Failed metadata search: {exc}") from exc
     else:
         return rows, total
 

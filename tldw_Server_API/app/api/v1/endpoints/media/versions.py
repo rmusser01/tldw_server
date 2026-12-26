@@ -34,6 +34,7 @@ from tldw_Server_API.app.api.v1.schemas.media_response_models import (
 )
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
 from tldw_Server_API.app.api.v1.utils.media_analysis import media_source_sha256
+from tldw_Server_API.app.core.DB_Management.backends.base import ConnectionUnavailableError
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     get_active_document_version_uuid,
     get_document_version,
@@ -450,7 +451,7 @@ async def create_version(
             conflict_status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             conflict_detail="Database error occurred",
         ) from exc
-    except HTTPException:
+    except (HTTPException, ConnectionUnavailableError):
         raise
     except Exception as exc:  # pragma: no cover - defensive
         logger.error(
@@ -554,7 +555,7 @@ async def delete_version(
             exc,
             default_detail="Database error occurred",
         ) from exc
-    except HTTPException:
+    except (HTTPException, ConnectionUnavailableError):
         raise
     except Exception as exc:  # pragma: no cover - defensive
         logger.error(
@@ -679,7 +680,7 @@ async def rollback_version(
             exc,
             default_detail="Database error during rollback",
         ) from exc
-    except HTTPException:
+    except (HTTPException, ConnectionUnavailableError):
         raise
     except Exception as exc:  # pragma: no cover - defensive
         logger.error(
@@ -710,7 +711,7 @@ async def patch_metadata(
     """
     try:
         return _apply_version_metadata(db, media_id, body)
-    except HTTPException:
+    except (HTTPException, ConnectionUnavailableError):
         raise
     except Exception as exc:  # pragma: no cover - defensive
         logger.error(
@@ -740,7 +741,7 @@ async def put_version_metadata(
     """
     try:
         return _apply_version_metadata(db, media_id, body, version_number=version_number)
-    except HTTPException:
+    except (HTTPException, ConnectionUnavailableError):
         raise
     except Exception as exc:  # pragma: no cover - defensive
         logger.error(
@@ -770,7 +771,7 @@ async def create_or_update_version_advanced(
     """
     try:
         return _apply_version_metadata(db, media_id, body)
-    except HTTPException:
+    except (HTTPException, ConnectionUnavailableError):
         raise
     except Exception as exc:  # pragma: no cover - defensive
         logger.error(

@@ -29,7 +29,7 @@ from tldw_Server_API.app.api.v1.schemas.outputs_schemas import (
 )
 from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.Collections.output_files import OutputFileWriteError, reserved_output_file
-from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
+from tldw_Server_API.app.core.DB_Management.backends.base import ConnectionUnavailableError, DatabaseError
 from tldw_Server_API.app.core.exceptions import InvalidStoragePathError
 from tldw_Server_API.app.core.Utils.iso_datetime import utc_now_iso
 from tldw_Server_API.app.services.output_cleanup import purge_candidates
@@ -404,6 +404,8 @@ async def create_output(
                     run_id=payload.run_id,
                     media_item_id=None,
                 )
+            except ConnectionUnavailableError:
+                raise  # the app answers 503
             except (*_OUTPUTS_NONCRITICAL_EXCEPTIONS, DatabaseError) as exc:
                 logger.error("outputs row insert failed")
                 raise HTTPException(status_code=500, detail="db_insert_failed") from exc
@@ -520,7 +522,7 @@ async def create_output(
                 variant_of=base_row.id,
             )
 
-    except (HTTPException, asyncio.CancelledError):
+    except (HTTPException, asyncio.CancelledError, ConnectionUnavailableError):
         _cleanup_outputs()
         raise
     except OutputFileWriteError as exc:

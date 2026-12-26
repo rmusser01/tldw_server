@@ -26,6 +26,7 @@ from tldw_Server_API.app.api.v1.schemas.document_references import (
 )
 from tldw_Server_API.app.api.v1.utils.cache import cache_response
 from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
+from tldw_Server_API.app.core.DB_Management.backends.base import ConnectionUnavailableError
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     get_latest_transcription,
 )
@@ -1365,6 +1366,8 @@ async def get_document_references(
     # 1. Verify media item exists
     try:
         media = db.get_media_by_id(media_id, include_deleted=False, include_trash=False)
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except Exception as e:
         logger.error("Database error fetching media item")
         raise HTTPException(

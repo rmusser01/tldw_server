@@ -33,6 +33,7 @@ from tldw_Server_API.app.core.Collections.utils import (
     find_highlight_span,
     hash_text_sha256,
 )
+from tldw_Server_API.app.core.DB_Management.backends.base import ConnectionUnavailableError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, ContentItemRow
 from tldw_Server_API.app.core.Personalization.companion_activity import (
     record_reading_highlight_created,
@@ -121,6 +122,8 @@ async def create_highlight(
         )
     except KeyError:
         raise HTTPException(status_code=404, detail="content_item_not_found") from None
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except Exception as e:
         logger.error("create_highlight failed")
         raise HTTPException(status_code=500, detail="highlight_create_failed") from e
