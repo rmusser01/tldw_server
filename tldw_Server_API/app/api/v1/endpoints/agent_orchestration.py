@@ -19,18 +19,22 @@ from pydantic import BaseModel, Field, field_validator
 
 import tldw_Server_API.app.core.Agent_Orchestration.artifact_promotion as _artifact_promotion
 import tldw_Server_API.app.core.Agent_Orchestration.db_factory as _db_factory
+from tldw_Server_API.app.api.v1.API_Deps.acp_admission import admit_acp_sessions
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import TokenScopeGuard, User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
+from tldw_Server_API.app.core.Agent_Client_Protocol.session_capacity import SessionQuotaExceeded
 from tldw_Server_API.app.core.Agent_Orchestration.artifact_promotion import (
     ACPArtifactPromotionResult,
 )
 from tldw_Server_API.app.core.Agent_Orchestration.completion_signals import (
     CompletionSignalValidationError,
     ReviewDecisionValidationError,
+    TaskCompletionSignal,
+    TaskReviewDecision,
     validate_review_decision_signal,
     validate_task_completion_signal,
 )
-from tldw_Server_API.app.core.Agent_Orchestration.models import ACPWorkspace, AgentTask, TaskStatus
+from tldw_Server_API.app.core.Agent_Orchestration.models import ACPWorkspace, AgentRun, AgentTask, TaskStatus
 from tldw_Server_API.app.core.Agent_Orchestration.orchestration_service import (
     CycleDependencyError,
 )
@@ -46,6 +50,7 @@ from tldw_Server_API.app.core.DB_Management.Orchestration_DB import (
     OrchestrationDB,
     OrchestrationNotFoundError,
 )
+from tldw_Server_API.app.services.admin_acp_sessions_service import ACPSessionStore
 
 router = APIRouter(prefix="/agent-orchestration", tags=["agent-orchestration"])
 
@@ -88,9 +93,7 @@ async def _run_sync(fn: Any) -> Any:
     return await loop.run_in_executor(None, fn)
 
 
-async def _close_acp_session_safely(
-    client: Any, session_id: str | None, *, registered: bool = True,
-) -> None:
+async def _close_acp_session_safely(client: Any, session_id: str | None, *, registered: bool = True) -> None:
     """Best-effort cleanup for sessions created before orchestration failure."""
     if not session_id:
         return
@@ -1894,6 +1897,30 @@ async def dispatch_run(
         workspace_root=workspace.root_path if workspace else None,
     )
 
+    from tldw_Server_API.app.services.admin_acp_sessions_service import get_acp_session_store
+
+    # A reviewer needs its own live session while the primary remains available.
+    slots = 2 if task.reviewer_agent_type else 1
+    async with admit_acp_sessions(get_acp_session_store, _user_id_int(user), slots) as (store, token):
+        return await _dispatch_admitted(
+            db, task, payload, user, canonical_db, store, token, (project, workspace, effective_cwd),
+        )
+
+
+async def _dispatch_admitted(
+    db: OrchestrationDB,
+    task: AgentTask,
+    payload: RunDispatchRequest,
+    user: User,
+    canonical_db: CharactersRAGDB,
+    store: ACPSessionStore,
+    token: str,
+    resolved: tuple[Any, ACPWorkspace | None, str],
+) -> dict[str, Any]:
+    """Run the approved task and optional review under one capacity lease."""
+    task_id = task.id
+    project, workspace, effective_cwd = resolved
+
     # Gather workspace MCP servers for injection
     workspace_mcp_servers: list[dict[str, Any]] = []
     if workspace:
@@ -1924,17 +1951,6 @@ async def dispatch_run(
     previous = task
     try:
         from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import get_runner_client
-        from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import SessionQuotaExceeded
-        from tldw_Server_API.app.services.admin_acp_sessions_service import get_acp_session_store
-
-        # Quota check
-        store = await get_acp_session_store()
-        quota_error = await store.check_session_quota(_user_id_int(user))
-        if quota_error:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail=quota_error,
-            )
 
         admission = asyncio.create_task(
             _run_sync(lambda: db.begin_dispatch(task_id, agent_type=payload.agent_type, expected_task=previous))
@@ -1943,6 +1959,7 @@ async def dispatch_run(
         agent_type = run.agent_type
 
         client = await get_runner_client()
+        await store.require_pending_slot(_user_id_int(user), token)
         session_id = await client.create_session(
             effective_cwd,
             mcp_servers=mcp_servers_param,
@@ -1950,9 +1967,16 @@ async def dispatch_run(
             user_id=user.id,
             session_env=session_env_param,
         )
-        # Keep the run provisional until the active-session slot is granted.
+        try:
+            run = await _run_sync(lambda: db.update_run_session_id(run.id, session_id))
+        except (InvalidTransitionError, OrchestrationNotFoundError):
+            await _close_acp_session_safely(client, session_id, registered=False)
+            raise
+
+        # Register in session store
         try:
             await store.register_session(
+                reservation_id=token,
                 session_id=session_id,
                 user_id=_user_id_int(user),
                 agent_type=agent_type or "custom",
@@ -1966,6 +1990,7 @@ async def dispatch_run(
             raise
         except Exception:
             logger.warning("Failed to register orchestration ACP session")
+            raise RuntimeError("Session registration failed") from None
 
         try:
             run = await _run_sync(lambda: db.update_run_session_id(run.id, session_id))
@@ -2005,7 +2030,7 @@ async def dispatch_run(
         raise HTTPException(status_code=status_code, detail=detail) from exc
     except Exception as exc:
         logger.exception("Failed to create ACP session")
-        await _close_acp_session_safely(client, session_id)
+        await _close_acp_session_safely(client, session_id, registered=False)
         if run is not None:
             await _finish_failed_dispatch(db, user, run.id, session_id, SESSION_CREATE_FAILED)
         raise HTTPException(
@@ -2075,6 +2100,75 @@ async def dispatch_run(
         },
     )
     artifact_promotion_result: ACPArtifactPromotionResult | None = None
+    task, review_decision_for_promotion, review_run_for_promotion = await _finish_dispatch(
+        db=db, task=task, user=user, store=store, token=token, client=client, session_id=session_id,
+        effective_cwd=effective_cwd, mcp_servers_param=mcp_servers_param, session_env_param=session_env_param,
+        completion_signal=completion_signal,
+    )
+
+    if completion_signal.artifacts:
+        if not isinstance(canonical_db, CharactersRAGDB):
+            logger.warning(
+                "Skipping ACP artifact promotion for task {} because the workspace artifact DB is unavailable",
+                task_id,
+            )
+        else:
+            try:
+                artifact_promotion_result = await _run_sync(
+                    lambda: _artifact_promotion.promote_acp_completion_artifacts(
+                        canonical_db,
+                        task=task,
+                        project=project,
+                        workspace=workspace,
+                        run=run,
+                        completion_signal=completion_signal,
+                        final_status=task.status,
+                        review_decision=review_decision_for_promotion,
+                        review_run=review_run_for_promotion,
+                    )
+                )
+            except Exception:
+                logger.exception("ACP artifact promotion failed for task {}", task_id)
+                artifact_promotion_result = ACPArtifactPromotionResult(
+                    errors=[{"artifact_id": "all", "reason": "promotion_failed"}]
+                )
+            if any(
+                (
+                    artifact_promotion_result.created_artifact_ids,
+                    artifact_promotion_result.updated_artifact_ids,
+                    artifact_promotion_result.skipped,
+                    artifact_promotion_result.errors,
+                )
+            ):
+                _record_orchestration_audit_event(
+                    action="orchestration_artifact_promotion",
+                    user=user,
+                    task=task,
+                    session_id=session_id,
+                    run_id=run.id,
+                    metadata=artifact_promotion_result.to_dict(),
+                )
+
+    # Refetch task to get post-transition status
+    updated_task = await _run_sync(lambda: db.get_task(task_id))
+    return {
+        "task_id": task_id,
+        "run_id": run.id,
+        "session_id": session_id,
+        "status": updated_task.status.value if updated_task else "unknown",
+        "effective_cwd": effective_cwd,
+        "artifact_promotion": artifact_promotion_result.to_dict() if artifact_promotion_result else None,
+    }
+
+
+async def _finish_dispatch(
+    *, db: OrchestrationDB, task: AgentTask, user: User, store: ACPSessionStore,
+    token: str, client: Any, session_id: str, effective_cwd: str,
+    mcp_servers_param: list[dict[str, Any]] | None, session_env_param: dict[str, Any] | None,
+    completion_signal: TaskCompletionSignal,
+) -> tuple[AgentTask, TaskReviewDecision | None, AgentRun | None]:
+    """Use the reserved reviewer slot if requested, then finalize the task."""
+    task_id = task.id
     review_decision_for_promotion = None
     review_run_for_promotion = None
     if task.reviewer_agent_type:
@@ -2086,6 +2180,7 @@ async def dispatch_run(
         )
         try:
             review_run = await asyncio.shield(review_admission)
+            await store.require_pending_slot(_user_id_int(user), token)
             review_session_id = await client.create_session(
                 effective_cwd,
                 mcp_servers=mcp_servers_param,
@@ -2096,14 +2191,19 @@ async def dispatch_run(
             review_run = await _run_sync(lambda: db.update_run_session_id(review_run.id, review_session_id))
             try:
                 await store.register_session(
+                    reservation_id=token,
                     session_id=review_session_id,
                     user_id=_user_id_int(user),
                     agent_type=task.reviewer_agent_type,
                     name=f"orchestration-task-{task_id}-review",
                     cwd=effective_cwd,
                 )
-            except Exception:
-                logger.warning("Failed to register orchestration ACP review session")
+            except (Exception, asyncio.CancelledError) as exc:
+                await _close_acp_session_safely(client, review_session_id, registered=False)
+                review_session_id = None
+                if isinstance(exc, asyncio.CancelledError):
+                    raise
+                raise RuntimeError("Reviewer registration failed") from None
 
             _record_orchestration_audit_event(
                 action="orchestration_review_started",
@@ -2230,60 +2330,7 @@ async def dispatch_run(
             session_id=session_id,
             metadata={"reason_code": "no_reviewer"},
         )
-
-    if completion_signal.artifacts:
-        if not isinstance(canonical_db, CharactersRAGDB):
-            logger.warning(
-                "Skipping ACP artifact promotion for task {} because the workspace artifact DB is unavailable",
-                task_id,
-            )
-        else:
-            try:
-                artifact_promotion_result = await _run_sync(
-                    lambda: _artifact_promotion.promote_acp_completion_artifacts(
-                        canonical_db,
-                        task=task,
-                        project=project,
-                        workspace=workspace,
-                        run=run,
-                        completion_signal=completion_signal,
-                        final_status=task.status,
-                        review_decision=review_decision_for_promotion,
-                        review_run=review_run_for_promotion,
-                    )
-                )
-            except Exception:
-                logger.exception("ACP artifact promotion failed for task {}", task_id)
-                artifact_promotion_result = ACPArtifactPromotionResult(
-                    errors=[{"artifact_id": "all", "reason": "promotion_failed"}]
-                )
-            if any(
-                (
-                    artifact_promotion_result.created_artifact_ids,
-                    artifact_promotion_result.updated_artifact_ids,
-                    artifact_promotion_result.skipped,
-                    artifact_promotion_result.errors,
-                )
-            ):
-                _record_orchestration_audit_event(
-                    action="orchestration_artifact_promotion",
-                    user=user,
-                    task=task,
-                    session_id=session_id,
-                    run_id=run.id,
-                    metadata=artifact_promotion_result.to_dict(),
-                )
-
-    # Refetch task to get post-transition status
-    updated_task = await _run_sync(lambda: db.get_task(task_id))
-    return {
-        "task_id": task_id,
-        "run_id": run.id,
-        "session_id": session_id,
-        "status": updated_task.status.value if updated_task else "unknown",
-        "effective_cwd": effective_cwd,
-        "artifact_promotion": artifact_promotion_result.to_dict() if artifact_promotion_result else None,
-    }
+    return task, review_decision_for_promotion, review_run_for_promotion
 
 
 # ---------------------------------------------------------------------------
