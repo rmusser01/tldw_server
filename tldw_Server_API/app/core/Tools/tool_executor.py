@@ -114,7 +114,12 @@ class ToolExecutor:
             from tldw_Server_API.app.core.MCP_unified.protocol_types import InvalidParamsException
 
             try:
-                await self.server.protocol.validate_tool_call(tool_name, arguments or {}, ctx)
+                await self.server.protocol.validate_tool_call(
+                    tool_name,
+                    arguments or {},
+                    ctx,
+                    idempotency_key=idempotency_key,
+                )
             except InvalidParamsException as exc:
                 raise ToolArgumentsError("Invalid tool name or arguments") from exc
             except PermissionError as exc:

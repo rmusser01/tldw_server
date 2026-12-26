@@ -505,6 +505,7 @@ class ChaChaRuntimeManager:
                 ChaChaInitAbortedError(_CHACHA_SHUTDOWN_INIT_ERROR_DETAIL)
                 if completed.cancelled() else completed.exception()
             )
+            to_dispose: CharactersRAGDB | None = None
             with self._cache_lock:
                 if self._initializations.get(key) is outcome:
                     del self._initializations[key]
@@ -515,7 +516,9 @@ class ChaChaRuntimeManager:
                     outcome.set_result(completed.result() if error is None else error)
                 elif error is None:
                     # An intervening shutdown retired this generation, even if the key has since reopened.
-                    self._dispose(completed.result())
+                    to_dispose = completed.result()
+            if to_dispose is not None:
+                self._dispose(to_dispose)
             if duration / 1000 > self.watchdog_secs:
                 self._maybe_dump_traceback(f"ChaChaNotes init exceeded {self.watchdog_secs}s for user {user_id}")
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import stat
 import threading
 import weakref
@@ -76,12 +77,19 @@ def shared_scan(key: _Key, scan: Callable[..., None], force: bool) -> asyncio.Ta
         with _lock:
             if _pending.get(flight) is task:
                 del _pending[flight]
+        if not task.cancelled():
+            # Prevent "Task exception was never retrieved" if all waiters cancel.
+            task.exception()
 
     with _lock:
         task = _pending.get(flight)
         if task is None or task.done():
-            task = asyncio.create_task(asyncio.to_thread(scan, force=force))
+            # Isolate the shared scan from the first caller's ContextVars (e.g. ChaChaOperation).
+            task = asyncio.create_task(
+                asyncio.to_thread(scan, force=force),
+                context=contextvars.Context(),
+            )
             if len(_pending) < _CAPACITY:
                 _pending[flight] = task
-                task.add_done_callback(discard)
+            task.add_done_callback(discard)
         return task

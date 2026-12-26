@@ -2040,6 +2040,32 @@ class ToolExecutionSecurity:
                     tool_name=tool_name,
                     error_type=_safe_exception_family(exc),
                 )
+        has_module_permission = self._prepare_callback(
+            "has_module_permission",
+            self.has_module_permission,
+        )
+        has_tool_permission = self._prepare_callback(
+            "has_tool_permission",
+            self.has_tool_permission,
+        )
+        module_allowed: bool | None = None
+        prechecked_read_tool_allowed: bool | None = None
+        # On dry_run, enforce visibility and baseline (non-write) authorization BEFORE
+        # sanitizing arguments so unauthorized callers cannot probe tool existence via
+        # 422 vs 403, while allowing argument-dependent read calls (e.g. notes.tasks.list
+        # with reconcile_limit=0) to reach argument-aware write classification.
+        if dry_run:
+            module_allowed = await has_module_permission(context, module_id)
+            if not module_allowed or not within_effective_policy or tool_def is None:
+                raise PermissionError("Tool unavailable")
+            prechecked_read_tool_allowed = await has_tool_permission(
+                context,
+                tool_name,
+                is_write=False,
+            )
+            if not prechecked_read_tool_allowed:
+                raise PermissionError("Tool unavailable")
+
         tool_args = self.harden_and_sanitize_tool_arguments(module, tool_args, tool_name=tool_name)
         try:
             arguments_snapshot = self.build_canonical_snapshot(
@@ -2064,19 +2090,14 @@ class ToolExecutionSecurity:
             fallback_to_name_heuristic=True,
         )
 
-        has_module_permission = self._prepare_callback(
-            "has_module_permission",
-            self.has_module_permission,
-        )
-        has_tool_permission = self._prepare_callback(
-            "has_tool_permission",
-            self.has_tool_permission,
-        )
-        module_allowed = await has_module_permission(context, module_id)
-        tool_allowed = await has_tool_permission(context, tool_name, is_write=is_write)
+        if module_allowed is None:
+            module_allowed = await has_module_permission(context, module_id)
+        if prechecked_read_tool_allowed is not None and not is_write:
+            tool_allowed = prechecked_read_tool_allowed
+        else:
+            tool_allowed = await has_tool_permission(context, tool_name, is_write=is_write)
 
-        # REST dry runs must retain tools/list visibility and cannot request an override.
-        if dry_run and (not module_allowed or not within_effective_policy or tool_def is None):
+        if dry_run and not tool_allowed:
             raise PermissionError("Tool unavailable")
         if not module_allowed and not tool_allowed:
             raise PermissionError(f"Permission denied for module: {module_id}")
