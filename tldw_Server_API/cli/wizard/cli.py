@@ -739,8 +739,10 @@ def init(
         )
         if env_result.backup_path:
             actions.append({"backup": str(env_result.backup_path)})
-        gitignore_root = base if (install_dir is not None and setup_profile is None and env_file is None) else (
-            profile_utils.resolve_repo_root(base) or base
+        gitignore_root = (
+            base
+            if (install_dir is not None and setup_profile is None and env_file is None)
+            else (profile_utils.resolve_repo_root(base) or base)
         )
         files_utils.ensure_gitignore(gitignore_root / ".gitignore", entries=_ENV_GITIGNORE_ENTRIES)
 
