@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 
 import pytest
 
+from tldw_Server_API.app.core.DB_Management.backends.factory import reset_managed_sqlite_backends
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.email_benchmark_fixture import seed_email_benchmark_fixture
 
@@ -16,6 +17,7 @@ def database(tmp_path):
     db = MediaDatabase(db_path=str(tmp_path / "fixture.db"), client_id="42")
     yield db
     db.close_connection()
+    reset_managed_sqlite_backends(sqlite_targets=[db.db_path_str])
 
 
 def test_bulk_fixture_retains_legacy_native_metadata_and_search(database):
