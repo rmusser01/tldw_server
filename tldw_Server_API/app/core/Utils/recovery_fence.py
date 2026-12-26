@@ -24,8 +24,12 @@ from typing import ParamSpec, TypeVar
 
 from tldw_Server_API.app.core.config_sections.server import recovery_directory_env
 
-if os.name == "posix":
+try:
     import fcntl
+except ImportError:
+    _FLOCK_AVAILABLE = False
+else:
+    _FLOCK_AVAILABLE = hasattr(fcntl, "flock")
 
 
 class Refused(RuntimeError):
@@ -77,7 +81,7 @@ def _close_lock(fd: int) -> None:
 
 @contextmanager
 def _locked(root: Path, *, write: bool = False):
-    _check(os.name == "posix" and root.is_absolute())
+    _check(os.name == "posix" and _FLOCK_AVAILABLE and root.is_absolute())
     entered = False
     try:
         fd = _lock_fd(root, os.O_DIRECTORY | os.O_RDONLY)
@@ -165,6 +169,7 @@ class Controller:
 
     def initialize(self, slots: int) -> None:
         """Create a new closed control directory. Never reset an existing one."""
+        _check(_FLOCK_AVAILABLE)
         _check(os.name == "posix" and self.root.is_absolute() and type(slots) is int and 0 < slots <= _MAX_SLOTS)
         self.root.mkdir(mode=0o750)
         with _locked(self.root, write=True) as fd:
