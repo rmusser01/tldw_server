@@ -3,7 +3,13 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from pydantic import TypeAdapter
 
-from tldw_Server_API.app.core.Utils.iso_datetime import UtcDatetime, parse_iso_utc, utc_iso_sort_key, utc_now_iso
+from tldw_Server_API.app.core.Utils.iso_datetime import (
+    UtcDatetime,
+    distinct_instant,
+    parse_iso_utc,
+    utc_iso_sort_key,
+    utc_now_iso,
+)
 
 _EXPECTED = datetime(2024, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
 
@@ -109,3 +115,14 @@ def test_api_key_audit_entries_carry_their_zone():
     entry = APIKeyAuditEntry(id=1, api_key_id=2, action="created", created_at="2026-11-29 08:02:58")
     assert '"created_at":"2026-11-29T08:02:58Z"' in entry.model_dump_json()
     assert APIKeyAuditEntry(id=1, api_key_id=2, action="created").created_at is None
+
+
+def test_distinct_instants_follow_the_clock_but_never_repeat():
+    """A clock that stands still or steps back a little still moves on; one set back is followed as is."""
+    start = datetime(2100, 1, 1, tzinfo=timezone.utc)
+    tick = timedelta(microseconds=1)
+    assert distinct_instant(start) == start
+    assert distinct_instant(start) == start + tick
+    assert distinct_instant(start - timedelta(seconds=0.5)) == start + 2 * tick
+    assert distinct_instant(start - timedelta(seconds=5)) == start - timedelta(seconds=5)
+    assert distinct_instant(start) == start

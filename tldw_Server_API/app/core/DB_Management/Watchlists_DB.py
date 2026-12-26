@@ -68,6 +68,7 @@ from tldw_Server_API.app.core.DB_Management.watchlist_identities import (
     next_watchlist_id_sql,
 )
 from tldw_Server_API.app.core.exceptions import WatchlistSourceConflictError
+from tldw_Server_API.app.core.Utils.iso_datetime import distinct_instant
 from tldw_Server_API.app.core.Utils.keyword_identity import dedupe_keywords
 from tldw_Server_API.app.core.Watchlists.briefing_delivery_state import (
     aggregate_delivery_stage,
@@ -250,24 +251,9 @@ def normalize_published_at(value: str | None) -> str | None:
     return parsed.astimezone(timezone.utc).isoformat()
 
 
-_last_utcnow = datetime.min.replace(tzinfo=timezone.utc)
-_last_utcnow_lock = threading.Lock()
-
-
 def _utcnow_iso() -> str:
-    """Return the current UTC time, never the same value twice in a row.
-
-    Writers compare ``updated_at`` to notice concurrent edits, and a Windows clock can
-    stand still for 16 ms. A clock set back by a second or more is followed as is.
-    """
-    # ponytail: per process; two processes writing in one tick would need a version column.
-    global _last_utcnow
-    with _last_utcnow_lock:
-        now = datetime.utcnow().replace(tzinfo=timezone.utc)
-        if timedelta(0) <= _last_utcnow - now < timedelta(seconds=1):
-            now = _last_utcnow + timedelta(microseconds=1)
-        _last_utcnow = now
-    return now.isoformat()
+    """Return the current UTC time; distinct, because writers compare ``updated_at`` to notice concurrent edits."""
+    return distinct_instant(datetime.utcnow().replace(tzinfo=timezone.utc)).isoformat()
 
 
 class WatchlistJobChangedError(RuntimeError):

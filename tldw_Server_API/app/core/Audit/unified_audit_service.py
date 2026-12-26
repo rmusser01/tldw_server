@@ -2010,7 +2010,8 @@ class UnifiedAuditService:
         # here for callers without inline_io.
         async with self._pool_lock:
             if self._db_pool is None:
-                conn = await aiosqlite.connect(self.db_path)
+                # Any thread may close it: its worker thread can die with the owner loop.
+                conn = await aiosqlite.connect(self.db_path, check_same_thread=False)
                 try:
                     try:
                         await configure_sqlite_connection_async(conn)
@@ -2106,11 +2107,12 @@ class UnifiedAuditService:
 
     async def _take_over_from_dead_loop(self, current_loop: asyncio.AbstractEventLoop) -> None:
         """Replace the locks, tasks and connection still bound to a dead owner loop."""
-        for task in (self._flush_task, self._cleanup_task, self._replay_task):
+        for task in (self._flush_task, self._cleanup_task, self._replay_task, self._requested_flush_task):
             if task is not None:
                 with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
                     task.cancel()
-        self._flush_task = self._cleanup_task = self._replay_task = None
+        self._flush_task = self._cleanup_task = self._replay_task = self._requested_flush_task = None
+        self._flush_requested = False
         self.buffer_lock = asyncio.Lock()
         self._flush_lock = asyncio.Lock()
         self._pool_lock = asyncio.Lock()
@@ -2119,12 +2121,34 @@ class UnifiedAuditService:
         self._owner_loop = current_loop
         pool, self._db_pool = self._db_pool, None
         if pool:
-            # Its worker thread dies if it was mid-statement when the loop closed, so nothing may
-            # confirm the close. Since aiosqlite 0.22, close() then hangs even when cancelled.
             with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
-                closing = pool.stop() if hasattr(pool, "stop") else asyncio.ensure_future(pool.close())
-                if closing is not None:
-                    await asyncio.wait({closing}, timeout=2)
+                await self._close_abandoned_connection(pool)
+
+    @staticmethod
+    async def _close_abandoned_connection(pool: aiosqlite.Connection) -> None:
+        """Roll back and close a dead loop's connection, or its open transaction keeps the database locked."""
+        # Before aiosqlite 0.22 the connection is itself the worker thread.
+        worker, connection = getattr(pool, "_thread", pool), pool._connection
+        if connection is None:
+            return
+        # End a statement still running for the dead loop. The worker dies when it reports to a closed one.
+        connection.interrupt()
+        rollback = asyncio.ensure_future(pool.rollback())
+        rollback.add_done_callback(lambda task: task.cancelled() or task.exception())
+        deadline = time.monotonic() + 2
+        while worker.is_alive() and not rollback.done() and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+        if worker.is_alive():
+            # Not close(): since aiosqlite 0.22 it hangs, even when cancelled, if the worker dies now.
+            closing = pool.stop() if hasattr(pool, "stop") else asyncio.ensure_future(pool.close())
+            if closing is not None:
+                await asyncio.wait({closing}, timeout=2)
+        rollback.cancel()
+        if not worker.is_alive():
+            for release in (connection.rollback, connection.close):
+                with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
+                    release()
+            pool._connection = None
 
     async def stop(self):
         """Stop background tasks and flush remaining events"""

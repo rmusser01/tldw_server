@@ -24,7 +24,7 @@ from loguru import logger
 from tldw_Server_API.app.core.config_sections.database import workflow_artifact_retention_days
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Utils.backoff import capped_exponential_delay
-from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
+from tldw_Server_API.app.core.Utils.iso_datetime import distinct_instant, parse_iso_utc
 
 from .backends.base import (
     BackendType,
@@ -261,7 +261,8 @@ CREATE INDEX IF NOT EXISTS idx_workflow_research_wait_lookup ON workflow_researc
 
 
 def _utcnow_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    """Return the current UTC time; distinct, because the latest step of a run is the one started last."""
+    return distinct_instant(datetime.now(timezone.utc)).isoformat()
 
 
 def _sqlite_workflow_utc(value: str | None) -> str | None:

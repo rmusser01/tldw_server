@@ -1271,7 +1271,7 @@ async def lifespan(app: FastAPI):
         None: Yields once to allow the application to run; when resumed performs orderly shutdown and resource cleanup.
     """
     _startup_trace("lifespan: entered")
-    from tldw_Server_API.app.core.Usage.llm_accounting import get_accounting_loop, set_accounting_loop
+    from tldw_Server_API.app.core.Usage.llm_accounting import get_accounting_loop, set_accounting_loop, stop_accounting
     from tldw_Server_API.app.services.startup_rollback import on_startup_failure, rollback_failed_startup
 
     async with rollback_failed_startup(lambda: _apply_shutdown_transition_gate(app, READINESS_STATE)):
@@ -1370,7 +1370,11 @@ async def lifespan(app: FastAPI):
             try:
                 await drain_owned_personalization_consolidation(worker_runtime.worker_lifecycle_session)
             finally:
-                await consolidation_lifespan.drain_manual()
+                try:
+                    await consolidation_lifespan.drain_manual()
+                finally:
+                    # Last, so calls made during shutdown are still recorded.
+                    await stop_accounting(previous_loop)
 
 
 #

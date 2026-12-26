@@ -184,8 +184,8 @@ async def test_http_run_measures_workloads_and_rejects_incomplete_evidence(fault
         transport=httpx.ASGITransport(app=application), base_url="http://fixture.local"
     ) as client:
         config = profile()
-        if expected:
-            # A passing run must survive a runner that stalls for longer than one short phase.
+        if fault not in ("missing-metric", "stale"):
+            # These run both workloads, so a phase must outlast a stall of the runner.
             config.update(timeout_seconds=5, max_recovery_seconds=0.5)
             for phase in config["phases"]:
                 phase.update(duration_seconds=0.5, p95_seconds=5)

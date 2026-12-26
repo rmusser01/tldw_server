@@ -1,10 +1,12 @@
 """Durable research notification recovery through independent workflow connections."""
 
 import asyncio
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from tldw_Server_API.app.core.DB_Management import Workflows_DB
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
@@ -132,6 +134,32 @@ async def test_restart_and_repeat_recover_one_continuation(stores, monkeypatch, 
     assert peer.list_pending_research_waits() == []
 
 
+@pytest.fixture
+def coarse_clock(monkeypatch):
+    """Windows clocks can stand still for 16 ms, longer than it takes to park, reserve and park again."""
+    frozen = datetime.now(timezone.utc)
+
+    class FrozenClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return frozen
+
+    monkeypatch.setattr(Workflows_DB, "datetime", FrozenClock)
+
+
+@pytest.mark.usefixtures("coarse_clock")
+def test_reserved_step_starts_when_it_shares_a_clock_tick_with_the_parked_one(stores):
+    """The continuation is the latest step however the two ids sort."""
+    db, peer = stores
+    seed(db)
+    (claim,) = db.claim_research_waits_for_resume(research_run_id="research", checkpoint_id="approval")
+    reserved = db.reserve_research_wait_step(claim)
+    assert peer.get_latest_step_run(run_id="workflow", step_id="wait")["step_run_id"] == reserved
+    assert peer.reserve_research_wait_step(claim) == reserved
+    assert peer.start_reserved_research_wait_step(claim, reserved)
+
+
+@pytest.mark.usefixtures("coarse_clock")
 @pytest.mark.parametrize("outcome", ["cancel", "replace"])
 def test_stale_reserved_step_cannot_consume_new_wait(stores, outcome):
     db, peer = stores
@@ -141,8 +169,7 @@ def test_stale_reserved_step_cannot_consume_new_wait(stores, outcome):
     if outcome == "cancel":
         WorkflowEngine(peer).cancel("workflow")
     else:
-        # "renewed" sorts after "old" when a coarse clock gives both steps the same start time.
-        seed(peer, generation="renewed", checkpoint="approval-2")
+        seed(peer, generation="new", checkpoint="approval-2")
         (newer,) = peer.claim_research_waits_for_resume(research_run_id="research", checkpoint_id="approval-2")
         assert peer.reserve_research_wait_step(newer)
     assert not db.start_reserved_research_wait_step(claim, reserved)

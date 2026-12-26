@@ -119,3 +119,35 @@ def test_a_stopped_accounting_loop_is_treated_as_missing(monkeypatch: pytest.Mon
         assert llm_accounting.submit_accounting(lambda: asyncio.sleep(0)) is False
     finally:
         loop.close()
+
+
+async def test_stopping_accounting_finishes_accepted_writes_and_refuses_later_ones(accounting_loop) -> None:
+    """A write a thread handed over before the stop finishes; one after it is refused, not left half done."""
+    finished: list[str] = []
+    started = asyncio.Event()
+
+    async def _write() -> None:
+        """Take several loop turns, like a database transaction."""
+        started.set()
+        await asyncio.sleep(0.05)
+        finished.append("write")
+
+    assert await asyncio.to_thread(llm_accounting.submit_accounting, _write) is True
+    await started.wait()
+    await llm_accounting.stop_accounting()
+
+    assert finished == ["write"]
+    assert await asyncio.to_thread(llm_accounting.submit_accounting, _write) is False
+    assert not llm_accounting._pending
+
+
+async def test_draining_does_not_wait_for_a_write_left_on_another_loop(accounting_loop) -> None:
+    """A write that a closed loop abandoned can never finish, so it must not hold up this loop's shutdown."""
+    other = asyncio.new_event_loop()
+    abandoned = other.create_future()
+    llm_accounting._pending[abandoned] = other
+    other.close()
+    try:
+        await asyncio.wait_for(llm_accounting.drain_accounting(), timeout=1)
+    finally:
+        llm_accounting._pending.pop(abandoned)

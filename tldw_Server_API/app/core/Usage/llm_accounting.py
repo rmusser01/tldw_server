@@ -14,7 +14,8 @@ from typing import Any
 from loguru import logger
 
 _accounting_loop: asyncio.AbstractEventLoop | None = None
-_pending: set[Any] = set()
+# Each scheduled write and the loop it runs on.
+_pending: dict[Any, asyncio.AbstractEventLoop] = {}
 
 
 def set_accounting_loop(loop: asyncio.AbstractEventLoop | None) -> None:
@@ -34,7 +35,7 @@ def get_accounting_loop() -> asyncio.AbstractEventLoop | None:
 
 def _on_done(future: Any) -> None:
     """Forget a finished write and log its failure."""
-    _pending.discard(future)
+    _pending.pop(future, None)
     if future.cancelled():
         return
     error = future.exception()
@@ -58,7 +59,7 @@ def submit_accounting(make_coro: Callable[[], Awaitable[Any]]) -> bool:
             return False
         coro = make_coro()
         future = target.create_task(coro) if running is target else asyncio.run_coroutine_threadsafe(coro, target)
-        _pending.add(future)
+        _pending[future] = target
         future.add_done_callback(_on_done)
         return True
     except Exception as error:  # noqa: BLE001 - accounting must never break an LLM call
@@ -70,8 +71,18 @@ def submit_accounting(make_coro: Callable[[], Awaitable[Any]]) -> bool:
 
 
 async def drain_accounting(timeout: float = 5.0) -> None:
-    """Wait until scheduled writes have finished. For tests: nothing drains at shutdown."""
+    """Wait until the writes scheduled on this loop have finished, at most ``timeout`` seconds."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
-    while _pending and loop.time() < deadline:
+    while loop in list(_pending.values()) and loop.time() < deadline:
         await asyncio.sleep(0.01)
+
+
+async def stop_accounting(previous_loop: asyncio.AbstractEventLoop | None = None) -> None:
+    """Hand accounting back to ``previous_loop``, then finish the writes this loop already accepted.
+
+    Call before this loop closes. A write cut off by the close loses its row, and on SQLite its
+    open transaction keeps the database locked until the process ends.
+    """
+    set_accounting_loop(previous_loop)
+    await drain_accounting()
