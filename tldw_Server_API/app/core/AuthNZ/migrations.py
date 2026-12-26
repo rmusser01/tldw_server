@@ -6591,11 +6591,20 @@ def get_authnz_migrations() -> list[Migration]:
         Migration(111, "Retain revocable recipient share links", migration_111_create_share_library_links),
         Migration(112, "Index users.previous_email for the previous-address lookups", migration_112_add_users_previous_email_index),
         Migration(113, "Track MCP Hub permission profile revisions", migration_113_mcp_permission_profile_revisions),
-        Migration(114, "Add router analytics time indexes on llm_usage_log", migration_114_add_router_time_indexes),
+        Migration(114, "Keep revoked workspace shares and canonical sharing settings", migration_114_sharing_keys, foreign_keys_off=True),
+        Migration(115, "Add router analytics time indexes on llm_usage_log", migration_115_add_router_time_indexes),
     ]
 
 
-def migration_114_add_router_time_indexes(conn: sqlite3.Connection) -> None:
+def migration_114_sharing_keys(conn: sqlite3.Connection) -> None:
+    """Retain revoked share IDs and deduplicate settings before constraining null scopes."""
+    from .share_library_schema import migrate_sharing_keys
+
+    with _rebuild_sqlite_table(conn):
+        migrate_sharing_keys(conn)
+
+
+def migration_115_add_router_time_indexes(conn: sqlite3.Connection) -> None:
     """Install router analytics expression indexes under the migration lock."""
     if _sqlite_table_exists(conn, "llm_usage_log"):
         ensure_router_time_indexes(conn)
@@ -7101,8 +7110,11 @@ def ensure_authnz_tables(db_path: Path) -> None:
     else:
         logger.debug("AuthNZ tables are up to date")
 
+    from .share_library_schema import SHARING_CATALOG_SQL, validate_sqlite_sharing_schema
+
     with sqlite3.connect(db_path) as conn:
         conn.execute(USAGE_ROLLUP_RETENTION_DDL)
+        validate_sqlite_sharing_schema(dict(conn.execute(SHARING_CATALOG_SQL)))
         validate_sqlite_profile_version_readiness(conn)
         validate_sqlite_profile_candidate_schema(conn)
 

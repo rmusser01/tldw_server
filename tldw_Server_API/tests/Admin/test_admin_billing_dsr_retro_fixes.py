@@ -113,7 +113,7 @@ async def test_watchlists_noop_patch_matches_get_without_500(
 def test_router_time_indexes_registered_as_versioned_migration(tmp_path: Path) -> None:
     migrations = get_authnz_migrations()
     versions = [m.version for m in migrations]
-    assert 114 in versions
+    assert 115 in versions
     db_path = tmp_path / "auth.db"
     ensure_authnz_tables(db_path)
     conn = sqlite3.connect(db_path)
@@ -125,12 +125,12 @@ def test_router_time_indexes_registered_as_versioned_migration(tmp_path: Path) -
         assert "idx_llm_usage_log_router_time" in idx_names
         assert "idx_llm_usage_log_router_key_time" in idx_names
         applied = {row[0] for row in conn.execute("SELECT version FROM schema_migrations").fetchall()}
-        assert 114 in applied
+        assert 115 in applied
 
-        # Simulate upgrading a pre-114 database where the indexes were not yet installed.
+        # Simulate upgrading a pre-115 database where the indexes were not yet installed.
         conn.execute("DROP INDEX idx_llm_usage_log_router_time")
         conn.execute("DROP INDEX idx_llm_usage_log_router_key_time")
-        conn.execute("DELETE FROM schema_migrations WHERE version = 114")
+        conn.execute("DELETE FROM schema_migrations WHERE version = 115")
         conn.commit()
     finally:
         conn.close()
@@ -145,7 +145,7 @@ def test_router_time_indexes_registered_as_versioned_migration(tmp_path: Path) -
         assert "idx_llm_usage_log_router_time" in idx_names
         assert "idx_llm_usage_log_router_key_time" in idx_names
         applied = {row[0] for row in conn2.execute("SELECT version FROM schema_migrations").fetchall()}
-        assert 114 in applied
+        assert 115 in applied
     finally:
         conn2.close()
 

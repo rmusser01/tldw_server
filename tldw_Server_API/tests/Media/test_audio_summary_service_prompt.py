@@ -446,3 +446,55 @@ async def test_remote_audio_quota_check_runs_on_caller_event_loop(monkeypatch, t
     assert not conversions
     assert result["errors_count"] == 1
     assert "Storage quota exceeded" in result["results"][0]["error"]
+
+
+@pytest.mark.parametrize(
+    "quota_exc_factory",
+    [
+        lambda owner: __import__(
+            "tldw_Server_API.app.core.AuthNZ.exceptions", fromlist=["UserNotFoundError"]
+        ).UserNotFoundError(f"User {owner} missing during quota check"),
+        lambda _owner: __import__("sqlite3").OperationalError("database is locked"),
+    ],
+    ids=["user-not-found", "sqlite-locked"],
+)
+def test_remote_mp3_quota_gating_conversion_and_mixed_batch_db_error_isolation(
+    context, monkeypatch, quota_exc_factory
+):
+    """#4840: non-wav .mp3 exercises convert_to_wav gating and quota DB errors stay per-item in mixed batches."""
+    from tldw_Server_API.app.services import storage_quota_service
+
+    context.owner = 2
+    conversions: list[tuple] = []
+    failing_url = "https://example.org/quota_db_error.mp3"
+
+    def download(*, target_temp_dir, **kwargs):
+        path = Path(target_temp_dir) / "remote.mp3"
+        path.write_bytes(b"ID3" + b"\x00" * 64)
+        return str(path)
+
+    async def failing_check(owner, size, *, raise_on_exceed):
+        raise quota_exc_factory(owner)
+
+    monkeypatch.setattr(audio, "download_audio_file", download)
+    monkeypatch.setattr(audio, "convert_to_wav", lambda *args, **kwargs: conversions.append(args) or args[0])
+    monkeypatch.setattr(
+        storage_quota_service,
+        "get_storage_quota_service",
+        lambda: SimpleNamespace(check_quota=failing_check),
+    )
+
+    response = context.client.post(
+        "/api/v1/media/process-audios",
+        data={"urls": failing_url, "perform_analysis": "false", "perform_chunking": "false"},
+        files=[("files", ("local.wav", context.wav, "audio/wav"))],
+    )
+    assert response.status_code == 207, response.text
+    body = response.json()
+    by_ref = {r["input_ref"]: r for r in body["results"]}
+    assert by_ref[failing_url]["status"] == "Error"
+    assert not conversions
+    # The uploaded file in the same mixed batch must still succeed instead of aborting the batch.
+    upload_results = [r for ref, r in by_ref.items() if ref != failing_url]
+    assert len(upload_results) == 1
+    assert upload_results[0]["status"] == "Success"
