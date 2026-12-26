@@ -273,6 +273,7 @@ curl -sS "$API/characters/rate-limit-status" -H "X-API-KEY: $KEY"
 - Dictionary application: Pre-gen dictionary logic lives in the Chat module (`chat()`); Character Chat `/complete-v2` does not apply it by default.
 
 ## Error Handling & Guardrails
+- Creating, importing or restoring a character checks `MAX_CHARACTERS_PER_USER` in the write transaction. The count includes active cards across the user’s SQLite file or for the current PostgreSQL owner. Soft-deleted cards free a slot. At capacity all three routes return HTTP 403.
 - Validation: Pydantic schemas enforce inputs; import/path errors surface as `InputError`/`ConflictError` mapped to HTTP 400/409.
 - Optimistic locking: Most updates require `expected_version` to avoid lost updates; endpoints return 409 on mismatch.
 - Rate limits: 403 on caps (e.g., max chats/messages), 429 on per-minute throttles, 413 on large uploads/images.
