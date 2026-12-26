@@ -31,7 +31,10 @@ from tldw_Server_API.app.services.workflows_scheduler import ensure_schedule_que
 
 
 async def _radar_queue() -> Scheduler:
-    """Return the Scheduler once the Radar queue has a worker, or raise SchedulerError."""
+    """Return the Scheduler once the Radar queue has a worker, or raise SchedulerError.
+
+    A submit-only Scheduler has no local workers to check. Its external workers must serve this queue.
+    """
     core = await get_global_scheduler()
     await ensure_schedule_queue_worker(core, RADAR_QUEUE)
     return core
@@ -104,7 +107,7 @@ async def check_health(db: WatchlistsDatabase) -> dict[str, Any]:
             slot = due.astimezone(ZoneInfo(row["spec"]["schedule"]["timezone"])).date().isoformat()
             following = academic_monitor.next_due(row["spec"]["schedule"], due).isoformat()
             try:
-                # Reserving counts as an attempt, so wait for a worker first.
+                # Reserving counts as an attempt, so wait for a local worker first.
                 await _radar_queue()
                 if await asyncio.to_thread(store.reserve_overdue, row, slot, at, following):
                     job = await asyncio.to_thread(db.get_job, row["job_id"])

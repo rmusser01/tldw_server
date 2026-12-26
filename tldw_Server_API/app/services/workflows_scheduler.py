@@ -979,6 +979,8 @@ class _WFRecurringScheduler:
                 try:
                     job_id = int(target_id)
                 except ValueError:
+                    if expected_cron is not None and s.workflow_id is None:
+                        raise  # Record the error on the schedule instead of queuing a failure every fire.
                     # No Watchlist can match, so the worker reports the invalid id.
                     job, academic = None, False
                 else:
