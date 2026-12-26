@@ -499,7 +499,7 @@ class PostgreSQLBackend(DatabaseBackend):
     def _apply_scope_settings(connection: Any) -> None:
         """Install the current scope without committing or retrying caller work.
 
-        A failed setup must abort the checkout. A rollback and retry here
+        A failed setup must reject the connection. A rollback and retry here
         could silently undo a borrower's writes and return a usable session.
         """
         try:
