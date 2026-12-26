@@ -22,6 +22,7 @@ export const WorkspaceStatusStrip = ({
   sending,
   historyLoading,
   historyLoadError,
+  sendRecovery,
   sendError,
   stagedSourceCount,
   hasModelSelected,
@@ -36,6 +37,7 @@ export const WorkspaceStatusStrip = ({
     sending,
     historyLoading,
     historyLoadError,
+    sendRecovery,
     sendError,
     hasModelSelected
   })

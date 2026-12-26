@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { WorkspaceChatPanel } from "../WorkspaceChatPanel"
 import type { useMessageOption as useMessageOptionHook } from "@/hooks/useMessageOption"
 import type { StagedWorkspaceSource } from "../types"
 import type { EffectiveWorkspaceAssistantDefault } from "@/types/workspace"
@@ -122,12 +123,6 @@ vi.mock("@/components/Common/Playground/Message", () => ({
     </article>
   )
 }))
-
-let WorkspaceChatPanel: typeof import("../WorkspaceChatPanel").WorkspaceChatPanel
-
-beforeAll(async () => {
-  WorkspaceChatPanel = (await import("../WorkspaceChatPanel")).WorkspaceChatPanel
-})
 
 const staged: StagedWorkspaceSource[] = [
   {
@@ -793,6 +788,17 @@ describe("WorkspaceChatPanel", () => {
     expect(screen.getByRole("textbox")).toHaveValue("Original question")
     expect(clearStaged).not.toHaveBeenCalled()
   })
+
+  it.each(["unsupported_history_action_context", "native_history_persona_unsupported"])(
+    "explains a saved chat refusal (%s) and keeps the draft", async (errorMessage) => {
+      chatHookState.onSubmit.mockResolvedValueOnce({ status: "failed", errorMessage })
+      render(<WorkspaceChatPanel workspaceId="workspace-1" stagedSources={staged} onClearStagedSources={vi.fn()} backendAvailable />)
+      fireEvent.change(screen.getByRole("textbox"), { target: { value: "My draft" } })
+      fireEvent.click(screen.getByRole("button", { name: "Send message" }))
+      expect(await screen.findByRole("alert")).toHaveTextContent("This saved chat cannot send with the current selection. Clear the assistant in Chat and try again.")
+      expect(screen.getByRole("textbox")).toHaveValue("My draft")
+    }
+  )
 
   it("never adopts an unrelated conversation created after a preflight failure", async () => {
     chatHookState.onSubmit.mockResolvedValueOnce({ status: "failed", errorMessage: "Preflight failed" })
