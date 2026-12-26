@@ -30,6 +30,23 @@
 - Related Schemas:
   - `tldw_Server_API/app/api/v1/schemas/connectors.py:1`
 
+### Account credentials
+
+Multi-user and production deployments require a valid `WORKFLOWS_ARTIFACT_ENC_KEY`
+for account writes. The same rule applies when `CONNECTORS_REQUIRE_TOKEN_ENCRYPTION`
+is enabled. Only local single-user deployments with encryption disabled and no
+configured keys can store access and refresh tokens in separate plaintext columns.
+The secondary key supports reads during rotation. Writes require the primary key
+once either key is configured.
+
+A successful refresh after enabling encryption wraps both credentials and clears
+the old plaintext refresh column. Providers may return a new refresh token or
+omit it to retain the previous one. A failed encryption leaves the stored
+credentials unchanged. Account linking returns HTTP 503 if credential storage is
+unavailable. Browsing returns HTTP 503 if the stored envelope cannot be read.
+Restore the correct key before retrying, or relink accounts that lost their
+refresh token before upgrading.
+
 ### Reference-Manager Import Mode (v1)
 
 - Zotero is the only shipped reference-manager provider in v1.
