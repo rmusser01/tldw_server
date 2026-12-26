@@ -140,8 +140,10 @@ async def test_connection_pool_http_error_log_omits_response_body(monkeypatch):
         def info(self, *_args, **_kwargs):
             return None
 
-        def error(self, message):
-            self.errors.append(str(message))
+        def error(self, message, *args, **kwargs):
+            # loguru formats lazily with str.format; check the text it would log.
+            text = str(message)
+            self.errors.append(text.format(*args, **kwargs) if args or kwargs else text)
 
     logger = _Logger()
 
