@@ -436,6 +436,10 @@ def test_gateway_cli_show_preset_reports_full_builtin_profile(
     assert _parse_cli_timestamp(profile["created_at"]) == expected_timestamp
     assert _parse_cli_timestamp(profile["updated_at"]) == expected_timestamp
     assert policy["capabilities"] == ["code_search", "filesystem.read", "docs.read", "code_intelligence.lsp"]
+    disclosure = profile["metadata"]["tooling"]["progressive_disclosure"]
+    assert "code_intelligence" in disclosure["deferred_categories"]
+    assert "code_intelligence" not in disclosure["direct_categories"]
+    assert not any(tool.startswith("lsp.") for tool in policy["allowed_tools"])
     assert policy["resource_constraints"] == {}
     assert profile["provenance"]["source"] == "builtin_preset"
 
