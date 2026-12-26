@@ -1471,6 +1471,7 @@ def _build_recipient_source_preview(
                 sources=[source],
                 media_db=media_db,
                 jobs=jobs,
+                exact_job_match_only=True,
             )
             source_status = (status_payload.get("sources") or [{}])[0]
             preview = build_workspace_source_preview(

@@ -912,3 +912,153 @@ def test_synced_text_without_chunks_remains_text_searchable(
         ) == ("pending", "partially_queryable", "chunking_pending", True, True, False, True, True, before)
     finally:
         media_db.close_connection()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("reverse", [False, True])
+def test_workspace_status_ranks_only_compatible_jobs(workspace_status_app, workspace_status_db, reverse):
+    store = workspace_status_db.workspace_store
+    store.upsert_workspace("ws-other", "Other workspace")
+    store.add_workspace_source(
+        "ws-other",
+        {"id": "src-other", "title": "Ready paper", "media_id": 8, "source_type": "pdf"},
+    )
+    jobs = [
+        {"id": 1, "status": "processing", "payload": {"source_id": "src-ready"}},
+        {"id": 2, "status": "queued", "payload": {"workspace_id": "ws-status", "title": "Ready paper"}},
+        {"id": 3, "status": "failed", "payload": {"workspace_id": "ws-other", "title": "Ready paper"}},
+        {"id": 4, "status": "failed", "payload": {"workspace_id": "ws-other", "media_id": 1}},
+        {"id": 5, "status": "failed", "result": '{"workspace_id":"ws-other","source_id":"src-ready"}'},
+        {
+            "id": 6,
+            "status": "failed",
+            "payload": {"workspace_id": "ws-status", "media_id": 2},
+            "result": {"workspace_id": "ws-other"},
+        },
+        {"id": 7, "status": "failed", "payload": {"media_id": 777, "title": "Missing upload"}},
+    ]
+    _install_overrides(workspace_status_app, workspace_status_db, _MediaStatusDB({}), jobs[::-1] if reverse else jobs)
+    try:
+        with TestClient(workspace_status_app) as client:
+            first = client.get("/api/v1/workspaces/ws-status/sources/status")
+            other = client.get("/api/v1/workspaces/ws-other/sources/status")
+    finally:
+        _clear_overrides(workspace_status_app)
+
+    assert first.status_code == other.status_code == 200
+    assert [(row["state"], (row["job"] or {}).get("id")) for row in first.json()["sources"]] == [
+        ("ingesting", 1),
+        ("missing_media", None),
+        ("missing_media", None),
+    ]
+    assert other.json()["sources"][0]["job"]["id"] == 3
+
+
+@pytest.mark.integration
+def test_workspace_status_batches_media_without_reordering(workspace_status_app, workspace_status_db, monkeypatch):
+    ids = [*range(1, 999), 1, None]
+    sources = [{"id": f"s{i}", "workspace_id": "ws-status", "media_id": media_id} for i, media_id in enumerate(ids)]
+    monkeypatch.setattr(type(workspace_status_db.workspace_store), "list_workspace_sources", lambda *args: sources)
+    batches = []
+
+    class BulkReader:
+        def get_media_status_by_ids(self, media_ids):
+            batches.append(list(media_ids))
+            return {
+                1: {"id": 1, "has_content": True, "vector_processing": 1, "version": 3},
+                998: {"id": 998, "has_content": True, "vector_processing": 0},
+            }
+
+        def get_media_status_by_id(self, *args, **kwargs):
+            raise AssertionError("Bulk status must not read one item at a time")
+
+    jobs = [
+        {"id": 15, "status": "queued", "payload": {"media_id": 2}},
+        {"id": 16, "status": "processing", "payload": {"media_id": 2}},
+        {"id": 17, "status": "failed", "payload": {"workspace_source_id": "s998"}},
+    ]
+    _install_overrides(workspace_status_app, workspace_status_db, BulkReader(), jobs)
+    try:
+        with TestClient(workspace_status_app) as client:
+            response = client.get("/api/v1/workspaces/ws-status/sources/status")
+    finally:
+        _clear_overrides(workspace_status_app)
+
+    assert response.status_code == 200, response.text
+    rows = response.json()["sources"]
+    assert batches == [list(range(1, 999))]
+    assert [row["id"] for row in rows] == [source["id"] for source in sources]
+    assert rows[0]["catalog_item_version"] == 3
+    assert rows[1]["job"]["id"] == 16
+    assert rows[2]["status_reason"] == "media_not_found"
+    assert [row["state"] for row in rows[-3:]] == ["partially_queryable", "failed", "missing_media"]
+    assert rows[-1]["status_reason"] == "media_id_missing"
+
+
+@pytest.mark.unit
+def test_media_identity_precedes_weak_matches_and_ambiguous_legacy_jobs_are_ignored():
+    from tldw_Server_API.app.core.Workspaces.status_projection import build_source_status_projection
+
+    sources = [
+        {"id": "a", "workspace_id": "ws", "media_id": 1, "title": "First"},
+        {"id": "b", "workspace_id": "ws", "media_id": 2, "title": "Second"},
+        {"id": "c", "workspace_id": "ws", "media_id": 3, "title": "Third"},
+    ]
+    jobs = [
+        {"id": 1, "status": "processing", "result": '{"media_id":"001"}'},
+        {"id": 2, "status": "failed", "payload": {"title": "First"}},
+        {"id": 3, "status": "failed", "payload": {"title": "Second"}},
+        {"id": 4, "status": "queued", "payload": {"title": "Second"}},
+        {"id": 5, "status": "queued", "payload": {"title": "Third"}},
+    ]
+    for ordered in (jobs, jobs[::-1]):
+        rows = build_source_status_projection(workspace_id="ws", sources=sources, jobs=ordered)["sources"]
+        assert [row["state"] for row in rows] == ["ingesting", "missing_media", "queued"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("payload", "result"),
+    [
+        ({"workspace_source_id": "removed"}, {"source_id": "a"}),
+        ({"media_id": 3}, {"media_id": 999}),
+        ({"media_id": 0, "title": "First"}, {}),
+        ({"workspace_id": 0, "media_id": 3}, {}),
+    ],
+)
+def test_conflicting_job_identity_cannot_match_a_remaining_source(payload, result):
+    from tldw_Server_API.app.core.Workspaces.status_projection import build_source_status_projection
+
+    source = {"id": "a", "workspace_id": "ws", "media_id": 3, "title": "First"}
+    job = {"id": 1, "status": "failed", "payload": payload, "result": result}
+    row = build_source_status_projection(workspace_id="ws", sources=[source], jobs=[job])["sources"][0]
+    assert row["state"] == "missing_media"
+    assert row["job"] is None
+
+
+@pytest.mark.unit
+def test_latest_source_attempt_compares_instants_instead_of_timestamp_spelling():
+    from tldw_Server_API.app.core.Workspaces.status_projection import build_source_status_projection
+
+    source = {"id": "a", "workspace_id": "ws", "media_id": 3}
+    jobs = [
+        {"id": 1, "status": "failed", "created_at": "2026-03-09T04:00:00+04:00", "payload": {"source_id": "a"}},
+        {"id": 2, "status": "queued", "created_at": "2026-03-09 01:00:00", "payload": {"source_id": "a"}},
+    ]
+    for ordered in (jobs, jobs[::-1]):
+        row = build_source_status_projection(workspace_id="ws", sources=[source], jobs=ordered)["sources"][0]
+        assert row["job"]["id"] == 2
+        assert row["state"] == "queued"
+
+
+@pytest.mark.unit
+def test_malformed_media_ids_cannot_inherit_another_sources_readiness():
+    from tldw_Server_API.app.core.Workspaces.status_projection import build_source_status_projection
+
+    sources = [
+        {"id": str(i), "workspace_id": "ws", "media_id": value}
+        for i, value in enumerate((True, 1.5, "001", 2**63))
+    ]
+    media = _MediaStatusDB({1: {"id": 1, "has_content": True, "vector_processing": 1}})
+    rows = build_source_status_projection(workspace_id="ws", sources=sources, media_db=media)["sources"]
+    assert [row["state"] for row in rows] == ["missing_media", "missing_media", "queryable", "missing_media"]
