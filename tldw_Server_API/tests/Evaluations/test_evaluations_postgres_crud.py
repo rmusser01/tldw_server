@@ -72,6 +72,7 @@ def test_postgres_evaluations_crud_unified_if_available(tmp_path, pg_eval_params
     assert db.upsert_pipeline_preset("shared", {"v": 1}, user_id="tester")
     assert db.upsert_pipeline_preset("shared", {"v": 2}, user_id="other")
     assert db.get_pipeline_preset("shared", user_id="tester")["config"] == {"v": 1}
+    assert db.get_pipeline_preset("shared", user_id="other")["config"] == {"v": 2}
     dataset = db.create_dataset("private", [], created_by="tester")
     assert not db.delete_dataset(dataset, created_by="other")
     assert db.get_dataset(dataset, created_by="tester") is not None

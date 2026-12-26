@@ -1568,7 +1568,8 @@ async def main(*, non_interactive: bool = False, test_setup: bool = False):
 
 if __name__ == "__main__":
     # Loguru's default output prints variable values in tracebacks, which can hold the database password.
-    logger.remove()
+    with contextlib.suppress(ValueError):
+        logger.remove(0)
     logger.add(sys.stderr, diagnose=False)
     parser = argparse.ArgumentParser(description="Initialize AuthNZ module")
     parser.add_argument(
