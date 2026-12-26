@@ -68,8 +68,8 @@ def create_governor(
             logger.warning(
                 "Redis at {} unreachable ({}); falling back to in-memory backend",
                 redact_connection_url(url),
-                # A ValueError is a malformed URL, and its text can quote part of the password.
-                type(exc).__name__ if isinstance(exc, ValueError) else exc,
+                # The text can quote part of the password when the URL is malformed.
+                type(exc).__name__,
             )
             return _create_memory_governor(
                 policy_loader=policy_loader, policies=policies, **kwargs

@@ -7,16 +7,19 @@ import pytest
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.db_config import AuthDatabaseConfig
+from tldw_Server_API.app.core.AuthNZ.session_manager import SessionManager
 from tldw_Server_API.app.core.AuthNZ.settings import Settings
 from tldw_Server_API.app.core.AuthNZ.token_blacklist import TokenBlacklist
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
 from tldw_Server_API.app.core.Infrastructure import redis_factory
+from tldw_Server_API.app.core.Jobs import pg_migrations, pg_util
 from tldw_Server_API.app.core.Jobs.pg_migrations import ensure_jobs_tables_pg
 from tldw_Server_API.app.core.Resource_Governance import governor_factory, governor_redis
 from tldw_Server_API.app.core.Scheduler.config import SchedulerConfig
 from tldw_Server_API.app.core.Scheduler.migrations import migrate
 from tldw_Server_API.app.core.security_utils import redact_connection_url
 from tldw_Server_API.app.core.startup_preflight import check_database_connectivity
+from tldw_Server_API.app.services import startup_core_initialization
 
 pytestmark = pytest.mark.unit
 
@@ -37,6 +40,12 @@ MISTYPED_URLS = [
     "postgresql:///app:FAKEone@db.example/app",
     "postgresql://db.example/app&password=FAKEone",
     "postgresql://db.example/app;password=FAKEone",
+    "postgresql://db.example:5432/app password=FAKEone",
+    "postgresql://app@db.example/app,password=FAKEone",
+    "postgresql://db.example/app%3FPassword%3DFAKEone",
+    "postgresql:///app:FAKEone",
+    "redis://cache.example:6379,password=FAKEone,ssl=True",
+    "redis:FAKEone",
 ]
 REDIS_URLS = [url.replace("postgresql://app:", "redis://:") for url in PG_URLS[:-3]] + [
     "redis://FAKEone@cache.example:6379/0",
@@ -57,7 +66,9 @@ def log():
 
 def assert_hidden(text, expected=""):
     assert expected in text
-    assert "FAKE" not in text
+    # A driver lowercases what it takes for the host name.
+    assert "fakeone" not in text.lower()
+    assert "faketwo" not in text.lower()
 
 
 @pytest.mark.parametrize("url", PG_URLS)
@@ -117,7 +128,7 @@ def test_governor_hides_password_when_redis_is_unreachable(url, monkeypatch, log
 
     def from_url(value, **kwargs):
         client = real_from_url(value, **kwargs)  # a malformed URL raises here, with part of it in the message
-        monkeypatch.setattr(client, "ping", lambda: (_ for _ in ()).throw(ConnectionError("refused")))
+        monkeypatch.setattr(client, "ping", lambda: (_ for _ in ()).throw(ConnectionError("Error 8 connecting to fakeone:6379")))
         return client
 
     monkeypatch.setattr(governor_factory_redis(), "from_url", from_url)
@@ -148,7 +159,7 @@ async def test_redis_factory_warning_hides_password(url, monkeypatch, log):
         client = real_from_url(value, **kwargs)
 
         async def ping():
-            raise OSError("refused")
+            raise OSError("Error 8 connecting to fakeone:6379")
 
         monkeypatch.setattr(client, "ping", ping)
         return client
@@ -175,13 +186,27 @@ def test_authnz_database_config_hides_password(monkeypatch, log):
     assert_hidden("".join(log), "PostgreSQL config")
 
 
+def test_authnz_sqlite_config_hides_password_of_another_database(log):
+    config = object.__new__(AuthDatabaseConfig)
+    config.backend_type = "sqlite"
+    config.settings = SimpleNamespace(
+        DATABASE_URL="mysql://app:FAKEone@db.example/app",
+        AUTH_MODE="single_user",
+        ENABLE_REGISTRATION=False,
+        REQUIRE_REGISTRATION_CODE=False,
+    )
+    assert config._get_sqlite_config().sqlite_path == config.settings.DATABASE_URL
+    assert_hidden("".join(log), "SQLite config")
+    assert_hidden(config.get_info()["database_path"], "mysql://")
+
+
 @pytest.mark.parametrize("url", REDIS_URLS)
 def test_sync_redis_factory_warning_hides_password(url, monkeypatch, log):
     real_from_url = redis_factory.redis.from_url
 
     def from_url(value, **kwargs):
         client = real_from_url(value, **kwargs)
-        monkeypatch.setattr(client, "ping", lambda: (_ for _ in ()).throw(OSError("refused")))
+        monkeypatch.setattr(client, "ping", lambda: (_ for _ in ()).throw(OSError("Error 8 connecting to fakeone:6379")))
         return client
 
     monkeypatch.setattr(redis_factory.redis, "from_url", from_url)
@@ -223,6 +248,37 @@ async def test_token_blacklist_warning_hides_redis_password(monkeypatch, log):
     assert_hidden("".join(log), "Redis unavailable for token blacklist")
 
 
+@pytest.mark.asyncio
+async def test_session_manager_error_hides_redis_password(monkeypatch):
+    async def nothing(_self):
+        return None
+
+    monkeypatch.setattr(SessionManager, "_ensure_db_pool", nothing)
+    manager = object.__new__(SessionManager)
+    manager._initialized = False
+    manager.settings = SimpleNamespace(
+        REDIS_URL="redis://:FAKEone/FAKEtwo@cache.example:6379/0", REDIS_MAX_CONNECTIONS=1
+    )
+    with pytest.raises(ValueError) as error:
+        await manager.initialize()
+    assert_traceback_hidden(error, "Invalid REDIS_URL")
+
+
+@pytest.mark.parametrize("error", [RuntimeError, KeyError])
+def test_sandbox_startup_warning_hides_password(error, monkeypatch, log):
+    def fail(**_kwargs):
+        raise error("failed to resolve host 'FAKEtwo@db.example'")
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Sandbox.service.SandboxService", fail)
+    assert (
+        startup_core_initialization._build_startup_sandbox_orchestrator(
+            logger=logger, startup_guard_exceptions=(RuntimeError,)
+        )
+        is None
+    )
+    assert_hidden("".join(log), f"sandbox warnings ({error.__name__})")
+
+
 @pytest.mark.parametrize("special", ["%zz", "/", "?", "@"])
 def test_jobs_schema_error_hides_password(special):
     pytest.importorskip("psycopg")
@@ -230,6 +286,39 @@ def test_jobs_schema_error_hides_password(special):
     with pytest.raises(RuntimeError) as error:
         ensure_jobs_tables_pg(url)
     assert_traceback_hidden(error, "Failed to ensure Jobs schema")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "postgresql://app:FAKEone@one.example,two.example/app",
+        "postgresql://app:FAKEone@one.example:5432,two.example:5433/app",
+        "postgresql://app:FAKEone@[::1]:5432/app",
+        "postgresql://app:FAKEone@%2Ftmp%2Fme%40home/app",
+        "postgresql://app:FAKEone%40FAKEtwo@db.example/app",
+    ],
+)
+def test_jobs_schema_accepts_valid_urls(url, monkeypatch):
+    pytest.importorskip("psycopg")
+    installed = []
+    monkeypatch.setattr(pg_util, "negotiate_pg_dsn", lambda dsn: dsn)
+    monkeypatch.setattr(pg_migrations, "_install_jobs_schema_pg", installed.append)
+    ensure_jobs_tables_pg(url)
+    assert installed == [url]
+
+
+@pytest.mark.parametrize("reachable", [True, False])
+def test_preflight_message_hides_password_taken_for_the_host(reachable, monkeypatch):
+    def connect(*_args, **_kwargs):
+        if not reachable:
+            raise OSError("refused")
+        return SimpleNamespace(close=lambda: None)
+
+    monkeypatch.setattr("socket.create_connection", connect)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://FAKEone/FAKEtwo@db.example:5432/app")
+    result = check_database_connectivity()
+    assert result["status"] == ("ok" if reachable else "fail")
+    assert_hidden(result["message"], "db.example:5432")
 
 
 def test_preflight_message_hides_password(monkeypatch):

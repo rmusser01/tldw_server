@@ -235,7 +235,7 @@ async def create_async_redis_client(
             "Redis unavailable at {url} for {context}; using in-memory stub. Error: {err}",
             url=_redact_redis_url(url),
             context=context_label,
-            err=_INVALID_URL if isinstance(exc, ValueError) else exc,
+            err=type(exc).__name__,  # the text can quote part of the password
         )
         cache_key = f"{url}::{context_label}::{decode_option}"
         fake_client = _ASYNC_STUB_CACHE.get(cache_key)
@@ -330,7 +330,7 @@ def create_sync_redis_client(
             "Redis unavailable at {url} for {context}; using in-memory stub. Error: {err}",
             url=_redact_redis_url(url),
             context=context_label,
-            err=_INVALID_URL if isinstance(exc, ValueError) else exc,
+            err=type(exc).__name__,  # the text can quote part of the password
         )
         fake_client = InMemorySyncRedis(
             decode_responses=options.get("decode_responses", True)

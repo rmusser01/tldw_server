@@ -19,7 +19,7 @@ The scheduler migration command logs the full SchedulerConfig.database_url, pass
 <!-- AC:BEGIN -->
 - [x] #1 migrate up and migrate down write no part of the database password to the log
 - [x] #2 The scheduler, AuthNZ and Redis URL maskers hide passwords that contain special characters or are given as a query parameter
-- [x] #3 No log, print or raise in tldw_Server_API/app writes an unmasked database or Redis URL, except the line PR 6035 already changes
+- [x] #3 No log, print or raise found in tldw_Server_API/app writes a full database or Redis URL with its password
 - [x] #4 Tests with made-up passwords fail before the change and pass after it
 <!-- AC:END -->
 
@@ -30,7 +30,11 @@ ADR required: no. This is a local fix with one small helper, not a durable archi
 
 Merged dev on 2026-12-26 after PR 5003 (TASK-15721.1020) landed its own fix for part of this. dev's versions of Scheduler/config.py, Scheduler/backends/factory.py, AuthNZ/initialize.py and endpoints/auth.py are kept unchanged: they log only the backend type. The migration command now logs that label too. PR 5003 also removed the driver error text from the scheduler's PostgreSQL connection failure, so this change no longer has to land after PR 6035.
 
-Accepted limit: redis://FAKEpw:6379 (missing @) and an all-digit password without a host look like host:port and cannot be told apart.
+A second Opus review, of the merged code, found that the new Jobs URL check refused valid URLs with several hosts and no port, or with "@" in a socket directory. That is fixed. Also fixed: the AuthNZ SQLite config line for a mysql:// URL, the session manager error, the sandbox and embeddings A/B startup warnings, driver text next to a masked Redis URL, and URLs with options after a wrong separator.
+
+Accepted limit: a mistyped URL whose password sits where the host or a plain path belongs (redis://FAKEpw:6379, redis://FAKEpw, redis://app:123/FAKEpw) cannot be told from a valid one.
+
+Left for a follow-up: psycopg_pool logs its own "error connecting" warning. With an unescaped "@" or a bad percent escape in the password, that driver text quotes part of it. The content database pool in DB_Management/backends/postgresql_backend.py and the direct psycopg.connect in Jobs/manager.py are affected. Both were like this before.
 
 Verification before the merge: new tests 113 passed; before the fixes 60 of the first 83 failed, then 12 and 2 of those added for review findings. Real migrate up/down with five made-up URLs: 1-2 leaking lines each before, none after. Jobs on PostgreSQL 191 passed; static lint suite 117 passed; ruff and mypy ratchets and bandit: nothing new. Failures seen in related suites also occur on the base commit.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->

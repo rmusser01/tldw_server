@@ -37,15 +37,18 @@ def redact_connection_url(url: str | None) -> str:
     text = str(url or "")
     scheme, separator, rest = text.partition("://")
     if not separator or not re.fullmatch(r"[\w+.-]+", scheme):
-        # Not a URL: a file path, or a libpq "key=value" string.
-        return "***" if "=" in text or "@" in text else text
+        # Not a URL: a file path, a libpq "key=value" string or a mistyped URL.
+        return "***" if re.search("[=@:]", text) and text != ":memory:" else text
     # "sqlite:////path" has no userinfo, so an "@" there belongs to the path.
     is_sqlite = scheme.startswith("sqlite")
     userinfo, at, location = ("", "", rest) if is_sqlite else rest.rpartition("@")
-    hosts = re.split(r"[/?#&;]", location, maxsplit=1)[0]
+    shown = re.split(r"[?#&;]", location, maxsplit=1)[0]
+    hosts = shown.partition("/")[0]
+    # Options after the wrong separator, or "user:password" where the path belongs.
+    misplaced = not is_sqlite and re.search(r"=|password|/.*:", shown, re.IGNORECASE)
     # Without an "@", "user:password" would sit where "host:port" belongs.
     mistyped = not at and not all(re.fullmatch(r"(\[.*\]|[^:]*)(:\d*)?", host) for host in hosts.split(","))
-    if mistyped or re.search(r"[?#]", userinfo):
+    if mistyped or misplaced or re.search(r"[?#]", userinfo):
         return f"{scheme}://***"
     credentials = "***:***@" if ":" in userinfo else "***@"
     masked = re.sub(r"([?#]).*" if is_sqlite else r"([?#&;]).*", r"\1***", location, flags=re.DOTALL)

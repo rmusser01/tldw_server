@@ -6,6 +6,7 @@ Provisions and forward-migrates the PostgreSQL Jobs schema used by JobManager.
 
 import contextlib
 import os
+import re
 from collections.abc import Iterator
 from typing import Any
 
@@ -1629,8 +1630,12 @@ def ensure_jobs_tables_pg(db_url: str) -> str:
     try:
         info = conninfo_to_dict(normalize_pg_dsn(db_url))
         # An unescaped "/" or "@" moves part of the password into the port or the host.
-        # A leading "@" is an abstract socket name.
-        if not str(info.get("port") or 0).replace(",", "").isdigit() or "@" in str(info.get("host") or "")[1:]:
+        # A leading "@" is an abstract socket name, and a socket directory can contain one.
+        # Several hosts without a port give a port of ",".
+        hosts = str(info.get("host") or "").split(",")
+        if re.search(r"[^\d,]", str(info.get("port") or "")) or any(
+            "@" in host[1:] and not host.startswith("/") for host in hosts
+        ):
             raise ValueError
     except (psycopg.ProgrammingError, ValueError):
         # libpq quotes the part it cannot read, which can be the password.

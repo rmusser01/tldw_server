@@ -160,7 +160,7 @@ class AuthDatabaseConfig:
             echo=self._get_bool_env("TLDW_DB_ECHO", False)
         )
 
-        logger.debug(f"SQLite config: path={sqlite_path}")
+        logger.debug(f"SQLite config: path={redact_connection_url(sqlite_path)}")
         return config
 
     def _get_postgresql_config(self) -> DatabaseConfig:
@@ -322,7 +322,7 @@ class AuthDatabaseConfig:
         }
 
         if self.backend_type == "sqlite":
-            info["database_path"] = self.settings.DATABASE_URL.replace("sqlite:///", "")
+            info["database_path"] = redact_connection_url(self.settings.DATABASE_URL).replace("sqlite:///", "")
         else:
             parsed = urlparse(self.settings.DATABASE_URL)
             info["database_host"] = parsed.hostname
