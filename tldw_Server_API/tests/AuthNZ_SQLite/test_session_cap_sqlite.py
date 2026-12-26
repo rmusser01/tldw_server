@@ -4,6 +4,7 @@ session cap (eviction order, bounded blacklisting, revoke reasons) on SQLite."""
 from __future__ import annotations
 
 import uuid
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -346,7 +347,7 @@ async def test_reading_digest_require_online_uses_live_predicate(
 
     jobs = _Jobs()
     sched = mod._ReadingDigestScheduler()
-    monkeypatch.setattr(sched, "_get_db", lambda _uid: _StubDB())
+    monkeypatch.setattr(sched, "_get_db", lambda _uid: nullcontext(_StubDB()))
     sched._jobs = jobs  # type: ignore[assignment]  # Capture scheduled jobs with the in-memory test recorder.
 
     await sched._run_schedule("d1", user_id=uid)
