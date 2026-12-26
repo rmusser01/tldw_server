@@ -34,6 +34,8 @@ type Runner struct {
 
 	sessions     map[string]*Session
 	sessionsMu   sync.Mutex
+	shuttingDown bool
+	bootstrapWg  sync.WaitGroup
 	spawnFunc    func(config.AgentConfig) (*Conn, *exec.Cmd, error)
 	lookPathFunc func(string) (string, error)
 	capsMu       sync.Mutex
@@ -51,10 +53,16 @@ type Session struct {
 	gitTools     *tools.GitTools
 	terminal     *TerminalManager
 	runErr       <-chan error
-	promptMu     sync.Mutex
-	activePrompt *sessionPromptOperation
-	nextGen      int64
-	closed       bool
+	promptMu      sync.Mutex
+	activePrompt  *sessionPromptOperation
+	pendingCancel *pendingPromptCancel
+	nextGen       int64
+	closed        bool
+}
+
+type pendingPromptCancel struct {
+	params sessionPromptParams
+	raw    json.RawMessage
 }
 
 type sessionPromptOperation struct {
@@ -86,8 +94,27 @@ func (s *Session) cancelPrompt() {
 func (s *Session) stopPrompt(params sessionPromptParams, raw json.RawMessage) {
 	s.promptMu.Lock()
 	defer s.promptMu.Unlock()
+	if s.closed {
+		return
+	}
 	op := s.activePrompt
-	if s.closed || op == nil || op.nativeRelayClosed || op.ctx.Err() != nil {
+	if op == nil {
+		// Preserve only explicitly scoped cancels for a future/in-flight prompt;
+		// ignore stale generations and unscoped cancels so idle cancels cannot
+		// poison the next unrelated session/prompt.
+		if params.Generation > 0 && params.Generation <= s.nextGen {
+			return
+		}
+		if params.Generation <= 0 && params.AttemptID == "" {
+			return
+		}
+		s.pendingCancel = &pendingPromptCancel{
+			params: params,
+			raw:    append(json.RawMessage(nil), raw...),
+		}
+		return
+	}
+	if op.nativeRelayClosed || op.ctx.Err() != nil {
 		return
 	}
 	if params.Generation > 0 && op.generation != params.Generation {
@@ -291,6 +318,19 @@ func (r *Runner) handleSessionNew(msg *RPCMessage) (*RPCResponse, error) {
 	if err != nil {
 		return NewErrorResponse(msg.ID, ErrInvalidParams, err.Error()), nil
 	}
+	if r.upstream == nil {
+		return NewErrorResponse(msg.ID, ErrInternal, "upstream unavailable"), nil
+	}
+	owner := r.upstream.lifetime
+	r.sessionsMu.Lock()
+	if r.shuttingDown || owner.Err() != nil {
+		r.sessionsMu.Unlock()
+		return NewErrorResponse(msg.ID, ErrInternal, "upstream closed"), nil
+	}
+	r.bootstrapWg.Add(1)
+	r.sessionsMu.Unlock()
+	defer r.bootstrapWg.Done()
+
 	downstream, cmd, err := r.spawnFunc(agentCfg)
 	if err != nil {
 		return NewErrorResponse(msg.ID, ErrInternal, err.Error()), nil
@@ -298,7 +338,6 @@ func (r *Runner) handleSessionNew(msg *RPCMessage) (*RPCResponse, error) {
 
 	// During bootstrap the child is not yet in the session map. Tie it to
 	// the upstream transport until shutdown can find it by session ID.
-	owner := r.upstream.lifetime
 	stop := context.AfterFunc(owner, func() { downstream.markClosed(ErrConnectionClosed) })
 	published := false
 	defer func() {
@@ -486,6 +525,17 @@ func (r *Runner) handleSessionPrompt(msg *RPCMessage) (*RPCResponse, error) {
 		stop:       make(chan json.RawMessage, 1),
 	}
 	session.activePrompt = operation
+	if pc := session.pendingCancel; pc != nil {
+		session.pendingCancel = nil
+		genMatch := pc.params.Generation <= 0 || pc.params.Generation == operation.generation
+		attemptMatch := pc.params.AttemptID == "" || (operation.attemptID != "" && pc.params.AttemptID == operation.attemptID)
+		scopedMatch := (pc.params.Generation > 0 && pc.params.Generation == operation.generation) ||
+			(pc.params.AttemptID != "" && operation.attemptID != "" && pc.params.AttemptID == operation.attemptID)
+		if genMatch && attemptMatch && scopedMatch {
+			operation.stop <- pc.raw
+			operation.cancel()
+		}
+	}
 	session.promptMu.Unlock()
 	defer func() {
 		operation.cancel()
@@ -556,10 +606,18 @@ func (r *Runner) handleSessionClose(msg *RPCMessage) (*RPCResponse, error) {
 
 	session := r.getSession(params.SessionID)
 	if session != nil {
+		alreadyCancelled := false
+		if cur := session.currentPrompt(); cur != nil && cur.ctx.Err() != nil {
+			alreadyCancelled = true
+		}
 		session.cancelPrompt()
+		closeCtx, closeCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer closeCancel()
+		stopClose := context.AfterFunc(closeCtx, func() {
+			session.downstream.markClosed(closeCtx.Err())
+		})
+		defer stopClose()
 		if capabilityEnabled(session.capabilities, "sessionCapabilities", "close") {
-			closeCtx, closeCancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer closeCancel()
 			resp, err := session.downstream.CallRaw(closeCtx, "session/close", msg.Params)
 			if err != nil {
 				r.cleanupSession(params.SessionID)
@@ -569,7 +627,7 @@ func (r *Runner) handleSessionClose(msg *RPCMessage) (*RPCResponse, error) {
 				r.cleanupSession(params.SessionID)
 				return &RPCResponse{JSONRPC: JSONRPCVersion, ID: msg.ID, Error: resp.Error}, nil
 			}
-		} else {
+		} else if !alreadyCancelled {
 			_ = session.downstream.NotifyRaw("session/cancel", msg.Params)
 		}
 	}
@@ -1138,6 +1196,7 @@ func (r *Runner) terminateProcess(cmd *exec.Cmd) {
 
 func (r *Runner) shutdown() {
 	r.sessionsMu.Lock()
+	r.shuttingDown = true
 	ids := make([]string, 0, len(r.sessions))
 	for sessionID := range r.sessions {
 		ids = append(ids, sessionID)
@@ -1146,6 +1205,7 @@ func (r *Runner) shutdown() {
 	for _, sessionID := range ids {
 		r.cleanupSession(sessionID)
 	}
+	r.bootstrapWg.Wait()
 }
 
 func (r *Runner) handleDownstreamNotification(session *Session, msg *RPCMessage) {

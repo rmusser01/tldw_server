@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"reflect"
@@ -327,4 +328,31 @@ func (e unexpectedValueError) Error() string {
 
 func errUnexpectedValue(name string, value any) error {
 	return unexpectedValueError{name: name, value: value}
+}
+
+func TestVSockClientRunCancelDuringBackoffBeforeReadyReturnsError(t *testing.T) {
+	root := t.TempDir()
+	server, err := NewServer(root)
+	if err != nil {
+		t.Fatalf("NewServer() error = %v", err)
+	}
+
+	client := &VSockClient{
+		cfg: VSockClientConfig{
+			VMID:            "vm-backoff-cancel",
+			ConnectionToken: "token-backoff",
+			HostPort:        4242,
+			WorkspaceRoot:   root,
+			ReconnectDelay:  5 * time.Second,
+		},
+		dialer: &recordingDialer{},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	defer cancel()
+
+	err = client.Run(ctx, server)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded when canceled before initial readiness, got %v", err)
+	}
 }

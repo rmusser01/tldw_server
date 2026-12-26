@@ -67,17 +67,20 @@ func ShouldUseVSockMode() bool {
 func (c *VSockClient) Run(ctx context.Context, server *Server) error {
 	reconnect := false
 	failures := 0
+	ctxExitErr := func() error {
+		if reconnect && errors.Is(ctx.Err(), context.Canceled) {
+			return nil
+		}
+		return ctx.Err()
+	}
 	for {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return ctxExitErr()
 		}
 		ready, err := c.runConnection(ctx, server, reconnect)
 		reconnect = reconnect || ready
 		if ctx.Err() != nil {
-			if reconnect && errors.Is(ctx.Err(), context.Canceled) {
-				return nil
-			}
-			return ctx.Err()
+			return ctxExitErr()
 		}
 
 		delay := c.cfg.ReconnectDelay
@@ -95,10 +98,17 @@ func (c *VSockClient) Run(ctx context.Context, server *Server) error {
 			delay = min(delay, maxReconnectDelay) << failures
 			failures++
 		}
+		timer := time.NewTimer(min(delay, maxReconnectDelay))
 		select {
 		case <-ctx.Done():
-			return nil
-		case <-time.After(min(delay, maxReconnectDelay)):
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			return ctxExitErr()
+		case <-timer.C:
 		}
 	}
 }

@@ -380,10 +380,14 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
   const [ruleSaving, setRuleSaving] = useState(false)
   const [ruleForm, setRuleForm] = useState<RuleFormState>(DEFAULT_RULE_FORM)
   const [originalForm, setOriginalForm] = useState<RuleFormState>(DEFAULT_RULE_FORM)
+  const activeTab = useWatchlistsStore((s) => s.activeTab)
   const editing = selectedWatchlistId != null && ruleFormOwner === selectedWatchlistId
   const dirty = editing && JSON.stringify(originalForm) !== JSON.stringify(ruleForm)
   useWatchlistDraftGuard(dirty)
-  useEffect(() => { onDirtyChange?.(dirty) }, [dirty, onDirtyChange])
+  useEffect(() => {
+    onDirtyChange?.(dirty)
+    return () => { onDirtyChange?.(false) }
+  }, [dirty, onDirtyChange])
   const formRef = useRef<HTMLDivElement>(null)
   const [ruleFormError, setRuleFormError] = useState<string | null>(null)
   const [ruleTestSample, setRuleTestSample] = useState("")
@@ -1727,7 +1731,7 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
             </p>
           )}
           <AlertRuleDrawer
-            open={editing}
+            open={editing && (activeTab == null || activeTab === "alerts")}
             formRef={formRef}
             ruleForm={ruleForm}
             ruleFormError={ruleFormError}

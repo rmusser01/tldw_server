@@ -144,3 +144,28 @@ func TestReadPreservesEmptyLinesAndNormalizesCRLF(t *testing.T) {
 		t.Fatalf("lines: %v %v", result, err)
 	}
 }
+
+func TestGrepPreviewCapsLongMatchBytesPreservingUTF8(t *testing.T) {
+	longMatch := strings.Repeat("界", 200) // 600 bytes
+	line := "prefix-" + longMatch + "-suffix"
+	_, search := textFixture(t, 200*1024, map[string]string{"longmatch.txt": line})
+	matches, err := search.searchFile(filepath.Join(search.session.Root(), "longmatch.txt"), regexp.MustCompile("界+"), 1)
+	if err != nil || len(matches) != 1 {
+		t.Fatalf("expected 1 match, got %v %v", matches, err)
+	}
+	if len(matches[0].Preview) > 206 || !utf8.ValidString(matches[0].Preview) {
+		t.Fatalf("expected valid UTF-8 preview <= 206 bytes, got len=%d valid=%v", len(matches[0].Preview), utf8.ValidString(matches[0].Preview))
+	}
+}
+
+func TestFSReadStopsAtEndLine(t *testing.T) {
+	fs, _ := textFixture(t, 64*1024, map[string]string{"multi.txt": "line1\nline2\nline3\nline4\n"})
+	result, err := fs.Read(map[string]interface{}{"path": "multi.txt", "start_line": float64(1), "end_line": float64(2)})
+	if err != nil || !result.OK {
+		t.Fatalf("read failed: %v %+v", err, result)
+	}
+	data := result.Data.(map[string]interface{})
+	if data["content"] != "line1\nline2" || data["line_count"] != 2 {
+		t.Fatalf("unexpected read result: %+v", data)
+	}
+}

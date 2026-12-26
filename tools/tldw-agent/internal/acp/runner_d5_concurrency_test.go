@@ -366,3 +366,99 @@ func TestTerminalWaitForExitContextUnblocksOnCancel(t *testing.T) {
 		t.Fatal("WaitForExitContext did not unblock on context cancel")
 	}
 }
+
+func TestRunnerSessionNewReturnsErrorWhenUpstreamNil(t *testing.T) {
+	cfg := config.Default()
+	cfg.Agents.Default = "stub"
+	cfg.Agents.Agents = []config.RegisteredAgent{
+		{Type: "stub", Name: "Stub", Command: "stub-agent"},
+	}
+	runner := NewRunner(cfg)
+	rawID := json.RawMessage(`1`)
+	params, err := json.Marshal(map[string]string{"cwd": t.TempDir()})
+	if err != nil {
+		t.Fatalf("marshal params: %v", err)
+	}
+	resp, err := runner.handleSessionNew(&RPCMessage{
+		ID:     rawID,
+		Method: "session/new",
+		Params: params,
+	})
+	if err != nil {
+		t.Fatalf("unexpected handler error: %v", err)
+	}
+	if resp == nil || resp.Error == nil || resp.Error.Code != ErrInternal {
+		t.Fatalf("expected ErrInternal response when upstream is nil, got %+v", resp)
+	}
+}
+
+func TestSessionStopPromptTombstoneConsumedByPrompt(t *testing.T) {
+	cfg := config.Default()
+	runner := NewRunner(cfg)
+	_, upstreamServer, cleanupUp := makeD5TestPair(t)
+	defer cleanupUp()
+	runner.upstream = upstreamServer
+
+	downClient, downServer, cleanupDown := makeD5TestPair(t)
+	defer cleanupDown()
+
+	downCancels := make(chan string, 4)
+	promptGate := make(chan struct{})
+	downServer.SetHandler(func(msg *RPCMessage) (*RPCResponse, error) {
+		if msg.Method == "session/prompt" {
+			select {
+			case <-promptGate:
+			case <-time.After(300 * time.Millisecond):
+			}
+			return NewResultResponse(msg.ID, map[string]string{"stopReason": "end_turn"}), nil
+		}
+		return NewResultResponse(msg.ID, nil), nil
+	})
+	downServer.SetNotificationHandler(func(msg *RPCMessage) {
+		if msg.Method == "session/cancel" {
+			downCancels <- string(msg.Params)
+			select {
+			case <-promptGate:
+			default:
+				close(promptGate)
+			}
+		}
+	})
+	go func() { _ = downClient.Run() }()
+	go func() { _ = downServer.Run() }()
+
+	sess := &Session{id: "sess-tombstone", downstream: downClient}
+	runner.sessions[sess.id] = sess
+
+	// 1) Unscoped cancel while idle MUST NOT poison the next prompt.
+	sess.stopPrompt(sessionPromptParams{SessionID: sess.id}, json.RawMessage(`{"sessionId":"sess-tombstone"}`))
+	if sess.pendingCancel != nil {
+		t.Fatal("unscoped cancel while idle should not be stored in pendingCancel")
+	}
+
+	// 2) Scoped cancel arriving before prompt registers MUST be forwarded downstream.
+	rawCancel := json.RawMessage(`{"sessionId":"sess-tombstone","attemptId":"att-1","generation":1}`)
+	sess.stopPrompt(sessionPromptParams{
+		SessionID:  sess.id,
+		AttemptID:  "att-1",
+		Generation: 1,
+	}, rawCancel)
+
+	rawID := json.RawMessage(`2`)
+	resp, err := runner.handleSessionPrompt(&RPCMessage{
+		ID:     rawID,
+		Method: "session/prompt",
+		Params: rawCancel,
+	})
+	if err != nil || resp == nil || resp.Error != nil {
+		t.Fatalf("handleSessionPrompt failed: resp=%+v err=%v", resp, err)
+	}
+	select {
+	case got := <-downCancels:
+		if got != string(rawCancel) {
+			t.Fatalf("unexpected downstream cancel payload: %s", got)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("expected scoped pendingCancel to be forwarded downstream on prompt registration")
+	}
+}
