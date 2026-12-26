@@ -1073,6 +1073,59 @@ async def websocket_voice_assistant(websocket: WebSocket):
         await socket.cancel_tasks()
 
 
+def _build_voice_config(message: dict[str, Any], model: str, sample_rate: Any) -> dict[str, Any]:
+    """Build normalized session configuration from a WebSocket CONFIG message."""
+    resolved_tts = resolve_tts_request_defaults(
+        provider=message.get("tts_provider"),
+        model=message.get("tts_model"),
+        voice=message.get("tts_voice"),
+    )
+    return {
+        "stt_model": model,
+        "stt_language": message.get("stt_language"),
+        "tts_provider": resolved_tts.provider,
+        "tts_model": resolved_tts.model,
+        "tts_voice": resolved_tts.voice,
+        "tts_format": message.get("tts_format", "mp3"),
+        "sample_rate": sample_rate,
+    }
+
+
+async def _handle_workflow_cancel_message(
+    websocket: _VoiceSocket,
+    router_instance: Any,
+    workflow_run_id: Any,
+    user_id: int,
+) -> None:
+    """Cancel a running workflow and send the resulting socket frame unless already completed."""
+    if not workflow_run_id:
+        return
+    cancelled = await router_instance.cancel_workflow(workflow_run_id, user_id)
+    if cancelled:
+        if websocket.run_id == workflow_run_id:
+            await websocket.stop(websocket.subscription)
+            websocket.subscription = None
+            already_completed = websocket.completed_run == workflow_run_id
+            websocket.run_id = None
+            websocket.completed_run = None
+            if already_completed:
+                return
+        await websocket.send_json(
+            WSWorkflowCompleteMessage(
+                run_id=workflow_run_id,
+                status="cancelled",
+                response_text="Workflow cancelled.",
+            ).model_dump()
+        )
+    else:
+        await websocket.send_json(
+            WSErrorMessage(
+                error="Could not cancel workflow",
+                recoverable=True,
+            ).model_dump()
+        )
+
+
 async def _serve_voice_socket(websocket: _VoiceSocket) -> None:
     """Process control messages while producers share the same serialized writer."""
     user_id: Optional[int] = None
@@ -1194,23 +1247,7 @@ async def _serve_voice_socket(websocket: _VoiceSocket) -> None:
                         )
                         continue
                     # Store configuration
-                    config = {
-                        "stt_model": model,
-                        "stt_language": message.get("stt_language"),
-                        "tts_provider": None,
-                        "tts_model": None,
-                        "tts_voice": None,
-                        "tts_format": message.get("tts_format", "mp3"),
-                        "sample_rate": sample_rate,
-                    }
-                    resolved_tts = resolve_tts_request_defaults(
-                        provider=message.get("tts_provider"),
-                        model=message.get("tts_model"),
-                        voice=message.get("tts_voice"),
-                    )
-                    config["tts_provider"] = resolved_tts.provider
-                    config["tts_model"] = resolved_tts.model
-                    config["tts_voice"] = resolved_tts.voice
+                    config = _build_voice_config(message, model, sample_rate)
 
                     try:
                         await ensure_session(message.get("session_id"))
@@ -1338,34 +1375,12 @@ async def _serve_voice_socket(websocket: _VoiceSocket) -> None:
 
                 elif msg_type == WSMessageType.WORKFLOW_CANCEL.value:
                     # Cancel a running workflow
-                    workflow_run_id = message.get("run_id")
-                    if workflow_run_id:
-                        cancelled = await router_instance.cancel_workflow(
-                            workflow_run_id, user_id
-                        )
-                        if cancelled:
-                            if websocket.run_id == workflow_run_id:
-                                await websocket.stop(websocket.subscription)
-                                websocket.subscription = None
-                                already_completed = websocket.completed_run == workflow_run_id
-                                websocket.run_id = None
-                                websocket.completed_run = None
-                                if already_completed:
-                                    continue
-                            await websocket.send_json(
-                                WSWorkflowCompleteMessage(
-                                    run_id=workflow_run_id,
-                                    status="cancelled",
-                                    response_text="Workflow cancelled.",
-                                ).model_dump()
-                            )
-                        else:
-                            await websocket.send_json(
-                                WSErrorMessage(
-                                    error="Could not cancel workflow",
-                                    recoverable=True,
-                                ).model_dump()
-                            )
+                    await _handle_workflow_cancel_message(
+                        websocket=websocket,
+                        router_instance=router_instance,
+                        workflow_run_id=message.get("run_id"),
+                        user_id=user_id,
+                    )
 
                 else:
                     await websocket.send_json(
