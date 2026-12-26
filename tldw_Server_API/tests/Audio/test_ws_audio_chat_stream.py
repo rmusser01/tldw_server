@@ -4072,3 +4072,149 @@ async def test_audio_chat_ws_records_metrics(monkeypatch: pytest.MonkeyPatch) ->
     assert any(name == "audio_stream_underruns_total" for name, _, _ in reg.increments)
     assert any(name == "voice_to_voice_seconds" for name, _, _ in reg.observes)
     assert ws.closed is True
+
+
+@pytest.mark.integration
+async def test_audio_chat_ws_overlap_buffered_session_handles_many_phrases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Multi-sentence (>8 phrases) overlap turns coalesce backpressure cleanly without dropping llm_message."""
+    from tldw_Server_API.app.core.TTS import realtime_session as rt_session
+
+    ws = DummyWebSocket(
+        [
+            {
+                "type": "config",
+                "stt": {"model": "parakeet"},
+                "llm": {"provider": "stub", "model": "stub-model"},
+                "tts": {"voice": "af_heart", "format": "pcm"},
+            },
+            {"type": "audio", "data": _pcm16_audio([_AUDIO_LABEL_TO_SAMPLE["abc"]])},
+            {"type": "commit"},
+            {"type": "stop"},
+        ]
+    )
+
+    synthesized: list[str] = []
+    release_first = asyncio.Event()
+
+    class SlowBufferedTTSService:
+        async def generate_speech(self, request: Any, **_kwargs: Any) -> AsyncIterator[bytes]:
+            synthesized.append(str(request.input))
+            if len(synthesized) == 1:
+                await asyncio.wait_for(release_first.wait(), timeout=2.0)
+            yield f"audio:{request.input}".encode()
+
+        async def open_realtime_session(self, config: Any, **kwargs: Any) -> Any:
+            session = rt_session.BufferedRealtimeSession(
+                tts_service=self,
+                config=config,
+                provider_hint=kwargs.get("provider_hint"),
+                provider_overrides=kwargs.get("provider_overrides"),
+                route=kwargs.get("route", "audio.chat.stream"),
+                user_id=kwargs.get("user_id"),
+            )
+            return SimpleNamespace(session=session, provider="openai", warning=None)
+
+    phrases = [f"Sentence number {idx} speaks clearly." for idx in range(1, 13)]
+    full_reply = " ".join(phrases) + " Final tail words"
+
+    async def _long_llm_stub(**_kwargs: Any) -> AsyncIterator[str]:
+        async def _gen() -> AsyncIterator[str]:
+            for sentence in phrases:
+                yield f'data: {{"choices":[{{"delta":{{"content":"{sentence} "}}}}]}}\n\n'
+            yield 'data: {"choices":[{"delta":{"content":"Final tail words"}}]}\n\n'
+            release_first.set()
+            yield 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
+            yield "data: [DONE]\n\n"
+
+        return _gen()
+
+    service = SlowBufferedTTSService()
+
+    async def get_tts_service() -> SlowBufferedTTSService:
+        return service
+
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service", get_tts_service)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call_async", _long_llm_stub)
+
+    await audio.websocket_audio_chat_stream(ws, token=None)
+
+    assert any(msg.get("type") == "tts_done" for msg in ws.sent_json)
+    llm_msgs = [msg for msg in ws.sent_json if msg.get("type") == "llm_message"]
+    assert len(llm_msgs) == 1
+    assert llm_msgs[0]["text"] == full_reply
+    spoken = " ".join(part.strip() for part in synthesized)
+    assert spoken == full_reply
+    assert ws.sent_bytes
+
+
+@pytest.mark.integration
+async def test_audio_chat_ws_overlap_aborts_sender_before_tts_done_on_tail_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When overlap tail push fails before drain(), the sender is aborted and joined before tts_done."""
+    sender_stopped = False
+    stopped_before_tts_done: list[bool] = []
+
+    class TrackingWebSocket(DummyWebSocket):
+        async def send_json(self, data: Any) -> None:
+            if isinstance(data, dict) and data.get("type") == "tts_done":
+                stopped_before_tts_done.append(sender_stopped)
+            await super().send_json(data)
+
+    ws = TrackingWebSocket(
+        [
+            {
+                "type": "config",
+                "stt": {"model": "parakeet"},
+                "llm": {"provider": "stub", "model": "stub-model"},
+                "tts": {"voice": "af_heart", "format": "pcm"},
+            },
+            {"type": "audio", "data": _pcm16_audio([_AUDIO_LABEL_TO_SAMPLE["abc"]])},
+            {"type": "commit"},
+            {"type": "stop"},
+        ]
+    )
+
+    class FailingTailSession:
+        def __init__(self) -> None:
+            self.closed = False
+
+        async def push_text(self, _delta: str) -> None:
+            raise RuntimeError("tail push failed")
+
+        async def commit(self) -> None:
+            return None
+
+        async def finish(self) -> None:
+            return None
+
+        async def close(self) -> None:
+            self.closed = True
+
+        async def audio_stream(self) -> AsyncIterator[bytes]:
+            nonlocal sender_stopped
+            try:
+                while not self.closed:
+                    await asyncio.sleep(0.05)
+                    yield b"chunk"
+            finally:
+                sender_stopped = True
+
+    session = FailingTailSession()
+
+    class FailingTailService:
+        async def open_realtime_session(self, *_args: Any, **_kwargs: Any) -> Any:
+            return SimpleNamespace(session=session, provider="openai", warning=None)
+
+    async def get_tts_service() -> FailingTailService:
+        return FailingTailService()
+
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service", get_tts_service)
+
+    await audio.websocket_audio_chat_stream(ws, token=None)
+
+    assert session.closed is True
+    assert stopped_before_tts_done == [True]
+    assert any(msg.get("type") == "llm_message" for msg in ws.sent_json)
