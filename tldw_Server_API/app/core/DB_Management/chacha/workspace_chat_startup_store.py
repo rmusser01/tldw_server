@@ -124,10 +124,7 @@ class WorkspaceChatStartupStore:
         """Serialize lifetime capacity across all owner Workspaces with a stable key."""
         self._owner(owner_id)
         self._transaction(conn)
-        if self._db.backend_type == BackendType.POSTGRESQL:
-            digest = hashlib.sha256(f"workspace_chat_startup_v1\0{owner_id}".encode()).digest()
-            keys = (int.from_bytes(digest[:4], "big", signed=True), int.from_bytes(digest[4:8], "big", signed=True))
-            conn.execute("SELECT pg_advisory_xact_lock(?, ?)", keys).fetchone()
+        self._db.conversation_store.lock_chat_owner(owner_id, conn=conn)
 
     def get_receipt(
         self, owner_id: str, key_digest: str, *, conn: Any, for_update: bool = False
@@ -183,7 +180,7 @@ class WorkspaceChatStartupStore:
         )
 
     def count_live_chats(self, owner_id: str, workspace_id: str, *, conn: Any) -> int:
-        """Count new-chat quota inside the same owner admission transaction."""
+        """Count live chats in a single workspace for receipt inspection."""
         self._owner(owner_id)
         self._transaction(conn)
         return int(

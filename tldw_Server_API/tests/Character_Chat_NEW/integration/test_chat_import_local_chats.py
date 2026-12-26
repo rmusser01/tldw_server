@@ -1231,3 +1231,13 @@ def test_fork_source_must_be_a_message_of_the_parent(client: TestClient, db: Cha
     assert response.status_code == 422, response.text
     assert _error(response) == "invalid_fork_source"
     assert _counts(db) == before
+
+
+def test_chat_import_counts_workspace_chats(db: CharactersRAGDB, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Import shares the owner's live-chat ceiling with workspace creation."""
+    client = _client(db, monkeypatch, limiter=_limiter(max_chats_per_user=1))
+    db.workspace_store.upsert_workspace("research", "Research")
+    db.add_conversation({"scope_type": "workspace", "workspace_id": "research", "title": "First"})
+    response = client.post(PATH, json=_simple())
+    assert response.status_code == 403, response.text
+    assert _error(response) == "chat_limit_exceeded"

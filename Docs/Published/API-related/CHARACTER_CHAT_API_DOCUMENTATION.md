@@ -964,6 +964,26 @@ Import a character from various formats including V3.
 
 ---
 
+## Stored chat limits
+
+`MAX_CHATS_PER_USER` counts a user's live global and workspace chats together.
+Creating, importing, or restoring a chat requires a free slot. Trashed chats
+do not count. Restoring an already active chat uses no additional slot.
+
+`MAX_MESSAGES_PER_CHAT` counts live messages. A saved completion that appends
+both a prompt and a reply needs two free slots. The server checks again after
+generation and saves both messages in one transaction. If another write has
+taken a required slot, neither message is saved. A streamed reply saved through
+`/completions/persist` needs one slot. Retrying an accepted reply with the
+same history admission, message ID and payload uses no additional slot.
+A different payload for that ID returns HTTP 409, even at capacity.
+
+When Sync v2 is active, retrying an accepted chat or message create with the
+same `Idempotency-Key` and payload returns the original ID even at the limit.
+Changing the payload for that key returns HTTP 409. A new chat or message
+at capacity returns HTTP 403. Strict workspace startup retains its HTTP 429
+quota response.
+
 ## Rate Limiting
 
 The API implements several rate limits to prevent abuse. Redis is optional - if Redis is unavailable or the `redis` package is not installed, the server automatically falls back to an in-memory limiter suitable for single-instance deployments.
