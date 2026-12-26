@@ -82,7 +82,9 @@ Operational guidance for running, migrating, backing up, and troubleshooting the
 ## Scheduler Notes
 
 - Recurring schedule discovery scans all tenant rows within each per-user scheduler DB; it no longer assumes `tenant_id="default"`.
-- Manual `POST /api/v1/scheduler/workflows/{schedule_id}/run-now` uses the same routing rule as recurring execution.
+- For a recurring workflow, pass an active saved `workflow_id` owned by the caller in the current tenant. A definition in `inputs` cannot replace a saved workflow. Creation, changes to inputs, activation and manual `run-now` return 422 for an unavailable target.
+- A legacy schedule with no usable target records `skipped_invalid_target` on each due occurrence without submitting work. Disable or delete it and create a replacement with the correct saved ID.
+- Manual `POST /api/v1/scheduler/workflows/{schedule_id}/run-now` uses the same routing rule as recurring workflow and watchlist execution. ACP timers use their own handler and cannot be run through this endpoint.
 - Watchlist-backed schedules must land on `watchlist_run` in the `watchlists` queue; other schedules use `workflow_run` in the `workflows` queue.
 - `run_adhoc` requires the same `workflows` scope as saved-definition runs.
 

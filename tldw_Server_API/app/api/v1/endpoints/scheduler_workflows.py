@@ -5,7 +5,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from loguru import logger
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 import tldw_Server_API.app.core.Scheduler as _Scheduler
 import tldw_Server_API.app.services.workflows_scheduler as _workflows_scheduler
@@ -39,7 +39,10 @@ _ADMIN_RESCAN_PERMISSIONS_DEP = RequirePermission(WORKFLOWS_ADMIN)
 
 
 class ScheduleCreateRequest(BaseModel):
-    workflow_id: int | None = Field(None, description="Saved workflow ID; optional if definition snapshot is used")
+    workflow_id: int | None = Field(
+        None, gt=0, lt=2**63,
+        description="Active saved workflow owned by the caller. Omit only for a watchlist job.",
+    )
     name: str | None = None
     cron: str = Field(..., description="Cron expression, e.g., '*/15 * * * *'")
     timezone: str | None = Field(
@@ -57,6 +60,14 @@ class ScheduleCreateRequest(BaseModel):
     misfire_grace_sec: int = Field(300, ge=0, le=86400)
     coalesce: bool = Field(True, description="Coalesce misfires into single run")
     require_online: bool = Field(False, description="If true, only run when the user has an active session")
+
+    @field_validator("workflow_id", mode="before")
+    @classmethod
+    def reject_boolean_id(cls, value: Any) -> Any:
+        """Prevent a JSON true from silently targeting the owner's first workflow."""
+        if isinstance(value, bool):
+            raise ValueError("workflow_id must be an integer")
+        return value
 
 
 class ScheduleUpdateRequest(BaseModel):
@@ -140,6 +151,16 @@ def _is_scheduler_admin_user(current_user: User) -> bool:
     return False
 
 
+async def _validate_target_or_422(
+    workflow_id: int | None, inputs: dict[str, Any], tenant_id: str, user_id: str
+) -> None:
+    """Report the same error for unavailable and out-of-scope definitions."""
+    try:
+        await _workflows_scheduler.validate_schedule_target(workflow_id, inputs, tenant_id, user_id)
+    except _workflows_scheduler.InvalidScheduleTarget as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @router.post(
     "",
     response_model=dict[str, str],
@@ -153,6 +174,7 @@ async def create_schedule(
     _validate_cron_or_422(body.cron, body.timezone)
     svc = _workflows_scheduler.get_workflows_scheduler()
     tenant_id = _tenant_id_for_user(current_user)
+    await _validate_target_or_422(body.workflow_id, body.inputs, tenant_id, str(current_user.id))
     sid = svc.create(
         tenant_id=tenant_id,
         user_id=str(current_user.id),
@@ -369,6 +391,9 @@ async def update_schedule(
         key in update for key in ("cron", "timezone", "enabled", "inputs")
     ):
         raise HTTPException(status_code=409, detail="edit_managed_schedule_in_watchlists")
+    if (body.inputs is not None or body.enabled is True) and not getattr(s, "acp_config_json", None):
+        inputs = body.inputs if body.inputs is not None else build_schedule_payload(s)["inputs"]
+        await _validate_target_or_422(s.workflow_id, inputs, s.tenant_id, s.user_id)
     ok = svc.update(schedule_id, update)
     return {"ok": bool(ok)}
 
@@ -410,7 +435,10 @@ async def run_now(
     if str(current_user.id) != s.user_id and not is_admin:
         raise HTTPException(status_code=403, detail="Forbidden")
     # Submit immediate job to core Scheduler
+    if getattr(s, "acp_config_json", None):
+        raise HTTPException(status_code=422, detail="ACP schedules cannot run as workflows")
     payload = build_schedule_payload(s)
+    await _validate_target_or_422(s.workflow_id, payload["inputs"], s.tenant_id, s.user_id)
     handler_name, queue_name = resolve_schedule_submission_target(payload)
     # Use the global scheduler instance to avoid duplicate worker pools
     core = await _Scheduler.get_global_scheduler()

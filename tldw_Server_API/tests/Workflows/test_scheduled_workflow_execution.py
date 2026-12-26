@@ -38,8 +38,17 @@ def owned_db(tmp_path, monkeypatch):
     db = WorkflowsDatabase(db_path=str(tmp_path / "workflows.db"))
     previous_scheduler = WorkflowScheduler._inst
     WorkflowScheduler._inst = None
-    monkeypatch.setattr(handler, "_get_wf_db", lambda: db)
+    handles = []
+
+    def open_workflow_store():
+        handle = WorkflowsDatabase(db_path=db.db_path)
+        handles.append(handle)
+        return handle
+
+    monkeypatch.setattr(handler, "_get_wf_db", open_workflow_store)
     yield db
+    for handle in handles:
+        handle.close()
     WorkflowScheduler._inst = previous_scheduler
     db.close()
 
@@ -80,10 +89,10 @@ async def wait_for(predicate):
 
 
 @pytest.mark.parametrize("tenant, expected", [(None, "default"), ("", "default"), ("   ", "default"), (" tenant-a ", "tenant-a"), ("None", "None")])
-async def test_create_uses_canonical_tenant_claim(service, tenant, expected):
+async def test_create_uses_canonical_tenant_claim(service, owned_db, tenant, expected):
     user = User(id=1, username="owner", is_active=True, tenant_id=tenant)
     response = await routes.create_schedule(
-        routes.ScheduleCreateRequest(cron="* * * * *", enabled=False), current_user=user,
+        routes.ScheduleCreateRequest(workflow_id=saved_definition(owned_db, tenant=expected), cron="* * * * *", enabled=False), current_user=user,
     )
     record = service.get(response["id"])
     assert record.tenant_id == expected  # nosec B101 # pytest behavior oracle, not production authorization
@@ -91,13 +100,110 @@ async def test_create_uses_canonical_tenant_claim(service, tenant, expected):
 
 
 @pytest.mark.parametrize("tenant", [None, "", "   "])
-async def test_list_finds_default_tenant_schedule_for_absent_claim(service, tenant):
-    schedule_id = create_schedule(service, None, enabled=False)
+async def test_list_finds_default_tenant_schedule_for_absent_claim(service, owned_db, tenant):
+    schedule_id = create_schedule(service, saved_definition(owned_db), enabled=False)
     response = await routes.list_schedules(
         owner=None, limit=50, offset=0,
         current_user=User(id=1, username="owner", is_active=True, tenant_id=tenant),
     )
     assert [record.id for record in response] == [schedule_id]  # nosec B101 # pytest behavior oracle, not production authorization
+
+
+@pytest.mark.parametrize("boundary", ["omitted", "snapshot", "missing", "tenant", "owner", "deleted"])
+async def test_create_refuses_unrunnable_target_before_writing(service, owned_db, boundary):
+    from fastapi import HTTPException
+
+    body = {"cron": "* * * * *"}
+    if boundary == "snapshot":
+        body["inputs"] = {"definition_snapshot": DEFINITION}
+    elif boundary == "missing":
+        body["workflow_id"] = 999
+    elif boundary != "omitted":
+        workflow_id = saved_definition(
+            owned_db, tenant="other" if boundary == "tenant" else "default",
+            owner="2" if boundary == "owner" else "1",
+        )
+        body["workflow_id"] = workflow_id
+        if boundary == "deleted":
+            owned_db.soft_delete_definition(workflow_id)
+    with pytest.raises(HTTPException) as exc:
+        await routes.create_schedule(
+            routes.ScheduleCreateRequest(**body), current_user=User(id=1, username="owner", is_active=True),
+        )
+    assert exc.value.status_code == 422
+    assert service.list(tenant_id="default", user_id="1", limit=50, offset=0) == []
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+async def test_invalid_schedule_never_reaches_cron_or_run_now(service, owned_db, monkeypatch, legacy):
+    from fastapi import HTTPException
+
+    db = service._get_db(1)
+    workflow_id = None if legacy else saved_definition(owned_db)
+    db.create_schedule(
+        id="invalid", tenant_id="default", user_id="1", workflow_id=workflow_id,
+        name="invalid", cron="* * * * *", timezone="UTC", inputs={},
+    )
+    if workflow_id:
+        owned_db.soft_delete_definition(workflow_id)
+    core = AsyncMock()
+    service._core_scheduler = core
+    get_core = AsyncMock(return_value=core)
+    monkeypatch.setattr("tldw_Server_API.app.core.Scheduler.get_global_scheduler", get_core)
+    for _ in range(2):
+        await service._run_schedule("invalid", user_id=1)
+    assert db.get_schedule("invalid").last_status == "skipped_invalid_target"
+    core.submit.assert_not_awaited()
+    user = User(id=1, username="owner", is_active=True)
+    with pytest.raises(HTTPException) as exc:
+        await routes.run_now("invalid", current_user=user)
+    assert exc.value.status_code == 422
+    get_core.assert_not_awaited()
+    with pytest.raises(HTTPException) as exc:
+        await routes.update_schedule("invalid", routes.ScheduleUpdateRequest(enabled=True), current_user=user)
+    assert exc.value.status_code == 422
+    await routes.update_schedule("invalid", routes.ScheduleUpdateRequest(enabled=False), current_user=user)
+    assert not service.get("invalid").enabled
+
+
+async def test_patch_cannot_strip_the_only_watchlist_target(service):
+    from fastapi import HTTPException
+
+    user = User(id=1, username="owner", is_active=True)
+    body = routes.ScheduleCreateRequest(cron="* * * * *", inputs={"watchlist_job_id": 7})
+    sid = (await routes.create_schedule(body, current_user=user))["id"]
+    before = service.get(sid)
+    with pytest.raises(HTTPException) as exc:
+        await routes.update_schedule(sid, routes.ScheduleUpdateRequest(inputs={}), current_user=user)
+    assert exc.value.status_code == 422
+    assert service.get(sid) == before
+
+
+async def test_postgres_target_check_preserves_the_worker_pool(service, pg_restricted_backend, monkeypatch):
+    db = WorkflowsDatabase(backend=pg_restricted_backend)
+    monkeypatch.setattr(handler, "_get_wf_db", lambda: db)
+    workflow_id = saved_definition(db)
+    user = User(id=1, username="owner", is_active=True)
+    created = await routes.create_schedule(
+        routes.ScheduleCreateRequest(cron="* * * * *", workflow_id=workflow_id), current_user=user,
+    )
+    assert service.get(created["id"]).workflow_id == workflow_id
+    assert db.get_definition(workflow_id).owner_id == "1"
+
+
+async def test_acp_schedule_cannot_be_dispatched_as_a_plain_workflow(service, monkeypatch):
+    from fastapi import HTTPException
+
+    service._get_db(1).create_schedule(
+        id="acp-only", tenant_id="default", user_id="1", workflow_id=None,
+        name="ACP", cron="* * * * *", timezone="UTC", inputs={}, acp_config_json='{"prompt":"Hi"}',
+    )
+    get_core = AsyncMock()
+    monkeypatch.setattr("tldw_Server_API.app.core.Scheduler.get_global_scheduler", get_core)
+    with pytest.raises(HTTPException) as exc:
+        await routes.run_now("acp-only", current_user=User(id=1, username="owner", is_active=True))
+    assert exc.value.status_code == 422
+    get_core.assert_not_awaited()
 
 
 async def test_due_schedule_admits_real_workflows_worker_and_executes_saved_marker(service, owned_db, tmp_path):

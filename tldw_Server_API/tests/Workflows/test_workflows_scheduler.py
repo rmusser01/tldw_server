@@ -132,11 +132,22 @@ def test_dry_run_returns_next_run(client_admin):
     assert isinstance(data.get("next_run_at"), str) and len(data["next_run_at"]) > 0
 
 
-def test_concurrency_mode_mapping_and_job_defaults(client_admin):
+@pytest.mark.parametrize("target", [{}, {"workflow_id": True}, {"inputs": {"watchlist_job_id": -1}}])
+def test_unrunnable_target_creates_no_timer_or_row(client_admin, saved_schedule_target, target):
+    client, svc = client_admin
+    saved_schedule_target()
+    before = {job.id for job in svc._aps.get_jobs()}
+    response = client.post("/api/v1/scheduler/workflows", json={"cron": "0 8 * * *", **target})
+    assert response.status_code == 422
+    assert {job.id for job in svc._aps.get_jobs()} == before
+    assert "detail" in response.json()
+
+
+def test_concurrency_mode_mapping_and_job_defaults(saved_schedule_target, client_admin):
     client, svc = client_admin
     # queue mode should set max_instances > 1 and coalesce False
     body = {
-        "workflow_id": None,
+        "workflow_id": saved_schedule_target(),
         "name": "q1",
         "cron": "*/30 * * * *",
         "timezone": "UTC",
@@ -158,10 +169,11 @@ def test_concurrency_mode_mapping_and_job_defaults(client_admin):
     assert getattr(job, "coalesce", True) is False
 
 
-def test_update_invalid_cron_returns_422(client_admin):
+def test_update_invalid_cron_returns_422(saved_schedule_target, client_admin):
     client, _ = client_admin
     # Create a valid schedule
     body = {
+        "workflow_id": saved_schedule_target(),
         "name": "u1",
         "cron": "*/10 * * * *",
         "timezone": "UTC",
@@ -185,11 +197,12 @@ def test_update_invalid_cron_returns_422(client_admin):
         {"timezone": "C12/Not_A_Zone", "cron": "*/20 * * * *"},
     ],
 )
-def test_update_invalid_timezone_preserves_saved_schedule(client_admin, update):
+def test_update_invalid_timezone_preserves_saved_schedule(saved_schedule_target, client_admin, update):
     client, svc = client_admin
     created = client.post(
         "/api/v1/scheduler/workflows",
         json={
+            "workflow_id": saved_schedule_target(),
             "name": "timezone-update",
             "cron": "*/10 * * * *",
             "timezone": "UTC",
@@ -203,11 +216,12 @@ def test_update_invalid_timezone_preserves_saved_schedule(client_admin, update):
     assert svc.get(sid) == before  # nosec B101 -- rejected patches must preserve every saved field.
 
 
-def test_update_valid_timezone_alone_preserves_cron(client_admin):
+def test_update_valid_timezone_alone_preserves_cron(saved_schedule_target, client_admin):
     client, svc = client_admin
     created = client.post(
         "/api/v1/scheduler/workflows",
         json={
+            "workflow_id": saved_schedule_target(),
             "name": "valid-timezone-update",
             "cron": "*/10 * * * *",
             "timezone": "UTC",
@@ -239,9 +253,10 @@ def test_managed_schedule_definition_is_edited_in_watchlists(client_admin):
     assert (row.cron, row.name, row.managed_watchlist_job_id) == ("0 9 * * *", "Renamed monitor", 9)
 
 
-def test_next_run_persisted_after_create(client_admin):
+def test_next_run_persisted_after_create(saved_schedule_target, client_admin):
     client, _ = client_admin
     body = {
+        "workflow_id": saved_schedule_target(),
         "name": "p1",
         "cron": "*/7 * * * *",
         "timezone": "UTC",
@@ -369,13 +384,13 @@ async def test_persisted_schedule_dispatch_has_one_owner_and_can_fail_over(monke
             await backend.disconnect()
 
 
-def test_failed_schedule_delete_preserves_live_trigger(monkeypatch, tmp_path):
+def test_failed_schedule_delete_preserves_live_trigger(monkeypatch, tmp_path, saved_schedule_target):
     from types import SimpleNamespace
 
     monkeypatch.setenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", str(tmp_path / "scheduler.db"))
     scheduler = workflows_scheduler_mod._WFRecurringScheduler()
     schedule_id = scheduler.create(
-        tenant_id="default", user_id="1", workflow_id=None, name="Monitor",
+        tenant_id="default", user_id="1", workflow_id=saved_schedule_target(), name="Monitor",
         cron="*/15 * * * *", timezone="UTC", inputs={}, run_mode="async",
         validation_mode="block", enabled=True,
     )
@@ -626,7 +641,7 @@ async def test_load_all_uses_schedule_owner_when_shared_backend_returns_duplicat
 
 
 @pytest.mark.asyncio
-async def test_history_updates_on_fire(monkeypatch):
+async def test_history_updates_on_fire(saved_schedule_target, monkeypatch):
     # Start service directly without TestClient overhead for this unit test
     core_scheduler = _CoreSchedulerStub(task_id="task-1")
     _patch_core_scheduler(monkeypatch, core_scheduler)
@@ -637,7 +652,7 @@ async def test_history_updates_on_fire(monkeypatch):
         sid = svc.create(
             tenant_id="default",
             user_id="1",
-            workflow_id=None,
+            workflow_id=saved_schedule_target(),
             name="hist",
             cron="*/5 * * * *",
             timezone="UTC",
@@ -696,10 +711,11 @@ async def test_run_schedule_routes_watchlist_backed_schedules_to_watchlists_queu
 
 
 @pytest.mark.asyncio
-async def test_run_schedule_submits_with_resolved_owner_user_id(monkeypatch):
+async def test_run_schedule_submits_with_resolved_owner_user_id(saved_schedule_target, monkeypatch):
     monkeypatch.delenv("WORKFLOWS_MINT_VIRTUAL_KEYS", raising=False)
     svc = workflows_scheduler_mod._WFRecurringScheduler()
     schedule = _schedule("owner-fallback", user_id="legacy-owner")
+    schedule.workflow_id = saved_schedule_target("42")
     captured: dict[str, Any] = {}
 
     class _StubDB:
@@ -921,10 +937,10 @@ async def test_run_acp_schedule_logs_malformed_acp_config_json(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("acp", [False, True])
-async def test_schedule_due_while_blocked_is_skipped_and_records_the_next_run(monkeypatch, tmp_path, acp):
+async def test_schedule_due_while_blocked_is_skipped_and_records_the_next_run(saved_schedule_target, monkeypatch, tmp_path, acp):
     monkeypatch.setenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", str(tmp_path / "s.db"))
     db = WorkflowsSchedulerDB()
-    db.create_schedule(id="s1", tenant_id="default", user_id="7", workflow_id=None, name="s1", cron="*/5 * * * *",
+    db.create_schedule(id="s1", tenant_id="default", user_id="7", workflow_id=None if acp else saved_schedule_target("7"), name="s1", cron="*/5 * * * *",
                        timezone="UTC", inputs={}, acp_config_json='{"prompt": "x"}' if acp else None)
     stub = _CoreSchedulerStub()
     svc = workflows_scheduler_mod._WFRecurringScheduler()
