@@ -388,6 +388,7 @@ shards:
       - tldw_Server_API/tests/AuthNZ/integration/test_prompt*.py
       - tldw_Server_API/tests/AuthNZ/integration/test_provider*.py
       - tldw_Server_API/tests/AuthNZ/integration/test_r*.py
+      - tldw_Server_API/tests/AuthNZ/integration/test_prototype_bootstrap_postgres.py
   auth-integration-single-user:
     paths:
       - tldw_Server_API/tests/AuthNZ/integration/test_si*.py
