@@ -1,20 +1,6 @@
 import * as cheerio from "cheerio"
 
-export const isTweet = (url: string) => {
-  const TWEET_REGEX = /twitter\.com\/[a-zA-Z0-9_]+\/status\/[0-9]+/g
-  const X_REGEX = /x\.com\/[a-zA-Z0-9_]+\/status\/[0-9]+/g
-  return TWEET_REGEX.test(url) || X_REGEX.test(url)
-}
-
-export const isTwitterTimeline = (url: string) => {
-  return url === "https://twitter.com/home" || url === "https://x.com/home"
-}
-
-export const isTwitterProfile = (url: string) => {
-  const PROFILE_REGEX = /x\.com\/[a-zA-Z0-9_]+/g
-  const X_REGEX = /x\.com\/[a-zA-Z0-9_]+/g
-  return PROFILE_REGEX.test(url) || X_REGEX.test(url)
-}
+export { isTweet, isTwitterProfile, isTwitterTimeline } from "./url-predicates"
 
 export const parseTwitterTimeline = (html: string) => {
   const $ = cheerio.load(html)

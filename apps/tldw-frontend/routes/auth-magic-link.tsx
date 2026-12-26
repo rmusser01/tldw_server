@@ -190,8 +190,8 @@ const MagicLinkLanding = ({ ready, token, replacementPending, setRequestPending 
     let cancelled = false
     void (async () => {
       try {
-        const { tldwClient } = await import("@/services/tldw/TldwApiClient")
-        const config = await tldwClient.getConfig()
+        const { tldwConfigService } = await import("@/services/tldw/config-service")
+        const config = await tldwConfigService.getConfig()
         const accessToken = config?.authMode === "multi-user" ? config.accessToken : undefined
         if (cancelled || busy.current || typeof accessToken !== "string" || !accessToken) return
         const refreshToken = config?.refreshToken

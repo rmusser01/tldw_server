@@ -69,8 +69,22 @@ This carries out the workaround-removal half of ADR-069's Stage 3 follow-up.
 
 - `tldw-server.ts` still imports the client for `healthCheck` and provider config; moving those
   onto narrow modules would let its three lazy importers become static.
+  _Reassessed 2026-12-17 (TASK-13526): narrower than stated, and not sufficient on its own.
+  `services/tldw/TldwModels.ts`, the `tldwModels` that `tldw-server.ts` calls throughout, imports
+  `tldwClient` and `isActiveCookieSessionConfig` from the client module, and `tldw-server.ts`
+  already has 25 static importers. Freeing the module means moving `TldwModels` off the client
+  first, an extraction the size of this one. Left as is until that is decided._
 - `getCurrentBrowserSurface` is still defined as a local copy in six other modules and
   `getQuickstartWebUiServerUrl` in four; only the client's copies moved.
+  _Done 2026-12-17 (PR #5847). The six modules import both helpers from `browser-networking.ts`
+  and a guard test keeps each helper to one definition._
 - Two WebUI routes (`routes/auth-magic-link.tsx`, `routes/link-connection.ts`) still load the
   client lazily only to call `getConfig` / `updateConfig`; they can now import the service
   directly. `routes/login.tsx` also needs `getFirstRunMetadata`, so it keeps the client.
+  _Done 2026-12-17 (PR #5845), with a correction to "directly": the routes import the service
+  lazily, where they lazily loaded the client. Imported statically, the service grows first-load
+  JS. Measured on the production WebUI build against the untouched base, route-own chunks went
+  from 20.0 to 41.7 KB gzip on `/auth/magic-link` and from 147.0 to 153.4 KB on `/login`, while
+  the shared `_app` set moved only 599.5 to 599.7 KB: the bundler copies part of the service's
+  dependency closure into each route's first-load chunk. `routes/login.tsx` keeps one lazy client
+  call for `getFirstRunMetadata`._
