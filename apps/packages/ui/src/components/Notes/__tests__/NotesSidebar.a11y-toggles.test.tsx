@@ -1,5 +1,5 @@
 import React from "react"
-import { render, screen, within } from "@testing-library/react"
+import { fireEvent, render, screen, within } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import NotesSidebar from "../NotesSidebar"
 import { buildNotesSidebarProps } from "./notes-sidebar-test-props"
@@ -123,7 +123,30 @@ describe("NotesSidebar toggle and help-button accessibility", () => {
     )
 
     const timeline = screen.getByTestId("notes-timeline-view")
+    expect(screen.queryByRole("combobox", { name: "Jump to month" })).toBeNull()
     expect(within(timeline).getByRole("heading", { level: 2, name: "Results" })).toBeInTheDocument()
     expect(within(timeline).getByRole("heading", { level: 3, name: "Today" })).toBeInTheDocument()
+  })
+
+  it("moves keyboard focus to the chosen timeline group without opening a note", () => {
+    const handleSelectNote = vi.fn()
+    render(
+      <NotesSidebar
+        {...baseProps}
+        hasListError={false}
+        handleSelectNote={handleSelectNote}
+        listViewMode="timeline"
+        timelineSections={[
+          { key: "2026-10", label: "October 2026", notes: [] },
+          { key: "2026-09", label: "September 2026", notes: [] }
+        ]}
+      />
+    )
+    const jump = screen.getByRole("combobox", { name: "Jump to month" })
+    fireEvent.keyDown(jump, { key: "Enter", keyCode: 13 })
+    fireEvent.keyDown(jump, { key: "ArrowDown", keyCode: 40 })
+    fireEvent.keyDown(jump, { key: "Enter", keyCode: 13 })
+    expect(screen.getByRole("heading", { name: "September 2026" })).toHaveFocus()
+    expect(handleSelectNote).not.toHaveBeenCalled()
   })
 })
