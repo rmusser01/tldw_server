@@ -47,19 +47,21 @@ func ReadMessage(r io.Reader) ([]byte, error) {
 // The format is: 4-byte little-endian length prefix + JSON body.
 func WriteMessage(w io.Writer, data []byte) error {
 	// Validate length
-	length := uint32(len(data))
+	length := len(data)
 	if length > MaxMessageSize {
 		return fmt.Errorf("message length %d exceeds maximum %d", length, MaxMessageSize)
 	}
 
 	// Write the 4-byte length prefix
-	if err := binary.Write(w, binary.LittleEndian, length); err != nil {
+	if err := binary.Write(w, binary.LittleEndian, uint32(length)); err != nil {
 		return fmt.Errorf("failed to write message length: %w", err)
 	}
 
 	// Write the message body
-	if _, err := w.Write(data); err != nil {
+	if n, err := w.Write(data); err != nil {
 		return fmt.Errorf("failed to write message body: %w", err)
+	} else if n != length {
+		return io.ErrShortWrite
 	}
 
 	return nil

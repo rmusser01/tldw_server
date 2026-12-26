@@ -12,13 +12,17 @@ enum VSockSessionError: Error {
 }
 
 protocol VSockChanneling: AnyObject {
-    func startReading(_ handler: @escaping (Result<Data, Error>) -> Void)
+    func startReading(
+        limit: @escaping () -> Int,
+        _ handler: @escaping (Result<Data, Error>) -> Void
+    )
     func writeLine(_ data: Data) throws
     func close()
 }
 
 private struct VSockPendingRequest {
     let requestID: String
+    let replyLimit: Int
     let semaphore: DispatchSemaphore
     var result: Result<Data, Error>?
 }
@@ -38,7 +42,7 @@ final class VSockSession {
     private var ready = false
     private var readinessError: Error?
     private var pendingRequest: VSockPendingRequest?
-    private var abandonedRequestIDs: Set<String> = []
+    private var abandonedReplyLimits: [String: Int] = [:]
     private var abandonedRequestIDOrder: [String] = []
     private var readinessWaiters: [DispatchSemaphore] = []
     private var guestInfo: GuestAgentInfo?
@@ -66,8 +70,20 @@ final class VSockSession {
         lock.unlock()
 
         previousChannel?.close()
-        newChannel.startReading { [weak self] result in
+        newChannel.startReading(limit: { [weak self] in
+            self?.incomingLimit() ?? FrameBudget.control
+        }) { [weak self] result in
             self?.handleIncoming(result)
+        }
+    }
+
+    private func incomingLimit() -> Int {
+        lock.withLock {
+            // A timed-out request may complete while the next one is pending.
+            return max(
+                pendingRequest?.replyLimit ?? FrameBudget.control,
+                abandonedReplyLimits.values.max() ?? FrameBudget.control
+            )
         }
     }
 
@@ -105,7 +121,9 @@ final class VSockSession {
     }
 
     func sendExecRequest(_ requestData: Data, timeoutSeconds: TimeInterval) throws -> Data {
-        let requestID = try extractRequestID(from: requestData)
+        guard requestData.count <= FrameBudget.control else { throw FrameError.requestTooLarge }
+        let request = try decodeJSONObject(from: requestData)
+        let requestID = try requireString("request_id", in: request)
         let waiter = DispatchSemaphore(value: 0)
 
         let activeChannel: VSockChanneling = try lock.withLock {
@@ -118,8 +136,13 @@ final class VSockSession {
             guard let channel else {
                 throw VSockSessionError.connectionNotReady(vmID)
             }
+            // Older guests may ignore the optional limit. Preserve their
+            // existing host-side truncation path up to the protocol ceiling.
+            let supportsCap = guestInfo?.capabilities.contains("output_cap_v1") == true
+            let cap = supportsCap ? request["max_output_bytes"] as? Int : nil
             pendingRequest = VSockPendingRequest(
                 requestID: requestID,
+                replyLimit: FrameBudget.execReply(cap),
                 semaphore: waiter,
                 result: nil
             )
@@ -325,7 +348,7 @@ final class VSockSession {
             updated.result = .success(line)
             pendingRequest = updated
             pending = updated
-        } else if abandonedRequestIDs.remove(requestID) != nil {
+        } else if abandonedReplyLimits.removeValue(forKey: requestID) != nil {
             if let index = abandonedRequestIDOrder.firstIndex(of: requestID) {
                 abandonedRequestIDOrder.remove(at: index)
             }
@@ -360,18 +383,18 @@ final class VSockSession {
         lock.lock()
         if let current = pendingRequest, current.requestID == requestID {
             pendingRequest = nil
-            rememberAbandonedRequestID(requestID)
+            rememberAbandonedRequestID(requestID, replyLimit: current.replyLimit)
         }
         lock.unlock()
     }
 
-    private func rememberAbandonedRequestID(_ requestID: String) {
-        if abandonedRequestIDs.insert(requestID).inserted {
+    private func rememberAbandonedRequestID(_ requestID: String, replyLimit: Int) {
+        if abandonedReplyLimits.updateValue(replyLimit, forKey: requestID) == nil {
             abandonedRequestIDOrder.append(requestID)
         }
         while abandonedRequestIDOrder.count > maxAbandonedExecRequestIDs {
             let evictedRequestID = abandonedRequestIDOrder.removeFirst()
-            abandonedRequestIDs.remove(evictedRequestID)
+            abandonedReplyLimits.removeValue(forKey: evictedRequestID)
         }
     }
 
@@ -411,11 +434,6 @@ final class VSockSession {
             }
             try channel.writeLine(data)
         }
-    }
-
-    private func extractRequestID(from data: Data) throws -> String {
-        let object = try decodeJSONObject(from: data)
-        return try requireString("request_id", in: object)
     }
 
     private func requireString(_ key: String, in object: [String: Any]) throws -> String {

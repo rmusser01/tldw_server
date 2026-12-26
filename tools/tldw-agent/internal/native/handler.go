@@ -57,13 +57,18 @@ func (h *Handler) Run() error {
 
 	for {
 		// Read incoming request
-		var req Request
-		if err := ReadJSON(h.stdin, &req); err != nil {
+		data, err := ReadMessage(h.stdin)
+		if err != nil {
 			if err == io.EOF {
 				log.Println("EOF received, shutting down")
 				return nil
 			}
-			log.Printf("Error reading request: %v", err)
+			// An invalid size or partial body leaves no safe next prefix.
+			return err
+		}
+		var req Request
+		if err := json.Unmarshal(data, &req); err != nil {
+			log.Printf("Error decoding request: %v", err)
 			continue
 		}
 
@@ -71,10 +76,29 @@ func (h *Handler) Run() error {
 
 		// Process request and send response
 		resp := h.handleRequest(&req)
-		if err := WriteJSON(h.stdout, resp); err != nil {
-			log.Printf("Error writing response: %v", err)
+		if err := h.writeResponse(resp); err != nil {
+			return err
 		}
 	}
+}
+
+// writeResponse substitutes a bounded browser error before writing a prefix.
+// Never retry a failed transport write, which may already have emitted bytes.
+func (h *Handler) writeResponse(resp *Response) error {
+	data, err := json.Marshal(resp)
+	if err == nil && len(data) <= MaxMessageSize {
+		return WriteMessage(h.stdout, data)
+	}
+	failure := Response{ID: resp.ID, Error: &ErrorInfo{Code: "response_too_large", Message: "native response exceeds maximum frame size"}}
+	if err != nil {
+		failure.Error = &ErrorInfo{Code: "encoding_failed", Message: "native response could not be encoded"}
+	}
+	data, err = json.Marshal(failure)
+	if err != nil || len(data) > MaxMessageSize {
+		failure.ID = ""
+		return WriteJSON(h.stdout, failure)
+	}
+	return WriteMessage(h.stdout, data)
 }
 
 // handleRequest dispatches the request to the appropriate handler.
@@ -119,9 +143,9 @@ func (h *Handler) handleConfig(req *Request) *Response {
 		ID: req.ID,
 		OK: true,
 		Data: map[string]interface{}{
-			"llm_endpoint":    h.config.Server.LLMEndpoint,
+			"llm_endpoint":      h.config.Server.LLMEndpoint,
 			"execution_enabled": h.config.Execution.Enabled,
-			"shell":           h.config.GetShell(),
+			"shell":             h.config.GetShell(),
 		},
 	}
 }

@@ -1,7 +1,6 @@
 package guest
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -92,58 +91,22 @@ func (s *Server) Exec(req ExecRequest) (*ExecResponse, *ErrorResponse) {
 		}
 	}
 
+	// Legacy callers omit the optional output limit. Bound capture at the
+	// protocol ceiling without advertising an unrequested limit on success.
+	limit := maxGuestOutputBytes
 	if req.MaxOutputBytes != nil {
-		timeoutCtx, timeoutCancel := context.WithTimeout(context.Background(), timeout)
-		defer timeoutCancel()
-		execCtx, outputCancel := context.WithCancel(timeoutCtx)
-		defer outputCancel()
-
-		cmd := buildExecCommand(execCtx, req, cwd)
-		return runExecWithOutputLimit(timeoutCtx, execCtx, outputCancel, cmd, req, *req.MaxOutputBytes)
+		limit = *req.MaxOutputBytes
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-
-	cmd := buildExecCommand(ctx, req, cwd)
-
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	err := cmd.Run()
-	if ctx.Err() != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return nil, &ErrorResponse{
-			ProtocolVersion: ProtocolVersion,
-			RequestID:       req.RequestID,
-			ErrorCode:       "timeout_exceeded",
-			Message:         "guest exec timed out",
-		}
+	timeoutCtx, timeoutCancel := context.WithTimeout(context.Background(), timeout)
+	defer timeoutCancel()
+	execCtx, outputCancel := context.WithCancel(timeoutCtx)
+	defer outputCancel()
+	cmd := buildExecCommand(execCtx, req, cwd)
+	response, failure := runExecWithOutputLimit(timeoutCtx, execCtx, outputCancel, cmd, req, limit)
+	if response != nil && req.MaxOutputBytes == nil && response.Details["guest_output_limit_exceeded"] != "true" {
+		response.Details = nil
 	}
-
-	exitCode := 0
-	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			exitCode = exitErr.ExitCode()
-		} else {
-			return nil, &ErrorResponse{
-				ProtocolVersion: ProtocolVersion,
-				RequestID:       req.RequestID,
-				ErrorCode:       "exec_failed",
-				Message:         err.Error(),
-			}
-		}
-	}
-
-	return &ExecResponse{
-		ProtocolVersion: ProtocolVersion,
-		RequestID:       req.RequestID,
-		ExitCode:        exitCode,
-		Stdout:          stdout.String(),
-		Stderr:          stderr.String(),
-	}, nil
+	return response, failure
 }
 
 func buildExecCommand(ctx context.Context, req ExecRequest, cwd string) *exec.Cmd {
