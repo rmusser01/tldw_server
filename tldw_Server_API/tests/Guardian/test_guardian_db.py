@@ -41,12 +41,69 @@ class TestSchemaCreation:
 
     def test_db_preserves_sqlite_in_memory_sentinel(self):
         db = GuardianDB(":memory:")
-        conn = db._connect()
-        try:
+        with closing(db), closing(db._connect()) as conn:
             assert db.db_path == ":memory:"
             assert conn.execute("SELECT 1").fetchone()[0] == 1
-        finally:
-            conn.close()
+
+    def test_memory_household_and_rule_survive_connection_close(self):
+        """Independent operations see the schema and changes made by this instance."""
+        db = GuardianDB(":memory:")
+        household = db.create_household_draft("owner", "family", "Home")
+        rule = db.create_self_monitoring_rule("owner", "First")
+        assert db.update_household_draft(household, name="Updated")
+        assert db.update_self_monitoring_rule(rule.id, name="Second")
+        assert db.get_household_draft(household)["name"] == "Updated"
+        assert db.get_self_monitoring_rule(rule.id).name == "Second"
+        db.close()
+        db.close()
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            db.get_household_draft(household)
+
+    def test_memory_database_lifetime_is_per_instance(self):
+        """Two live databases stay separate, including during cross-thread cleanup."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        first = GuardianDB(":memory:")
+        with closing(GuardianDB(":memory:")) as second, ThreadPoolExecutor(max_workers=1) as worker:
+            draft = worker.submit(first.create_household_draft, "owner", "family", "A").result()
+            assert first.get_household_draft(draft)["name"] == "A"
+            assert second.get_household_draft(draft) is None
+            rule = second.create_self_monitoring_rule("owner", "Second store")
+            assert first.get_self_monitoring_rule(rule.id) is None
+            worker.submit(first.close).result()
+            assert second.get_self_monitoring_rule(rule.id).name == "Second store"
+
+    @pytest.mark.parametrize("fail_setup", [False, True])
+    def test_memory_connections_released_on_close_or_setup_error(self, monkeypatch, fail_setup):
+        """All SQLite handles are closed even when migration fails during construction."""
+        connections = []
+        connect = sqlite3.connect
+
+        def track(*args, **kwargs):
+            conn = connect(*args, **kwargs)
+            connections.append(conn)
+            return conn
+
+        def fail_migration(self):
+            raise sqlite3.OperationalError("migration interrupted")
+
+        monkeypatch.setattr(sqlite3, "connect", track)
+        if fail_setup:
+            monkeypatch.setattr(GuardianDB, "_migrate_schema", fail_migration)
+            with pytest.raises(sqlite3.OperationalError, match="migration interrupted"):
+                GuardianDB(":memory:")
+        else:
+            GuardianDB(":memory:").close()
+        assert connections
+        for conn in connections:
+            with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+                conn.cursor()
+
+    def test_file_database_close_preserves_per_operation_connections(self, db):
+        """A file store owns no long-lived connection and can be reopened."""
+        draft = db.create_household_draft("owner", "family", "Home")
+        db.close()
+        assert db.get_household_draft(draft) == GuardianDB(db.db_path).get_household_draft(draft)
 
     def test_double_init_is_idempotent(self, tmp_path):
         path = str(tmp_path / "dup.db")
