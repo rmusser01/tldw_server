@@ -29,6 +29,60 @@ def evaluation_store_status(db_path: Path) -> dict[str, str | int]:
     return report
 
 
+def _sqlite_table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+        (table_name,),
+    ).fetchone()
+    return row is not None
+
+
+def evaluation_rate_limit_status(db_path: Path) -> dict[str, str | int]:
+    """Inspect rate-limit storage read-only without DDL, writes, or AuthNZ calls."""
+    path = db_path.resolve()
+    try:
+        with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as conn:
+            has_limits = _sqlite_table_exists(conn, "user_rate_limits")
+            has_usage = _sqlite_table_exists(conn, "daily_usage")
+            if not has_limits and not has_usage:
+                return {"status": "not_configured", "message": "Rate limit tables not initialized"}
+            configured_users = 0
+            if has_limits:
+                row = conn.execute("SELECT COUNT(*) FROM user_rate_limits").fetchone()
+                configured_users = int(row[0]) if row else 0
+            if has_usage:
+                conn.execute("SELECT COUNT(*) FROM daily_usage").fetchone()
+            return {
+                "status": "ok",
+                "configured_users": configured_users,
+                "message": "Rate limit storage readable",
+            }
+    except sqlite3.Error as exc:
+        return {"status": "error", "error": str(exc)}
+
+
+def evaluation_webhook_status(db_path: Path) -> dict[str, str | int]:
+    """Inspect webhook registrations read-only across all users without DDL or delivery."""
+    path = db_path.resolve()
+    try:
+        with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as conn:
+            if not _sqlite_table_exists(conn, "webhook_registrations"):
+                return {
+                    "status": "not_configured",
+                    "registrations": 0,
+                    "message": "Registration storage readable. Delivery not tested.",
+                }
+            row = conn.execute("SELECT COUNT(*) FROM webhook_registrations").fetchone()
+            count = int(row[0]) if row else 0
+            return {
+                "status": "ok" if count > 0 else "not_configured",
+                "registrations": count,
+                "message": "Registration storage readable. Delivery not tested.",
+            }
+    except sqlite3.Error as exc:
+        return {"status": "error", "error": str(exc)}
+
+
 def clean_evaluation_audit_events(db_path: Path, days: int, *, dry_run: bool) -> int:
     """Preview or commit retention in the evaluation store without creating or migrating it."""
     if days < 1:

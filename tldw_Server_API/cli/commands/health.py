@@ -67,7 +67,10 @@ def health_check(ctx, components, output_format):
     cli_context = ctx.obj['cli_context']
 
     try:
-        cli_context.load_config()
+        try:
+            cli_context.load_config(create_dirs=False)
+        except TypeError:
+            cli_context.load_config()
         health_data = _perform_health_check(cli_context.config, detailed=components)
 
         if output_format == 'json':
@@ -162,11 +165,11 @@ def _database_health(config: dict[str, Any]) -> dict[str, Any]:
 
 
 def _configuration_health(config: dict[str, Any]) -> dict[str, Any]:
-    """Validate the loaded CLI settings, including overrides."""
+    """Validate the loaded CLI settings without mutating filesystem directories."""
     if get_config_value(config, "database.path"):
         from tldw_Server_API.cli.utils.config import _validate_config
 
-        _validate_config(config)
+        _validate_config(config, create_dirs=False)
     else:
         from tldw_Server_API.app.core.Evaluations.config_manager import validate_config
 
@@ -176,35 +179,30 @@ def _configuration_health(config: dict[str, Any]) -> dict[str, Any]:
     return {"status": "ok", "message": "Configuration is valid"}
 
 
-async def _rate_limit_health(path: str | None) -> dict[str, Any]:
+def _resolve_evaluations_db_path(path: str | None) -> Path:
+    if path:
+        return Path(path)
     from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-    from tldw_Server_API.app.core.Evaluations.user_rate_limiter import UserRateLimiter, get_user_rate_limiter_for_user
 
-    uid = DatabasePaths.get_single_user_id()
-    limiter = UserRateLimiter(db_path=path) if path else get_user_rate_limiter_for_user(uid)
-    summary = await limiter.get_usage_summary(str(uid))
-    if not isinstance(summary.get("usage"), dict):
-        return {"status": "error", "error": "Missing usage summary"}
-    return {"status": "ok", "message": "Rate limit storage readable"}
+    return Path(DatabasePaths.get_evaluations_db_path(DatabasePaths.get_single_user_id()))
 
 
-async def _webhook_health(path: str) -> dict[str, Any]:
-    """Read local registrations only. A health check never sends a webhook."""
-    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-    from tldw_Server_API.app.core.Evaluations.webhook_manager import WebhookManager
+def _rate_limit_health(path: str | None) -> dict[str, Any]:
+    """Read rate-limit tables read-only without DDL, writes, or AuthNZ lookups."""
+    from tldw_Server_API.app.core.DB_Management.evaluation_store_maintenance import (
+        evaluation_rate_limit_status,
+    )
 
-    manager = WebhookManager(db_path=path)
-    try:
-        registrations = await manager.get_webhook_status(str(DatabasePaths.get_single_user_id()))
-    finally:
-        manager.db_adapter.close()
-    if not isinstance(registrations, list):
-        return {"status": "error", "error": "Unexpected webhook status"}
-    return {
-        "status": "ok" if registrations else "not_configured",
-        "registrations": len(registrations),
-        "message": "Registration storage readable. Delivery not tested.",
-    }
+    return evaluation_rate_limit_status(_resolve_evaluations_db_path(path))
+
+
+def _webhook_health(path: str | None) -> dict[str, Any]:
+    """Read local registrations read-only. A health check never mutates or sends a webhook."""
+    from tldw_Server_API.app.core.DB_Management.evaluation_store_maintenance import (
+        evaluation_webhook_status,
+    )
+
+    return evaluation_webhook_status(_resolve_evaluations_db_path(path))
 
 
 def _metrics_health() -> dict[str, Any]:
@@ -215,10 +213,12 @@ def _metrics_health() -> dict[str, Any]:
 
 
 async def _audit_health(config: dict[str, Any]) -> dict[str, Any]:
-    """Keep the audit lifecycle on one loop, including cleanup after a failed read."""
+    """Keep the audit lifecycle on one loop without silently creating missing configured DB files."""
     from tldw_Server_API.app.core.Audit.unified_audit_service import UnifiedAuditService
 
     path = get_config_value(config, "security.audit.db_path")
+    if path and not Path(path).exists():
+        return {"status": "error", "error": f"Audit database not found: {path}"}
     svc = UnifiedAuditService(inline_io=True, **({"db_path": path} if path else {}))
     try:
         await svc.initialize()
@@ -252,19 +252,18 @@ def _perform_health_check(config: dict[str, Any], detailed: bool = False) -> dic
 
     check("database", lambda: _database_health(config))
     check("configuration", lambda: _configuration_health(config))
-    # Initializing these managers creates tables. Never initialize against
-    # a missing or unreadable file after its read-only check failed.
+    # Skip downstream SQLite storage probes when the database read-only check failed.
     readable = components["database"].get("status") in {"healthy", "ok", "degraded"}
     if not readable:
         components["rate_limiting"] = {"status": "not_tested", "message": "Database unavailable"}
         components["webhooks"] = {"status": "not_tested", "message": "Database unavailable"}
     else:
         if get_config_value(config, "rate_limiting.enabled", True):
-            check_async("rate_limiting", lambda: _rate_limit_health(path))
+            check("rate_limiting", lambda: _rate_limit_health(path))
         else:
             components["rate_limiting"] = {"status": "not_configured"}
-        if path and get_config_value(config, "webhooks.enabled", True):
-            check_async("webhooks", lambda: _webhook_health(path))
+        if get_config_value(config, "webhooks.enabled", True):
+            check("webhooks", lambda: _webhook_health(path))
         else:
             components["webhooks"] = {"status": "not_configured"}
     if get_config_value(config, "monitoring.metrics.enabled", True):

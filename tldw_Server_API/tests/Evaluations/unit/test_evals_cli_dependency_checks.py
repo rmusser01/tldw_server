@@ -13,7 +13,8 @@ from click.testing import CliRunner
 from fastapi import HTTPException
 
 from tldw_Server_API.app.core.Audit import unified_audit_service
-from tldw_Server_API.app.core.Evaluations import connection_pool, metrics, user_rate_limiter, webhook_manager
+from tldw_Server_API.app.core.DB_Management import evaluation_store_maintenance
+from tldw_Server_API.app.core.Evaluations import connection_pool, metrics
 from tldw_Server_API.app.services import admin_llm_providers_service as providers
 from tldw_Server_API.cli.commands import health, testing
 
@@ -38,13 +39,16 @@ def deployment(tmp_path, monkeypatch):
     monkeypatch.setattr(
         metrics, "get_metrics", lambda: SimpleNamespace(get_health_metrics=lambda: {"metrics_enabled": False})
     )
-    limiter = Mock(get_usage_summary=AsyncMock(return_value={"usage": {"today": {}}}))
-    limiter_factory = Mock(return_value=limiter)
-    monkeypatch.setattr(user_rate_limiter, "UserRateLimiter", limiter_factory)
-    monkeypatch.setattr(user_rate_limiter, "get_user_rate_limiter_for_user", lambda uid: limiter)
-    webhook = SimpleNamespace(get_webhook_status=AsyncMock(return_value=[]), db_adapter=Mock())
-    webhook_factory = Mock(return_value=webhook)
-    monkeypatch.setattr(webhook_manager, "WebhookManager", webhook_factory)
+    rate_limit_probe = Mock(return_value={"status": "ok", "configured_users": 0, "message": "Rate limit storage readable"})
+    monkeypatch.setattr(evaluation_store_maintenance, "evaluation_rate_limit_status", rate_limit_probe)
+    webhook_probe = Mock(
+        return_value={
+            "status": "not_configured",
+            "registrations": 0,
+            "message": "Registration storage readable. Delivery not tested.",
+        }
+    )
+    monkeypatch.setattr(evaluation_store_maintenance, "evaluation_webhook_status", webhook_probe)
     audit = SimpleNamespace(initialize=AsyncMock(), query_events=AsyncMock(return_value=[]), stop=AsyncMock())
     monkeypatch.setattr(unified_audit_service, "UnifiedAuditService", Mock(return_value=audit))
 
@@ -60,10 +64,8 @@ def deployment(tmp_path, monkeypatch):
         invoke=invoke,
         db_path=db_path,
         audit=audit,
-        webhook=webhook,
-        webhook_factory=webhook_factory,
-        limiter=limiter,
-        limiter_factory=limiter_factory,
+        webhook_probe=webhook_probe,
+        rate_limit_probe=rate_limit_probe,
     )
 
 
@@ -128,11 +130,8 @@ def test_health_uses_selected_database_and_reports_untested_components(deploymen
     assert report["status"] == "healthy"
     assert report["components"]["webhooks"]["status"] == "not_configured"
     assert report["components"]["metrics"]["status"] == "not_configured"
-    d.webhook_factory.assert_called_once_with(db_path=str(d.db_path))
-    d.webhook.get_webhook_status.assert_awaited_once()
-    d.webhook.db_adapter.close.assert_called_once_with()
-    d.limiter_factory.assert_called_once_with(db_path=str(d.db_path))
-    d.limiter.get_usage_summary.assert_awaited_once()
+    d.webhook_probe.assert_called_once_with(d.db_path)
+    d.rate_limit_probe.assert_called_once_with(d.db_path)
     d.audit.query_events.assert_awaited_once_with(limit=1)
     d.audit.stop.assert_awaited_once()
 
@@ -144,17 +143,17 @@ def test_health_missing_database_never_creates_a_replacement(deployment):
     assert result.exit_code == 1
     assert json.loads(result.output)["status"] == "unhealthy"
     assert not d.db_path.exists()
-    d.webhook_factory.assert_not_called()
-    d.limiter_factory.assert_not_called()
+    d.webhook_probe.assert_not_called()
+    d.rate_limit_probe.assert_not_called()
 
 
 @pytest.mark.parametrize("target", ["webhooks", "audit_logging", "rate_limiting"])
 def test_unavailable_required_storage_fails_command(deployment, target):
     d = deployment
     probes = {
-        "webhooks": d.webhook.get_webhook_status,
+        "webhooks": d.webhook_probe,
         "audit_logging": d.audit.query_events,
-        "rate_limiting": d.limiter.get_usage_summary,
+        "rate_limiting": d.rate_limit_probe,
     }
     probes[target].side_effect = RuntimeError("storage unavailable")
     result = d.invoke(health.health_group, "check", "--format", "json")
@@ -162,7 +161,6 @@ def test_unavailable_required_storage_fails_command(deployment, target):
     report = json.loads(result.output)
     assert report["status"] == "unhealthy"
     assert report["components"][target]["status"] == "error"
-    d.webhook.db_adapter.close.assert_called_once_with()
     d.audit.stop.assert_awaited_once()
 
 
@@ -195,8 +193,8 @@ def test_unrelated_sqlite_file_is_unhealthy_and_untouched(deployment):
     result = d.invoke(health.health_group, "check", "--format", "json")
     assert result.exit_code == 1
     assert json.loads(result.output)["components"]["database"]["status"] == "unhealthy"
-    d.webhook_factory.assert_not_called()
-    d.limiter_factory.assert_not_called()
+    d.webhook_probe.assert_not_called()
+    d.rate_limit_probe.assert_not_called()
 
 
 def test_registered_command_selects_database_override_and_honors_disabled_services(deployment, tmp_path):
@@ -212,13 +210,17 @@ def test_registered_command_selects_database_override_and_honors_disabled_servic
     components = json.loads(result.stdout)["components"]
     assert components["database"]["database_path"] == str(d.db_path.resolve())
     assert components["webhooks"]["status"] == "not_configured"
-    d.webhook_factory.assert_not_called()
-    d.limiter_factory.assert_not_called()
+    d.webhook_probe.assert_not_called()
+    d.rate_limit_probe.assert_not_called()
 
 
 def test_webhook_probe_distinguishes_readability_from_delivery(deployment):
     d = deployment
-    d.webhook.get_webhook_status.return_value = [{"url": "private-destination"}]
+    d.webhook_probe.return_value = {
+        "status": "ok",
+        "registrations": 1,
+        "message": "Registration storage readable. Delivery not tested.",
+    }
     result = d.invoke(health.health_group, "check", "--format", "json")
     assert result.exit_code == 0
     hook = json.loads(result.output)["components"]["webhooks"]
@@ -235,22 +237,31 @@ def test_invalid_timeout_rejected_before_contact(deployment, timeout):
     d.probe.assert_not_called()
 
 
-def test_real_local_stores_can_be_probed_without_delivery(tmp_path, monkeypatch):
+def test_real_local_stores_can_be_probed_without_delivery_or_mutation(tmp_path):
     path = tmp_path / "local.sqlite"
     with sqlite3.connect(path) as db:
         db.execute("CREATE TABLE evaluations (id INTEGER)")
         db.execute("CREATE TABLE evaluation_runs (id INTEGER)")
+        db.execute("CREATE TABLE user_rate_limits (user_id TEXT PRIMARY KEY)")
+        db.execute("CREATE TABLE webhook_registrations (id INTEGER PRIMARY KEY, user_id TEXT)")
+        db.execute("INSERT INTO webhook_registrations (id, user_id) VALUES (1, '42')")
     db.close()
-    monkeypatch.setattr(user_rate_limiter, "user_quota", AsyncMock(return_value=None))
-    report = health._perform_health_check(
-        {
-            "database": {"path": str(path)},
-            "monitoring": {"metrics": {"enabled": False}},
-            "security": {"audit": {"enabled": False}},
-        }
-    )
-    assert report["components"]["webhooks"]["status"] == "not_configured", report
+    path.chmod(0o444)
+    try:
+        report = health._perform_health_check(
+            {
+                "database": {"path": str(path)},
+                "monitoring": {"metrics": {"enabled": False}},
+                "security": {"audit": {"enabled": False}},
+            }
+        )
+    finally:
+        path.chmod(0o644)
+    assert report["status"] == "healthy", report
+    assert report["components"]["webhooks"]["status"] == "ok", report
+    assert report["components"]["webhooks"]["registrations"] == 1, report
     assert report["components"]["rate_limiting"]["status"] == "ok", report
+    assert report["components"]["rate_limiting"]["configured_users"] == 0, report
 
 
 def test_metrics_alone_degrades_without_failing_command(deployment, monkeypatch):
