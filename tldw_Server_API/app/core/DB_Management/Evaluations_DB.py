@@ -1175,6 +1175,10 @@ class EvaluationsDatabase:
                 ("synthetic eval workflow", migrate_to_synthetic_eval_workflow),
             ):
                 if migrate(db_path):
+                    if name == "unified evaluations":
+                        from .evaluation_rate_limit_config_schema import migrate_config_generations
+
+                        migrate_config_generations(db_path)
                     logger.info("Applied {} migration successfully", name)
                 elif required:
                     raise RuntimeError(f"Failed to apply {name} migration")

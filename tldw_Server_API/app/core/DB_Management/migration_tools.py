@@ -303,6 +303,8 @@ def _evaluation_source_tables(
 ) -> dict[str, TableMeta]:
     """Recognize evaluation-owned state before opening a shared PostgreSQL target."""
     skipped = {name.lower() for name in (skip_tables or ())}
+    # Only the grant migrates. Reservations coordinate writers on this SQLite file.
+    skipped.add("user_rate_limit_config_generations")
     # The fingerprint and dispatch acknowledgement share the parent key's lifetime.
     if skipped.intersection({"idempotency_keys", "evaluation_create_receipts"}):
         skipped.update({"idempotency_keys", "evaluation_create_receipts"})
