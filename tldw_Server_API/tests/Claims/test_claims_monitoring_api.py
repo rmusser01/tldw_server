@@ -146,6 +146,7 @@ def test_claims_monitoring_config_and_alerts():
 @pytest.fixture(params=["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
 def monitoring_db(request, tmp_path) -> Iterator[MediaDatabase]:
     """Media database on each supported backend."""
+    backend = None
     if request.param == "postgres":
         backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
         db = MediaDatabase(db_path=":memory:", client_id="1", backend=backend)
@@ -155,17 +156,19 @@ def monitoring_db(request, tmp_path) -> Iterator[MediaDatabase]:
         yield db
     finally:
         db.close_connection()
+        if backend is not None:
+            backend.get_pool().close_all()
 
 
 @pytest.fixture
 def monitoring_client(monitoring_db) -> Iterator[TestClient]:
-    """Claims router that answers 500 for a response it cannot validate, as the server does."""
+    """Claims router on the media database; a response that fails validation raises its error."""
     app = FastAPI()
     app.include_router(claims.router)
     app.dependency_overrides[get_auth_principal] = _principal_override_admin()
     app.dependency_overrides[get_request_user] = lambda: SimpleNamespace(id=1, username="tester", is_admin=True)
     app.dependency_overrides[get_media_db_for_user] = lambda: monitoring_db
-    with TestClient(app, raise_server_exceptions=False) as client:
+    with TestClient(app) as client:
         yield client
 
 
