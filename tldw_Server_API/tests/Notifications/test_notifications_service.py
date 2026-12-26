@@ -330,7 +330,7 @@ async def test_notifications_email_timeout_preserves_unknown_delivery_outcome(mo
     from tldw_Server_API.app.core.Watchlists import briefing_delivery
 
     class _TimedOutEmailService:
-        async def send_email(self, *, to_email, subject, html_body, text_body, attachments=None):  # noqa: ARG002
+        async def send_email(self, *, to_email, subject, html_body, text_body, attachments=None):  # noqa: ARG002 -- stub matches EmailService.send_email signature
             raise TimeoutError(f"smtp.internal.test timed out for {to_email}")
 
     monkeypatch.setattr(notifications_service, "get_email_service", _TimedOutEmailService)
