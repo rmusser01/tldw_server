@@ -66,6 +66,9 @@ from tldw_Server_API.app.core.Claims_Extraction.claims_notifications import (
 from tldw_Server_API.app.core.Claims_Extraction.claims_notifications import (
     normalize_notification_row as _normalize_notification_row,
 )
+from tldw_Server_API.app.core.Claims_Extraction.claims_notifications import (
+    parse_email_recipients as _parse_email_recipients,
+)
 from tldw_Server_API.app.core.Claims_Extraction.claims_rebuild_service import (
     get_claims_monitoring_system_user_id,
     get_claims_rebuild_service,
@@ -315,21 +318,6 @@ def _normalize_search_row(row: dict[str, Any]) -> dict[str, Any]:
     except _CLAIMS_NONCRITICAL_EXCEPTIONS:
         normalized["relevance_score"] = None
     return normalized
-
-
-def _parse_email_recipients(raw_value: str | None) -> list[str]:
-    if raw_value is None:
-        return []
-    text = str(raw_value).strip()
-    if not text:
-        return []
-    try:
-        payload = json.loads(text)
-        if isinstance(payload, list):
-            return [str(v).strip() for v in payload if str(v).strip()]
-    except _CLAIMS_NONCRITICAL_EXCEPTIONS:
-        pass
-    return [item.strip() for item in text.split(",") if item.strip()]
 
 
 def _normalize_alert_row(row: dict[str, Any]) -> dict[str, Any]:
@@ -1006,7 +994,7 @@ def _claims_monitoring_settings_snapshot() -> dict[str, Any]:
         "baseline_ratio": None,
         "slack_webhook_url": None,
         "webhook_url": None,
-        "email_recipients": [],
+        "email_recipients": None,
         "enabled": bool(settings.get("CLAIMS_MONITORING_ENABLED", False)),
     }
 
@@ -2084,14 +2072,13 @@ def get_claims_monitoring_config(
     row = db.get_claims_monitoring_settings(target_user_id)
     if not row:
         defaults = _claims_monitoring_settings_snapshot()
-        email_json = json.dumps(defaults["email_recipients"]) if defaults.get("email_recipients") else None
         row = db.upsert_claims_monitoring_settings(
             user_id=target_user_id,
             threshold_ratio=defaults.get("threshold_ratio"),
             baseline_ratio=defaults.get("baseline_ratio"),
             slack_webhook_url=defaults.get("slack_webhook_url"),
             webhook_url=defaults.get("webhook_url"),
-            email_recipients=email_json,
+            email_recipients=defaults.get("email_recipients"),
             enabled=defaults.get("enabled"),
         )
     return _normalize_monitoring_config_row(row)

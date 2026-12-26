@@ -175,11 +175,12 @@ def record_watchlist_cluster_notifications(
     return inserted
 
 
-def _parse_email_recipients(raw_value: str | None) -> list[str]:
+def parse_email_recipients(raw_value: str | None) -> list[str]:
+    """Read stored recipients: a JSON list or comma-separated text."""
     if raw_value is None:
         return []
     text = str(raw_value).strip()
-    if not text:
+    if text in ("", "{}"):  # "{}": an empty list that older versions saved as a PostgreSQL array.
         return []
     try:
         payload = json.loads(text)
@@ -193,7 +194,7 @@ def _parse_email_recipients(raw_value: str | None) -> list[str]:
 def _normalize_review_channels(config_row: dict[str, Any]) -> dict[str, bool]:
     slack_url = config_row.get("slack_webhook_url")
     webhook_url = config_row.get("webhook_url")
-    email_recipients = _parse_email_recipients(config_row.get("email_recipients"))
+    email_recipients = parse_email_recipients(config_row.get("email_recipients"))
     return {
         "slack": bool(slack_url),
         "webhook": bool(webhook_url),
@@ -453,7 +454,7 @@ def deliver_claim_review_notifications_now(
             destinations.append(("slack", config_row["slack_webhook_url"]))
         if channels["webhook"]:
             destinations.append(("webhook", config_row["webhook_url"]))
-        for address in dict.fromkeys(_parse_email_recipients(config_row.get("email_recipients"))):
+        for address in dict.fromkeys(parse_email_recipients(config_row.get("email_recipients"))):
             destinations.append(("email", address))
 
         pending_ids = sorted(notifications)

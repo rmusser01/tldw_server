@@ -200,6 +200,25 @@ def test_monitoring_config_responses_carry_stored_timestamps(claims_client, clai
     _assert_stored_timestamps(responses[2].json(), claims_db.get_claims_monitoring_settings("1"))
 
 
+def test_first_config_patch_without_recipients_saves_none(claims_client, claims_db):
+    url = "/claims/monitoring/config"
+    patched = claims_client.patch(url, json={"webhook_url": "https://example.com/hook"})
+    assert patched.status_code == 200
+    assert patched.json()["webhook_url"] == "https://example.com/hook"
+    assert patched.json()["email_recipients"] == []
+    assert claims_db.get_claims_monitoring_settings("1")["email_recipients"] is None
+
+
+def test_recipients_saved_as_an_empty_postgres_array_are_no_recipients(claims_client, claims_db):
+    # Earlier versions stored "{}" on PostgreSQL when the first PATCH named no recipients.
+    claims_db.upsert_claims_monitoring_settings(user_id="1", webhook_url="https://example.com/hook", email_recipients="{}")
+    config = claims_client.get("/claims/monitoring/config")
+    assert config.status_code == 200
+    assert config.json()["email_recipients"] == []
+    channels = claims_notifications._normalize_review_channels(claims_db.get_claims_monitoring_settings("1"))
+    assert channels == {"slack": False, "webhook": True, "email": False}
+
+
 def test_alert_responses_carry_stored_timestamps(claims_client, claims_db):
     url = "/claims/alerts"
     created = claims_client.post(
