@@ -5,8 +5,6 @@
 # It also handles the ingestion of the videos into the database.
 # It uses yt-dlp to extract video information and download the videos.
 ####
-import json
-
 ####################
 # Function List
 #
@@ -25,6 +23,7 @@ import json
 ####################
 # Import necessary libraries to run solo for testing
 import asyncio
+import json
 import os
 import re
 import shutil
@@ -37,6 +36,7 @@ import unicodedata
 import uuid
 from collections.abc import Sequence
 from datetime import datetime
+from itertools import islice
 from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import parse_qs, urlparse, urlunparse
@@ -44,9 +44,10 @@ from urllib.parse import parse_qs, urlparse, urlunparse
 import yt_dlp
 from loguru import logger
 
+from tldw_Server_API.app.core.Evaluations.ms_g_eval import run_geval
+
 # Import Local
 from tldw_Server_API.app.core.exceptions import ChatAPIError, LLMPolicyRefusal
-from tldw_Server_API.app.core.Evaluations.ms_g_eval import run_geval
 
 
 # Lazy import for transcription to avoid heavy dependencies at module import time
@@ -67,6 +68,11 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import (
     redact_urls_for_log,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import resolve_safe_local_path
+from tldw_Server_API.app.core.Ingestion_Media_Processing.Video.playlist_preflight import (
+    canonical_youtube_video_url,
+    classify_playlist_url,
+)
+from tldw_Server_API.app.core.Ingestion_Media_Processing.yt_dlp_limits import DownloadBudget, selected_size
 from tldw_Server_API.app.core.Ingestion_Media_Processing.yt_dlp_support import (
     warn_if_yt_dlp_is_stale,
 )
@@ -143,6 +149,7 @@ _PROVIDER_ENV_MAP: dict[str, str] = {
 }
 
 media_config = loaded_config_data.get('media_processing', {}) if loaded_config_data else {}
+MAX_VIDEO_INPUTS = max(1, int(media_config.get("max_video_inputs", 100)))
 DEFAULT_MAX_VIDEO_FILE_SIZE_MB = media_config.get('max_video_file_size_mb', MAX_STANDARD_MEDIA_UPLOAD_MIB)
 DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES = DEFAULT_MAX_VIDEO_FILE_SIZE_MB * 1024 * 1024
 _TRANSCRIPTION_EXTRACTION_ERROR_SENTINEL = "Error: Unable to extract transcription"
@@ -411,39 +418,6 @@ def _resolve_eval_api_key(api_name: Optional[str]) -> Optional[str]:
     return str(api_key) if api_key else None
 
 
-def _extract_declared_filesize(info_dict: Optional[dict[str, Any]]) -> Optional[int]:
-    """Best-effort extraction of declared file size from yt-dlp metadata."""
-    if not isinstance(info_dict, dict):
-        return None
-
-    candidate_keys = (
-        "filesize",
-        "filesize_approx",
-        "filesize_before_download",
-        "filesize_after_download",
-    )
-    for key in candidate_keys:
-        size_val = info_dict.get(key)
-        if size_val is None:
-            continue
-        try:
-            return int(size_val)
-        except (TypeError, ValueError):
-            continue
-
-    # Check nested format entries
-    for table_key in ("requested_formats", "formats"):
-        for fmt in info_dict.get(table_key, []) or []:
-            for key in ("filesize", "filesize_approx"):
-                size_val = fmt.get(key)
-                if size_val is None:
-                    continue
-                try:
-                    return int(size_val)
-                except (TypeError, ValueError):
-                    continue
-    return None
-
 def normalize_title(title):
     # Normalize the string to 'NFKD' form and encode to 'ascii' ignoring non-ascii characters
     title = unicodedata.normalize('NFKD', title).encode('ascii', 'ignore').decode('ascii')
@@ -454,10 +428,12 @@ def normalize_title(title):
 
 def get_video_info(url: str, *, use_cookies: bool = False, cookies: Optional[dict[str, Any] | str] = None) -> dict:
     _raise_if_url_blocked(url)
-    ydl_opts = {
+    ydl_opts: dict[str, Any] = {
         'quiet': True,
         'no_warnings': True,
         'skip_download': True,
+        'playlist_items': '1',
+        'noplaylist': True,
     }
     if use_cookies and cookies:
         try:
@@ -478,9 +454,11 @@ def get_video_info(url: str, *, use_cookies: bool = False, cookies: Optional[dic
 
 def get_youtube(video_url: str, *, use_cookies: bool = False, cookies: Optional[dict[str, Any] | str] = None):
     _raise_if_url_blocked(video_url)
-    ydl_opts = {
+    ydl_opts: dict[str, Any] = {
         'format': 'bestaudio[ext=m4a]',
         'noplaylist': False,
+        'lazy_playlist': True,
+        'playlist_items': f'1:{MAX_VIDEO_INPUTS}',
         'quiet': True,
         'extract_flat': True
     }
@@ -499,32 +477,60 @@ def get_youtube(video_url: str, *, use_cookies: bool = False, cookies: Optional[
     return info_dict
 
 
-def get_playlist_videos(playlist_url: str, *, use_cookies: bool = False, cookies: Optional[dict[str, Any] | str] = None):
-    _raise_if_url_blocked(playlist_url)
-    ydl_opts = {
-        'extract_flat': True,
-        'skip_download': True,
-        'quiet': True
+class VideoInputLimitError(ValueError):
+    """Reject the complete batch before starting any per-item processing."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            f"Video input limit of {MAX_VIDEO_INPUTS} exceeded. At least {MAX_VIDEO_INPUTS + 1} "
+            "source positions required after playlist expansion. "
+            "No items processed. Select fewer entries using playlist preflight."
+        )
+
+
+def _playlist_entries(
+    url: str, remaining: int, *, use_cookies: bool = False, cookies: Optional[dict[str, Any] | str] = None
+) -> tuple[list[str], str | None, int]:
+    """Read at most the remaining positions and one overflow sentinel inside the extractor."""
+    _raise_if_url_blocked(url)
+    options: dict[str, Any] = {
+        "extract_flat": True,
+        "skip_download": True,
+        "quiet": True,
+        "lazy_playlist": True,
+        "playlist_items": f"1:{remaining + 1}",
     }
     if use_cookies and cookies:
-        try:
-            cookie_header = _cookies_to_header_value(cookies)
-            if cookie_header:
-                ydl_opts.setdefault('http_headers', {})['Cookie'] = cookie_header
-        except _VIDEO_NONCRITICAL_EXCEPTIONS:
-            pass
-
+        header = _cookies_to_header_value(cookies)
+        if header:
+            options["http_headers"] = {"Cookie": header}
     warn_if_yt_dlp_is_stale()
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(playlist_url, download=False)
+    with yt_dlp.YoutubeDL(options) as ydl:
+        info = ydl.extract_info(url, download=False)
+        urls: list[str] = []
+        count = 0
+        for count, entry in enumerate(islice(info.get("entries") or (), remaining + 1), 1):
+            if count > remaining:
+                raise VideoInputLimitError()
+            if not isinstance(entry, dict):
+                continue
+            item = entry.get("url")
+            if isinstance(item, str) and item:
+                # Never hand another playlist reference to per-item ingestion.
+                if youtube_playlist_id(item):
+                    ids = parse_qs(urlparse(item).query).get("v")
+                    video_id = ids[0] if ids else classify_playlist_url(item).video_id
+                    if not video_id:
+                        continue
+                    item = canonical_youtube_video_url(video_id)
+                urls.append(item)
+        return urls, info.get("title"), count
 
-        if 'entries' in info:
-            video_urls = [entry['url'] for entry in info['entries']]
-            playlist_title = info['title']
-            return video_urls, playlist_title
-        else:
-            print("No videos found in the playlist.")
-            return [], None
+
+def get_playlist_videos(playlist_url: str, *, use_cookies: bool = False, cookies=None):
+    """Return the accepted playlist and title with the standard discovery ceiling."""
+    urls, title, _ = _playlist_entries(playlist_url, MAX_VIDEO_INPUTS, use_cookies=use_cookies, cookies=cookies)
+    return urls, title
 
 
 def download_video(
@@ -547,20 +553,27 @@ def download_video(
     download_dir = Path(download_path)
     download_dir.mkdir(parents=True, exist_ok=True)
 
-    # Reject when the declared size is already above the configured maximum.
-    declared_size = _extract_declared_filesize(info_dict) if info_dict else None
-    if (
-        declared_size
-        and DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES
-        and declared_size > DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES
-    ):
-        raise ValueError(
-            f"Declared download size {declared_size / (1024 * 1024):.2f}MB exceeds "
-            f"maximum allowed {DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES / (1024 * 1024):.2f}MB."
+    budget = DownloadBudget(DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES)
+    budget.check(selected_size(info_dict) or 0)
+    # Keep partial files, fragments and ffmpeg intermediates isolated from uploads.
+    with tempfile.TemporaryDirectory(prefix="tldw-yt-") as stage:
+        return _download_staged_video(
+            video_url, download_dir, Path(stage), download_video_flag, use_cookies, cookies, budget
         )
 
+
+def _download_staged_video(
+    video_url: str,
+    download_dir: Path,
+    stage: Path,
+    download_video_flag: bool,
+    use_cookies: bool,
+    cookies: Any,
+    budget: DownloadBudget,
+) -> str:
+    """Validate the completed media before moving it out of owned staging."""
     format_string = "bestvideo+bestaudio/best" if download_video_flag else "bestaudio/best"
-    outtmpl = str(download_dir / "%(title).200B-%(id)s.%(ext)s")
+    outtmpl = str(stage / "%(title).200B-%(id)s.%(ext)s")
 
     ydl_opts: dict[str, Any] = {
         "format": format_string,
@@ -570,11 +583,10 @@ def download_video(
         "no_warnings": True,
         "ignoreerrors": False,
         "outtmpl": outtmpl,
-        "paths": {"home": str(download_dir)},
+        "paths": {"home": str(stage)},
         "retries": 3,
         "continuedl": True,
         "overwrites": False,
-        "concurrent_fragment_downloads": 3,
         "postprocessors": [],
     }
 
@@ -593,6 +605,7 @@ def download_video(
         if cookie_header:
             ydl_opts.setdefault("http_headers", {})["Cookie"] = cookie_header
 
+    budget.configure(ydl_opts)
     downloaded_path: Optional[Path] = None
 
     try:
@@ -626,7 +639,7 @@ def download_video(
                 downloaded_path = candidate
                 break
             # Some postprocessors return relative paths; resolve relative to download dir.
-            resolved_candidate = (download_dir / candidate.name).resolve()
+            resolved_candidate = (stage / candidate.name).resolve()
             if resolved_candidate.exists():
                 downloaded_path = resolved_candidate
                 break
@@ -634,6 +647,15 @@ def download_video(
         if not downloaded_path:
             raise FileNotFoundError("Unable to determine downloaded file path.")
 
+        budget.check(downloaded_path.stat().st_size)
+        if downloaded_path.resolve().parent == stage.resolve():
+            target = download_dir / downloaded_path.name
+            if os.path.lexists(target):
+                target = download_dir / f"{uuid.uuid4().hex}{downloaded_path.suffix}"
+            shutil.move(str(downloaded_path), str(target))
+            downloaded_path = target
+        elif downloaded_path.resolve().parent != download_dir.resolve():
+            raise ValueError("Downloaded file outside the managed directory.")
         logging.info(f"Downloaded media for transcription: {downloaded_path}")
         return str(downloaded_path)
 
@@ -645,7 +667,7 @@ def extract_video_info(url):
     _raise_if_url_blocked(url)
     try:
         warn_if_yt_dlp_is_stale()
-        with yt_dlp.YoutubeDL({'quiet': True}) as ydl:
+        with yt_dlp.YoutubeDL({"quiet": True, "noplaylist": True, "playlist_items": "1"}) as ydl:
             info = ydl.extract_info(url, download=False)
 
             # Log only a subset of the info to avoid overwhelming the logs
@@ -662,18 +684,10 @@ def extract_video_info(url):
         return None
 
 
-def get_youtube_playlist_urls(playlist_id):
-    playlist_url = f'https://www.youtube.com/playlist?list={playlist_id}'
-    _raise_if_url_blocked(playlist_url)
-    ydl_opts = {
-        'extract_flat': True,
-        'quiet': True,
-    }
-
-    warn_if_yt_dlp_is_stale()
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        result = ydl.extract_info(playlist_url, download=False)
-        return [entry['url'] for entry in result['entries'] if entry.get('url')]
+def get_youtube_playlist_urls(playlist_id: str) -> list[str]:
+    """Resolve a single playlist within the same limit as a batch."""
+    urls, _, _ = _playlist_entries(f"https://www.youtube.com/playlist?list={playlist_id}", MAX_VIDEO_INPUTS)
+    return urls
 
 
 def youtube_playlist_id(url: str) -> str | None:
@@ -690,7 +704,11 @@ def youtube_playlist_id(url: str) -> str | None:
     return ids[0] if ids else None
 
 
-def parse_and_expand_urls(urls):
+def parse_and_expand_urls(urls: list[str], *, reserved_inputs: int = 0) -> list[str]:
+    """Charge at least one position per supplied source, including uploads and unusable entries."""
+    spare = MAX_VIDEO_INPUTS - len(urls) - reserved_inputs
+    if spare < 0:
+        raise VideoInputLimitError()
     logging.info(f"Starting parse_and_expand_urls with input: {redact_urls_for_log(urls)}")
     expanded_urls = []
 
@@ -704,13 +722,11 @@ def parse_and_expand_urls(urls):
             playlist_id = youtube_playlist_id(url)
             if playlist_id:
                 logging.info(f"Detected YouTube playlist with ID: {playlist_id}")
-                playlist_urls = get_youtube_playlist_urls(playlist_id)
-                logging.info(f"Expanded playlist URLs: {redact_urls_for_log(playlist_urls)}")
-                if playlist_urls:
-                    expanded_urls.extend(playlist_urls)
-                else:
-                    logging.warning(f"No entries found for playlist '{safe_url}'. Keeping original URL.")
-                    expanded_urls.append(url)
+                playlist_urls, _, positions = _playlist_entries(
+                    f"https://www.youtube.com/playlist?list={playlist_id}", spare + 1
+                )
+                spare -= max(0, positions - 1)
+                expanded_urls.extend(playlist_urls)
                 continue
 
             # YouTube short URL handling
@@ -750,10 +766,29 @@ def parse_and_expand_urls(urls):
                 logging.info(f"URL not recognized as special case, adding as-is: {safe_url}")
                 expanded_urls.append(url)
 
+        except VideoInputLimitError:
+            raise
         except _VIDEO_NONCRITICAL_EXCEPTIONS as e:
             logging.exception(f"Error processing URL {safe_url}: {str(e)}")
+            if youtube_playlist_id(url):
+                raise
             expanded_urls.append(url)
 
+    if any(youtube_playlist_id(url) for url in urls):
+        # Count raw positions above, then deduplicate YouTube IDs in source order.
+        seen: set[str] = set()
+        unique: list[str] = []
+        for item in expanded_urls:
+            try:
+                identifier = classify_playlist_url(item).video_id
+            except ValueError:
+                identifier = None  # Local uploads have no provider identity.
+            if identifier:
+                if identifier in seen:
+                    continue
+                seen.add(identifier)
+            unique.append(item)
+        expanded_urls = unique
     logging.info(f"Final expanded URLs: {redact_urls_for_log(expanded_urls)}")
     return expanded_urls
 
@@ -819,11 +854,13 @@ def _cookies_to_header_value(cookies) -> Optional[str]:
 
 def extract_metadata(url, use_cookies=False, cookies=None):
     _raise_if_url_blocked(url)
-    ydl_opts = {
+    ydl_opts: dict[str, Any] = {
         'quiet': True,
         'no_warnings': True,
         'extract_flat': True,
         'skip_download': True,
+        'playlist_items': '1',
+        'noplaylist': True,
     }
 
     if use_cookies and cookies:

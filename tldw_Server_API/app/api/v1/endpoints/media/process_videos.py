@@ -98,6 +98,7 @@ async def process_videos_endpoint(
     logger.info("Request received for /process-videos. Form data validated via dependency.")
 
     # Lazy import to avoid import-time hard failures from optional transcriber backends.
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib import VideoInputLimitError
     from tldw_Server_API.app.core.Ingestion_Media_Processing.video_batch import (
         resolve_video_summary_prompts,
         run_video_batch,
@@ -238,15 +239,18 @@ async def process_videos_endpoint(
             )
 
         # --- Call process_videos via helper ---
-        batch_result = await run_video_batch(
-            final_summary_prompt=final_summary_prompt,
-            all_inputs_to_process=all_inputs_to_process,
-            form_data=form_data,
-            current_user=current_user,
-            temp_dir=str(temp_dir_path),
-            temp_path_to_original_name=temp_path_to_original_name,
-            file_handling_errors_structured=file_handling_errors_structured,
-        )
+        try:
+            batch_result = await run_video_batch(
+                final_summary_prompt=final_summary_prompt,
+                all_inputs_to_process=all_inputs_to_process,
+                form_data=form_data,
+                current_user=current_user,
+                temp_dir=str(temp_dir_path),
+                temp_path_to_original_name=temp_path_to_original_name,
+                file_handling_errors_structured=file_handling_errors_structured,
+            )
+        except VideoInputLimitError as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
 
     # --- Determine Final Status Code & Return ---
     final_error_count = batch_result.get("errors_count", 0)
