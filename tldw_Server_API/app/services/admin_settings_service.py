@@ -123,18 +123,18 @@ def _validate_risk_weights(
     normalized = weights if isinstance(weights, dict) else {}
     validated: dict[str, Any] = {}
     for key, defaults in _DEFAULT_RISK_WEIGHTS.items():
-        base = fallback.get(key, defaults) if isinstance(fallback, dict) else defaults
+        base_raw = fallback.get(key) if isinstance(fallback, dict) else None
+        base = base_raw if isinstance(base_raw, dict) else defaults
+        base_weight = _coerce_bounded_int(base.get("weight"), defaults["weight"], low=0, high=10)
+        base_cap = _coerce_bounded_int(base.get("cap"), defaults["cap"], low=0, high=100)
         candidate = normalized.get(key)
         if not isinstance(candidate, dict):
-            validated[key] = {
-                "weight": _coerce_bounded_int(base.get("weight"), defaults["weight"], low=0, high=10),
-                "cap": _coerce_bounded_int(base.get("cap"), defaults["cap"], low=0, high=100),
-            }
+            validated[key] = {"weight": base_weight, "cap": base_cap}
             continue
 
         validated[key] = {
-            "weight": _coerce_bounded_int(candidate.get("weight"), base.get("weight", defaults["weight"]), low=0, high=10),
-            "cap": _coerce_bounded_int(candidate.get("cap"), base.get("cap", defaults["cap"]), low=0, high=100),
+            "weight": _coerce_bounded_int(candidate.get("weight"), base_weight, low=0, high=10),
+            "cap": _coerce_bounded_int(candidate.get("cap"), base_cap, low=0, high=100),
         }
     return validated
 

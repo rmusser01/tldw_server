@@ -23,7 +23,6 @@ from tldw_Server_API.app.core.AuthNZ.repos import admin_settings_repository
 from tldw_Server_API.app.core.AuthNZ.repos.billing_repo import AuthnzBillingRepo
 from tldw_Server_API.app.core.AuthNZ.repos.data_subject_requests_repo import (
     AuthnzDataSubjectRequestsRepo,
-    DataSubjectRequestConflict,
 )
 from tldw_Server_API.app.core.AuthNZ.settings import Settings
 from tldw_Server_API.app.core.DB_Management import postgres_auth_catalog
@@ -127,8 +126,28 @@ def test_router_time_indexes_registered_as_versioned_migration(tmp_path: Path) -
         assert "idx_llm_usage_log_router_key_time" in idx_names
         applied = {row[0] for row in conn.execute("SELECT version FROM schema_migrations").fetchall()}
         assert 114 in applied
+
+        # Simulate upgrading a pre-114 database where the indexes were not yet installed.
+        conn.execute("DROP INDEX idx_llm_usage_log_router_time")
+        conn.execute("DROP INDEX idx_llm_usage_log_router_key_time")
+        conn.execute("DELETE FROM schema_migrations WHERE version = 114")
+        conn.commit()
     finally:
         conn.close()
+
+    ensure_authnz_tables(db_path)
+    conn2 = sqlite3.connect(db_path)
+    try:
+        idx_names = {
+            row[0]
+            for row in conn2.execute("SELECT name FROM sqlite_master WHERE type = 'index'").fetchall()
+        }
+        assert "idx_llm_usage_log_router_time" in idx_names
+        assert "idx_llm_usage_log_router_key_time" in idx_names
+        applied = {row[0] for row in conn2.execute("SELECT version FROM schema_migrations").fetchall()}
+        assert 114 in applied
+    finally:
+        conn2.close()
 
 
 # --- PR #4686: billing_repo.list_subscription_analytics logs exceptions before re-raising ---
@@ -236,21 +255,20 @@ async def test_dsr_intake_scope_distinguishes_impersonation_and_replay_survives_
             )
         assert exc_info.value.status_code == 409
 
-        # Direct repo replay with different initial notes still conflicts.
-        with pytest.raises(DataSubjectRequestConflict):
-            await repo.create_or_get_request(
+        # Replay with the same principal (matching intake_scope) but different initial notes still conflicts.
+        with pytest.raises(HTTPException) as notes_exc_info:
+            await admin_data_subject_requests_service.record_data_subject_request(
                 client_request_id="req-1",
                 requester_identifier="user@example.com",
-                resolved_user_id=target_uid,
                 request_type="erasure",
-                status="recorded",
-                selected_categories=["notes"],
-                preview_summary=[],
-                coverage_metadata={},
-                requested_by_user_id=admin_uid,
+                categories=["notes"],
                 notes="tampered note",
-                intake_scope=None,
+                principal=direct,
+                users_repo=users_repo,
+                requests_repo=repo,
+                preview=preview,
             )
+        assert notes_exc_info.value.status_code == 409
     finally:
         await pool.close()
 
@@ -286,7 +304,11 @@ async def test_risk_weights_partial_null_invalid_and_inf_preserve_saved_values(
 
 
 @pytest.mark.asyncio
-async def test_admin_settings_repository_postgres_first_write_passes_none_and_upserts() -> None:
+@pytest.mark.parametrize(("returning_val", "expected_prev"), [(1, None), (None, "{}")])
+async def test_admin_settings_repository_postgres_first_write_passes_none_and_upserts(
+    returning_val: int | None,
+    expected_prev: str | None,
+) -> None:
     seen_previous: list[str | None] = []
     executed_sql: list[str] = []
 
@@ -294,7 +316,7 @@ async def test_admin_settings_repository_postgres_first_write_passes_none_and_up
         async def fetchval(self, sql: str, *args):
             executed_sql.append(sql)
             if "RETURNING 1" in sql:
-                return 1
+                return returning_val
             return "{}"
 
         async def execute(self, sql: str, *args):
@@ -319,14 +341,16 @@ async def test_admin_settings_repository_postgres_first_write_passes_none_and_up
 
     out = await admin_settings_repository.modify_setting(cast(Any, _FakePgPool()), "k1", transform)
     assert out == '{"ok": true}'
-    assert seen_previous == [None]
+    assert seen_previous == [expected_prev]
     assert any("ON CONFLICT (setting_key) DO UPDATE" in s for s in executed_sql)
 
 
 def test_postgres_auth_catalog_validates_admin_settings_table() -> None:
     assert "admin_settings" in postgres_auth_catalog._STARTUP_COLUMNS
     assert postgres_auth_catalog._STARTUP_COLUMNS["admin_settings"] == {"setting_key", "value_json", "updated_at"}
+    assert postgres_auth_catalog._STARTUP_NOT_NULL["admin_settings"] == {"value_json", "updated_at"}
     assert postgres_auth_catalog._PRIMARY_KEYS["admin_settings"] == ("setting_key",)
     assert postgres_auth_catalog._column_type_allowed("updated_at", "text", "admin_settings") is True
-    assert postgres_auth_catalog._column_type_allowed("updated_at", "timestamptz", "admin_settings") is True
+    assert postgres_auth_catalog._column_type_allowed("updated_at", "varchar", "admin_settings") is True
+    assert postgres_auth_catalog._column_type_allowed("updated_at", "timestamptz", "admin_settings") is False
     assert postgres_auth_catalog._column_type_allowed("updated_at", "int4", "admin_settings") is False

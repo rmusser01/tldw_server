@@ -326,6 +326,7 @@ _STARTUP_NOT_NULL = {
     "password_reset_tokens": {"user_id", "expires_at"},
     "org_invites": {"code", "org_id", "expires_at"},
     "org_invite_redemptions": {"invite_id", "user_id"},
+    "admin_settings": {"value_json", "updated_at"},
 }
 _STARTUP_DEFAULTS = {
     "sessions": {
@@ -565,7 +566,7 @@ def _check_matches(actual: str | None, expected: tuple[str, ...]) -> bool:
 def _column_type_allowed(column: str, data_type: str, table: str = "") -> bool:
     """Accept declared legacy families while refusing incompatible serving values."""
     if table == "admin_settings" and column == "updated_at":
-        return data_type in {"text", "varchar", "timestamp", "timestamptz"}
+        return data_type in {"text", "varchar"}
     if column in {
         "is_active",
         "is_verified",

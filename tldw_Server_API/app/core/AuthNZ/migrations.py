@@ -6583,11 +6583,7 @@ def get_authnz_migrations() -> list[Migration]:
         Migration(103, "Seed Notes graph semantic management permission", migration_103_seed_notes_graph_semantic_manage_permission),
         Migration(104, "Add llm_usage_log.credential_source", migration_104_add_llm_usage_log_credential_source),
         Migration(105, "Create durable provider usage reservations", migration_105_create_provider_usage_reservations),
-        Migration(
-            106,
-            "Persist external MCP discovery outcomes",
-            migration_106_add_mcp_external_discovery_state,
-        ),
+        Migration(106, "Persist external MCP discovery outcomes", migration_106_add_mcp_external_discovery_state),
         Migration(107, "Add llm_provider_overrides.denied_models", migration_107_add_override_denied_models),
         Migration(108, "Add users.previous_email and users.email_changed_at", migration_108_add_users_email_change_columns),
         Migration(109, "Add account security lock columns", migration_109_add_account_lock_columns),
