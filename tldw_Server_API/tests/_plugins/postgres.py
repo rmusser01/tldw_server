@@ -310,6 +310,25 @@ def pg_database_config(pg_temp_db):
     )
 
 
+@pytest.fixture(scope="function")
+def pg_non_utc_database_config(pg_database_config):
+    """Return a temporary database whose sessions run outside UTC.
+
+    The zone is a database default because pooled connections run ``RESET ALL``
+    on check-in, which would undo a per-session ``SET``.
+    """
+    import psycopg
+    from psycopg import sql
+
+    with psycopg.connect(pg_database_config.postgres_connection_string(), autocommit=True) as conn:
+        conn.execute(
+            sql.SQL("ALTER DATABASE {} SET timezone = 'America/Los_Angeles'").format(
+                sql.Identifier(pg_database_config.pg_database)
+            )
+        )
+    return pg_database_config
+
+
 @pytest.fixture(scope="session")
 def pg_database_config_session(pg_temp_db_session):
     """Return a DatabaseConfig for a session-scoped Postgres database."""
