@@ -822,7 +822,7 @@ async def test_sse_startup_failure_completes_yielding_aclose_before_connect_rais
         await original_aclose()
         aclose_finished = True
 
-    client.aclose = yielding_aclose  # type: ignore[method-assign]
+    client.aclose = yielding_aclose  # type: ignore[method-assign]  # stub async client.aclose for teardown race test
     with patch.object(t, "_create_http_client", return_value=client):
         with pytest.raises(RuntimeError):
             await t.connect()
