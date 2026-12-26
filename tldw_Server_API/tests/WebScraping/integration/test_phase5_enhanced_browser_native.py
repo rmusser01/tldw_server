@@ -12,7 +12,7 @@ from tldw_Server_API.app.core.Web_Scraping.orchestration.article_browser import 
 from tldw_Server_API.app.core.Web_Scraping.orchestration.article_models import ArticleFailure, ArticlePlan
 from tldw_Server_API.app.core.Web_Scraping.runtime import RuntimeRequestContext
 
-pytestmark = [pytest.mark.integration]
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("patient_browser_close")]
 
 
 @pytest.fixture
@@ -155,7 +155,6 @@ async def test_native_raw_cookie_override_is_origin_scoped_without_losing_browse
             egress_guard=Guard(),
             context=RuntimeRequestContext(),
             transport_decision=_legacy_allowed,
-            cleanup_grace_s=5,
         )
         await browser.acquire(plan.url, plan.browser)
         original_requests = list(seen)
@@ -265,6 +264,7 @@ async def test_native_cancel_keeps_lease_until_guard_exits_after_owned_browser_r
             context=RuntimeRequestContext(),
             transport_decision=_legacy_allowed,
             acquisition_pool=pool,
+            cleanup_grace_s=1,  # The cancelled caller must return while the browser is still held.
         )
         task = asyncio.create_task(browser.acquire(plan.url, plan.browser))
         try:
@@ -810,6 +810,7 @@ async def test_native_child_stream_budget_stops_before_held_eof_and_physically_d
             context=RuntimeRequestContext(),
             transport_decision=_legacy_allowed,
             acquisition_pool=pool,
+            cleanup_grace_s=1,  # The budget stop must return without waiting for a slow close.
         )
         parent = CrawlContext(CrawlLimits(transfer_bytes=1024), clock=time.monotonic)
         browser.bind_parent(parent, RuntimeRequestContext())
@@ -852,12 +853,10 @@ async def test_native_main_transfer_cumulative_eof_matches_actual_wire_without_d
             SimpleNamespace(url=bases[0] + path, domain="127.0.0.1"),
             {"web_scraper_retry_count": 1, "web_scraper_retry_timeout": 5},
         ).for_enhanced_browser([])
-        # Chromium close with a cross-origin frame can exceed the 1s default grace on loaded runners (TASK-15452).
         browser = GuardedArticleBrowser(
             egress_guard=Guard(),
             context=RuntimeRequestContext(),
             transport_decision=_legacy_allowed,
-            cleanup_grace_s=5,
         )
         parent = CrawlContext(CrawlLimits(), clock=time.monotonic)
         browser.bind_parent(parent, RuntimeRequestContext())

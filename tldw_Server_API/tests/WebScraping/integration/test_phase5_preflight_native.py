@@ -401,6 +401,7 @@ async def test_native_article_respects_trusted_url_bound_on_redirect_and_final_l
         context=RuntimeRequestContext(),
         transport_decision=_legacy_allowed,
         stealth_hook=change_final,
+        cleanup_grace_s=30,  # Loaded Windows runners need over 5s to close Chromium.
     )
     browser.bind_parent(parent, RuntimeRequestContext())
     profile = replace(plan.browser, stealth_enabled=boundary == "final", stealth_wait_ms=0)

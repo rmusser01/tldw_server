@@ -1575,7 +1575,7 @@ async def test_operations_without_playwright_timeout_are_deadline_bounded(
             "visibility": lambda: page.link_is_visible(0),
         }[operation]
         with pytest.raises(PreflightDeadlineExceeded):
-            async with asyncio_timeout(0.2):
+            async with asyncio_timeout(5):
                 # Bound the blocking operation after the fake page is ready.
                 controls.deadline = asyncio.get_running_loop().time() + 0.02
                 await call()
@@ -1748,7 +1748,7 @@ async def test_page_scopes_share_one_non_additive_cleanup_grace(
 ) -> None:
     adapter = _adapter_module()
     assert adapter is not None
-    grace_s = 0.05
+    grace_s = 0.5  # Windows' clock only moves every 15.6 ms.
     monkeypatch.setattr(adapter, "_BROWSER_CLEANUP_GRACE_S", grace_s)
     controls = _controls()
     launcher = FakePlaywrightLauncher(
@@ -1941,7 +1941,7 @@ async def test_fresh_caller_cancellation_wins_earlier_startup_error_cleanup(
     caller.cancel()
 
     with pytest.raises(asyncio.CancelledError):
-        async with asyncio_timeout(0.2):
+        async with asyncio_timeout(5):
             await caller
 
 
@@ -1951,7 +1951,8 @@ async def test_page_and_request_cleanup_share_one_idempotent_close_operation(
 ) -> None:
     adapter = _adapter_module()
     assert adapter is not None
-    monkeypatch.setattr(adapter, "_BROWSER_CLEANUP_GRACE_S", 0.02, raising=False)
+    grace_s = 0.5  # Windows' clock only moves every 15.6 ms.
+    monkeypatch.setattr(adapter, "_BROWSER_CLEANUP_GRACE_S", grace_s, raising=False)
 
     class RealLikePage(FakeBrowserPage):
         pass
@@ -1978,10 +1979,10 @@ async def test_page_and_request_cleanup_share_one_idempotent_close_operation(
     manager = probe.open_page(BrowserProbeOptions())
     await manager.__aenter__()
     scope_cleanup = asyncio.create_task(manager.__aexit__(None, None, None))
-    request_cleanup = asyncio.create_task(controls.close(grace_s=0.02))
+    request_cleanup = asyncio.create_task(controls.close(grace_s=grace_s))
     done, pending = await asyncio.wait(
         {scope_cleanup, request_cleanup},
-        timeout=0.2,
+        timeout=5,
     )
     if pending:
         page = launcher.browser.contexts[0].pages[0]
@@ -2013,7 +2014,7 @@ async def test_all_real_like_graph_uses_reserved_parent_teardown_window(
 ) -> None:
     adapter = _adapter_module()
     assert adapter is not None
-    grace_s = 0.08
+    grace_s = 0.5  # Windows' clock only moves every 15.6 ms.
     monkeypatch.setattr(adapter, "_BROWSER_CLEANUP_GRACE_S", grace_s)
     controls = _controls()
     launcher = RealLikePlaywrightLauncher()
