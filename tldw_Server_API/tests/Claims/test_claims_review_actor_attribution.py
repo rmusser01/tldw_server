@@ -11,6 +11,7 @@ from fastapi import HTTPException
 from tldw_Server_API.app.core.AuthNZ.permissions import CLAIMS_REVIEW
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.Claims_Extraction import claims_service
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError, MediaConnectionUnavailableError
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 
 pytestmark = pytest.mark.unit
@@ -164,3 +165,33 @@ async def test_history_prefers_principal_actor_and_retains_legacy_user_fallback(
         db=db,
     )
     assert db.list_claim_review_history(target["id"])[-1]["reviewer_id"] == expected_actor  # nosec B101: pytest verifies review history and isolation.
+
+
+async def test_saved_review_stands_when_no_connection_is_left_for_its_notification(review_db, monkeypatch):
+    db, rows = review_db
+
+    def fail(**_kwargs):
+        raise MediaConnectionUnavailableError("PostgreSQL checkout unavailable")
+
+    monkeypatch.setattr(db, "insert_claim_notification", fail)
+    context = {"user_id": None, "principal": principal(), "current_user": user(), "db": db}
+    single = await claims_service.review_claim(
+        claim_id=rows[0]["id"],
+        payload={"status": "approved", "review_version": rows[0]["review_version"]},
+        **context,
+    )
+    bulk = claims_service.bulk_review_claims(payload={"claim_ids": [rows[1]["id"]], "status": "approved"}, **context)
+
+    assert (single["review_status"], bulk["updated"]) == ("approved", [rows[1]["id"]])
+
+
+def test_failed_alert_migration_is_not_hidden(review_db, monkeypatch):
+    """Tolerating an outage must not swallow every other database failure."""
+    db, _rows = review_db
+
+    def fail(_user_id):
+        raise DatabaseError("legacy alert migration failed")
+
+    monkeypatch.setattr(db, "migrate_legacy_claims_monitoring_alerts", fail)
+    with pytest.raises(DatabaseError, match="legacy alert migration failed"):
+        claims_service.list_claims_alerts(user_id=None, principal=principal(), current_user=user(), db=db)

@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from apscheduler.triggers.cron import CronTrigger
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
+from tldw_Server_API.app.core.DB_Management.backends.base import ConnectionUnavailableError
 
 
 router = APIRouter(prefix="/acp/schedules", tags=["acp-schedules"])
@@ -192,7 +193,11 @@ async def create_acp_schedule(
         acp_config_json=acp_config_str,
     )
 
-    s = svc.get(sid)
+    try:
+        s = svc.get(sid)
+    except ConnectionUnavailableError:
+        # The schedule is saved: a 503 would invite a retry that saves another.
+        return {**body.model_dump(), "id": sid, "acp_config": acp_config}
     if s is None:
         raise HTTPException(status_code=500, detail="Failed to create schedule")
     return _schedule_to_response(s)

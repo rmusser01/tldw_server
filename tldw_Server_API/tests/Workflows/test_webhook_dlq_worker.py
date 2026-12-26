@@ -200,7 +200,7 @@ async def test_dlq_survives_a_failed_run_lookup(dlq_env, monkeypatch) -> None:
     "error",
     [
         DatabaseError("PostgreSQL query execution failed"),  # what the backend raises for a failed query
-        psycopg_pool.PoolTimeout("couldn't get a connection after 30.00 sec"),  # a checkout, raised unwrapped
+        psycopg_pool.PoolTimeout("couldn't get a connection after 30.00 sec"),  # a driver error, raised unwrapped
     ],
 )
 async def test_dlq_worker_goes_on_after_a_failed_fetch(dlq_env, monkeypatch, error) -> None:

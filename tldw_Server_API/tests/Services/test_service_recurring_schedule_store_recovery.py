@@ -12,7 +12,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.schedulers.base import STATE_PAUSED
 
 from tldw_Server_API.app.core.config import settings
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseError
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, ConnectionUnavailableError, DatabaseError
 from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend, SQLiteConnectionPool
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import WorkflowsSchedulerDB
@@ -628,3 +628,27 @@ async def test_user_enumeration_with_status_detects_partial_stat_error_without_c
     assert owners == [11, 22]  # nosec B101
     assert complete is True  # nosec B101
     assert str(private_stores.resolve()) in _scheduler_common._enumeration_cache  # nosec B101
+
+
+async def test_schedule_lookups_do_not_report_an_exhausted_pool_as_no_schedule(private_stores):
+    """An empty answer would become a 404 or an empty list for a schedule that exists."""
+    calls = []
+
+    def exhausted(*_args, **_kwargs):
+        calls.append(1)
+        raise ConnectionUnavailableError("PostgreSQL checkout unavailable")
+
+    (private_stores / "11").mkdir(exist_ok=True)
+    scheduler = _WFRecurringScheduler()
+    scheduler._db = SimpleNamespace(
+        backend=SimpleNamespace(config=SimpleNamespace(backend_type=BackendType.POSTGRESQL)),
+        get_schedule=exhausted, list_schedules=exhausted, list_all_schedules=exhausted,
+    )
+
+    with pytest.raises(ConnectionUnavailableError):
+        scheduler.get("wf")
+    assert calls == [1]  # each further attempt could wait for the full pool timeout
+    with pytest.raises(ConnectionUnavailableError):
+        scheduler.list(tenant_id="default", user_id="11")
+    with pytest.raises(ConnectionUnavailableError):
+        scheduler._read_schedule_stores()  # an admin rescan would report success without reading anything

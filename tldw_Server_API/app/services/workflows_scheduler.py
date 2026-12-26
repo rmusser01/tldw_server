@@ -40,6 +40,7 @@ from tldw_Server_API.app.core.config import settings as core_settings
 from tldw_Server_API.app.core.config_sections.workflows import scheduled_virtual_keys_enabled
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     BackendType,
+    ConnectionUnavailableError,
 )
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError as BackendDatabaseError,
@@ -435,6 +436,8 @@ class _WFRecurringScheduler:
                     continue
                 sources[path] = uid
                 schedules[uid] = self._list_registered_schedules(uid)
+            except ConnectionUnavailableError:
+                raise  # nothing was read; an admin rescan would report success
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Workflows scheduler: list_schedules failed for user {uid}: {e}")
                 inventory.failed_reads.add(uid)
@@ -1017,7 +1020,12 @@ class _WFRecurringScheduler:
             managed_watchlist_job_id=managed_watchlist_job_id,
         )
         self._note_schedule_change(sid)
-        s = db.get_schedule(sid)
+        try:
+            s = db.get_schedule(sid)
+        except ConnectionUnavailableError:
+            # The schedule is saved: failing here would invite a retry that saves another. A rescan registers it.
+            logger.warning("Workflows scheduler: could not read back a new schedule; a rescan will register it")
+            return sid
         if s and s.enabled:
             if s.acp_config_json:
                 self._add_acp_job(s, int(user_id))
@@ -1091,6 +1099,8 @@ class _WFRecurringScheduler:
             found = self._db.get_schedule(schedule_id)
             if found or self._db.backend.config.backend_type == BackendType.POSTGRESQL:
                 return found
+        except ConnectionUnavailableError:
+            raise  # "no schedule" would be wrong, and every retry could wait for the pool again
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(
                 f"Workflows scheduler: default DB lookup failed for schedule {schedule_id}: {e}"
@@ -1131,6 +1141,8 @@ class _WFRecurringScheduler:
             return db.list_schedules(
                 tenant_id=tenant_id, user_id=user_id, limit=limit, offset=offset, acp_only=acp_only,
             )
+        except ConnectionUnavailableError:
+            raise
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(f"Workflows scheduler: list failed for user {user_id}: {e}")
             return []

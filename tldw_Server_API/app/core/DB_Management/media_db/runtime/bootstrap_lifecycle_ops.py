@@ -15,6 +15,7 @@ from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     BackendType,
+    ConnectionUnavailableError,
     DatabaseBackend,
     DatabaseConfig,
 )
@@ -26,6 +27,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     DatabaseError,
     MediaDatabaseFileNotFound,
     SchemaError,
+    wrapper_type,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.runtime import backend_resolution
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.connection_lifecycle import (
@@ -230,12 +232,15 @@ def initialize_media_database(
         self._initialize_schema()
         initialization_successful = True
     except (DatabaseError, SchemaError, sqlite3.Error, BackendDatabaseError) as exc:
-        logging.critical(
-            f"FATAL: DB Initialization failed for {self.db_path_str}: {exc}",
-            exc_info=True,
-        )
+        if isinstance(exc, ConnectionUnavailableError):
+            logging.warning(f"DB initialization found no connection for {self.db_path_str}: {exc}")
+        else:
+            logging.critical(
+                f"FATAL: DB Initialization failed for {self.db_path_str}: {exc}",
+                exc_info=True,
+            )
         self.close_connection()
-        raise DatabaseError(f"Database initialization failed: {exc}") from exc  # noqa: TRY003
+        raise wrapper_type(exc)(f"Database initialization failed: {exc}") from exc
     except _MEDIA_NONCRITICAL_EXCEPTIONS as exc:
         logging.critical(
             f"FATAL: Unexpected error during DB Initialization for {self.db_path_str}: {exc}",
@@ -262,7 +267,7 @@ def initialize_db(self: Any):
     try:
         self._initialize_schema()
     except _MEDIA_NONCRITICAL_EXCEPTIONS as exc:
-        raise DatabaseError(f"Database initialization failed: {exc}") from exc  # noqa: TRY003
+        raise wrapper_type(exc)(f"Database initialization failed: {exc}") from exc
     return self
 
 

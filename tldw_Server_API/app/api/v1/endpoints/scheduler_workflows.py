@@ -18,6 +18,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
 )
 from tldw_Server_API.app.core.AuthNZ.permissions import WORKFLOWS_ADMIN
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.DB_Management.backends.base import ConnectionUnavailableError
 from tldw_Server_API.app.core.Scheduler import SchedulerError
 from tldw_Server_API.app.services.workflows_scheduler import (
     build_schedule_payload,
@@ -194,6 +195,8 @@ async def admin_rescan(
     svc = _workflows_scheduler.get_workflows_scheduler()
     try:
         await svc._rescan_once()  # type: ignore[attr-defined]
+    except ConnectionUnavailableError:
+        raise
     except Exception as e:
         logger.warning("Admin rescan failed")
         raise HTTPException(status_code=500, detail="Rescan failed") from e
