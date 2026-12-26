@@ -277,7 +277,7 @@ class ClaimsRebuildService:
                     last_failure_at=_format_timestamp(failure.get("timestamp")),
                     last_failure_reason=failure.get("error"),
                 )
-        except _CLAIMS_REBUILD_NONCRITICAL_EXCEPTIONS as exc:
+        except Exception as exc:  # noqa: BLE001 - best effort; it must not end the worker or fail a submit
             if should_initialize and not self._health_db_initialized:
                 logger.debug("Claims rebuild health persistence DB setup failed: {}", exc)
             else:
@@ -321,7 +321,7 @@ class ClaimsRebuildService:
                     logger.warning(f"Claims rebuild refused for media_id={task.media_id}: {error}")
                 else:
                     error = str(e)
-                    logger.error(f"Claims rebuild failed for media_id={task.media_id}: {e}")
+                    logger.error(f"Claims rebuild failed for media_id={task.media_id} ({type(e).__name__}): {e}")
                 failed = True
                 with self._stats_lock:
                     self._stats["failed"] += 1

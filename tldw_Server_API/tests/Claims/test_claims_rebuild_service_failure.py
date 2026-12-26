@@ -63,7 +63,12 @@ def test_a_database_failure_does_not_end_the_rebuild_worker(monkeypatch, error):
         rebuilt.set()
         return {"outcome": "ok"}
 
+    def _health_write_fails_too(*_args, **_kwargs):
+        raise error("connection lost")
+
     monkeypatch.setattr(claims_rebuild_service, "rebuild_claims_for_media", _fail_then_rebuild)
+    monkeypatch.setattr(claims_rebuild_service, "get_user_media_db_path", lambda _user_id: "health.db")
+    monkeypatch.setattr(claims_rebuild_service, "managed_media_database", _health_write_fails_too)
     svc = ClaimsRebuildService(worker_threads=1)
     svc.submit(media_id=1, db_path=":memory:")
     svc.submit(media_id=2, db_path=":memory:")
