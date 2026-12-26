@@ -1537,27 +1537,17 @@ def test_transcribe_batch_parakeet_normalizes_artifact(monkeypatch, tmp_path):
 
     import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib as atlib
 
-    def fake_speech_to_text(
-        path,
-        whisper_model,
-        selected_source_lang,
-        vad_filter,
-        diarize,
-        return_language,
-        base_dir=None,
-        cancel_check=None,
-    ):
-
-        assert str(path) == str(audio_file)
-        # Parakeet adapter encodes model name into whisper_model
-        assert whisper_model == "parakeet-standard"
-        segments = [
+    def fake_parakeet(audio_file_path, *, variant, selected_source_lang, base_dir, allow_variant_fallback):
+        assert str(audio_file_path) == str(audio_file)
+        assert variant == "standard"
+        assert selected_source_lang == "en"
+        assert not allow_variant_fallback
+        return [
             {"Text": "parakeet", "start_seconds": 0.0, "end_seconds": 0.5},
             {"Text": "ok", "start_seconds": 0.5, "end_seconds": 1.0},
         ]
-        return segments, "en"
 
-    monkeypatch.setattr(atlib, "speech_to_text", fake_speech_to_text, raising=True)
+    monkeypatch.setattr(atlib, "speech_to_text_parakeet", fake_parakeet)
 
     adapter = spa.ParakeetAdapter()
     artifact = adapter.transcribe_batch(
@@ -1583,27 +1573,12 @@ def test_transcribe_batch_qwen2audio_normalizes_artifact(monkeypatch, tmp_path):
 
     import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib as atlib
 
-    def fake_speech_to_text(
-        path,
-        whisper_model,
-        selected_source_lang,
-        vad_filter,
-        diarize,
-        return_language,
-        base_dir=None,
-        cancel_check=None,
-    ):
-        assert str(path) == str(audio_file)
-        assert whisper_model == "qwen2audio"
-        return [
-            {
-                "Text": "qwen2 audio",
-                "start_seconds": 0.0,
-                "end_seconds": 1.0,
-            }
-        ], "en"
+    def fake_qwen(audio_file_path, *, selected_source_lang, base_dir):
+        assert str(audio_file_path) == str(audio_file)
+        assert selected_source_lang == "en"
+        return [{"Text": "qwen2 audio", "start_seconds": 0.0, "end_seconds": 1.0}]
 
-    monkeypatch.setattr(atlib, "speech_to_text", fake_speech_to_text)
+    monkeypatch.setattr(atlib, "speech_to_text_qwen2audio", fake_qwen)
 
     artifact = spa.Qwen2AudioAdapter().transcribe_batch(
         str(audio_file),
@@ -2789,3 +2764,24 @@ def test_audio_cpp_planned_execution_rejects_extra_runtime_settings_before_io(
             base_dir=tmp_path,
             execution_plan=bad_plan,
         )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("adapter_name", "provider", "model"),
+    [
+        ("ParakeetAdapter", "speech_to_text_parakeet", "parakeet-standard"),
+        ("Qwen2AudioAdapter", "speech_to_text_qwen2audio", "qwen2audio"),
+    ],
+)
+def test_unplanned_batch_rejects_non_segment_result(monkeypatch, tmp_path, adapter_name, provider, model):
+    """An unexpected provider outcome must not be reported as a successful empty transcript."""
+    spa = _import_module()
+    import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib as atlib
+
+    audio_file = tmp_path / "sample.wav"
+    audio_file.write_bytes(b"audio")
+    monkeypatch.setattr(atlib, provider, lambda **kwargs: {"segments": []})
+
+    with pytest.raises(spa.STTTranscriptionError, match="segment list"):
+        getattr(spa, adapter_name)().transcribe_batch(str(audio_file), model=model, language="en")

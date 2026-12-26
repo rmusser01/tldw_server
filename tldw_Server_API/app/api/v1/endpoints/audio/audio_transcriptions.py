@@ -9,15 +9,19 @@ import os
 import re
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path as PathLib
-from typing import Any, NoReturn, Optional, TypedDict
+from typing import Any, NoReturn, Optional
 from uuid import uuid4
 
 import soundfile as sf
+from anyio import CancelScope
+from anyio.lowlevel import checkpoint_if_cancelled
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from loguru import logger
 from starlette import status
+from starlette.concurrency import run_in_threadpool
 
 import tldw_Server_API.app.core.Billing.enforcement as _enforcement
 import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_policy as _stt_policy
@@ -48,6 +52,7 @@ from tldw_Server_API.app.core.Audio.dictation_error_taxonomy import (
 from tldw_Server_API.app.core.Audio.error_payloads import _http_error_detail
 from tldw_Server_API.app.core.Audio.quota_helpers import EXPECTED_DB_EXC
 from tldw_Server_API.app.core.Audio.transcription_service import _map_openai_audio_model_to_whisper
+from tldw_Server_API.app.core.AuthNZ.database import await_cancellation_safe_cleanup
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
 from tldw_Server_API.app.core.exception_types import ModerationExecutionError
@@ -133,14 +138,19 @@ _AUDIO_UPLOAD_SUFFIX_NORMALIZATION: dict[str, str] = {
 }
 
 
-class _BatchOptions(TypedDict):
-    model: str | None
-    language: str | None
-    task: str
-    word_timestamps: bool
-    prompt: str | None
-    hotwords: list[str] | None
-    base_dir: PathLib
+async def _run_batch_stage(operation: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Keep request resources until the bounded AnyIO worker has really exited.
+
+    Starlette uses AnyIO's thread limiter. A direct asyncio task cancellation
+    can still interrupt its await, so drain the worker before propagating it.
+    """
+    await checkpoint_if_cancelled()
+    try:
+        with CancelScope(shield=True):
+            return await await_cancellation_safe_cleanup(run_in_threadpool(operation, *args, **kwargs))
+    finally:
+        # Observe an outer scope cancellation even if the worker failed while draining.
+        await checkpoint_if_cancelled()
 
 
 def _sniff_audio_upload_suffix(sample: bytes) -> str:
@@ -586,7 +596,7 @@ async def create_transcription(
             check_transcription_model_status,
         )
 
-        if check_transcription_model_status(model or "").get("usable") is False:
+        if (await _run_batch_stage(check_transcription_model_status, model or "")).get("usable") is False:
             metrics_provider = "parakeet"
             _emit_error_metrics(status_label="model_unavailable", reason="model_unavailable")
             raise HTTPException(
@@ -602,6 +612,7 @@ async def create_transcription(
     ok_job, msg_job = await _audio_quota.can_start_job(current_user.id)
     if not ok_job:
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=msg_job)
+    acquired_job_slot = False
     temp_audio_path = None
     canonical_path = None
     try:
@@ -609,19 +620,6 @@ async def create_transcription(
     except Exception:
         _emit_error_metrics(status_label="internal_error", reason="policy_resolution_failed")
         raise
-    # Record job start (best-effort)
-    acquired_job_slot = False
-    try:
-        await _audio_quota.increment_jobs_started(current_user.id)
-        acquired_job_slot = True
-    except EXPECTED_DB_EXC as e:
-        logger.exception(
-            'Failed to increment jobs started: user_id={}, error={}; request_id={}',
-            current_user.id,
-            e,
-            rid,
-        )
-
     # One of the user's direct-transcription slots, held until the finally below (TASK-13435).
     try:
         transcription_slot = await concurrency_quota.acquire_slot(
@@ -634,12 +632,20 @@ async def create_transcription(
             detail=f"Concurrent transcription limit reached ({exc.limit})",
             headers=quota_checks.rate_limit_headers(exc.limit, 0, exc.retry_after) if exc.retry_after else None,
         ) from exc
-    # Started after the last await that can fail or be cancelled, so no exit leaks it.
     try:
+        # Record job start (best-effort)
+        try:
+            await _audio_quota.increment_jobs_started(current_user.id)
+            acquired_job_slot = True
+        except EXPECTED_DB_EXC as e:
+            logger.exception(
+                "Failed to increment jobs started: user_id={}, error={}; request_id={}",
+                current_user.id,
+                e,
+                rid,
+            )
+
         job_heartbeat_task = await _maybe_start_job_heartbeat(current_user.id)
-    except _AUDIO_TRANSCRIPTIONS_NONCRITICAL_EXCEPTIONS:
-        job_heartbeat_task = None
-    try:
         first_chunk = await file.read(upload_chunk_size)
         file_extension = _resolve_audio_upload_suffix(
             file.filename,
@@ -648,6 +654,7 @@ async def create_transcription(
         )
         total_read = 0
         with tempfile.NamedTemporaryFile(suffix=file_extension, delete=False) as tmp_file:
+            temp_audio_path = tmp_file.name
             pending_chunk = first_chunk
             while True:
                 chunk = pending_chunk
@@ -658,13 +665,11 @@ async def create_transcription(
                         break
                 total_read += len(chunk)
                 if total_read > max_file_size:
-                    temp_audio_path = tmp_file.name
                     raise HTTPException(
                         status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                         detail=f"File size exceeds maximum of {int(max_file_size/1024/1024)}MB",
                     )
                 tmp_file.write(chunk)
-            temp_audio_path = tmp_file.name
 
         # Convert to canonical 16k mono WAV for consistent processing; base_dir constrains output location.
         def _raise_invalid_audio(cause: Exception | None = None) -> NoReturn:
@@ -696,13 +701,19 @@ async def create_transcription(
             )
             _raise_invalid_audio(cause=e)
         else:
-            try:
+
+            def _convert() -> None:
+                """Publish the output path before cancellation can interrupt the await."""
+                nonlocal canonical_path
                 canonical_path = _convert_to_wav(
                     temp_audio_path,
                     offset=0,
                     overwrite=True,
                     base_dir=PathLib(temp_audio_path).parent,
                 )
+
+            try:
+                await _run_batch_stage(_convert)
             except (ConversionError, OSError, RuntimeError, ValueError) as e:
                 logger.debug(
                     'convert_to_wav failed; rejecting audio upload: path={}, error={}',
@@ -736,26 +747,23 @@ async def create_transcription(
 
         base_dir = canonical_path_obj.parent
 
-        sf_mod = sf
-        duration_seconds = 0.0
-        try:
-            info_fn = getattr(sf_mod, "info", None)
-            if not callable(info_fn):
-                raise AttributeError("soundfile.info not available")
-            info = info_fn(canonical_path)
-            frames = getattr(info, "frames", None)
-            samplerate = getattr(info, "samplerate", None)
-            if frames is None or not samplerate:
-                raise ValueError("soundfile.info returned incomplete metadata")
-            duration_seconds = float(frames) / float(samplerate)
-        except _AUDIO_TRANSCRIPTIONS_NONCRITICAL_EXCEPTIONS:
-            logger.debug("soundfile.info failed; falling back to read for duration")
+        def _duration_seconds() -> float:
+            """Probe metadata and keep the fallback full decode off the event loop."""
             try:
-                audio_data, sample_rate = sf_mod.read(canonical_path)
-                duration_seconds = float(len(audio_data)) / float(sample_rate or 16000)
+                info = sf.info(canonical_path)
+                if info.frames is None or not info.samplerate:
+                    raise ValueError("soundfile.info returned incomplete metadata")
+                return float(info.frames) / float(info.samplerate)
             except _AUDIO_TRANSCRIPTIONS_NONCRITICAL_EXCEPTIONS:
-                logger.debug("Failed to compute audio duration; defaulting to 0")
-                duration_seconds = 0.0
+                logger.debug("soundfile.info failed; falling back to read for duration")
+                try:
+                    audio_data, sample_rate = sf.read(canonical_path)
+                    return float(len(audio_data)) / float(sample_rate or 16000)
+                except _AUDIO_TRANSCRIPTIONS_NONCRITICAL_EXCEPTIONS:
+                    logger.debug("Failed to compute audio duration; defaulting to 0")
+                    return 0.0
+
+        duration_seconds = await _run_batch_stage(_duration_seconds)
 
         granularity_tokens = set()
         try:
@@ -860,20 +868,6 @@ async def create_transcription(
             )
             allow = True
         if not allow:
-            try:
-                await _audio_quota.finish_job(current_user.id)
-            except EXPECTED_DB_EXC as e:
-                logger.exception(
-                    'Failed to release job slot after quota denial: user_id={}, error={}; request_id={}',
-                    current_user.id,
-                    e,
-                    rid,
-                )
-            acquired_job_slot = False
-            if job_heartbeat_task:
-                job_heartbeat_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await job_heartbeat_task
             period = "monthly" if await _audio_quota.monthly_minutes_exhausted(current_user.id, minutes_est) else "daily"
             raise HTTPException(
                 status_code=status.HTTP_402_PAYMENT_REQUIRED,
@@ -913,174 +907,82 @@ async def create_transcription(
 
         detected_language: Optional[str] = None
         segments_for_timing: Optional[list[dict[str, Any]]] = None
-        whisper_model_name = _map_openai_audio_model_to_whisper(model)
-        if provider == "faster-whisper":
+        is_whisper = provider == "faster-whisper"
+        model_for_provider = model or provider_model_name
+        if is_whisper:
             try:
-                whisper_model_name = validate_whisper_model_identifier(whisper_model_name)
+                model_for_provider = validate_whisper_model_identifier(_map_openai_audio_model_to_whisper(model))
             except ValueError as exc:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=_http_error_detail("Invalid transcription model identifier", rid, exc=exc),
                 ) from exc
-        try:
-            if provider == "faster-whisper":
-                try:
-                    model_status = audio_files.check_transcription_model_status(whisper_model_name)
-                    if not model_status.get("available", False):
-                        # Keep the lightweight status probe for visibility, but
-                        # do not block the lazy faster-whisper first-use
-                        # initialization/download path.
-                        logger.info(
-                            "Whisper model {} not cached locally; proceeding with first-use load/download. status_message={}",
-                            model_status.get("model", whisper_model_name),
-                            model_status.get("message") or "none",
-                        )
-                except HTTPException:
-                    raise
-                except _AUDIO_TRANSCRIPTIONS_NONCRITICAL_EXCEPTIONS:  # pragma: no cover - defensive
-                    logger.debug("Whisper model preflight check failed; proceeding without it")
-                try:
-                    if task_normalized == "translate":
-                        selected_lang_for_stt: Optional[str] = None
-                    else:
-                        selected_lang_for_stt = language_for_provider
-
-                    adapter = stt_registry.get_adapter(provider)
-                    if adapter is None:
-                        raise HTTPException(
-                            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                            detail=_dictation_error_detail(
-                                http_status=status.HTTP_503_SERVICE_UNAVAILABLE,
-                                detail_status="provider_unavailable",
-                                message=f"STT provider '{provider}' is unavailable.",
-                                extra={
-                                    "provider": provider,
-                                    "availability": provider_availability,
-                                    "model": whisper_model_name,
-                                },
-                            ),
-                        )
-                    artifact = adapter.transcribe_batch(
-                        canonical_path,
-                        model=whisper_model_name,
-                        language=selected_lang_for_stt,
-                        task=task_normalized,
-                        word_timestamps=("word" in granularity_tokens),
-                        prompt=prompt,
-                        hotwords=hotwords_norm,
-                        base_dir=base_dir,
-                    )
-                    detected_language = artifact.get("language")
-                    segments_for_timing = artifact.get("segments") or []
-                    transcribed_text = artifact.get("text", "")
-                except _AUDIO_TRANSCRIPTIONS_NONCRITICAL_EXCEPTIONS as e:
-                    logger.error("Whisper transcription failed")
-                    raise HTTPException(
-                        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                        detail=_dictation_error_detail(
-                            http_status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                            detail_status="transient_failure",
-                            message="Whisper transcription failed",
-                            exc=e,
-                            extra={
-                                "provider": provider,
-                                "model": whisper_model_name,
-                            },
-                        ),
-                    ) from e
-            else:
-                model_for_provider = model or provider_model_name
-                try:
-                    adapter = stt_registry.get_adapter(provider)
-                    if adapter is None:
-                        raise HTTPException(
-                            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                            detail=_dictation_error_detail(
-                                http_status=status.HTTP_503_SERVICE_UNAVAILABLE,
-                                detail_status="provider_unavailable",
-                                message=f"STT provider '{provider}' is unavailable.",
-                                extra={
-                                    "provider": provider,
-                                    "availability": provider_availability,
-                                    "model": model_for_provider,
-                                },
-                            ),
-                        )
-                    adapter_provider = str(getattr(getattr(adapter, "name", None), "value", "")).strip()
-                    if adapter_provider and adapter_provider != provider:
-                        raise HTTPException(
-                            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                            detail=_dictation_error_detail(
-                                http_status=status.HTTP_503_SERVICE_UNAVAILABLE,
-                                detail_status="provider_unavailable",
-                                message=(
-                                    f"STT provider '{provider}' is unavailable; "
-                                    f"fallback to '{adapter_provider}' was prevented for endpoint parity."
-                                ),
-                                extra={
-                                    "provider": provider,
-                                    "availability": provider_availability,
-                                    "resolved_provider": adapter_provider,
-                                    "model": model_for_provider,
-                                },
-                            ),
-                        )
-                    transcribe_kwargs: _BatchOptions = {
-                        "model": model_for_provider,
-                        "language": language_for_provider,
-                        "task": task_normalized,
-                        "word_timestamps": ("word" in granularity_tokens),
-                        "prompt": prompt,
-                        "hotwords": hotwords_norm,
-                        "base_dir": base_dir,
-                    }
-                    if provider == "audio-cpp":
-                        artifact = await asyncio.to_thread(
-                            adapter.transcribe_batch,
-                            canonical_path,
-                            **transcribe_kwargs,
-                        )
-                    else:
-                        artifact = adapter.transcribe_batch(
-                            canonical_path,
-                            **transcribe_kwargs,
-                        )
-                    detected_language = artifact.get("language")
-                    segments_for_timing = artifact.get("segments") or []
-                    transcribed_text = artifact.get("text", "")
-                except _AUDIO_TRANSCRIPTIONS_NONCRITICAL_EXCEPTIONS as e:
-                    logger.error("Transcription failed for STT provider")
-                    raise HTTPException(
-                        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                        detail=_dictation_error_detail(
-                            http_status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                            detail_status="transient_failure",
-                            message=(
-                                f"Transcription failed for provider '{provider}' "
-                                f"and model '{model_for_provider}'"
-                            ),
-                            exc=e,
-                            extra={
-                                "provider": provider,
-                                "model": model_for_provider,
-                            },
-                        ),
-                    ) from e
-        finally:
             try:
-                if job_heartbeat_task:
-                    job_heartbeat_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await job_heartbeat_task
-                if acquired_job_slot:
-                    await _audio_quota.finish_job(current_user.id)
-            except EXPECTED_DB_EXC as e:
-                logger.exception(
-                    'Failed to release job slot in finally: user_id={}, error={}; request_id={}',
-                    current_user.id,
-                    e,
-                    rid,
+                model_status = await _run_batch_stage(audio_files.check_transcription_model_status, model_for_provider)
+                if not model_status.get("available", False):
+                    logger.info(
+                        "Whisper model {} not cached locally; proceeding with first-use load/download. status_message={}",
+                        model_status.get("model", model_for_provider),
+                        model_status.get("message") or "none",
+                    )
+            except _AUDIO_TRANSCRIPTIONS_NONCRITICAL_EXCEPTIONS:
+                logger.debug("Whisper model preflight check failed; proceeding without it")
+
+        try:
+            adapter = stt_registry.get_adapter(provider)
+            adapter_provider = str(getattr(getattr(adapter, "name", None), "value", "")).strip()
+            if adapter is None or (adapter_provider and adapter_provider != provider):
+                extra = {
+                    "provider": provider,
+                    "availability": provider_availability,
+                    "model": model_for_provider,
+                }
+                message = f"STT provider '{provider}' is unavailable."
+                if adapter_provider:
+                    extra["resolved_provider"] = adapter_provider
+                    message = (
+                        f"STT provider '{provider}' is unavailable; "
+                        f"fallback to '{adapter_provider}' was prevented for endpoint parity."
+                    )
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail=_dictation_error_detail(
+                        http_status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail_status="provider_unavailable",
+                        message=message,
+                        extra=extra,
+                    ),
                 )
+            artifact = await _run_batch_stage(
+                adapter.transcribe_batch,
+                canonical_path,
+                model=model_for_provider,
+                language=None if is_whisper and task_normalized == "translate" else language_for_provider,
+                task=task_normalized,
+                word_timestamps=("word" in granularity_tokens),
+                prompt=prompt,
+                hotwords=hotwords_norm,
+                base_dir=base_dir,
+            )
+            detected_language = artifact.get("language")
+            segments_for_timing = artifact.get("segments") or []
+            transcribed_text = artifact.get("text", "")
+        except _AUDIO_TRANSCRIPTIONS_NONCRITICAL_EXCEPTIONS as e:
+            logger.error("Whisper transcription failed" if is_whisper else "Transcription failed for STT provider")
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=_dictation_error_detail(
+                    http_status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail_status="transient_failure",
+                    message=(
+                        "Whisper transcription failed"
+                        if is_whisper
+                        else f"Transcription failed for provider '{provider}' and model '{model_for_provider}'"
+                    ),
+                    exc=e,
+                    extra={"provider": provider, "model": model_for_provider},
+                ),
+            ) from e
 
         _raise_on_transcription_error(transcribed_text)
 
@@ -1363,10 +1265,28 @@ async def create_transcription(
                     )
                 except _AUDIO_TRANSCRIPTIONS_NONCRITICAL_EXCEPTIONS:
                     logger.debug("metrics increment failed (audio tempfile_remove_failed)")
-        if job_heartbeat_task:
-            job_heartbeat_task.cancel()
-        # Last, so every cleanup above has run whatever the release does (TASK-13435).
-        await transcription_slot.release()
+
+        async def _release_admission() -> None:
+            """Stop renewal and return both admission slots once, including on conversion failure."""
+            try:
+                if job_heartbeat_task:
+                    job_heartbeat_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await job_heartbeat_task
+                if acquired_job_slot:
+                    await _audio_quota.finish_job(current_user.id)
+            except EXPECTED_DB_EXC as e:
+                logger.exception(
+                    "Failed to release job slot in finally: user_id={}, error={}; request_id={}",
+                    current_user.id,
+                    e,
+                    rid,
+                )
+            finally:
+                await transcription_slot.release()
+
+        with CancelScope(shield=True):
+            await await_cancellation_safe_cleanup(_release_admission())
 
 
 @router.post(
