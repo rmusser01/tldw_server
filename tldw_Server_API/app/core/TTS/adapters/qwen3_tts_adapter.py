@@ -10,7 +10,7 @@ import contextlib
 import importlib
 import inspect
 import tempfile
-from collections.abc import AsyncGenerator, Iterable
+from collections.abc import AsyncGenerator, Iterable, Iterator
 from pathlib import Path
 from typing import Any, Callable
 
@@ -63,22 +63,6 @@ _QWEN3_NONCRITICAL_EXCEPTIONS = (
     RuntimeError,
     AttributeError,
     ImportError,
-)
-
-_QWEN3_WORKER_EXCEPTIONS = (
-    OSError,
-    ValueError,
-    TypeError,
-    KeyError,
-    RuntimeError,
-    AttributeError,
-    ImportError,
-    TTSAudioQualityError,
-    TTSGenerationError,
-    TTSInvalidVoiceReferenceError,
-    TTSProviderInitializationError,
-    TTSStreamingError,
-    TTSValidationError,
 )
 
 
@@ -985,17 +969,18 @@ class Qwen3TTSAdapter(TTSAdapter):
             channels=1,
         )
         try:
-            async for chunk in pcm_stream:
-                if chunk is None:
-                    continue
-                if isinstance(chunk, (bytes, bytearray)):
-                    pcm = np.frombuffer(chunk, dtype=np.int16)
-                else:
-                    pcm = np.asarray(chunk)
-                if pcm.dtype != np.int16:
-                    pcm = audio_normalizer.normalize(pcm, target_dtype=np.int16)
-                async for data in stream_audio_chunks(writer, pcm):
-                    yield data
+            async with contextlib.aclosing(pcm_stream):
+                async for chunk in pcm_stream:
+                    if chunk is None:
+                        continue
+                    if isinstance(chunk, (bytes, bytearray)):
+                        pcm = np.frombuffer(chunk, dtype=np.int16)
+                    else:
+                        pcm = np.asarray(chunk)
+                    if pcm.dtype != np.int16:
+                        pcm = audio_normalizer.normalize(pcm, target_dtype=np.int16)
+                    async for data in stream_audio_chunks(writer, pcm):
+                        yield data
             async for tail in stream_audio_chunks(writer, finalize=True):
                 yield tail
         finally:
@@ -1006,28 +991,6 @@ class Qwen3TTSAdapter(TTSAdapter):
         request: TTSRequest,
         model_id: str,
     ) -> AsyncGenerator[np.ndarray, None]:
-        async def _iterate_sync_generator(gen: Iterable[Any]) -> AsyncGenerator[Any, None]:
-            loop = asyncio.get_running_loop()
-            queue: asyncio.Queue = asyncio.Queue()
-
-            def _worker() -> None:
-                try:
-                    for item in gen:
-                        loop.call_soon_threadsafe(queue.put_nowait, item)
-                except _QWEN3_WORKER_EXCEPTIONS as exc:
-                    loop.call_soon_threadsafe(queue.put_nowait, exc)
-                finally:
-                    loop.call_soon_threadsafe(queue.put_nowait, None)
-
-            loop.run_in_executor(None, _worker)
-            while True:
-                item = await queue.get()
-                if item is None:
-                    break
-                if isinstance(item, Exception):
-                    raise item
-                yield item
-
         async def _stream():
             extras = request.extra_params or {}
             if not isinstance(extras, dict):
@@ -1208,32 +1171,66 @@ class Qwen3TTSAdapter(TTSAdapter):
                     provider=self.PROVIDER_KEY,
                 )
 
-            kwargs = self._build_call_kwargs(fn, payload, alias_map, prefer_ref_path=prefer_ref_path)
-            try:
-                if inspect.isasyncgenfunction(fn):
+            stream_obj: Any = None
+            iterator: Iterator[Any] | None = None
+
+            def open_stream() -> None:
+                """Keep the result reachable even if the caller disconnects during startup."""
+                nonlocal stream_obj
+                stream_obj = fn(**kwargs)
+
+            def close_stream() -> None:
+                """Close a late factory result or its active iterator before removing the input."""
+                try:
+                    owner = iterator if iterator is not None else stream_obj
+                    close = getattr(owner, "close", None)
+                    if callable(close) and not hasattr(owner, "__aiter__"):
+                        close()
+                finally:
+                    if cleanup_path:
+                        Path(cleanup_path).unlink(missing_ok=True)
+
+            # Synchronous factories can run inference before returning an iterator.
+            # Each stream owns its own startup and pulls without serializing other requests.
+            async with hold_tts_engine(asyncio.Lock(), close=close_stream) as run:
+                kwargs = self._build_call_kwargs(fn, payload, alias_map, prefer_ref_path=prefer_ref_path)
+                if inspect.isasyncgenfunction(fn) or inspect.iscoroutinefunction(fn):
                     stream_obj = fn(**kwargs)
-                elif inspect.iscoroutinefunction(fn):
-                    stream_obj = await fn(**kwargs)
                 else:
-                    stream_obj = fn(**kwargs)
-                    if asyncio.iscoroutine(stream_obj):
-                        stream_obj = await stream_obj
+                    await run(open_stream)
+                if asyncio.iscoroutine(stream_obj):
+                    stream_obj = await stream_obj
 
                 if hasattr(stream_obj, "__aiter__"):
-                    async for chunk in stream_obj:  # type: ignore[func-returns-value]
-                        yield self._coerce_audio_output(chunk)
+                    owner = (
+                        contextlib.aclosing(stream_obj) if hasattr(stream_obj, "aclose") else contextlib.nullcontext()
+                    )
+                    async with owner:
+                        async for chunk in stream_obj:
+                            yield self._coerce_audio_output(chunk)
                 elif isinstance(stream_obj, Iterable) and not isinstance(
                     stream_obj, (bytes, bytearray, np.ndarray)
                 ):
-                    async for chunk in _iterate_sync_generator(stream_obj):  # type: ignore[arg-type]
+                    done = object()
+
+                    def next_frame() -> Any:
+                        """Open and advance the blocking iterator only on demand."""
+                        nonlocal iterator
+                        if iterator is None:
+                            iterator = iter(stream_obj)
+                        return next(iterator, done)
+
+                    while True:
+                        chunk = await run(next_frame)
+                        if chunk is done or chunk is None:
+                            break
+                        if isinstance(chunk, Exception):
+                            raise chunk
                         yield self._coerce_audio_output(chunk)
                 else:
                     audio = self._coerce_audio_output(stream_obj)
                     for chunk in self._chunk_pcm_audio(audio):
                         yield chunk
-            finally:
-                if cleanup_path:
-                    Path(cleanup_path).unlink(missing_ok=True)
 
         return _stream()
 
@@ -1481,13 +1478,14 @@ class Qwen3TTSAdapter(TTSAdapter):
                 pcm_stream = self._generate_pcm_stream(request, resolved_model)
 
                 async def _pcm_bytes() -> AsyncGenerator[bytes, None]:
-                    async for chunk in pcm_stream:
-                        if chunk is None:
-                            continue
-                        if isinstance(chunk, (bytes, bytearray)):
-                            yield bytes(chunk)
-                        else:
-                            yield np.asarray(chunk, dtype=np.int16).tobytes()
+                    async with contextlib.aclosing(pcm_stream):
+                        async for chunk in pcm_stream:
+                            if chunk is None:
+                                continue
+                            if isinstance(chunk, (bytes, bytearray)):
+                                yield bytes(chunk)
+                            else:
+                                yield np.asarray(chunk, dtype=np.int16).tobytes()
 
                 audio_stream = _pcm_bytes()
                 return TTSResponse(

@@ -1,6 +1,9 @@
+import asyncio
 import base64
 import sys
+import threading
 import types
+from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
@@ -308,3 +311,196 @@ async def test_upstream_bounded_segments_reach_qwen_in_order(fake_qwen_module, t
     assert copied <= 3 * len(expected) * 160
     assert len(response.audio_content) == 2 * (160 * len(expected) - 24 * fade * (len(expected) - 1))
     assert [call["text"] for call in fake_qwen_module["backend"].calls] == expected
+
+
+@pytest.mark.asyncio
+async def test_sync_stream_stops_at_consumer_demand_and_closes(fake_qwen_module, monkeypatch):
+    """Pausing PCM reads must queue no additional frames, payload bytes or callbacks."""
+    adapter = Qwen3TTSAdapter({"runtime": "upstream", "device": "cpu"})
+    produced = []
+    posted = []
+    overran = threading.Event()
+    closed = threading.Event()
+    loop = asyncio.get_running_loop()
+    post = loop.call_soon_threadsafe
+
+    def track_frames(callback, *args, **kwargs):
+        posted.extend(arg.nbytes for arg in args if isinstance(arg, np.ndarray))
+        return post(callback, *args, **kwargs)
+
+    def stream(self, **kwargs):
+        try:
+            for index in range(64):
+                if index == 2:
+                    overran.set()
+                frame = np.full(1024, index, dtype=np.int16)
+                produced.append(frame.nbytes)
+                yield frame
+        finally:
+            closed.set()
+
+    monkeypatch.setattr(_FakeBackend, "stream_custom_voice", stream, raising=False)
+    monkeypatch.setattr(loop, "call_soon_threadsafe", track_frames)
+    request = TTSRequest(text="Hello", voice="Vivian", format=AudioFormat.PCM, stream=True)
+    audio = (await adapter.generate(request)).audio_stream
+    try:
+        chunks = [await audio.__anext__(), await audio.__anext__()]
+        assert not await asyncio.to_thread(overran.wait, 0.05)  # nosec B101
+        assert produced == [len(chunk) for chunk in chunks] == [2048, 2048]  # nosec B101
+        assert not posted  # nosec B101
+    finally:
+        await asyncio.wait_for(audio.aclose(), timeout=2)
+    assert closed.is_set() and len(produced) == 2  # nosec B101
+
+
+@pytest.mark.asyncio
+async def test_sync_stream_forwards_failure_once_after_ordered_audio(fake_qwen_module, monkeypatch):
+    """A producer exception outside the old worker allowlist reaches its reader intact."""
+    error = ArithmeticError("synthesis failed")
+
+    def stream(self, **kwargs):
+        yield b"aa"
+        yield b"bb"
+        raise error
+
+    monkeypatch.setattr(_FakeBackend, "stream_custom_voice", stream, raising=False)
+    adapter = Qwen3TTSAdapter({"runtime": "upstream", "device": "cpu"})
+    request = TTSRequest(text="Hello", voice="Vivian", format=AudioFormat.PCM, stream=True)
+    audio = (await adapter.generate(request)).audio_stream
+    assert [await audio.__anext__(), await audio.__anext__()] == [b"aa", b"bb"]  # nosec B101
+    with pytest.raises(ArithmeticError) as caught:
+        await audio.__anext__()
+    assert caught.value is error  # nosec B101
+    with pytest.raises(StopAsyncIteration):
+        await audio.__anext__()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("block_at", ["factory", "next"])
+async def test_cancelled_sync_stream_retains_reference_until_active_read_finishes(
+    fake_qwen_module, monkeypatch, block_at
+):
+    """Disconnect promptly without closing a running generator or deleting its input early."""
+    started = asyncio.Event()
+    release = threading.Event()
+    closed = threading.Event()
+    loop = asyncio.get_running_loop()
+    paths: list[Path] = []
+    reads: list[bytes] = []
+    main = threading.get_ident()
+
+    def use_reference():
+        if threading.get_ident() == main:
+            loop.call_soon(started.set)
+            raise RuntimeError("blocking synthesis on the event loop")
+        loop.call_soon_threadsafe(started.set)
+        release.wait(timeout=5)
+        reads.append(paths[0].read_bytes())
+
+    class LateFrames:
+        def __iter__(self):
+            reads.append(b"unexpected first pull")
+            return iter(())
+
+        def close(self):
+            closed.set()
+
+    def frames():
+        try:
+            use_reference()
+            yield b"aa"
+            reads.append(b"unexpected second pull")
+        finally:
+            closed.set()
+
+    def stream(self, ref_audio_path, **kwargs):
+        paths.append(Path(ref_audio_path))
+        if block_at == "factory":
+            use_reference()
+            return LateFrames()
+        return frames()
+
+    monkeypatch.setattr(_FakeBackend, "stream_voice_clone", stream, raising=False)
+    adapter = Qwen3TTSAdapter({"runtime": "upstream", "device": "cpu"})
+    request = TTSRequest(
+        text="Hello",
+        voice=None,
+        format=AudioFormat.PCM,
+        stream=True,
+        voice_reference=b"reference",
+        extra_params={"reference_text": "hello"},
+    )
+    request.model = adapter.MODEL_BASE_06B
+    audio = (await adapter.generate(request)).audio_stream
+    pull = asyncio.create_task(audio.__anext__())
+    try:
+        await asyncio.wait_for(started.wait(), timeout=2)
+        pull.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(pull, timeout=1)
+        assert paths[0].exists() and not closed.is_set()  # nosec B101
+    finally:
+        release.set()
+    assert await asyncio.to_thread(closed.wait, 2)  # nosec B101
+    assert reads == [b"reference"]  # nosec B101
+    async with asyncio.timeout(2):
+        while paths[0].exists():
+            await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transcode", [False, True])
+async def test_early_close_reaches_direct_async_stream(fake_qwen_module, monkeypatch, transcode):
+    """Closing either byte wrapper must promptly close a native generator on its own loop."""
+    loop = asyncio.get_running_loop()
+    closed = asyncio.Event()
+
+    async def stream(self, **kwargs):
+        assert asyncio.get_running_loop() is loop  # nosec B101
+        try:
+            yield b"aa"
+            yield b"bb"
+        finally:
+            closed.set()
+
+    monkeypatch.setattr(_FakeBackend, "stream_custom_voice", stream, raising=False)
+    adapter = Qwen3TTSAdapter({"runtime": "upstream", "device": "cpu"})
+    request = TTSRequest(text="Hello", voice="Vivian", format=AudioFormat.PCM, stream=True)
+    if transcode:
+        await adapter.ensure_initialized()
+        pcm = adapter._generate_pcm_stream(request, adapter.MODEL_CUSTOMVOICE_06B)
+        audio = adapter._stream_transcoded_pcm(pcm, AudioFormat.PCM)
+    else:
+        audio = (await adapter.generate(request)).audio_stream
+    assert await audio.__anext__() == b"aa"  # nosec B101
+    await audio.aclose()
+    assert closed.is_set()  # nosec B101
+
+
+@pytest.mark.asyncio
+async def test_sync_stream_opens_and_closes_iterator_off_loop(fake_qwen_module, monkeypatch):
+    """Even a custom iterable's setup and teardown may perform blocking model work."""
+    calls = []
+    main = threading.get_ident()
+
+    class Frames:
+        def __init__(self):
+            calls.append(("factory", threading.get_ident() != main))
+            self.chunks = iter((b"aa", b"bb"))
+
+        def __iter__(self):
+            calls.append(("open", threading.get_ident() != main))
+            return self
+
+        def __next__(self):
+            return next(self.chunks)
+
+        def close(self):
+            calls.append(("close", threading.get_ident() != main))
+
+    monkeypatch.setattr(_FakeBackend, "stream_custom_voice", lambda self, **kwargs: Frames(), raising=False)
+    adapter = Qwen3TTSAdapter({"runtime": "upstream", "device": "cpu"})
+    request = TTSRequest(text="Hello", voice="Vivian", format=AudioFormat.PCM, stream=True)
+    audio = (await adapter.generate(request)).audio_stream
+    assert [chunk async for chunk in audio] == [b"aa", b"bb"]  # nosec B101
+    assert calls == [("factory", True), ("open", True), ("close", True)]  # nosec B101
