@@ -931,6 +931,7 @@ def _load_claims_review_metrics_settings(parser: configparser.ConfigParser | Non
         "CLAIMS_REVIEW_METRICS_LOOKBACK_DAYS": "2",
         "CLAIMS_REVIEW_METRICS_JOBS_ENABLED": "false",
         "CLAIMS_JOBS_ENABLED": "false",
+        "CLAIMS_JOBS_WORKER_ENABLED": "false",
         "CLAIMS_JOBS_QUEUE": "default",
         "CLAIMS_JOBS_MAX_RETRIES_REVIEW_METRICS": "3",
         "CLAIMS_CLUSTER_REBUILD_JOBS_ENABLED": "false",
