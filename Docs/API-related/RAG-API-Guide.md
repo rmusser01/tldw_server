@@ -258,7 +258,7 @@ curl -X POST http://localhost:8000/api/v1/rag/batch \
   }'
 ```
 
-`include_media_ids`, `include_note_ids` and `collection_id` limit every query in the batch, as they do for `/search`. An unknown collection, or one that belongs to another user, returns `404` before any query runs. A resumed batch keeps the items it was started with. A `user_id` in the body is ignored: a batch always retrieves as the signed-in user.
+`include_media_ids`, `include_note_ids` and `collection_id` limit every query in the batch, as they do for `/search`. An unknown collection, or one that belongs to another user, returns `404` before any query runs. A resumed batch keeps the items it was started with. A `user_id` in the body is ignored: a batch retrieves as the signed-in user. A resumed batch retrieves as the user who started it, or as the administrator who resumes it when an older checkpoint records no owner.
 
 Resume a checkpointed batch:
 

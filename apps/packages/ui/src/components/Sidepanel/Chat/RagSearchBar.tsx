@@ -863,7 +863,6 @@ export const RagSearchBar: React.FC<Props> = ({
       label: t("sidepanel:rag.userContext", "User context"),
       children: (
         <div className="grid gap-3 md:grid-cols-2">
-          {filter.renderTextInput(t("sidepanel:rag.userId", "User ID"), search.draftSettings.user_id || "", (next) => search.updateSetting("user_id", next || null))}
           {filter.renderTextInput(t("sidepanel:rag.sessionId", "Session ID"), search.draftSettings.session_id || "", (next) => search.updateSetting("session_id", next || null))}
         </div>
       )

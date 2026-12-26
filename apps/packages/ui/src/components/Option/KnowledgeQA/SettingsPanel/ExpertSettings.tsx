@@ -115,7 +115,6 @@ type RagKey = keyof RagSettings
 const NULLABLE_STRING_KEYS = new Set<RagKey>([
   "generation_model",
   "generation_prompt",
-  "user_id",
   "session_id",
   "vlm_backend",
   "agentic_vlm_backend",

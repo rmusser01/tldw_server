@@ -44,7 +44,7 @@ Known and not changed here:
 - openapi.fingerprint.json matches dev but not this branch: three new properties and one description. Regenerating it needs the owner's decision.
 - The batch still ignores other UnifiedRAGRequest fields. workspace_id is the only other scope field: without it workspace artifacts stay excluded, so results are too narrow, not too wide. sql_target_id, fts_level, strategy, agentic_*, rag_profile, grading and claims fields are ignored too.
 - numeric_fidelity_behavior=retry still searches outside the named media until TASK-17921 (PR 6038) lands.
-- feedback_user_id in the body still chooses whose personalization data boosts scores, on all RAG routes. Proposed as its own task.
+- feedback_user_id in the body chose whose personalization data boosts scores, on all RAG routes. Fixed in the same PR by TASK-18020.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

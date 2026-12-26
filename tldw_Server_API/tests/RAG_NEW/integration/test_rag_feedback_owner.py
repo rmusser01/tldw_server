@@ -115,8 +115,7 @@ def _batch(rag, **extra):
     response = rag.client.post("/api/v1/rag/batch", json=_body(queries=[QUERY], **extra))
     assert response.status_code == 200, response.text
     (result,) = response.json()["results"]
-    # Until TASK-17976, a user_id in the body still picks the vector index, which then fails to open.
-    assert result["errors"] == [] or "user_id" in extra
+    assert result["errors"] == []
     return [doc["score"] for doc in result["documents"]]
 
 

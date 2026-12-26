@@ -41,7 +41,7 @@ Verification (2026-12-25, base f452c68d1a1):
 
 Known and not changed here:
 - The schema still describes feedback_user_id as "User ID for feedback tracking". Changing it alters the OpenAPI fingerprint, which needs the owner's decision.
-- A batch body user_id still picks whose vector index and directory retrieval uses until TASK-17976 lands. Then drop the errors exception in test_rag_feedback_owner.py::_batch.
+- A batch body user_id also picked whose vector index and directory retrieval uses. Fixed in the same PR by TASK-17976, so test_rag_feedback_owner.py::_batch no longer excuses errors.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

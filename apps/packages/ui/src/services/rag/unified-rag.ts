@@ -259,7 +259,6 @@ export type RagSettings = {
   ground_truth_doc_ids: string[]
   metrics_k: number
   enable_faithfulness_eval: boolean
-  user_id: string | null
   session_id: string | null
 }
 
@@ -479,7 +478,6 @@ export const DEFAULT_RAG_SETTINGS: RagSettings = {
   ground_truth_doc_ids: [],
   metrics_k: 10,
   enable_faithfulness_eval: false,
-  user_id: null,
   session_id: null
 }
 
@@ -551,7 +549,6 @@ export const buildRagSearchRequest = (settings: RagSettings) => {
     generation_model,
     generation_provider,
     generation_prompt,
-    user_id,
     session_id,
     rag_profile,
     ...rest
@@ -581,7 +578,6 @@ export const buildRagSearchRequest = (settings: RagSettings) => {
   }
   if (generation_prompt) options.generation_prompt = generation_prompt
   if (rag_profile && rag_profile !== "none") options.rag_profile = rag_profile
-  if (user_id) options.user_id = user_id
   if (session_id) options.session_id = session_id
   const timeoutMs =
     Number.isFinite(timeout_seconds) && timeout_seconds > 0
