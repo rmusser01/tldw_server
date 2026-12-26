@@ -1485,6 +1485,16 @@ async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None
                 if source_settled:
                     continue
                 async with pool.transaction() as db:
+                    if job_type == "incremental_sync":
+                        from tldw_Server_API.app.core.External_Sources.connectors_service import (
+                            SourceSyncReservationLost,
+                            acknowledge_drive_watch_sync,
+                        )
+
+                        with contextlib.suppress(SourceSyncReservationLost):
+                            await acknowledge_drive_watch_sync(
+                                db, source_id=source_id, job_id=str(jid), previous=previous_source
+                            )
                     await finish_source_sync_job(
                         db,
                         source_id=source_id,
@@ -1572,6 +1582,25 @@ async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None
                         source_id=source_id, previous_source=previous_source, failure=failure,
                     )
             except _CONNECTOR_NONCRITICAL_EXCEPTIONS as _e:
+                from tldw_Server_API.app.core.External_Sources.connectors_service import SourceSyncReservationLost
+
+                if isinstance(_e, SourceSyncReservationLost):
+                    logger.debug(
+                        "Connectors worker lost source reservation for source {} job {}",
+                        source_id,
+                        jid,
+                    )
+                    if lease_id is not None and jm.owns_live_lease(jid, lease_id):
+                        jm.fail_job(
+                            jid,
+                            error=str(_e) or "source_reservation_lost",
+                            retryable=False,
+                            worker_id=worker_id,
+                            lease_id=lease_id,
+                            completion_token=lease_id,
+                            enforce=True,
+                        )
+                    continue
                 with contextlib.suppress(*_CONNECTOR_STATE_ERRORS):
                     if source_id:
                         from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
@@ -2105,29 +2134,43 @@ async def _import_connector_source(
             )
             return True
 
-        renewed = await _attempt_with_refresh(
-            conn.renew_webhook,
-            acct,
-            subscription=FileSyncWebhookSubscription(
-                subscription_id=subscription_id,
-                expires_at=expires_at,
-                metadata=webhook_metadata,
-            ),
+        current = FileSyncWebhookSubscription(
+            subscription_id=subscription_id,
+            expires_at=expires_at,
+            metadata=webhook_metadata,
         )
-        if not renewed or not renewed.subscription_id:
-            raise ValueError(f"Webhook renewal failed for provider={provider} source_id={source_id}")
+        if provider == "drive":
+            from tldw_Server_API.app.core.External_Sources.drive_watch import handoff_drive_watch
 
-        async with pool.transaction() as db:
-            await upsert_source_sync_state(
-                db,
+            renewed = await handoff_drive_watch(
+                pool,
                 source_id=source_id,
-                webhook_status="active",
-                webhook_subscription_id=renewed.subscription_id,
-                webhook_expires_at=renewed.expires_at,
-                webhook_metadata=renewed.metadata or webhook_metadata,
-                last_error=None,
+                job_id=str(jid),
+                current=current,
+                register=lambda watch: _attempt_with_refresh(conn.renew_webhook, acct, subscription=watch),
+                stop=lambda watch: _attempt_with_refresh(conn.revoke_webhook, acct, subscription=watch),
+                check_lease=require_file_lease,
             )
-        jm.complete_job(
+        else:
+            renewed = await _attempt_with_refresh(conn.renew_webhook, acct, subscription=current)
+            if not renewed or not renewed.subscription_id:
+                message = f"Webhook renewal failed for provider={provider} source_id={source_id}"
+                raise ValueError(message)
+
+            async with pool.transaction() as db:
+                await upsert_source_sync_state(
+                    db,
+                    source_id=source_id,
+                    webhook_status="active",
+                    webhook_subscription_id=renewed.subscription_id,
+                    webhook_expires_at=renewed.expires_at,
+                    webhook_metadata=renewed.metadata or webhook_metadata,
+                    last_error=None,
+                )
+        completion_options: dict[str, Any] = {}
+        if provider == "drive":
+            completion_options = {"enforce": True, "require_live_lease": True}
+        acknowledged = jm.complete_job(
             jid,
             result={
                 "processed": 1,
@@ -2138,7 +2181,10 @@ async def _import_connector_source(
             worker_id=worker_id,
             lease_id=lease_id,
             completion_token=lease_id,
+            **completion_options,
         )
+        if provider == "drive" and acknowledged is False:
+            raise _FileSyncLeaseLost
         return True
 
     def require_file_lease() -> None:

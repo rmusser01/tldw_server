@@ -443,7 +443,8 @@ async def test_worker_subscription_renewal_updates_sync_state(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.unit
-async def test_worker_drive_subscription_renewal_round_trips_webhook_metadata(monkeypatch):
+@pytest.mark.parametrize("acknowledged", [True, False])
+async def test_worker_drive_subscription_renewal_round_trips_webhook_metadata(monkeypatch, acknowledged):
     import tldw_Server_API.app.services.connectors_worker as worker
 
     class FakeJM:
@@ -460,19 +461,32 @@ async def test_worker_drive_subscription_renewal_round_trips_webhook_metadata(mo
             worker_id=None,
             lease_id=None,
             completion_token=None,
+            enforce=False,
+            require_live_lease=False,
         ):
+            assert enforce and require_live_lease
             self.completed = {"jid": jid, "result": result}
+            return acknowledged
+
+    retired = []
 
     class FakeDriveConn:
+        async def revoke_webhook(self, account, *, subscription):
+            assert sync_state_updates[-1]["webhook_subscription_id"] == "drive-chan-2"
+            retired.append(subscription.subscription_id)
+            return True
+
         async def renew_webhook(self, account, *, subscription):
             assert account["tokens"]["access_token"] == "tok"
             assert subscription.subscription_id == "drive-chan-1"
             assert subscription.metadata["resourceId"] == "drive-resource-1"
             assert subscription.metadata["pageToken"] == "drive-cursor-1"
-            assert subscription.metadata["callback_url"] == "https://example.com/api/v1/connectors/providers/drive/webhook"
+            assert (
+                subscription.metadata["callback_url"] == "https://example.com/api/v1/connectors/providers/drive/webhook"
+            )
             return FileSyncWebhookSubscription(
                 subscription_id="drive-chan-2",
-                expires_at="2026-03-10T00:00:00Z",
+                expires_at="2099-03-10T00:00:00Z",
                 metadata={
                     "resourceId": "drive-resource-2",
                     "pageToken": "drive-cursor-2",
@@ -526,10 +540,16 @@ async def test_worker_drive_subscription_renewal_round_trips_webhook_metadata(mo
 
     sync_state_updates: list[dict[str, object]] = []
 
-    async def _fake_upsert_source_sync_state(db, *, source_id, **updates):
-        payload = {"source_id": source_id, **updates}
-        sync_state_updates.append(payload)
-        return payload
+    async def _fake_save_drive_watch(db, *, source_id, job_id, expected, channel_id, expires_at, metadata):
+        assert job_id == "4321" and source_id == 99
+        assert expected == ("drive-chan-1" if not sync_state_updates else "drive-chan-2")
+        sync_state_updates.append(
+            {
+                "webhook_subscription_id": channel_id,
+                "webhook_expires_at": expires_at,
+                "webhook_metadata": metadata,
+            }
+        )
 
     class _FakeMDB:
         def __init__(self, *args, **kwargs):
@@ -549,11 +569,11 @@ async def test_worker_drive_subscription_renewal_round_trips_webhook_metadata(mo
     monkeypatch.setattr(svc_mod, "get_source_by_id", _fake_get_source_by_id)
     monkeypatch.setattr(svc_mod, "get_account_tokens", _fake_get_account_tokens)
     monkeypatch.setattr(svc_mod, "get_source_sync_state", _fake_get_source_sync_state)
-    monkeypatch.setattr(svc_mod, "upsert_source_sync_state", _fake_upsert_source_sync_state)
+    monkeypatch.setattr(svc_mod, "save_drive_watch", _fake_save_drive_watch)
     monkeypatch.setattr(orgs, "list_memberships_for_user", _fake_list_memberships_for_user)
 
     jm = FakeJM()
-    await worker._process_import_job(
+    attempt = worker._process_import_job(
         jm,
         jid=4321,
         lease_id="lease-1",
@@ -563,10 +583,16 @@ async def test_worker_drive_subscription_renewal_round_trips_webhook_metadata(mo
         job_type="subscription_renewal",
     )
 
+    if acknowledged:
+        await attempt
+    else:
+        with pytest.raises(worker._FileSyncLeaseLost):
+            await attempt
+    assert retired == ["drive-chan-1"]
     assert jm.completed is not None
     assert jm.completed["result"]["processed"] == 1
     assert sync_state_updates[-1]["webhook_subscription_id"] == "drive-chan-2"
-    assert sync_state_updates[-1]["webhook_expires_at"] == "2026-03-10T00:00:00Z"
+    assert sync_state_updates[-1]["webhook_expires_at"] == "2099-03-10T00:00:00Z"
     assert sync_state_updates[-1]["webhook_metadata"]["resourceId"] == "drive-resource-2"
     assert sync_state_updates[-1]["webhook_metadata"]["pageToken"] == "drive-cursor-2"
 

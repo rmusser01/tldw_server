@@ -885,6 +885,63 @@ async def upsert_source_sync_state(db, *, source_id: int, **updates: Any) -> dic
     return _normalize_sync_state_row(row) or {}
 
 
+async def save_drive_watch(
+    db: Any,
+    *,
+    source_id: int,
+    job_id: str,
+    expected: str,
+    channel_id: str | None,
+    expires_at: str | datetime | None,
+    metadata: dict[str, Any],
+) -> None:
+    """Publish a complete channel registration only while the job owns its source."""
+    from tldw_Server_API.app.core.DB_Management.Connectors_DB import publish_drive_watch
+
+    expiry = _naive_utc_timestamp(expires_at)
+    if not channel_id or expiry is None:
+        raise ValueError("Incomplete Drive watch")
+    postgres = _is_postgres_connection(db)
+    if not await publish_drive_watch(
+        db,
+        is_postgres=postgres,
+        source_id=source_id,
+        job_id=job_id,
+        expected=expected,
+        channel_id=channel_id,
+        expires_at=expiry if postgres else expires_at,
+        metadata=json.dumps(metadata),
+    ):
+        raise SourceSyncReservationLost()
+
+
+async def acknowledge_drive_watch_sync(
+    db: Any,
+    *,
+    source_id: int,
+    job_id: str,
+    previous: dict[str, Any] | None,
+) -> None:
+    """Consume the one catch-up requested for notifications overlapping a Drive handoff."""
+    row = previous or {}
+    metadata = dict(row.get("webhook_metadata") or {})
+    if not metadata.pop("_drive_sync_pending", False):
+        return
+    channel_id = row.get("webhook_subscription_id")
+    expires_at = row.get("webhook_expires_at")
+    if not channel_id or expires_at is None:
+        return
+    await save_drive_watch(
+        db,
+        source_id=source_id,
+        job_id=job_id,
+        expected=channel_id,
+        channel_id=channel_id,
+        expires_at=expires_at,
+        metadata=metadata,
+    )
+
+
 async def get_source_by_webhook_subscription(
     db,
     *,
