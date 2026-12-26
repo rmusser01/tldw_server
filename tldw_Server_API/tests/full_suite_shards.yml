@@ -708,6 +708,7 @@ shards:
       - tldw_Server_API/tests/RAG_NEW/integration/test_rag_strict_extractive_nli_api.py
       - tldw_Server_API/tests/RAG_NEW/integration/test_rag_unified_features_endpoint.py
       - tldw_Server_API/tests/RAG_NEW/integration/test_rag_retrieval_owner.py
+      - tldw_Server_API/tests/RAG_NEW/integration/test_rag_principal_identity.py
   rag-new-integration-agentic:
     paths:
       - tldw_Server_API/tests/RAG_NEW/integration/test_agentic_evidence_limits_api.py
