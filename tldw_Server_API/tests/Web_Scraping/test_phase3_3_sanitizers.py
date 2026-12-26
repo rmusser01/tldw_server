@@ -53,13 +53,10 @@ class _FakeLazyLogger(_FakeLogger):
     def __init__(self):
         super().__init__()
         self.debug_messages: list[str] = []
-        self.lazy_calls = 0
         self._lazy = False
 
     def opt(self, *, lazy: bool = False, **_kwargs):
         self._lazy = lazy
-        if lazy:
-            self.lazy_calls += 1
         return self
 
     def debug(self, message, *args, **_kwargs):
@@ -71,7 +68,6 @@ class _FakeLazyLogger(_FakeLogger):
 def test_brave_smoke_debug_logs_are_redacted(monkeypatch):
     # Tripwire: the brave path emits no debug logging today; if someone adds
     # raw-result debug logs, they must not leak query-string secrets.
-    # (Lazy redaction is covered by the google parse test below.)
     monkeypatch.setattr(brave, "get_loaded_config", lambda: {
         "search_engines": {"brave_search_ai_api_key": "test-key"},
     })
@@ -138,11 +134,12 @@ def test_duckduckgo_smoke_debug_logs_are_redacted(monkeypatch):
     assert "api_key=secret" in rendered_results
 
 
-def test_google_parse_lazy_debug_logs_are_redacted(monkeypatch):
-    """parse_google_results lazy-logs raw results; the lazy rendering must redact."""
-    logger = _FakeLazyLogger()
-    monkeypatch.setattr(ws, "logging", logger)
-    monkeypatch.setattr(google, "logging", logger)
+def test_google_logs_item_count_without_query_or_results(monkeypatch):
+    """Keep private evidence in the response and out of search diagnostics."""
+    query = "quartz-search-marker"
+    title = "opal-title-marker"
+    result_url = "https://example.com/jade-path-marker?api_key=secret"
+    snippet = "agate-snippet-marker token=secret"
 
     def fake_config():
         return {
@@ -157,30 +154,40 @@ def test_google_parse_lazy_debug_logs_are_redacted(monkeypatch):
         }
 
     monkeypatch.setattr(ws, "get_loaded_config", fake_config)
+    monkeypatch.setattr(dispatch, "get_loaded_config", fake_config)
     monkeypatch.setattr(google, "get_loaded_config", fake_config)
     monkeypatch.setattr(google, "_enforce_provider_outbound_policy", lambda *a, **k: None)
 
     def _fake_fetch_json(*, method, url, params, timeout):
-        return {
-            "items": [
-                {
-                    "title": "T",
-                    "link": "https://example.com/path?api_key=secret",
-                    "snippet": "token=secret",
-                }
-            ]
-        }
+        assert params["q"] == query
+        assert params["key"] == "test-key"
+        assert params["cx"] == "test-cx"
+        return {"items": [{"title": title, "link": result_url, "snippet": snippet}]}
 
     monkeypatch.setattr(http_client_module, "fetch_json", _fake_fetch_json)
-
-    result = ws.perform_websearch("google", "cake", "US", "en", "en", 10)
+    messages = []
+    sink = logger.add(messages.append, level="TRACE", format="{message}")
+    try:
+        result = ws.perform_websearch("google", query, "US", "en", "en", 10)
+    finally:
+        logger.remove(sink)
 
     assert result.get("processing_error") is None
-    assert logger.lazy_calls >= 1
-    rendered = "\n".join(logger.debug_messages)
-    assert "api_key=secret" not in rendered
-    assert "token=secret" not in rendered
-    assert "[REDACTED]" in rendered
+    (item,) = result["results"]
+    assert (item["title"], item["url"], item["content"]) == (title, result_url, snippet)
+    rendered = "\n".join(messages)
+    assert "Items found: 1" in rendered
+    for private in (
+        query,
+        title,
+        "jade-path-marker",
+        "agate-snippet-marker",
+        "api_key=secret",
+        "token=secret",
+        "test-key",
+        "test-cx",
+    ):
+        assert private not in rendered
 
 
 @pytest.mark.parametrize(
