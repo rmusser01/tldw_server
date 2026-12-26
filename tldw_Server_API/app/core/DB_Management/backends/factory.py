@@ -41,6 +41,8 @@ if POSTGRESQL_AVAILABLE:
 _backend_instances: dict[str, DatabaseBackend] = {}
 _backend_instances_lock = RLock()
 _sqlite_backend_registry: dict[tuple, DatabaseBackend] = {}
+# Reverse index into the canonical registry. Update both under the same lock.
+_sqlite_signature_by_id: dict[int, tuple] = {}
 _sqlite_registry_lock = RLock()
 _SQLITE_EVICTION_GRACE_SECONDS = 5.0
 
@@ -248,6 +250,7 @@ def _evict_backend_references() -> list[tuple[str, DatabaseBackend]]:
     with _sqlite_registry_lock:
         sqlite_managed = [(f"sqlite::{sig[1]}", backend) for sig, backend in _sqlite_backend_registry.items()]
         _sqlite_backend_registry.clear()
+        _sqlite_signature_by_id.clear()
     return named + sqlite_managed
 
 
@@ -281,6 +284,7 @@ def _evict_selected_sqlite_backend_references(
                 sqlite_managed.append((f"sqlite::{signature_target}", backend))
                 selected_backend_ids.add(id(backend))
                 _sqlite_backend_registry.pop(signature, None)
+                _sqlite_signature_by_id.pop(id(backend), None)
 
     if not selected_backend_ids:
         return sqlite_managed
@@ -325,6 +329,7 @@ def _get_or_create_shared_sqlite_backend(config: DatabaseConfig) -> DatabaseBack
         logger.debug("Creating sqlite backend for {}", _describe_sqlite_target(config))
         backend = backend_class(_snapshot_sqlite_config(config))
         _sqlite_backend_registry[signature] = backend
+        _sqlite_signature_by_id[id(backend)] = signature
         return backend
 
 
@@ -350,7 +355,8 @@ def is_factory_managed_backend(backend: DatabaseBackend | None) -> bool:
     if getattr(backend, "backend_type", None) != BackendType.SQLITE:
         return False
     with _sqlite_registry_lock:
-        return any(candidate is backend for candidate in _sqlite_backend_registry.values())
+        signature = _sqlite_signature_by_id.get(id(backend))
+        return signature is not None and _sqlite_backend_registry.get(signature) is backend
 
 
 def release_managed_backend(backend: DatabaseBackend | None) -> bool:
