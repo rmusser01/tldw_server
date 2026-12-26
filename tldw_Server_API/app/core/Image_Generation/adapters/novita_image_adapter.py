@@ -9,13 +9,11 @@ from typing import Any
 from tldw_Server_API.app.core.http_client import fetch_json
 from tldw_Server_API.app.core.Image_Generation.adapters.base import ImageGenRequest, ImageGenResult
 from tldw_Server_API.app.core.Image_Generation.adapters.image_format_utils import (
-    decode_base64_image,
-    decode_data_url,
     fetch_image_bytes,
-    maybe_decode_base64_image,
     validate_and_convert_image_output,
 )
 from tldw_Server_API.app.core.Image_Generation.adapters.image_operation import ImageOperation
+from tldw_Server_API.app.core.Image_Generation.adapters.response_images import extract_image_content
 from tldw_Server_API.app.core.Image_Generation.config import (
     DEFAULT_NOVITA_IMAGE_BASE_URL,
     DEFAULT_NOVITA_IMAGE_TIMEOUT_SECONDS,
@@ -23,7 +21,6 @@ from tldw_Server_API.app.core.Image_Generation.config import (
     resolve_image_generation_model,
 )
 from tldw_Server_API.app.core.Image_Generation.exceptions import ImageBackendUnavailableError, ImageGenerationError
-from tldw_Server_API.app.core.Image_Generation.request_validation import effective_inline_max_bytes
 
 
 class NovitaImageAdapter:
@@ -44,12 +41,7 @@ class NovitaImageAdapter:
         api_key = self._resolve_api_key()
         base_url = self._resolve_base_url()
 
-        operation = ImageOperation(
-            "Novita",
-            self._config.novita_image_timeout_seconds or DEFAULT_NOVITA_IMAGE_TIMEOUT_SECONDS,
-            self._max_output_bytes(),
-            time.monotonic,
-        )
+        operation = self._new_operation()
         submit_url = f"{base_url}/v3/async/txt2img"
         task_id = self._submit_task(submit_url, api_key, request, operation)
         result_payload = self._poll_task_result(base_url, api_key, task_id, operation)
@@ -59,12 +51,10 @@ class NovitaImageAdapter:
             content,
             content_type,
             output_format,
-            max_bytes=self._max_output_bytes(),
+            max_pixels=self._config.max_pixels,
+            max_bytes=self._config.acquisition_max_bytes,
         )
         return ImageGenResult(content=content, content_type=content_type, bytes_len=len(content))
-
-    def _max_output_bytes(self) -> int:
-        return effective_inline_max_bytes(self._config)
 
     def _resolve_api_key(self) -> str:
         api_key = (self._config.novita_image_api_key or "").strip()
@@ -197,58 +187,22 @@ class NovitaImageAdapter:
                     return nested_msg
         return None
 
-    def _extract_image_content(self, data: Any, operation: ImageOperation) -> tuple[bytes, str]:
-        candidate = self._extract_from_node(data, operation)
-        operation.remaining()
-        if candidate:
-            return candidate
-        raise ImageGenerationError("Novita did not return image content")
+    def _new_operation(self) -> ImageOperation:
+        return ImageOperation(
+            "Novita",
+            self._config.novita_image_timeout_seconds or DEFAULT_NOVITA_IMAGE_TIMEOUT_SECONDS,
+            self._config.acquisition_max_bytes,
+            time.monotonic,
+        )
 
-    def _extract_from_node(self, node: Any, operation: ImageOperation) -> tuple[bytes, str] | None:
-        if isinstance(node, dict):
-            for key in ("b64_json", "image_base64", "base64", "image_b64"):
-                value = node.get(key)
-                if isinstance(value, str) and value.strip():
-                    return decode_base64_image(value.strip(), max_bytes=self._max_output_bytes()), "image/png"
-            for key in ("image_url", "url", "image"):
-                if key in node:
-                    extracted = self._extract_from_link_value(node.get(key), operation)
-                    if extracted:
-                        return extracted
-            for key in ("images", "data", "output", "result"):
-                if key not in node:
-                    continue
-                extracted = self._extract_from_node(node.get(key), operation)
-                if extracted:
-                    return extracted
-            return None
-        if isinstance(node, list):
-            for item in node:
-                extracted = self._extract_from_node(item, operation)
-                if extracted:
-                    return extracted
-            return None
-        return self._extract_from_link_value(node, operation)
-
-    def _extract_from_link_value(self, value: Any, operation: ImageOperation) -> tuple[bytes, str] | None:
-        if isinstance(value, dict):
-            for key in ("url", "image_url", "b64_json", "base64", "image"):
-                if key in value:
-                    extracted = self._extract_from_link_value(value.get(key), operation)
-                    if extracted:
-                        return extracted
-            return None
-
-        if not isinstance(value, str):
-            return None
-        raw = value.strip()
-        if not raw:
-            return None
-        if raw.startswith("data:"):
-            return decode_data_url(raw, max_bytes=self._max_output_bytes())
-        if raw.startswith("http://") or raw.startswith("https://"):
-            return operation.download(fetch_image_bytes, raw)
-        decoded = maybe_decode_base64_image(raw, max_bytes=self._max_output_bytes())
-        if decoded is not None:
-            return decoded, "image/png"
-        return None
+    def _extract_image_content(self, data: Any, operation: ImageOperation | None = None) -> tuple[bytes, str]:
+        budget = operation or self._new_operation()
+        result = extract_image_content(
+            data,
+            provider="Novita",
+            containers=("images", "data", "output", "result"),
+            fetch_url=lambda url: budget.download(fetch_image_bytes, url),
+            max_bytes=self._config.acquisition_max_bytes,
+        )
+        budget.remaining()
+        return result

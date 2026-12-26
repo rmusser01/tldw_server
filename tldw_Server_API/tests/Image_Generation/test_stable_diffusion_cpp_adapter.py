@@ -113,7 +113,7 @@ def _write_output(cmd):
     output = Path(cmd[cmd.index("-o") + 1])
     assert output.is_absolute()
     output.write_bytes(
-        base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==")
+        base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC")
     )
     return SimpleNamespace(returncode=0)
 

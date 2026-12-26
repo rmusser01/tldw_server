@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from tldw_Server_API.app.core.Image_Generation.adapters import image_format_utils
+from tldw_Server_API.app.core.Image_Generation.adapters import image_format_utils, response_images
 from tldw_Server_API.app.core.Image_Generation.adapters import modelstudio_image_adapter as modelstudio
 from tldw_Server_API.app.core.Image_Generation.adapters import novita_image_adapter as novita
 from tldw_Server_API.app.core.Image_Generation.adapters.base import ImageGenRequest, ImageGenResult
@@ -17,7 +18,7 @@ from tldw_Server_API.app.core.Image_Generation.exceptions import ImageGeneration
 SUBMITTED = {"task_id": "job"}
 PENDING = {"status": "pending", "message": "in queue"}
 READY = {"output": {"task_status": "succeeded", "images": [{"image": {"url": "https://cdn.aliyuncs.com/a.png"}}]}}
-PNG = b"\x89PNG\r\n\x1a\nabc"
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC")
 
 
 class _Provider:
@@ -39,6 +40,8 @@ class _Provider:
             modelstudio_image_poll_interval_seconds=2,
             modelstudio_image_mode="async",
             inline_max_bytes=1000,
+            acquisition_max_bytes=4096,
+            max_pixels=1024 * 1024,
         )
         monkeypatch.setattr(module, "get_image_generation_config", lambda: config)
         monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: self.now, sleep=self.sleep))
@@ -55,7 +58,9 @@ class _Provider:
         self, url: str, *, method: str = "download", timeout: float, deadline: float | None = None, **kwargs: Any
     ) -> Any:
         if method != "download":
-            assert kwargs["max_response_bytes"] >= 4 * ((1000 + 2) // 3)  # nosec B101
+            assert kwargs["max_response_bytes"] == 4096  # nosec B101
+        else:
+            assert kwargs["max_bytes"] == 4096  # nosec B101
         self.calls.append((method, timeout, deadline))
         if not self.responses:
             pytest.fail(f"Unexpected {method} at {self.now}")
@@ -173,8 +178,7 @@ def test_inline_result_must_be_ready_before_deadline(provider: _Provider, monkey
         provider.now += 1
         return PNG
 
-    module = novita if provider.adapter.name == "novita" else modelstudio
-    monkeypatch.setattr(module, "decode_base64_image", slow_decode)
+    monkeypatch.setattr(response_images, "decode_base64_image", slow_decode)
     with pytest.raises(ImageGenerationError, match="timed out"):
         provider.generate((1, SUBMITTED), (8.5, {"status": "success", "b64_json": "fixture"}))
 

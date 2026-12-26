@@ -9,7 +9,7 @@ from tldw_Server_API.app.core.Image_Generation.capabilities import ResolvedRefer
 from tldw_Server_API.app.core.Image_Generation.config import ImageGenerationConfig
 from tldw_Server_API.app.core.Image_Generation.exceptions import ImageGenerationError
 
-PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg=="
+PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC"
 
 
 def _make_config(**overrides) -> ImageGenerationConfig:
@@ -202,7 +202,7 @@ def test_modelstudio_generate_async_submit_and_poll_success(monkeypatch):
     monkeypatch.setattr(
         modelstudio_module,
         "fetch_image_bytes",
-        lambda *_args, **_kwargs: (b"\x89PNG\r\n\x1a\nabc", "image/png"),
+        lambda *_args, **_kwargs: (base64.b64decode(PNG_B64), "image/png"),
     )
     monkeypatch.setattr(modelstudio_module.time, "sleep", lambda *_args, **_kwargs: None)
 
@@ -258,7 +258,7 @@ def test_modelstudio_generate_auto_falls_back_to_async(monkeypatch):
     monkeypatch.setattr(
         modelstudio_module,
         "fetch_image_bytes",
-        lambda *_args, **_kwargs: (b"\x89PNG\r\n\x1a\nabc", "image/png"),
+        lambda *_args, **_kwargs: (base64.b64decode(PNG_B64), "image/png"),
     )
     monkeypatch.setattr(modelstudio_module.time, "sleep", lambda *_args, **_kwargs: None)
 
@@ -315,4 +315,4 @@ def test_modelstudio_rejects_non_dashscope_image_url(monkeypatch):
 
     adapter = modelstudio_module.ModelStudioImageAdapter()
     with pytest.raises(ImageGenerationError, match="unsupported image URL host"):
-        adapter._extract_from_link_value("https://example.com/malicious.png")
+        adapter._extract_image_content({"image_url": "https://example.com/malicious.png"})
