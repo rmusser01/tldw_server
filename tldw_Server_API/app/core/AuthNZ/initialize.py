@@ -43,6 +43,7 @@ from tldw_Server_API.app.core.AuthNZ.api_key_manager import (
 )
 from tldw_Server_API.app.core.AuthNZ.api_key_workers import run_api_key_kdf
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
+from tldw_Server_API.app.core.AuthNZ.db_config import get_configured_user_database
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError as AuthNZDatabaseError
 from tldw_Server_API.app.core.AuthNZ.migrations import check_migration_status, ensure_authnz_tables
 from tldw_Server_API.app.core.AuthNZ.monitoring import get_authnz_monitor
@@ -59,6 +60,7 @@ from tldw_Server_API.app.core.config_sections.auth import (
     single_user_api_key_env,
 )
 from tldw_Server_API.app.core.config_sections.database import database_url_env
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.connection_diagnostics import database_url_backend_label
 from tldw_Server_API.app.core.DB_Management.Users_DB import ensure_user_directories, get_users_db
 from tldw_Server_API.app.core.testing import is_test_mode
@@ -662,11 +664,20 @@ async def setup_database():
                     f"(db={db_url_safe}); virtual-key counters tables may be missing: {vk_err}"
                 )
 
+            # Only this store creates registration_code_usage and auth_audit_log, which a
+            # serving role without the CREATE right requires at startup.
+            await asyncio.to_thread(get_configured_user_database)
+
             print(
                 "✅ Basic schema ensured for Postgres (users, api keys, sessions, "
                 "registration_codes, RBAC, orgs/teams, sharing, usage tables)"
             )
-        except (*_AUTHNZ_INIT_NONCRITICAL_EXCEPTIONS, AuthNZDatabaseError, asyncpg.PostgresError) as e:
+        except (
+            *_AUTHNZ_INIT_NONCRITICAL_EXCEPTIONS,
+            AuthNZDatabaseError,
+            BackendDatabaseError,
+            asyncpg.PostgresError,
+        ) as e:
             print(f"❌ Failed to bootstrap Postgres schema: {e}")
             logger.exception("Postgres schema bootstrap error")
             return False

@@ -19,7 +19,7 @@ import asyncio
 import json
 from tldw_Server_API.app.core.AuthNZ.database import reset_db_pool
 from tldw_Server_API.app.core.AuthNZ.initialize import setup_database
-from tldw_Server_API.app.core.AuthNZ.db_config import get_configured_user_database
+from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.AuthNZ.password_service import get_password_service
 from tldw_Server_API.app.core.DB_Management.Users_DB import get_users_db
 
@@ -27,7 +27,8 @@ async def main():
     try:
         assert await setup_database()
         users = await get_users_db()
-        rbac = get_configured_user_database()
+        # Not the RBAC store: opening it would create tables that setup_database must create itself.
+        repo = await AuthnzUsersRepo.from_pool()
         result = {}
         for role in ('admin', 'user'):
             row = await users.create_user(
@@ -36,7 +37,8 @@ async def main():
                 password_hash=get_password_service().hash_password('X!a7-fixture-account'),
                 role=role, is_verified=True, is_superuser=role == 'admin',
             )
-            assert rbac.assign_role(row['id'], role)
+            await repo.assign_role_if_missing(user_id=row['id'], role_name=role)
+            assert await repo.has_role_assignment(user_id=row['id'], role_name=role)
             result[role] = row['id']
     finally:
         await reset_db_pool()
@@ -422,6 +424,30 @@ asyncio.run(main())
 """
 
 
+_MCP_HUB_SCRIPT = """
+import asyncio
+import json
+from tldw_Server_API.app.core.AuthNZ.database import get_db_pool, reset_db_pool
+from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import McpHubRepo
+
+async def main():
+    result = {'complete': False}
+    try:
+        repo = McpHubRepo(await get_db_pool())
+        await repo.ensure_ready()
+        policy = await repo.create_approval_policy(name='restricted', description=None, owner_scope_type='global',
+            owner_scope_id=None, mode='ask_every_time', rules={}, actor_id=None)
+        result['complete'] = await repo.delete_approval_policy(policy['id'])
+    except Exception as error:
+        result['error'] = type(error).__name__
+    finally:
+        await reset_db_pool()
+    print('RUNTIME_RESULT=' + json.dumps(result))
+
+asyncio.run(main())
+"""
+
+
 def test_initialize_alone_prepares_the_restricted_startup(migrated_runtime, pg_restricted_backend):
     """The documented owner command must leave nothing for an owner server start to add."""
     owner, runtime_dir, env, _ids = migrated_runtime
@@ -437,7 +463,7 @@ def test_initialize_alone_prepares_the_restricted_startup(migrated_runtime, pg_r
     assert {
         "admin_alert_rules", "tool_catalogs", "privilege_snapshots", "privilege_snapshot_details",
         "mcp_acp_profiles", "identity_providers", "managed_secret_refs", "backup_schedules",
-        "maintenance_rotation_runs", "data_subject_requests",
+        "maintenance_rotation_runs", "data_subject_requests", "registration_code_usage", "auth_audit_log",
     } <= names
     before = _snapshot(owner)
     owner_dir = runtime_dir.parent / "initialized-owner"
@@ -447,6 +473,7 @@ def test_initialize_alone_prepares_the_restricted_startup(migrated_runtime, pg_r
         (owner_dir, owner_env, _STARTUP_SCRIPT),
         (runtime_dir, env, _STARTUP_SCRIPT),
         (runtime_dir, env, _PRIVILEGE_SNAPSHOT_SCRIPT),
+        (runtime_dir, env, _MCP_HUB_SCRIPT),
     ):
         result = _run_runtime(directory, environment, script)
         assert result["complete"], result

@@ -30,6 +30,10 @@ Content database:
 - Evaluations: Evaluations_DB.py
 - RAG feedback analytics: RAG/rag_service/analytics_db.py
 
+MCP Hub already works with this role, with two gaps found in the review of PR 6035 (pg_migrations_extra.py, ensure_mcp_hub_tables_pg):
+- The serving role only checks that the tables exist, so a missing column is not noticed until a query fails.
+- An owner login that starts while traffic is running keeps all its table locks in one transaction and takes mcp_approval_policies before mcp_approval_decisions. Saving an approval takes them the other way round, so PostgreSQL may cancel one of the two (from reading, not reproduced).
+
 Other: the sandbox cluster store (Sandbox/store.py) and Jobs on PostgreSQL unless JOBS_PG_SKIP_SCHEMA_INIT is set (Jobs/manager.py). These two were found by reading the code only.
 
 Create the tables in the owner commands and let the serving role only check them, as ManagedSecretRefsRepo does with repository_readiness.py.
@@ -39,7 +43,8 @@ Create the tables in the owner commands and let the serving role only check them
 <!-- AC:BEGIN -->
 - [ ] #1 Every feature in the description works with a NOSUPERUSER NOBYPASSRLS role that has no CREATE right, after an owner has prepared the schema
 - [ ] #2 The restricted role gets a clear error and changes nothing when the schema is missing or outdated
-- [ ] #3 Docs/Operations/Phase_4_access_review.md lists the owner step and no longer names this limit
+- [ ] #3 MCP Hub reports a missing column as not ready, and owner setup cannot deadlock with a saved approval
+- [ ] #4 Docs/Operations/Phase_4_access_review.md lists the owner step and no longer names this limit
 <!-- AC:END -->
 
 ## Implementation Notes
