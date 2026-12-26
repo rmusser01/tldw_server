@@ -30,7 +30,7 @@ async def test_local_adapter_buffers_once_or_streams_frames(
 
     frames = [EncodedFrame(bytes([index, 255])) for index in range(count)]
 
-    async def encoded_frames(*_args, alignment_out=None) -> AsyncIterator[bytes]:
+    async def encoded_frames(*_args, alignment_out=None, **_kwargs) -> AsyncIterator[bytes]:
         if frames and alignment_out is not None:
             alignment_out.append(SimpleNamespace(text="Hello", start_ts=0.0, end_ts=0.5))
         for frame in frames:

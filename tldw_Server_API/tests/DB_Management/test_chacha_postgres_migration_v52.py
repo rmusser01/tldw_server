@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, QueryResult
 from tldw_Server_API.app.core.DB_Management.chacha import postgres_schema, schema_bootstrap
 from tldw_Server_API.app.core.DB_Management.chacha.migrations import sqlite_steps
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
@@ -41,7 +41,7 @@ class _FakeBackend:
 
     def execute(self, statement, *_args, **_kwargs):
         self.executed_statements.append(str(statement))
-        return None
+        return QueryResult(rows=[], rowcount=0)
 
     @staticmethod
     def escape_identifier(identifier: str) -> str:
@@ -134,6 +134,7 @@ def test_postgres_initializer_routes_historical_v52_through_v53_script(
     assert schema_version_reads == [
         (db._backend, False),
         (migration_transaction.connection, False),
+        (migration_transaction.connection, False),  # the predecessor check reads the version it verifies
         (migration_transaction.connection, True),
     ]
     assert coordinator_calls == [

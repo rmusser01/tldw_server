@@ -10,6 +10,7 @@ from fastapi import FastAPI
 from tldw_Server_API.app.api.v1.endpoints import chat_dictionaries
 from tldw_Server_API.app.core.Character_Chat.chat_dictionary import ChatDictionaryEntry, ChatDictionaryService
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import BackendConnectionWrapper, CharactersRAGDB
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -32,6 +33,7 @@ def catalog(request, tmp_path):
 @asynccontextmanager
 async def mounted_client(db):
     app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(chat_dictionaries.router, prefix="/api/v1/chat")
     app.dependency_overrides[chat_dictionaries.get_chacha_db_for_user] = lambda: db
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:

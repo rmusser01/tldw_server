@@ -14,6 +14,7 @@ from tldw_Server_API.app.api.v1.endpoints import notes as notes_endpoint
 from tldw_Server_API.app.api.v1.endpoints.notes_tasks import router as tasks_router
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseConfig
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.Notes_Tasks.models import TaskActor
 from tldw_Server_API.app.core.Notes_Tasks.service import NotesTaskService
@@ -47,6 +48,7 @@ def notes_tasks_client(tmp_path: Path) -> Generator[tuple[TestClient, Characters
         return db
 
     fastapi_app = FastAPI()
+    fastapi_app.add_middleware(ChaChaOperationMiddleware)
     fastapi_app.include_router(tasks_router, prefix="/api/v1/notes")
     fastapi_app.include_router(notes_endpoint.router, prefix="/api/v1/notes")
     fastapi_app.dependency_overrides[get_request_user] = override_user

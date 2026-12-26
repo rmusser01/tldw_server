@@ -10,6 +10,7 @@ from psycopg import sql as pg_sql
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     BackendType,
     DatabaseConfig,
+    QueryResult,
 )
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError as BackendDatabaseError,
@@ -35,6 +36,8 @@ def test_postgres_companion_upgrade_finishes_fast_path_and_installs_rls(
     backend = SimpleNamespace(
         backend_type=BackendType.SQLITE,
         transaction=lambda: nullcontext(conn),
+        # The bootstrap's readiness probes for the auxiliary chat tables read one scalar.
+        execute=lambda *_args, **_kwargs: QueryResult(rows=[{"ready": True}], rowcount=1),
         table_exists=lambda table, **_kwargs: table == "db_schema_version" or (
             legacy and table in {"persona_buddy_preferences", "persona_visual_pack_reviews"}
         ),
@@ -54,6 +57,7 @@ def test_postgres_companion_upgrade_finishes_fast_path_and_installs_rls(
     monkeypatch.setattr(postgres_schema, "_get_schema_version_postgres", lambda _ctx, _conn, **_kwargs: state["version"])
     monkeypatch.setattr(postgres_schema, "_set_schema_version_postgres", lambda _ctx, _conn, version: state.update(version=version))
     monkeypatch.setattr(db, "repair_conversation_assistant_identity", lambda _conn: None)
+    monkeypatch.setattr(db, "ensure_chat_grammars_table", lambda: None)
     for version in range(72, 76):
         monkeypatch.setattr(
             postgres_steps, f"_migrate_from_v{version}_to_v{version + 1}_postgres",

@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, patch
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_rate_limiter_dep
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
 
@@ -80,6 +81,7 @@ def client(tmp_path, monkeypatch, request):
         from tldw_Server_API.app.api.v1.endpoints.writing_manuscripts import router
 
         fastapi_app = FastAPI()
+        fastapi_app.add_middleware(ChaChaOperationMiddleware)
         fastapi_app.include_router(router, prefix=PREFIX)
     else:
         from tldw_Server_API.app import main as app_main

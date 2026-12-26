@@ -4,6 +4,7 @@ Top-level pytest configuration for the repository.
 Registers shared test plugins to satisfy pytest's top-level requirement.
 """
 
+import importlib
 import os
 
 import pytest
@@ -19,6 +20,10 @@ os.environ.setdefault("AUTH_DEPS_AUTH_FALLBACK_RATE_LIMIT", "1000000")
 os.environ.pop("PROFILE", None)
 # Single-threaded numeric libraries keep joblib/loky from leaking semaphores under pytest.
 import tldw_Server_API.tests._thread_env  # noqa: E402,F401
+
+# The app package binds app.core's native providers. Loaded first, it keeps pytest's importlib mode from
+# building a second, unbound app.core for the test tree inside app/core/MCP_unified/tests.
+importlib.import_module("tldw_Server_API.app")
 
 pytest_plugins = (
     "pytest_mock",

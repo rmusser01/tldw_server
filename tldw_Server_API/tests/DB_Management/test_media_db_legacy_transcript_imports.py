@@ -13,7 +13,7 @@ def test_media_db_v2_no_longer_reexports_transcript_helpers(monkeypatch) -> None
     assert not hasattr(media_db_v2, "soft_delete_transcript")
 
 
-def test_audio_streaming_imports_upsert_transcript_from_legacy_transcripts(
+def test_audio_streaming_calls_upsert_transcript_through_legacy_transcripts(
     monkeypatch,
 ) -> None:
     media_db_v2 = install_legacy_media_db_stub(monkeypatch)
@@ -34,4 +34,5 @@ def test_audio_streaming_imports_upsert_transcript_from_legacy_transcripts(
     )
 
     reloaded = importlib.reload(audio_streaming)
-    assert reloaded.upsert_transcript is legacy_transcripts.upsert_transcript
+    assert reloaded.legacy_transcripts is legacy_transcripts
+    assert not hasattr(reloaded, "upsert_transcript")

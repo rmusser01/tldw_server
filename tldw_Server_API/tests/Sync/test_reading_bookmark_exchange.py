@@ -11,6 +11,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.endpoints import reading, sync
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.Sync_Contracts.reading_bookmarks import validate_record
@@ -56,6 +57,7 @@ def native_home(request, monkeypatch, tmp_path):
     monkeypatch.setattr(CollectionsDatabase, "for_user", classmethod(lambda cls, user_id: db))
     service = _build_service(tmp_path)
     app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(sync.router, prefix="/api/v1/sync")
     app.include_router(reading.router, prefix="/api/v1")
     app.dependency_overrides[get_request_user] = lambda: User(id=1, username="one")

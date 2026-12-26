@@ -38,8 +38,9 @@ class _FakeTransaction:
 class _FakeBackend:
     backend_type = BackendType.POSTGRESQL
 
-    def execute(self, *_args: object, **_kwargs: object) -> None:
-        return None
+    def execute(self, *_args: object, **_kwargs: object) -> QueryResult:
+        # The bootstrap's readiness probes for the auxiliary chat tables read one scalar.
+        return QueryResult(rows=[{"ready": True}], rowcount=1)
 
     def transaction(self) -> _FakeTransaction:
         return _FakeTransaction()
@@ -96,10 +97,14 @@ def _seed_complete_semantic_generation(db: CharactersRAGDB) -> tuple[str, str, s
     note_id = "11111111-1111-4111-8111-111111111111"
     dataset_id, generation_id, work_id = "dataset-a", "generation-a", "work-a"
     digest = "sha256:" + "a" * 64
-    db.note_store.add_note("Title", "Body", note_id=note_id)
     with db.backend.transaction() as conn:
         db.backend.execute("SELECT set_config('app.current_user_id', %s, true)", ("owner-a",), connection=conn)
         db.backend.execute("SELECT set_config('app.current_dataset_id', %s, true)", (dataset_id,), connection=conn)
+        db.backend.execute(
+            """INSERT INTO notes(id,title,content,last_modified,client_id,version,deleted,created_at)
+               VALUES (%s,'Title','Body',%s,'owner-a',1,FALSE,%s)""",
+            (note_id, _NOW, _NOW), connection=conn,
+        )
         db.backend.execute(
             """INSERT INTO note_semantic_index_configs(
                 owner_user_id,dataset_id,desired_state,active_generation_id,configuration_revision,

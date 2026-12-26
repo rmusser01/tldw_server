@@ -1950,10 +1950,8 @@ def test_document_generate_keeps_static_snapshot_at_service_boundary(
         lambda _request, _principal: (1, [2], [3], True),
     )
     monkeypatch.setattr(
-        chat_docs,
-        "resolve_byok_credentials",
+        "tldw_Server_API.app.core.Provider_Credentials.byok_runtime.resolve_byok_credentials",
         forbidden_low_level_resolver,
-        raising=False,
     )
     monkeypatch.setattr(
         chat_docs,

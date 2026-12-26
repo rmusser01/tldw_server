@@ -8,6 +8,7 @@ from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_
 from tldw_Server_API.app.api.v1.endpoints import writing_manuscripts
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
 from tldw_Server_API.app.core.DB_Management.ManuscriptDB import ManuscriptDBHelper
 
@@ -22,6 +23,7 @@ def editor(tmp_path, request):
         backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
     db = CharactersRAGDB(tmp_path / "manuscript.db", client_id="21", backend=backend)
     app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(writing_manuscripts.router, prefix=PREFIX)
     app.dependency_overrides[get_chacha_db_for_user] = lambda: db
     app.dependency_overrides[get_request_user] = lambda: User(id=21, username="author", is_active=True)

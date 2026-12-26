@@ -321,7 +321,8 @@ def test_get_media_visibility_returns_payload_and_none_when_media_row_is_missing
             "restore_from_trash",
             {"uuid": "media-uuid", "version": 5, "is_trash": 1},
             "UPDATE Media SET is_trash=0, trash_date=NULL, last_modified=?, version=?, "
-            "client_id=? WHERE id=? AND version=? AND system_operation_id IS NULL",
+            "vector_processing=CASE WHEN vector_processing=1 THEN 0 ELSE vector_processing END, "
+            "client_id=? WHERE id=? AND version=? AND is_trash=1 AND deleted=0 AND system_operation_id IS NULL",
             0,
             None,
         ),

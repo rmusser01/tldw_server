@@ -86,9 +86,10 @@ def client(tmp_path, monkeypatch, offline_feed_documents):
     app.include_router(watchlists.router)
     app.include_router(collections_feeds.router)
     app.dependency_overrides[get_request_user] = lambda: User(id=7, username="reader", tenant_id="editor")
-    monkeypatch.setattr(watchlists, "record_watchlist_source_created", lambda **_kw: None)
-    monkeypatch.setattr(watchlists, "record_watchlist_source_updated", lambda **_kw: None)
-    monkeypatch.setattr(watchlists, "record_companion_activity_events_bulk", lambda **_kw: None)
+    # Every companion recorder checks this first and then records nothing.
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Personalization.companion_activity.is_personalization_enabled", lambda: False
+    )
     with TestClient(app) as test_client:
         yield test_client
 

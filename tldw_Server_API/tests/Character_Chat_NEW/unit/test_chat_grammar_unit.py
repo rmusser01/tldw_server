@@ -12,7 +12,13 @@ import pytest
 from tldw_Server_API.app.core.Character_Chat.chat_grammar import ChatGrammarService
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig, QueryResult
 from tldw_Server_API.app.core.DB_Management.backends.postgresql_backend import PostgreSQLBackend
-from tldw_Server_API.app.core.DB_Management.chacha import schema_bootstrap
+from tldw_Server_API.app.core.DB_Management.chacha import (
+    document_generator_schema,
+    feedback_schema,
+    manuscript_version_schema,
+    manuscript_word_counts,
+    schema_bootstrap,
+)
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
 
 
@@ -48,6 +54,8 @@ def test_postgres_constructor_initializes_grammars_via_transient_transaction(mon
         _ = params
         if connection is None:
             raise AssertionError("ensure_chat_grammars_table must pass the transient connection")
+        if "'conversation_settings'" in query:  # the auxiliary chat tables' own readiness probe
+            return QueryResult(rows=[{"ready": True}], rowcount=1)
         if "AS ready" in query:
             return QueryResult(rows=[{"ready": False}], rowcount=1)
         if "pg_advisory_xact_lock" in query:
@@ -60,6 +68,11 @@ def test_postgres_constructor_initializes_grammars_via_transient_transaction(mon
         raise AssertionError("CharactersRAGDB PostgreSQL bootstrap must not check out a thread-local pool connection")
 
     monkeypatch.setattr(schema_bootstrap, "_initialize_schema_postgres", lambda ctx: None)
+    # These schemas have their own version markers and each migrates on its own lock-owning checkout.
+    monkeypatch.setattr(feedback_schema, "ensure_postgres", lambda _backend: None)
+    monkeypatch.setattr(manuscript_word_counts, "ensure_manuscript_word_counts", lambda _db: None)
+    monkeypatch.setattr(document_generator_schema, "ensure_document_schema", lambda _db: None)
+    monkeypatch.setattr(manuscript_version_schema, "ensure_manuscript_version_schema", lambda _db: None)
     monkeypatch.setattr(backend, "transaction", _transient_transaction)
     monkeypatch.setattr(backend, "execute", _execute)
     monkeypatch.setattr(backend, "get_pool", _forbid_pool)
