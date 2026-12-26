@@ -1038,6 +1038,7 @@ shards:
       - tldw_Server_API/tests/Character_Chat_NEW/integration/test_chat_import_local_chats.py
       - tldw_Server_API/tests/Character_Chat_NEW/integration/test_workspace_lorebook_diagnostics.py
       - tldw_Server_API/tests/Character_Chat_NEW/integration/test_workspace_message_citations.py
+      - tldw_Server_API/tests/Character_Chat_NEW/integration/test_legacy_chat_setting_scopes.py
   chat-integration:
     paths:
       - tldw_Server_API/tests/Chat/test*.py
