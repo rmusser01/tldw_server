@@ -13,7 +13,7 @@ import time
 from collections import deque
 from functools import partial
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional, cast
 from uuid import uuid4
 
 import numpy as np
@@ -147,6 +147,7 @@ from tldw_Server_API.app.core.TTS.tts_request_resolution import (
 from tldw_Server_API.app.core.TTS.tts_service_v2 import TTSServiceV2
 
 if TYPE_CHECKING:
+    from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbLike
     from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified import (
         UnifiedStreamingConfig as _UnifiedStreamingConfig,
     )
@@ -602,14 +603,27 @@ def _compose_transcript_snapshot(full_text: str, latest_text: str) -> str:
     return full or latest
 
 
-def _transcript_result_snapshot(payload: dict[str, Any], full_text: str) -> tuple[str, bool] | None:
-    kind = str(payload.get("type", "")).strip().lower()
-    text = payload.get("text")
-    if kind not in {"partial", "transcription", "full_transcript"} or not isinstance(text, str) or not text.strip():
-        return None
-    if kind == "full_transcript":
-        return text, True
-    return _compose_transcript_snapshot(full_text, text), bool(payload.get("is_final"))
+class _TranscriptWriteFailed(Exception):
+    """Distinguish an upsert failure from an unavailable Media DB session."""
+
+
+def _write_transcript_snapshot(user_id: int, media_id: int, text: str, model: str, idempotency_key: str) -> str:
+    """Acquire, write and release in one worker, including SQLite's thread-local checkout."""
+    with _DB_Deps.managed_media_db_for_owner(user_id) as db:
+        connection_scope = getattr(db, "worker_connection_scope", contextlib.nullcontext)
+        with connection_scope():
+            try:
+                # The legacy writer unwraps the session and validates the database protocol.
+                payload = legacy_transcripts.upsert_transcript(
+                    cast("MediaDbLike", db),
+                    media_id=media_id,
+                    transcription=text,
+                    whisper_model=model,
+                    idempotency_key=idempotency_key,
+                )
+                return str((payload or {}).get("write_result", "created"))
+            except Exception as exc:  # noqa: BLE001 - preserve fail-open provider handling
+                raise _TranscriptWriteFailed(str(exc)) from exc
 
 
 def _next_audio_provider_stream_chunk(iterator: Any) -> tuple[bool, Any]:
@@ -1294,9 +1308,8 @@ async def websocket_transcribe(
             if hasattr(query_params, "get")
             else ""
         ) or _stream_model_label(config)
-        persistence_db = None
         persistence_warning_sent = False
-        last_partial_persist_ts = 0.0
+        last_partial_persist_ts: float | None = None
         persistence_idempotency_key = f"audio-ws:{request_id}"
 
         async def _send_persistence_warning(message: str, details: Optional[str] = None) -> None:
@@ -1319,38 +1332,24 @@ async def websocket_transcribe(
             except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as send_exc:
                 logger.debug(f"Audio WS transcript persistence warning send failed: {send_exc}")
 
-        async def _ensure_persistence_context() -> Optional[tuple[Any, int]]:
-            nonlocal persistence_db
-            nonlocal persistence_enabled
+        def _should_snapshot_transcript(result: dict[str, Any]) -> bool:
+            """Filter optional history reads using the resolved per-socket configuration."""
             if not persistence_enabled:
-                return None
-            if persistence_media_id is None:
-                persistence_enabled = False
-                await _send_persistence_warning("Transcript persistence requested but media_id is missing")
-                return None
-            if persistence_db is not None:
-                return persistence_db, persistence_media_id
-            try:
-                persistence_user = User(
-                    id=int(user_id_for_usage),
-                    username=f"audio_stream_{user_id_for_usage}",
-                    role="user",
-                    is_active=True,
-                    is_verified=True,
-                )
-                persistence_db = _DB_Deps._resolve_media_db_for_user(persistence_user)
-                return persistence_db, persistence_media_id
-            except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as exc:
-                logger.warning(
-                    "Audio WS transcript persistence context unavailable; continuing without persistence. "
-                    f"user_id={user_id_for_usage}, error={exc}"
-                )
-                persistence_enabled = False
-                await _send_persistence_warning(
-                    "Transcript persistence unavailable; continuing without persistence",
-                    str(exc),
-                )
-                return None
+                return False
+            kind = str(result.get("type", "")).strip().lower()
+            text = result.get("text")
+            if (
+                kind not in {"partial", "transcription", "full_transcript"}
+                or not isinstance(text, str)
+                or not text.strip()
+            ):
+                return False
+            if kind == "full_transcript" or result.get("is_final"):
+                return True
+            return persistence_partial_enabled and (
+                last_partial_persist_ts is None
+                or time.monotonic() - last_partial_persist_ts >= persistence_partial_interval_s
+            )
 
         async def _persist_transcript_snapshot(text: str, *, is_final: bool) -> None:
             nonlocal last_partial_persist_ts
@@ -1370,44 +1369,47 @@ async def websocket_transcribe(
                     policy=effective_stt_policy,
                 ),
             )
-            now = time.time()
-            if not is_final:
-                if not persistence_partial_enabled:
-                    return
-                if (now - last_partial_persist_ts) < persistence_partial_interval_s:
-                    return
-            context = await _ensure_persistence_context()
-            if context is None:
+            if persistence_media_id is None:
+                persistence_enabled = False
+                await _send_persistence_warning("Transcript persistence requested but media_id is missing")
                 return
-            db_instance, media_id = context
+
+            # Await one write at a time so commits cannot overtake partials.
+            # Cancellation drains the submitted write and its cleanup before
+            # quota release, even if a client disconnects during the final upsert.
+            write_started = time.monotonic()
             try:
-                write_payload = legacy_transcripts.upsert_transcript(
-                    db_instance,
-                    media_id=media_id,
-                    transcription=snapshot,
-                    whisper_model=persistence_model,
-                    idempotency_key=persistence_idempotency_key,
+                write_result = await _bounded_daemon.await_owned_worker(
+                    asyncio.to_thread(
+                        _write_transcript_snapshot,
+                        int(user_id_for_usage),
+                        persistence_media_id,
+                        snapshot,
+                        persistence_model,
+                        persistence_idempotency_key,
+                    )
                 )
-                emit_stt_run_write_total(
-                    provider=persistence_model,
-                    write_result=(write_payload or {}).get("write_result", "created"),
-                )
-                if not is_final:
-                    last_partial_persist_ts = now
-            except Exception as exc:  # noqa: BLE001 - persistence is fail-open
-                emit_stt_run_write_total(
-                    provider=persistence_model,
-                    write_result="failed",
-                )
+            except _TranscriptWriteFailed as exc:
+                emit_stt_run_write_total(provider=persistence_model, write_result="failed")
                 logger.warning(
                     "Audio WS transcript persistence write failed; continuing without persistence. "
-                    f"media_id={media_id}, model={persistence_model}, error={exc}"
+                    f"media_id={persistence_media_id}, model={persistence_model}, error={exc}"
+                )
+                persistence_enabled = False
+                await _send_persistence_warning("Failed to persist transcript; continuing stream", str(exc))
+            except Exception as exc:  # noqa: BLE001 - persistence context failures must not stop audio
+                logger.warning(
+                    "Audio WS transcript persistence context unavailable; continuing without persistence. "
+                    f"user_id={user_id_for_usage}, error={exc}"
                 )
                 persistence_enabled = False
                 await _send_persistence_warning(
-                    "Failed to persist transcript; continuing stream",
-                    str(exc),
+                    "Transcript persistence unavailable; continuing without persistence", str(exc)
                 )
+            else:
+                emit_stt_run_write_total(provider=persistence_model, write_result=write_result)
+                if not is_final:
+                    last_partial_persist_ts = write_started
 
         async def _on_stream_config_resolved(
             config_payload: dict[str, Any],
@@ -1456,8 +1458,13 @@ async def websocket_transcribe(
 
         async def _on_transcript_result(result: dict[str, Any], full_transcript: str) -> None:
             nonlocal pending_snapshot
-            if persistence_enabled and (snapshot := _transcript_result_snapshot(result, full_transcript)) is not None:
-                pending_snapshot = (result, *snapshot)
+            if not _should_snapshot_transcript(result):
+                return
+            if str(result["type"]).strip().lower() == "full_transcript":
+                pending_snapshot = (result, result["text"], True)
+            else:
+                snapshot = _compose_transcript_snapshot(full_transcript, result["text"])
+                pending_snapshot = (result, snapshot, bool(result.get("is_final")))
 
         # Resource Governor: acquire a 'streams' concurrency lease (policy resolved via route_map)
         # Track and enforce minutes chunk-by-chunk
@@ -1582,6 +1589,7 @@ async def websocket_transcribe(
                 on_heartbeat=_on_heartbeat,
                 on_stream_config_resolved=_on_stream_config_resolved,
                 on_transcript_result=_on_transcript_result,
+                should_snapshot_transcript=_should_snapshot_transcript,
             )
             stt_session_close_reason = "client_stop"
         except _QuotaExceeded as qe:
@@ -1639,10 +1647,6 @@ async def websocket_transcribe(
                         f"Failed to release streaming quota slot (stream/transcribe): "
                         f"user_id={user_id_for_usage}, error={e}"
                     )
-            if persistence_db is not None:
-                with contextlib.suppress(*_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
-                    if hasattr(persistence_db, "release_context_connection"):
-                        persistence_db.release_context_connection()
 
     except ModerationExecutionError:
         stt_request_status = "internal_error"

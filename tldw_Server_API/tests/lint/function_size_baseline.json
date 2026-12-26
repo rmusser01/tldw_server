@@ -420,9 +420,9 @@
     "reason": "TASK-15721.2087 passes the caller's event loop to run the download quota check on its owning loop before transcription."
   },
   "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified:handle_unified_websocket": {
-    "lines": 766,
-    "params": 7,
-    "reason": null
+    "lines": 771,
+    "params": 8,
+    "reason": "TASK-15721.2752 adds an optional observer filter so partial results only join transcript history when the consumer needs a snapshot. Full commits still include the transcript."
   },
   "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib:convert_to_wav": {
     "lines": 328,

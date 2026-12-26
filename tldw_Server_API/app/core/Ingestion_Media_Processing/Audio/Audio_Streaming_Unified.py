@@ -2774,6 +2774,7 @@ async def handle_unified_websocket(
     on_stream_config_resolved: Optional[Callable[[dict[str, Any], UnifiedStreamingConfig], Awaitable[None]]] = None,
     on_transcript_result: Optional[Callable[[dict[str, Any], str], Awaitable[None]]] = None,
     on_full_transcript: Optional[Callable[[str, bool], Awaitable[None]]] = None,
+    should_snapshot_transcript: Optional[Callable[[dict[str, Any]], bool]] = None,
 ):
     """
     Handle a WebSocket connection to perform unified real-time transcription across Parakeet, Canary, Whisper, and Qwen3-ASR models.
@@ -2788,6 +2789,8 @@ async def handle_unified_websocket(
         on_stream_config_resolved (Optional[Callable[[dict[str, Any], UnifiedStreamingConfig], Awaitable[None]]]): Optional callback invoked after config handling resolves, with raw config payload and resolved config object.
         on_transcript_result (Optional[Callable[[dict[str, Any], str], Awaitable[None]]]): Invoked with the outgoing payload and the full snapshot, including commits unless on_full_transcript is supplied.
         on_full_transcript (Optional[Callable[[str, bool], Awaitable[None]]]): Optional callback invoked whenever the handler emits a full transcript (manual/auto commit).
+        should_snapshot_transcript: Optional result filter applied before joining history for an observer.
+            Full commits still need the joined text for the outgoing frame.
     """
     logger.info("=== handle_unified_websocket STARTED ===")
 
@@ -3360,7 +3363,9 @@ async def handle_unified_websocket(
                 except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as diar_err:
                     logger.exception("Diarization update failed: {}", diar_err)
 
-            if on_transcript_result is not None:
+            if on_transcript_result is not None and (
+                should_snapshot_transcript is None or should_snapshot_transcript(result)
+            ):
                 try:
                     full_snapshot = transcriber.get_full_transcript() if transcriber else ""
                 except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS:
