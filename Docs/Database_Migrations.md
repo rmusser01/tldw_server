@@ -27,6 +27,18 @@ Guidance
 - When changing Evaluations/Audit schema: update the appropriate migration module and record the step in the module’s registry tables.
 - Keep tests aligned with the registry logic: content tests should validate `schema_version` and FTS/RLS; evaluation tests should validate both `schema_version` and `migrations` integrity.
 
+## Synthetic evaluation upgrades
+
+SQLite Evaluations startup calls `migrations_v7_synthetic_eval_workflow.py` to
+add missing review and promotion columns before building the workflow indexes.
+V7 keeps existing values and defaults. When a historical row has no recorded
+timestamp or dataset ID, the new field remains `NULL`. New reviews and
+promotions supply their timestamps on write.
+
+V7 rolls back its changes if a required base column is absent or a named
+index has incompatible keys. Repair the reported schema mismatch before
+retrying the migration. Reopening an upgraded database preserves its history.
+
 ## ChaCha Sync message lookup
 
 SQLite v104 and PostgreSQL v110 index the stable message ID in existing

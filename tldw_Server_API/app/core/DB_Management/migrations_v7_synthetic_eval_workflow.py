@@ -3,24 +3,79 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 
 from loguru import logger
 
 
+def _upgrade_columns(cursor: sqlite3.Cursor) -> None:
+    """Preserve existing defaults and leave unknown historical values NULL."""
+    tables = (
+        (
+            "synthetic_eval_draft_samples",
+            {"sample_id", "recipe_kind", "provenance", "review_state", "sample_payload_json", "created_at"},
+            ("sample_metadata_json", "source_kind", "created_by", "review_summary_json", "updated_at"),
+        ),
+        (
+            "synthetic_eval_review_actions",
+            {"action_id", "sample_id", "action"},
+            ("reviewer_id", "notes", "action_payload_json", "resulting_review_state", "created_at"),
+        ),
+        (
+            "synthetic_eval_promotions",
+            {"promotion_id", "sample_id"},
+            (
+                "dataset_id",
+                "dataset_snapshot_ref",
+                "promoted_by",
+                "promotion_reason",
+                "promotion_metadata_json",
+                "created_at",
+            ),
+        ),
+    )
+    for table, required, additions in tables:
+        columns = {row[0] for row in cursor.execute("SELECT lower(name) FROM pragma_table_info(?)", (table,))}
+        if missing := required - columns:
+            raise sqlite3.OperationalError(f"Missing required columns in {table}: {sorted(missing)}")
+        for name in additions:
+            if name not in columns:
+                # Identifiers come only from the fixed table definitions above.
+                cursor.execute(f"ALTER TABLE {table} ADD COLUMN {name} TEXT")
+
+
+def _ensure_indexes(cursor: sqlite3.Cursor) -> None:
+    """Check key columns and ordering even when an existing name skips creation."""
+    indexes = (
+        ("synthetic_eval_draft_samples", "idx_synth_eval_samples_recipe", ("recipe_kind",)),
+        ("synthetic_eval_draft_samples", "idx_synth_eval_samples_provenance", ("provenance",)),
+        ("synthetic_eval_draft_samples", "idx_synth_eval_samples_review_state", ("review_state",)),
+        ("synthetic_eval_draft_samples", "idx_synth_eval_samples_created_at", ("created_at DESC",)),
+        ("synthetic_eval_review_actions", "idx_synth_eval_actions_sample_created", ("sample_id", "created_at DESC")),
+        ("synthetic_eval_promotions", "idx_synth_eval_promotions_sample_created", ("sample_id", "created_at DESC")),
+        ("synthetic_eval_promotions", "idx_synth_eval_promotions_dataset", ("dataset_id",)),
+    )
+    for table, name, keys in indexes:
+        cursor.execute(f"CREATE INDEX IF NOT EXISTS {name} ON {table}({', '.join(keys)})")
+        rows = cursor.execute(
+            """
+            SELECT lower(x.name), x.desc
+            FROM pragma_index_list(?) AS i JOIN pragma_index_xinfo(i.name) AS x
+            WHERE i.name = ? COLLATE NOCASE AND i.partial = 0 AND i."unique" = 0 AND x.key = 1
+            ORDER BY x.seqno
+            """,
+            (table, name),
+        )
+        if tuple(f"{column} DESC" if descending else column for column, descending in rows) != keys:
+            raise sqlite3.OperationalError(f"Incompatible synthetic evaluation index {name}")
+
+
 def migrate_to_synthetic_eval_workflow(db_path: str) -> bool:
-    """Create the synthetic eval draft, review, and promotion tables."""
-
+    """Upgrade the SQLite synthetic review workflow and its indexes atomically."""
     try:
-        with sqlite3.connect(db_path) as conn:
+        with closing(sqlite3.connect(db_path)) as conn, conn:
             cursor = conn.cursor()
-
-            def _table_columns(table_name: str) -> set[str]:
-                cursor.execute(f"PRAGMA table_info('{table_name}')")
-                return {row[1] for row in cursor.fetchall()}
-
-            def _add_column_if_missing(table_name: str, column_name: str, column_sql: str) -> None:
-                if column_name not in _table_columns(table_name):
-                    cursor.execute(column_sql)
+            cursor.execute("BEGIN IMMEDIATE")
 
             cursor.execute(
                 """
@@ -72,39 +127,11 @@ def migrate_to_synthetic_eval_workflow(db_path: str) -> bool:
                 """
             )
 
-            for index_sql in [
-                "CREATE INDEX IF NOT EXISTS idx_synth_eval_samples_recipe ON synthetic_eval_draft_samples(recipe_kind)",
-                "CREATE INDEX IF NOT EXISTS idx_synth_eval_samples_provenance ON synthetic_eval_draft_samples(provenance)",
-                "CREATE INDEX IF NOT EXISTS idx_synth_eval_samples_review_state ON synthetic_eval_draft_samples(review_state)",
-                "CREATE INDEX IF NOT EXISTS idx_synth_eval_samples_created_at ON synthetic_eval_draft_samples(created_at DESC)",
-                "CREATE INDEX IF NOT EXISTS idx_synth_eval_actions_sample_created ON synthetic_eval_review_actions(sample_id, created_at DESC)",
-                "CREATE INDEX IF NOT EXISTS idx_synth_eval_promotions_sample_created ON synthetic_eval_promotions(sample_id, created_at DESC)",
-                "CREATE INDEX IF NOT EXISTS idx_synth_eval_promotions_dataset ON synthetic_eval_promotions(dataset_id)",
-            ]:
-                cursor.execute(index_sql)
+            _upgrade_columns(cursor)
+            _ensure_indexes(cursor)
 
-            _add_column_if_missing("synthetic_eval_draft_samples", "sample_metadata_json", "ALTER TABLE synthetic_eval_draft_samples ADD COLUMN sample_metadata_json TEXT")
-            _add_column_if_missing("synthetic_eval_draft_samples", "source_kind", "ALTER TABLE synthetic_eval_draft_samples ADD COLUMN source_kind TEXT")
-            _add_column_if_missing("synthetic_eval_draft_samples", "created_by", "ALTER TABLE synthetic_eval_draft_samples ADD COLUMN created_by TEXT")
-            _add_column_if_missing("synthetic_eval_draft_samples", "review_summary_json", "ALTER TABLE synthetic_eval_draft_samples ADD COLUMN review_summary_json TEXT")
-            _add_column_if_missing("synthetic_eval_draft_samples", "updated_at", "ALTER TABLE synthetic_eval_draft_samples ADD COLUMN updated_at TEXT")
-
-            _add_column_if_missing("synthetic_eval_review_actions", "reviewer_id", "ALTER TABLE synthetic_eval_review_actions ADD COLUMN reviewer_id TEXT")
-            _add_column_if_missing("synthetic_eval_review_actions", "notes", "ALTER TABLE synthetic_eval_review_actions ADD COLUMN notes TEXT")
-            _add_column_if_missing("synthetic_eval_review_actions", "action_payload_json", "ALTER TABLE synthetic_eval_review_actions ADD COLUMN action_payload_json TEXT")
-            _add_column_if_missing("synthetic_eval_review_actions", "resulting_review_state", "ALTER TABLE synthetic_eval_review_actions ADD COLUMN resulting_review_state TEXT")
-            _add_column_if_missing("synthetic_eval_review_actions", "created_at", "ALTER TABLE synthetic_eval_review_actions ADD COLUMN created_at TEXT")
-
-            _add_column_if_missing("synthetic_eval_promotions", "dataset_id", "ALTER TABLE synthetic_eval_promotions ADD COLUMN dataset_id TEXT")
-            _add_column_if_missing("synthetic_eval_promotions", "dataset_snapshot_ref", "ALTER TABLE synthetic_eval_promotions ADD COLUMN dataset_snapshot_ref TEXT")
-            _add_column_if_missing("synthetic_eval_promotions", "promoted_by", "ALTER TABLE synthetic_eval_promotions ADD COLUMN promoted_by TEXT")
-            _add_column_if_missing("synthetic_eval_promotions", "promotion_reason", "ALTER TABLE synthetic_eval_promotions ADD COLUMN promotion_reason TEXT")
-            _add_column_if_missing("synthetic_eval_promotions", "promotion_metadata_json", "ALTER TABLE synthetic_eval_promotions ADD COLUMN promotion_metadata_json TEXT")
-            _add_column_if_missing("synthetic_eval_promotions", "created_at", "ALTER TABLE synthetic_eval_promotions ADD COLUMN created_at TEXT")
-
-            conn.commit()
-            logger.info("Applied synthetic eval workflow migration successfully")
-            return True
-    except Exception as exc:  # pragma: no cover - defensive migration wrapper
+        logger.info("Applied synthetic eval workflow migration successfully")
+        return True
+    except Exception as exc:  # Retain the boolean migration contract.
         logger.error("Failed to migrate synthetic eval workflow schema: {}", exc)
         return False
