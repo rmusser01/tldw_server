@@ -22,6 +22,7 @@ from tldw_Server_API.app.core.exceptions import ReadingDigestJobError
 from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
 from tldw_Server_API.app.services.outputs_service import (
+    OutputTemplateError,
     _build_output_filename,
     _outputs_dir_for_user,
     _resolve_output_path_for_user,
@@ -589,7 +590,13 @@ async def handle_reading_digest_job(job: dict[str, Any]) -> dict[str, Any]:
             context["template_name"] = output_template.name
             if output_template.description:
                 context["template_description"] = output_template.description
-            content = render_output_template(output_template.body, context)
+            try:
+                content = render_output_template(output_template.body, context)
+            except OutputTemplateError as exc:
+                raise ReadingDigestJobError(
+                    "reading_digest_template_render_failed",
+                    retryable=False,
+                ) from exc
             output_format = (output_template.format or output_format or "md").lower()
             if output_format not in {"md", "html"}:
                 output_format = "md"
