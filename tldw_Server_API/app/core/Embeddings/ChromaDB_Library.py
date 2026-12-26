@@ -2121,8 +2121,9 @@ class ChromaDBManager:
         cls, user_id: str, user_embedding_config: dict[str, Any]
     ) -> Optional["ChromaDBManager"]:
         """Open a writer for maintenance without provisioning a missing owner index."""
-        from tldw_Server_API.app.core.DB_Management.chroma_existing_state import preflight_existing_chroma
-        from tldw_Server_API.app.core.DB_Management.chroma_read_validation import ChromaPreflightLimits
+        import stat
+
+        from tldw_Server_API.app.core.DB_Management.chroma_read_validation import invalid
 
         base = user_embedding_config["USER_DB_BASE_DIR"]
         path = DatabasePaths.resolve_user_chroma_directory(user_id, base_dir_override=base)
@@ -2135,11 +2136,26 @@ class ChromaDBManager:
 
         with _storage_session_for_path(path, config):
             try:
-                (path / "chroma.sqlite3").lstat()
+                root_stat = path.lstat()
             except FileNotFoundError:
                 return None
-            preflight_existing_chroma(path, limits=ChromaPreflightLimits())
-            # An inaccessible persistent index must never fall back to an empty stub.
+            if not stat.S_ISDIR(root_stat.st_mode):
+                raise invalid()
+            try:
+                db_stat = (path / "chroma.sqlite3").lstat()
+            except FileNotFoundError:
+                return None
+            if not stat.S_ISREG(db_stat.st_mode):
+                raise invalid()
+            for suffix in ("-wal", "-shm", "-journal"):
+                try:
+                    sidecar_stat = (path / f"chroma.sqlite3{suffix}").lstat()
+                except FileNotFoundError:
+                    continue
+                if not stat.S_ISREG(sidecar_stat.st_mode):
+                    raise invalid()
+            # Writable compaction opens existing stores directly (allowing WAL files and
+            # large/legacy stores), while forbidding fallback to an empty stub.
             return cls(user_id, {
                 **user_embedding_config,
                 "chroma_client_settings": {**config, "allow_stub_fallback": False},

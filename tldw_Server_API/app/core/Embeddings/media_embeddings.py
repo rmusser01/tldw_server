@@ -335,14 +335,15 @@ def _store_collection_item(
             if extra.get(key) is not None:
                 metadata[key] = extra[key]
     ids = [f"item_{item_id}_chunk_{i}" for i in range(len(texts))]
-    collection = manager.store_in_chroma(
-        f"user_{user_id}_collection_items", texts, embeddings, ids, metadatas, model
-    )
-    # Retire old tail chunks only after the replacement upsert succeeded.
-    previous = collection.get(where={"item_id": str(item_id)}, include=[])["ids"]
-    stale = set(previous).difference(ids)
-    if stale:
-        collection.delete(ids=list(stale))
+    with manager.storage_access():
+        collection = manager.store_in_chroma(
+            f"user_{user_id}_collection_items", texts, embeddings, ids, metadatas, model
+        )
+        # Retire old tail chunks only after the replacement upsert succeeded.
+        previous = collection.get(where={"item_id": str(item_id)}, include=[])["ids"]
+        stale = set(previous).difference(ids)
+        if stale:
+            collection.delete(ids=list(stale))
 
 
 async def _generate_media_vectors(media_id, media_content, embedding_model, embedding_provider, chunk_size,
