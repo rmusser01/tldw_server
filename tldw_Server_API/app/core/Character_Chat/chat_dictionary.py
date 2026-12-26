@@ -32,6 +32,7 @@ import sqlite3
 import warnings
 from collections.abc import Callable
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional, Union
@@ -67,7 +68,7 @@ from tldw_Server_API.app.core.Character_Chat.regex_safety import (
     safe_compile_regex as _safe_compile_regex,
 )
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
-from tldw_Server_API.app.core.DB_Management.chacha import postgres_schema
+from tldw_Server_API.app.core.DB_Management.chacha import dictionary_processing, postgres_schema
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -260,6 +261,7 @@ class ChatDictionaryEntry:
             is_regex: Explicit matching mode. Omit to recognize legacy /pattern/flags.
         """
         self.entry_id = entry_id
+        self.dictionary_id: int | None = None
         self.raw_key = key
         self.content = content
         # Store probability as float [0.0, 1.0]
@@ -300,7 +302,7 @@ class ChatDictionaryEntry:
         self.key_flags = 0
         self.key = self._compile_key(key, is_regex)
 
-        # Runtime state (not persisted)
+        # Live processing restores cooldown timestamps from the owner catalog.
         self.last_triggered: Optional[datetime] = None
         self.trigger_count = 0
 
@@ -386,16 +388,10 @@ class ChatDictionaryEntry:
         # Check timed effects
         now = datetime.now(timezone.utc)
         if self.last_triggered:
-            # Cooldown check
+            # A persisted trigger also proves the initial delay has already elapsed.
             cooldown = self.timed_effects.get("cooldown", 0)
-            if cooldown > 0 and (now - self.last_triggered) < timedelta(seconds=cooldown):
+            if cooldown > 0 and (now - self.last_triggered).total_seconds() < cooldown:
                 return False
-
-            # Delay check (initial delay before first trigger)
-            delay = self.timed_effects.get("delay", 0)
-            if delay > 0 and self.trigger_count == 0:
-                if (now - self.last_triggered) < timedelta(seconds=delay):
-                    return False
         else:
             delay = self.timed_effects.get("delay", 0)
             if delay > 0 and self.trigger_count == 0:
@@ -538,7 +534,7 @@ def process_dictionary_entries(
     max_iterations: int,
     token_budget: Optional[int],
     count_tokens: Callable[[str], int],
-    on_replacement: Optional[Callable[[ChatDictionaryEntry, int], None]] = None,
+    accept_replacement: Optional[Callable[[ChatDictionaryEntry, int], bool]] = None,
     reject_over_budget: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     """Apply the existing iterative replacement loop to detached entry objects."""
@@ -564,13 +560,13 @@ def process_dictionary_entries(
                 if count > 0:
                     over_budget = token_budget is not None and token_budget != 0 and count_tokens(new_text) > token_budget
                     if not (over_budget and reject_over_budget):
+                        if accept_replacement is not None and not accept_replacement(entry, count):
+                            continue
                         text = new_text
                         iteration_replacements += count
                         stats["replacements"] += count
                         if entry.entry_id not in stats["entries_used"]:
                             stats["entries_used"].append(entry.entry_id)
-                        if on_replacement is not None:
-                            on_replacement(entry, count)
                     if over_budget:
                         warnings.warn(
                             f"Token budget ({token_budget}) exceeded after {stats['replacements']} replacements",
@@ -582,6 +578,31 @@ def process_dictionary_entries(
         if iteration_replacements == 0:
             break
     return text, stats
+
+
+@dataclass
+class _ProcessingBatch:
+    """Row data shared only by the ordered passes of one request."""
+
+    catalog: dict[int, dict[str, Any]]
+    orders: dict[int | None, list[int]]
+    rows: dict[int, list[dict[str, Any]]]
+    triggered: dict[int, datetime] = field(default_factory=dict)
+
+    def entries(self, order: list[int]) -> list[ChatDictionaryEntry]:
+        """Replay DFS order with fresh runtime state for each explicit pass."""
+        entries = []
+        for dictionary_id in order:
+            for row in self.rows.get(dictionary_id, []):
+                entry = ChatDictionaryEntry.from_dict(row)
+                entry.dictionary_id = dictionary_id
+                if entry.timed_effects.get("cooldown"):
+                    entry.last_triggered = self.triggered.get(row["id"])
+                    if entry.last_triggered is None and row["last_used_at"]:
+                        timestamp = datetime.fromisoformat(str(row["last_used_at"]))
+                        entry.last_triggered = timestamp if timestamp.tzinfo else timestamp.replace(tzinfo=timezone.utc)
+                entries.append(entry)
+        return entries
 
 
 class ChatDictionaryService:
@@ -756,7 +777,7 @@ class ChatDictionaryService:
                 self._ensure_dictionary_default_token_budget_column(conn)
                 self._ensure_dictionary_metadata_columns(conn)
                 self._ensure_dictionary_version_history_table(conn)
-                self._normalize_all_entry_sort_orders(conn)
+                dictionary_processing.normalize_entry_order(conn)
 
                 conn.commit()
                 logger.info("Chat dictionary tables initialized")
@@ -1074,50 +1095,6 @@ class ChatDictionaryService:
             if "already exists" in message:
                 return
             raise
-
-    def _normalize_all_entry_sort_orders(self, conn: Any) -> None:
-        """Normalize sort_order values to a contiguous 1..N sequence per dictionary."""
-        dict_rows = conn.execute("SELECT id FROM chat_dictionaries").fetchall()
-        dictionary_ids: list[int] = []
-        for row in dict_rows:
-            if isinstance(row, dict):
-                raw_id = row.get("id")
-            elif hasattr(row, "_mapping"):
-                raw_id = row._mapping.get("id")
-            else:
-                raw_id = row[0] if row else None
-            if raw_id is None:
-                continue
-            dictionary_ids.append(int(raw_id))
-
-        for dictionary_id in dictionary_ids:
-            self._normalize_dictionary_entry_sort_order(conn, dictionary_id)
-
-    def _normalize_dictionary_entry_sort_order(self, conn: Any, dictionary_id: int) -> None:
-        """Normalize a single dictionary's entry order to contiguous sort_order values."""
-        rows = conn.execute(
-            """
-            SELECT id
-            FROM dictionary_entries
-            WHERE dictionary_id = ?
-            ORDER BY COALESCE(sort_order, id), id
-            """,
-            (dictionary_id,),
-        ).fetchall()
-
-        for index, row in enumerate(rows, start=1):
-            if isinstance(row, dict):
-                entry_id = row.get("id")
-            elif hasattr(row, "_mapping"):
-                entry_id = row._mapping.get("id")
-            else:
-                entry_id = row[0] if row else None
-            if entry_id is None:
-                continue
-            conn.execute(
-                "UPDATE dictionary_entries SET sort_order = ? WHERE id = ?",
-                (index, int(entry_id)),
-            )
 
     # --- Dictionary CRUD Operations ---
 
@@ -2316,65 +2293,32 @@ class ChatDictionaryService:
             logger.error(f"Error fetching dictionary entry objects: {e}")
             raise CharactersRAGDBError(f"Error fetching dictionary entry objects: {e}") from e
 
-    def _resolve_processing_dictionary_order(
-        self,
-        dictionary_id: Optional[int],
-    ) -> list[int]:
-        """
-        Resolve dictionary processing order with include/inheritance semantics.
+    def prepare_processing(self, dictionary_ids: list[int | None], group: str | None) -> _ProcessingBatch:
+        """Read the graph once and fetch entries for the union of all passes."""
+        if not dictionary_ids:
+            return _ProcessingBatch({}, {}, {})
+        with self._connection() as conn:
+            catalog = dictionary_processing.load_catalog(conn)
+            active = {key: row for key, row in catalog.items() if row.get("is_active", True)}
+            includes = {
+                key: [
+                    child
+                    for child in self._normalize_included_dictionary_ids(row.get("included_dictionary_ids"))
+                    if child in active
+                ]
+                for key, row in active.items()
+            }
+            orders = {root: self._resolve_processing_dictionary_order(root, includes) for root in dictionary_ids}
+            members = sorted({member for order in orders.values() for member in order})
+            rows = dictionary_processing.load_entries(conn, members, group)
+        return _ProcessingBatch(catalog, orders, rows)
 
-        Included dictionaries are processed before the including dictionary.
-        For global processing, active root dictionaries are traversed in
-        alphabetical order (name, id).
-        """
-        try:
-            target_dictionary_id = positive_dictionary_id(dictionary_id) if dictionary_id is not None else None
-        except ValueError as exc:
-            raise InputError(str(exc)) from exc
-        try:
-            with self._connection() as conn:
-                rows = conn.execute(
-                    """
-                    SELECT id, name, included_dictionary_ids
-                    FROM chat_dictionaries
-                    WHERE deleted = ? AND is_active = ?
-                    ORDER BY LOWER(name), id
-                    """,
-                    (False, True),
-                ).fetchall()
-        except _CHAT_DICTIONARY_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Error loading dictionary processing graph: {e}")
-            raise CharactersRAGDBError(
-                f"Error loading dictionary processing graph: {e}"
-            ) from e
-
-        dictionary_rows: dict[int, dict[str, Any]] = {}
-        for row in rows:
-            row_dict = dict(row)
-            row_id = self._coerce_positive_int(row_dict.get("id"))
-            if row_id is None:
-                continue
-            dictionary_rows[row_id] = row_dict
-
-        if target_dictionary_id is not None and target_dictionary_id not in dictionary_rows:
+    @staticmethod
+    def _resolve_processing_dictionary_order(dictionary_id: int | None, include_map: dict[int, list[int]]) -> list[int]:
+        """Visit includes before each parent, in catalog order for a global pass."""
+        if dictionary_id is not None and dictionary_id not in include_map:
             return []
-
-        include_map: dict[int, list[int]] = {}
-        for row_id, row_dict in dictionary_rows.items():
-            includes = self._normalize_included_dictionary_ids(row_dict.get("included_dictionary_ids"))
-            include_map[row_id] = [
-                included_id for included_id in includes if included_id in dictionary_rows
-            ]
-
-        if target_dictionary_id is not None:
-            root_ids = [target_dictionary_id]
-        else:
-            root_ids = [
-                self._coerce_positive_int(dict(row).get("id"))
-                for row in rows
-                if self._coerce_positive_int(dict(row).get("id")) is not None
-            ]
-
+        root_ids = [dictionary_id] if dictionary_id is not None else list(include_map)
         visiting: set[int] = set()
         visited: set[int] = set()
         ordered: list[int] = []
@@ -2403,42 +2347,6 @@ class ChatDictionaryService:
                 continue
             _visit(root_dictionary_id)
         return ordered
-
-    def _get_entry_objects_for_processing_order(
-        self,
-        dictionary_order: list[int],
-        group: Optional[str],
-    ) -> list[ChatDictionaryEntry]:
-        if not dictionary_order:
-            return []
-
-        entries: list[ChatDictionaryEntry] = []
-        try:
-            with self._connection() as conn:
-                for dictionary_id in dictionary_order:
-                    query = (
-                        "SELECT e.* FROM dictionary_entries e JOIN chat_dictionaries d ON e.dictionary_id = d.id "
-                        "WHERE d.deleted = ? AND e.enabled = ? AND e.dictionary_id = ?"
-                    )
-                    params: list[Any] = [False, True, int(dictionary_id)]
-                    if group:
-                        query += " AND e.group_name = ?"
-                        params.append(group)
-                    query += " ORDER BY COALESCE(e.sort_order, e.id), e.id"
-
-                    rows = conn.execute(query, tuple(params)).fetchall()
-                    for row in rows:
-                        row_dict = dict(row)
-                        entry = ChatDictionaryEntry.from_dict(row_dict)
-                        setattr(entry, "dictionary_id", int(dictionary_id))
-                        entries.append(entry)
-        except _CHAT_DICTIONARY_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Error loading entries for composed processing order: {e}")
-            raise CharactersRAGDBError(
-                f"Error loading entries for composed processing order: {e}"
-            ) from e
-
-        return entries
 
     def update_entry(
         self,
@@ -2774,105 +2682,6 @@ class ChatDictionaryService:
                 conn.commit()
         except _CHAT_DICTIONARY_NONCRITICAL_EXCEPTIONS:
             return
-
-    def _resolve_default_token_budget(
-        self,
-        dictionary_id: Optional[int],
-    ) -> Optional[int]:
-        """Resolve fallback token budget from dictionary metadata when request omits it."""
-        try:
-            with self._connection() as conn:
-                if dictionary_id is not None:
-                    row = conn.execute(
-                        """
-                        SELECT default_token_budget
-                        FROM chat_dictionaries
-                        WHERE id = ? AND deleted = ? AND is_active = ?
-                        LIMIT 1
-                        """,
-                        (int(dictionary_id), False, True),
-                    ).fetchone()
-                    if row is None:
-                        return None
-                    if isinstance(row, dict):
-                        raw_budget = row.get("default_token_budget")
-                    elif hasattr(row, "_mapping"):
-                        raw_budget = row._mapping.get("default_token_budget")
-                    else:
-                        raw_budget = row[0] if len(row) > 0 else None
-                    return self._coerce_positive_int(raw_budget)
-
-                rows = conn.execute(
-                    """
-                    SELECT default_token_budget
-                    FROM chat_dictionaries
-                    WHERE deleted = ? AND is_active = ?
-                      AND default_token_budget IS NOT NULL
-                    """,
-                    (False, True),
-                ).fetchall()
-                budgets: list[int] = []
-                for row in rows:
-                    if isinstance(row, dict):
-                        raw_budget = row.get("default_token_budget")
-                    elif hasattr(row, "_mapping"):
-                        raw_budget = row._mapping.get("default_token_budget")
-                    else:
-                        raw_budget = row[0] if len(row) > 0 else None
-                    coerced = self._coerce_positive_int(raw_budget)
-                    if coerced is not None:
-                        budgets.append(coerced)
-                if not budgets:
-                    return None
-                # Conservative fallback for multi-dictionary processing.
-                return min(budgets)
-        except _CHAT_DICTIONARY_NONCRITICAL_EXCEPTIONS:
-            return None
-
-    def _resolve_default_token_budget_for_dictionary_ids(
-        self,
-        dictionary_ids: list[int],
-    ) -> Optional[int]:
-        normalized_ids = [
-            dictionary_id
-            for dictionary_id in (self._coerce_positive_int(item) for item in dictionary_ids)
-            if dictionary_id is not None
-        ]
-        if not normalized_ids:
-            return None
-
-        placeholders = ", ".join("?" for _ in normalized_ids)
-        dictionary_ids_clause = f"({placeholders})"
-        budget_lookup_sql_template = """
-                    SELECT default_token_budget
-                    FROM chat_dictionaries
-                    WHERE deleted = ? AND is_active = ?
-                      AND id IN {dictionary_ids_clause}
-                      AND default_token_budget IS NOT NULL
-                    """
-        budget_lookup_sql = budget_lookup_sql_template.format_map(locals())  # nosec B608
-        try:
-            with self._connection() as conn:
-                rows = conn.execute(
-                    budget_lookup_sql,
-                    tuple([False, True, *normalized_ids]),
-                ).fetchall()
-        except _CHAT_DICTIONARY_NONCRITICAL_EXCEPTIONS:
-            return None
-
-        budgets: list[int] = []
-        for row in rows:
-            if isinstance(row, dict):
-                raw_budget = row.get("default_token_budget")
-            elif hasattr(row, "_mapping"):
-                raw_budget = row._mapping.get("default_token_budget")
-            else:
-                raw_budget = row[0] if len(row) > 0 else None
-            coerced = self._coerce_positive_int(raw_budget)
-            if coerced is not None:
-                budgets.append(coerced)
-
-        return min(budgets) if budgets else None
 
     def record_transform_activity(
         self,
@@ -3237,6 +3046,7 @@ class ChatDictionaryService:
         return_stats: bool = False,
         *,
         reject_over_budget: bool = False,
+        batch: _ProcessingBatch | None = None,
         **kwargs,
     ) -> Union[str, tuple[str, dict[str, Any]]]:
         """
@@ -3269,22 +3079,23 @@ class ChatDictionaryService:
             )
 
         original_text = text
-        processing_dictionary_ids = self._resolve_processing_dictionary_order(dictionary_id)
-
+        if dictionary_id is not None:
+            try:
+                dictionary_id = positive_dictionary_id(dictionary_id)
+            except ValueError as exc:
+                raise InputError(str(exc)) from exc
+        if batch is None:
+            batch = self.prepare_processing([dictionary_id], group)
+        processing_dictionary_ids = batch.orders[dictionary_id]
         effective_token_budget = self._coerce_positive_int(token_budget)
         if effective_token_budget is None:
-            effective_token_budget = self._resolve_default_token_budget_for_dictionary_ids(
-                processing_dictionary_ids
+            budgets = (
+                self._coerce_positive_int(batch.catalog[member].get("default_token_budget"))
+                for member in processing_dictionary_ids
             )
-        if effective_token_budget is None:
-            effective_token_budget = self._resolve_default_token_budget(dictionary_id)
+            effective_token_budget = min((value for value in budgets if value is not None), default=None)
 
-        # Get applicable entries as objects
-        entries = self._get_entry_objects_for_processing_order(
-            processing_dictionary_ids,
-            group,
-        )
-
+        entries = batch.entries(processing_dictionary_ids)
         if not entries:
             empty_stats = {
                 "replacements": 0,
@@ -3318,18 +3129,35 @@ class ChatDictionaryService:
         # Track usage for all dictionaries included in this processing pass.
         self._record_dictionary_usage_for_processing(processing_dictionary_ids)
 
-        def track_replacement(entry: ChatDictionaryEntry, count: int) -> None:
-            entry_dictionary_id = self._coerce_dictionary_id(getattr(entry, "dictionary_id", None))
+        def accept_replacement(entry: ChatDictionaryEntry, count: int) -> bool:
+            entry_dictionary_id = entry.dictionary_id
             if isinstance(entry.entry_id, int) and entry.entry_id > 0:
-                entry_usage_increments[entry.entry_id] = entry_usage_increments.get(entry.entry_id, 0) + count
+                cooldown = entry.timed_effects.get("cooldown", 0)
+                if cooldown:
+                    # Commit usage and eligibility together, only after budget approval.
+                    with self.db.transaction() as conn:
+                        now = datetime.now(timezone.utc)
+                        if not dictionary_processing.claim_cooldown(conn, entry.entry_id, count, now, cooldown):
+                            return False
+                    batch.triggered[entry.entry_id] = now
+                else:
+                    entry_usage_increments[entry.entry_id] = entry_usage_increments.get(entry.entry_id, 0) + count
                 if entry_dictionary_id is not None:
                     dictionary_entries_used.setdefault(entry_dictionary_id, set()).add(entry.entry_id)
             if entry_dictionary_id is not None:
-                dictionary_replacements[entry_dictionary_id] = dictionary_replacements.get(entry_dictionary_id, 0) + count
+                dictionary_replacements[entry_dictionary_id] = (
+                    dictionary_replacements.get(entry_dictionary_id, 0) + count
+                )
+
+            return True
 
         text, stats = process_dictionary_entries(
-            text, entries, max_iterations=max_iterations, token_budget=effective_token_budget,
-            count_tokens=self.count_tokens, on_replacement=track_replacement,
+            text,
+            entries,
+            max_iterations=max_iterations,
+            token_budget=effective_token_budget,
+            count_tokens=self.count_tokens,
+            accept_replacement=accept_replacement,
             reject_over_budget=reject_over_budget,
         )
         self._record_entry_usage_counts(entry_usage_increments)
