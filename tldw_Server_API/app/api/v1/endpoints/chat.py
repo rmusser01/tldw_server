@@ -985,9 +985,8 @@ async def validate_chat_dictionary(
 # --- Helper Functions ---
 
 
-@lru_cache(maxsize=1)
 def _config_default_llm_provider() -> str | None:
-    """Compatibility wrapper for tests patching the endpoint config loader."""
+    """Use the refreshed process snapshot without caching an independent default."""
     return config_default_llm_provider(__config.load_and_log_configs())
 
 

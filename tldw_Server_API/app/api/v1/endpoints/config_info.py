@@ -686,11 +686,21 @@ def _key_hint(api_key: str) -> str:
     return api_key[:3] + "..." + api_key[-4:]
 
 
-def _resolve_provider_key(provider: str) -> Optional[str]:
-    """Resolve the API key for a provider from env vars and config, without exposing it.
+def _provider_key_map() -> dict[str, Optional[str]]:
+    """Resolve one fallback map for this response, allowing retries on the next request."""
+    try:
+        from tldw_Server_API.app.core.config_llm_providers import get_api_keys
 
-    Returns the raw key string or None.
-    """
+        return get_api_keys()
+    except Exception:
+        logger.debug("Failed to load API keys for provider")
+        return {}
+
+
+def _resolve_provider_key(
+    provider: str, keys: dict[str, Optional[str]] | None = None,
+) -> Optional[str]:
+    """Prefer a direct environment value over the request's fallback map."""
     # 1) Check environment variable
     env_var = _PROVIDER_ENV_KEY_MAP.get(provider)
     if env_var:
@@ -698,17 +708,9 @@ def _resolve_provider_key(provider: str) -> Optional[str]:
         if val:
             return val
 
-    # 2) Check get_api_keys() which reads both env and config.txt
-    try:
-        from tldw_Server_API.app.core.config_llm_providers import get_api_keys
-        keys = get_api_keys()
-        val = (keys.get(provider) or "").strip()
-        if val:
-            return val
-    except Exception:
-        logger.debug("Failed to load API keys for provider")
-
-    return None
+    if keys is None:
+        keys = _provider_key_map()
+    return (keys.get(provider) or "").strip() or None
 
 
 class ProviderStatusItem(BaseModel):
@@ -773,9 +775,10 @@ async def list_configured_providers(
     items: list[ProviderStatusItem] = []
     any_configured = False
 
+    keys = _provider_key_map()
     for name in cloud_providers + local_providers + custom_providers:
         requires_key = PROVIDER_REQUIRES_KEY.get(name, True)
-        api_key = _resolve_provider_key(name) if requires_key else None
+        api_key = _resolve_provider_key(name, keys) if requires_key else None
         override = None
         override_disabled = False
         if name in cloud_providers:

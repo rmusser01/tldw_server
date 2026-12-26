@@ -11,6 +11,7 @@ import json
 import os
 import platform
 import threading
+import typing
 from collections.abc import Callable, Iterator, Mapping, MutableMapping
 from contextvars import ContextVar
 from dataclasses import asdict
@@ -235,12 +236,10 @@ _CONFIG_SOURCE_METADATA: dict[str, Any] = {
     "loaded": False,
 }
 
-# Snapshot cache for load_and_log_configs(): the ~2000-line assembled dict is
-# rebuilt per call otherwise, which lands on every chat call and provider
-# fallback. The snapshot is shared (no deepcopy): a 2026-10 AST audit of every
-# app call site found no caller mutates the returned dict. Cleared by
-# refresh_config_cache(); an error build (None) is never cached so broken
-# configs keep retrying as before.
+# Remember only process defaults we actually installed, never operator values.
+_FILE_ENV_DEFAULTS: dict[str, str] = {}
+
+# The shared provider snapshot is read-only. Lazy settings use mutable deep copies.
 _LOAD_AND_LOG_SNAPSHOT: dict[str, Any] | None = None
 _LOAD_AND_LOG_SIGNATURE: tuple[Any, Any, tuple[tuple[str, str], ...]] | None = None
 _LOAD_AND_LOG_GENERATION: int = 0
@@ -2315,8 +2314,29 @@ def load_settings():
     return config_dict
 
 
+def _env_default(name: str, value: str | None) -> None:
+    """Forward a file default only when the process has no value, including blank."""
+    if value is not None and name not in os.environ:
+        os.environ[name] = str(value)
+        _FILE_ENV_DEFAULTS[name] = str(value)
+
+
+def _release_file_env_defaults() -> None:
+    """Discard only our unchanged defaults, leaving runtime replacements alone."""
+    for name, value in _FILE_ENV_DEFAULTS.items():
+        if os.environ.get(name) == value:
+            os.environ.pop(name, None)
+    _FILE_ENV_DEFAULTS.clear()
+
+
 @lru_cache(maxsize=1)
 def load_comprehensive_config():
+    """Serialize cold parser loads and environment publication with explicit invalidation."""
+    with _LOAD_AND_LOG_LOCK:
+        return _load_comprehensive_config()
+
+
+def _load_comprehensive_config() -> configparser.ConfigParser:
     current_file_path = Path(__file__).resolve()
     # Correct project_root calculation:
     # __file__ is .../tldw_Server_API/app/core/config.py
@@ -2357,13 +2377,6 @@ def load_comprehensive_config():
     # This lets modules that consult os.getenv read file-backed defaults.
     try:
         if hasattr(config_parser, 'has_section') and config_parser.has_section('RAG'):
-            # Helper to set env only if missing
-            def _env_default(key: str, value: Optional[str]):
-                if value is None:
-                    return
-                if os.getenv(key) is None:
-                    os.environ[key] = str(value)
-
             # Structure index
             _env_default(
                 'RAG_ENABLE_STRUCTURE_INDEX',
@@ -2457,12 +2470,6 @@ def load_comprehensive_config():
 
     # Propagate Streaming flags from config.txt into process env when unset.
     try:
-        def _env_default(name: str, value: Optional[str]):
-            if value is None:
-                return
-            if os.getenv(name) is None:
-                os.environ[name] = str(value)
-
         # Unified streaming switch (affects chat and selected SSE endpoints)
         if hasattr(config_parser, 'has_section') and config_parser.has_section('Streaming'):
             _env_default('STREAMS_UNIFIED', config_parser.get('Streaming', 'streams_unified', fallback=None))
@@ -2505,8 +2512,7 @@ def load_comprehensive_config():
                     v = config_parser.get('HTTP', opt, fallback=None)
                 except _CONFIG_NONCRITICAL_EXCEPTIONS:
                     v = None
-                if v is not None and os.getenv(name) is None:
-                    os.environ[name] = str(v)
+                _env_default(name, v)
 
             # Core timeouts
             _env_default_http('HTTP_CONNECT_TIMEOUT', 'connect_timeout')
@@ -2541,13 +2547,7 @@ def load_comprehensive_config():
 
             # Allow or disable following redirects globally for simple GET/HEAD fetches
             _env_default_http('HTTP_ALLOW_REDIRECTS', 'allow_redirects')
-            # Maximum redirect hops before erroring (default inherited in http_client)
-            try:
-                v = config_parser.get('HTTP', 'max_redirects', fallback=None)
-            except _CONFIG_NONCRITICAL_EXCEPTIONS:
-                v = None
-            if v is not None and os.getenv('HTTP_MAX_REDIRECTS') is None:
-                os.environ['HTTP_MAX_REDIRECTS'] = str(v)
+            _env_default_http('HTTP_MAX_REDIRECTS', 'max_redirects')
             # Cross-host redirects (default: disabled)
             _env_default_http('HTTP_ALLOW_CROSS_HOST_REDIRECTS', 'allow_cross_host_redirects')
             # Scheme downgrade (https -> http) (default: disabled)
@@ -2563,8 +2563,7 @@ def load_comprehensive_config():
                     v = config_parser.get('Logging', opt, fallback=None)
                 except _CONFIG_NONCRITICAL_EXCEPTIONS:
                     v = None
-                if v is not None and os.getenv(name) is None:
-                    os.environ[name] = str(v)
+                _env_default(name, v)
 
             _env_default_logging('SYSTEM_LOG_FILE_PATH', 'system_log_file_path')
             _env_default_logging('SYSTEM_LOG_FILE_MAX_ENTRIES', 'system_log_file_max_entries')
@@ -2583,8 +2582,7 @@ def load_comprehensive_config():
             v_str = str(v).strip()
             if not v_str:
                 return
-            if os.getenv(name) is None:
-                os.environ[name] = v_str
+            _env_default(name, v_str)
 
         # Global allow/deny lists
         _env_default_egress('EGRESS_ALLOWLIST', 'egress_allowlist')
@@ -5660,6 +5658,39 @@ def _build_and_log_configs(
         raise _ConfigProjectionError(f"Configuration assembly failed ({type(exc).__name__})") from None
 
 
+def _reject_snapshot_write(*args: Any, **kwargs: Any) -> typing.NoReturn:
+    raise TypeError("Shared configuration is read-only. Use copy.deepcopy() for mutable settings.")
+
+
+class _SnapshotDict(dict[str, Any]):
+    """Keep provider callers' dict checks and give mutable consumers a normal deep copy."""
+
+    __setitem__ = __delitem__ = __ior__ = _reject_snapshot_write
+    clear = pop = popitem = setdefault = update = _reject_snapshot_write
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> dict[str, Any]:
+        return copy.deepcopy(dict(self), memo)
+
+
+class _SnapshotList(list[Any]):
+    """Protect the lists nested in the shared configuration."""
+
+    __setitem__ = __delitem__ = __iadd__ = __imul__ = _reject_snapshot_write
+    append = clear = extend = insert = pop = remove = reverse = sort = _reject_snapshot_write
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> list[Any]:
+        return copy.deepcopy(list(self), memo)
+
+
+def _freeze_snapshot(value: Any) -> Any:
+    """Protect the built snapshot once, without copying it on each hot-path read."""
+    if isinstance(value, dict):
+        return _SnapshotDict((key, _freeze_snapshot(item)) for key, item in value.items())
+    if isinstance(value, list):
+        return _SnapshotList(_freeze_snapshot(item) for item in value)
+    return value
+
+
 def _current_load_and_log_signature() -> tuple[Any, Any, tuple[tuple[str, str], ...]]:
     """Return a cache validation key covering builder, loader, and process env."""
     return (
@@ -5675,10 +5706,8 @@ def load_and_log_configs(
 ) -> dict[str, Any] | None:
     """Return the assembled configuration, cached as a shared snapshot.
 
-    The default (process-environment) view is built once and shared across
-    calls; the 2026-10 mutation audit found no caller writes into the returned
-    dict, so sharing is safe and avoids rebuilding the ~2000-line dict on every
-    chat call and provider fallback. ``refresh_config_cache()`` drops the
+    The process-environment view is built once and shared read-only. Use
+    copy.deepcopy() for mutable settings. refresh_config_cache() drops the
     snapshot and bumps a generation counter so in-flight builds cannot
     overwrite a newer invalidation. Snapshot validity is also keyed against
     ``(_build_and_log_configs, load_comprehensive_config, os.environ)`` so
@@ -5702,7 +5731,7 @@ def load_and_log_configs(
     post_sig = _current_load_and_log_signature()
     with _LOAD_AND_LOG_LOCK:
         if start_generation == _LOAD_AND_LOG_GENERATION:
-            _LOAD_AND_LOG_SNAPSHOT = built
+            _LOAD_AND_LOG_SNAPSHOT = _freeze_snapshot(built)
             _LOAD_AND_LOG_SIGNATURE = post_sig
             return _LOAD_AND_LOG_SNAPSHOT
     return built
@@ -5924,6 +5953,7 @@ def _invalidate_config_cache(*, clear_proxies: bool) -> None:
     global default_api_endpoint
     global _CONFIG_PARSER_CACHE, _LOAD_AND_LOG_SNAPSHOT, _LOAD_AND_LOG_SIGNATURE, _LOAD_AND_LOG_GENERATION
     with _LOAD_AND_LOG_LOCK:
+        _release_file_env_defaults()
         _CONFIG_PARSER_CACHE = None
         _LOAD_AND_LOG_SNAPSHOT = None
         _LOAD_AND_LOG_SIGNATURE = None
