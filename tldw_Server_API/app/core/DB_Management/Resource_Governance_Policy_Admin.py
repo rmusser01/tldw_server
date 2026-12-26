@@ -13,6 +13,33 @@ from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 __all__ = ["AuthNZPolicyAdmin", "PolicyVersionConflictError"]
 
 
+async def read_policy_revision(pool: DatabasePool) -> bytes:
+    """Return one digest of ordered row identities and revisions, excluding policy bodies.
+
+    A per-row version can change without changing either table maximum. Including
+    the IDs and update times also detects deletions and replacement rows.
+    """
+    async with pool.acquire() as conn:
+        if pool.pool is not None:
+            digest = await conn.fetchval(
+                """
+                SELECT sha256(convert_to(COALESCE(
+                    json_agg(json_build_array(id, version, updated_at) ORDER BY id)::text, '[]'
+                ), 'UTF8')) FROM rg_policies
+                """
+            )
+            return bytes(digest)
+        await conn.enable_sha256()
+        async with await conn.execute(
+            """
+            SELECT tldw_sha256(CAST(json_group_array(json_array(id, version, updated_at)) AS BLOB))
+            FROM (SELECT id, version, updated_at FROM rg_policies ORDER BY id)
+            """
+        ) as cursor:
+            row = await cursor.fetchone()
+            return bytes(row[0])
+
+
 class PolicyVersionConflictError(Exception):
     """
     Raised when an optimistic-concurrency check for an rg_policies row fails.

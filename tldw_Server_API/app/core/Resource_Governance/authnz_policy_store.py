@@ -1,24 +1,36 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import time
 from datetime import datetime, timezone
-from sqlite3 import Error as SQLiteError
+from sqlite3 import OperationalError
 from typing import Any
 
+from asyncpg import UndefinedTableError
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
+from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError as AuthNZDatabaseError
+from tldw_Server_API.app.core.DB_Management.Resource_Governance_Policy_Admin import read_policy_revision
+from tldw_Server_API.app.core.Resource_Governance.policy_loader import PolicyStoreNotInitialized
 
-_STORE_NONCRITICAL_EXCEPTIONS = (
-    ConnectionError,
-    OSError,
-    RuntimeError,
-    SQLiteError,
-    TimeoutError,
-    TypeError,
-    ValueError,
+try:
+    import asyncpg
+
+    _ASYNCPG_ERRORS: tuple[type[BaseException], ...] = (
+        asyncpg.PostgresError,
+        asyncpg.InterfaceError,
+    )
+except ImportError:
+    _ASYNCPG_ERRORS = ()
+
+_STORE_BACKEND_ERRORS: tuple[type[BaseException], ...] = (
+    sqlite3.Error,
+    AuthNZDatabaseError,
+    *_ASYNCPG_ERRORS,
 )
+
 _ROW_PARSE_EXCEPTIONS = (
     AttributeError,
     IndexError,
@@ -34,7 +46,7 @@ class AuthNZPolicyStore:
     Read-only PolicyStore backed by the AuthNZ database.
 
     Expects a table `rg_policies(id TEXT PRIMARY KEY, payload JSON/JSONB or TEXT, version INT, updated_at TIMESTAMP)`
-    as documented in the PRD. If the table is missing, returns an empty policy set.
+    as documented in the PRD. Failed reads propagate so reloads retain the last published snapshot.
     """
 
     def __init__(self, pool: DatabasePool | None = None):
@@ -46,22 +58,32 @@ class AuthNZPolicyStore:
         """
         self._pool: DatabasePool | None = pool
 
-    async def get_latest_policy(self) -> tuple[int, dict[str, Any], dict[str, Any], float] | tuple[int, dict[str, Any], dict[str, Any], dict[str, Any], float]:
+    async def get_policy_revision(self) -> bytes:
+        """Read the change token without transferring or decoding any policy payloads."""
+        pool = self._pool or await get_db_pool()
         try:
-            pool = self._pool or await get_db_pool()
-        except _STORE_NONCRITICAL_EXCEPTIONS as e:
-            logger.warning("AuthNZPolicyStore: failed to get DB pool: {}", e)
-            # Fallback to empty snapshot with current time
-            return 1, {}, {}, time.time()
+            return await read_policy_revision(pool)
+        except UndefinedTableError as exc:
+            raise PolicyStoreNotInitialized("Missing rg_policies") from exc
+        except OperationalError as exc:
+            if str(exc) == "no such table: rg_policies":
+                raise PolicyStoreNotInitialized("Missing rg_policies") from exc
+            raise RuntimeError(f"Policy store unavailable: {exc}") from exc
+        except _STORE_BACKEND_ERRORS as exc:
+            raise RuntimeError(f"Policy store unavailable: {exc}") from exc
 
+    async def get_latest_policy(
+        self,
+    ) -> (
+        tuple[int, dict[str, Any], dict[str, Any], float]
+        | tuple[int, dict[str, Any], dict[str, Any], dict[str, Any], float]
+    ):
+        """Read a complete snapshot. Only a successful query may report an empty store."""
+        pool = self._pool or await get_db_pool()
         try:
-            rows = await pool.fetchall(
-                "SELECT id, payload, version, updated_at FROM rg_policies ORDER BY updated_at DESC"
-            )
-        except _STORE_NONCRITICAL_EXCEPTIONS as e:
-            # Table may not exist yet; return empty
-            logger.debug("AuthNZPolicyStore: rg_policies fetch failed (likely missing table): {}", e)
-            return 1, {}, {}, time.time()
+            rows = await pool.fetchall("SELECT id, payload, version, updated_at FROM rg_policies ORDER BY updated_at DESC")
+        except _STORE_BACKEND_ERRORS as exc:
+            raise RuntimeError(f"Policy store unavailable: {exc}") from exc
 
         policies: dict[str, Any] = {}
         tenant: dict[str, Any] = {}

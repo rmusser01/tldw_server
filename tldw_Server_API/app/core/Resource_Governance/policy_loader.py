@@ -11,6 +11,14 @@ from typing import Any, Callable, Protocol, runtime_checkable
 import yaml
 from loguru import logger
 
+_PolicyData = tuple[int, dict[str, Any], dict[str, Any], float] | tuple[
+    int, dict[str, Any], dict[str, Any], dict[str, Any], float
+]
+
+
+class PolicyStoreNotInitialized(RuntimeError):
+    """The backing policy table has not been created yet."""
+
 
 @dataclass
 class PolicyReloadConfig:
@@ -56,15 +64,56 @@ class PolicyLoader:
         self._reload_task: asyncio.Task | None = None
         self._on_change: list[Callable[[PolicySnapshot], None]] = []
         self._store: PolicyStoreProtocol | None = store
+        self._store_revision: bytes | None = None
+        self._store_data: _PolicyData | None = None
+        self._overlay_stamp: tuple[int, int, int] | None = None
 
     def add_on_change(self, func: Callable[[PolicySnapshot], None]) -> None:
         self._on_change.append(func)
 
     async def load_once(self) -> PolicySnapshot:
-        """Load the policy file once and update the in‑memory snapshot."""
+        """Force a fresh read, serialized with background reloads."""
+        async with self._lock:
+            return await self._load(force=True)
+
+    async def _load(self, *, force: bool) -> PolicySnapshot:
+        """Read each changed source once and commit its change marker with the snapshot."""
         if self._store is not None:
-            # DB-backed: fetch latest policy snapshot
-            res = await self._store.get_latest_policy()
+            try:
+                stat = self._path.stat()
+            except FileNotFoundError:
+                stat = None
+            stamp = (stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size) if stat else None
+            revision_reader = getattr(self._store, "get_policy_revision", None)
+            try:
+                revision = await revision_reader() if revision_reader is not None else None
+            except PolicyStoreNotInitialized:
+                if self._snapshot is not None:
+                    raise
+                # On first boot only, keep file routes active until the store is seeded.
+                revision = None
+                res: _PolicyData = (1, {}, {}, 0.0)
+            else:
+                if (
+                    not force
+                    and revision is not None
+                    and revision == self._store_revision
+                    and self._store_data is not None
+                ):
+                    if stamp == self._overlay_stamp:
+                        return self.get_snapshot()
+                    res = self._store_data
+                else:
+                    # Reuse the poll result for stores with no revision support.
+                    res = await self._store.get_latest_policy()
+                    # A write between the two reads can pair the wrong revision with this data.
+                    # Keep the last good snapshot and retry, or leave a first load uncached.
+                    if revision_reader is not None and await revision_reader() != revision:
+                        if self._snapshot is not None:
+                            return self._snapshot
+                        revision = None
+                    if not force and revision is None and stamp == self._overlay_stamp and res == self._store_data:
+                        return self.get_snapshot()
             version = int(res[0])
             policies = dict(res[1] or {})
             tenant = dict(res[2] or {})
@@ -78,16 +127,15 @@ class PolicyLoader:
                 db_route_map = {}
                 updated_at = float(res[3]) if len(res) >= 4 else self._time_source()
             mtime = float(updated_at)
-            # Merge route_map from file and DB consistently (DB overrides file)
             file_route_map: dict[str, Any] = {}
-            try:
-                if self._path.exists():
-                    with self._path.open("r", encoding="utf-8") as f:
+            if stat is not None:
+                with self._path.open("r", encoding="utf-8") as f:
+                    try:
                         data = yaml.safe_load(f) or {}
-                    file_route_map = dict(data.get("route_map") or {})
-                    mtime = max(mtime, self._path.stat().st_mtime)
-            except Exception as e:
-                logger.debug("PolicyLoader: failed to read route_map from file: {}", e)
+                    except yaml.YAMLError as exc:
+                        raise ValueError(f"Invalid policy overlay YAML: {exc}") from exc
+                file_route_map = dict(data.get("route_map") or {})
+                mtime = max(mtime, stat.st_mtime)
 
             def _merge_route_map(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
                 out: dict[str, Any] = {}
@@ -114,7 +162,10 @@ class PolicyLoader:
                 raise FileNotFoundError(f"Policy file not found: {self._path}")
             mtime = self._path.stat().st_mtime
             with self._path.open("r", encoding="utf-8") as f:
-                data = yaml.safe_load(f) or {}
+                try:
+                    data = yaml.safe_load(f) or {}
+                except yaml.YAMLError as exc:
+                    raise ValueError(f"Invalid policy YAML: {exc}") from exc
             _consumed = {"version", "policies", "tenant", "route_map", "templates", "schema_version"}
             for key in sorted(set(data) - _consumed):
                 logger.warning("RG policy file key {!r} is ignored by the loader", key)
@@ -135,6 +186,10 @@ class PolicyLoader:
             mtime=mtime,
         )
 
+        if self._store is not None:
+            self._store_revision = revision
+            self._store_data = res
+            self._overlay_stamp = stamp
         self._snapshot = snap
         logger.info(
             "ResourceGovernor policy loaded: version={}, policies={}, path={}",
@@ -184,37 +239,14 @@ class PolicyLoader:
                 logger.warning("Policy reload tick failed: {}", e)
 
     async def _maybe_reload(self) -> None:
-        # Use a lock to avoid concurrent loads
         async with self._lock:
-            snap = self._snapshot
-            cur_version: int | None = None
             if self._store is not None:
                 try:
-                    _res = await self._store.get_latest_policy()
-                    # Back-compat: stores may return (version, policies, tenant, ts)
-                    if isinstance(_res, tuple) and len(_res) >= 4:
-                        if len(_res) == 4:
-                            _v, _p, _t, updated_at = _res
-                        else:
-                            _v, _p, _t, _rm, updated_at = _res[0], _res[1], _res[2], _res[3], _res[4]
-                        cur_version = int(_v)
-                        cur_mtime = float(updated_at)
-                    else:
-                        cur_mtime = time.time()
-                    # Also consider route_map file mtime
-                    try:
-                        if self._path.exists():
-                            cur_mtime = max(cur_mtime, self._path.stat().st_mtime)
-                    except Exception as path_stat_error:
-                        logger.debug("Policy loader failed to stat policy file mtime", exc_info=path_stat_error)
-                except Exception as e:  # noqa: BLE001
-                    logger.warning("Failed to poll policy store: {}", e)
-                    return
-            else:
-                cur_mtime = self._path.stat().st_mtime if self._path.exists() else 0
-            version_changed = cur_version is not None and snap is not None and cur_version != snap.version
-            if snap is None or version_changed or cur_mtime > snap.mtime:
-                await self.load_once()
+                    await self._load(force=False)
+                except Exception as exc:
+                    logger.warning("Resource policy reload failed, retaining prior snapshot: {}", type(exc).__name__)
+            elif self._snapshot is None or self._path.stat().st_mtime > self._snapshot.mtime:
+                await self._load(force=False)
 
     async def shutdown(self) -> None:
         task = self._reload_task
@@ -266,9 +298,9 @@ def default_policy_loader() -> PolicyLoader:
 
 @runtime_checkable
 class PolicyStoreProtocol(Protocol):
-    async def get_latest_policy(self) -> tuple[int, dict[str, Any], dict[str, Any], float]:
+    async def get_latest_policy(self) -> _PolicyData:
         """
-        Returns a tuple: (version, policies, tenant, updated_at_epoch_seconds)
+        Return version, policies, tenant, optional route map and update time.
         """
         ...
 
