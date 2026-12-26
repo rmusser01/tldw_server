@@ -8,6 +8,8 @@ from collections.abc import Callable
 from threading import Event
 from typing import Any
 
+from loguru import logger
+
 from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import (
     BoundedDaemonPool,
     DaemonCapacityError,
@@ -18,12 +20,19 @@ from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import (
 # model while native inference is still unwinding in the same process.
 _MODEL_POOL = BoundedDaemonPool(1)
 _POLL_SECONDS = 0.1
+_CANCEL_POLL_SECONDS = 0.25
 
 
 async def cancellation_requested(context: dict[str, Any]) -> bool:
     """The engine cancellation hook can perform a synchronous database read."""
     check = context.get("is_cancelled")
-    return callable(check) and bool(await asyncio.to_thread(check))
+    if not callable(check):
+        return False
+    try:
+        return bool(await asyncio.to_thread(check))
+    except Exception as exc:  # noqa: BLE001 - cancellation hook may raise arbitrary DB/driver errors (e.g. DatabaseError, PoolTimeout)
+        logger.warning("Workflow speech cancellation check failed ({})", type(exc).__name__)
+        return False
 
 
 async def run_inference(
@@ -69,8 +78,8 @@ async def run_inference(
         try:
             if callable(context.get("is_cancelled")):
                 while not worker.done():
-                    await asyncio.wait({worker}, timeout=_POLL_SECONDS)
-                    if await cancellation_requested(context):
+                    await asyncio.wait({worker}, timeout=_CANCEL_POLL_SECONDS)
+                    if not worker.done() and await cancellation_requested(context):
                         return {"__status__": "cancelled"}
             return await worker
         finally:
