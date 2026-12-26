@@ -1473,6 +1473,7 @@ shards:
       - tldw_Server_API/tests/sandbox/test_operator_*.py
       - tldw_Server_API/tests/sandbox/test_seatbelt_*.py
       - tldw_Server_API/tests/sandbox/test_vz_*.py
+      - tldw_Server_API/tests/sandbox/test_image_store_diagnostics.py
   platform-sandbox-state-store:
     paths:
       - tldw_Server_API/tests/sandbox/test_acp_*.py
