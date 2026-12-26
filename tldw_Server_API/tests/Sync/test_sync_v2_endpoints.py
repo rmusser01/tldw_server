@@ -3056,7 +3056,7 @@ def test_legacy_send_and_get_routes_return_replaced_gone(
 
 
 def test_resumable_blob_upload_endpoints_accept_raw_chunks_and_complete(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     service = _build_service(tmp_path, supports_attachments=True)
     client = _client_for_service(service)
@@ -3088,6 +3088,15 @@ def test_resumable_blob_upload_endpoints_accept_raw_chunks_and_complete(
     assert create_response.status_code == 200
     upload_id = create_response.json()["upload_id"]
 
+    status_reads: list[list[int]] = []
+    read_indexes = service.store.db._blob_chunk_indexes
+
+    def trace_indexes(*args, **kwargs):
+        indexes = read_indexes(*args, **kwargs)
+        status_reads.append(indexes)
+        return indexes
+
+    monkeypatch.setattr(service.store.db, "_blob_chunk_indexes", trace_indexes)
     first_response = client.put(
         f"/api/v1/sync/blob-uploads/{upload_id}/chunks/0",
         params={
@@ -3116,6 +3125,7 @@ def test_resumable_blob_upload_endpoints_accept_raw_chunks_and_complete(
         content=payload[6:],
         headers={"content-type": "application/octet-stream"},
     )
+    assert status_reads == [[0], [0, 1]]
     complete_response = client.post(
         f"/api/v1/sync/blob-uploads/{upload_id}/complete",
         params={"dataset_id": "dataset-1"},

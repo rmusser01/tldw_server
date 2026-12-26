@@ -12,8 +12,9 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, NamedTuple
 
 from loguru import logger
 
@@ -29,9 +30,14 @@ from tldw_Server_API.app.core.Sync_Contracts.blob_keys import (
     legacy_storage_key,
     namespace_storage_key,
 )
+from tldw_Server_API.app.core.Sync_Contracts.models import SYNC_BLOB_MAX_CHUNKS
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
 
 STREAM_CHUNK_SIZE = 64 * 1024
+
+
+class SyncBlobIntegrityError(SyncBlobStoreError):
+    """A committed blob no longer matches its verified content or identity."""
 
 
 class _MissingBlobDirectoryError(SyncBlobStoreError):
@@ -501,6 +507,21 @@ class LocalSyncBlobStore:
                 if remaining is not None:
                     remaining -= len(chunk)
 
+    def manifest_chunk_hashes(
+        self, storage_key: str, *, payload_hash: str, expected_size: int, chunk_size: int
+    ) -> Iterator[str]:
+        """Reuse verified hashes only while the committed file and layout are unchanged."""
+        path = self.resolve_storage_key(storage_key)
+        identity = _blob_identity(path.stat())
+        if identity.size != expected_size or chunk_size < 1 or expected_size > chunk_size * SYNC_BLOB_MAX_CHUNKS:
+            raise SyncBlobIntegrityError("Sync blob layout is invalid")
+        digests = _verified_chunk_digests(path, identity, payload_hash, chunk_size)
+        digest_size = hashlib.sha256().digest_size
+        for start in range(0, len(digests), digest_size):
+            yield "sha256:" + digests[start : start + digest_size].hex()
+        if _blob_identity(path.stat()) != identity:
+            raise SyncBlobIntegrityError("Sync blob changed during verification")
+
     def blob_size(self, storage_key: str) -> int:
         """Return the size of a committed blob after path-containment checks."""
 
@@ -527,6 +548,47 @@ class LocalSyncBlobStore:
             error_factory=lambda _exc: SyncBlobStoreError("storage_key escapes blob store root"),
         )
         return Path(target)
+
+
+class _BlobIdentity(NamedTuple):
+    """Cache key for one committed file revision."""
+
+    device: int
+    inode: int
+    size: int
+    modified_ns: int
+    changed_ns: int
+
+
+def _blob_identity(info: os.stat_result) -> _BlobIdentity:
+    """Identify replacements and in-place changes without using access time."""
+    if not stat.S_ISREG(info.st_mode):
+        raise SyncBlobStoreError("Sync blob must be a regular file")
+    return _BlobIdentity(info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+@lru_cache(maxsize=16)
+def _verified_chunk_digests(
+    path: Path, identity: _BlobIdentity, payload_hash: str, chunk_size: int
+) -> bytes:
+    """Keep 16 layouts of up to 65,536 packed SHA-256 digests each (32 MiB per process)."""
+    hasher = hashlib.sha256()
+    digests = bytearray()
+    with _open_regular_file_no_follow(path, error_message="Sync blob could not be opened") as handle:
+        if _blob_identity(os.fstat(handle.fileno())) != identity:
+            raise SyncBlobIntegrityError("Sync blob changed before verification")
+        remaining = identity.size
+        while remaining:
+            size = min(chunk_size, remaining)
+            chunk = handle.read(size)
+            if len(chunk) != size:
+                raise SyncBlobIntegrityError("Sync blob was truncated during verification")
+            hasher.update(chunk)
+            digests.extend(hashlib.sha256(chunk).digest())
+            remaining -= size
+        if _blob_identity(os.fstat(handle.fileno())) != identity or "sha256:" + hasher.hexdigest() != payload_hash:
+            raise SyncBlobIntegrityError("Sync blob storage integrity check failed")
+    return bytes(digests)
 
 
 def _sha256(payload: bytes) -> str:
