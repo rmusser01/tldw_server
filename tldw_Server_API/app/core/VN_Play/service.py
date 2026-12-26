@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
 
 from loguru import logger
 
+from tldw_Server_API.app.core.config_sections.vn import VN_MODEL_LEASE_SECONDS, runtime_model_timeout_seconds
 from tldw_Server_API.app.core.DB_Management.VNPlay_DB import SessionActionLockLost, VNPlayRepository
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.DB_Management.VNPolicy_DB import VNProfileSnapshotRepository
@@ -112,6 +115,7 @@ from tldw_Server_API.app.core.VN_Play.adapters import (
     ScriptedVNGenerationAdapter,
     VNGenerationAdapterError,
     VNGenerationCallRequest,
+    VNPlayModelError,
 )
 from tldw_Server_API.app.core.VN_Play.generated_outputs import (
     VNGenerationOutputParseError,
@@ -121,8 +125,6 @@ from tldw_Server_API.app.core.VN_Policy.service import evaluate_character_safety
 from tldw_Server_API.app.core.VN_Play.models import SceneState, TurnResult
 from tldw_Server_API.app.core.VN_Play.parser import VNPlayParseError, coerce_turn_result
 from tldw_Server_API.app.core.VN_Play.state import derive_scene_state
-
-TURN_LOCK_LEASE_SECONDS = 300
 from tldw_Server_API.app.core.VN_Scripts.service import _character_safety_status
 
 _CONFLICT_REPLAY_ERROR_CODES = {
@@ -132,6 +134,17 @@ _CONFLICT_REPLAY_ERROR_CODES = {
     ERROR_TURN_IN_PROGRESS,
     ERROR_TURN_LOCK_ABANDONED,
 }
+
+
+@asynccontextmanager
+async def _model_deadline(seconds: int) -> AsyncIterator[None]:
+    """Reject late results even if the adapter suppresses cancellation."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + seconds
+    async with asyncio.timeout_at(deadline) as timeout:
+        yield
+    if timeout.expired() or loop.time() >= deadline:
+        raise TimeoutError
 
 
 class VNPlayTurnAdapter(Protocol):
@@ -221,6 +234,7 @@ class VNPlayTurnContext:
     scene_state: SceneState
     recent_events: list[dict[str, Any]]
     turn_request_id: int
+    model_timeout_seconds: int = field(default_factory=runtime_model_timeout_seconds)
 
 
 @dataclass(frozen=True, slots=True)
@@ -668,7 +682,7 @@ class VNPlayService:
         )
 
         try:
-            result = coerce_turn_result(await self.adapter.generate_turn(context))
+            result = await self._call_turn_model(context)
         except VNPlayParseError as exc:
             self._mark_turn_failed(
                 session_id=session_id,
@@ -782,7 +796,7 @@ class VNPlayService:
         )
 
         try:
-            result = coerce_turn_result(await self.adapter.generate_turn(context))
+            result = await self._call_turn_model(context)
         except VNPlayParseError as exc:
             self._mark_turn_failed(
                 session_id=session_id,
@@ -821,6 +835,15 @@ class VNPlayService:
             result=result,
             next_scene_version=client_scene_version + 1,
         )
+
+    async def _call_turn_model(self, context: VNPlayTurnContext) -> TurnResult:
+        """Keep submission and retry on the same budget and failure path."""
+        try:
+            async with _model_deadline(context.model_timeout_seconds):
+                response = await self.adapter.generate_turn(context)
+        except TimeoutError as exc:
+            raise VNPlayModelError("model_timeout") from exc
+        return coerce_turn_result(response)
 
     def list_events(self, session_id: int) -> list[dict[str, Any]]:
         return self.list_events_with_metadata(session_id)["events"]
@@ -2433,7 +2456,7 @@ class VNPlayService:
         opcode_snapshot: Mapping[str, Any] | None = None,
         prompt_fingerprint: str | None = None,
         existing_generation_request_id: int | None = None,
-        provider_lease_seconds: int = 300,
+        provider_lease_seconds: int = VN_MODEL_LEASE_SECONDS,
     ) -> dict[str, Any]:
         """Run one recoverable scripted generation provider call."""
         if not idempotency_key:
@@ -2598,14 +2621,17 @@ class VNPlayService:
         }
         generation_failure_recorded = False
         try:
-            provider_result = await self.generation_adapter.generate(
-                VNGenerationCallRequest(
-                    profile_snapshot=profile_snapshot,
-                    messages=messages,
-                    output_schema=output_schema,
-                    usage_context=usage_context,
-                )
+            call = VNGenerationCallRequest(
+                profile_snapshot=profile_snapshot,
+                messages=messages,
+                output_schema=output_schema,
+                usage_context=usage_context,
             )
+            try:
+                async with _model_deadline(call.model_timeout_seconds):
+                    provider_result = await self.generation_adapter.generate(call)
+            except TimeoutError as exc:
+                raise VNGenerationAdapterError("model_timeout") from exc
             parsed = parse_vn_generation_output(
                 provider_result.raw_content,
                 output_schema=output_schema,
@@ -4144,7 +4170,7 @@ class VNPlayService:
                 turn_request_id=int(request["id"]),
                 expected_scene_version=client_scene_version,
                 lease_owner="vn-play-turn",
-                locked_until=_utc_now_plus_iso(TURN_LOCK_LEASE_SECONDS),
+                locked_until=_utc_now_plus_iso(VN_MODEL_LEASE_SECONDS),
             ):
                 return request, True
 

@@ -31,6 +31,7 @@ from tldw_Server_API.app.core.DB_Management.VNPlay_DB import VNPlayRepository
 from tldw_Server_API.app.core.DB_Management.VNPolicy_DB import VNProfileSnapshotRepository
 from tldw_Server_API.app.core.DB_Management.VNScripts_DB import VNScriptsRepository
 from tldw_Server_API.app.core.VN_Assets.service import VNAssetPackService
+from tldw_Server_API.app.core.VN_Play import adapters as vn_play_adapters
 from tldw_Server_API.app.core.VN_Play.adapters import (
     VNGenerationCallRequest,
     VNGenerationCallResult,
@@ -468,6 +469,142 @@ def _create_story_session_with_completed_branch(
     assert turn_response.status_code == 200
     branch_id = int(turn_response.json()["current_scene"]["active_branch_node_id"])
     return story_session_id, branch_id
+
+
+@pytest.mark.parametrize("late_result", [False, True])
+def test_turn_and_retry_deadlines_release_lock_and_allow_fast_retry(
+    late_result: bool,
+    client: TestClient,
+    chacha_db: CharactersRAGDB,
+    session_id: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("VN_RUNTIME_MODEL_TIMEOUT_SECONDS", "1")
+    timeouts: list[int | None] = []
+    cancellations = 0
+
+    async def chat(**kwargs: Any) -> dict[str, Any]:
+        nonlocal cancellations
+        timeouts.append(kwargs.get("timeout"))
+        if len(timeouts) <= 2:
+            try:
+                await asyncio.sleep(3)
+            except asyncio.CancelledError:
+                cancellations += 1
+                if not late_result:
+                    raise
+        return {"choices": [{"message": {"content": '{"narration":"Back in the library."}'}}]}
+
+    monkeypatch.setattr(vn_play_adapters, "perform_chat_api_call_async", chat)
+    service = VNPlayService(
+        repo=VNPlayRepository.initialized(chacha_db),
+        owner_user_id=42,
+        adapter=vn_play_adapters.ChatVNPlayTurnAdapter(provider="fake", model="story"),
+    )
+    client.app.dependency_overrides[vn_play_service_dependency] = lambda: service
+    base = f"/api/v1/vn-play/sessions/{session_id}"
+    for path, payload in (("turn", {"input_text": "Read"}), ("retry-last-turn", {})):
+        response = client.post(
+            f"{base}/{path}",
+            json={"client_scene_version": 0, "idempotency_key": path, **payload},
+        )
+        assert response.status_code == 502
+        assert response.json()["detail"]["code"] == "model_failed"
+        assert response.json()["detail"]["retryable"] is True
+        request = service.repo.get_turn_request_by_key(session_id=session_id, owner_user_id=42, idempotency_key=path)
+        assert request is not None and request["status"] == "model_failed"
+        assert request["error"]["message"] == "model_timeout"
+        assert service.get_session(session_id).active_turn_request_id is None
+
+    assert cancellations == 2
+    response = client.post(
+        f"{base}/retry-last-turn",
+        json={"client_scene_version": 0, "idempotency_key": "fast-retry"},
+    )
+    assert response.status_code == 200
+    assert response.json()["scene_version"] == 1
+    assert timeouts == [1, 1, 1]
+
+
+@pytest.mark.parametrize("late_result", [False, True])
+def test_scripted_deadline_finalizes_attempt_without_advancing(
+    late_result: bool, chacha_db: CharactersRAGDB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("VN_RUNTIME_MODEL_TIMEOUT_SECONDS", "1")
+    cancelled = False
+    timeouts: list[int | None] = []
+
+    async def chat(**kwargs: Any) -> dict[str, Any]:
+        nonlocal cancelled
+        timeouts.append(kwargs.get("timeout"))
+        try:
+            await asyncio.sleep(3)
+        except asyncio.CancelledError:
+            cancelled = True
+            if not late_result:
+                raise
+        content = '{"schema":"narrative_dialogue","narrative":[{"text":"Too late."}]}'
+        return {"choices": [{"message": {"content": content}}]}
+
+    monkeypatch.setattr(vn_play_adapters, "perform_chat_api_call_async", chat)
+    client, service, session_id, _ = _scripted_generation_api_client(
+        chacha_db,
+        program={
+            "schema_version": "vn_script_program.v1",
+            "entry_label": "start",
+            "primary_asset_pack_id": 10,
+            "variables": {},
+            "labels": {"start": [{"op": "generate", "id": "beat", "prompt": "Write"}]},
+        },
+    )
+    service.generation_adapter = vn_play_adapters.ScriptedVNGenerationAdapter()
+    response = client.post(
+        f"/api/v1/vn-play/sessions/{session_id}/script/advance",
+        json={"client_scene_version": 0, "idempotency_key": "slow-generation"},
+    )
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "model_timeout"
+    assert cancelled
+    assert timeouts == [1]
+    assert service.get_session(session_id).scene_version == 0
+    generation = service.repo.get_generation_by_point(
+        session_id=session_id, owner_user_id=42, generation_point_key="start:0:beat"
+    )
+    assert generation is not None
+    request = service.repo.get_generation_request(int(generation["latest_request_id"]), owner_user_id=42)
+    assert request is not None and request["status"] == "failed"
+    assert request["provider_call_completed_at"]
+    action = service.repo.get_generation_action(int(request["execute_action_id"]), owner_user_id=42)
+    assert action is not None and action["status"] == "failed"
+    revisions = service.repo.list_generation_revisions(
+        session_id=session_id, owner_user_id=42, generation_id=int(generation["id"])
+    )
+    assert [(r["status"], r["public_error_code"]) for r in revisions] == [("failed", "model_timeout")]
+
+
+@pytest.mark.asyncio
+async def test_caller_cancellation_is_not_a_model_deadline(
+    chacha_db: CharactersRAGDB, session_id: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = asyncio.Event()
+
+    async def chat(**kwargs: Any) -> None:
+        started.set()
+        await asyncio.sleep(3)
+
+    monkeypatch.setattr(vn_play_adapters, "perform_chat_api_call_async", chat)
+    service = VNPlayService(
+        repo=VNPlayRepository.initialized(chacha_db),
+        owner_user_id=42,
+        adapter=vn_play_adapters.ChatVNPlayTurnAdapter(provider="fake", model="story"),
+    )
+    turn = asyncio.create_task(
+        service.submit_turn(session_id, input_text="Read", client_scene_version=0, idempotency_key="cancel")
+    )
+    await asyncio.wait_for(started.wait(), timeout=2)
+    turn.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await turn
 
 
 def test_turn_request_requires_exactly_one_input_field() -> None:
