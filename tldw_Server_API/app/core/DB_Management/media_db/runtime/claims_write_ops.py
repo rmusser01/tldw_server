@@ -268,6 +268,8 @@ def soft_delete_claims_for_media(self, media_id: int) -> int:
     """Soft-delete all claims for a given media_id."""
     try:
         with self.transaction() as conn:
+            # Overlapping replacements must wait here, or neither would delete the other's claims.
+            claim_vector_work.lock_media(self, conn, int(media_id))
             current_time = self._get_current_utc_timestamp_str()
             update_sql = (
                 "UPDATE Claims "

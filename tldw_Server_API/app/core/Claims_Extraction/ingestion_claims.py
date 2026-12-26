@@ -577,7 +577,7 @@ def store_claims(
     """
     Store extracted claims into Claims table via MediaDatabase.upsert_claims.
     With replace, the media item's old claims are deleted in the same
-    transaction as the save, so any failure leaves them active.
+    transaction as the save. A failed replacement raises and leaves them active.
     Resolve each row's extractor before review assignment. The dispatcher
     reports successful named providers as "llm" and fallbacks by actual mode.
     Legacy rows without a mode retain the caller's extractor. Chunk digests
@@ -714,5 +714,7 @@ def store_claims(
         return inserted
     except _CLAIMS_STORE_EXCEPTIONS as e:  # pragma: no cover
         logger.error(f"Failed while storing claims for media_id={media_id}: {type(e).__name__}")
+        if replace and not inserted:
+            raise
         # Still 0 unless the save succeeded; a later failure must not report the claims as lost.
         return inserted

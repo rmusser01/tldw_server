@@ -304,7 +304,7 @@ async def persist_claims_if_applicable(
             initialize=False,
             suppress_close_exceptions=_CLAIMS_DB_EXCEPTIONS,
         ) as db:
-            inserted = store_claims(
+            return store_claims(
                 db,
                 media_id=int(media_id),
                 chunk_texts_by_index=claims_context.get("chunk_text_map", {}),
@@ -313,9 +313,6 @@ async def persist_claims_if_applicable(
                 extractor_version="v1",
                 replace=True,
             )
-            if claims and not inserted:
-                raise RuntimeError("Claims could not be saved.")
-            return inserted
 
     try:
         # Carry the request's database scope: PostgreSQL refuses claims from an unknown user.
