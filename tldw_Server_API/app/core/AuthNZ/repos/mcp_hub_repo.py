@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from itertools import batched
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import parse_qs, urlsplit
@@ -42,6 +43,20 @@ _VALID_CREDENTIAL_SLOT_PRIVILEGE_CLASSES = {"read", "write", "admin"}
 _VALID_CREDENTIAL_BINDING_TARGET_TYPES = {"profile", "assignment"}
 _VALID_CREDENTIAL_BINDING_MODES = {"grant", "disable"}
 _MANAGED_SECRET_REF_PREFIX = "".join(("managed_", "secret_", "ref", ":"))
+# Leave room for scope types and the three targets under SQLite's 999-variable limit.
+_ASSIGNMENT_SCOPE_BATCH_SIZE = 900
+_POLICY_ASSIGNMENT_SELECT = """
+    SELECT a.id, a.target_type, a.target_id, a.owner_scope_type, a.owner_scope_id, a.profile_id,
+           a.path_scope_object_id, a.workspace_source_mode, a.workspace_set_object_id,
+           a.inline_policy_document_json, a.approval_policy_id, a.is_active, a.is_immutable,
+           a.created_by, a.updated_by, a.created_at, a.updated_at,
+           o.id AS override_id,
+           CASE WHEN o.id IS NULL THEN 0 ELSE 1 END AS has_override,
+           COALESCE(o.is_active, FALSE) AS override_active,
+           o.updated_at AS override_updated_at
+    FROM mcp_policy_assignments AS a
+    LEFT JOIN mcp_policy_overrides AS o ON o.assignment_id = a.id
+"""
 _UNSET = object()
 _WORKSPACE_PROFILE_EPOCH = re.compile(r"[0-9a-f]{32}")
 _WORKSPACE_HUB_READ_TIMEOUT_SECONDS = 5
@@ -2956,19 +2971,7 @@ class McpHubRepo:
         return await self.get_policy_assignment(inserted_id, conn=conn) or {}
 
     async def get_policy_assignment(self, assignment_id: int, *, conn: Any | None = None) -> dict[str, Any] | None:
-        query = """
-            SELECT a.id, a.target_type, a.target_id, a.owner_scope_type, a.owner_scope_id, a.profile_id,
-                   a.path_scope_object_id, a.workspace_source_mode, a.workspace_set_object_id,
-                   a.inline_policy_document_json, a.approval_policy_id, a.is_active, a.is_immutable,
-                   a.created_by, a.updated_by, a.created_at, a.updated_at,
-                   o.id AS override_id,
-                   CASE WHEN o.id IS NULL THEN 0 ELSE 1 END AS has_override,
-                   COALESCE(o.is_active, FALSE) AS override_active,
-                   o.updated_at AS override_updated_at
-            FROM mcp_policy_assignments AS a
-            LEFT JOIN mcp_policy_overrides AS o ON o.assignment_id = a.id
-            WHERE a.id = ?
-            """
+        query = _POLICY_ASSIGNMENT_SELECT + " WHERE a.id = ?"
         row = (
             await self.db_pool.fetchone(query, (int(assignment_id),))
             if conn is None
@@ -2997,17 +3000,8 @@ class McpHubRepo:
         )
         normalized_target_id = str(target_id).strip() if target_id is not None else None
         rows = await self.db_pool.fetchall(
-            """
-            SELECT a.id, a.target_type, a.target_id, a.owner_scope_type, a.owner_scope_id, a.profile_id,
-                   a.path_scope_object_id, a.workspace_source_mode, a.workspace_set_object_id,
-                   a.inline_policy_document_json, a.approval_policy_id, a.is_active, a.is_immutable,
-                   a.created_by, a.updated_by, a.created_at, a.updated_at,
-                   o.id AS override_id,
-                   CASE WHEN o.id IS NULL THEN 0 ELSE 1 END AS has_override,
-                   COALESCE(o.is_active, FALSE) AS override_active,
-                   o.updated_at AS override_updated_at
-            FROM mcp_policy_assignments AS a
-            LEFT JOIN mcp_policy_overrides AS o ON o.assignment_id = a.id
+            _POLICY_ASSIGNMENT_SELECT
+            + """
             WHERE (CAST(? AS TEXT) IS NULL OR a.owner_scope_type = ?)
               AND (CAST(? AS INTEGER) IS NULL OR a.owner_scope_id = ?)
               AND (CAST(? AS TEXT) IS NULL OR a.target_type = ?)
@@ -3029,6 +3023,58 @@ class McpHubRepo:
             self._normalize_policy_assignment_row(self._row_to_dict(row)) or {}
             for row in rows
         ]
+
+    async def list_applicable_policy_assignments(
+        self,
+        *,
+        owner_scopes: list[tuple[str, int | None]],
+        targets: list[tuple[str, str | None]],
+    ) -> list[dict[str, Any]]:
+        """Read active runtime assignments. The resolver orders the combined batches."""
+        if not targets:
+            return []
+
+        # The resolver supplies at most one target of each type. As in the management
+        # list, a missing default ID or global owner ID leaves that ID unconstrained.
+        target_filters = []
+        target_params: list[str | None] = []
+        for target_type, target_id in targets:
+            if target_type == "default" and target_id is None:
+                target_filters.append("a.target_type = 'default'")
+            else:
+                target_filters.append("(a.target_type = ? AND a.target_id = ?)")
+                target_params.extend((target_type, target_id))
+
+        target_clause = " OR ".join(target_filters)
+        assignments = []
+        for batch in batched(dict.fromkeys(owner_scopes), _ASSIGNMENT_SCOPE_BATCH_SIZE):
+            scope_filters = []
+            ids_by_type: dict[str, list[int]] = {}
+            for scope_type, scope_id in batch:
+                if scope_type == "global" and scope_id is None:
+                    scope_filters.append("a.owner_scope_type = 'global'")
+                elif scope_id is not None:
+                    ids_by_type.setdefault(scope_type, []).append(scope_id)
+
+            params: list[str | int | None] = [*target_params]
+            for scope_type, ids in ids_by_type.items():
+                placeholders = ", ".join("?" for _ in ids)
+                scope_filters.append(f"(a.owner_scope_type = ? AND a.owner_scope_id IN ({placeholders}))")
+                params.extend((scope_type, *ids))
+            if not scope_filters:
+                continue
+            scope_clause = " OR ".join(scope_filters)
+            # Compare against FALSE instead of testing truthiness. SQLite coerces
+            # text like "yes" to zero in a boolean expression. Let _to_bool decide.
+            rows = await self.db_pool.fetchall(
+                _POLICY_ASSIGNMENT_SELECT + f" WHERE a.is_active <> FALSE AND ({target_clause}) AND ({scope_clause})",
+                tuple(params),
+            )
+            for row in rows:
+                assignment = self._normalize_policy_assignment_row(self._row_to_dict(row))
+                if assignment and assignment["is_active"]:
+                    assignments.append(assignment)
+        return assignments
 
     async def update_policy_assignment(
         self,
