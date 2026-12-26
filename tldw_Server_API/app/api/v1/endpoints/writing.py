@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import hashlib
 import json
@@ -351,8 +352,36 @@ def _tokenizer_decode(tokenizer: Any, token_ids: list[int]) -> str:
     return decoded
 
 
-def _tokenizer_decode_single(tokenizer: Any, token_id: int) -> str:
-    return _tokenizer_decode(tokenizer, [int(token_id)])
+_REMOTE_PIECE_LIMIT = 32
+_PIECE_TIMEOUT_SECONDS = 2.0
+_PIECE_WARNING = "Token strings omitted because the remote decoding budget was exceeded"
+
+
+async def _token_pieces(tokenizer: Any, ids: list[int], *, remote: bool) -> list[str] | None:
+    """Decode each distinct ID once, limiting only the remote fallback path."""
+    unique = list(dict.fromkeys(ids))
+    if remote:
+        batch = getattr(tokenizer, "decode_batch", None)
+        if not callable(batch) and len(unique) > _REMOTE_PIECE_LIMIT:
+            return None
+        try:
+            async with asyncio.timeout(_PIECE_TIMEOUT_SECONDS):
+                if callable(batch):
+                    decoded = await asyncio.to_thread(batch, [[key] for key in unique])
+                    if (
+                        not isinstance(decoded, list)
+                        or len(decoded) != len(unique)
+                        or not all(isinstance(piece, str) for piece in decoded)
+                    ):
+                        raise TokenizerUnavailable("Tokenizer returned invalid token pieces")
+                    pieces = dict(zip(unique, decoded, strict=True))
+                else:
+                    pieces = {key: await asyncio.to_thread(_tokenizer_decode, tokenizer, [key]) for key in unique}
+        except TimeoutError:
+            return None
+    else:
+        pieces = await asyncio.to_thread(lambda: {key: _tokenizer_decode(tokenizer, [key]) for key in unique})
+    return [pieces[key] for key in ids]
 
 
 def _tokenizer_count(tokenizer: Any, text: str) -> int:
@@ -559,6 +588,52 @@ def _tokenizer_support(provider: str, model: str) -> WritingTokenizerSupport:
             strict_mode_effective=_strict_token_counting_enabled(),
             error=TOKENIZER_UNAVAILABLE_DETAIL,
         )
+
+
+_SUPPORT_TIMEOUT_SECONDS = 2.0
+
+
+def _inventory_tokenizers(provider: dict[str, Any]) -> dict[str, WritingTokenizerSupport]:
+    """Read both provider listing shapes without probing inventory-skipped models."""
+    entries = dict(provider.get("tokenizers") or {})
+    for info in provider.get("models_info") or []:
+        if not isinstance(info, dict) or "tokenizer_available" not in info:
+            continue
+        name = _coerce_model_name(info)
+        if name and name not in entries:
+            entries[name] = {
+                "available": info["tokenizer_available"],
+                "tokenizer": info.get("tokenizer"),
+                "kind": info.get("tokenizer_kind"),
+                "source": info.get("tokenizer_source"),
+                "detokenize": info.get("detokenize_available", False),
+                "count_accuracy": info.get("count_accuracy", "unavailable"),
+                "strict_mode_effective": info.get("strict_mode_effective", False),
+                "error": info.get("tokenization_error"),
+            }
+    result = {}
+    for name, entry in entries.items():
+        support = WritingTokenizerSupport.model_validate(entry)
+        # Only inventory policy messages are public, never raw resolver errors.
+        if support.error and not support.error.startswith("Tokenizer probe skipped"):
+            support = support.model_copy(update={"error": TOKENIZER_UNAVAILABLE_DETAIL})
+        result[name] = support
+    return result
+
+
+async def _bounded_tokenizer_support(provider: str, model: str, deadline: float) -> WritingTokenizerSupport:
+    """Share one deadline across missing probes, including legacy raw-model listings."""
+    if asyncio.get_running_loop().time() < deadline:
+        try:
+            async with asyncio.timeout_at(deadline):
+                return await asyncio.to_thread(_tokenizer_support, provider, model)
+        except TimeoutError:
+            pass
+    return WritingTokenizerSupport(
+        available=False,
+        strict_mode_effective=_strict_token_counting_enabled(),
+        error=TOKENIZER_UNAVAILABLE_DETAIL,
+    )
 
 
 WORDCLOUD_ALGO_VERSION = 1
@@ -881,6 +956,17 @@ async def get_writing_capabilities(
         ),
     )
 
+    deadline: float | None = None
+
+    def _probe_deadline() -> float:
+        nonlocal deadline
+        if deadline is None:
+            deadline = asyncio.get_running_loop().time() + _SUPPORT_TIMEOUT_SECONDS
+        return deadline
+
+    requested_support = None
+    provider_key = _normalize_provider_for_tokenizer((provider or "").strip())
+    model_name_requested = (model or "").strip()
     providers_payload: list[WritingProviderCapabilities] | None = None
     default_provider = None
     runtime_ctx = _runtime_context()
@@ -898,12 +984,16 @@ async def get_writing_capabilities(
                     models.append(model_name)
             capabilities = provider_info.get("capabilities") or {}
             supported_fields = sorted(get_allowed_fields(name))
-            tokenizers = None
-            if models:
-                tokenizers = {model: _tokenizer_support(name, model) for model in models}
+            inventory = _inventory_tokenizers(provider_info)
+            tokenizers = {key: inventory[key] for key in models if key in inventory}
+            if "tokenizers" not in provider_info and "models_info" not in provider_info:
+                # Older provider listings only have raw model names.
+                for key in models:
+                    tokenizers[key] = await _bounded_tokenizer_support(name, key, _probe_deadline())
+            if _normalize_provider_for_tokenizer(name) == provider_key:
+                requested_support = tokenizers.get(model_name_requested)
             model_extra_body_compat = {
-                model_name: _safe_model_extra_body_compat(name, model_name, runtime_ctx)
-                for model_name in models
+                model_name: _safe_model_extra_body_compat(name, model_name, runtime_ctx) for model_name in models
             }
             providers_payload.append(
                 WritingProviderCapabilities(
@@ -912,7 +1002,7 @@ async def get_writing_capabilities(
                     capabilities=capabilities,
                     supported_fields=supported_fields,
                     features=_provider_features(name),
-                    tokenizers=tokenizers,
+                    tokenizers=tokenizers or None,
                     extra_body_compat=_safe_provider_extra_body_compat(name, runtime_ctx),
                     model_extra_body_compat=model_extra_body_compat or None,
                 )
@@ -924,29 +1014,12 @@ async def get_writing_capabilities(
         model_name = (model or "").strip() or None
         supported_fields = sorted(get_allowed_fields(provider_name)) if provider_name else []
         features = _provider_features(provider_name) if provider_name else {}
-        tokenizer_available = False
-        tokenizer_name = None
-        tokenizer_kind = None
-        tokenizer_source = None
-        detokenize_available = False
-        count_accuracy = "unavailable"
-        strict_mode_effective = _strict_token_counting_enabled()
-        tokenization_error = None
+        support = WritingTokenizerSupport(available=False, strict_mode_effective=_strict_token_counting_enabled())
         extra_body_compat = None
         if provider_name and model_name:
-            try:
-                (
-                    _encoding,
-                    tokenizer_name,
-                    tokenizer_kind,
-                    tokenizer_source,
-                    detokenize_available,
-                    count_accuracy,
-                    strict_mode_effective,
-                ) = _resolve_tokenizer_details(provider_name, model_name)
-                tokenizer_available = True
-            except TokenizerUnavailable:
-                tokenization_error = TOKENIZER_UNAVAILABLE_DETAIL
+            support = requested_support or await _bounded_tokenizer_support(
+                provider_name, model_name, _probe_deadline()
+            )
             extra_body_compat = _safe_model_extra_body_compat(provider_name, model_name, runtime_ctx)
         elif provider_name:
             extra_body_compat = _safe_provider_extra_body_compat(provider_name, runtime_ctx)
@@ -955,14 +1028,14 @@ async def get_writing_capabilities(
             model=model_name,
             supported_fields=supported_fields,
             features=features,
-            tokenizer_available=tokenizer_available,
-            tokenizer=tokenizer_name,
-            tokenizer_kind=tokenizer_kind,
-            tokenizer_source=tokenizer_source,
-            detokenize_available=detokenize_available,
-            count_accuracy=count_accuracy,
-            strict_mode_effective=strict_mode_effective,
-            tokenization_error=tokenization_error,
+            tokenizer_available=support.available,
+            tokenizer=support.tokenizer,
+            tokenizer_kind=support.kind,
+            tokenizer_source=support.source,
+            detokenize_available=support.detokenize,
+            count_accuracy=support.count_accuracy,
+            strict_mode_effective=support.strict_mode_effective,
+            tokenization_error=support.error,
             extra_body_compat=extra_body_compat,
         )
 
@@ -1715,7 +1788,7 @@ async def tokenize_writing_text(
             detokenize_available,
             count_accuracy,
             strict_mode_effective,
-        ) = _resolve_tokenizer_details(payload.provider, payload.model)
+        ) = await asyncio.to_thread(_resolve_tokenizer_details, payload.provider, payload.model)
     except TokenizerUnavailable as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     if strict_mode_effective and count_accuracy != "exact":
@@ -1723,18 +1796,22 @@ async def tokenize_writing_text(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Exact tokenizer unavailable for provider/model",
         )
+    token_strings = None
     try:
-        token_ids = _tokenizer_encode(encoding, payload.text)
+        encode_with_pieces = getattr(encoding, "encode_with_pieces", None)
+        if include_strings and callable(encode_with_pieces):
+            token_ids, token_strings = await asyncio.to_thread(encode_with_pieces, payload.text)
+        else:
+            token_ids = await asyncio.to_thread(_tokenizer_encode, encoding, payload.text)
+        if include_strings and token_strings is None:
+            token_strings = await _token_pieces(
+                encoding,
+                token_ids,
+                remote=tokenizer_kind == "provider-native"
+                and _normalize_provider_for_tokenizer(payload.provider) != "mlx",
+            )
     except TokenizerUnavailable as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
-    token_strings = None
-    if include_strings:
-        try:
-            token_strings = [
-                _tokenizer_decode_single(encoding, token_id) for token_id in token_ids
-            ]
-        except TokenizerUnavailable as exc:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     meta = WritingTokenizeMeta(
         provider=payload.provider,
         model=payload.model,
@@ -1746,7 +1823,7 @@ async def tokenize_writing_text(
         strict_mode_effective=strict_mode_effective,
         input_chars=len(payload.text),
         token_count=len(token_ids),
-        warnings=[],
+        warnings=[_PIECE_WARNING] if include_strings and token_strings is None else [],
     )
     return WritingTokenizeResponse(ids=token_ids, strings=token_strings, meta=meta)
 
@@ -1775,7 +1852,7 @@ async def detokenize_writing_tokens(
             detokenize_available,
             count_accuracy,
             strict_mode_effective,
-        ) = _resolve_tokenizer_details(payload.provider, payload.model)
+        ) = await asyncio.to_thread(_resolve_tokenizer_details, payload.provider, payload.model)
     except TokenizerUnavailable as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     if strict_mode_effective and count_accuracy != "exact":
@@ -1792,8 +1869,23 @@ async def detokenize_writing_tokens(
 
     try:
         normalized_ids = [int(token_id) for token_id in payload.ids]
-        token_strings = [_tokenizer_decode_single(encoding, token_id) for token_id in normalized_ids]
-        text = _tokenizer_decode(encoding, normalized_ids)
+        decode_with_pieces = getattr(encoding, "decode_with_pieces", None)
+        if callable(decode_with_pieces):
+            text, token_strings = await asyncio.to_thread(decode_with_pieces, normalized_ids)
+        else:
+            text = await asyncio.to_thread(_tokenizer_decode, encoding, normalized_ids)
+            token_strings = None
+        if token_strings is None:
+            token_strings = (
+                [text]
+                if len(normalized_ids) == 1
+                else await _token_pieces(
+                    encoding,
+                    normalized_ids,
+                    remote=tokenizer_kind == "provider-native"
+                    and _normalize_provider_for_tokenizer(payload.provider) != "mlx",
+                )
+            )
     except TokenizerUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -1816,7 +1908,7 @@ async def detokenize_writing_tokens(
         strict_mode_effective=strict_mode_effective,
         input_chars=len(text),
         token_count=len(normalized_ids),
-        warnings=[],
+        warnings=[_PIECE_WARNING] if token_strings is None else [],
     )
     return WritingDetokenizeResponse(text=text, strings=token_strings, meta=meta)
 

@@ -135,6 +135,7 @@ shards:
       - tldw_Server_API/tests/Writing/test_writing_owner_postgres.py
       - tldw_Server_API/tests/Writing/test_writing_tokenizer_sanitizers.py
       - tldw_Server_API/tests/Writing/test_manuscript_reorder_contract.py
+      - tldw_Server_API/tests/Writing/test_writing_tokenizer_work.py
   gap-verified-11:
     paths:
       - tldw_Server_API/tests/Sharing
