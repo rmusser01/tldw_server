@@ -1283,6 +1283,66 @@ def test_review_generated_candidate_terminal_status_cannot_be_changed(
         assert detail.json()["manifest"]["states"]["thinking"]["animation_id"] == "generated-thinking"
 
 
+@pytest.mark.parametrize("with_assets", [False, True])
+def test_candidate_asset_reads_are_batched_and_not_limited_by_inventory(
+    persona_db: CharactersRAGDB,
+    monkeypatch: pytest.MonkeyPatch,
+    with_assets: bool,
+) -> None:
+    """Twenty candidates share one ordered inventory query regardless of pack size."""
+    with _client_for_user(1, persona_db) as client:
+        persona_id = _create_persona(client, name="Batch previews")
+        pack_id = _create_visual_pack(client, persona_id)["id"]
+        scope = {"pack_id": pack_id, "persona_id": persona_id, "user_id": "1"}
+        url = f"/api/v1/persona/profiles/{persona_id}/visual-packs/{pack_id}/generated-candidates"
+        expected = {}
+        foreign = _upload_png(client, persona_id, _create_visual_pack(client, persona_id)["id"])
+        with persona_db.transaction():
+            if with_assets:
+                for index in range(520):
+                    asset_id = f"image-{index:04d}"
+                    persona_db.create_persona_visual_asset(
+                        **scope,
+                        asset_id=asset_id,
+                        asset_role="generated_candidate",
+                        storage_key=asset_id,
+                        original_filename=None,
+                        mime_type="image/png",
+                        byte_size=1,
+                        checksum_sha256="a" * 64,
+                    )
+            for index in range(20):
+                own = f"image-{index+500:04d}"
+                refs = [own, foreign["id"], "missing", "image-0000", own] if with_assets else []
+                if with_assets and index == 0:
+                    refs = ["missing"]
+                candidate = persona_db.create_persona_visual_candidate(
+                    **scope,
+                    job_id=f"job-{index}",
+                    proposed_manifest_patch={},
+                    generated_asset_ids=refs,
+                )
+                expected[candidate["id"]] = ["image-0000", own] if with_assets and index else []
+
+        reads = []
+        execute = persona_db.execute_query
+
+        def observe(query: str, *args: object, **kwargs: object):
+            if "from persona_visual_assets" in " ".join(query.lower().split()):
+                reads.append(query)
+            return execute(query, *args, **kwargs)
+
+        monkeypatch.setattr(persona_db, "execute_query", observe)
+        response = client.get(url)
+        assert response.status_code == 200, response.text
+        candidates = response.json()["candidates"]
+        assert len(reads) == int(with_assets)
+        assert {c["id"]: [a["id"] for a in c["generated_assets"]] for c in candidates} == expected
+        if with_assets:
+            detail = client.get(f"{url}/{candidate['id']}")
+            assert [a["id"] for a in detail.json()["generated_assets"]] == expected[candidate["id"]]
+
+
 def test_list_generated_candidates_returns_preview_asset_urls(persona_db: CharactersRAGDB) -> None:
     with _client_for_user(1, persona_db) as client:
         persona_id = _create_persona(client, name="Candidate List Persona")
