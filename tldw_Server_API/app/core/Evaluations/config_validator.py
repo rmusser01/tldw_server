@@ -11,7 +11,11 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.config_sections.auth import load_auth_config, resolve_jwt_secret_key, resolve_single_user_api_key
+from tldw_Server_API.app.core.config_sections.auth import (
+    load_auth_config,
+    resolve_jwt_secret_key,
+    resolve_single_user_api_key,
+)
 
 
 @dataclass

@@ -24,7 +24,6 @@ from tldw_Server_API.app.core.AuthNZ.repos.provider_scope_result import (
     ProviderScopeStatus,
     _validate_positive_id,
 )
-from tldw_Server_API.app.core.AuthNZ.repository_readiness import ensure_postgres_repository, ensure_repository_ready
 from tldw_Server_API.app.core.AuthNZ.transaction_policy import (
     get_authnz_transaction_policy,
 )
@@ -71,6 +70,8 @@ class AuthnzOrgProviderSecretsRepo:
 
     async def ensure_tables(self) -> None:
         """Verify storage once per pool generation."""
+        from tldw_Server_API.app.core.AuthNZ.repository_readiness import ensure_repository_ready
+
         await ensure_repository_ready(self.db_pool, "org_provider_secrets", self._check_schema)
 
     async def _check_schema(self) -> None:
@@ -80,6 +81,7 @@ class AuthnzOrgProviderSecretsRepo:
                 from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import (
                     ensure_org_provider_secrets_pg,
                 )
+                from tldw_Server_API.app.core.AuthNZ.repository_readiness import ensure_postgres_repository
 
                 await ensure_postgres_repository(
                     self.db_pool,

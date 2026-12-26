@@ -14,7 +14,6 @@ from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     ConflictError,
-    InputError,
 )
 from tldw_Server_API.app.core.Notes.organization_capture import (
     conversation_keyword_update,
@@ -134,29 +133,6 @@ def _extract_keywords(texts: list[str], max_keywords: int) -> list[str]:
     return [token for token, _ in ranked[:max_keywords]]
 
 
-def _update_conversation_with_retry(
-    db: CharactersRAGDB,
-    conversation_id: str,
-    update_data: dict[str, str | None],
-    max_attempts: int = 3,
-) -> bool:
-    for attempt in range(1, max_attempts + 1):
-        conversation = db.get_conversation_by_id(conversation_id)
-        if not conversation:
-            return False
-        expected_version = conversation.get("version")
-        if not isinstance(expected_version, int):
-            return False
-        try:
-            return bool(db.update_conversation(conversation_id, update_data, expected_version))
-        except ConflictError:
-            if attempt >= max_attempts:
-                return False
-        except (InputError, Exception):
-            return False
-    return False
-
-
 def auto_tag_conversation(
     db: CharactersRAGDB,
     conversation_id: str,
@@ -189,7 +165,7 @@ def _auto_tag_snapshot(
 
     # The watermark belongs to this ordered window. Reading IDs and text together
     # keeps the cutoff and the derived label on the same message snapshot.
-    messages = db.get_recent_tagging_messages(conversation_id, max(min_new_messages, AUTO_TAG_MESSAGE_WINDOW))
+    messages = db.message_store.get_recent_tagging_messages(conversation_id, max(min_new_messages, AUTO_TAG_MESSAGE_WINDOW))
     watermark = conversation.get("topic_last_tagged_message_id")
     new_messages = next((i for i, row in enumerate(messages) if row["id"] == watermark), len(messages))
     if not force and new_messages < min_new_messages:
@@ -250,10 +226,9 @@ def cluster_conversations_for_user(
         client_id=client_id,
         projection=["id", "topic_label", "cluster_id"],
     )
-    clusters: dict[str, dict[str, object]] = {}
+    cluster_titles: dict[str, str] = {}
     changed_by_cluster: dict[str, list[str]] = {}
     updated = 0
-    skipped_opt_out = 0
 
     for conversation in conversations:
         conv_id = conversation.get("id")
@@ -261,7 +236,6 @@ def cluster_conversations_for_user(
             continue
         current_cluster_id = conversation.get("cluster_id")
         if allow_opt_out and current_cluster_id == CLUSTER_ID_OPT_OUT:
-            skipped_opt_out += 1
             continue
 
         label = conversation.get("topic_label")
@@ -273,10 +247,10 @@ def cluster_conversations_for_user(
             cluster_id = CLUSTER_ID_UNCLUSTERED
             cluster_title = "Unclustered"
 
-        bucket = clusters.setdefault(cluster_id, {"title": cluster_title, "members": []})
-        bucket["members"].append(conv_id)
+        cluster_titles.setdefault(cluster_id, cluster_title)
 
-        if current_cluster_id != cluster_id:
+        # A forced pass must also catch a late opt-out from the target cluster.
+        if not allow_opt_out or current_cluster_id != cluster_id:
             changed_by_cluster.setdefault(cluster_id, []).append(conv_id)
 
     # Batched writes: one chunked transactional UPDATE per cluster inside a
@@ -292,12 +266,22 @@ def cluster_conversations_for_user(
                     conn=conn,
                 )
 
-    for cluster_id, data in clusters.items():
-        title = data.get("title") if isinstance(data.get("title"), str) else None
-        members = data.get("members") if isinstance(data.get("members"), list) else []
-        db.upsert_conversation_cluster(cluster_id, title=title, centroid=None, size=len(members))
+    # The batched UPDATE respects opt-outs committed since discovery. Count actual
+    # membership once, including opt-outs from rows that needed no assignment.
+    sizes = db.conversation_store.global_cluster_sizes(client_id=client_id)
+    # The last member can leave before discovery, so its old topic has no title here.
+    empty = [
+        key for key, size in sizes.items()
+        if size == 0 and (key == CLUSTER_ID_UNCLUSTERED or key.startswith("topic-"))
+    ]
+    written = db.conversation_store.clear_empty_cluster_sizes(empty)
+    for cluster_id, title in cluster_titles.items():
+        if sizes.get(cluster_id, 0) > 0 and db.upsert_conversation_cluster(
+            cluster_id, title=title, centroid=None, size=sizes[cluster_id]
+        ):
+            written += 1
 
-    return ClusterResult(updated, skipped_opt_out, len(clusters))
+    return ClusterResult(updated, sizes.get(CLUSTER_ID_OPT_OUT, 0) if allow_opt_out else 0, written)
 
 
 @dataclass
@@ -321,7 +305,8 @@ class _EnrichmentJob:
 
     @property
     def scope(self) -> tuple[str, str | int]:
-        return self.db.client_id, id(self.db) if self.db.is_memory_db else self.db.db_path_str
+        # A writer may change independently of the owner while a pass is running.
+        return self.db.owner_user_id, id(self.db) if self.db.is_memory_db else self.db.db_path_str
 
     @property
     def key(self) -> tuple[str | None, str | None]:
@@ -405,4 +390,6 @@ def schedule_conversation_clustering(
     *,
     client_id: str | None = None,
 ) -> None:
-    _schedule(_EnrichmentJob(db, client_id=client_id))
+    # Match the conversation store's default filter so explicit and implicit
+    # requests for the same client share one pending pass.
+    _schedule(_EnrichmentJob(db, client_id=db.client_id if client_id is None else client_id))

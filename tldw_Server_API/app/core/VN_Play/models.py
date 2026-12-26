@@ -12,6 +12,7 @@ class SceneState:
 
     current_background_item_id: int | None = None
     current_depth_item_id: int | None = None
+    current_bgm: dict[str, Any] | None = None
     active_sprite_items: list[dict[str, Any]] = field(default_factory=list)
     location_key: str | None = None
     mood: str | None = None

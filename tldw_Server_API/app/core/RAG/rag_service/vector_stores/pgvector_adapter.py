@@ -698,6 +698,12 @@ class PGVectorAdapter(VectorStoreAdapter):
         filter: Optional[dict[str, Any]] = None,
         include_metadata: bool = True
     ) -> list[VectorSearchResult]:
+        """Return raw pgvector distances and higher-is-better scores.
+
+        Cosine and Euclidean scores are 1 / (1 + distance) in (0, 1].
+        The <#> operator returns the negative inner product, so its score
+        is the signed dot product with no fixed upper or lower bound.
+        """
         tbl = self._sanitize_collection(collection_name)
         metric = self.config.distance_metric or 'cosine'
         use_native_vector = self._vector_cls is not None
@@ -733,17 +739,17 @@ class PGVectorAdapter(VectorStoreAdapter):
             rows = await self._query(sql, tuple(params))
         results: list[VectorSearchResult] = []
         for rid, content, metadata, distance in rows:
-            # Convert distance to similarity in [0,1] by heuristic
-            try:
-                sim = 1.0 / (1.0 + float(distance))
-            except (TypeError, ValueError):
-                sim = 0.0
+            if distance is None:
+                raw_distance = sim = 0.0
+            else:
+                raw_distance = float(distance)
+                sim = -raw_distance if op == "<#>" else 1.0 / (1.0 + raw_distance)
             results.append(VectorSearchResult(
                 id=str(rid),
                 content=content or "",
                 metadata=metadata if include_metadata and isinstance(metadata, dict) else {},
                 score=sim,
-                distance=float(distance) if distance is not None else 0.0,
+                distance=raw_distance,
             ))
         return results
 

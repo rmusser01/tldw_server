@@ -1,9 +1,18 @@
 from __future__ import annotations
 
+import os
+import stat
 from pathlib import Path
-from types import SimpleNamespace
+from typing import Any
 
-from tldw_Server_API.app.core.Sandbox.limits import cap_output_streams, collect_limited_artifacts
+import pytest
+
+from tldw_Server_API.app.core.Sandbox.limits import (
+    build_limit_audit_metadata,
+    cap_output_streams,
+    collect_limited_artifacts,
+)
+from tldw_Server_API.app.core.Sandbox.runners.resource_limits import collect_runner_artifacts
 
 
 def test_cap_output_streams_preserves_stderr_when_both_streams_are_large() -> None:
@@ -55,14 +64,15 @@ def test_collect_limited_artifacts_bounds_read_after_stale_stat(monkeypatch, tmp
     workspace.mkdir()
     artifact = workspace / "growing.txt"
     artifact.write_bytes(b"123456")
-    original_stat = Path.stat
+    original_fstat = os.fstat
 
-    def _stale_stat(self: Path, *args, **kwargs):
-        if self == artifact and kwargs.get("follow_symlinks", True):
-            return SimpleNamespace(st_size=4)
-        return original_stat(self, *args, **kwargs)
+    def _stale_stat(fd: int) -> os.stat_result:
+        info = original_fstat(fd)
+        if stat.S_ISREG(info.st_mode):
+            return os.stat_result((*info[:6], 4, *info[7:]))
+        return info
 
-    monkeypatch.setattr(Path, "stat", _stale_stat)
+    monkeypatch.setattr(os, "fstat", _stale_stat)
 
     result = collect_limited_artifacts(
         workspace,
@@ -119,3 +129,153 @@ def test_collect_limited_artifacts_rejects_symlink_workspace_root(tmp_path) -> N
     assert result.counters["artifact_files_collected"] == 0
     assert result.counters["artifact_files_skipped"] == 1
     assert result.counters["artifact_skip_symlink"] == 1
+
+
+def test_artifact_nonregular_descriptor_is_never_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Simulate a file that became a FIFO at open without waiting on a real pipe."""
+    artifact = tmp_path / "output.txt"
+    artifact.write_bytes(b"unread")
+    original_open, original_fstat, original_fdopen = os.open, os.fstat, os.fdopen
+    descriptors: set[int] = set()
+
+    def open_artifact(path: str, flags: int, *args: Any, **kwargs: Any) -> int:
+        fd = original_open(path, flags, *args, **kwargs)
+        if Path(path).name == artifact.name:
+            descriptors.add(fd)
+            for flag in ("O_NOFOLLOW", "O_NONBLOCK"):
+                if hasattr(os, flag) and not flags & getattr(os, flag):
+                    pytest.fail(f"missing {flag} at artifact open")
+        return fd
+
+    def stat_artifact(fd: int) -> os.stat_result:
+        info = original_fstat(fd)
+        if fd in descriptors:
+            return os.stat_result((stat.S_IFIFO, *info[1:]))
+        return info
+
+    def guard_stream(fd: int, *args: Any, **kwargs: Any) -> Any:
+        if fd in descriptors:
+            pytest.fail("nonregular artifact passed to a reader")
+        return original_fdopen(fd, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", open_artifact)
+    monkeypatch.setattr(os, "fstat", stat_artifact)
+    monkeypatch.setattr(os, "fdopen", guard_stream)
+    result = collect_limited_artifacts(tmp_path, ["*"], max_file_bytes=10, max_total_bytes=10)
+
+    assert result.artifacts == {}
+    assert result.counters["artifact_files_skipped"] == result.counters["artifact_skip_nonregular"] == 1
+    assert build_limit_audit_metadata(result.counters)["artifact_skip_reasons"] == ["nonregular"]
+    assert descriptors
+    for fd in descriptors:
+        with pytest.raises(OSError):
+            original_fstat(fd)
+
+
+def test_changed_and_unreadable_artifacts_do_not_consume_quota(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Use a different regular descriptor and a denied open among sorted, valid matches."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    for name in ("d.txt", "a.txt", "c.txt", "b.txt", "e.txt"):
+        (workspace / name).write_bytes(name[0].encode())
+    other = tmp_path / "other.txt"
+    other.write_bytes(b"x")
+    original_open = os.open
+
+    def open_artifact(path: str, flags: int, *args: Any, **kwargs: Any) -> int:
+        if Path(path).name == "a.txt":
+            return original_open(other, flags)
+        if Path(path).name == "b.txt":
+            raise PermissionError("unreadable")
+        return original_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", open_artifact)
+    result = collect_limited_artifacts(workspace, ["*.txt"], max_file_bytes=1, max_total_bytes=2)
+
+    assert list(result.artifacts.items()) == [("c.txt", b"c"), ("d.txt", b"d")]
+    assert result.counters["artifact_skip_invalid"] == 1
+    assert result.counters["artifact_skip_read_error"] == 1
+    assert result.counters["artifact_skip_total_limit"] == 1
+    assert result.counters["artifact_bytes_collected"] == 2
+
+
+@pytest.mark.parametrize("portable", [False, True])
+def test_replaced_parent_cannot_redirect_artifact_capture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, portable: bool
+) -> None:
+    workspace = tmp_path / "workspace"
+    nested = workspace / "nested"
+    nested.mkdir(parents=True)
+    (nested / "output.txt").write_bytes(b"ok")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "output.txt").write_bytes(b"other")
+    original_open = os.open
+
+    def swap_parent(path: str, flags: int, *args: Any, **kwargs: Any) -> int:
+        if Path(path).name == "output.txt":
+            nested.rename(tmp_path / "original")
+            nested.symlink_to(outside, target_is_directory=True)
+        return original_open(path, flags, *args, **kwargs)
+
+    if portable:
+        monkeypatch.delattr(os, "fwalk", raising=False)
+    monkeypatch.setattr(os, "open", swap_parent)
+    result = collect_limited_artifacts(workspace, ["nested/*"], max_file_bytes=None, max_total_bytes=None)
+
+    assert nested.is_symlink()
+    if hasattr(os, "fwalk"):
+        assert result.artifacts == {"nested/output.txt": b"ok"}
+    else:
+        assert result.artifacts == {}
+        assert result.counters["artifact_skip_invalid"] == 1
+
+
+def test_workspace_replaced_during_resolution_is_not_captured(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "output.txt").write_bytes(b"other")
+    original_resolve = Path.resolve
+
+    def replace_workspace(path: Path, *args: Any, **kwargs: Any) -> Path:
+        if path == workspace and not path.is_symlink():
+            workspace.rename(tmp_path / "old")
+            workspace.symlink_to(other, target_is_directory=True)
+        return original_resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", replace_workspace)
+    result = collect_limited_artifacts(workspace, ["*"], max_file_bytes=10, max_total_bytes=10)
+
+    assert result.artifacts == {}
+    assert result.counters["artifact_files_skipped"] == 1
+    assert result.counters["artifact_skip_invalid"] == 1
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="requires a POSIX FIFO")
+def test_runner_ignores_named_pipe_before_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A known special node must not reach open, even when its size is zero."""
+    fifo = tmp_path / "pipe.txt"
+    os.mkfifo(fifo)
+    (tmp_path / "result.txt").write_bytes(b"ok")
+    original_open = os.open
+
+    def guard_open(path: str, flags: int, *args: Any, **kwargs: Any) -> int:
+        if Path(path).name == fifo.name:
+            pytest.fail("attempted to open a known pipe")
+        return original_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", guard_open)
+    result = collect_runner_artifacts(str(tmp_path), ["*.txt"])
+
+    assert result.artifacts == {"result.txt": b"ok"}
+    assert result.counters["artifact_skip_nonregular"] == result.counters["artifact_files_skipped"] == 1
+    assert result.counters["artifact_bytes_collected"] == 2
+
+
+def test_tiny_artifact_with_large_budget_does_not_allocate_the_budget(tmp_path: Path) -> None:
+    """A configured ceiling above the platform read size remains valid for small files."""
+    (tmp_path / "tiny.txt").write_bytes(b"ok")
+    result = collect_limited_artifacts(tmp_path, ["*.txt"], max_file_bytes=2**64, max_total_bytes=None)
+    assert result.artifacts == {"tiny.txt": b"ok"}

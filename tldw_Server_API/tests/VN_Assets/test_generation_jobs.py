@@ -4394,6 +4394,135 @@ async def test_selected_lazy_and_mixed_slots_complete(
     assert admitted.planned_count == status.completed_count == len(expected)
 
 
+def test_lazy_depth_reads_do_not_grow_with_unrelated_pack_history(
+    service: VNAssetPackService,
+    character_id: int,
+    fake_jobs: FakeJobs,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Count read calls and returned rows through approval and real generation admission."""
+    repo = service.repo
+
+    def measure(extra: int) -> tuple[int, int]:
+        pack = service.create_pack(VNAssetPackCreate(title=f"Depth {extra}", primary_character_id=character_id))
+        background = repo.create_slot(pack_id=pack.id, asset_type="background", slot_key="background")
+        other = repo.create_slot(pack_id=pack.id, asset_type="background", slot_key="other")
+        parent = repo.create_item(pack_id=pack.id, slot_id=background["id"])
+        sibling = repo.create_item(pack_id=pack.id, slot_id=background["id"], variant_index=1, review_status="approved")
+
+        def depth(key: str, dependency: int) -> int:
+            return int(
+                repo.create_slot(
+                    pack_id=pack.id,
+                    slot_key=key,
+                    asset_type="depth_companion",
+                    depends_on_slot_id=dependency,
+                    variant_count=0,
+                    required_for_runtime=False,
+                )["id"]
+            )
+
+        approved = depth("approved", background["id"])
+        busy = depth("active", background["id"])
+        fresh = depth("fresh", background["id"])
+        depth("unrelated", other["id"])
+        repo.create_item(pack_id=pack.id, slot_id=approved, parent_item_id=parent["id"], review_status="approved")
+        repo.create_item(pack_id=pack.id, slot_id=fresh, parent_item_id=sibling["id"], review_status="approved")
+        repo.create_batch(
+            pack_id=pack.id, requested_by_user_id=1, status="processing", options={"slot_ids": [str(busy)]}
+        )
+        repo.create_batch(pack_id=pack.id, requested_by_user_id=1, status="enqueued", options={"slot_ids": []})
+        for i in range(extra):
+            unused = depth(f"other.{i}", other["id"])
+            repo.create_item(
+                pack_id=pack.id,
+                slot_id=approved,
+                parent_item_id=parent["id"],
+                variant_index=i + 1,
+                review_status="approved",
+            )
+            repo.create_batch(pack_id=pack.id, requested_by_user_id=1, status="completed", options={})
+            repo.create_batch(pack_id=pack.id, requested_by_user_id=1, status="queued", options={"slot_ids": [unused]})
+
+        calls = rows = 0
+        execute = repo.db.execute_query
+
+        def counted(*args: Any, **kwargs: Any) -> Any:
+            nonlocal calls
+            calls += 1
+            cursor = execute(*args, **kwargs)
+
+            class CountingCursor:
+                def fetchone(self) -> Any:
+                    nonlocal rows
+                    row = cursor.fetchone()
+                    rows += int(row is not None)
+                    return row
+
+                def fetchall(self) -> list[Any]:
+                    nonlocal rows
+                    result: list[Any] = cursor.fetchall()
+                    rows += len(result)
+                    return result
+
+            return CountingCursor()
+
+        before = len(fake_jobs.created)
+        with monkeypatch.context() as patch:
+            patch.setattr(repo.db, "execute_query", counted)
+            service.review_item_for_pack(pack.id, parent["id"], VNAssetReviewRequest(review_status="approved"))
+        (job,) = fake_jobs.created[before:]
+        batch = repo.get_batch(job["payload"]["batch_id"])
+        assert batch is not None
+        assert json.loads(batch["options_json"])["slot_ids"] == [fresh]
+        assert json.loads(batch["recipe_json"])["slots"][0]["parent_item_id"] == parent["id"]
+        return calls, rows
+
+    assert measure(24) == measure(0)
+
+
+def test_lazy_depth_respects_staged_slots_items_and_full_pack_scope(
+    service: VNAssetPackService,
+    character_id: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Staged imports cannot suppress generation or become an implicit target."""
+    repo = service.repo
+    pack = service.create_pack(VNAssetPackCreate(title="Depth staging", primary_character_id=character_id))
+    background = repo.create_slot(pack_id=pack.id, asset_type="background", slot_key="background")
+    parent = repo.create_item(pack_id=pack.id, slot_id=background["id"], review_status="approved")
+    slots = [
+        repo.create_slot(
+            pack_id=pack.id,
+            asset_type="depth_companion",
+            slot_key=key,
+            depends_on_slot_id=background["id"],
+            variant_count=0,
+            required_for_runtime=False,
+        )["id"]
+        for key in ("staged", "first", "second")
+    ]
+    imported = repo.create_item(
+        pack_id=pack.id,
+        slot_id=slots[1],
+        parent_item_id=parent["id"],
+        review_status="approved",
+    )
+    monkeypatch.setattr(
+        repo,
+        "import_staging_ids",
+        lambda **kwargs: {"items": {imported["id"]}, "slots": {slots[0]}},
+    )
+    selected = repo.list_slots(pack.id, slot_ids=set(slots))
+    assert [slot["id"] for slot in selected] == slots[1:]
+    assert (
+        repo.pending_depth_slot_ids(pack.id, background_slot_id=background["id"], parent_item_id=parent["id"])
+        == slots[1:]
+    )
+    repo.create_batch(pack_id=pack.id, requested_by_user_id=1, status="enqueued", options={"slot_ids": None})
+    assert repo.pending_depth_slot_ids(pack.id, background_slot_id=background["id"], parent_item_id=parent["id"]) == []
+
+
 def test_lazy_depth_generation_does_not_duplicate_active_depth_batch(
     service: VNAssetPackService,
     character_id: int,
@@ -5126,3 +5255,44 @@ def test_selected_depth_never_guesses_between_approved_backgrounds(
     assert recipe.get("parent_item_id") == (parent["id"] if preferred else None)
     if preferred:
         assert (recipe["width"], recipe["height"]) == (500, 400)
+
+
+@pytest.mark.asyncio
+async def test_guest_generation_uses_frozen_guest_prompt(
+    service: VNAssetPackService, fake_jobs: FakeJobs, character_id: int,
+) -> None:
+    """The dispatched variant keeps its own actor and accepted prompt across edits."""
+    from tldw_Server_API.app.core.VN_Assets.worker import VNAssetGenerationWorker
+
+    guest = service.repo.db.add_character_card({"name": "Jules", "description": "A pilot in gold."})
+    pack = service.create_pack(VNAssetPackCreate(
+        title="Two", primary_character_id=character_id, cast={"lead": character_id, "guest": guest},
+        default_backend="stable_diffusion_cpp", apply_starter_matrix=True,
+    ))
+    slot = next(s for s in service.list_slots(pack.id) if s.slot_key == "sprite.guest.happy")
+    status = service.start_generation(pack.id, VNAssetGenerationRequest(slot_ids=[slot.id]))
+    service.repo.db.update_character_card(
+        guest, {"description": "A later edit."}, expected_version=service.repo.get_character(guest)["version"],
+    )
+    adapter = FakeImageAdapter()
+    worker = VNAssetGenerationWorker(
+        repo=service.repo, jobs_manager=fake_jobs, image_registry=FakeImageRegistry(adapter),
+        backend_gate=FakeGenerationGate(), save_vn_asset_image=RecordingVNSaver(),
+    )
+    worker.handle_enqueue_batch({"pack_id": pack.id, "batch_id": status.batch_id, "user_id": 1})
+    job = next(job for job in fake_jobs.created if job["job_type"] == "vn_asset_generate_variant")
+    await worker.handle_generate_variant(job["payload"])
+    assert "A pilot in gold." in adapter.requests[0].prompt
+    assert "A careful archivist." not in adapter.requests[0].prompt
+    assert "A later edit." not in adapter.requests[0].prompt
+    item = service.repo.list_items(pack.id)[0]
+    assert json.loads(item["source_context_snapshot_json"])["character_id"] == guest
+    accepted = service.repo.get_batch_recipe(status.batch_id, slot.id, job["payload"]["variant_index"])
+    if accepted is None:
+        pytest.fail("Expected a frozen guest variant recipe")
+    expected = {
+        key: accepted[key]
+        for key in ("prompt", "negative_prompt", "token_estimates", "omitted_source_counts", "warnings")
+    }
+    if json.loads(item["source_prompt_snapshot_json"]) != expected:
+        pytest.fail("The persisted guest prompt snapshot differs from the accepted recipe")

@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from itertools import batched
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import parse_qs, urlsplit
@@ -42,6 +43,20 @@ _VALID_CREDENTIAL_SLOT_PRIVILEGE_CLASSES = {"read", "write", "admin"}
 _VALID_CREDENTIAL_BINDING_TARGET_TYPES = {"profile", "assignment"}
 _VALID_CREDENTIAL_BINDING_MODES = {"grant", "disable"}
 _MANAGED_SECRET_REF_PREFIX = "".join(("managed_", "secret_", "ref", ":"))
+# Leave room for scope types and the three targets under SQLite's 999-variable limit.
+_ASSIGNMENT_SCOPE_BATCH_SIZE = 900
+_POLICY_ASSIGNMENT_SELECT = """
+    SELECT a.id, a.target_type, a.target_id, a.owner_scope_type, a.owner_scope_id, a.profile_id,
+           a.path_scope_object_id, a.workspace_source_mode, a.workspace_set_object_id,
+           a.inline_policy_document_json, a.approval_policy_id, a.is_active, a.is_immutable,
+           a.created_by, a.updated_by, a.created_at, a.updated_at,
+           o.id AS override_id,
+           CASE WHEN o.id IS NULL THEN 0 ELSE 1 END AS has_override,
+           COALESCE(o.is_active, FALSE) AS override_active,
+           o.updated_at AS override_updated_at
+    FROM mcp_policy_assignments AS a
+    LEFT JOIN mcp_policy_overrides AS o ON o.assignment_id = a.id
+"""
 _UNSET = object()
 _WORKSPACE_PROFILE_EPOCH = re.compile(r"[0-9a-f]{32}")
 _WORKSPACE_HUB_READ_TIMEOUT_SECONDS = 5
@@ -118,6 +133,8 @@ def _workspace_profile_readonly_sqlite_uri(pool: DatabasePool) -> str | None:
         return None
     if pool._sqlite_uri:
         # A named in-memory DB or a custom VFS need not refer to the OS file at this path.
+        if pool.db_path is None:
+            return None
         options = parse_qs(urlsplit(pool.db_path).query, keep_blank_values=True)
         if "memory" in options.get("mode", []) or "vfs" in options:
             return None
@@ -223,6 +240,18 @@ def _normalize_credential_slot_privilege_class(privilege_class: str | None) -> s
     if value not in _VALID_CREDENTIAL_SLOT_PRIVILEGE_CLASSES:
         raise ValueError(f"Invalid credential slot privilege_class: {privilege_class}")
     return value
+
+
+def select_external_server_default_slot(
+    slots: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Select the implicit legacy slot from one already loaded server inventory."""
+    if len(slots) != 1:
+        return None
+    slot = dict(slots[0])
+    if str(slot.get("slot_name") or "") not in {"bearer_token", "api_key"}:
+        return None
+    return slot
 
 
 def parse_managed_secret_ref_id(credential_ref: Any) -> int | None:
@@ -342,6 +371,13 @@ class _WorkspaceHubReadPool:
         for row in rows:
             _validate_workspace_hub_policy_row(row)
         return rows
+
+
+# SQLite datetime() drops fractions. Compare instants at full precision and
+# keep timezone-less approval expiries ineligible, as in the original lookup.
+_SQLITE_APPROVAL_UNEXPIRED = """
+    (substr(expires_at, 11) GLOB '*[+Z-]*' AND tldw_utc_iso(expires_at) > ?)
+"""
 
 
 @dataclass
@@ -816,7 +852,8 @@ class McpHubRepo:
         cursor = (
             await self.db_pool.execute(query, params) if conn is None else await self._conn_execute(conn, query, params)
         )
-        return cursor.lastrowid
+        row_id: int | None = cursor.lastrowid
+        return row_id
 
     async def create_governance_pack(
         self,
@@ -1470,6 +1507,67 @@ class McpHubRepo:
             for row in rows
         ]
 
+    async def list_governance_pack_dependency_assignments(
+        self,
+        governance_pack_id: int,
+        *,
+        owner_scope_type: str,
+        owner_scope_id: int | None,
+    ) -> list[dict[str, Any]]:
+        """Read imported assignments and mutable references in planner order.
+
+        Match the stored text identities in SQL so pack size does not consume bind
+        slots. Only imported assignments contribute overrides and workspace links.
+        """
+        rows = await self.db_pool.fetchall(
+            """
+            WITH imported AS (
+                SELECT object_type, object_id
+                FROM mcp_governance_pack_objects
+                WHERE governance_pack_id = ?
+            ), scoped AS (
+                SELECT id, target_type, target_id, profile_id, approval_policy_id, is_immutable,
+                       CAST(id AS TEXT) IN (
+                           SELECT object_id FROM imported WHERE object_type = 'policy_assignment'
+                       ) AS is_imported
+                FROM mcp_policy_assignments
+                WHERE owner_scope_type = ?
+                  AND (owner_scope_id = ? OR (owner_scope_id IS NULL AND CAST(? AS INTEGER) IS NULL))
+            )
+            SELECT a.id, a.target_type, a.target_id, a.profile_id, a.approval_policy_id, a.is_immutable,
+                   o.id AS active_override_id, w.workspace_id
+            FROM scoped AS a
+            LEFT JOIN mcp_policy_overrides AS o
+              ON a.is_imported AND o.assignment_id = a.id AND o.is_active
+            LEFT JOIN mcp_policy_assignment_workspaces AS w
+              ON a.is_imported AND w.assignment_id = a.id
+            WHERE a.is_imported OR (
+                NOT a.is_immutable AND (
+                    CAST(a.profile_id AS TEXT) IN (
+                        SELECT object_id FROM imported WHERE object_type = 'permission_profile'
+                    )
+                    OR CAST(a.approval_policy_id AS TEXT) IN (
+                        SELECT object_id FROM imported WHERE object_type = 'approval_policy'
+                    )
+                )
+            )
+            ORDER BY a.target_type, a.target_id, a.id, w.workspace_id
+            """,
+            (int(governance_pack_id), _normalize_scope_type(owner_scope_type), owner_scope_id, owner_scope_id),
+        )
+        assignments: dict[int, dict[str, Any]] = {}
+        for row in rows:
+            assignment_id = int(row["id"])
+            if assignment_id not in assignments:
+                assignment = self._row_to_dict(row)
+                assignment.pop("workspace_id")
+                assignment["is_immutable"] = _to_bool(assignment["is_immutable"])
+                assignment["workspace_ids"] = []
+                assignments[assignment_id] = assignment
+            if row["workspace_id"] is not None:
+                assignments[assignment_id]["workspace_ids"].append(row["workspace_id"])
+        return list(assignments.values())
+
     async def create_capability_adapter_mapping(
         self,
         *,
@@ -1742,6 +1840,55 @@ class McpHubRepo:
             (int(capability_adapter_mapping_id),),
         )
         return self._command_touched_rows(cursor)
+
+    async def find_active_capability_mappings(
+        self,
+        *,
+        capability_names: list[str],
+        scopes: list[tuple[str, int | None]],
+    ) -> dict[str, dict[str, Any]]:
+        """Return at most one active row per name, using the supplied scope precedence.
+
+        Arrays on PostgreSQL and JSON tables on SQLite keep the number of
+        bind parameters fixed. Rank IDs before loading the selected documents.
+        """
+        if not capability_names or not scopes:
+            return {}
+        params: tuple[Any, ...]
+        if getattr(self.db_pool, "pool", None) is not None:
+            requested = """
+                WITH requested_scopes(scope_type, scope_id, precedence) AS (
+                    SELECT * FROM unnest(CAST(? AS TEXT[]), CAST(? AS BIGINT[])) WITH ORDINALITY
+                ), requested_names(name) AS (SELECT unnest(CAST(? AS TEXT[]))),
+            """
+            params = ([kind for kind, _ in scopes], [owner for _, owner in scopes], capability_names, True)
+        else:
+            requested = """
+                WITH requested_scopes(scope_type, scope_id, precedence) AS (
+                    SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), key FROM json_each(?)
+                ), requested_names(name) AS (SELECT value FROM json_each(?)),
+            """
+            params = (json.dumps(scopes), json.dumps(capability_names), 1)
+        winners = """
+            ranked AS (
+                SELECT m.id, ROW_NUMBER() OVER (
+                    PARTITION BY m.capability_name ORDER BY s.precedence, m.id DESC
+                ) AS position
+                FROM mcp_capability_adapter_mappings AS m
+                JOIN requested_scopes AS s ON m.owner_scope_type = s.scope_type
+                  AND (m.owner_scope_id = s.scope_id OR (m.owner_scope_id IS NULL AND s.scope_id IS NULL))
+                WHERE m.capability_name IN (SELECT name FROM requested_names) AND m.is_active = ?
+            )
+            SELECT m.* FROM mcp_capability_adapter_mappings AS m
+            JOIN ranked AS r ON m.id = r.id AND r.position = 1
+        """
+        rows = await self.db_pool.fetchall(requested + winners, params)
+        mappings = {}
+        for row in rows:
+            mapping = self._normalize_capability_adapter_mapping_row(self._row_to_dict(row))
+            if mapping is not None:
+                mappings[mapping["capability_name"]] = mapping
+        return mappings
 
     async def find_active_capability_mapping(
         self,
@@ -2824,19 +2971,7 @@ class McpHubRepo:
         return await self.get_policy_assignment(inserted_id, conn=conn) or {}
 
     async def get_policy_assignment(self, assignment_id: int, *, conn: Any | None = None) -> dict[str, Any] | None:
-        query = """
-            SELECT a.id, a.target_type, a.target_id, a.owner_scope_type, a.owner_scope_id, a.profile_id,
-                   a.path_scope_object_id, a.workspace_source_mode, a.workspace_set_object_id,
-                   a.inline_policy_document_json, a.approval_policy_id, a.is_active, a.is_immutable,
-                   a.created_by, a.updated_by, a.created_at, a.updated_at,
-                   o.id AS override_id,
-                   CASE WHEN o.id IS NULL THEN 0 ELSE 1 END AS has_override,
-                   COALESCE(o.is_active, FALSE) AS override_active,
-                   o.updated_at AS override_updated_at
-            FROM mcp_policy_assignments AS a
-            LEFT JOIN mcp_policy_overrides AS o ON o.assignment_id = a.id
-            WHERE a.id = ?
-            """
+        query = _POLICY_ASSIGNMENT_SELECT + " WHERE a.id = ?"
         row = (
             await self.db_pool.fetchone(query, (int(assignment_id),))
             if conn is None
@@ -2865,17 +3000,8 @@ class McpHubRepo:
         )
         normalized_target_id = str(target_id).strip() if target_id is not None else None
         rows = await self.db_pool.fetchall(
-            """
-            SELECT a.id, a.target_type, a.target_id, a.owner_scope_type, a.owner_scope_id, a.profile_id,
-                   a.path_scope_object_id, a.workspace_source_mode, a.workspace_set_object_id,
-                   a.inline_policy_document_json, a.approval_policy_id, a.is_active, a.is_immutable,
-                   a.created_by, a.updated_by, a.created_at, a.updated_at,
-                   o.id AS override_id,
-                   CASE WHEN o.id IS NULL THEN 0 ELSE 1 END AS has_override,
-                   COALESCE(o.is_active, FALSE) AS override_active,
-                   o.updated_at AS override_updated_at
-            FROM mcp_policy_assignments AS a
-            LEFT JOIN mcp_policy_overrides AS o ON o.assignment_id = a.id
+            _POLICY_ASSIGNMENT_SELECT
+            + """
             WHERE (CAST(? AS TEXT) IS NULL OR a.owner_scope_type = ?)
               AND (CAST(? AS INTEGER) IS NULL OR a.owner_scope_id = ?)
               AND (CAST(? AS TEXT) IS NULL OR a.target_type = ?)
@@ -2897,6 +3023,58 @@ class McpHubRepo:
             self._normalize_policy_assignment_row(self._row_to_dict(row)) or {}
             for row in rows
         ]
+
+    async def list_applicable_policy_assignments(
+        self,
+        *,
+        owner_scopes: list[tuple[str, int | None]],
+        targets: list[tuple[str, str | None]],
+    ) -> list[dict[str, Any]]:
+        """Read active runtime assignments. The resolver orders the combined batches."""
+        if not targets:
+            return []
+
+        # The resolver supplies at most one target of each type. As in the management
+        # list, a missing default ID or global owner ID leaves that ID unconstrained.
+        target_filters = []
+        target_params: list[str | None] = []
+        for target_type, target_id in targets:
+            if target_type == "default" and target_id is None:
+                target_filters.append("a.target_type = 'default'")
+            else:
+                target_filters.append("(a.target_type = ? AND a.target_id = ?)")
+                target_params.extend((target_type, target_id))
+
+        target_clause = " OR ".join(target_filters)
+        assignments = []
+        for batch in batched(dict.fromkeys(owner_scopes), _ASSIGNMENT_SCOPE_BATCH_SIZE):
+            scope_filters = []
+            ids_by_type: dict[str, list[int]] = {}
+            for scope_type, scope_id in batch:
+                if scope_type == "global" and scope_id is None:
+                    scope_filters.append("a.owner_scope_type = 'global'")
+                elif scope_id is not None:
+                    ids_by_type.setdefault(scope_type, []).append(scope_id)
+
+            params: list[str | int | None] = [*target_params]
+            for scope_type, ids in ids_by_type.items():
+                placeholders = ", ".join("?" for _ in ids)
+                scope_filters.append(f"(a.owner_scope_type = ? AND a.owner_scope_id IN ({placeholders}))")
+                params.extend((scope_type, *ids))
+            if not scope_filters:
+                continue
+            scope_clause = " OR ".join(scope_filters)
+            # Compare against FALSE instead of testing truthiness. SQLite coerces
+            # text like "yes" to zero in a boolean expression. Let _to_bool decide.
+            rows = await self.db_pool.fetchall(
+                _POLICY_ASSIGNMENT_SELECT + f" WHERE a.is_active <> FALSE AND ({target_clause}) AND ({scope_clause})",
+                tuple(params),
+            )
+            for row in rows:
+                assignment = self._normalize_policy_assignment_row(self._row_to_dict(row))
+                if assignment and assignment["is_active"]:
+                    assignments.append(assignment)
+        return assignments
 
     async def update_policy_assignment(
         self,
@@ -3462,8 +3640,11 @@ class McpHubRepo:
         decision: str | None = None,
         now: datetime | None = None,
     ) -> dict[str, Any] | None:
-        rows = await self.db_pool.fetchall(
-            """
+        """Read the latest eligible decision without claiming a one-shot approval."""
+        current = now or datetime.now(timezone.utc)
+        conversation = str(conversation_id).strip() if conversation_id is not None else None
+        outcome = str(decision).strip().lower() if decision is not None else None
+        query = """
             SELECT id, approval_policy_id, context_key, conversation_id, tool_name, scope_key,
                    decision, consume_on_match, expires_at, consumed_at, created_by, created_at
             FROM mcp_approval_decisions
@@ -3476,39 +3657,28 @@ class McpHubRepo:
               AND tool_name = ?
               AND scope_key = ?
               AND (CAST(? AS TEXT) IS NULL OR decision = ?)
+              AND consumed_at IS NULL
+              AND (expires_at IS NULL OR {unexpired})
             ORDER BY id DESC
-            """,
-            (
-                approval_policy_id,
-                approval_policy_id,
-                str(context_key).strip(),
-                str(conversation_id).strip() if conversation_id is not None else None,
-                str(conversation_id).strip() if conversation_id is not None else None,
-                str(tool_name).strip(),
-                str(scope_key).strip(),
-                str(decision).strip().lower() if decision is not None else None,
-                str(decision).strip().lower() if decision is not None else None,
-            ),
-        )
-        current = now or datetime.now(timezone.utc)
-        for row in rows:
-            normalized = self._normalize_approval_decision_row(self._row_to_dict(row)) or {}
-            if normalized.get("consumed_at") is not None:
-                continue
-            expires_at = normalized.get("expires_at")
-            if expires_at:
-                try:
-                    expiry_dt = (
-                        expires_at
-                        if isinstance(expires_at, datetime)
-                        else datetime.fromisoformat(str(expires_at).replace("Z", "+00:00"))
-                    )
-                    if expiry_dt <= current:
-                        continue
-                except (TypeError, ValueError):
-                    continue
-            return normalized
-        return None
+            LIMIT 1
+        """
+        cutoff: datetime | str = current
+        unexpired = "expires_at > ?"
+        async with self.db_pool.acquire() as conn:
+            if getattr(self.db_pool, "pool", None) is None:
+                await conn.enable_utc_timestamp_comparison()
+                unexpired = _SQLITE_APPROVAL_UNEXPIRED
+                cutoff = current.astimezone(timezone.utc).isoformat(timespec="microseconds")
+            row = await self._conn_fetchone(
+                conn,
+                query.replace("{unexpired}", unexpired),
+                (
+                    approval_policy_id, approval_policy_id, str(context_key).strip(),
+                    conversation, conversation, str(tool_name).strip(), str(scope_key).strip(),
+                    outcome, outcome, cutoff,
+                ),
+            )
+        return self._normalize_approval_decision_row(row)
 
     async def consume_active_approval_decision(
         self,
@@ -3575,8 +3745,8 @@ class McpHubRepo:
                 return item
 
         async with self.db_pool.transaction() as conn:
-            cursor = await conn.execute(
-                """
+            await conn.enable_utc_timestamp_comparison()
+            query = """
                 SELECT id, approval_policy_id, context_key, conversation_id, tool_name, scope_key,
                        decision, consume_on_match, expires_at, consumed_at, created_by, created_at
                 FROM mcp_approval_decisions
@@ -3591,10 +3761,12 @@ class McpHubRepo:
                   AND decision = 'approved'
                   AND consume_on_match = 1
                   AND consumed_at IS NULL
-                  AND (expires_at IS NULL OR datetime(expires_at) > datetime(?))
+                  AND (expires_at IS NULL OR {unexpired})
                 ORDER BY id DESC
                 LIMIT 1
-                """,
+            """
+            cursor = await conn.execute(
+                query.replace("{unexpired}", _SQLITE_APPROVAL_UNEXPIRED),
                 (
                     approval_policy_id,
                     approval_policy_id,
@@ -3603,7 +3775,7 @@ class McpHubRepo:
                     conversation_value,
                     str(tool_name).strip(),
                     str(scope_key).strip(),
-                    consume_time.isoformat(),
+                    consume_time.astimezone(timezone.utc).isoformat(timespec="microseconds"),
                 ),
             )
             row = await cursor.fetchone()
@@ -4224,12 +4396,7 @@ class McpHubRepo:
         server_id: str,
     ) -> dict[str, Any] | None:
         slots = await self.list_external_server_credential_slots(server_id=server_id)
-        if len(slots) != 1:
-            return None
-        slot = dict(slots[0])
-        if str(slot.get("slot_name") or "") not in {"bearer_token", "api_key"}:
-            return None
-        return slot
+        return select_external_server_default_slot(slots)
 
     async def upsert_external_server_slot_secret(
         self,

@@ -327,10 +327,10 @@ async def test_capabilities_counts_only_live_assets_without_loading_asset_rows(c
 def test_capabilities_asset_reads_are_bounded_to_the_selected_packs(chacha_db, other_status: str) -> None:
     db, _ = chacha_db
     persona = _create_persona(db)
-    other = db.create_persona_visual_pack(
+    other = db.persona_state_store.create_persona_visual_pack(
         persona_id=persona, user_id="1", pack_id="z-other", title="Other", status=other_status,
     )
-    visible = db.create_persona_visual_pack(persona_id=persona, user_id="1", pack_id="a-page", title="Draft")
+    visible = db.persona_state_store.create_persona_visual_pack(persona_id=persona, user_id="1", pack_id="a-page", title="Draft")
     conn = db.get_connection()
 
     def read_cost() -> int:
@@ -578,7 +578,7 @@ async def test_intervening_pack_transition_invalidates_mcp_draft_edit(
 ):
     db, db_path = chacha_db
     persona_id = _create_persona(db)
-    pack = db.create_persona_visual_pack(persona_id=persona_id, user_id="1", title="Draft")
+    pack = db.persona_state_store.create_persona_visual_pack(persona_id=persona_id, user_id="1", title="Draft")
     scope = {"pack_id": pack["id"], "persona_id": persona_id, "user_id": "1"}
     module = PersonaVisualsModule(ModuleConfig(name="persona_visuals"))
     open_db = module._open_db
@@ -593,7 +593,7 @@ async def test_intervening_pack_transition_invalidates_mcp_draft_edit(
             if next_status == "active":
                 _activate_pack(db, persona_id, current)
             else:
-                db.update_persona_visual_pack_status(**scope, status="review", expected_version=current["version"])
+                db.persona_state_store.update_persona_visual_pack_status(**scope, status="review", expected_version=current["version"])
             return current
 
         monkeypatch.setattr(client, "get_persona_visual_pack", transition_after_read)
@@ -607,7 +607,7 @@ async def test_intervening_pack_transition_invalidates_mcp_draft_edit(
         await module.execute_tool(
             "persona_visuals.update_manifest", args, context=_context(db_path, persona_id),
         )
-    stored = db.get_persona_visual_pack(**scope)
+    stored = db.persona_state_store.get_persona_visual_pack(**scope)
     assert (stored["manifest"], stored["version"], stored["status"]) == (
         pack["manifest"], pack["version"] + 1, next_status,
     )

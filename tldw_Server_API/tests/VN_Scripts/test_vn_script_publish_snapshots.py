@@ -634,3 +634,39 @@ def test_publish_repeats_authoritative_policy_evaluation(chacha_db: CharactersRA
             label="v1",
             idempotency_key="publish-v1",
         )
+
+
+@pytest.mark.asyncio
+async def test_cast_publish_requires_coverage_and_readable_files(tmp_path):
+    """A script using only a background still needs a playable cast."""
+    from functools import partial
+
+    import anyio
+
+    manifest = _manifest()
+    manifest.update(schema_version="vn_asset_manifest.v2", missing_required=[{"member_key": "guest"}])
+    manifest["assets"]["backgrounds"][0]["generated_file_id"] = 999
+    chacha_db = CharactersRAGDB(str(tmp_path / "cast-publish.db"), client_id="cast-publish")
+    try:
+        service = VNScriptService(chacha_db, owner_user_id=42, manifest_resolver=lambda _: manifest)
+        script = service.create_script(
+            title="Archive Door", description=None, primary_asset_pack_id=7, policy_profile_id="local_default",
+            generation_profile_id="story_default", content_rating="general",
+        )
+        service.replace_draft(script["id"], if_revision=0, draft=_program())
+        publish = partial(
+            service.publish_script, script["id"], draft_revision=1, label="v2", idempotency_key="publish-v2",
+            acknowledgements=["character_safety_missing"],
+        )
+        with pytest.raises(ValueError, match="cast_not_ready"):
+            publish()
+        manifest["missing_required"] = []
+
+        async def missing_files(ids):
+            assert ids == [999]
+            return []
+
+        with pytest.raises(ValueError, match="cast_not_ready"):
+            await anyio.to_thread.run_sync(partial(publish, load_file_records=missing_files))
+    finally:
+        chacha_db.close_connection()

@@ -130,8 +130,8 @@ async def test_token_budget_cutoff(monkeypatch, temp_ps_db):
     monkeypatch.setattr(mcts_low.decomposer, "decompose_text", lambda _: ["seg"])  # type: ignore[attr-defined]
     monkeypatch.setattr(mcts_high.decomposer, "decompose_text", lambda _: ["seg"])  # type: ignore[attr-defined]
     # _propose_candidates: one child
-    monkeypatch.setattr(mcts_low, "_propose_candidates", lambda sys, seg, k, **_kwargs: [sys + " X"])  # type: ignore[misc]
-    monkeypatch.setattr(mcts_high, "_propose_candidates", lambda sys, seg, k, **_kwargs: [sys + " X"])  # type: ignore[misc]
+    monkeypatch.setattr(mcts_low, "_propose_candidates", lambda sys, seg, k, **_kwargs: [sys + " X"])
+    monkeypatch.setattr(mcts_high, "_propose_candidates", lambda sys, seg, k, **_kwargs: [sys + " X"])
     # Evaluator: constant score
     async def fake_eval(*args, **kwargs):
         return {"success": True, "scores": {"aggregate_score": 0.1}}
@@ -178,7 +178,7 @@ async def test_early_stop_no_improve(monkeypatch, temp_ps_db):
 
     # Single segment, constant candidates and constant evaluation equals baseline
     monkeypatch.setattr(mcts.decomposer, "decompose_text", lambda _: ["seg1"])  # type: ignore[attr-defined]
-    monkeypatch.setattr(mcts, "_propose_candidates", lambda sys, seg, k, **_kwargs: [sys + " X"])  # type: ignore[misc]
+    monkeypatch.setattr(mcts, "_propose_candidates", lambda sys, seg, k, **_kwargs: [sys + " X"])
 
     async def fake_eval_prompt(self, prompt_id: int, test_case_ids, model_config, target_metric):
         return 0.5  # constant
@@ -246,7 +246,7 @@ async def test_scorer_model_parameter_applies_to_runtime(monkeypatch, temp_ps_db
 
     monkeypatch.setattr(mcts.executor, "_call_llm", capture_scorer_call)
     monkeypatch.setattr(mcts.decomposer, "decompose_text", lambda _: ["seg"])  # type: ignore[attr-defined]
-    monkeypatch.setattr(mcts, "_propose_candidates", lambda sys, seg, k, **_kwargs: [sys + " X"])  # type: ignore[misc]
+    monkeypatch.setattr(mcts, "_propose_candidates", lambda sys, seg, k, **_kwargs: [sys + " X"])
 
     async def fake_eval_prompt(self, prompt_id: int, test_case_ids, model_config, target_metric):
         return 0.4
@@ -295,7 +295,7 @@ async def test_feedback_knobs_change_refinement_behavior(monkeypatch, temp_ps_db
         mcts = MCTSOptimizer(temp_ps_db, TestRunner(temp_ps_db))
         mcts._refiner_cls = _FakeRefiner
         monkeypatch.setattr(mcts.decomposer, "decompose_text", lambda _: ["seg"])  # type: ignore[attr-defined]
-        monkeypatch.setattr(mcts, "_propose_candidates", lambda sys, seg, k, **_kwargs: [sys + " X"])  # type: ignore[misc]
+        monkeypatch.setattr(mcts, "_propose_candidates", lambda sys, seg, k, **_kwargs: [sys + " X"])
         _FakeRefiner.calls = 0
         result = await mcts.optimize(
             initial_prompt_id=prompt_id,

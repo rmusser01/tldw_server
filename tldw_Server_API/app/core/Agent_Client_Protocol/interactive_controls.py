@@ -11,8 +11,9 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
-from typing import Any, Callable, Coroutine
+from typing import Any, ParamSpec, TypeVar
 
 from loguru import logger
 
@@ -139,6 +140,26 @@ class WebhookDeliveryReport:
             "status_code": self.status_code,
             "error": self.error,
         }
+
+
+_P = ParamSpec("_P")
+_T = TypeVar("_T")
+
+
+async def _run_bounded_callback(
+    timeout_sec: float,
+    callback: Callable[_P, Coroutine[Any, Any, _T]],
+    *args: _P.args,
+    **kwargs: _P.kwargs,
+) -> _T | Exception:
+    """Collect plugin-specific failures as results while propagating cancellation."""
+    async def invoke() -> _T:
+        return await callback(*args, **kwargs)
+
+    (result,) = await asyncio.gather(asyncio.wait_for(invoke(), timeout_sec), return_exceptions=True)
+    if isinstance(result, BaseException) and not isinstance(result, Exception):
+        raise result
+    return result
 
 
 class ACPInteractiveControlHub:
@@ -270,8 +291,8 @@ class ACPInteractiveControlHub:
         generation: int | None = None,
     ) -> tuple[bool, str | None]:
         """Resolve an ask-user card with explicit attempt/generation fencing and zero silent preselection."""
-        sess_map = self._pending_ask_user.get(str(session_id))
-        pending = sess_map.get(str(request_id)) if sess_map else None
+        sess_map = self._pending_ask_user.get(str(session_id), {})
+        pending = sess_map.get(str(request_id))
         if pending is None:
             return False, "ask_user_not_found"
         if time.monotonic() > pending.expires_at:
@@ -431,19 +452,18 @@ class ACPInteractiveControlHub:
         for hook_phase, hook_name, callback in list(self._hooks.get(str(session_id), [])):
             if hook_phase != phase:
                 continue
-            try:
-                res = await asyncio.wait_for(callback(payload), timeout=timeout_sec)
-            except asyncio.TimeoutError:
+            res = await _run_bounded_callback(timeout_sec, callback, payload)
+            if isinstance(res, asyncio.TimeoutError):
                 return HookEvaluationResult(
                     allowed=False,
                     refusal_reason=f"Hook '{hook_name}' timed out after {timeout_sec}s",
                     hook_name=hook_name,
                     timed_out=True,
                 )
-            except Exception as exc:
+            if isinstance(res, Exception):
                 return HookEvaluationResult(
                     allowed=False,
-                    refusal_reason=f"Hook '{hook_name}' failed: {exc}",
+                    refusal_reason=f"Hook '{hook_name}' failed: {res}",
                     hook_name=hook_name,
                 )
             if not res.allowed:
@@ -471,34 +491,32 @@ class ACPInteractiveControlHub:
                 blocked_by_ssrf=True,
                 error=str(policy_res.reason or "blocked_by_egress_policy"),
             )
-        if sender is None:
-            try:
-                from tldw_Server_API.app.core.http_client import afetch
 
-                async def _default_sender(target: str, body: dict[str, Any]) -> int:
-                    resp = await afetch(
-                        method="POST",
-                        url=target,
-                        json=body,
-                        timeout=timeout_sec,
-                        allow_redirects=False,
-                    )
-                    return int(getattr(resp, "status_code", 200))
+        async def send() -> int:
+            if sender is not None:
+                return int(await sender(url, payload))
+            from tldw_Server_API.app.core.http_client import afetch
 
-                sender = _default_sender
-            except Exception as exc:
-                return WebhookDeliveryReport(url=url, delivered=False, error=str(exc))
-        try:
-            code = await asyncio.wait_for(sender(url, payload), timeout=timeout_sec)
-            return WebhookDeliveryReport(
+            resp = await afetch(
+                method="POST",
                 url=url,
-                delivered=200 <= int(code) < 300,
-                status_code=int(code),
-                error=None if 200 <= int(code) < 300 else f"HTTP {code}",
+                json=payload,
+                timeout=timeout_sec,
+                allow_redirects=False,
             )
-        except Exception as exc:
-            logger.warning("Best-effort ACP outbound webhook failed (run state preserved): {}", exc)
-            return WebhookDeliveryReport(url=url, delivered=False, error=str(exc))
+            return int(getattr(resp, "status_code", 200))
+
+        code = await _run_bounded_callback(timeout_sec, send)
+        if isinstance(code, Exception):
+            logger.warning("Best-effort ACP outbound webhook failed (run state preserved): {}", type(code).__name__)
+            return WebhookDeliveryReport(url=url, delivered=False, error=str(code))
+        delivered = 200 <= code < 300
+        return WebhookDeliveryReport(
+            url=url,
+            delivered=delivered,
+            status_code=code,
+            error=None if delivered else f"HTTP {code}",
+        )
 
     def clear_session(self, session_id: str) -> None:
         sid = str(session_id)

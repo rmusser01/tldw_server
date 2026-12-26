@@ -436,11 +436,25 @@ class TestStage3ChatAnalyticsGroupBy:
             expected = _reference_bucketing(rows, _ANALYTICS_START, _ANALYTICS_END, granularity)
             assert got == expected, f"granularity={granularity}"
 
-    def test_analytics_endpoint_never_loads_rows(self, chacha_db) -> None:
-        self._seed_randomized(chacha_db)
-        conn = chacha_db.get_connection()
+    def test_analytics_endpoint_never_loads_rows(self, chacha_db, monkeypatch) -> None:
+        from threading import get_ident
 
-        with count_statements(conn) as counter:
+        self._seed_randomized(chacha_db)
+        loop_thread = get_ident()
+        execute = chacha_db.execute_query
+        work: list[str] = []
+        query_threads: list[int] = []
+
+        def traced_execute(*args, **kwargs):
+            # SQLite connections and their trace callbacks are thread-local.
+            query_threads.append(get_ident())
+            with count_statements(chacha_db.get_connection()) as counter:
+                result = execute(*args, **kwargs)
+            work.extend(_work_statements(counter))
+            return result
+
+        with monkeypatch.context() as patch:
+            patch.setattr(chacha_db, "execute_query", traced_execute)
             response = asyncio.run(
                 get_chat_analytics(
                     start_date=_ANALYTICS_START.isoformat(),
@@ -453,8 +467,8 @@ class TestStage3ChatAnalyticsGroupBy:
                 )
             )
 
-        work = _work_statements(counter)
         assert work, "expected the grouped aggregate query to execute"
+        assert loop_thread not in query_threads
         for statement in work:
             assert "SELECT c.*" not in statement, statement
             assert not statement.lstrip().upper().startswith("SELECT * FROM CONVERSATIONS"), statement

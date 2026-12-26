@@ -78,6 +78,7 @@ def qualified_name(*parts: str) -> str:
 
 def make_jvm_node(
     *,
+    seen_identities: set[str],
     workspace_key: str,
     language_id: str,
     file_path: str,
@@ -94,11 +95,26 @@ def make_jvm_node(
 ) -> CodeGraphNode:
     """Create a stable CodeGraph node for a JVM Tree-sitter node."""
     resolved_start = start_line or line(node)
-    identity_key = (
-        f"{workspace_key}:{language_id}:{file_path}:{kind}:{qualified_name_value}:{resolved_start}"
-    )
+    start_column = column(node)
+    identity_key = f"{workspace_key}:{language_id}:{file_path}:{kind}:{qualified_name_value}:{resolved_start}"
+    # Builders visit declarations in source order. Disambiguate before callers
+    # record this ID on edges or deferred references, keeping the first ID intact.
+    collision_column = None
+    if identity_key in seen_identities:
+        collision_column = start_column
+        identity_key = f"{identity_key}:{start_column}"
+    else:
+        seen_identities.add(identity_key)
     return CodeGraphNode(
-        id=make_node_id(workspace_key, language_id, file_path, kind, qualified_name_value, resolved_start),
+        id=make_node_id(
+            workspace_key,
+            language_id,
+            file_path,
+            kind,
+            qualified_name_value,
+            resolved_start,
+            collision_column=collision_column,
+        ),
         identity_key=identity_key,
         kind=kind,
         name=name,
@@ -107,7 +123,7 @@ def make_jvm_node(
         language=language_id,
         start_line=resolved_start,
         end_line=end_line or end_line_number(node),
-        start_column=column(node),
+        start_column=start_column,
         end_column=end_column(node),
         signature=signature,
         visibility=visibility,
