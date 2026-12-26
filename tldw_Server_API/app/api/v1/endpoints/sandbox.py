@@ -10,10 +10,12 @@ import os
 import tempfile
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from functools import lru_cache
-from typing import Any
+from typing import Any, ParamSpec, TypeVar
 
+from anyio import CapacityLimiter, to_thread
+from anyio.lowlevel import RunVar
 from fastapi import (
     APIRouter,
     Body,
@@ -83,6 +85,7 @@ from tldw_Server_API.app.core.AuthNZ.websocket_principal import (
     resolve_ws_principal,
 )
 from tldw_Server_API.app.core.config import settings as app_settings
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Metrics import observe_histogram
 from tldw_Server_API.app.core.Sandbox import default_service as _sandbox_default
 from tldw_Server_API.app.core.Sandbox import streams as sandbox_streams
@@ -342,6 +345,35 @@ def _is_admin_user(user: User) -> bool:
     return False
 
 
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+_operation_limit: RunVar[CapacityLimiter] = RunVar("sandbox_operation_limit")
+
+
+async def _run_sandbox_operation(operation: Callable[_P, _R], /, *args: _P.args, **kwargs: _P.kwargs) -> _R:
+    """Drain started writes, without letting foreground work consume control-request capacity."""
+    limiter = _operation_limit.get(None)
+    if limiter is None:
+        # Use the server's thread budget, with separate tokens for long calls.
+        # The service still owns execution quotas and background submission.
+        limiter = CapacityLimiter(to_thread.current_default_thread_limiter().total_tokens)
+        _operation_limit.set(limiter)
+    cancelled = threading.Event()
+
+    def dispatch() -> _R:
+        # A disconnect while waiting for capacity must not start a new mutation.
+        if cancelled.is_set():
+            raise asyncio.CancelledError
+        return operation(*args, **kwargs)
+
+    async with limiter:
+        result: _R = await await_owned_worker(
+            to_thread.run_sync(dispatch, limiter=CapacityLimiter(1)),
+            cancel_event=cancelled,
+        )
+        return result
+
+
 def _require_run_owner(run_id: str, current_user: User) -> str:
     owner = _sandbox_default.sandbox_service._orch.get_run_owner(run_id)  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
     if owner is None:
@@ -553,7 +585,7 @@ def _runtime_unavailable_suggestions(runtime_name: str) -> list[str]:
 
 @router.get("/runtimes", response_model=SandboxRuntimesResponse, summary="Discover available runtimes")
 async def get_runtimes(current_user: User = Depends(get_request_user)) -> SandboxRuntimesResponse:
-    info = _sandbox_default.sandbox_service.feature_discovery()
+    info = await asyncio.to_thread(_sandbox_default.sandbox_service.feature_discovery)
     return SandboxRuntimesResponse(runtimes=info)  # type: ignore[arg-type]
 
 
@@ -630,7 +662,8 @@ async def create_session(
         scope_snapshot_id=payload.scope_snapshot_id,
     )
     try:
-        session = _sandbox_default.sandbox_service.create_session(
+        session = await _run_sandbox_operation(
+            _sandbox_default.sandbox_service.create_session,
             user_id=current_user.id,
             spec=spec,
             spec_version=payload.spec_version,
@@ -641,7 +674,7 @@ async def create_session(
         if isinstance(e, SandboxPolicy.RuntimeUnavailable):
             # Map to 503 with details per PRD; read runtime from exception with safe fallback
             rt = _runtime_name_from_policy_exception(e)
-            suggestions = _runtime_unavailable_suggestions(rt)
+            suggestions = await asyncio.to_thread(_runtime_unavailable_suggestions, rt)
             reasons = list(getattr(e, "reasons", []) or [])
             logger.exception("RuntimeUnavailable error occurred on sandbox session creation: {}", str(e))
             return JSONResponse(status_code=503, content={
@@ -788,9 +821,9 @@ async def delete_session(
     session_id: str = Path(..., min_length=1),
     current_user: User = Depends(get_request_user),
 ) -> dict:
-    _require_session_owner(session_id, current_user)
+    await asyncio.to_thread(_require_session_owner, session_id, current_user)
     try:
-        ok = _sandbox_default.sandbox_service.destroy_session(session_id)
+        ok = await _run_sandbox_operation(_sandbox_default.sandbox_service.destroy_session, session_id)
     except SessionActiveRunsConflict as e:
         err = str(e) or "session_has_active_runs"
         raise HTTPException(
@@ -823,9 +856,9 @@ async def create_snapshot(
 
     The snapshot can be used later to restore the session to this point in time.
     """
-    _require_session_owner(session_id, current_user)
+    await asyncio.to_thread(_require_session_owner, session_id, current_user)
     try:
-        result = _sandbox_default.sandbox_service.create_snapshot(session_id)
+        result = await _run_sandbox_operation(_sandbox_default.sandbox_service.create_snapshot, session_id)
         return SnapshotCreateResponse(
             snapshot_id=result["snapshot_id"],
             created_at=result["created_at"],
@@ -861,9 +894,11 @@ async def restore_snapshot(
 
     This will clear the current workspace and replace it with the snapshot contents.
     """
-    _require_session_owner(session_id, current_user)
+    await asyncio.to_thread(_require_session_owner, session_id, current_user)
     try:
-        restored = _sandbox_default.sandbox_service.restore_snapshot(session_id, payload.snapshot_id)
+        restored = await _run_sandbox_operation(
+            _sandbox_default.sandbox_service.restore_snapshot, session_id, payload.snapshot_id
+        )
         return SnapshotRestoreResponse(
             restored=restored,
             snapshot_id=payload.snapshot_id,
@@ -898,9 +933,10 @@ async def clone_session(
 
     The new session will have a copy of the original session's workspace.
     """
-    _require_session_owner(session_id, current_user)
+    await asyncio.to_thread(_require_session_owner, session_id, current_user)
     try:
-        new_session = _sandbox_default.sandbox_service.clone_session(
+        new_session = await _run_sandbox_operation(
+            _sandbox_default.sandbox_service.clone_session,
             session_id,
             new_name=(payload.new_session_name if payload else None),
         )
@@ -935,8 +971,8 @@ async def list_snapshots(
     current_user: User = Depends(get_request_user),
 ) -> SnapshotListResponse:
     """List all available snapshots for a session, sorted by creation time (newest first)."""
-    _require_session_owner(session_id, current_user)
-    snapshots = _sandbox_default.sandbox_service.list_snapshots(session_id)
+    await asyncio.to_thread(_require_session_owner, session_id, current_user)
+    snapshots = await asyncio.to_thread(_sandbox_default.sandbox_service.list_snapshots, session_id)
     items = [
         SnapshotInfo(
             snapshot_id=s.get("snapshot_id", ""),
@@ -959,8 +995,8 @@ async def delete_snapshot(
     current_user: User = Depends(get_request_user),
 ) -> dict:
     """Delete a specific snapshot from a session."""
-    _require_session_owner(session_id, current_user)
-    deleted = _sandbox_default.sandbox_service.delete_snapshot(session_id, snapshot_id)
+    await asyncio.to_thread(_require_session_owner, session_id, current_user)
+    deleted = await _run_sandbox_operation(_sandbox_default.sandbox_service.delete_snapshot, session_id, snapshot_id)
     return {"ok": deleted, "snapshot_id": snapshot_id}
 
 
@@ -972,7 +1008,7 @@ async def upload_files(
     current_user: User = Depends(get_request_user),
     audit_service=Depends(get_audit_service_for_user),
 ) -> SandboxFileUploadResponse:
-    _require_session_owner(session_id, current_user)
+    await asyncio.to_thread(_require_session_owner, session_id, current_user)
     written = 0
     count = 0
 
@@ -1167,9 +1203,12 @@ async def start_run(
         HTTPException: 400 with code "invalid_spec_version" when the provided spec_version is unsupported.
     """
     if payload.session_id:
-        _require_session_owner(payload.session_id, current_user)
+        await asyncio.to_thread(_require_session_owner, payload.session_id, current_user)
     try:
-        files_inline = _sandbox_default.sandbox_service.parse_inline_files([(f.model_dump() if hasattr(f, "model_dump") else f.dict()) for f in (payload.files or [])])
+        files_inline = await asyncio.to_thread(
+            _sandbox_default.sandbox_service.parse_inline_files,
+            [{"path": f.path, "content_b64": f.content_b64} for f in payload.files or ()],
+        )
     except ValueError as e:
         raise HTTPException(
             status_code=422,
@@ -1232,9 +1271,10 @@ async def start_run(
         workspace_group_id=workspace_group_id,
         scope_snapshot_id=scope_snapshot_id,
     )
-    # Scaffold: return immediate completed status without real execution
+    # Foreground execution completes here. Background dispatch returns its queue receipt.
     try:
-        status = _sandbox_default.sandbox_service.start_run_scaffold(
+        status = await _run_sandbox_operation(
+            _sandbox_default.sandbox_service.start_run_scaffold,
             user_id=current_user.id,
             spec=spec,
             spec_version=payload.spec_version,
@@ -1246,7 +1286,7 @@ async def start_run(
         if isinstance(e, SandboxPolicy.RuntimeUnavailable):
             # Use runtime from exception; fallback only if missing/None
             rt = _runtime_name_from_policy_exception(e)
-            suggestions = _runtime_unavailable_suggestions(rt)
+            suggestions = await asyncio.to_thread(_runtime_unavailable_suggestions, rt)
             reasons = list(getattr(e, "reasons", []) or [])
             return JSONResponse(status_code=503, content={
                     "error": {
@@ -1540,8 +1580,8 @@ async def get_run_status(
     run_id: str = Path(..., min_length=1),
     current_user: User = Depends(get_request_user),
 ) -> SandboxRunStatus:
-    _require_run_owner(run_id, current_user)
-    st = _sandbox_default.sandbox_service.get_run(run_id)
+    await asyncio.to_thread(_require_run_owner, run_id, current_user)
+    st = await asyncio.to_thread(_sandbox_default.sandbox_service.get_run, run_id)
     if not st:
         raise HTTPException(status_code=404, detail="run_not_found")
     status_reason_code = _status_reason_code(
@@ -1581,7 +1621,7 @@ async def list_artifacts(
     run_id: str = Path(..., min_length=1),
     current_user: User = Depends(get_request_user),
 ) -> ArtifactListResponse:
-    _require_run_owner(run_id, current_user)
+    await asyncio.to_thread(_require_run_owner, run_id, current_user)
     # If a traversal attempt like `/artifacts/../x` was normalized to this route,
     # detect it via the raw ASGI path and reject with 400 to satisfy security tests.
     try:
@@ -1653,7 +1693,7 @@ async def download_artifact(
     current_user: User = Depends(get_request_user),
     range_header: str | None = Header(None, alias="Range"),
 ):
-    _require_run_owner(run_id, current_user)
+    await asyncio.to_thread(_require_run_owner, run_id, current_user)
     # Basic path normalization checks (orchestrator also normalizes on FS)
     # Reject absolute or traversal attempts early (defense in depth). When the ASGI router
     # normalizes the URL (e.g., collapsing '/artifacts/../x' to '/artifacts/x'), the path
@@ -1788,6 +1828,11 @@ async def cancel_run(
     run_id: str = Path(..., min_length=1),
     current_user: User = Depends(get_request_user),
 ) -> CancelResponse:
+    return await await_owned_worker(asyncio.to_thread(_cancel_run_sync, run_id, current_user))
+
+
+def _cancel_run_sync(run_id: str, current_user: User) -> CancelResponse:
+    """Check ownership and deliver the stop request independently of long-running calls."""
     try:
         _require_run_owner(run_id, current_user)
         ok = _sandbox_default.sandbox_service.cancel_run(run_id)
@@ -2258,7 +2303,7 @@ async def admin_macos_diagnostics(
     _current_user: User = Depends(get_request_user),
 ) -> SandboxAdminMacOSDiagnosticsResponse:
     """Return detailed macOS sandbox diagnostics for admin troubleshooting."""
-    payload = dict(_sandbox_default.sandbox_service.macos_diagnostics())
+    payload = dict(await asyncio.to_thread(_sandbox_default.sandbox_service.macos_diagnostics))
     payload["startup_warning_summary"] = _sandbox_startup_warning_summary(request)
 
     return SandboxAdminMacOSDiagnosticsResponse.model_validate(payload)
@@ -2331,7 +2376,9 @@ async def admin_list_runs(
     principal: AuthPrincipal = Depends(RequireRole("admin")),
     current_user: User = Depends(get_request_user),
 ) -> SandboxAdminRunListResponse:
-    items_raw = _sandbox_default.sandbox_service._orch.list_runs(  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
+    orchestrator = _sandbox_default.sandbox_service._orch
+    items_raw = await asyncio.to_thread(
+        orchestrator.list_runs,
         image_digest=image_digest,
         user_id=user_id,
         workspace_id=workspace_id,
@@ -2344,7 +2391,8 @@ async def admin_list_runs(
         offset=offset,
         sort_desc=(str(sort).lower() != "asc"),
     )
-    total = _sandbox_default.sandbox_service._orch.count_runs(  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
+    total = await asyncio.to_thread(
+        orchestrator.count_runs,
         image_digest=image_digest,
         user_id=user_id,
         workspace_id=workspace_id,
@@ -2413,11 +2461,11 @@ async def admin_get_run_details(
     principal: AuthPrincipal = Depends(RequireRole("admin")),
     current_user: User = Depends(get_request_user),
 ) -> SandboxAdminRunDetails:
-    st = _sandbox_default.sandbox_service.get_run(run_id)
+    st = await asyncio.to_thread(_sandbox_default.sandbox_service.get_run, run_id)
     if not st:
         raise HTTPException(status_code=404, detail="run_not_found")
     try:
-        owner = _sandbox_default.sandbox_service._orch.get_run_owner(run_id)  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
+        owner = await asyncio.to_thread(_sandbox_default.sandbox_service._orch.get_run_owner, run_id)
     except _SANDBOX_NONCRITICAL_EXCEPTIONS:
         owner = None
     status_reason_code = _status_reason_code(
@@ -2521,7 +2569,9 @@ async def admin_list_idempotency(
     principal: AuthPrincipal = Depends(RequireRole("admin")),
     current_user: User = Depends(get_request_user),
 ) -> SandboxAdminIdempotencyListResponse:
-    items_raw = _sandbox_default.sandbox_service._orch._store.list_idempotency(  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
+    store = _sandbox_default.sandbox_service._orch._store
+    items_raw = await asyncio.to_thread(
+        store.list_idempotency,
         endpoint=endpoint,
         user_id=user_id,
         key=key,
@@ -2531,7 +2581,8 @@ async def admin_list_idempotency(
         offset=offset,
         sort_desc=(str(sort).lower() != "asc"),
     )
-    total = _sandbox_default.sandbox_service._orch._store.count_idempotency(  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
+    total = await asyncio.to_thread(
+        store.count_idempotency,
         endpoint=endpoint,
         user_id=user_id,
         key=key,
@@ -2580,13 +2631,15 @@ async def admin_usage(
     principal: AuthPrincipal = Depends(RequireRole("admin")),
     current_user: User = Depends(get_request_user),
 ) -> SandboxAdminUsageResponse:
-    items_raw = _sandbox_default.sandbox_service._orch._store.list_usage(  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
+    store = _sandbox_default.sandbox_service._orch._store
+    items_raw = await asyncio.to_thread(
+        store.list_usage,
         user_id=user_id,
         limit=limit,
         offset=offset,
         sort_desc=(str(sort).lower() != "asc"),
     )
-    total = _sandbox_default.sandbox_service._orch._store.count_usage(user_id=user_id)  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
+    total = await asyncio.to_thread(store.count_usage, user_id=user_id)
     items: list[SandboxAdminUsageItem] = []
     for r in items_raw:
         items.append(
