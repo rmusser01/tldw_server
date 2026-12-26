@@ -145,6 +145,27 @@ def test_normalize_bounds_and_redacts_raw_usage_metadata() -> None:
     assert normalized.raw_usage_metadata["debug_prompt"] == "[redacted]"
 
 
+def test_prompt_sequences_redact_free_text_but_keep_counts_and_units() -> None:
+    """Apply the prompt policy to nested lists and tuples only in prompt context."""
+    metadata = normalize_llm_usage(
+        provider="custom",
+        usage={
+            "input": {
+                "tokens": 7,
+                "parts": ("private sample", ["private nested", "2", 5], {"unit": "tokens", "label": "private"}),
+            },
+            "formats": ["json"],
+        },
+    ).raw_usage_metadata
+
+    assert metadata["input"]["parts"] == [
+        "[redacted]",
+        ["[redacted]", "2", 5],
+        {"unit": "tokens", "label": "[redacted]"},
+    ]
+    assert metadata["formats"] == ["json"]
+
+
 def test_raw_usage_metadata_preserves_nested_numeric_prompt_like_usage_counters() -> None:
     normalized = normalize_llm_usage(
         provider="custom",
