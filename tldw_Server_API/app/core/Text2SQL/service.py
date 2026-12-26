@@ -42,7 +42,7 @@ def _resolve_max_rows(requested_max_rows: int | None, guard: SqlGuard) -> int:
 
 
 class Text2SQLCoreService:
-    """Generate SQL from NL query, enforce policy, and execute safely."""
+    """Obtain SQL from the configured generator, apply policy, and execute the statement."""
 
     def __init__(self, *, generator: Any, executor: Any, guard: SqlGuard | None = None) -> None:
         self.generator = generator

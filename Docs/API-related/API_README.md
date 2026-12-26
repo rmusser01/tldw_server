@@ -66,7 +66,7 @@ For comprehensive documentation, see:
 
 #### Text2SQL - `/api/v1/text2sql`
 
-- `POST /api/v1/text2sql/query` - Run guarded read-only SQL retrieval
+- `POST /api/v1/text2sql/query` - Run one read-only SQL statement beginning with `SELECT` or `WITH` against `media_db`. Natural-language questions return HTTP 422 with code `sql_input_required`.
   - Request body: `query`, `target_id` (currently `media_db`), optional `max_rows`, `timeout_ms`, `include_sql`
   - RBAC: requires `sql.read`
   - ACL: target must pass connector ACL checks via `sql.target:*` or `sql.target:<target_id>` (returns `403` with `unauthorized_target` when denied)
