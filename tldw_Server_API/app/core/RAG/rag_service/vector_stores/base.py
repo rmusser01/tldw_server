@@ -113,6 +113,29 @@ class VectorStoreAdapter(ABC):
         """
         pass
 
+    async def replace_media_vectors(
+        self, collection_name: str, ids: list[str], vectors: list[list[float]],
+        documents: list[str], metadatas: list[dict[str, Any]],
+    ) -> None:
+        """Publish one complete set of generated media chunks, or retain the previous set."""
+        raise NotImplementedError("This adapter does not support media replacement")
+
+    def _validate_media_refresh(
+        self, ids: list[str], vectors: list[list[float]], documents: list[str], metadatas: list[dict[str, Any]],
+    ) -> int:
+        """Reject incomplete pages and mixed media before touching the destination."""
+        from tldw_Server_API.app.core.DB_Management.media_vector_publication import is_generated_media_chunk
+
+        if not ids or not (len(set(ids)) == len(ids) == len(vectors) == len(documents) == len(metadatas)):
+            raise ValueError("Incomplete media generation")
+        self._validate_vectors(vectors)
+        media_id = metadatas[0]["media_id"]
+        if type(media_id) is not int or not all(
+            is_generated_media_chunk(key, meta, media_id) for key, meta in zip(ids, metadatas, strict=True)
+        ):
+            raise ValueError("Invalid generated media chunk")
+        return media_id
+
     @abstractmethod
     async def delete_vectors(self, collection_name: str, ids: list[str]) -> None:
         """

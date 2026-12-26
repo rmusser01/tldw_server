@@ -43,6 +43,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_import_s
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.session import (
     MediaDbSession,
 )
+from tldw_Server_API.app.core.DB_Management.media_vector_publication import MediaVectorConflict
 from tldw_Server_API.app.core.Embeddings.chroma_results import vector_page_items
 from tldw_Server_API.app.core.Embeddings.vector_store_batches_db import (
     count_batches,
@@ -1718,6 +1719,12 @@ def _media_chunk_batches(
                 if len(pending) == 64:
                     yield pending
                     pending = []
+            if payload.update_existing_store_id:
+                if pending:
+                    yield pending
+                    pending = []
+                # Empty slices delimit complete items, including exact multiples of 64.
+                yield []
     if pending:
         yield pending
 
@@ -1762,6 +1769,8 @@ async def _write_media_selection(
 
     adapter = None
     upserted_total = 0
+    staged: list[tuple[str, str, dict[str, Any]]] = []
+    staged_vectors: list[list[float]] = []
     batches = _media_chunk_batches(selection, payload)
     provider = embedding_settings.get("embedding_provider", "openai")
     try:
@@ -1772,12 +1781,24 @@ async def _write_media_selection(
             batch = await anyio.to_thread.run_sync(_media_db_worker, db, next, batches, None)
             if batch is None:
                 break
+            if not batch:
+                if staged:
+                    await adapter.replace_media_vectors(
+                        created_store_id, ids=[row[0] for row in staged], vectors=staged_vectors,
+                        documents=[row[1] for row in staged], metadatas=[row[2] for row in staged],
+                    )
+                    upserted_total += len(staged)
+                    staged, staged_vectors = [], []
+                    await anyio.to_thread.run_sync(partial(record, upserted=upserted_total))
+                continue
             slice_ids = [entry[0] for entry in batch]
             subtexts = [entry[1] for entry in batch]
             metadata = [entry[2] for entry in batch]
-            await anyio.to_thread.run_sync(_check_media_slice, subtexts, provider, model_id, upserted_total)
+            await anyio.to_thread.run_sync(_check_media_slice, subtexts, provider, model_id, upserted_total + len(staged))
             try:
                 vectors = await _embed_texts(subtexts, provider, model_id, current_user)
+                if len(vectors) != len(batch) or not vectors[0]:
+                    raise ValueError("Incomplete media embeddings")
             except HTTPException:
                 raise
             except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as exc:
@@ -1787,6 +1808,10 @@ async def _write_media_selection(
                 adapter = None
                 adapter = await vector_store_deps.get_adapter_for_user(current_user, len(vectors[0]))
                 await adapter.initialize()
+            if payload.update_existing_store_id:
+                staged.extend(batch)
+                staged_vectors.extend(vectors)
+                continue
             await adapter.upsert_vectors(created_store_id, ids=slice_ids, vectors=vectors,
                                          documents=subtexts, metadatas=metadata)
             upserted_total += len(vectors)
@@ -1803,6 +1828,10 @@ async def _write_media_selection(
                 await anyio.to_thread.run_sync(partial(record, status="failed", upserted=upserted_total, error=error))
             except Exception as ledger_exc:  # noqa: BLE001 - preserve the original import failure
                 logger.warning("Could not record failed media import batch {} ({})", batch_id, type(ledger_exc).__name__)
+        if isinstance(exc, MediaVectorConflict):
+            raise HTTPException(409, detail="A generated chunk ID belongs to an unrelated vector") from exc
+        if not isinstance(exc, (HTTPException, asyncio.CancelledError)):
+            raise HTTPException(500, detail=error) from exc
         raise
     finally:
         with anyio.CancelScope(shield=True):
