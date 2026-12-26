@@ -38,6 +38,15 @@ from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
 )
 
 
+def _is_unique_integrity_error(exc: sqlite3.IntegrityError) -> bool:
+    """Return True only for UNIQUE constraint violations, not PK/FK/CHECK/trigger aborts."""
+    code = getattr(exc, "sqlite_errorcode", None)
+    generic_constraint = getattr(sqlite3, "SQLITE_CONSTRAINT", 19)
+    if code is not None and code != generic_constraint:
+        return bool(code == getattr(sqlite3, "SQLITE_CONSTRAINT_UNIQUE", -1))
+    return "unique constraint failed" in str(exc).lower()
+
+
 def _validate_regex_pattern(pattern: str) -> None:
     """Validate a regex pattern for ReDoS safety at creation time.
 
@@ -1004,9 +1013,11 @@ class GuardianDB:
                     raise sqlite3.DatabaseError("Failed to create guardian relationship")
                 return rel
             except sqlite3.IntegrityError as e:
-                raise ValueError(
-                    f"Relationship already exists between {guardian_user_id} and {dependent_user_id}"
-                ) from e
+                if _is_unique_integrity_error(e):
+                    raise ValueError(
+                        f"Relationship already exists between {guardian_user_id} and {dependent_user_id}"
+                    ) from e
+                raise
 
     def get_relationship(self, relationship_id: str) -> GuardianRelationship | None:
         with self._lock:
@@ -3280,9 +3291,11 @@ class GuardianDB:
                 )
                 return relationship_draft_id
             except sqlite3.IntegrityError as e:
-                raise ValueError(
-                    "Relationship draft already exists for this guardian/dependent pair"
-                ) from e
+                if _is_unique_integrity_error(e):
+                    raise ValueError(
+                        "Relationship draft already exists for this guardian/dependent pair"
+                    ) from e
+                raise
 
     def list_relationship_drafts(self, household_draft_id: str) -> list[dict[str, Any]]:
         with self._lock:
