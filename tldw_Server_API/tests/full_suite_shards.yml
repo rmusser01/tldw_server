@@ -1070,6 +1070,7 @@ shards:
     paths:
       - tldw_Server_API/tests/LLM_Adapters/unit
       - tldw_Server_API/tests/LLM_Adapters/benchmarks
+      - tldw_Server_API/tests/LLM_Adapters/test_local_provider_options.py
   llm-adapters-chat-endpoint:
     paths:
       - tldw_Server_API/tests/LLM_Adapters/integration/test_adapters_chat_endpoint.py
