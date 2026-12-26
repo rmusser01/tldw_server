@@ -97,7 +97,8 @@ When conversion fails or returns no saved item, the job records a failure. A tem
 - Env flags:
   - `MEDIA_INGEST_JOBS_WORKER_ENABLED`: `true|false` (default follows the `media` route policy; set `false` to disable the in-process worker)
   - `MEDIA_INGEST_JOBS_QUEUE`: queue name (default `default`)
-  - `JOBS_DB_URL` or `JOBS_DB_PATH`: Jobs backend (Postgres DSN or SQLite path)
+  - Set the same Jobs configuration on the API and worker. A PostgreSQL DSN in `JOBS_DB_URL` takes precedence over `JOBS_DB_PATH`.
+  - For SQLite, use `JOBS_DB_PATH` to select the file (default `Databases/jobs.db` under the project root). The filename in a SQLite URL is ignored. The shared API dependency warns on an unsupported URL scheme and falls back to the configured SQLite path or default.
 
 ## Staging
 

@@ -11,9 +11,8 @@ from fastapi.testclient import TestClient
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
 from tldw_Server_API.app.api.v1.API_Deps.media_add_deps import get_add_media_form
 from tldw_Server_API.app.api.v1.schemas.media_request_models import AddMediaForm
-from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
-
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 
 pytestmark = pytest.mark.integration
 
@@ -105,10 +104,9 @@ def test_client(ingest_jobs_module):
         app.dependency_overrides.clear()
 
 
-def _set_jobs_db(monkeypatch, tmp_path, ingest_jobs_module):
+def _set_jobs_db(monkeypatch, tmp_path):
     monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
     monkeypatch.delenv("JOBS_DB_URL", raising=False)
-    ingest_jobs_module._job_manager_cache.clear()
 
 
 def _collect_sse_events(iter_lines, *, timeout_s: float, stop_predicate=None):
@@ -144,8 +142,8 @@ def _collect_sse_events(iter_lines, *, timeout_s: float, stop_predicate=None):
     return events
 
 
-def test_media_ingest_events_stream_user_scoped(test_client, ingest_jobs_module, monkeypatch, tmp_path):
-    _set_jobs_db(monkeypatch, tmp_path, ingest_jobs_module)
+def test_media_ingest_events_stream_user_scoped(test_client, monkeypatch, tmp_path):
+    _set_jobs_db(monkeypatch, tmp_path)
     monkeypatch.setenv("JOBS_SSE_TEST_MAX_SECONDS", "2")
 
     submit_resp = test_client.post(
@@ -200,11 +198,10 @@ def test_media_ingest_events_stream_user_scoped(test_client, ingest_jobs_module,
 
 def test_media_ingest_events_stream_non_owner_forbidden(
     test_client,
-    ingest_jobs_module,
     monkeypatch,
     tmp_path,
 ):
-    _set_jobs_db(monkeypatch, tmp_path, ingest_jobs_module)
+    _set_jobs_db(monkeypatch, tmp_path)
 
     submit_resp = test_client.post(
         "/api/v1/media/ingest/jobs",
