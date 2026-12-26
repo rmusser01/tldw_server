@@ -26,6 +26,8 @@ from .services import DependencyService, LeaseService, PayloadService
 _FINISHED_STATUSES = frozenset({TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.DEAD})
 _TERMINAL_STATUSES = _FINISHED_STATUSES | {TaskStatus.CANCELLED}
 
+_ARTICLE_TEXT = ("title", "summary", "url")
+
 
 class Scheduler:
     """
@@ -181,7 +183,8 @@ class Scheduler:
                      metadata: Optional[dict[str, Any]] = None,
                      max_retries: Optional[int] = None,
                      auth_context: Optional[AuthContext] = None,
-                     recurring_occurrence: Optional[str] = None) -> str:
+                     recurring_occurrence: Optional[str] = None,
+                     article_list: tuple[str, ...] = ()) -> str:
         """
         Submit a task to the scheduler.
 
@@ -195,6 +198,8 @@ class Scheduler:
             metadata: Additional metadata
             max_retries: Optional retry override for this submission
             auth_context: Authorization context for the request
+            article_list: Keys leading to a list of articles whose title, summary and url skip the
+                code-pattern checks. Only for text the handler never runs, renders or opens.
 
         Returns:
             Task ID
@@ -214,7 +219,8 @@ class Scheduler:
             idempotency_key=idempotency_key,
             metadata=metadata,
             max_retries=max_retries,
-            auth_context=auth_context
+            auth_context=auth_context,
+            article_list=article_list
         )
 
         if existing_task_id:
@@ -562,7 +568,8 @@ class Scheduler:
         metadata: Optional[dict[str, Any]],
         max_retries: Optional[int],
         auth_context: Optional[AuthContext],
-        pending_idempotency: Optional[dict[tuple[str, str], str]] = None
+        pending_idempotency: Optional[dict[tuple[str, str], str]] = None,
+        article_list: tuple[str, ...] = ()
     ) -> tuple[Optional[Task], Optional[str]]:
         """Validate inputs and build a Task instance matching single-submit semantics."""
 
@@ -603,7 +610,7 @@ class Scheduler:
         if payload is not None:
             import json
 
-            if self._has_code_injection(payload):
+            if self._has_code_injection(self._without_article_text(payload, article_list)):
                 logger.warning("Code injection patterns detected in payload")
                 raise ValueError("Payload contains potentially malicious content")
 
@@ -621,6 +628,8 @@ class Scheduler:
                 logger.error(f"Payload size {payload_size} exceeds maximum {max_payload_size}")
                 raise ValueError(f"Payload size {payload_size} bytes exceeds maximum allowed size of {max_payload_size} bytes")
 
+            if article_list:
+                payload_json = json.dumps(self._without_article_text(sanitized_payload, article_list))
             if self._contains_suspicious_content(payload_json):
                 logger.warning(f"Suspicious content still present after sanitization for handler {handler}")
                 raise ValueError("Payload contains potentially malicious content")
@@ -841,6 +850,23 @@ class Scheduler:
         else:
             # Convert other types to string and sanitize
             return self._sanitize_payload(str(payload))
+
+    @classmethod
+    def _without_article_text(cls, payload: Any, path: tuple[str, ...]) -> Any:
+        """Copy a payload without the article text that skips the code-pattern checks."""
+        if path:
+            key, *rest = path
+            if not isinstance(payload, dict) or key not in payload:
+                return payload
+            return {**payload, key: cls._without_article_text(payload[key], tuple(rest))}
+        if not isinstance(payload, list):
+            return payload
+        return [
+            {k: v for k, v in article.items() if k not in _ARTICLE_TEXT or not isinstance(v, str)}
+            if isinstance(article, dict)
+            else article
+            for article in payload
+        ]
 
     def _contains_suspicious_content(self, content: str) -> bool:
         """

@@ -223,6 +223,7 @@ The proposed setup provisioning contract covers operation-specific polling and i
 | [ADR-355](355-research-radar-citation-watches.md) | Accepted | Pin one-hop incoming citations to authorized evidence and reuse counted Radar windows. |
 | [ADR-356](356-research-radar-ranking.md) | Accepted | Keep explicit judgments local to a Watchlist and gate optional relevance order on held-out precision. |
 | [ADR-357](357-research-radar-publication-trends.md) | Accepted | Compare equal publication periods and require matching provider coverage before reporting a change. |
+| [ADR-372](372-scheduler-article-text-exemption.md) | Accepted | Let audio briefings exempt article titles, summaries and links from the Scheduler's code-pattern checks; everything else stays checked. |
 
 The proposed [ADR-298](298-data-subject-intake-replay.md) covers authorized retries of data subject requests.
 

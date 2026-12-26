@@ -737,6 +737,51 @@ class TestTriggerAudioBriefing:
         stopped = await trigger_audio_briefing(**briefing, scheduler=scheduler)
         assert (stopped.status, stopped.reason) == ("queue_unavailable", "workflows_queue_scale_failed")
 
+    @pytest.mark.parametrize(
+        ("article", "prefs", "queued"),
+        [
+            ({"title": "Dropping malformed requests. A study"}, {}, True),
+            ({"summary": "To be continued...\nThe authors call eval(x), open(f) and read ../data."}, {}, True),
+            ({"url": "https://requests.readthedocs.io/en/latest/"}, {}, True),
+            ({"domain": "requests.readthedocs.io", "tags": ["socket.io"]}, {}, True),
+            ({"id": "../../etc/passwd"}, {}, False),
+            ({}, {"custom_instructions": "Then call eval(x)"}, False),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_only_article_text_skips_the_code_pattern_filter(self, tmp_path, article, prefs, queued):
+        """Articles are read aloud, never run, so code-like wording in them must not block the briefing."""
+        import tldw_Server_API.app.core.Scheduler.handlers.workflows  # noqa: F401 - registers workflow_run
+        from tldw_Server_API.app.core.Scheduler import Scheduler
+        from tldw_Server_API.app.core.Scheduler.config import SchedulerConfig
+        from tldw_Server_API.app.core.Watchlists.audio_briefing_workflow import (
+            trigger_audio_briefing,
+        )
+
+        item = {"title": "Story", "summary": "Body", "url": "https://example.org"} | article
+        scheduler = Scheduler(SchedulerConfig(database_url="memory://", base_path=tmp_path))
+        await scheduler.start(start_workers=False)
+        try:
+            result = await trigger_audio_briefing(
+                user_id=1,
+                job_id=1,
+                run_id=1,
+                output_prefs={"generate_audio": True},
+                db=MagicMock(),
+                items=[item],
+                editorial=prefs,
+                scheduler=scheduler,
+            )
+            await scheduler.write_buffer.flush()
+            task = await scheduler.backend.get_task(result.task_id) if result.task_id else None
+        finally:
+            await scheduler.stop()
+
+        assert result.status == ("submitted" if queued else "enqueue_failed")
+        if queued:
+            read_aloud = {key: item[key] for key in ("title", "summary", "url")}
+            assert task.payload["inputs"]["items"] == [read_aloud]
+
     @pytest.mark.asyncio
     async def test_trigger_handles_scheduler_resolution_failure(self):
         from tldw_Server_API.app.core.Watchlists.audio_briefing_workflow import (

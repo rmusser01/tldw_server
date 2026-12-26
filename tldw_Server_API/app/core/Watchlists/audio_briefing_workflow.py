@@ -404,12 +404,9 @@ async def trigger_audio_briefing(
         logger.info(f"Audio briefing: no ingested items for run {run_id}, skipping")
         return AudioBriefingTriggerResult(status="skipped_no_items", reason="no_ingested_items")
 
-    # Build items context (title, summary, url)
+    # Send only what the script step reads. Unused fields such as tags would still be checked for code patterns.
     normalized_items: list[dict[str, Any]] = []
     for item in scraped_items:
-        if items is not None:
-            normalized_items.append(dict(item))
-            continue
         if isinstance(item, dict):
             row = item
         elif hasattr(item, "_asdict"):
@@ -430,7 +427,7 @@ async def trigger_audio_briefing(
             "summary": row.get("summary", row.get("snippet", "")),
             "url": row.get("url", row.get("source_url", "")),
         }
-        for key in ("id", "source_id", "published_at"):
+        for key in ("id", "source_id", "published_at", "status_kind"):
             if row.get(key) is not None:
                 normalized_item[key] = row[key]
         normalized_items.append(normalized_item)
@@ -533,6 +530,7 @@ async def trigger_audio_briefing(
             ),
             metadata=scheduler_metadata,
             max_retries=1,
+            article_list=("inputs", "items"),
         )
         logger.info(
             f"Audio briefing workflow submitted for watchlist run {run_id}, "

@@ -31,7 +31,7 @@ An unset AI provider or model reaches the provider call as null, so the configur
 A separate persona provider without its own model uses its own default, not the main model, in stored jobs and in the outputs endpoint.
 Three Scheduler security tests had failed on dev since 2026-12-18 (1702f9c8f6b) because they set no backend. They reach the payload and name checks again.
 The engine still renders null as "None" for other workflows: TASK-18275.
-Left for the owner: TASK-18274, the payload filter that rejects ordinary article text.
+TASK-18274, the payload filter that rejected ordinary article text, was then approved and fixed in the same PR.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
