@@ -290,6 +290,26 @@ async def test_section_text_is_never_read_as_a_speech_command_option(monkeypatch
     assert run.await_args.args[0][-2:] == ["--", "-f/etc/hosts"]
 
 
+@pytest.mark.parametrize(("text", "argument"), [("-f/etc/hosts", " -f/etc/hosts"), ("Plain title", "Plain title")])
+def test_pocket_tts_text_is_never_read_as_an_option(tmp_path, text, argument):
+    """The program may not support "--", and a leading space is not spoken."""
+    from tldw_Server_API.app.core.TTS.adapters.pocket_tts_cpp_runtime import build_cli_command
+
+    command = build_cli_command(
+        binary_path=tmp_path / "pocket-tts",
+        text=text,
+        voice_path=tmp_path / "voice.wav",
+        model_path=tmp_path,
+        tokenizer_path=tmp_path / "tokenizer",
+        output_path=None,
+        precision="int8",
+        prefer_stdout=True,
+        enable_voice_cache=True,
+    )
+
+    assert command[-2:] == [argument, str(tmp_path / "voice.wav")]
+
+
 @pytest.mark.parametrize("item_count", [100, 1000])
 @pytest.mark.asyncio
 async def test_compose_user_prompt_reports_exact_selection_count_and_stays_bounded(item_count: int):

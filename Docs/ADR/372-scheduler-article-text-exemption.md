@@ -28,7 +28,7 @@ A caller may name one list of articles in a Scheduler payload. The text in each 
 - The size limit, the removal of script tags and SQL fragments, and the checks on handler names, queue names and keys still apply to article text.
 - `submit_batch` has no exemption.
 - A new caller may use `article_list` only for text that its handler never runs, renders as a template, or opens as a path or link. It needs its own review.
-- Article text keeps two older risks in the audio fallbacks closed: the script step removes braces, because the single-voice step renders its input as a template, and the system voice receives the text after `--`, so it cannot be read as an option.
+- Article text keeps two older risks in the audio fallbacks closed: the script step removes braces, because the single-voice step renders its input as a template, and the speech programs that take text on the command line (the system voice and PocketTTS.cpp) cannot read it as an option.
 - Audio briefings send only the article fields that the script step reads, so an unused domain or tag cannot block them.
 
 ## Follow-up

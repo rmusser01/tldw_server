@@ -7,7 +7,7 @@ status: To Do
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The workflow engine fills in the templates of a step, and then the tts step (Workflows/adapters/audio/tts.py) renders its input again. Text that came from an article or a model can therefore contain template code that runs in the sandbox: it can read the run context, call engine hooks such as add_artifact, or loop long enough to block the event loop. Watchlist audio briefings are closed off, because their script step removes braces (TASK-18274). Other workflows that send outside text to the tts step are not. run_map_adapter passes unresolved settings and depends on this render, so it cannot simply be removed. Found in the Opus review of TASK-18274.
+The workflow engine fills in the templates of a step, and then the tts step (Workflows/adapters/audio/tts.py) renders its input again. Text that came from an article or a model can therefore contain template code that runs in the sandbox: it can read the run context, call engine hooks such as add_artifact, or loop long enough to block the event loop. Watchlist audio briefings are closed off, because their script step removes braces (TASK-18274). Other workflows that send outside text to the tts step are not. run_map_adapter passes unresolved settings and depends on this render, so it cannot simply be removed. A briefing script stored before TASK-18274 can also still contain braces when a retry reuses it. Found in the Opus review of TASK-18274.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
