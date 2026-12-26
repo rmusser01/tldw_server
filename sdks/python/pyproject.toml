@@ -36,7 +36,18 @@ dependencies = [
     "aiohttp>=3.8",
 ]
 
+[project.scripts]
+tldw-persona-wake = "tldw_voice_assistant.persona_wake:main"
+
 [project.optional-dependencies]
+persona = [
+    "aiohttp>=3.12",
+    "numpy>=1.23",
+    "sentencepiece>=0.2",
+    "sherpa-onnx>=1.12.15",
+    "sounddevice>=0.5",
+    "soundfile>=0.13",
+]
 audio = [
     "sounddevice>=0.4",
     "numpy>=1.20",
