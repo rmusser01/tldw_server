@@ -7,10 +7,10 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from tldw_Server_API.app.core.Audit.unified_audit_service import MandatoryAuditWriteError
-from tldw_Server_API.app.core.AuthNZ import api_key_audit
-from tldw_Server_API.app.core.AuthNZ.api_key_manager import get_api_key_manager
+from tldw_Server_API.app.core.AuthNZ import account_lock, api_key_audit
+from tldw_Server_API.app.core.AuthNZ.api_key_manager import APIKeyManager, get_api_key_manager
 
-from tldw_Server_API.app.core.AuthNZ.account_lock import set_lock
+from tldw_Server_API.app.core.AuthNZ.account_lock import clear_lock, set_lock
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.membership_writer import (
     TrustedMembershipReason,
@@ -20,8 +20,9 @@ from tldw_Server_API.app.core.AuthNZ.profile_version import VersionedUserWriteGa
 from tldw_Server_API.app.core.AuthNZ.repos.api_keys_repo import AuthnzApiKeysRepo
 from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeamsRepo
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
-from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import lock_user, unlock_user
+from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import assert_locked, lock_user, unlock_user
 from tldw_Server_API.tests.AuthNZ_SQLite._sessions_http_fixtures import api_key_for, bearer, login
+from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_enforcement_sqlite import _move_alices_address
 
 pytestmark = pytest.mark.asyncio
 
@@ -60,18 +61,37 @@ async def _deactivate(user_id: int) -> None:
 
 
 async def _backdate(key_id: int, days: int) -> None:
-    created = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
-    await (await get_db_pool()).execute("UPDATE api_keys SET created_at = ? WHERE id = ?", created, key_id)
+    created = datetime.now(timezone.utc) - timedelta(days=days)
+    pool = await get_db_pool()  # PostgreSQL: a naive UTC TIMESTAMP; SQLite: ISO text
+    value = created.replace(tzinfo=None) if pool.pool is not None else created.isoformat()
+    await pool.execute("UPDATE api_keys SET created_at = ? WHERE id = ?", value, key_id)
+
+
+async def _make_admin(user_id: int) -> None:
+    await AuthnzUsersRepo(await get_db_pool()).assign_role_if_missing(user_id=user_id, role_name="admin")
+
+
+async def _key_states(user_id: int) -> list[tuple[int, str, bool]]:
+    """``(id, status, suspended)`` of each of the user's keys."""
+    rows = await (await get_db_pool()).fetchall(
+        "SELECT id, status, suspended_at FROM api_keys WHERE user_id = ? ORDER BY id", user_id
+    )
+    return [(row["id"], row["status"], row["suspended_at"] is not None) for row in rows]
 
 
 async def _two_keys_across_a_lock(ctx):
-    """alice's old key (10 days old) and new key, then lock and unlock; returns ids, keys and fresh tokens."""
+    """alice's old key (10 days old) and new key, then lock and unlock; returns ids, keys and fresh tokens.
+
+    Set-up runs on the app's loop, so the PostgreSQL import of a caller works (see
+    `test_org_and_team_key_of_a_locked_owner_is_invalid`).
+    """
     tokens = login(ctx.client, "alice", ctx.password)
     old_key, new_key = api_key_for(ctx.client, tokens), api_key_for(ctx.client, tokens)
-    old_id, new_id = (await _key_row(old_key))["id"], (await _key_row(new_key))["id"]
-    await _backdate(old_id, 10)
-    await lock_user(ctx.alice_id)
-    await unlock_user(ctx.alice_id)
+    old_id = ctx.client.portal.call(_key_row, old_key)["id"]
+    new_id = ctx.client.portal.call(_key_row, new_key)["id"]
+    ctx.client.portal.call(_backdate, old_id, 10)
+    ctx.client.portal.call(lock_user, ctx.alice_id)
+    ctx.client.portal.call(unlock_user, ctx.alice_id)
     return old_id, old_key, new_id, new_key, login(ctx.client, "alice", ctx.password)
 
 
@@ -254,3 +274,56 @@ async def test_admin_cannot_rotate_a_suspended_key(two_user_client) -> None:
     assert response.status_code == 409 and response.json()["detail"]["code"] == "api_key_suspended"
     assert new_id in [r["id"] for r in rows] and len(rows) == 2
     assert (await _key_row(new_key))["suspended_at"] is not None
+
+
+_KEY_WRITES = {  # path template, JSON body, and the (owner, attribute) the take-back is run in front of
+    "create": ("/api/v1/users/api-keys", {"name": "t", "scope": "write"}, (APIKeyManager, "create_api_key")),
+    "virtual": ("/api/v1/users/api-keys/virtual", {}, (APIKeyManager, "create_virtual_key")),
+    "rotate": ("/api/v1/users/api-keys/{old_id}/rotate", {}, (APIKeyManager, "rotate_api_key")),
+    "unsuspend": ("/api/v1/users/api-keys/{new_id}/unsuspend", None, (account_lock, "unsuspend_api_key")),
+    "admin_create": (
+        "/api/v1/admin/users/{alice_id}/api-keys", {"name": "t", "scope": "write"}, (APIKeyManager, "create_api_key")
+    ),
+}
+
+
+@pytest.mark.parametrize("write", list(_KEY_WRITES))
+async def test_a_key_write_checked_before_a_take_back_is_refused(two_user_client, monkeypatch, write) -> None:
+    """A take-back completes between the request's credential check and its key write (TASK-16135)."""
+    ctx = two_user_client
+    path, body, (owner, name) = _KEY_WRITES[write]
+    if write == "admin_create":  # the administrator's route on her own account
+        ctx.client.portal.call(_make_admin, ctx.alice_id)
+    old_id, _old_key, new_id, _new_key, tokens = await _two_keys_across_a_lock(ctx)  # new_id is suspended
+    old_address = ctx.client.portal.call(_move_alices_address, ctx.alice_id)
+    real = getattr(owner, name)
+    took_back: list = []
+
+    async def _take_back_first(*args, **kwargs):
+        took_back.append(await clear_lock(ctx.alice_id, take_back=old_address))
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(owner, name, _take_back_first)
+    response = ctx.client.post(
+        path.format(old_id=old_id, new_id=new_id, alice_id=ctx.alice_id), json=body, headers=bearer(tokens)
+    )
+    assert len(took_back) == 1 and took_back[0] is not None
+    assert (response.status_code, response.json()) == (401, {"detail": "Could not validate credentials"})
+    assert response.headers.get("www-authenticate") == "Bearer"
+    assert ctx.client.portal.call(_key_states, ctx.alice_id) == [(old_id, "active", False), (new_id, "active", True)]
+
+
+async def test_an_administrator_cannot_give_a_locked_user_a_key(two_user_client) -> None:
+    ctx = two_user_client
+    key_id = ctx.client.portal.call(_key_row, api_key_for(ctx.client, login(ctx.client, "alice", ctx.password)))["id"]
+    ctx.client.portal.call(_make_admin, ctx.bob_id)
+    admin = bearer(login(ctx.client, "bob", ctx.password))
+    ctx.client.portal.call(lock_user, ctx.alice_id)
+    base = f"/api/v1/admin/users/{ctx.alice_id}"
+    for path, body in (
+        (f"{base}/api-keys", {"name": "t", "scope": "write"}),
+        (f"{base}/api-keys/{key_id}/rotate", {}),
+        (f"{base}/virtual-keys", {}),
+    ):
+        assert_locked(ctx.client.post(path, json=body, headers=admin))
+    assert ctx.client.portal.call(_key_states, ctx.alice_id) == [(key_id, "active", False)]

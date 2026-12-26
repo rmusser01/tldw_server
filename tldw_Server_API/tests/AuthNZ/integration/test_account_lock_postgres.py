@@ -26,12 +26,15 @@ from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import (  # noqa
 )
 from tldw_Server_API.tests.AuthNZ_SQLite._sessions_http_fixtures import bearer, login
 from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_api_keys_sqlite import (  # noqa: F401 - collected here
+    test_a_key_write_checked_before_a_take_back_is_refused,
+    test_an_administrator_cannot_give_a_locked_user_a_key,
     test_org_and_team_key_of_a_locked_owner_is_invalid,
 )
 from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_endpoint_sqlite import (  # noqa: F401 - collected here
     test_lock_holds_when_mail_fails,
 )
 from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_enforcement_sqlite import (  # noqa: F401 - collected here
+    test_an_account_created_during_a_links_registration_is_not_signed_in,
     test_impersonation_token_minted_before_a_take_back_completed_is_refused,
     test_registration_and_magic_link_refuse_an_address_another_account_just_released,
     test_virtual_key_minted_by_a_request_checked_before_a_take_back_is_refused,
@@ -39,6 +42,7 @@ from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_enforcement_sqlite im
 from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import (  # noqa: F401 - collected here
     OLD,
     OWNER_PASSWORD,
+    test_a_locked_owners_queued_job_is_claimed_only_after_the_unlock,
     test_a_reset_token_read_unused_by_two_redemptions_is_applied_once,
     test_a_second_take_back_to_the_restored_address_still_replaces_the_password,
     test_a_take_back_cancelled_during_its_wait_stays_unlocked,
@@ -373,6 +377,48 @@ async def test_take_back_waits_for_an_in_flight_identity_write_and_then_override
     assert (row["email"], row["security_locked_at"]) == (OLD, None)
     assert intruder_password_works is False
     assert waited is True and valid_after is not None
+
+
+@pytest.mark.asyncio
+async def test_take_back_waits_for_an_in_flight_key_write_and_then_suspends_the_key_pg(
+    isolated_test_environment, lock_db, monkeypatch
+) -> None:
+    """The owner's take-back begins while a key create holds the guard's row lock (TASK-16135). It waits for the
+    key to commit and then suspends it; unguarded, it would finish first and the key would survive it."""
+    from tldw_Server_API.app.core.AuthNZ.account_lock import clear_lock
+    from tldw_Server_API.app.core.AuthNZ.api_key_manager import APIKeyManager
+    from tldw_Server_API.app.core.AuthNZ.repos.api_keys_repo import AuthnzApiKeysRepo
+    from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import NEW, _move_email
+
+    client, _db_name = isolated_test_environment
+    real_insert = AuthnzApiKeysRepo.create_api_key_row
+
+    async def _race() -> tuple:
+        db = await _apps_db(lock_db)
+        await _move_email(db, NEW)  # OLD is the previous address for 7 days
+        state: dict = {}  # what the patched insert creates, for the finally and the return
+        # Not the get_api_key_manager() singleton: it can hold another test's pool.
+        manager = APIKeyManager(db_pool=db.pool)
+        await manager.initialize()
+
+        async def _take_back_during_the_write(self, *args, **kwargs):
+            state["take_back"] = asyncio.create_task(clear_lock(db.user_id, take_back=OLD))
+            state["waited"] = not (await asyncio.wait({state["take_back"]}, timeout=5))[0]
+            return await real_insert(self, *args, **kwargs)
+
+        monkeypatch.setattr(AuthnzApiKeysRepo, "create_api_key_row", _take_back_during_the_write)
+        try:
+            created = await manager.create_api_key(user_id=db.user_id, name="in-flight")
+            valid_after = await state["take_back"]
+        finally:
+            if state.get("take_back") is not None:
+                state["take_back"].cancel()
+                await asyncio.gather(state["take_back"], return_exceptions=True)
+        suspended_at = await db.pool.fetchval("SELECT suspended_at FROM api_keys WHERE id = $1", created["id"])
+        return state["waited"], valid_after, suspended_at
+
+    waited, valid_after, suspended_at = client.portal.call(_race)
+    assert waited is True and valid_after is not None and suspended_at is not None
 
 
 @pytest.mark.asyncio

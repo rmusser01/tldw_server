@@ -214,7 +214,11 @@ async def _attempt_delivery(url: str, payload: dict[str, Any], timeout: float) -
         return False, _delivery_exception_message(e)
 
 
-_EXHAUSTED_AT = "9999-12-31T23:59:59+00:00"
+# Leaves room for a +14:00 session, which shows 9999-12-31T23:59:59+00 as year 10000.
+# Exhaustion is decided by `attempts`, not this value.
+# ponytail: a row exhausted with the old sentinel (`9999-12-31T23:59:59+00:00`, before this change) on such a
+# server stays unreadable until moved to this value by hand (ADR 104 Known limits).
+_EXHAUSTED_AT = "9999-12-30T00:00:00+00:00"
 
 
 async def _retry_webhook(
@@ -223,11 +227,7 @@ async def _retry_webhook(
     dlq_id = int(row["id"])
     attempts = int(row["attempts"])
     tenant_id, run_id, url = row["tenant_id"], row["run_id"], row["url"]
-    try:
-        run = db.get_run(run_id)
-    except _WORKFLOWS_DLQ_NONCRITICAL_EXCEPTIONS as exc:
-        logger.debug("DLQ run lookup failed for id={}: {}", dlq_id, exc)
-        run = None
+    run = db.get_run(run_id)  # an error goes to the loop, which waits one interval: no claim, no delivery
     blocked = run is not None and await blocked_owners.owner_blocked_async(run.user_id)
     exhausted = attempts >= max_attempts
     token = db.claim_webhook_dlq(

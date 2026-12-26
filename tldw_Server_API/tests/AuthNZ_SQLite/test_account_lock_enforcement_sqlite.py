@@ -566,6 +566,31 @@ async def test_registration_and_magic_link_refuse_an_address_another_account_jus
     assert ctx.client.portal.call(_users_with_email, old) == 1
 
 
+async def test_an_account_created_during_a_links_registration_is_not_signed_in(
+    two_user_client, monkeypatch
+) -> None:
+    """An account that appears between the link's lookup and its registration passed none of this route's checks
+    (address, lock, MFA): the route refuses it, as for a recently released address (TASK-15902)."""
+    ctx = two_user_client
+    monkeypatch.setenv("ENABLE_REGISTRATION", "true")
+    monkeypatch.setenv("REQUIRE_REGISTRATION_CODE", "false")
+    reset_settings()
+    monkeypatch.setattr(registration_service, "_registration_service", None)
+    before = len(ctx.client.portal.call(_live_sessions, ctx.alice_id))
+    real_read = auth_service.fetch_user_by_login_identifier
+    calls: list = []
+
+    async def _missed_first(db, identifier):
+        calls.append(identifier)
+        return None if len(calls) == 1 else await real_read(db, identifier)
+
+    monkeypatch.setattr(auth_service, "fetch_user_by_login_identifier", _missed_first)
+    link = get_jwt_service().create_magic_link_token(email="alice@example.com", expires_in_minutes=5)
+    verify = ctx.client.post("/api/v1/auth/magic-link/verify", json={"token": link})
+    assert (verify.status_code, verify.json()) == (401, {"detail": "Invalid or inactive user"})
+    assert len(ctx.client.portal.call(_live_sessions, ctx.alice_id)) == before
+
+
 async def test_capped_insert_refuses_a_locked_user(two_user_client) -> None:
     ctx = two_user_client
     login(ctx.client, "alice", ctx.password)

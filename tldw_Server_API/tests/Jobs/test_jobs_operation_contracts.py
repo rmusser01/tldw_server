@@ -676,6 +676,12 @@ def test_create_job_command_stores_an_int_owner_as_text() -> None:
     assert CreateJobCommand("test", "default", "noop", {}, None).owner_user_id is None
 
 
+@pytest.mark.parametrize("owner", [True, 7.5, object()], ids=["bool", "float", "object"])
+def test_create_job_command_refuses_an_owner_that_is_not_text_or_an_int(owner) -> None:
+    with pytest.raises(ValueError, match="owner_user_id must be text or an integer"):
+        CreateJobCommand("test", "default", "noop", {}, owner)
+
+
 def test_create_job_command_carries_public_job_facts() -> None:
     """Verify create commands carry public job facts without transformation."""
 
