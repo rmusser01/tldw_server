@@ -245,13 +245,15 @@ class TestExportWorkflow:
 
         # Check job status if job_id exists
         if result.get("job_id"):
-            try:
-                status = chatbook_service.get_export_job_status(result["job_id"])
-                # Job should exist and be in some valid state
-                assert status["status"] in ["pending", "in_progress", "completed"]
-            except Exception:
-                # Job system may not be fully implemented
-                _ = None
+            job_status = chatbook_service.get_export_job_status(result["job_id"])
+            assert job_status is not None
+            raw_status = (
+                job_status["status"]
+                if isinstance(job_status, dict)
+                else getattr(job_status, "status", None)
+            )
+            status_val = getattr(raw_status, "value", raw_status)
+            assert status_val in ["pending", "in_progress", "completed"]
 
 
 class TestImportWorkflow:

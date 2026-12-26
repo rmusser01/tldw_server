@@ -399,38 +399,49 @@ class TestBatchEvaluationEndpoint:
         assert elapsed < len(batch_data["items"]) * 2
 
     @pytest.mark.asyncio
-    async def test_batch_fail_fast_behavior(self, async_api_client, auth_headers):
-        """Test fail-fast behavior in batch processing."""
-        # Create batch data with an invalid evaluation type at batch level
+    async def test_batch_fail_fast_behavior(self, async_api_client, auth_headers, monkeypatch):
+        """Test fail-fast behavior in batch processing stops remaining items on first failure."""
+        from tldw_Server_API.app.core.Evaluations import unified_evaluation_service as eval_svc_mod
+
+        started_items: list[str] = []
+
+        class _FailingBatchService:
+            async def evaluate_geval(self, source_text: str, **_kwargs):
+                started_items.append(source_text)
+                raise RuntimeError("injected batch item failure")
+
+        monkeypatch.setattr(
+            eval_svc_mod,
+            "get_unified_evaluation_service_for_user",
+            lambda _uid: _FailingBatchService(),
+        )
+
         batch_data = {
-            "evaluation_type": "invalid_type",  # This will trigger validation error or unknown type
+            "evaluation_type": "geval",
             "items": [
-                {"data": "test1"},
-                {"data": "test2"},
-                {"data": "test3"}
+                {"source_text": "source text item 1", "summary": "summary 1"},
+                {"source_text": "source text item 2", "summary": "summary 2"},
+                {"source_text": "source text item 3", "summary": "summary 3"},
             ],
             "parallel_workers": 1,
-            "continue_on_error": False  # fail_fast = True
+            "continue_on_error": False,
         }
 
         response = await async_api_client.post(
             "/api/v1/evaluations/batch",
             json=batch_data,
-            headers=auth_headers
+            headers=auth_headers,
         )
 
-        # Should either get validation error (422) or process with failures (200/207)
-        if response.status_code == 422:
-            # Pydantic validation caught the invalid type
-            assert True
-        else:
-            # Should return partial results with error
-            assert response.status_code in [200, 207]  # 207 for partial success
-            result = response.json()
-
-            # Should have at least one failure
-            failed = [r for r in result.get("results", []) if r.get("status") == "failed"]
-            assert len(failed) > 0 or result.get("failed", 0) > 0
+        assert response.status_code in (200, 207), response.text
+        result = response.json()
+        assert result["total_items"] == 3
+        assert result["successful"] == 0
+        assert result["failed"] == 1
+        assert len(result["results"]) == 1
+        assert result["results"][0]["status"] == "failed"
+        # Fail-fast with parallel_workers=1 must stop after the first failing item
+        assert started_items == ["source text item 1"]
 
 
 @pytest.mark.integration

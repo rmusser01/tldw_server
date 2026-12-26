@@ -830,10 +830,10 @@ async def test_an_unparseable_reply_from_a_successful_call_is_a_wrong_answer(mon
 @pytest.mark.parametrize("message", [
     {"content": ""}, {"content": None}, {},
 ], ids=["empty", "null", "missing"])
-async def test_an_empty_reply_from_a_successful_call_is_a_wrong_answer_not_a_label_in_its_repr(
+async def test_an_empty_or_truncated_reply_is_unscored_not_accuracy_zero(
     monkeypatch, tmp_path, eval_type, message
 ):
-    """A reasoning model that spends max_tokens thinking returns empty content; the repr of that response is not read."""
+    """A reasoning model that spends max_tokens thinking returns empty/truncated content -> unscored, not 0.0 (TASK-18268)."""
     from types import SimpleNamespace
 
     empty = {"choices": [{"message": {"role": "assistant", **message}, "finish_reason": "length"}]}
@@ -843,7 +843,7 @@ async def test_an_empty_reply_from_a_successful_call_is_a_wrong_answer_not_a_lab
 
     result = await fn(_SAMPLE, _SPEC, {"config": {"api_name": "openai", "model": "m"}}, "s1")
 
-    assert (result["scores"], result["passed"], result["avg_score"]) == ({"accuracy": 0.0}, False, 0.0), result
+    assert "error" in result and "scores" not in result and "avg_score" not in result, result
 
 
 @pytest.mark.parametrize("spec,expected", [

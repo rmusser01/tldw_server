@@ -1039,7 +1039,6 @@ jobs:
 
       - name: Smoke start server (multi-user, Postgres)
         if: matrix.shard.name == 'core-server-smoke'
-        continue-on-error: true
         env:
           SERVER_LABEL: smoke-mu
           AUTH_MODE: multi_user
@@ -1061,7 +1060,6 @@ jobs:
 
       - name: Smoke health check (multi-user)
         if: ${{ always() && matrix.shard.name == 'core-server-smoke' }}
-        continue-on-error: true
         env:
           SERVER_LABEL: smoke-mu
           E2E_TEST_BASE_URL: "http://127.0.0.1:8001"

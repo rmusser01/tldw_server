@@ -610,21 +610,23 @@ def test_live_retrieval_request_does_not_bypass_service_access_checks() -> None:
 
 @pytest.mark.parametrize("mode", ["fixed_context", "live_end_to_end"])
 @pytest.mark.parametrize(
-    ("answer", "evidence", "expected_overlap"),
+    ("answer", "evidence", "expected_overlap", "expected_pairwise_f1"),
     [
-        ("Blue sky", "BLUE SKY", 1.0),
-        ("東京都", "東京都", 1.0),
-        ("سماء زرقاء", "سماء زرقاء", 1.0),
-        ("Синее небо", "СИНЕЕ НЕБО", 1.0),
-        ("東京都", "東京", 2 / 3),
-        ("青空", "雨雲", 0.0),
-        ("!!!", "!!!", 0.0),
-        ("", "東京", 0.0),
-        ("café", "cafe\u0301", 1.0),
-        ("ᾴ", "α\u0345\u0301", 1.0),
+        ("Blue sky", "BLUE SKY", 1.0, 1.0),
+        ("東京都", "東京都", 1.0, 1.0),
+        ("سماء زرقاء", "سماء زرقاء", 1.0, 1.0),
+        ("Синее небо", "СИНЕЕ НЕБО", 1.0, 1.0),
+        ("東京都", "東京", 2 / 3, 4 / 5),
+        ("青空", "雨雲", 0.0, 0.0),
+        ("!!!", "!!!", 0.0, 0.0),
+        ("", "東京", 0.0, 0.0),
+        ("café", "cafe\u0301", 1.0, 1.0),
+        ("ᾴ", "α\u0345\u0301", 1.0, 1.0),
     ],
 )
-def test_worker_lexical_evidence_in_rubric_pairwise_and_report(mode, answer, evidence, expected_overlap, monkeypatch):
+def test_worker_lexical_evidence_in_rubric_pairwise_and_report(
+    mode, answer, evidence, expected_overlap, expected_pairwise_f1, monkeypatch
+):
     from types import SimpleNamespace
 
     execution = rag_answer_quality_execution
@@ -651,7 +653,7 @@ def test_worker_lexical_evidence_in_rubric_pairwise_and_report(mode, answer, evi
     scored = report_inputs["candidate_results"][0]["sample_results"][0]
     assert scored["metrics"]["grounding"] == pytest.approx(expected_overlap)
     assert scored["metrics"]["answer_relevance"] == pytest.approx(expected_overlap)
-    assert scored["pairwise"]["score"] == pytest.approx(expected_overlap)
+    assert scored["pairwise"]["score"] == pytest.approx(expected_pairwise_f1)
     assert ("hallucinated" in scored["failure_labels"]) == (expected_overlap < 0.65)
     assert report["candidates"][0]["metrics"]["grounding_gate_passed"] is (expected_overlap >= 0.65)
 

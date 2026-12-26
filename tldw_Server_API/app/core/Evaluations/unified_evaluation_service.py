@@ -1155,7 +1155,7 @@ class UnifiedEvaluationService:
         api_name: str = "openai",
         api_key: Optional[str] = None,
         temperature: float = 0.0,
-        max_tokens: int = 3,
+        max_tokens: int = 256,
         user_id: str = "system"
     ) -> dict[str, Any]:
         """Evaluate tri-label QA accuracy and PRF per label.
@@ -1210,7 +1210,20 @@ class UnifiedEvaluationService:
         def call_llm(prompt: str) -> str:
             try:
                 # use analyze(api_name, input_data, custom_prompt_arg, api_key, system_message, temp, streaming=False, recursive_summarization=False, chunked_summarization=False)
-                result = sgl.analyze(api_name, prompt, None, api_key, "You output one token only.", temperature, False, False, False, None, llm_surface="evaluations")
+                result = sgl.analyze(
+                    api_name,
+                    prompt,
+                    None,
+                    api_key,
+                    "You output one token only.",
+                    temperature,
+                    False,
+                    False,
+                    False,
+                    None,
+                    max_tokens=max_tokens,
+                    llm_surface="evaluations",
+                )
                 if isinstance(result, tuple) and result:
                     return str(result[0])
                 return str(result)

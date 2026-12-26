@@ -85,23 +85,17 @@ def test_ttl_cancel_updates_counters(monkeypatch, tmp_path):
         s = _stats(client, domain, queue, jt)
         assert s["queued"] == 0 and s["processing"] == 0
         # Metrics: cancelled_total should increment for this scope
-        try:
-            from tldw_Server_API.app.core.Metrics.metrics_manager import get_metrics_registry
+        from tldw_Server_API.app.core.Metrics.metrics_manager import get_metrics_registry
 
-            reg = get_metrics_registry()
-            vals = list(reg.values.get("jobs.cancelled_total", []))
-            saw = False
-            for mv in vals:
-                if (
-                    mv.labels.get("domain") == domain
-                    and mv.labels.get("queue") == queue
-                    and mv.labels.get("job_type") == jt
-                ):
-                    saw = True
-                    break
-            assert saw, "Expected cancelled_total increment for TTL cancel"
-        except Exception:
-            _ = None
+        reg = get_metrics_registry()
+        vals = list(reg.values.get("jobs.cancelled_total", []))
+        saw = any(
+            mv.labels.get("domain") == domain
+            and mv.labels.get("queue") == queue
+            and mv.labels.get("job_type") == jt
+            for mv in vals
+        )
+        assert saw, "Expected cancelled_total increment for TTL cancel"
     _assert_terminal_leases_cleared(jm, jq["id"], jp["id"])
     # Counters reflect zeros
     conn = jm._connect()
@@ -165,26 +159,23 @@ def test_ttl_fail_updates_counters(monkeypatch, tmp_path):
         s = _stats(client, domain, queue, jt)
         assert s["queued"] == 0 and s["processing"] == 0
         # Metrics: failures_total should have entries for ttl_age and ttl_runtime
-        try:
-            from tldw_Server_API.app.core.Metrics.metrics_manager import get_metrics_registry
+        from tldw_Server_API.app.core.Metrics.metrics_manager import get_metrics_registry
 
-            reg = get_metrics_registry()
-            vals = list(reg.values.get("jobs.failures_total", []))
-            saw_age = False
-            saw_runtime = False
-            for mv in vals:
-                if (
-                    mv.labels.get("domain") == domain
-                    and mv.labels.get("queue") == queue
-                    and mv.labels.get("job_type") == jt
-                ):
-                    if mv.labels.get("reason") == "ttl_age":
-                        saw_age = True
-                    if mv.labels.get("reason") == "ttl_runtime":
-                        saw_runtime = True
-            assert saw_age and saw_runtime, "Expected failures_total increments for ttl_age and ttl_runtime"
-        except Exception:
-            _ = None
+        reg = get_metrics_registry()
+        vals = list(reg.values.get("jobs.failures_total", []))
+        saw_age = False
+        saw_runtime = False
+        for mv in vals:
+            if (
+                mv.labels.get("domain") == domain
+                and mv.labels.get("queue") == queue
+                and mv.labels.get("job_type") == jt
+            ):
+                if mv.labels.get("reason") == "ttl_age":
+                    saw_age = True
+                if mv.labels.get("reason") == "ttl_runtime":
+                    saw_runtime = True
+        assert saw_age and saw_runtime, "Expected failures_total increments for ttl_age and ttl_runtime"
     _assert_terminal_leases_cleared(jm, jq["id"], jp["id"])
     conn = jm._connect()
     try:

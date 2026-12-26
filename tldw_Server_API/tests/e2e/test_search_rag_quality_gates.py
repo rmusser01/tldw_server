@@ -163,15 +163,19 @@ class TestSearchRAGQualityGates:
             docs_a = _extract_documents(resp_a)
             idx1_after_a = _index_of_media(docs_a, mid1)
             idx2_after_a = _index_of_media(docs_a, mid2)
-            # If both present, doc2 should be before doc1; if doc1 absent, that's also acceptable
+            # If both present, doc2 should be before doc1; if doc1 absent and doc2 present, that's also acceptable.
+            # Never silently pass when stale doc1 appears while untouched doc2 is missing!
             if idx2_after_a != -1 and idx1_after_a != -1:
                 assert idx2_after_a < idx1_after_a, "Updated doc1 should rank below doc2 for old query"
             elif idx2_after_a != -1 and idx1_after_a == -1:
-                # OK: doc1 no longer appears for old query
+                # OK: doc1 no longer appears for old query while untouched doc2 remains ranked
                 pass
+            elif idx1_after_a != -1 and idx2_after_a == -1:
+                pytest.fail(
+                    f"Stale updated doc1 (idx={idx1_after_a}) appeared for old query while untouched doc2 was missing"
+                )
             else:
-                # If neither appear, FTS might be lagging; still assert not raising
-                assert True
+                pytest.fail("Neither doc1 nor untouched doc2 appeared for old query after update")
 
             # For QUERY_B: doc1 should be present and near the top
             payload_b = {

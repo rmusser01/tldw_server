@@ -491,14 +491,15 @@ async def test_partial_add_rollback_yields_denial_and_cleans_up_members():
     # Ensure requests keys did not retain members after rollback
     req_key_global = f"{ns}:win:ppartial:requests:global:*"
     req_key_entity = f"{ns}:win:ppartial:requests:user:partial"
+    scanned_keys = []
     try:
         _cur, k1s = await client.scan(match=req_key_global)
         _cur, k2s = await client.scan(match=req_key_entity)
-        for kk in list(k1s) + list(k2s):
-            assert (await client.zcard(kk)) == 0
-    except Exception:
-        # If scan unsupported, skip strict assertion
-        _ = None
+        scanned_keys = list(k1s) + list(k2s)
+    except (AttributeError, NotImplementedError):
+        scanned_keys = []
+    for kk in scanned_keys:
+        assert (await client.zcard(kk)) == 0
 
 
 @pytest.mark.asyncio

@@ -158,8 +158,13 @@ class TestAnswerFaithfulness:
         assert result["raw_score"] == 4.7
 
     @pytest.mark.asyncio
-    async def test_faithfulness_hallucination_detection(self):
+    @patch(
+        'tldw_Server_API.app.core.Evaluations.rag_evaluator._run_circuit_bounded_rag_analyze',
+        new_callable=AsyncMock,
+    )
+    async def test_faithfulness_hallucination_detection(self, mock_analyze):
         """Test detection of hallucinated content."""
+        mock_analyze.return_value = "1.5"
         evaluator = RAGEvaluator()
 
         metric_name, result = await evaluator._evaluate_faithfulness(
@@ -168,6 +173,7 @@ class TestAnswerFaithfulness:
             "openai"
         )
 
+        assert metric_name == "faithfulness"
         assert result["score"] < 0.6  # Should be low score for hallucinated content
 
 
@@ -191,8 +197,13 @@ class TestAnswerRelevance:
         assert result["score"] > 0.7  # Should be high score for relevant answer
 
     @pytest.mark.asyncio
-    async def test_answer_relevance_mismatch(self):
+    @patch(
+        'tldw_Server_API.app.core.Evaluations.rag_evaluator._run_circuit_bounded_rag_analyze',
+        new_callable=AsyncMock,
+    )
+    async def test_answer_relevance_mismatch(self, mock_analyze):
         """Test when answer doesn't match query."""
+        mock_analyze.return_value = "1.5"
         evaluator = RAGEvaluator()
 
         metric_name, result = await evaluator._evaluate_relevance(
@@ -201,6 +212,7 @@ class TestAnswerRelevance:
             "openai"
         )
 
+        assert metric_name == "relevance"
         assert result["score"] < 0.4  # Should be low score for irrelevant answer
 
 

@@ -206,30 +206,35 @@ EXPLANATION: [brief explanation]"""
             "insufficient information"
         ]
 
-        predicted_lower = predicted.lower().strip()
+        predicted_lower = (predicted or "").lower().strip()
+        expected_lower = (expected or "").lower().strip()
+
+        if not predicted_lower:
+            return 0.0, "not_attempted"
 
         for phrase in non_attempt_phrases:
             if phrase in predicted_lower:
                 return 0.0, "not_attempted"
 
-        # If response is too short, consider it not attempted
-        if len(predicted_lower.split()) < 2:
-            return 0.0, "not_attempted"
+        # Guard against empty expected answer matching everything
+        if not expected_lower:
+            return 0.0, "incorrect"
 
-        # Normalize for comparison
-        expected_lower = expected.lower().strip()
-
-        # Check for exact match (after normalization)
+        # Check exact match (and normalized-number match) before any length heuristic so valid
+        # single-token answers like "1945" or "Tokyo" score as correct.
         if predicted_lower == expected_lower:
             return 1.0, "correct"
 
-        # Check if expected answer is contained in prediction
-        if expected_lower in predicted_lower:
+        pred_norm = self._normalize_numbers(predicted_lower)
+        exp_norm = self._normalize_numbers(expected_lower)
+        if pred_norm == exp_norm:
             return 1.0, "correct"
 
-        # Check for common variations
-        # Numbers
-        if self._normalize_numbers(predicted_lower) == self._normalize_numbers(expected_lower):
+        # Check if expected answer appears as a whole-token span in prediction
+        if re.search(rf"(?<!\w){re.escape(expected_lower)}(?!\w)", predicted_lower):
+            return 1.0, "correct"
+
+        if exp_norm and re.search(rf"(?<!\w){re.escape(exp_norm)}(?!\w)", pred_norm):
             return 1.0, "correct"
 
         # For more complex cases, we'd need LLM grading
@@ -238,7 +243,7 @@ EXPLANATION: [brief explanation]"""
 
     def _normalize_numbers(self, text: str) -> str:
         """Normalize number representations in text."""
-        # Convert written numbers to digits
+        # Convert written numbers to digits on whole-word boundaries only
         number_map = {
             'zero': '0', 'one': '1', 'two': '2', 'three': '3', 'four': '4',
             'five': '5', 'six': '6', 'seven': '7', 'eight': '8', 'nine': '9',
@@ -246,7 +251,7 @@ EXPLANATION: [brief explanation]"""
         }
 
         for word, digit in number_map.items():
-            text = text.replace(word, digit)
+            text = re.sub(rf"\b{re.escape(word)}\b", digit, text)
 
         # Remove commas from numbers
         text = re.sub(r'(\d),(\d)', r'\1\2', text)
@@ -478,12 +483,13 @@ class SimpleQAAnalyzer:
             "incorrect": 0,
             "not_attempted": 0
         }
+        unscored_count = 0
 
         topic_performance = {}
 
         for result in results:
-            grade = result.get("grade", "incorrect")
-            grade_counts[grade] += 1
+            raw_grade = result.get("grade")
+            grade = raw_grade.lower() if isinstance(raw_grade, str) else None
 
             # Track by topic
             topic = result.get("topic", "unknown")
@@ -492,32 +498,42 @@ class SimpleQAAnalyzer:
                     "correct": 0,
                     "incorrect": 0,
                     "not_attempted": 0,
+                    "unscored": 0,
                     "total": 0
                 }
 
-            topic_performance[topic][grade] += 1
+            if grade in grade_counts:
+                grade_counts[grade] += 1
+                topic_performance[topic][grade] += 1
+            else:
+                unscored_count += 1
+                topic_performance[topic]["unscored"] += 1
             topic_performance[topic]["total"] += 1
 
         total = len(results)
+        scored_total = total - unscored_count
 
-        # Calculate metrics
-        accuracy = grade_counts["correct"] / total if total > 0 else 0
-        attempt_rate = 1 - (grade_counts["not_attempted"] / total) if total > 0 else 0
+        # Calculate metrics over scored items so unscored rows never deflate accuracy
+        accuracy = grade_counts["correct"] / scored_total if scored_total > 0 else 0
+        attempt_rate = 1 - (grade_counts["not_attempted"] / scored_total) if scored_total > 0 else 0
 
         # Calculate topic accuracies
         topic_accuracies = {}
         for topic, stats in topic_performance.items():
-            if stats["total"] > 0:
-                topic_accuracies[topic] = stats["correct"] / stats["total"]
+            topic_scored = stats["total"] - stats["unscored"]
+            if topic_scored > 0:
+                topic_accuracies[topic] = stats["correct"] / topic_scored
 
+        attempted = scored_total - grade_counts["not_attempted"]
         return {
             "total_questions": total,
+            "unscored_count": unscored_count,
             "grade_distribution": grade_counts,
             "accuracy": accuracy,
             "attempt_rate": attempt_rate,
             "correct_rate_attempted": (
-                grade_counts["correct"] / (total - grade_counts["not_attempted"])
-                if (total - grade_counts["not_attempted"]) > 0 else 0
+                grade_counts["correct"] / attempted
+                if attempted > 0 else 0
             ),
             "topic_performance": topic_performance,
             "topic_accuracies": topic_accuracies,

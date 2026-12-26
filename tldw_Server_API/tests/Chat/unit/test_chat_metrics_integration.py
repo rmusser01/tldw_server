@@ -176,9 +176,11 @@ class TestChatMetricsCollector:
             mock_logger.debug.assert_called()
 
     def test_track_character_access(self):
-
-        """Test character access tracking."""
+        """Test character access tracking increments loads, hits, and misses."""
         collector = ChatMetricsCollector()
+        collector.metrics.character_loads = MagicMock()
+        collector.metrics.character_cache_hits = MagicMock()
+        collector.metrics.character_cache_misses = MagicMock()
 
         # Track cache hit
         collector.track_character_access("char_123", cache_hit=True)
@@ -186,10 +188,17 @@ class TestChatMetricsCollector:
         # Track cache miss
         collector.track_character_access("char_456", cache_hit=False)
 
-    def test_track_conversation(self):
+        assert collector.metrics.character_loads.add.call_count == 2
+        collector.metrics.character_loads.add.assert_any_call(1, {"character": "char_123"})
+        collector.metrics.character_loads.add.assert_any_call(1, {"character": "char_456"})
+        collector.metrics.character_cache_hits.add.assert_called_once_with(1, {"character": "char_123"})
+        collector.metrics.character_cache_misses.add.assert_called_once_with(1, {"character": "char_456"})
 
-        """Test conversation tracking."""
+    def test_track_conversation(self):
+        """Test conversation tracking records created vs resumed counters."""
         collector = ChatMetricsCollector()
+        collector.metrics.conversations_created = MagicMock()
+        collector.metrics.conversations_resumed = MagicMock()
 
         # Track new conversation
         collector.track_conversation("conv_new", is_new=True)
@@ -197,28 +206,51 @@ class TestChatMetricsCollector:
         # Track resumed conversation
         collector.track_conversation("conv_existing", is_new=False)
 
-    def test_track_message_saved(self):
+        collector.metrics.conversations_created.add.assert_called_once_with(
+            1, {"conversation_id": "conv_new"}
+        )
+        collector.metrics.conversations_resumed.add.assert_called_once_with(
+            1, {"conversation_id": "conv_existing"}
+        )
 
-        """Test message save tracking."""
+    def test_track_message_saved(self):
+        """Test message save tracking increments messages_saved with role labels."""
         collector = ChatMetricsCollector()
+        collector.metrics.messages_saved = MagicMock()
 
         collector.track_message_saved("conv_123", "user")
         collector.track_message_saved("conv_123", "assistant")
 
-    def test_track_image_processing(self):
+        assert collector.metrics.messages_saved.add.call_count == 2
+        collector.metrics.messages_saved.add.assert_any_call(
+            1, {"conversation_id": "conv_123", "message_type": "user"}
+        )
+        collector.metrics.messages_saved.add.assert_any_call(
+            1, {"conversation_id": "conv_123", "message_type": "assistant"}
+        )
 
-        """Test image processing tracking."""
+    def test_track_image_processing(self):
+        """Test image processing tracking records counter and histograms."""
         collector = ChatMetricsCollector()
+        collector.metrics.images_processed = MagicMock()
+        collector.metrics.image_size_bytes = MagicMock()
+        collector.metrics.image_validation_duration = MagicMock()
 
         collector.track_image_processing(
             size_bytes=1024 * 50,  # 50KB
             validation_time=0.05
         )
 
-    def test_track_transaction(self):
+        collector.metrics.images_processed.add.assert_called_once_with(1)
+        collector.metrics.image_size_bytes.record.assert_called_once_with(1024 * 50)
+        collector.metrics.image_validation_duration.record.assert_called_once_with(0.05)
 
-        """Test transaction tracking."""
+    def test_track_transaction(self):
+        """Test transaction tracking records success, retries, and rollbacks."""
         collector = ChatMetricsCollector()
+        collector.metrics.db_transactions = MagicMock()
+        collector.metrics.db_retries = MagicMock()
+        collector.metrics.db_rollbacks = MagicMock()
 
         # Successful transaction with retries
         collector.track_transaction(success=True, retries=2)
@@ -226,10 +258,18 @@ class TestChatMetricsCollector:
         # Failed transaction
         collector.track_transaction(success=False, retries=0)
 
-    def test_track_llm_call(self):
+        assert collector.metrics.db_transactions.add.call_count == 2
+        collector.metrics.db_transactions.add.assert_any_call(1, {"status": "success"})
+        collector.metrics.db_transactions.add.assert_any_call(1, {"status": "failed"})
+        collector.metrics.db_retries.add.assert_called_once_with(2, {"retry_count": "2"})
+        collector.metrics.db_rollbacks.add.assert_called_once_with(1)
 
-        """Test LLM call tracking."""
+    def test_track_llm_call(self):
+        """Test LLM call tracking records requests, latency, and error counters."""
         collector = ChatMetricsCollector()
+        collector.metrics.llm_requests = MagicMock()
+        collector.metrics.llm_latency = MagicMock()
+        collector.metrics.llm_errors = MagicMock()
 
         # Successful call
         collector.track_llm_call(
@@ -246,6 +286,18 @@ class TestChatMetricsCollector:
             latency=0.5,
             success=False,
             error_type="RateLimitError"
+        )
+
+        ok_labels = {"provider": "openai", "model": "gpt-4", "status": "success"}
+        err_labels = {"provider": "anthropic", "model": "claude-3", "status": "error"}
+        assert collector.metrics.llm_requests.add.call_count == 2
+        collector.metrics.llm_requests.add.assert_any_call(1, ok_labels)
+        collector.metrics.llm_requests.add.assert_any_call(1, err_labels)
+        assert collector.metrics.llm_latency.record.call_count == 2
+        collector.metrics.llm_latency.record.assert_any_call(1.5, ok_labels)
+        collector.metrics.llm_latency.record.assert_any_call(0.5, err_labels)
+        collector.metrics.llm_errors.add.assert_called_once_with(
+            1, {**err_labels, "error_type": "RateLimitError"}
         )
 
     def test_chat_metrics_records_run_first_variant_labels(self):

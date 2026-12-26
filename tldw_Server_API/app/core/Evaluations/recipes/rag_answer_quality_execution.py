@@ -948,7 +948,7 @@ def _build_pairwise_artifact(
 ) -> dict[str, Any] | None:
     if not reference_answer:
         return None
-    answer_score = _overlap_ratio(_tokenize(answer), _tokenize(reference_answer))
+    answer_score = _token_f1(_tokenize(answer), _tokenize(reference_answer))
     return {
         "status": "available",
         "winner": "answer" if answer_score >= 0.5 else "reference",
@@ -1005,6 +1005,18 @@ def _overlap_ratio(answer_tokens: set[str], other_tokens: set[str]) -> float:
     if not answer_tokens:
         return 0.0
     return len(answer_tokens & other_tokens) / max(1, len(answer_tokens))
+
+
+def _token_f1(answer_tokens: set[str], reference_tokens: set[str]) -> float:
+    """Symmetric token F1 so a 1-token answer present in a long reference cannot score 1.0."""
+    if not answer_tokens or not reference_tokens:
+        return 0.0
+    overlap = len(answer_tokens & reference_tokens)
+    if overlap == 0:
+        return 0.0
+    precision = overlap / len(answer_tokens)
+    recall = overlap / len(reference_tokens)
+    return (2.0 * precision * recall) / (precision + recall)
 
 
 def _clamp01(value: float) -> float:

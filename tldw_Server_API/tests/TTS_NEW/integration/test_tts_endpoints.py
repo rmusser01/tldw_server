@@ -875,25 +875,35 @@ class TestTTSStreamingEndpoint:
         with patch('tldw_Server_API.app.core.TTS.tts_service_v2.TTSServiceV2.generate_speech') as mock_stream:
             mock_stream.return_value = mock_error_stream()
 
+            response = None
+            chunks: list[bytes] = []
+            stream_error: RuntimeError | None = None
             try:
                 response = test_client.post(
                     "/api/v1/audio/speech",
                     json={
                         "input": "Error test",
+                        "model": "tts-1",
                         "voice": "alloy",
                         "response_format": "mp3",
                         "stream": True
                     },
                     headers=auth_headers
                 )
+                if response.status_code == status.HTTP_200_OK:
+                    chunks = list(response.iter_bytes())
+            except RuntimeError as exc:
+                # Starlette raises RuntimeError when a streaming generator raises after headers are sent
+                stream_error = exc
+
+            if stream_error is not None:
+                assert "response already started" in str(stream_error).lower()
+            else:
+                assert response is not None
                 # Either we get a 200 with initial chunks, or a 500 error response
                 assert response.status_code in [status.HTTP_200_OK, status.HTTP_500_INTERNAL_SERVER_ERROR]
                 if response.status_code == status.HTTP_200_OK:
-                    chunks = list(response.iter_bytes())
                     assert len(chunks) > 0
-            except Exception:
-                # Some Starlette versions propagate generator errors; accept as handled for test purposes
-                assert True
 
     @pytest.mark.streaming
     async def test_streaming_pocket_tts_cpp_custom_voice_request(self, test_client, auth_headers):

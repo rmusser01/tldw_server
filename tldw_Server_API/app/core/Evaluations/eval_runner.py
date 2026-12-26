@@ -175,9 +175,109 @@ def _call_adapter_text(
         llm_surface="evaluations",
     )
     raise_if_content_filtered(response)  # a refused answer is a sample error, never a prediction to score
+    if (
+        isinstance(response, dict)
+        and isinstance(response.get("choices"), list)
+        and response["choices"]
+        and isinstance(response["choices"][0], dict)
+        and response["choices"][0].get("finish_reason") == "length"
+    ):
+        raise RuntimeError("provider returned a truncated answer (finish_reason=length)")
     content = extract_response_content(response)
     # Empty content from a call that succeeded is a non-answer (""), not a label hiding in the response's repr (TASK-15491)
     return content if isinstance(content, str) else ""
+
+
+_DEFAULT_LABEL_MAX_TOKENS = 256
+_THINK_BLOCK_RE = re.compile(r"<think\b[^>]*>.*?</think>", re.IGNORECASE | re.DOTALL)
+_UNCLOSED_THINK_RE = re.compile(r"<think\b", re.IGNORECASE)
+
+
+def _resolve_label_max_tokens(eval_spec: dict[str, Any], config: dict[str, Any]) -> int:
+    """Resolve configurable max_tokens for label/NLI generation with a reasoning-safe default."""
+    run_config = config.get("config") if isinstance(config, dict) else None
+    if run_config is not None:
+        if hasattr(run_config, "model_dump"):
+            run_config = run_config.model_dump()
+        elif hasattr(run_config, "dict"):
+            run_config = run_config.dict()
+    if not isinstance(run_config, dict):
+        run_config = {}
+
+    for raw in (
+        eval_spec.get("max_tokens") if isinstance(eval_spec, dict) else None,
+        run_config.get("max_tokens"),
+        config.get("max_tokens") if isinstance(config, dict) else None,
+    ):
+        if raw is not None and not isinstance(raw, bool):
+            try:
+                value = int(raw)
+                if value >= 1:
+                    return value
+            except (TypeError, ValueError):
+                continue
+    return _DEFAULT_LABEL_MAX_TOKENS
+
+
+def _extract_generated_label_text(resp: Any) -> str:
+    """Extract text from a generated label response, failing closed on truncation or empty content."""
+    if isinstance(resp, dict):
+        choices = resp.get("choices")
+        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+            if choices[0].get("finish_reason") == "length":
+                raise RuntimeError("provider returned a truncated answer (finish_reason=length)")
+            msg = choices[0].get("message") or {}
+            content = msg.get("content") if isinstance(msg, dict) else None
+            if isinstance(content, list):
+                text = "".join(
+                    part.get("text", "") if isinstance(part, dict) else str(part)
+                    for part in content
+                )
+            elif isinstance(content, str):
+                text = content
+            else:
+                text = ""
+        elif "text" in resp:
+            raw_text = resp.get("text")
+            text = raw_text if isinstance(raw_text, str) else ("" if raw_text is None else str(raw_text))
+        else:
+            text = ""
+    elif resp is None:
+        text = ""
+    elif isinstance(resp, str):
+        text = resp
+    else:
+        text = str(resp)
+
+    if not text.strip():
+        raise RuntimeError("provider returned empty content")
+    return text
+
+
+def _match_allowed_label(txt: str, allowed_up: list[str], *, structured: bool) -> Optional[str]:
+    """Strip <think> blocks, reject unclosed <think>, and extract an allowed label on word boundaries."""
+    cleaned = _THINK_BLOCK_RE.sub("", txt)
+    if _UNCLOSED_THINK_RE.search(cleaned):
+        return None
+    cleaned = cleaned.strip()
+    if not cleaned:
+        return None
+    if structured:
+        import json as _json
+
+        try:
+            obj = _json.loads(cleaned)
+            if isinstance(obj, dict) and "label" in obj:
+                label_val = obj["label"]
+                return label_val if isinstance(label_val, str) else (None if label_val is None else str(label_val))
+        except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
+            return None
+        return None
+    up = cleaned.upper()
+    for lab in sorted(allowed_up, key=len, reverse=True):
+        if re.search(rf"(?<!\w){re.escape(lab)}(?!\w)", up):
+            return lab
+    return None
 
 
 _LLM_RUN_TYPES = frozenset({"model_graded", "label_choice", "nli_factcheck"})
@@ -2116,8 +2216,9 @@ class EvaluationRunner:
                 messages = [{"role": "user", "content": user_prompt}]
                 response_format = {"type": "json_object"} if structured else None
 
-                # The evaluated model's prediction (surface "evaluations"). A failed or refused call raises to the sample-error handler
-                # below: unscored, not accuracy 0.0 (TASK-15491)
+                # The evaluated model's prediction (surface "evaluations"). A failed, refused, truncated, or empty call
+                # raises to the sample-error handler below: unscored, not accuracy 0.0 (TASK-15491, TASK-18268)
+                max_tokens = _resolve_label_max_tokens(eval_spec, config)
                 resp = await asyncio.to_thread(
                     _call_adapter_text,
                     api_endpoint=api_name,
@@ -2125,35 +2226,13 @@ class EvaluationRunner:
                     temperature=temperature,
                     system_message=system_prompt,
                     response_format=response_format,
-                    max_tokens=16,
+                    max_tokens=max_tokens,
                     api_key=api_key,
                     model=model_override,
                     provider_credentials=config.get("provider_credentials"),
                 )
 
-                # Extract text content from provider response
-                def _extract_content(r: Any) -> str:
-                    if isinstance(r, str):
-                        return r
-                    if isinstance(r, dict):
-                        try:
-                            choices = r.get("choices")
-                            if choices:
-                                msg = choices[0].get("message", {})
-                                content = msg.get("content")
-                                if isinstance(content, list):
-                                    return "".join(
-                                        part.get("text", "") if isinstance(part, dict) else str(part)
-                                        for part in content
-                                    )
-                                return content if isinstance(content, str) else str(content)
-                            if "text" in r:
-                                return str(r["text"])  # some providers
-                        except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
-                            pass
-                    return str(r)
-
-                pred = _extract_content(resp)
+                pred = _extract_generated_label_text(resp)
 
             # Parse prediction
             parsed: Optional[str] = None
@@ -2161,21 +2240,11 @@ class EvaluationRunner:
                 if isinstance(pred, dict):
                     parsed = pred.get("label")
             else:
-                txt = str(pred).strip()
-                if eval_spec.get("structured_output", False):
-                    import json as _json
-                    try:
-                        obj = _json.loads(txt)
-                        if isinstance(obj, dict) and "label" in obj:
-                            parsed = obj["label"]
-                    except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
-                        parsed = None
-                else:
-                    up = txt.upper()
-                    for lab in allowed_up:
-                        if lab in up or up.strip() == lab:
-                            parsed = lab
-                            break
+                parsed = _match_allowed_label(
+                    str(pred),
+                    allowed_up,
+                    structured=bool(eval_spec.get("structured_output", False)),
+                )
 
             pred_norm = norm_label(parsed) if isinstance(parsed, str) else None
             gold_norm = norm_label(gold)
@@ -2309,8 +2378,9 @@ class EvaluationRunner:
                 messages = [{"role": "user", "content": user_prompt}]
                 response_format = {"type": "json_object"} if structured else None
 
-                # The evaluated model's prediction (surface "evaluations"). A failed or refused call raises to the sample-error handler
-                # below: unscored, not accuracy 0.0 (TASK-15491)
+                # The evaluated model's prediction (surface "evaluations"). A failed, refused, truncated, or empty call
+                # raises to the sample-error handler below: unscored, not accuracy 0.0 (TASK-15491, TASK-18268)
+                max_tokens = _resolve_label_max_tokens(eval_spec, config)
                 resp = await asyncio.to_thread(
                     _call_adapter_text,
                     api_endpoint=api_name,
@@ -2318,34 +2388,13 @@ class EvaluationRunner:
                     temperature=temperature,
                     system_message=system_prompt,
                     response_format=response_format,
-                    max_tokens=16,
+                    max_tokens=max_tokens,
                     api_key=api_key,
                     model=model_override,
                     provider_credentials=config.get("provider_credentials"),
                 )
 
-                def _extract_content(r: Any) -> str:
-                    if isinstance(r, str):
-                        return r
-                    if isinstance(r, dict):
-                        try:
-                            choices = r.get("choices")
-                            if choices:
-                                msg = choices[0].get("message", {})
-                                content = msg.get("content")
-                                if isinstance(content, list):
-                                    return "".join(
-                                        part.get("text", "") if isinstance(part, dict) else str(part)
-                                        for part in content
-                                    )
-                                return content if isinstance(content, str) else str(content)
-                            if "text" in r:
-                                return str(r["text"])  # other providers
-                        except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
-                            pass
-                    return str(r)
-
-                pred = _extract_content(resp)
+                pred = _extract_generated_label_text(resp)
 
             # Parse
             parsed: Optional[str] = None
@@ -2353,21 +2402,11 @@ class EvaluationRunner:
                 if isinstance(pred, dict):
                     parsed = pred.get("label")
             else:
-                txt = str(pred).strip()
-                if eval_spec.get("structured_output", False):
-                    import json as _json
-                    try:
-                        obj = _json.loads(txt)
-                        if isinstance(obj, dict) and "label" in obj:
-                            parsed = obj["label"]
-                    except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
-                        parsed = None
-                else:
-                    up = txt.upper()
-                    for lab in allowed_up:
-                        if lab in up or up.strip() == lab:
-                            parsed = lab
-                            break
+                parsed = _match_allowed_label(
+                    str(pred),
+                    allowed_up,
+                    structured=bool(eval_spec.get("structured_output", False)),
+                )
 
             pred_norm = norm_label(parsed) if isinstance(parsed, str) else None
             gold_norm = norm_label(gold)

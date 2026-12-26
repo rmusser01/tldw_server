@@ -53,6 +53,6 @@ async def test_complete_v2_with_mock_openai_server():
                     "save_to_db": False,
                 },
             )
-            assert r.status_code in (200, 502)  # 502 if mock is unreachable/misconfigured
+            assert r.status_code == 200, r.text
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
