@@ -14,6 +14,7 @@ Implements:
 """
 
 import asyncio  # noqa: E402
+import codecs  # noqa: E402 -- The module overview follows the future import.
 import contextvars  # noqa: E402
 import hashlib  # noqa: E402
 import inspect  # noqa: E402
@@ -2032,6 +2033,9 @@ def _enter_pinned_httpx_stream(
     **options: Any,
 ) -> httpx.Response:
     """Enter ``client.stream`` on the first vetted address that connects."""
+    if options.get("timeout") is None:
+        # HTTPX treats an explicit None as opting out of every phase limit.
+        options.pop("timeout", None)
 
     def open_stream(
         transport_url: str,
@@ -3697,6 +3701,7 @@ async def _httpx_stream_io(
     chunk_size: int | None = None,
     accepted_resolved_ips: tuple[str, ...] = (),
 ) -> AsyncIterator[tuple[httpx.Response, AsyncIterator[bytes]]]:
+    request_timeout = _timeout_or_client_default(timeout)
     original_url = url
     async with AsyncExitStack() as stack:
 
@@ -3720,7 +3725,7 @@ async def _httpx_stream_io(
                     json=json,
                     data=data,
                     files=files,
-                    timeout=timeout if final else _httpx_fallback_timeout(timeout, client),
+                    timeout=request_timeout if final else _httpx_fallback_timeout(request_timeout, client),
                     follow_redirects=False,
                     extensions=extensions,
                 )
@@ -3829,7 +3834,12 @@ async def _iter_sse_events_from_bytes(
     *,
     on_body_started: Callable[[], None] | None = None,
 ) -> AsyncGenerator[SSEEvent, None]:
-    """Parse SSE events and report the first non-empty response body chunk."""
+    """Decode UTF-8 across chunks and report the first non-empty body chunk.
+
+    Replace malformed sequences in complete frames. At EOF any pending bytes
+    belong to an unterminated frame and are discarded with that frame.
+    """
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
     buffer = ""
     iterator = byte_iter.__aiter__()
     try:
@@ -3840,7 +3850,7 @@ async def _iter_sse_events_from_bytes(
                 on_body_started()
                 on_body_started = None
             try:
-                text = chunk.decode("utf-8", errors="replace")
+                text = decoder.decode(chunk)
             except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS as e:
                 raise StreamingProtocolError(f"Failed to decode SSE chunk: {e}")  # noqa: B904, TRY003
             buffer += text
@@ -5124,8 +5134,10 @@ def _fetch_httpx_response(
                         with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                             resp.close()
                         if not location:
-                            if attempt == attempts:
-                                raise NetworkError("Redirect without Location header")  # noqa: TRY003
+                            error = NetworkError("Redirect without Location header")
+                            should, _ = _should_retry(method, None, error, retry)
+                            if not should or attempt == attempts:
+                                raise error
                             delay = _decorrelated_jitter_sleep(sleep_s, retry.backoff_base_ms, retry.backoff_cap_s)
                             _sleep_for_sync_retry(delay, deadline)
                             sleep_s = delay
@@ -5151,9 +5163,7 @@ def _fetch_httpx_response(
                                 labels=_http_metric_labels(
                                     method,
                                     response_url,
-                                    status_code=int(
-                                        resp.status_code
-                                    ),
+                                    status_code=int(resp.status_code),
                                 ),
                             )
                             get_metrics_registry().observe(
@@ -7372,7 +7382,10 @@ async def adownload(
     max_bytes_total: int | None = None,
     require_content_type: str | None = None,
 ) -> Path:
-    # Reuse sync downloader in a thread to avoid blocking event loop on file I/O
+    # The worker uses a sync client. Carry over the borrowed client's phase
+    # limits without transferring the async connection pool to another thread.
+    if timeout is None and client is not None:
+        timeout = client.timeout
     return await asyncio.to_thread(
         download,
         url=url,
