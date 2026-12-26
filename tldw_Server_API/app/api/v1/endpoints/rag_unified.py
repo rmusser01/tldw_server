@@ -811,28 +811,27 @@ import tldw_Server_API.app.core.RAG.rag_service.streaming_executor as _streaming
 import tldw_Server_API.app.core.RAG.rag_service.unified_pipeline as _unified_pipeline
 from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesPublicationRoute
 from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS, PLATFORM_ADMIN_ROLES
-from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
+from tldw_Server_API.app.core.Billing.enforcement import LimitCategory, LimitCheckResult
 from tldw_Server_API.app.core.DB_Management.notes_purge_exports import owner_epoch as _notes_deletion_epoch
 
 router = APIRouter(prefix="/api/v1/rag", tags=["rag-unified"], route_class=NotesPublicationRoute)
 
-# Use central limiter instance for consistency across the app
+_ABLATION_UNITS = 4
+_SINGLE_QUERY_BILLING = require_within_limit(LimitCategory.RAG_QUERIES_DAY, 1)
+
 
 async def _log_rag_queries_for_org(
     request_raw: Request,
     current_user: User,
+    billing: LimitCheckResult,
     units: int = 1,
 ) -> None:
-    """
-    Best-effort helper to record RAG query usage into the shared
-    ResourceDailyLedger for the active organization.
-
-    This function never raises; failures are logged at debug level only.
-    """
+    """Use the admitted org for hosted work and trusted request context otherwise."""
     await rag_transport.log_rag_queries_for_org_context(
         request_like=request_raw,
         current_user=current_user,
         units=units,
+        admitted_org_id=getattr(billing, "admitted_org_id", None),
     )
 
 
@@ -860,14 +859,15 @@ class AblationRequest(BaseModel):  # type: ignore[misc]
     "/ablate",
     summary="Run RAG ablations (baseline, +rerank, +agentic, +agentic strict)",
     description="Compare retrieval/generation across baseline vs reranked vs agentic vs agentic(stricter extractive).",
-    dependencies=[Depends(check_rate_limit)]
+    dependencies=[Depends(check_rate_limit), Depends(require_rag_query_quota(_ABLATION_UNITS))]
 )
 async def rag_ablate(
     request_raw: Request,
     request: AblationRequest,
     current_user: User = Depends(get_request_user),
     media_db: Any = Depends(get_media_db_for_user),
-    chacha_db: CharactersRAGDB = Depends(get_chacha_db_for_user)
+    chacha_db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    billing: LimitCheckResult = Depends(require_within_limit(LimitCategory.RAG_QUERIES_DAY, _ABLATION_UNITS)),
 ):
     owner = _authenticated_retrieval_owner(current_user)
     if request.with_answer:
@@ -878,6 +878,7 @@ async def rag_ablate(
     except _RAG_PROVIDER_FAILURES as exc:
         raise_detached_error(_rag_provider_http_exception(exc))
 
+    runs = []
     try:
         kanban_db_path = _resolve_kanban_db_path(current_user)
         db_paths = {
@@ -904,8 +905,6 @@ async def rag_ablate(
             "max_generation_tokens": 300,
             "credential_runtime": credential_runtime,
         }
-
-        runs = []
 
         r1 = await _unified_pipeline.run_rag_pipeline(_unified_pipeline.RagRunConfig.from_kwargs(
             **common, user_id=owner, enable_reranking=False,
@@ -1013,7 +1012,11 @@ async def rag_ablate(
             detail="RAG ablation failed due to an internal error.",
         ) from exc
     finally:
-        await credential_runtime.close()
+        try:
+            if runs:
+                await _log_rag_queries_for_org(request_raw, current_user, billing, units=len(runs))
+        finally:
+            await credential_runtime.close()
 
 
 @router.get(
@@ -1470,7 +1473,6 @@ async def source_health_endpoint(
         Depends(rbac_rate_limit("rag.search")),
         Depends(RequirePermission(MEDIA_READ)),
         Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="rag.search", count_as="call")),
-        Depends(require_within_limit(LimitCategory.RAG_QUERIES_DAY, 1)),
         Depends(require_rag_query_quota(1)),
     ]
 )
@@ -1483,6 +1485,7 @@ async def unified_search_endpoint(
     chacha_db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     prompts_db: PromptsDatabase = Depends(get_prompts_db_for_user),
     collections_db: CollectionsDatabase = Depends(get_collections_db_for_user),
+    billing: LimitCheckResult = Depends(_SINGLE_QUERY_BILLING),
 ):
     """
     Unified RAG search with all features as parameters.
@@ -1630,7 +1633,7 @@ async def unified_search_endpoint(
         response = _response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(result))
 
         # Best-effort RAG query usage logging for billing/analytics.
-        await _log_rag_queries_for_org(request_raw, current_user, units=1)
+        await _log_rag_queries_for_org(request_raw, current_user, billing, units=1)
 
         # Log performance if monitoring enabled
         if request.enable_monitoring:
@@ -1764,7 +1767,7 @@ async def unified_batch_endpoint(
         except (TypeError, ValueError):
             org_query_id = None
 
-        await limit_checker(
+        billing = await limit_checker(
             response=response,
             principal=principal,
             x_tldw_org_id=org_header_id,
@@ -1878,7 +1881,7 @@ async def unified_batch_endpoint(
         total_time = time.time() - start_time
 
         # Each query in the batch counts as one RAG query unit.
-        await _log_rag_queries_for_org(request_raw, current_user, units=requested_units)
+        await _log_rag_queries_for_org(request_raw, current_user, billing, units=requested_units)
 
         if checkpoint_state is not None and checkpoint_manager is not None:
             missing_results: list[dict[str, Any]] = []
@@ -1948,7 +1951,6 @@ async def unified_batch_endpoint(
     dependencies=[
         Depends(check_rate_limit),
         Depends(RequirePermission(MEDIA_READ)),
-        Depends(require_within_limit(LimitCategory.RAG_QUERIES_DAY, 1)),
         Depends(require_rag_query_quota(1)),
     ]
 )
@@ -1960,6 +1962,7 @@ async def simple_search_endpoint(
     current_user: User = Depends(get_request_user),
     media_db: Any = Depends(get_media_db_for_user),
     chacha_db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    billing: LimitCheckResult = Depends(_SINGLE_QUERY_BILLING),
 ):
     """
     Simple search for basic use cases.
@@ -2003,7 +2006,7 @@ async def simple_search_endpoint(
         )
 
         # Best-effort RAG query logging (counts as a single query).
-        await _log_rag_queries_for_org(request, current_user, units=1)
+        await _log_rag_queries_for_org(request, current_user, billing, units=1)
 
         normalized_docs = []
         for doc in documents:
@@ -2330,7 +2333,6 @@ async def resume_batch_endpoint(
     dependencies=[
         Depends(check_rate_limit),
         Depends(RequirePermission(MEDIA_READ)),
-        Depends(require_within_limit(LimitCategory.RAG_QUERIES_DAY, 1)),
         Depends(require_rag_query_quota(1)),
     ],
     response_class=StreamingResponse,
@@ -2349,6 +2351,7 @@ async def unified_search_stream_endpoint(
     chacha_db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     prompts_db: PromptsDatabase = Depends(get_prompts_db_for_user),
     collections_db: CollectionsDatabase = Depends(get_collections_db_for_user),
+    billing: LimitCheckResult = Depends(_SINGLE_QUERY_BILLING),
 ):
     if not request.enable_generation:
         raise HTTPException(status_code=400, detail="enable_generation must be true for streaming.")
@@ -2361,7 +2364,7 @@ async def unified_search_stream_endpoint(
     request = _apply_media_collection_scope(request, collections_db)
 
     # Streaming search counts as a single RAG query.
-    await _log_rag_queries_for_org(request_raw, current_user, units=1)
+    await _log_rag_queries_for_org(request_raw, current_user, billing, units=1)
 
     shared_db_paths = {
         "media_db_path": media_db.db_path if media_db else None,
@@ -2482,7 +2485,7 @@ async def unified_search_stream_endpoint(
     - Performance analysis
     """,
     response_description="Full search results with analysis",
-    dependencies=[Depends(check_rate_limit), Depends(RequirePermission(MEDIA_READ))]
+    dependencies=[Depends(check_rate_limit), Depends(RequirePermission(MEDIA_READ)), Depends(require_rag_query_quota(1))]
 )
 async def advanced_search_endpoint(
     request: Request,
@@ -2491,7 +2494,8 @@ async def advanced_search_endpoint(
     with_answer: bool = True,
     current_user: User = Depends(get_request_user),
     media_db: Any = Depends(get_media_db_for_user),
-    chacha_db: CharactersRAGDB = Depends(get_chacha_db_for_user)
+    chacha_db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    billing: LimitCheckResult = Depends(_SINGLE_QUERY_BILLING),
 ):
     """
     Advanced search with common features enabled.
@@ -2543,6 +2547,7 @@ async def advanced_search_endpoint(
             **db_paths
         )
 
+        await _log_rag_queries_for_org(request, current_user, billing, units=1)
         return _response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(result))
 
     except _RAG_PROVIDER_FAILURES as exc:

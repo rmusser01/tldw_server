@@ -133,6 +133,13 @@ What `limits.llm_tokens_per_month`, `limits.llm_cost_per_day_usd` and `limits.ll
 - **What the check costs.** With quotas off, nothing. With quotas on and no LLM limit for the user, nothing once the user's limits are cached (for a minute). With a limit set, the counters are read for each call that a request boundary did not already admit, so a job that makes hundreds of calls makes hundreds of small indexed reads. While the user's limits cannot be read (the AuthNZ database is down), every call tries again and logs a warning.
 - **The profile reports it.** `GET /api/v1/users/me/profile?sections=quotas` has an `llm` block with tokens used this month, spend today and this month, and each limit that is set. The figures are the ones the limits count, so they leave out calls on the user's own key.
 
+**Daily RAG query units** (`/api/v1/rag`). Search, simple search and advanced search count one unit each.
+A stream counts once when accepted, even if interrupted. A batch checks its full size and counts each query
+in the returned batch, including individual errors. Ablation checks four units up front and counts each
+pipeline that returns a result, so an interruption after two runs costs two units. Answer generation
+has separate LLM limits. A refusal before retrieval costs zero query units. Counters also run when
+enforcement is off. Hosted requests charge the organization that admitted the work.
+
 ### Concurrency limits
 
 `limits.media_concurrent_jobs`, `limits.audio_concurrent_streams` and `limits.audio_concurrent_transcriptions` count requests running at once, not usage over time.
