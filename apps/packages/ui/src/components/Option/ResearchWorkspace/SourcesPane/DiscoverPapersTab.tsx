@@ -1,4 +1,5 @@
 import React from "react"
+import { AcademicMonitorAction } from "../../Watchlists/SetupWizard/AcademicMonitorEditor"
 import { useTranslation } from "react-i18next"
 import { Button, Checkbox, Input, Spin } from "antd"
 import { BookOpen, Search } from "lucide-react"
@@ -82,7 +83,7 @@ export const DiscoverPapersTab: React.FC<DiscoverPapersTabProps> = ({
   setProcessing,
   setError
 }) => {
-  const { t } = useTranslation(["playground", "common"])
+  const { t } = useTranslation(["playground", "common", "watchlists"])
   const [catalog, setCatalog] = React.useState<DiscoverySourceEntry[]>(DEFAULT_ACADEMIC_SOURCES)
   const [selectedSourceIds, setSelectedSourceIds] = React.useState<string[]>([
     "openalex",
@@ -428,6 +429,11 @@ export const DiscoverPapersTab: React.FC<DiscoverPapersTabProps> = ({
           {t("common:search", "Search")}
         </Button>
       </div>
+
+      {query.trim() && (
+        <AcademicMonitorAction topic={query.trim()} sourceIds={selectedSourceIds}
+          label={t("watchlists:radar.watch", "Watch this search")} />
+      )}
 
       <div className="flex items-center gap-2 rounded-md border border-border bg-surface2/40 p-2">
         <BookOpen className="h-4 w-4 shrink-0 text-text-muted" aria-hidden="true" />

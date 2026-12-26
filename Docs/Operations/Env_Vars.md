@@ -928,6 +928,16 @@ Notes:
 - `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_USE_TLS`: SMTP settings consumed by NotificationsService when `EMAIL_PROVIDER=smtp`.
 
 
+### Research Radar (daily academic Watchlists)
+- `RESEARCH_RADAR_ENABLED`: On by default. Set `0` on every process to turn Radar off, for example while upgrading a fleet.
+- `RESEARCH_RADAR_CONTINUATION_KEY`: Optional Fernet key that seals search positions and previews. Unset, the key is derived from the server's auth secret. An invalid value turns Radar off.
+- `RESEARCH_RADAR_GRACE_MINUTES`: Minutes before a missed daily check is recovered (0–1440, default `30`).
+- `RESEARCH_RADAR_CARD_PROVIDER`, `RESEARCH_RADAR_CARD_MODEL`: Model for abstract analysis. Off until both are set, and each user must still agree.
+- `RESEARCH_RADAR_CARDS_PER_DAY`: Analysis attempts per user and UTC day (default `20`, maximum `100`, `0` disables spending).
+- `OPENALEX_API_KEY`: Optional OpenAlex key, sent with OpenAlex searches. Store it as a secret.
+- `FIRECRAWL_API_KEY`: Firecrawl key. Used only when a Firecrawl setting below is on. Store it as a secret.
+- `RESEARCH_RADAR_CITATIONS_ENABLED`, `RESEARCH_RADAR_RANKING_ENABLED` (with `RESEARCH_RADAR_RANKING_MODEL`), `RESEARCH_RADAR_TRENDS_ENABLED`, `RESEARCH_RADAR_FIRECRAWL_ENABLED`, `RESEARCH_RADAR_FIRECRAWL_PASSAGES_ENABLED`: Optional extras, all off by default. See the [runbook](https://github.com/rmusser01/tldw_server/blob/dev/Docs/Runbooks/research_radar.md).
+
 ## Privilege Maps Snapshot Workflow
 - `PRIVILEGE_METADATA_VALIDATE_ON_STARTUP`: Defaults to `1`. Set to `0` when running tests that inject a fake privilege service to bypass catalog validation.
 - Snapshot guard: CI compares the live privilege route registry (collected at runtime) against `tldw_Server_API/tests/fixtures/privilege_route_registry_snapshot.json`. If the snapshot drifts, CI fails with guidance to rerun `python Helper_Scripts/update_privilege_registry_snapshot.py` and commit the refreshed file. Use this script whenever you intentionally add or modify FastAPI routes or privilege dependencies.

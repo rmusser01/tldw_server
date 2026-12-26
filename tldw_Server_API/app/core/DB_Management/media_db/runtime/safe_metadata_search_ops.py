@@ -92,6 +92,8 @@ def search_by_safe_metadata(
         id_fields = {"doi", "pmid", "pmcid", "arxiv_id", "s2_paper_id"}
         ops_sql = {
             "eq": lambda col: (f"{col} = ?", lambda v: v),
+            # Internal identifier lookups need literal, case-insensitive equality for DOIs.
+            "ieq": lambda col: (f"LOWER({col}) = LOWER(?)", lambda v: v),
             "contains": lambda col: (f"{col} LIKE ?", lambda v: f"%{v}%"),
             "icontains": lambda col: (
                 f"LOWER({col}) LIKE ?",

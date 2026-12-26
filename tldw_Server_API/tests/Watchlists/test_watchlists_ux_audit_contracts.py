@@ -1634,3 +1634,31 @@ def test_h2_preview_job_skips_source_on_network_error_without_500(watchlists_tes
     body = resp.json()
     assert body["items"] == []
     assert body["total"] == 0
+
+
+def test_overview_offers_run_now_only_for_feed_monitors(watchlists_test_ctx):
+    """"Run now" starts a feed briefing, which a manual paper check never makes."""
+    client: TestClient = watchlists_test_ctx["client"]
+    wdb: WatchlistsDatabase = watchlists_test_ctx["wdb"]
+    wl_id = _create_watchlist(wdb, "Papers and feeds")
+
+    def add(name: str, hours: int) -> tuple[int, str]:
+        job_id = _create_job(wdb, name=name, source_ids=[], watchlist_id=wl_id, schedule_expr="0 7 * * *")
+        due = (datetime.now(timezone.utc) + timedelta(hours=hours)).isoformat()
+        wdb.backend.execute("UPDATE scrape_jobs SET next_run_at = ? WHERE id = ?", (due, job_id))
+        return job_id, due
+
+    def jobs() -> dict:
+        resp = client.get("/api/v1/watchlists/overview", params={"watchlist_id": wl_id})
+        assert resp.status_code == 200, resp.text
+        return resp.json()["jobs"]
+
+    papers, soonest = add("Paper monitor", 1)
+    wdb.backend.execute(
+        "UPDATE scrape_jobs SET scope_json = ? WHERE id = ?", (json.dumps({"academic_monitor_id": "m1"}), papers)
+    )
+    assert jobs()["next_active_job"] is None
+    feed, _ = add("Feed monitor", 2)
+    summary = jobs()
+    assert summary["next_active_job"]["id"] == feed
+    assert (summary["total"], summary["active"], summary["next_run_at"]) == (2, 2, soonest)

@@ -13,6 +13,7 @@ import {
   ScrollText
 } from "lucide-react"
 import { useTranslation } from "react-i18next"
+import { AcademicBriefings } from "../ItemsTab/AcademicPaperCard"
 import type { TFunction } from "i18next"
 import { Badge, type BadgeVariant } from "@/components/ui/primitives/Badge"
 import { READY_STATE_LABEL, UNAVAILABLE_STATE_LABEL } from "@/design-system"
@@ -44,6 +45,7 @@ type DeliveryReview = {
 }
 
 export interface LatestBriefingProps {
+  watchlistId?: number | null
   projection: WatchlistBriefingProjection | null
   emptyJobId?: number
   nextRunAt?: string | null
@@ -261,6 +263,7 @@ const sentenceCase = (value: string): string =>
   value ? `${value[0].toUpperCase()}${value.slice(1)}` : value
 
 export const LatestBriefing: React.FC<LatestBriefingProps> = ({
+  watchlistId,
   projection,
   emptyJobId,
   nextRunAt,
@@ -326,7 +329,7 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
     deliveryDestinationOwner(projection, deliveryReview.adapter) === deliveryReview.destinationOwner)
   const hasCurrentAudio = Boolean(projection && hasCurrentBriefingAudio(projection))
   const audioArtifactPath = hasCurrentAudio
-    ? stringValue(projectedAudio.download_url)
+    ? stringValue(projectedAudio?.download_url)
     : undefined
   const audioIdentity = projection && audioArtifactPath
     ? [
@@ -423,8 +426,11 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
     setPipelineDetailsOpen(projectedHasPipelineIssue)
   }, [projectedHasPipelineIssue, projection?.occurrence_id, projection?.run_id])
 
+  const papers = watchlistId !== undefined && <AcademicBriefings watchlistId={watchlistId} />
   if (!projection) {
     return (
+      <>
+      {papers}
       <section className="rounded-xl border border-border bg-surface p-4" aria-labelledby="latest-briefing-heading">
         <div className="max-w-[72ch] space-y-3">
           <h2 id="latest-briefing-heading" className="text-lg font-semibold text-text">
@@ -456,6 +462,7 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
           </div>
         </div>
       </section>
+      </>
     )
   }
 
@@ -739,6 +746,7 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
 
   return (
     <>
+    {papers}
     <section className="rounded-xl border border-border bg-surface p-4" aria-labelledby={`latest-briefing-heading-${projection.occurrence_id}`}>
       <div
         className="grid min-w-0 grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(13rem,0.35fr)]"
@@ -1052,7 +1060,8 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
             </Button>
           ))}
           <div className="flex flex-wrap items-center gap-2 pt-1">
-            <Tooltip
+            {/* A manual paper check adds to the next briefing. It never makes or sends one. */}
+            {!metadata.academic_briefing_id && <Tooltip
               title={
                 deliveryRows.length > 0
                   ? t(
@@ -1077,7 +1086,7 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
                   ? t("watchlists:overview.latest.actions.runDeliverNow", "Run & deliver now")
                   : t("watchlists:overview.latest.actions.testNow", "Run now")}
               </Button>
-            </Tooltip>
+            </Tooltip>}
             <Popover
               trigger="click"
               placement="bottomRight"

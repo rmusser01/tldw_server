@@ -4171,6 +4171,18 @@ class WorkspaceStore:
         row = cursor.fetchone()
         return dict(row) if row else None
 
+    def ranking_source_titles(self, workspace_id: str, excluded_media: Sequence[int] = ()) -> list[str]:
+        """Read only selected source labels for a bounded, authorized relevance request."""
+        excluded = f"AND media_id NOT IN ({','.join('?' * len(excluded_media))})" if excluded_media else ""
+        cursor = self._ctx.execute_query(
+            f"""SELECT title FROM workspace_sources
+               WHERE workspace_id = ? AND selected AND TRIM(title) <> '' {excluded}
+               ORDER BY position, added_at, id LIMIT 10""",  # nosec B608
+            (workspace_id, *excluded_media),
+            read_only=True,
+        )
+        return [row["title"][:256] for row in cursor.fetchall()]
+
     def list_workspace_sources(self, workspace_id: str) -> list[dict[str, Any]]:
         """List all sources for a workspace ordered by position."""
         cursor = self._ctx.execute_query(

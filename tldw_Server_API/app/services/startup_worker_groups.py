@@ -25,6 +25,8 @@ def startup_worker_spec_providers() -> tuple[SpecProvider, ...]:
     from tldw_Server_API.app.services.notes_graph_projection_worker import (
         provide_notes_graph_projection_worker_specs,
     )
+    from tldw_Server_API.app.services.research_radar_cards import provide_radar_card_specs
+    from tldw_Server_API.app.services.research_radar_health import provide_radar_health_specs
     from tldw_Server_API.app.services.startup_auxiliary_services import (
         provide_auxiliary_worker_specs,
     )
@@ -79,6 +81,8 @@ def startup_worker_spec_providers() -> tuple[SpecProvider, ...]:
 
     return (
         provide_enrichment_recovery_specs,
+        provide_radar_health_specs,
+        provide_radar_card_specs,
         provide_moderation_worker_specs,
         provide_primary_jobs_worker_specs,
         provide_study_privilege_jobs_worker_specs,

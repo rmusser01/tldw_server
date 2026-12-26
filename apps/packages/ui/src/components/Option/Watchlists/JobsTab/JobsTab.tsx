@@ -32,6 +32,7 @@ import {
 import type { WatchlistJob } from "@/types/watchlists"
 import { formatRelativeTime } from "@/utils/dateFormatters"
 import { CronDisplay } from "../shared"
+import { AcademicMonitors } from "./AcademicMonitors"
 import { JobFormModal } from "./JobFormModal"
 import {
   JOB_DELETE_UNDO_WINDOW_SECONDS,
@@ -146,7 +147,7 @@ export const JobsTab: React.FC = () => {
     size: jobsPageSize
   }
   const jobsQuery = useWatchlistsQuery("jobs", jobsParams, ({ signal }) => fetchWatchlistJobs(jobsParams, signal))
-  const jobs = jobsQuery.data?.items ?? EMPTY_JOBS
+  const jobs = jobsQuery.data?.items?.filter(job => !job.scope?.academic_monitor_id) ?? EMPTY_JOBS
   const jobsLoading = jobsQuery.isFetching
   const jobsTotal = jobsQuery.data?.total ?? jobs.length
   const jobsLoadError = jobsQuery.error
@@ -888,6 +889,8 @@ export const JobsTab: React.FC = () => {
 
   return (
     <div className="space-y-4">
+      <AcademicMonitors watchlistId={selectedWatchlistId}
+        editId={jobFormOpen ? editingJob?.scope?.academic_monitor_id : undefined} closeEdit={closeJobForm} />
       {/* Toolbar */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="space-y-1">
@@ -1062,7 +1065,7 @@ export const JobsTab: React.FC = () => {
 
       {/* Job Form Modal */}
       <JobFormModal
-        open={jobFormOpen && (jobFormEditId == null || Boolean(editingJob))}
+        open={jobFormOpen && (jobFormEditId == null || Boolean(editingJob && !editingJob.scope?.academic_monitor_id))}
         onClose={closeJobForm}
         initialValues={editingJob}
         watchlistId={selectedWatchlistId}

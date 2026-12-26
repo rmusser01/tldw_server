@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react"
+import { AcademicMonitorAction } from "./AcademicMonitorEditor"
 import { Button, Input, Modal, Select } from "antd"
 import { useTranslation } from "react-i18next"
 import { useAssertCurrentWatchlistsAccount } from "@/hooks/useWatchlistsQuery"
@@ -424,6 +425,16 @@ export const WatchlistSetupWizard: React.FC<WatchlistSetupWizardProps> = ({
                 {t("watchlists:setupWizard.startDaily", "Start a daily briefing")}
               </Button>
             </div>
+            {!initialImportOpml && (
+              <AcademicMonitorAction
+                label={t("watchlists:radar.add", "Watch academic papers")}
+                beforeOpen={hasName}
+                target={{ name: values.name.trim(), create: async () => (await ensureWatchlist()).id }}
+                onSaved={() => {
+                  if (watchlistRef.current) onComplete({ destination: "jobs", watchlist: watchlistRef.current, sourceIds: [] })
+                }}
+              />
+            )}
             <label className="block text-sm font-medium" htmlFor="watchlist-setup-name">
               {t("watchlists:setupWizard.fields.name", "Watchlist name")}
             </label>

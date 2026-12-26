@@ -11,10 +11,10 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
-from typing import Any, Mapping, Sequence
+from typing import Any
 from urllib.parse import urlparse
-
 
 NEWS_STALE_AFTER_DAYS = 7
 
@@ -451,3 +451,32 @@ def build_report_evidence_snapshot(
     }
     snapshot["readiness"] = evaluate_report_readiness(snapshot)
     return _json_safe(snapshot)
+
+
+def academic_report_evidence(frozen: Mapping[str, Any], output_id: int) -> dict[str, Any]:
+    """Project immutable Radar evidence without treating match IDs as scraped items."""
+    warnings = []
+    if frozen["status"] == "partial":
+        warnings.append(_warning("partial_coverage", "Some providers could not complete the search."))
+    readiness = {
+        "state": "warning" if warnings else "ready",
+        "score": 80 if warnings else 100,
+        "warnings": warnings,
+    }
+    snapshot = {
+        "schema_version": 1,
+        "snapshot_id": frozen["id"],
+        "generated_at": frozen.get("cutoff") or frozen["occurrence"]["scheduled_for"],
+        "preset": "general_research",
+        "watchlist_id": frozen["watchlist_id"],
+        "job_id": frozen["job_id"],
+        "run_id": frozen["run_id"],
+        "output_id": output_id,
+        "included_items": [],
+        "excluded_items": [],
+        "included_count": len(frozen["selected"]),
+        "excluded_count": frozen["omitted_count"],
+        "readiness": readiness,
+        "academic_briefing": {key: value for key, value in frozen.items() if key != "output_prefs"},
+    }
+    return {"output_id": output_id, "immutable_snapshot": True, "snapshot": snapshot, "readiness": readiness}

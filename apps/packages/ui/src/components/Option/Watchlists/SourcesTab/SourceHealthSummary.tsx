@@ -1,4 +1,6 @@
 import React from "react"
+import type { RadarCheck, RadarMonitor } from "@/types/research-radar"
+import { isRadarProvider, providerNames, radarStatus } from "../shared/radar-labels"
 import { Button } from "antd"
 import { useTranslation } from "react-i18next"
 import { Badge } from "@/components/ui/primitives/Badge"
@@ -69,5 +71,68 @@ export const SourceHealthSummary: React.FC<SourceHealthSummaryProps> = ({
         </div>
       )}
     </section>
+  )
+}
+
+/** Academic coverage lives on the run and can be incomplete even with zero matches. */
+export function AcademicCoverage({ check }: { check: RadarCheck }) {
+  const { t } = useTranslation("watchlists")
+  return (
+    <div className="space-y-1 text-sm">
+      <strong>{check.status === "partial"
+        ? t("watchlists:radar.partial", "Partial coverage")
+        : check.status !== "succeeded"
+          ? t("watchlists:radar.checkFailed", "Search failed")
+          : check.new_count === 0
+            ? t("watchlists:radar.noPapers", "No new papers")
+            : t("watchlists:radar.new", "{{total}} new papers", { total: check.new_count })}</strong>
+      {Object.entries(check.providers).map(([name, coverage]) => (
+        <p key={name} className="m-0">
+          {isRadarProvider(name) ? providerNames[name] : name} · {radarStatus(coverage.status, t)}
+          {coverage.start && coverage.end && ` · ${coverage.start} – ${coverage.end}`}
+          {" · "}{t("watchlists:radar.counts", "{{added}} new from {{total}} records", {
+            added: coverage.new_count, total: coverage.count
+          })}
+          {!!coverage.skipped && <> · {t("watchlists:radar.skipped", "Unreadable records skipped: {{total}}", {
+            total: coverage.skipped
+          })}</>}
+          {coverage.baseline && <> · {t("watchlists:radar.baseline", "Initial history")}</>}
+          {coverage.retry_at && <> · {t("watchlists:radar.retryAt", "Retry after {{time}}", {
+            time: new Date(coverage.retry_at).toLocaleString()
+          })}</>}
+        </p>
+      ))}
+    </div>
+  )
+}
+
+export function AcademicHealthSummary({ monitor }: { monitor: RadarMonitor }) {
+  const { t } = useTranslation("watchlists")
+  const { health, status, spec } = monitor
+  const { timezone, local_time } = spec.schedule
+  const active = status === "active"
+  return (
+    <div className="space-y-2 text-sm">
+      <p className="m-0 text-text-muted">
+        {status === "pending" ? t("watchlists:radar.pending", "Awaiting schedule")
+          : status === "deleted" ? t("watchlists:radar.deleted", "Deleted")
+          : status === "paused" ? t("watchlists:radar.paused", "Paused")
+          : t("watchlists:radar.active", "Active")}
+        {" · "}{spec.query.providers.map(name => providerNames[name]).join(", ")}
+        {" · "}{local_time} {timezone} · {t("watchlists:radar.revision", "Revision {{number}}", { number: monitor.revision })}
+      </p>
+      {spec.citation && <p>{t("watchlists:radarCitation.coverage", "Direct citations of {{seed}} · One OpenAlex request per check · Up to {{limit}} papers", {
+        seed: spec.citation.openalex_id, limit: spec.limits.works_per_run
+      })}</p>}
+      {active && health.overdue && <p role="alert" className="font-medium">{t("watchlists:radar.overdue", "Overdue since {{date}}. Catch-up is pending.", { date: health.overdue.slot })}</p>}
+      {active && health.missed && <p role="alert" className="font-medium">{t("watchlists:radar.missed", "Missed check on {{date}}. Check now to recover.", { date: health.missed.slot })}</p>}
+      <p className="m-0">
+        {active && monitor.next_run_at && <>{t("watchlists:radar.next", "Next check")} · {new Date(monitor.next_run_at).toLocaleString()} · </>}
+        {t("watchlists:sources.health.lastSuccess", "Last successful check")} · {health.last_success
+          ? new Date(health.last_success).toLocaleString()
+          : t("watchlists:sources.never", "Never")}
+      </p>
+      {health.last_check && <AcademicCoverage check={health.last_check} />}
+    </div>
   )
 }

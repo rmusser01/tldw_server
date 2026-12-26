@@ -1354,6 +1354,19 @@
     "studioBesideChat": "Studio beside chat"
   },
   "studio": {
+    "reviewChanges": {
+      "stale": "This suggestion is no longer current. Reopen the review and check both sources.",
+      "evidence": "Supporting passages",
+      "unchanged": "Saved review unchanged.",
+      "saved": "Saved passage",
+      "proposed": "Proposed revision",
+      "draft": "Unsaved draft",
+      "checking": "Checking the saved version and both sources…",
+      "notice": "The draft lasts only while this view is open. Your saved review stays unchanged.",
+      "accept": "Accept into draft",
+      "dismiss": "Dismiss",
+      "discard": "Discard draft"
+    },
     "loadingOutputViewer": "Loading output viewer...",
     "createOutput": "Create output",
     "savedOutputs": "Saved outputs",

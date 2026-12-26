@@ -1,4 +1,784 @@
 {
+  "radarRanking_conflict": {
+    "message": "Unresolved identity conflict. This paper cannot be rated and does not count toward ranking."
+  },
+  "radarRanking_ranked": {
+    "message": "Showing {{shown}} of {{total}} recent unrated papers by relevance."
+  },
+  "radarRanking_insufficient": {
+    "message": "More ratings needed. Showing papers by date."
+  },
+  "radarRanking_unavailable": {
+    "message": "Ranking is unavailable. Showing papers by date."
+  },
+  "radarRanking_none": {
+    "message": "No unrated papers to rank. Showing papers by date."
+  },
+  "radarRanking_regressed": {
+    "message": "Relevance was less precise than date order. Keeping date order."
+  },
+  "radarRanking_samples": {
+    "message": "Training ratings {{trained}} · Held out {{tested}} · Workspace titles {{titles}}"
+  },
+  "radarRanking_precision": {
+    "message": "Precision at 10 on held-out ratings · Relevance {{ranked}} · Date {{baseline}}"
+  },
+  "radarRanking_reasons": {
+    "message": "Score {{score}} · Feedback match {{feedback}} · Novelty {{novelty}}"
+  },
+  "radarRanking_workspaceMatch": {
+    "message": " · Workspace match {{score}}"
+  },
+  "radarRanking_confirm": {
+    "message": "Clear all paper ratings in this Watchlist across every page? This cannot be undone."
+  },
+  "radarRanking_cleared": {
+    "message": "Feedback cleared · {{total}} ratings"
+  },
+  "radarRanking_saved": {
+    "message": "Feedback updated. Showing papers by date."
+  },
+  "radarRanking_explain": {
+    "message": "Use local title embeddings to rank up to 10 of 50 recent unrated papers. Optionally include up to 10 source titles from a private Research Workspace."
+  },
+  "radarRanking_gate": {
+    "message": "The 20 most recently discovered rated papers test the ranking. Training uses 5–30 older ratings. Both sets need relevant and irrelevant papers."
+  },
+  "radarRanking_rank": {
+    "message": "Rank by relevance"
+  },
+  "radarRanking_date": {
+    "message": "Back to date order"
+  },
+  "radarRanking_choose": {
+    "message": "Choose a private Research Workspace"
+  },
+  "radarRanking_workspace": {
+    "message": "Private Research Workspace"
+  },
+  "radarRanking_without": {
+    "message": "Without workspace titles"
+  },
+  "radarRanking_empty": {
+    "message": "No active Research Workspaces."
+  },
+  "radarRanking_reset": {
+    "message": "Reset all feedback"
+  },
+  "radarRanking_why": {
+    "message": "Higher scores favor titles closer to relevant than irrelevant papers, different from training titles and similar to any workspace titles used."
+  },
+  "radarRanking_forPaper": {
+    "message": "Feedback for {{title}}"
+  },
+  "radarRanking_relevant": {
+    "message": "Relevant"
+  },
+  "radarRanking_irrelevant": {
+    "message": "Not relevant"
+  },
+  "radarRanking_clear": {
+    "message": "Clear feedback"
+  },
+  "radarCitation_ineligible": {
+    "message": "Watching citations requires an OpenAlex work ID on this version of the paper."
+  },
+  "radarCitation_action": {
+    "message": "Watch citations"
+  },
+  "radarCitation_paused": {
+    "message": "Citation watch paused. Choose Resume in Monitors to restart it."
+  },
+  "radarCitation_deleted": {
+    "message": "Citation watch deleted. Choose Restore in Monitors to bring it back."
+  },
+  "radarCitation_pending": {
+    "message": "Citation watch waiting for a schedule. Check its status in Monitors."
+  },
+  "radarCitation_saved": {
+    "message": "Citation watch saved. Manage it in Monitors."
+  },
+  "radarCitation_expired": {
+    "message": "Preview unavailable. Preview again before confirming."
+  },
+  "radarCitation_conflict": {
+    "message": "Check Monitors for an existing citation watch before trying again."
+  },
+  "radarCitation_direction": {
+    "message": "Watch only papers that cite this work directly (depth 1). Results never start new watches."
+  },
+  "radarCitation_cost": {
+    "message": "Preview and each daily check send the work ID to OpenAlex in one request. The first window records history without alerts. Later checks overlap by 2 days of publication dates. Late citations can be missed."
+  },
+  "radarCitation_saving": {
+    "message": "Saving citation watch…"
+  },
+  "radarCitation_loading": {
+    "message": "Checking OpenAlex…"
+  },
+  "radarCitation_source": {
+    "message": "Watchlist #{{list}} · OpenAlex {{seed}} · Evidence {{version}}"
+  },
+  "radarCitation_incomplete": {
+    "message": "Incomplete coverage. More papers may remain after this check."
+  },
+  "radarCitation_empty": {
+    "message": "No citing papers found in this window."
+  },
+  "radarCitation_preview": {
+    "message": "Preview citations"
+  },
+  "radarCitation_confirm": {
+    "message": "Confirm citation watch"
+  },
+  "radarCitation_coverage": {
+    "message": "Direct citations of {{seed}} · One OpenAlex request per check · Up to {{limit}} papers"
+  },
+  "radarCitation_limit": {
+    "message": "Records per check (1–50)"
+  },
+  "radarCitation_missing": {
+    "message": "Original paper unavailable. Restore access before checking for citations."
+  },
+  "radarCitation_disabled": {
+    "message": "Checks disabled by the server"
+  },
+  "radarInspect_action": {
+    "message": "Inspect a passage"
+  },
+  "radarInspect_error": {
+    "message": "Could not check this passage. Search your Media again."
+  },
+  "radarInspect_local": {
+    "message": "Searching your Media stays on this server. Results stay in this dialog."
+  },
+  "radarInspect_search": {
+    "message": "Search my Media"
+  },
+  "radarInspect_loading": {
+    "message": "Checking passages…"
+  },
+  "radarInspect_checked": {
+    "message": "Passage rechecked against the same version."
+  },
+  "radarInspect_disclosure": {
+    "message": "Search Firecrawl to send the paper identifier, your question and a result limit to Firecrawl. It may retain this information. Results are unverified leads."
+  },
+  "radarInspect_external": {
+    "message": "Search Firecrawl"
+  },
+  "radarInspect_media": {
+    "message": "My Media"
+  },
+  "radarInspect_paper": {
+    "message": "Firecrawl · Paper {{id}}"
+  },
+  "radarInspect_yield": {
+    "message": "Verified passages for this question · {{total}}"
+  },
+  "radarInspect_time": {
+    "message": "Retrieved {{time}}"
+  },
+  "radarInspect_partial": {
+    "message": "Partial results. Some passages may be missing."
+  },
+  "radarInspect_unavailable": {
+    "message": "The source or passage is unavailable."
+  },
+  "radarInspect_missing": {
+    "message": "No matching passage was found."
+  },
+  "radarInspect_caution": {
+    "message": "Missing evidence does not rule out a finding."
+  },
+  "radarInspect_location": {
+    "message": "Media {{id}} · Version {{version}} · Offsets {{start}}–{{end}}"
+  },
+  "radarInspect_lead": {
+    "message": "Unverified lead · Version and location unavailable"
+  },
+  "radarInspect_recheck": {
+    "message": "Recheck passage {{rank}}"
+  },
+  "radarExplore_invalid": {
+    "message": "Check your question. Use up to 256 characters and remove any control characters."
+  },
+  "radarExplore_unlinked_one": {
+    "message": "{{count}} paper was omitted because it has no supported identifier."
+  },
+  "radarExplore_unlinked_other": {
+    "message": "{{count}} papers were omitted because they have no supported identifier."
+  },
+  "radarExplore_action": {
+    "message": "Explore papers"
+  },
+  "radarExplore_similar": {
+    "message": "Similar papers"
+  },
+  "radarExplore_citers": {
+    "message": "Citing papers"
+  },
+  "radarExplore_references": {
+    "message": "References"
+  },
+  "radarExplore_related": {
+    "message": "These papers may cover similar topics without citing each other."
+  },
+  "radarExplore_incoming": {
+    "message": "Find papers that cite this paper."
+  },
+  "radarExplore_outgoing": {
+    "message": "Find papers cited by this paper."
+  },
+  "radarExplore_offline": {
+    "message": "Paper exploration is temporarily unavailable. Try again later."
+  },
+  "radarExplore_disclosure": {
+    "message": "Firecrawl Research Index receives the paper identifier, your question and the selected direction when you search. Results stay in this dialog."
+  },
+  "radarExplore_intent": {
+    "message": "Research question"
+  },
+  "radarExplore_direction": {
+    "message": "Direction"
+  },
+  "radarExplore_retry": {
+    "message": "Try again"
+  },
+  "radarExplore_find": {
+    "message": "Find papers"
+  },
+  "radarExplore_loading": {
+    "message": "Finding papers…"
+  },
+  "radarExplore_unsupported": {
+    "message": "This paper has no supported identifier. A DOI, arXiv ID, PMID or PMCID is required."
+  },
+  "radarExplore_notIndexed": {
+    "message": "Firecrawl has not indexed this paper."
+  },
+  "radarExplore_partial": {
+    "message": "Partial results. Some papers may be missing."
+  },
+  "radarExplore_empty": {
+    "message": "No papers found for this question."
+  },
+  "radarExplore_caution": {
+    "message": "Check the original papers before drawing conclusions. A citation alone does not establish a finding."
+  },
+  "radarExplore_noLink": {
+    "message": "Publication link unavailable. Check the paper identifier."
+  },
+  "radarHandoff_versionConflict": {
+    "message": "Another version of this paper was selected. Retry this version separately."
+  },
+  "radarHandoff_sourceFailed": {
+    "message": "Source attached. Retry processing in Research Workspace."
+  },
+  "radarHandoff_add": {
+    "message": "Add to Research Workspace"
+  },
+  "radarHandoff_select": {
+    "message": "Select {{title}}"
+  },
+  "radarHandoff_retry": {
+    "message": "Retry {{title}}"
+  },
+  "radarHandoff_selected": {
+    "message": "Selected {{total}} of 20"
+  },
+  "radarHandoff_view": {
+    "message": "View evidence for {{title}}"
+  },
+  "radarHandoff_denied": {
+    "message": "Access expired or unavailable. Choose a private workspace and check your permissions."
+  },
+  "radarHandoff_existing": {
+    "message": "Existing · Ready"
+  },
+  "radarHandoff_added": {
+    "message": "Added · Ready"
+  },
+  "radarHandoff_processing": {
+    "message": "Processing"
+  },
+  "radarHandoff_metadata": {
+    "message": "Metadata only"
+  },
+  "radarHandoff_restricted": {
+    "message": "Restricted"
+  },
+  "radarHandoff_failed": {
+    "message": "Failed"
+  },
+  "radarHandoff_reload": {
+    "message": "Retry loading workspaces"
+  },
+  "radarHandoff_loading": {
+    "message": "Loading workspaces…"
+  },
+  "radarHandoff_empty": {
+    "message": "Create a private Research Workspace first."
+  },
+  "radarHandoff_destination": {
+    "message": "Destination workspace"
+  },
+  "radarHandoff_choose": {
+    "message": "Choose a workspace"
+  },
+  "radarHandoff_download": {
+    "message": "Download eligible full text"
+  },
+  "radarHandoff_explain": {
+    "message": "Choose a private workspace. Without downloads, only existing Media can be added. Downloads send identifiers to OpenAlex or arXiv to find permitted PDFs."
+  },
+  "radarHandoff_blocked": {
+    "message": "Access or provider policy prevents this import."
+  },
+  "radarHandoff_mediaChanged": {
+    "message": "The saved copy was edited or replaced since this paper was matched. Add that copy from Media instead."
+  },
+  "radarHandoff_mediaRemoved": {
+    "message": "The saved copy was deleted. Allow downloads to import it again."
+  },
+  "radarHandoff_mediaInTrash": {
+    "message": "The saved copy is in Trash. Restore it from there, then try again."
+  },
+  "radarHandoff_multipleCopies": {
+    "message": "You have more than one copy of this paper. Add the one you want from Media, or remove the extra copy."
+  },
+  "radarHandoff_leaseExpired": {
+    "message": "The import took too long. Try again."
+  },
+  "radarHandoff_noPdf": {
+    "message": "No eligible PDF was found. The paper remains in Updates."
+  },
+  "radarHandoff_attach": {
+    "message": "Could not attach the source. Retry to finish the import."
+  },
+  "radarHandoff_active": {
+    "message": "Another import is in progress. Check the workspace before trying again."
+  },
+  "radarHandoff_consent": {
+    "message": "Allow full-text retrieval to import this paper."
+  },
+  "radarHandoff_working": {
+    "message": "Importing papers…"
+  },
+  "radarHandoff_open": {
+    "message": "Open Research Workspace"
+  },
+  "radarHandoff_done": {
+    "message": "Done"
+  },
+  "radarHandoff_cancel": {
+    "message": "Cancel"
+  },
+  "radarHandoff_confirm": {
+    "message": "Confirm import"
+  },
+  "radarHandoff_retryPapers": {
+    "message": "Retry loading papers"
+  },
+  "radar_pagination": {
+    "message": "Paper monitors are managed here and counted in the monitor totals below."
+  },
+  "radarReading_abstractOnly": {
+    "message": "Abstract only · "
+  },
+  "radarReading_unanalyzed": {
+    "message": "No analysis"
+  },
+  "radarReading_unknown": {
+    "message": "Unknown · {{fields}}"
+  },
+  "radarReading_partial": {
+    "message": "Partial coverage"
+  },
+  "radarReading_activity": {
+    "message": "View monitor activity"
+  },
+  "radarReading_oldest": {
+    "message": "Oldest pending since {{date}}"
+  },
+  "radarReading_question": {
+    "message": "Research question"
+  },
+  "radarReading_method": {
+    "message": "Method"
+  },
+  "radarReading_finding": {
+    "message": "Principal finding"
+  },
+  "radarReading_limitations": {
+    "message": "Limitations"
+  },
+  "radarReading_pending": {
+    "message": "Analysis pending"
+  },
+  "radarReading_failed": {
+    "message": "Analysis failed"
+  },
+  "radarReading_deferred": {
+    "message": "Daily analysis limit reached"
+  },
+  "radarReading_ready": {
+    "message": "Verified excerpts"
+  },
+  "radarReading_metadata": {
+    "message": "Metadata only"
+  },
+  "radarReading_live": {
+    "message": "Live card"
+  },
+  "radarReading_frozen": {
+    "message": "Saved at briefing time"
+  },
+  "radarReading_discovered": {
+    "message": "Discovered {{date}}"
+  },
+  "radarReading_published": {
+    "message": "Published {{date}}"
+  },
+  "radarReading_match": {
+    "message": "Matched search “{{query}}”"
+  },
+  "radarReading_restricted": {
+    "message": " · No permitted abstract"
+  },
+  "radarReading_confirm": {
+    "message": " · Confirm the model in Setup"
+  },
+  "radarReading_unavailable": {
+    "message": "Evidence unavailable"
+  },
+  "radarReading_suggestions": {
+    "message": "Suggested questions"
+  },
+  "radarReading_abstract": {
+    "message": "Source abstract"
+  },
+  "radarReading_date": {
+    "message": "Academic briefing · {{date}}"
+  },
+  "radarReading_uncertain": {
+    "message": "Delivery uncertain. Check the destination before resending."
+  },
+  "radarReading_delivery": {
+    "message": "Delivery incomplete. Review delivery in Activity."
+  },
+  "radarReading_artifact": {
+    "message": "Report creation failed. Review the run in Activity."
+  },
+  "radarReading_empty": {
+    "message": "No new papers in this selection."
+  },
+  "radarReading_omitted": {
+    "message": "Additional papers in Updates · {{total}}"
+  },
+  "radarReading_view": {
+    "message": "View all academic updates"
+  },
+  "radarReading_loading": {
+    "message": "Loading evidence…"
+  },
+  "radarReading_retry": {
+    "message": "Retry analysis"
+  },
+  "radarReading_counts": {
+    "message": "Pending {{pending}} · Deferred {{deferred}} · Failed {{failed}}"
+  },
+  "radarReading_noPapers": {
+    "message": "No papers discovered yet."
+  },
+  "radarReading_previous": {
+    "message": "Previous papers"
+  },
+  "radarReading_next": {
+    "message": "More papers"
+  },
+  "radarReading_updates": {
+    "message": "Academic updates"
+  },
+  "radarReading_papers": {
+    "message": "Research Radar"
+  },
+  "radarReading_search": {
+    "message": "Academic search"
+  },
+  "radarReading_waiting": {
+    "message": "Waiting for the first daily selection."
+  },
+  "radar_abstract": {
+    "message": "Abstract only"
+  },
+  "radar_active": {
+    "message": "Active"
+  },
+  "radar_add": {
+    "message": "Watch academic papers"
+  },
+  "radar_ambiguous": {
+    "message": "Ambiguous identity. Check the ORCID or ISSN."
+  },
+  "radar_analysis": {
+    "message": "Model analysis"
+  },
+  "radar_approve": {
+    "message": "Confirm exact identities"
+  },
+  "radar_audio": {
+    "message": "Send briefing text to the server’s configured speech provider for audio"
+  },
+  "radar_baseline": {
+    "message": "Initial history"
+  },
+  "radar_blocked": {
+    "message": "Blocked by server policy"
+  },
+  "radar_briefing": {
+    "message": "Daily in-app briefing"
+  },
+  "radar_budget": {
+    "message": "Run limit reached"
+  },
+  "radar_busy": {
+    "message": "Too many requests. Wait a moment and retry."
+  },
+  "radar_cards": {
+    "message": "Daily card budget (maximum {{cap}})"
+  },
+  "radar_catchingUp": {
+    "message": "Catching up"
+  },
+  "radar_category": {
+    "message": "arXiv category"
+  },
+  "radar_chatbook": {
+    "message": "Save a copy to my Chatbooks"
+  },
+  "radar_checkFailed": {
+    "message": "Search failed"
+  },
+  "radar_choose": {
+    "message": "Choose a Watchlist"
+  },
+  "radar_complete": {
+    "message": "Complete"
+  },
+  "radar_conflict": {
+    "message": "The monitor or Watchlist changed. Reopen it to review the current revision."
+  },
+  "radar_consent": {
+    "message": "Send eligible abstracts to {{provider}} ({{model}}) for analysis"
+  },
+  "radar_cost": {
+    "message": "Up to {{cards}} model cards daily. Provider fees may apply."
+  },
+  "radar_counts": {
+    "message": "{{added}} new from {{total}} records"
+  },
+  "radar_skipped": {
+    "message": "Unreadable records skipped: {{total}}"
+  },
+  "radar_create": {
+    "message": "Watch a paper search"
+  },
+  "radar_days": {
+    "message": "History in days (1–31)"
+  },
+  "radar_delete": {
+    "message": "Delete monitor"
+  },
+  "radar_deleteWarning": {
+    "message": "Stop checks and cancel delivery of outstanding papers. Updates stay available until you purge history."
+  },
+  "radar_deleted": {
+    "message": "Deleted"
+  },
+  "radar_denied": {
+    "message": "Access expired or unavailable. Check your account and Watchlist."
+  },
+  "radar_destination": {
+    "message": "Watchlist"
+  },
+  "radar_disclosure": {
+    "message": "Preview sends the topic and filters to the checked providers. Up to five papers per provider are shown. Licensing or missing abstracts can limit results to metadata."
+  },
+  "radar_edit": {
+    "message": "Edit paper monitor"
+  },
+  "radar_email": {
+    "message": "Email the briefing to my account address"
+  },
+  "radar_empty": {
+    "message": "Create an active Watchlist in Setup & Health first."
+  },
+  "radar_failed": {
+    "message": "Provider unavailable"
+  },
+  "radar_filters": {
+    "message": "ORCID and ISSN require OpenAlex alone. Categories require arXiv alone."
+  },
+  "radar_history": {
+    "message": "The first {{days}} days populate Updates as history, up to {{works}} records per check. No historical alerts or PDF downloads."
+  },
+  "radar_incomplete": {
+    "message": "Incomplete window"
+  },
+  "radar_invalid": {
+    "message": "Check your filters, time zone and limits, then preview again."
+  },
+  "radar_limited": {
+    "message": "Rate limited"
+  },
+  "radar_loading": {
+    "message": "Loading Watchlists…"
+  },
+  "radar_maxItems": {
+    "message": "Papers per briefing (1–20)"
+  },
+  "radar_metadata": {
+    "message": "Metadata only"
+  },
+  "radar_missed": {
+    "message": "Missed check on {{date}}. Check now to recover."
+  },
+  "radar_modelOff": {
+    "message": "Model analysis off"
+  },
+  "radar_more": {
+    "message": "More results available"
+  },
+  "radar_new": {
+    "message": "{{total}} new papers"
+  },
+  "radar_next": {
+    "message": "Next check"
+  },
+  "radar_noCoverage": {
+    "message": "No provider completed a preview. Check the settings and retry."
+  },
+  "radar_noPapers": {
+    "message": "No new papers"
+  },
+  "radar_noSample": {
+    "message": "No papers in this window."
+  },
+  "radar_now": {
+    "message": "Check now"
+  },
+  "radar_offline": {
+    "message": "Could not reach the server. Check your connection and retry."
+  },
+  "radar_full": {
+    "message": "Your storage is full. Free some space, then retry."
+  },
+  "radar_serverError": {
+    "message": "The server could not complete this. Retry in a moment."
+  },
+  "radar_overdue": {
+    "message": "Overdue since {{date}}. Catch-up is pending."
+  },
+  "radar_partial": {
+    "message": "Partial coverage"
+  },
+  "radar_partialPreview": {
+    "message": "Partial coverage. Saving keeps every selected provider."
+  },
+  "radar_pause": {
+    "message": "Pause"
+  },
+  "radar_paused": {
+    "message": "Paused"
+  },
+  "radar_pending": {
+    "message": "Awaiting schedule"
+  },
+  "radar_preview": {
+    "message": "Preview search"
+  },
+  "radar_previewing": {
+    "message": "Checking providers…"
+  },
+  "radar_purge": {
+    "message": "Purge history"
+  },
+  "radar_purgeWarning": {
+    "message": "Permanently remove this monitor’s history. Shared papers and imports are kept."
+  },
+  "radar_reload": {
+    "message": "Retry loading monitors"
+  },
+  "radar_remove": {
+    "message": "Remove unsupported sources"
+  },
+  "radar_restore": {
+    "message": "Restore"
+  },
+  "radar_resume": {
+    "message": "Resume"
+  },
+  "radar_retryAt": {
+    "message": "Retry after {{time}}"
+  },
+  "radar_retryLists": {
+    "message": "Retry loading Watchlists"
+  },
+  "radar_revision": {
+    "message": "Revision {{number}}"
+  },
+  "radar_sample": {
+    "message": "Search preview"
+  },
+  "radar_save": {
+    "message": "Save monitor"
+  },
+  "radar_saving": {
+    "message": "Saving monitor…"
+  },
+  "radar_start": {
+    "message": "Follow a topic on OpenAlex or arXiv with a daily check."
+  },
+  "radar_time": {
+    "message": "Daily check"
+  },
+  "radar_timeout": {
+    "message": "Provider timed out"
+  },
+  "radar_title": {
+    "message": "Research Radar"
+  },
+  "radar_topic": {
+    "message": "Topic"
+  },
+  "radar_unavailable": {
+    "message": "Model analysis is unavailable on this server."
+  },
+  "radar_unconfigured": {
+    "message": "Provider not configured"
+  },
+  "radar_unresolved": {
+    "message": "No verified identity. Check the ID or extend the window."
+  },
+  "radar_unsupported": {
+    "message": "Daily monitoring is unavailable for {{sources}}."
+  },
+  "radar_viewRun": {
+    "message": "View last check"
+  },
+  "radar_watch": {
+    "message": "Watch this search"
+  },
+  "radar_working": {
+    "message": "Updating monitor…"
+  },
+  "radar_works": {
+    "message": "New records per check (1–500)"
+  },
+  "radar_zone": {
+    "message": "Time zone"
+  },
   "title": {
     "message": "Watchlists"
   },

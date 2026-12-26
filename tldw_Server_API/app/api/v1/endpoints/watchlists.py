@@ -25,7 +25,8 @@ from datetime import datetime, timedelta, timezone
 from html import escape
 from itertools import chain
 from pathlib import Path as FilePath
-from typing import Any, BinaryIO, Literal
+from typing import Any, BinaryIO, Literal, cast
+from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import (
@@ -34,6 +35,7 @@ from fastapi import (
     Depends,
     File,
     Form,
+    Header,
     HTTPException,
     Path,
     Query,
@@ -50,8 +52,10 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import FileResponse, StreamingResponse
 from starlette.types import Receive, Scope, Send
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
+    get_auth_principal,
     get_request_user,
     rbac_rate_limit,
+    require_api_key_scope,
     resolve_user_id_for_request,
     User,
 )
@@ -1442,6 +1446,8 @@ def _validate_job_request(
     enforce_schedule: bool = True,
     enforce_email_recipients: bool = True,
 ) -> None:
+    if scope and "academic_monitor_id" in scope:
+        raise HTTPException(422, "reserved_academic_scope")
     if enforce_scope and not _scope_has_selection(scope):
         _raise_watchlists_validation_error(
             rule="scope_required",
@@ -3764,6 +3770,16 @@ async def get_watchlists_ia_experiment_telemetry_summary(
     return WatchlistIaExperimentTelemetrySummaryResponse(items=items, since=since, until=until)
 
 
+def _require_feed_job(job: JobRow) -> None:
+    """Keep managed academic job edits and preview on the revision-aware API."""
+    try:
+        scope = json.loads(job.scope_json or "{}")
+    except (TypeError, ValueError):
+        raise HTTPException(409, "invalid_job_scope") from None
+    if not isinstance(scope, dict) or "academic_monitor_id" in scope:
+        raise HTTPException(409, "use_academic_monitor")
+
+
 @router.post("/jobs", response_model=Job, summary="Create job")
 async def create_job(
     payload: JobCreateRequest,
@@ -3830,6 +3846,7 @@ async def preview_job(
     except KeyError:
         raise HTTPException(status_code=404, detail="job_not_found") from None
 
+    _require_feed_job(job)
     # Resolve sources for job scope (IDs, tags, groups)
     scope = {}
     try:
@@ -4135,6 +4152,7 @@ async def update_job(
         current = db.get_job(job_id)
     except KeyError:
         raise HTTPException(status_code=404, detail="job_not_found") from None
+    _require_feed_job(current)
     ingest_prefs = patch.pop("ingest_prefs", None)
     output_prefs = patch.pop("output_prefs", None) if "output_prefs" in patch else None
     if "timezone" in patch:
@@ -4406,6 +4424,7 @@ async def delete_job(
         r = db.get_job(job_id)
     except KeyError:
         raise HTTPException(status_code=404, detail="job_not_found") from None
+    _require_feed_job(r)
     try:
         retire_schedule = bind_linked_watchlist_schedule(r)
     except (_DatabaseError, *_WATCHLISTS_NONCRITICAL_EXCEPTIONS) as exc:
@@ -4508,7 +4527,7 @@ async def replace_job_filters(
     response: Response = None,  # type: ignore[assignment]
 ):
     try:
-        db.get_job(job_id)
+        _require_feed_job(db.get_job(job_id))
     except KeyError:
         raise HTTPException(status_code=404, detail="job_not_found") from None
     updated = db.set_job_filters(job_id, payload.model_dump())
@@ -4534,6 +4553,7 @@ async def append_job_filters(
     response: Response = None,  # type: ignore[assignment]
 ):
     try:
+        _require_feed_job(await run_in_threadpool(db.get_job, job_id))
         updated = await run_in_threadpool(db.append_job_filters, job_id, payload.model_dump()["filters"])
     except KeyError:
         raise HTTPException(status_code=404, detail="job_not_found") from None
@@ -4550,20 +4570,37 @@ async def trigger_run(
     job_id: int = Path(..., ge=1),
     current_user: User = Depends(get_request_user),
     db=Depends(get_watchlists_db_for_user),
+    request: Request = cast(Any, None),  # FastAPI injects Request, direct feed callers omit it.
+    idempotency_key: str | None = Header(None, alias="Idempotency-Key", min_length=1, max_length=128),
 ):
     try:
-        # Ensure job exists before execution
-        db.get_job(job_id)
+        job = db.get_job(job_id)
+        academic = _pipeline.academic_job_enabled(db, job)
     except KeyError:
         raise HTTPException(status_code=404, detail="job_not_found") from None
+    except ValueError:
+        raise HTTPException(409, "academic_monitor_unavailable") from None
 
+    if academic:
+        from tldw_Server_API.app.api.v1.utils.research_radar_errors import radar_errors
+        from tldw_Server_API.app.core.Watchlists.academic_monitor import check_now
+
+        principal = await get_auth_principal(request)
+        if str(current_user.id) != db.user_id or str(principal.user_id) != db.user_id:
+            raise HTTPException(403, "radar_owner_mismatch")
+        await require_api_key_scope("write")(request, principal)
+        with radar_errors():
+            result = await check_now(db, job_id, idempotency_key or uuid4().hex)
+        if result.get("run_id") is None:
+            raise HTTPException(409, "academic_monitor_unavailable")
     try:
-        result = await _pipeline.run_watchlist_job(
-            int(current_user.id),
-            job_id,
-            tenant_id=_resolve_request_tenant_id(current_user),
-            companion_route=f"/api/v1/watchlists/jobs/{job_id}/run",
-        )
+        if not academic:
+            result = await _pipeline.run_watchlist_job(
+                int(current_user.id),
+                job_id,
+                tenant_id=_resolve_request_tenant_id(current_user),
+                companion_route=f"/api/v1/watchlists/jobs/{job_id}/run",
+            )
         run_id = int(result.get("run_id"))
         run = db.get_run(run_id)
     except KeyError:
@@ -5652,6 +5689,8 @@ async def retry_watchlist_briefing_stage(
                 if payload.confirm_unknown_delivery_retry
                 else set(),
             )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except (SchedulerError, RuntimeError) as exc:
             raise HTTPException(status_code=503, detail="briefing_delivery_queue_unavailable") from exc
     else:
@@ -5740,14 +5779,17 @@ async def retry_run_audio(
             )
             if retry_stage is None:
                 raise HTTPException(status_code=409, detail="stage_already_ready")
-            result = await _briefing_fulfillment.retry_briefing_stage(
-                user_id=resolved_user_id,
-                occurrence_id=int(occurrence.id),
-                stage=retry_stage,
-                watchlists_db=target_db,
-                collections_db=target_collections_db,
-                tenant_id=tenant_id,
-            )
+            try:
+                result = await _briefing_fulfillment.retry_briefing_stage(
+                    user_id=resolved_user_id,
+                    occurrence_id=int(occurrence.id),
+                    stage=retry_stage,
+                    watchlists_db=target_db,
+                    collections_db=target_collections_db,
+                    tenant_id=tenant_id,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
             return RunStageRetryResponse(
                 run_id=run_id,
                 stage="audio",
@@ -5884,6 +5926,8 @@ async def retry_run_delivery(
                 watchlists_db=target_db,
                 requested_adapters=requested,
             )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except (SchedulerError, RuntimeError) as exc:
             raise HTTPException(status_code=503, detail="briefing_delivery_queue_unavailable") from exc
         return RunStageRetryResponse(
@@ -8175,6 +8219,21 @@ async def _load_output_report_evidence_payload(
     output_id: int,
     metadata: dict[str, Any],
 ) -> dict[str, Any]:
+    if metadata.get("academic_briefing_id"):
+        from tldw_Server_API.app.core.DB_Management.research_radar_briefings import BriefingStore
+        from tldw_Server_API.app.core.Watchlists.academic_monitor import enabled
+        from tldw_Server_API.app.core.Watchlists.report_evidence import academic_report_evidence
+
+        if not enabled():
+            raise HTTPException(status_code=404, detail="research_radar_disabled")
+        try:
+            db = await asyncio.to_thread(WatchlistsDatabase.for_user, user_id)
+            frozen = await asyncio.to_thread(BriefingStore(db).get, metadata["academic_briefing_id"])
+            if any(frozen[k] != metadata.get(k) for k in ("job_id", "run_id")):
+                raise KeyError("mismatched_report")
+            return academic_report_evidence(frozen, output_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="report_snapshot_missing") from exc
     snapshot_path = metadata.get("report_snapshot_path")
     if not snapshot_path:
         return {

@@ -1,8 +1,9 @@
 """OpenAlex client for venue-constrained searches (ACM/Wiley/etc.).
 
-No API key required. Implements basic search and DOI lookup with retries and
+Implements basic search and DOI lookup with retries and
 standardized return signatures expected by the API layer.
 """
+
 from __future__ import annotations
 
 import math
@@ -58,14 +59,55 @@ def _norm_url(result: dict[str, Any]) -> str | None:
     return pl.get("landing_page_url") or None
 
 
+_MAX_ABSTRACT_WORDS = 10_000
+_MAX_ABSTRACT_CHARS = 64_000
+_ABSTRACT_LICENSES = ("cc0", "cc-by", "cc-by-sa", "public-domain")
+
+
+def _abstract(result: dict[str, Any]) -> tuple[str | None, str]:
+    """Recover contiguous token positions only for supported primary licenses."""
+    index = result.get("abstract_inverted_index")
+    if index is None or index == {}:
+        return None, "missing"
+    location = result.get("primary_location")
+    if not isinstance(location, dict) or location.get("license") not in _ABSTRACT_LICENSES:
+        return None, "restricted"
+    if not isinstance(index, dict) or len(index) > _MAX_ABSTRACT_WORDS:
+        return None, "invalid"
+
+    count = 0
+    length = 0
+    for token, positions in index.items():
+        if not isinstance(token, str) or not token.strip() or not isinstance(positions, list) or not positions:
+            return None, "invalid"
+        count += len(positions)
+        length += len(positions) * (len(token) + 1)
+        if count > _MAX_ABSTRACT_WORDS or length - 1 > _MAX_ABSTRACT_CHARS:
+            return None, "invalid"
+
+    # Allocate by the bounded count, never by the largest provider offset.
+    words = [""] * count
+    for token, positions in index.items():
+        for offset in positions:
+            if type(offset) is not int or not 0 <= offset < count or words[offset]:
+                return None, "invalid"
+            words[offset] = token
+    return " ".join(words), "available"
+
+
 def _normalize_openalex_work(result: dict[str, Any]) -> dict[str, Any]:
+    """Normalize one work while retaining the source of its abstract."""
+    abstract, status = _abstract(result)
     return {
         "id": result.get("id"),
         "title": result.get("title") or "",
         "authors": _norm_authors(result.get("authorships")),
         "journal": _norm_venue(result),
         "pub_date": result.get("publication_date") or str(result.get("publication_year") or ""),
-        "abstract": None,  # abstract_inverted_index is non-trivial to reconstruct
+        "abstract": abstract,
+        "abstract_status": status,
+        "abstract_locator": "abstract_inverted_index" if abstract else None,
+        "updated_at": result.get("updated_date"),
         "doi": (result.get("doi") or "").replace("https://doi.org/", ""),
         "url": _norm_url(result),
         "pdf_url": _norm_pdf_url(result),
@@ -102,7 +144,10 @@ def search_openalex(
         if mailto:
             params["mailto"] = mailto
 
-        headers = {"Accept": "application/json", "User-Agent": "tldw_server/0.1 (+https://github.com/openai/tldw_server)"}
+        headers = {
+            "Accept": "application/json",
+            "User-Agent": "tldw_server/0.1 (+https://github.com/openai/tldw_server)",
+        }
         data = fetch_json_checked(method="GET", url=url, params=params, headers=headers, timeout=20)
         results = data.get("results") or []
         total = (data.get("meta") or {}).get("count") or 0
@@ -142,3 +187,58 @@ def get_openalex_by_doi(doi: str) -> tuple[dict | None, str | None]:
 
 
 # Remove duplicate stubs (implementation above)
+
+
+def fetch_monitoring_works(text: str, filters: list[str], page: int, size: int) -> tuple[list[dict[str, Any]], int]:
+    """Fetch one counted page for the discovery router, preserving HTTP failures."""
+    params: dict[str, Any] = {
+        **({"search": text} if text else {}),
+        "filter": ",".join(filters),
+        "sort": "publication_date:desc",
+        "page": page,
+        "per_page": size,
+    }
+    data = _read_works(f"{BASE_URL}/works", params)
+    total = data["meta"]["count"]
+    works = data["results"]
+    if type(total) is not int or total < 0 or not isinstance(works, list) or len(works) > size:
+        raise ValueError("invalid_openalex_page")
+    if data["meta"].get("page", page) != page:
+        raise ValueError("unexpected_openalex_page")
+    return works, total
+
+
+def fetch_radar_work(identifier: str) -> dict[str, Any] | None:
+    """Refresh one OpenAlex work by its exact provider ID under monitoring limits."""
+    import re
+
+    if not re.fullmatch(r"W[0-9]+", identifier):
+        raise ValueError("invalid_openalex_id")
+    try:
+        return _read_works(f"{BASE_URL}/works/{identifier}", {})
+    except ThirdPartyHTTPStatusError as exc:
+        if exc.status_code == 404:
+            return None
+        raise
+
+
+def _read_works(url: str, params: dict[str, Any]) -> dict[str, Any]:
+    """Use identical outbound policy for searches and selected-work refreshes."""
+    from tldw_Server_API.app.core.http_client import RetryPolicy
+
+    if api_key := os.getenv("OPENALEX_API_KEY"):
+        params["api_key"] = api_key
+    data = fetch_json_checked(
+        method="GET",
+        url=url,
+        params=params,
+        headers={"Accept-Encoding": "identity"},
+        timeout=10,
+        allow_redirects=False,
+        max_response_bytes=2_097_152,
+        retry=RetryPolicy(attempts=1),
+        sensitive_observability=True,
+    )
+    if not isinstance(data, dict):
+        raise ValueError("invalid_openalex_response")
+    return data

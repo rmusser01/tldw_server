@@ -412,6 +412,15 @@ async def run_now(
     # Submit immediate job to core Scheduler
     payload = build_schedule_payload(s)
     handler_name, queue_name = resolve_schedule_submission_target(payload)
+    if handler_name == "watchlist_run":
+        try:
+            _, academic = _workflows_scheduler.watchlist_submission_job(
+                int(s.user_id), int(payload["inputs"]["watchlist_job_id"]),
+            )
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail="watchlist_job_unavailable") from exc
+        if academic:
+            raise HTTPException(status_code=409, detail="run_academic_monitor_in_watchlists")
     # Use the global scheduler instance to avoid duplicate worker pools
     core = await _Scheduler.get_global_scheduler()
     try:

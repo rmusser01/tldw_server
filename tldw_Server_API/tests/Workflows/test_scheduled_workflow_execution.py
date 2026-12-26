@@ -231,6 +231,19 @@ async def test_recurring_queues_cold_start(service, tmp_path, workers: bool) -> 
         await core.stop()
 
 
+async def test_timer_reports_an_invalid_watchlist_id_without_submitting(service, monkeypatch) -> None:
+    core = SimpleNamespace(submit=AsyncMock(), worker_pool=None)
+    service._core_scheduler = core
+    monkeypatch.setattr(service, "_may_submit_cron", AsyncMock(return_value=True))
+    schedule_id = service.create(
+        tenant_id="default", user_id="1", workflow_id=None, name="invalid", cron="* * * * *", timezone="UTC",
+        inputs={"watchlist_job_id": "abc"}, run_mode="async", validation_mode="block", enabled=True,
+    )
+    assert await service._run_schedule(schedule_id, user_id=1, expected_cron=("* * * * *", "UTC", False)) is False  # nosec B101
+    core.submit.assert_not_awaited()
+    assert service.get(schedule_id).last_status == "error"  # nosec B101
+
+
 async def test_acp_does_not_enqueue_without_capacity(service, tmp_path) -> None:
     core = Scheduler(
         SchedulerConfig(

@@ -143,6 +143,94 @@ Scoped list filters:
 
 `watchlist_id` filters return `404` when the Watchlist does not exist or has been deleted. The legacy `/{watchlist_id}/clusters` route currently uses a job id despite the path segment name; this route is preserved for compatibility.
 
+## Research Radar
+
+The private academic routes share the Watchlists prefix `/api/v1/watchlists/academic`. See [monitor setup and scheduling](../Architecture/research.md#research-radar-monitoring-phase-2-private-deployment) and the [operator runbook](../Runbooks/research_radar.md). A disabled deployment returns 404.
+
+1. Use `POST /preview` to sample a query. Confirm a new schedule with `POST /monitors`. Use the returned monitor ID and revision to read, edit, pause, resume or delete it.
+2. Read `GET /monitors/{monitor_id}/briefing` for the frozen selection. Use `GET /matches?watchlist_id=12` and `GET /matches/{match_id}` for current evidence. `GET /cards?watchlist_id=12` reports analysis progress. `POST /matches/{match_id}/retry` retries failed analysis.
+3. To attach a paper, send `POST /handoff` with the chosen private Research Workspace ID and up to 20 distinct matches. For a frozen entry use its observation ID. For current evidence use the ID on the displayed card. Both IDs are 64 lowercase hexadecimal characters. The example uses placeholders.
+
+```json
+{
+  "workspace_id": "my-study",
+  "confirm_full_text": false,
+  "selections": [
+    {"match_id": "<match_id>", "observation_id": "<observation_id>"}
+  ]
+}
+```
+
+Send `X-TLDW-Expected-User-ID` with the identity shown at confirmation. A stale identity returns 412. The route checks read and write scopes, Media read and create permissions, rate limits and API quotas. Storage quota admission applies when downloads are enabled. Inaccessible destinations return 404 before retrieval. Duplicate matches, extra fields such as URLs or owner IDs, and non-boolean confirmation return 422.
+
+A 200 response contains `outcomes` in selection order. Inspect each result, including when retrying after a timeout.
+
+| Status | Action |
+| --- | --- |
+| `existing`, `added` | The source is ready. Use `source_id`, `media_id` and the authenticated `observation_href`. |
+| `processing` | Check source readiness. With `import_in_progress` another request holds the work lease and a source may not exist yet. |
+| `metadata_only` | No eligible PDF was found. The paper remains in Updates. |
+| `restricted` | Review access or provider policy. No new source is promised. |
+| `failed` | Retry only the affected selection. For `confirmation_required`, obtain explicit consent before setting `confirm_full_text` to true. For `attachment_failed`, retry with downloads off to reuse the completed Media import. |
+
+With downloads off, only readable personal Media is eligible. With downloads on, absent papers are checked again at the provider. `GET /matches/{match_id}/observations/{observation_id}` returns the exact retained `record`, `id`, `work_id` and `discovered_at`, including versions outside the live detail window. A missing, purged or foreign pair returns 404 on a direct read and an individual unavailable outcome in a batch.
+
+Selections of the same work and observation from several Watchlists share one import. Each selection retains its own provenance. If a batch includes a different observation of that work, retry the `version_conflict` selection separately. The evidence GET also honors `X-TLDW-Expected-User-ID`.
+
+### Explore a paper
+
+When `GET /monitors` reports `settings.exploration_enabled`, a reader can submit one request to `POST /matches/{match_id}/observations/{observation_id}/explore`. Send the expected account header and the two IDs of the displayed card, including for older briefings. Requires Watchlists read scope and the discovery search rate limit.
+
+```json
+{"mode": "citers", "intent": "Which papers measured maize yield under drought?", "limit": 10}
+```
+
+Use `similar` for related work, `citers` for papers that cite the seed and `references` for papers the seed cites. Intent requires 1–256 characters. The optional limit defaults to 10 and accepts integers from 1 to 20. The server chooses a supported ID from retained evidence. No caller-supplied seed, URL or account is accepted in the body.
+
+A successful response includes the original IDs, `provider`, `mode`, `seed_id`, `status`, `items`, `pool_size`, `unlinked_count` and `truncated`. Each item has a provider `paper_id`, `primary_id`, title, resolver URL and nullable ranking score. `ok` can have zero results. `truncated` warns of incomplete coverage, including discarded malformed rows. `unlinked_count` counts omitted papers without a supported identifier. `unsupported_seed` incurs no lookup. `not_indexed` means the provider could not find the seed.
+
+Disabled capability or inaccessible evidence returns 404. Account mismatch returns 412, invalid input 422 and rate limiting 429. Gateway failure, policy or service unavailability, and timeout return 502, 503 and 504 respectively. Each retry is a new explicit lookup.
+
+### Inspect a paper
+
+Use the `match_id` and `observation_id` from the displayed live or frozen paper. Both endpoints require Watchlists read scope, Media read permission and discovery rate admission. Send `X-TLDW-Expected-User-ID` for the active account. Responses are private and use `Cache-Control: no-store`.
+
+1. Check `settings.inspection_enabled` on the monitor list. Submit `POST /matches/{match_id}/observations/{observation_id}/inspect` with the following JSON.
+
+```json
+{"source":"local","question":"How was maize yield measured?"}
+```
+
+2. The question must contain 1–256 characters. The local search matches distinct question terms against the first 500,000 Unicode code points of the current personal Media version. Up to four excerpts of at most 480 code points are returned in relevance order. Equal scores preserve text order. The server resolves the paper by identifier. No Media ID, URL or abstract is accepted as a search input.
+3. To recheck a local quote, submit its entire `locator` object as the body of `POST /matches/{match_id}/observations/{observation_id}/inspect/resolve`. It contains `media_id`, `version_number`, zero-based inclusive `start`, exclusive `end` and a `digest`. Offsets count Unicode code points. This lookup repeats authorization and returns only the original span. An invalidated locator returns 404. A new search is a separate action.
+4. If `settings.external_passages_enabled` is true and the reader explicitly authorizes the transfer, use `source: "firecrawl"` with the same question field. This performs one provider lookup and never imports a document. A provider lead has a rank, a null locator and `verified: false`. The result includes the seed and provider paper ID when available.
+
+Each response includes the original observation pair, `source`, `retrieved_at`, `items`, `verified_count`, `truncated` and `status`. A verified excerpt matches the exact local version and offsets. No claim is automatically accepted. `no_match` means the search found no relevant passages and `unavailable` means there was no usable copy or indexed record. Neither rules out a finding. Check for truncation before drawing conclusions. Handle 403 for lost access, 404 for disabled or removed resources, 412 for changed accounts, 422 for invalid input and 429 or 5xx for temporary failures.
+
+### Watch incoming citations
+
+Use the same private prefix and `X-TLDW-Expected-User-ID` as inspection. Check `GET /monitors` for `settings.citations_enabled`. The server requires an OpenAlex observation with a registered identifier on an active Watchlist. The exact pair from a frozen selection works while that evidence remains available.
+
+1. With read access, send `POST /matches/{match_id}/observations/{observation_id}/citation-watch/preview`. For example, this checks daily at 08:00 UTC with a seven-day initial window and a maximum of twenty works per occurrence.
+
+```json
+{"schedule":{"local_time":"08:00","timezone":"UTC"},"initial_days":7,"works_per_run":20}
+```
+
+2. Review the returned Watchlist, OpenAlex `seed_id`, `direction: "citers"`, depth, limits, schedule and next run. Preview uses one request for up to five sample works. Only `status: "complete"` or `"more"` issues a private one-hour `preview_token`. Purging any Radar monitor invalidates that owner’s pending citation previews. A truncated sample can omit papers. The preview never establishes the baseline.
+3. After explicit approval, POST to the same path without `/preview`, adding `"confirm":true` and the exact `preview_token` to the unchanged body. Read and write access are required. Repeating a confirmed request returns the existing monitor. A conflicting request for the same Watchlist member returns 409. Invalid limits or altered preview settings return 422. Missing evidence or a disabled capability returns 404.
+4. Manage the monitor through the existing pause, resume, archive, restore and purge routes. The target and settings are fixed. To replace a watch, archive and purge it first. The next watch starts with a fresh silent baseline. Check the [operator guide](../Runbooks/research_radar.md#citation-watches) for request costs, failure states and limitations.
+
+### Rate and rank papers in Updates
+
+Use the private `/api/v1/watchlists/academic` prefix. Pass `X-TLDW-Expected-User-ID` as for citation watches. The monitor list advertises `settings.ranking_enabled`. Match list and detail include `feedback` and `feedback_allowed`. A work with conflicting identifiers awaiting review cannot contribute a judgment.
+
+- `POST /feedback` requires read and write access. Supply the current `watchlist_id`, `match_id` and `rating`. Choose `"relevant"`, `"irrelevant"` or JSON `null` to clear. The server echoes the saved choice. Each member has one current vote.
+- `POST /feedback/reset` requires read and write access. Send `{"watchlist_id":12,"confirm":true}`. The response gives `watchlist_id` and the number `cleared`. Clearing remains available while ranking is disabled if Radar itself is on.
+- `POST /ranking` requires read access and `media.read`. Send `{"watchlist_id":12,"confirm":true}` and optionally a `workspace_id` for this call. The server chooses the model. Embedding rate limits and the daily API call limit apply. Date paging stays at `GET /matches` with its original cursor.
+
+Only `ranked` returns suggestions. Each item carries its membership ID, title, discovery date and normalized `score`, `feedback_score`, `novelty_score` and optional `workspace_score`. These numbers explain ordering and are not probabilities. The response includes bounded sample counts and both precision measurements when evaluated. Keep the date view on `insufficient`, `regressed`, `unavailable` or `no_candidates`. Discard results on an account or Watchlist change. Refresh after 409 for stale inputs. Never silently switch to a different Workspace on an authorization failure. See the [ranking runbook](../Runbooks/research_radar.md#ranking-in-updates).
+
 ## Content alert rules
 
 Send the same body to preview as to create a rule. Preview samples up to 50 recent ingested items from this Watchlist's job history. It returns `checked`, `eligible` (after current feed restrictions), `matched` and up to three example excerpts. It creates no rules or alerts and sends no notifications. A match shows what the draft would find now, independent of past delivery or deduplication.
@@ -770,3 +858,15 @@ Supported fields include:
 - `limit`, `pagination`, `alternates`
 
 Full rules live in `tldw_Server_API/app/core/Watchlists/fetchers.py`.
+
+### Publication trends
+
+`GET /api/v1/watchlists/academic/monitors/{monitor_id}/trends?days=7&offset=0` requires Watchlists read access. Assert the current account with `X-TLDW-Expected-User-ID` as for retained observations. Check `settings.trends_enabled` on the monitor list first. Responses are private and use `Cache-Control: no-store`.
+
+- Select an active topic in an active owned Watchlist. Citation monitors are excluded. `days` accepts 7 (default) or 30. Each half ends on the day before the next begins. The latest period ends yesterday in UTC.
+- `previous` and `current` have inclusive `start` and `end`, distinct topic `count`, Watchlist `corpus` and fractional `share`. The denominator is the union of the current revisions of active topics in this Watchlist. Works shared across topics count once in the denominator. Share is null when that denominator is zero.
+- `relative_change` is the count difference divided by the previous count. A value of 0.25 means a 25% increase. Null means withheld. Check `warnings` for `coverage`, `unresolved`, `small_sample` and `zero_baseline`, then inspect `incomplete_providers`, `excluded` and `minimum_sample`. Reported dates come from retained provider metadata. An arXiv submission may precede journal publication.
+- `papers` lists up to 20 contributing works, newest publication first with membership ID breaking ties. Retrieve the retained version using `GET /matches/{match_id}/observations/{observation_id}` under the same prefix. Use `next_offset` until null. This is a live read. Restart at zero if the daily boundary or monitor state changes during paging.
+- A disabled feature or unavailable topic returns 404. Invalid periods or offsets return 422. The report fails closed with 409 above 50 active monitors or 20,000 current topic observation links per Watchlist. Coverage checks use the latest 128 retained runs per topic. A missing window withholds the change even when counts are available.
+
+See [the pilot and rollback procedure](../Runbooks/research_radar.md#publication-trends).

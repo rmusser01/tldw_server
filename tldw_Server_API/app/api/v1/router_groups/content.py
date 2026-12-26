@@ -876,6 +876,13 @@ def iter_content_router_specs() -> Iterable[RouterSpec]:
             route_key="notifications",
         ),
         ImportedRouterSpec(
+            import_path="tldw_Server_API.app.api.v1.endpoints.research_radar",
+            log_name="research_radar",
+            prefix=f"{API_V1_PREFIX}",
+            tags=("watchlists",),
+            route_key="watchlists",
+        ),
+        ImportedRouterSpec(
             import_path="tldw_Server_API.app.api.v1.endpoints.watchlists",
             log_name="watchlists",
             prefix=f"{API_V1_PREFIX}",

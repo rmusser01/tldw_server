@@ -286,3 +286,48 @@ def get_arxiv_by_id(paper_id: str, *, retry: RetryPolicy | None = None) -> tuple
 #
 # End of Arxiv.py
 #######################################################################################################################
+
+
+def fetch_monitoring_entries(expression: str, offset: int, size: int) -> tuple[list[dict[str, Any]], int]:
+    """Read a counted submission-date page using the shared arXiv throttle."""
+    from defusedxml import ElementTree
+
+    response = fetch(
+        method="GET",
+        url="https://export.arxiv.org/api/query",
+        params={
+            "search_query": expression,
+            "start": offset,
+            "max_results": size,
+            "sortBy": "submittedDate",
+            "sortOrder": "descending",
+        },
+        headers={"Accept-Encoding": "identity"},
+        timeout=10,
+        request_slot=_arxiv_request_slot,
+        allow_redirects=False,
+        max_response_bytes=2_097_152,
+        retry=RetryPolicy(attempts=1),
+        sensitive_observability=True,
+    )
+    try:
+        check_provider_status(response)
+        root = ElementTree.fromstring(response.content, forbid_dtd=True)
+        search = "{http://a9.com/-/spec/opensearch/1.1/}"
+        atom = "{http://www.w3.org/2005/Atom}"
+        total = int(root.findtext(search + "totalResults") or "-1")
+        start = int(root.findtext(search + "startIndex") or "-1")
+        if root.tag != atom + "feed" or total < 0 or start != offset:
+            raise ValueError("invalid_arxiv_page")
+        entries = root.findall(atom + "entry")
+        if len(entries) > size:
+            raise ValueError("oversized_arxiv_page")
+        records = parse_arxiv_feed(response.content)
+        if len(records) != len(entries):
+            raise ValueError("incomplete_arxiv_page")
+        for record, entry in zip(records, entries, strict=True):
+            record["doi"] = entry.findtext("{http://arxiv.org/schemas/atom}doi")
+            record["updated_at"] = entry.findtext(atom + "updated")
+        return records, total
+    finally:
+        response.close()
