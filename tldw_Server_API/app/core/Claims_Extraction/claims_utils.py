@@ -304,14 +304,6 @@ async def persist_claims_if_applicable(
             initialize=False,
             suppress_close_exceptions=_CLAIMS_DB_EXCEPTIONS,
         ) as db:
-            try:
-                db.soft_delete_claims_for_media(int(media_id))
-            except _CLAIMS_DB_EXCEPTIONS as e:
-                logger.exception(
-                    "Failed to soft delete claims for media {}: {}",
-                    media_id,
-                    e,
-                )
             inserted = store_claims(
                 db,
                 media_id=int(media_id),
@@ -319,6 +311,7 @@ async def persist_claims_if_applicable(
                 claims=claims,
                 extractor=claims_context.get("extractor") or "heuristic",
                 extractor_version="v1",
+                replace=True,
             )
             if claims and not inserted:
                 raise RuntimeError("Claims could not be saved.")
