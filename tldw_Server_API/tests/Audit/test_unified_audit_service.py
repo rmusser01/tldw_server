@@ -2442,6 +2442,30 @@ def test_a_stop_cut_short_keeps_its_unsaved_events_in_the_fallback_file(tmp_path
     assert _saved_resource_ids(db_path) == ["in-flight"]
 
 
+async def test_a_stop_cut_short_during_a_requested_flush_keeps_the_event_and_refuses_more(tmp_path):
+    """An urgent event starts its own flush; a stop waiting for that one must not lose the event either."""
+    db_path = tmp_path / "audit.db"
+    service = UnifiedAuditService(db_path=str(db_path), buffer_size=1, flush_interval=60.0, inline_io=False)
+    await service.initialize(start_background_tasks=False)
+    context = AuditContext(user_id="1")
+    other = sqlite3.connect(db_path)
+    try:
+        other.execute("BEGIN IMMEDIATE")
+        await service.log_event(event_type=AuditEventType.DATA_READ, context=context, resource_id="urgent")
+        assert service._requested_flush_task is not None
+        stopping = asyncio.create_task(service.stop())
+        await asyncio.sleep(0.05)
+        stopping.cancel()
+    finally:
+        other.close()
+    with pytest.raises(asyncio.CancelledError):
+        await stopping
+    assert '"urgent"' in service._fallback_queue_path().read_text(encoding="utf-8")
+    assert service._db_pool is None
+    with pytest.raises(RuntimeError):
+        await service.log_event(event_type=AuditEventType.DATA_READ, context=context, resource_id="late")
+
+
 def test_a_flush_requested_during_a_takeover_gets_a_worker(tmp_path, monkeypatch):
     """The dead loop's flush worker must be gone before the takeover waits, or an urgent event starts none."""
     db_path = tmp_path / "audit.db"

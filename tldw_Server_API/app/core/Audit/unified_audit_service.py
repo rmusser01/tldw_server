@@ -2184,9 +2184,8 @@ class UnifiedAuditService:
         await _cancel_and_await(self._replay_task)
         self._replay_task = None
 
-        await self._drain_requested_flush_task(current_loop)
-
         try:
+            await self._drain_requested_flush_task(current_loop)
             # Recheck: an overlapping stop() may have taken over already.
             if owner_closed and self._owner_loop_is_dead():
                 await self._take_over_from_dead_loop(current_loop)
@@ -2199,24 +2198,38 @@ class UnifiedAuditService:
             await self._drain_requested_flush_task(current_loop)
             await self.flush(raise_on_failure=True)
         except asyncio.CancelledError:
-            # Usually the shutdown time limit. Nothing flushes these events any more, so keep them on disk.
+            # Usually the shutdown time limit. Keep the events on disk too, in case nothing flushes them any more.
+            # The replay skips what is already stored.
+            self._accepting_events = False
             await self._drain_requested_flush_task(current_loop, cancel=True)
-            try:
-                fb_path = await self._spill_unsaved_events()
-            except _AUDIT_NONCRITICAL_EXCEPTIONS as spill_error:
-                logger.error("Audit stop was cut short and its events could not be kept: {}", spill_error)
-            else:
-                if fb_path is not None:
+            async with self.buffer_lock:
+                unsaved = [*self._in_flight, *self.event_buffer]
+            if unsaved:
+                try:
+                    fb_path = await self._spill_events_to_fallback(unsaved)
                     logger.warning("Audit stop was cut short; unsaved events kept in {}", fb_path)
+                except _AUDIT_NONCRITICAL_EXCEPTIONS as spill_error:
+                    logger.error("Audit stop was cut short and its events could not be kept: {}", spill_error)
             raise
         except _AUDIT_NONCRITICAL_EXCEPTIONS as exc:
             await self._drain_requested_flush_task(current_loop)
-            fb_path = None
+            async with self.buffer_lock:
+                remaining = list(self.event_buffer)
+            fb_path: Optional[Path] = None
             spill_exc: Optional[BaseException] = None
-            try:
-                fb_path = await self._spill_unsaved_events()
-            except _AUDIT_NONCRITICAL_EXCEPTIONS as spill_error:
-                spill_exc = spill_error
+            if remaining:
+                try:
+                    fb_path = await self._spill_events_to_fallback(remaining)
+                except _AUDIT_NONCRITICAL_EXCEPTIONS as spill_error:
+                    spill_exc = spill_error
+                else:
+                    async with self.buffer_lock:
+                        spilled_ids = {event.event_id for event in remaining if event.event_id}
+                        if spilled_ids:
+                            self.event_buffer = [
+                                event for event in self.event_buffer
+                                if event.event_id not in spilled_ids
+                            ]
 
             detail = "UnifiedAuditService.stop failed to complete a durable shutdown"
             if fb_path is not None:
@@ -2665,19 +2678,6 @@ class UnifiedAuditService:
                 fb.write(json.dumps(ev.to_dict(), ensure_ascii=False) + "\n")
             fb.flush()
             os.fsync(fb.fileno())
-
-    async def _spill_unsaved_events(self) -> Optional[Path]:
-        """Move every event without a confirmed commit to the fallback queue; its replay skips stored ones."""
-        async with self.buffer_lock:
-            unsaved = [*self._in_flight, *self.event_buffer]
-        if not unsaved:
-            return None
-        fb_path = await self._spill_events_to_fallback(unsaved)
-        async with self.buffer_lock:
-            spilled = {event.event_id for event in unsaved if event.event_id}
-            self._in_flight = [event for event in self._in_flight if event.event_id not in spilled]
-            self.event_buffer = [event for event in self.event_buffer if event.event_id not in spilled]
-        return fb_path
 
     async def _spill_events_to_fallback(self, events: list[AuditEvent]) -> Path:
         fb_path = self._fallback_queue_path()

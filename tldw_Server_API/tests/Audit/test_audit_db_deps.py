@@ -1,4 +1,5 @@
 import asyncio
+import threading
 import concurrent.futures
 import time
 
@@ -430,6 +431,7 @@ async def test_stop_audit_service_instance_cancels_cross_loop_future_on_timeout(
         return future
 
     monkeypatch.setattr(asyncio, "run_coroutine_threadsafe", _fake_run_coroutine_threadsafe)
+    monkeypatch.setattr(deps, "_STOP_CLEANUP_GRACE_S", 0.01, raising=False)
 
     stopped_ok, timeout_hit, error_message, exc = await deps._stop_audit_service_instance(
         _CrossLoopService(),
@@ -442,6 +444,34 @@ async def test_stop_audit_service_instance_cancels_cross_loop_future_on_timeout(
     assert error_message is not None and "timed out" in error_message
     assert isinstance(exc, asyncio.TimeoutError)
     assert cancel_called["value"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_timed_out_stop_on_another_loop_finishes_its_clean_up_first():
+    """The next shutdown steps close that loop, so the stop must have saved its events by then."""
+    cleaned = threading.Event()
+
+    class _Service:
+        async def stop(self) -> None:
+            try:
+                await asyncio.sleep(60)
+            finally:
+                await asyncio.sleep(0.2)
+                cleaned.set()
+
+    service = _Service()
+    service.owner_loop = asyncio.new_event_loop()
+    runner = threading.Thread(target=service.owner_loop.run_forever, daemon=True)
+    runner.start()
+    try:
+        result = await deps._stop_audit_service_instance(service, label="cross-loop", timeout_s=0.05)
+        assert cleaned.is_set()
+        assert result[:2] == (False, True)
+    finally:
+        await asyncio.to_thread(cleaned.wait, 10)
+        service.owner_loop.call_soon_threadsafe(service.owner_loop.stop)
+        await asyncio.to_thread(runner.join, 10)
+        service.owner_loop.close()
 
 
 @pytest.mark.asyncio

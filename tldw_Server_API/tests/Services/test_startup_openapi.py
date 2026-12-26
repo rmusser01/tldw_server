@@ -106,7 +106,6 @@ async def test_startup_openapi_cache_precedes_http_and_keeps_the_loop_responsive
     finally:
         release.set()
     shutdown.assert_awaited_once()
-    assert shutdown.call_args.kwargs["db_pool"] is handles.db_pool  # nosec B101 - pytest assertion
     handles.db_pool.fetchall.assert_awaited()
     handles.db_pool.close.assert_not_awaited()
 

@@ -132,6 +132,10 @@ def _finalize_shutdown_summary(
     return summary
 
 
+# How long a stop that reached its time limit may still take to save its events and close its database.
+_STOP_CLEANUP_GRACE_S = 5.0
+
+
 async def _stop_audit_service_instance(
     service: UnifiedAuditService,
     *,
@@ -140,6 +144,12 @@ async def _stop_audit_service_instance(
 ) -> tuple[bool, bool, Optional[str], Optional[BaseException]]:
     owner_loop = getattr(service, "owner_loop", None)
     future: concurrent.futures.Future[Any] | None = None
+    limit = timeout_s if timeout_s is not None and timeout_s > 0 else None
+
+    async def _stop() -> None:
+        # Applied on the service's own loop, so its clean-up is finished when the limit has cut it short.
+        await asyncio.wait_for(service.stop(), timeout=limit)
+
     if owner_loop:
         try:
             if owner_loop.is_closed():
@@ -159,15 +169,13 @@ async def _stop_audit_service_instance(
             current_loop = None
 
         if owner_loop and current_loop is not owner_loop:
-            future = asyncio.run_coroutine_threadsafe(service.stop(), owner_loop)
-            awaitable = asyncio.wrap_future(future)
+            future = asyncio.run_coroutine_threadsafe(_stop(), owner_loop)
+            await asyncio.wait_for(
+                asyncio.wrap_future(future),
+                timeout=None if limit is None else limit + _STOP_CLEANUP_GRACE_S,
+            )
         else:
-            awaitable = service.stop()
-
-        if timeout_s is not None and timeout_s > 0:
-            await asyncio.wait_for(awaitable, timeout=timeout_s)
-        else:
-            await awaitable
+            await _stop()
         return True, False, None, None
     except asyncio.TimeoutError as exc:
         if future is not None:

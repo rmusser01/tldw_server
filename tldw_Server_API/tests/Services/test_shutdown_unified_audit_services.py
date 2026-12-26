@@ -4,6 +4,8 @@ import asyncio
 import importlib
 import sys
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -153,3 +155,28 @@ def test_stopping_an_adapter_loop_lets_a_write_in_progress_clean_up(package: str
     assert started.wait(10)
     adapter._stop_sync_loop()
     assert cleaned.wait(10)
+
+
+@pytest.mark.parametrize("package", ["Embeddings", "Evaluations"])
+def test_first_adapter_calls_made_at_once_share_one_running_loop(monkeypatch, package: str) -> None:
+    """A second caller must not start another loop while the first one is still coming up."""
+    adapter = importlib.import_module(f"tldw_Server_API.app.core.{package}.audit_adapter")
+    adapter._stop_sync_loop()
+    make_runner = asyncio.Runner
+    started: list[int] = []
+
+    def _slow_runner() -> asyncio.Runner:
+        """Widen the gap between starting the thread and running its loop."""
+        started.append(1)
+        time.sleep(0.2)
+        return make_runner()
+
+    monkeypatch.setattr(adapter.asyncio, "Runner", _slow_runner)
+    try:
+        with ThreadPoolExecutor(4) as pool:
+            loops = [call.result(10) for call in [pool.submit(adapter._ensure_sync_loop) for _ in range(4)]]
+        assert len(started) == 1
+        assert loops[0] is not None and set(loops) == {loops[0]}
+        assert asyncio.run_coroutine_threadsafe(asyncio.sleep(0, "ran"), loops[0]).result(10) == "ran"
+    finally:
+        adapter._stop_sync_loop()
