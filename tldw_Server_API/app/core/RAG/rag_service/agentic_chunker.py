@@ -27,7 +27,7 @@ import re
 import sqlite3
 import time
 from collections.abc import Iterator
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import Any, Literal
 
 from loguru import logger
@@ -51,7 +51,12 @@ from .request_resolution import ResolvedRAGRequest
 from .retrieval_executor import execute_retrieval_phase
 from .retrieval_plan import RetrievalPlan, build_retrieval_plan
 from .types import DataSource, Document
-from .unified_pipeline import UnifiedSearchResult, _build_source_status, _sources_to_data_sources
+from .unified_pipeline import (
+    UnifiedSearchResult,
+    _build_source_status,
+    _explicit_include_data_sources,
+    _sources_to_data_sources,
+)
 
 _RETRIEVAL_FAILURES = (
     ByokResolutionError, ChatAPIError, RAGDatabaseError, sqlite3.Error, AttributeError, OSError,
@@ -203,6 +208,21 @@ def _resolve_agentic_request_contract(
         )
     if retrieval_plan is None:
         retrieval_plan = build_retrieval_plan(resolved_request)
+    # As in the standard pipeline (resolve_sources), naming items also selects their source types;
+    # a source with no named items would otherwise be searched whole.
+    payload = resolved_request.payload or {}
+    named = tuple(
+        source.value
+        for source in _explicit_include_data_sources(
+            include_media_ids=payload.get("include_media_ids"),
+            include_note_ids=payload.get("include_note_ids"),
+        )
+    )
+    if named:
+        retrieval_plan = replace(
+            retrieval_plan,
+            sources=tuple(source for source in named if source in retrieval_plan.sources) or named,
+        )
     return resolved_request, retrieval_plan
 
 
@@ -973,7 +993,7 @@ async def agentic_rag_pipeline(
                             answer_declined = True
                         elif numeric_fidelity_behavior == "retry":
                             try:
-                                if media_db_path:
+                                if media_db_path and DataSource.MEDIA_DB.value in effective_retrieval_plan.sources:
                                     mdr = MultiDatabaseRetriever(
                                         {"media_db": media_db_path},
                                         user_id=str(resolved_request.user_id or "rag_agentic"),
@@ -994,10 +1014,10 @@ async def agentic_rag_pipeline(
                                         try:
                                             added.extend(
                                                 await mdr.retrieve(
-                                                    query=f"{effective_query} {tok}",
-                                                    sources=[DataSource.MEDIA_DB],
+                                                    query=f"{effective_query} {tok}", sources=[DataSource.MEDIA_DB],
                                                     config=conf,
                                                     index_namespace=effective_index_namespace,
+                                                    allowed_media_ids=allowed_media_ids,
                                                 )
                                             )
                                         except (ByokResolutionError, ChatAPIError) as exc:
