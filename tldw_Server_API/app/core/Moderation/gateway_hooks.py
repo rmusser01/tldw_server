@@ -123,9 +123,18 @@ def _guardian_engine(user_id: int) -> Any | None:
         return None
     try:
         from tldw_Server_API.app.core.DB_Management.guardian_db_resolver import resolve_existing_guardian_db_for_user_id
+        from tldw_Server_API.app.core.DB_Management.guardian_relationship_index import (
+            has_indexed_relationships_for_user_id,
+        )
         from tldw_Server_API.app.core.Moderation.supervised_policy import get_supervised_policy_engine
 
-        engine = get_supervised_policy_engine(resolve_existing_guardian_db_for_user_id(user_id))
+        try:
+            guardian_db = resolve_existing_guardian_db_for_user_id(user_id)
+        except FileNotFoundError:
+            if not has_indexed_relationships_for_user_id(user_id):
+                raise
+            guardian_db = None
+        engine = get_supervised_policy_engine(guardian_db)
     except FileNotFoundError:
         with _GUARDIAN_LOCK:
             _GUARDIAN_MISSING[user_id] = time.monotonic()
