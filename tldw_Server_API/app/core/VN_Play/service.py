@@ -16,6 +16,7 @@ from tldw_Server_API.app.core.DB_Management.VNPolicy_DB import VNProfileSnapshot
 from tldw_Server_API.app.core.DB_Management.VNScripts_DB import VNScriptsRepository
 from tldw_Server_API.app.core.VN_Assets.service import VNAssetPackService
 from tldw_Server_API.app.core.VN_Play.assets import (
+    SceneAssetIndex,
     is_visual_identity_directive,
     resolve_scene_directives,
     resolve_visual_directive,
@@ -4380,7 +4381,7 @@ class VNPlayService:
         warnings: list[dict[str, Any]] = []
         scene_updates: dict[str, Any] = {}
         sprite_items: list[dict[str, Any]] = []
-        manifest: Mapping[str, Any] | None = None
+        scene_assets: SceneAssetIndex | None = None
         manifest_error: str | None = None
         default_rejection_reason = "manifest_unavailable"
         directive_payloads = [dict(directive) for directive in directives]
@@ -4393,7 +4394,7 @@ class VNPlayService:
 
         if needs_manifest:
             try:
-                manifest = self._build_pack_manifest(session.vn_asset_pack_id)
+                scene_assets = SceneAssetIndex(self._build_pack_manifest(session.vn_asset_pack_id))
             except Exception as exc:
                 logger.exception(
                     "Failed to build VN asset manifest for VN Play visual directives: "
@@ -4443,10 +4444,10 @@ class VNPlayService:
                         )
                         directive_error_type = exc.__class__.__name__
                         directive_rejection_reason = "resolver_error"
-            elif manifest is not None:
+            elif scene_assets is not None:
                 try:
                     resolution = resolve_visual_directive(
-                        manifest,
+                        scene_assets,
                         directive_payload,
                         seed=f"{seed}:{index}",
                     )
@@ -4997,7 +4998,6 @@ def _append_enrichment_warning(state: dict[str, Any], exc: Exception) -> None:
         }
     )
     state["warnings"] = warnings
-
 
 
 def _utc_now_iso() -> str:
