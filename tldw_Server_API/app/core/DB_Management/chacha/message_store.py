@@ -2355,6 +2355,97 @@ class MessageStore:
         )
         raise CharactersRAGDBError("Source-message projection failed.")
 
+    def get_continuation_window(
+        self, conversation_id: str, anchor_id: str, limit: int, *, require_tip: bool
+    ) -> list[dict[str, Any]]:
+        """Validate active parent links, then hydrate just the newest selected messages."""
+        # UNION visits each stable link once, even for a cycle. Stop at a foreign
+        # parent so the caller can reject the edge without following its ancestry.
+        cursor = self._ctx.execute_query(
+            """
+            WITH RECURSIVE ancestry(id, conversation_id, parent_id) AS (
+                SELECT m.id, m.conversation_id, NULLIF(TRIM(m.parent_message_id), '')
+                FROM messages m JOIN conversations c ON c.id = m.conversation_id
+                WHERE m.id = ? AND m.conversation_id = ? AND m.deleted = FALSE AND c.deleted = FALSE
+                UNION
+                SELECT p.id, p.conversation_id, NULLIF(TRIM(p.parent_message_id), '')
+                FROM ancestry a JOIN messages p ON p.id = a.parent_id
+                JOIN conversations c ON c.id = p.conversation_id
+                WHERE a.conversation_id = ? AND p.deleted = FALSE AND c.deleted = FALSE
+            )
+            SELECT id, conversation_id, parent_id FROM ancestry
+            """,
+            (anchor_id, conversation_id, conversation_id),
+            read_only=True,
+        )
+        links = {
+            self._row_value(row, "id"): (
+                self._row_value(row, "conversation_id", 1),
+                self._row_value(row, "parent_id", 2),
+            )
+            for row in cursor.fetchall()
+        }
+        if anchor_id not in links:
+            raise NotFoundError("Continuation anchor message was not found.")
+        if require_tip:
+            tip = self._ctx.execute_query(
+                """
+                SELECT id FROM messages WHERE conversation_id = ? AND deleted = FALSE
+                ORDER BY timestamp DESC, last_modified DESC, id DESC LIMIT 1
+                """,
+                (conversation_id,),
+                read_only=True,
+            ).fetchone()
+            if not tip or self._row_value(tip, "id") != anchor_id:
+                raise ConflictError(
+                    "Append continuation requires the anchor to be the latest message in the conversation."
+                )
+
+        selected: list[str] = []
+        visited: set[str] = set()
+        current = anchor_id
+        while current in links:
+            if current in visited:
+                raise ConflictError("Detected a cycle while resolving continuation ancestry.")
+            visited.add(current)
+            owner, parent = links[current]
+            if owner != conversation_id:
+                raise ConflictError("Continuation parent chain crossed conversation boundary.")
+            if len(selected) < limit:
+                selected.append(current)
+            current = parent
+        return self._load_continuation_messages(conversation_id, selected)
+
+    def _load_continuation_messages(self, conversation_id: str, ids: list[str]) -> list[dict[str, Any]]:
+        """Return the selected messages in chain order, independent of timestamps."""
+        if not ids:
+            return []
+        messages: dict[str, dict[str, Any]] = {}
+        for start in range(0, len(ids), 500):
+            page = ids[start : start + 500]
+            placeholders = ",".join("?" * len(page))
+            cursor = self._ctx.execute_query(
+                "SELECT m.id, m.conversation_id, m.parent_message_id, m.sender, m.content, "
+                "m.image_data, m.image_mime_type, m.timestamp, m.ranking, m.last_modified, "
+                "m.version, m.client_id, m.deleted FROM messages m "
+                "JOIN conversations c ON c.id = m.conversation_id "
+                "WHERE m.conversation_id = ? AND m.deleted = FALSE AND c.deleted = FALSE "
+                f"AND m.id IN ({placeholders})",  # nosec B608 - placeholders only
+                (conversation_id, *page),
+                read_only=True,
+            )
+            columns = [column[0] for column in cursor.description]
+            for row in cursor.fetchall():
+                record = dict(row) if isinstance(row, dict) else dict(zip(columns, row, strict=True))
+                if isinstance(record["image_data"], memoryview):
+                    record["image_data"] = record["image_data"].tobytes()
+                messages[record["id"]] = record
+
+        if len(messages) != len(ids):
+            raise ConflictError("Continuation history changed during selection.")
+        images = self.get_message_images_map(ids)
+        return [dict(messages[mid], images=images.get(mid, [])) for mid in ids]
+
     def get_message_conversation_id(self, message_id: str) -> str | None:
         """Return the conversation_id for a message if it exists and is not deleted."""
         query = "SELECT conversation_id FROM messages WHERE id = ? AND deleted = FALSE"
