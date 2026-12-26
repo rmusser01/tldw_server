@@ -115,8 +115,7 @@ def _moonshot_request(
         )
 
     api_messages: list[dict[str, Any]] = []
-    has_system_message_in_input = any(msg.get("role") == "system" for msg in input_data)
-    if system_message and not has_system_message_in_input:
+    if system_message:
         api_messages.append({"role": "system", "content": system_message})
 
     is_vision_model = "vision" in str(final_model).lower()

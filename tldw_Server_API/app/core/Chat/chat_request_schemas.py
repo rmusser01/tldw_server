@@ -521,6 +521,9 @@ class ChatCompletionAssistantMessageParam(BaseMessage):
     reasoning_content: Optional[str] = Field(
         None, max_length=MAX_MESSAGE_CONTENT_LENGTH, description="Provider reasoning to echo during a Moonshot tool continuation."
     )
+    reasoning_details: Optional[list[dict[str, Any]]] = Field(
+        None, description="Structured provider reasoning blocks (e.g. thinking/redacted_thinking with signatures) for multi-turn replay."
+    )
     moonshot_reasoning_content: Optional[str] = Field(
         None, max_length=MAX_MESSAGE_CONTENT_LENGTH, description="History reasoning scoped to direct Moonshot requests."
     )
@@ -974,6 +977,28 @@ class ChatCompletionRequest(BaseModel):
     )
 
     # --- Extended Parameters for chat_api_call ---
+    thinking: Optional[dict[str, Any]] = Field(
+        None,
+        description="[Extension] Provider thinking configuration (e.g., {'type': 'enabled', 'budget_tokens': 4096}).",
+    )
+    reasoning: Optional[dict[str, Any]] = Field(
+        None,
+        description="[Extension] Structured reasoning configuration (e.g., {'effort': 'high'}).",
+    )
+    enable_thinking: Optional[bool] = Field(
+        None,
+        description="[Extension] Boolean toggle to enable or disable model thinking (provider specific).",
+    )
+    chat_template_kwargs: Optional[dict[str, Any]] = Field(
+        None,
+        description="[Extension] Additional chat template keyword arguments for compatible backends.",
+    )
+    top_k: Optional[int] = Field(None, description="[Extension] Top-K sampling parameter (provider specific).")
+    min_p: Optional[float] = Field(None, description="[Extension] Minimum probability threshold (provider specific).")
+    repetition_penalty: Optional[float] = Field(
+        None,
+        description="[Extension] Repetition penalty sampling parameter (provider specific).",
+    )
     minp: Optional[float] = Field(None, description="[Extension] Minimum probability threshold (provider specific).")
     topk: Optional[int] = Field(None, description="[Extension] Top-K sampling parameter (provider specific).")
     # topp: Optional[float] = Field(None, description="[Extension] Explicit Top-P if needed separately from top_p.") # Uncomment if needed

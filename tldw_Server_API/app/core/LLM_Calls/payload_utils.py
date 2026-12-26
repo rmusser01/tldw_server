@@ -368,13 +368,40 @@ def _sanitize_payload_for_logging(
     return metadata
 
 
-def merge_extra_body(payload: dict[str, Any], request: Mapping[str, Any]) -> dict[str, Any]:
-    """Merge extra_body into payload without overriding existing payload keys."""
+def _deep_merge_mappings(base: Mapping[str, Any], override: Mapping[str, Any]) -> dict[str, Any]:
+    """Recursively merge two mappings so leaf keys in `override` win without wiping siblings."""
+    merged: dict[str, Any] = dict(base)
+    for key, val in override.items():
+        existing = merged.get(key)
+        if isinstance(existing, Mapping) and isinstance(val, Mapping):
+            merged[key] = _deep_merge_mappings(existing, val)
+        else:
+            merged[key] = val
+    return merged
+
+
+def merge_extra_body(
+    payload: dict[str, Any],
+    request: Mapping[str, Any],
+    *,
+    deep_merge_keys: Iterable[str] = (),
+) -> dict[str, Any]:
+    """Merge extra_body into payload without overriding existing payload keys.
+
+    Keys named in ``deep_merge_keys`` are recursively merged when both
+    ``extra_body`` and ``payload`` supply a mapping for that key so explicit
+    payload fields override only matching leaf keys instead of wiping siblings.
+    """
     extra = request.get("extra_body")
     if not isinstance(extra, Mapping) or not extra:
         return payload
+    deep_keys = set(deep_merge_keys)
     merged = dict(extra)
-    merged.update(payload)
+    for key, value in payload.items():
+        if key in deep_keys and isinstance(merged.get(key), Mapping) and isinstance(value, Mapping):
+            merged[key] = _deep_merge_mappings(merged[key], value)
+        else:
+            merged[key] = value
     return merged
 
 
@@ -475,4 +502,14 @@ def build_openai_chat_payload(request: dict[str, Any]) -> dict[str, Any]:
         payload["logprobs"] = request.get("logprobs")
     if request.get("top_logprobs") is not None and request.get("logprobs"):
         payload["top_logprobs"] = request.get("top_logprobs")
+    for ext_key in (
+        "reasoning_effort",
+        "reasoning",
+        "thinking",
+        "enable_thinking",
+        "chat_template_kwargs",
+        "repetition_penalty",
+    ):
+        if request.get(ext_key) is not None:
+            payload[ext_key] = request.get(ext_key)
     return payload

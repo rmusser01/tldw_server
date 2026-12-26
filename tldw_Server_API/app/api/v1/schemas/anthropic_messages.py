@@ -48,6 +48,7 @@ class AnthropicMessagesRequest(BaseModel):
     stream: bool | None = False
     tools: list[AnthropicTool] | None = None
     tool_choice: str | dict[str, Any] | None = None
+    thinking: dict[str, Any] | None = None
     metadata: dict[str, Any] | None = None
     # Extension: allow explicit provider selection when model has no prefix
     api_provider: str | None = Field(

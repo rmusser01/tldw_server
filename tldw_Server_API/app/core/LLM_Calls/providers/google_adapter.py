@@ -12,12 +12,12 @@ from tldw_Server_API.app.core.exceptions import ChatAPIError, ChatBadRequestErro
 from tldw_Server_API.app.core.http_client import (
     create_client as _hc_create_client,
 )
-from tldw_Server_API.app.core.LLM_Calls.adapter_utils import split_system_message
-from tldw_Server_API.app.core.LLM_Calls.capability_registry import normalize_payload, validate_payload
+from tldw_Server_API.app.core.LLM_Calls.adapter_utils import _safe_cast, split_system_message
 from tldw_Server_API.app.core.LLM_Calls.cache_intents import (
     apply_billing_prompt_cache_intent,
     attach_cache_intent_metadata,
 )
+from tldw_Server_API.app.core.LLM_Calls.capability_registry import normalize_payload, validate_payload
 from tldw_Server_API.app.core.LLM_Calls.payload_utils import (
     encode_google_model_path,
     merge_extra_body,
@@ -83,6 +83,7 @@ class GoogleAdapter(ChatProvider):
         return {
             "supports_streaming": True,
             "supports_tools": True,
+            "supports_json_object": True,
             "default_timeout_seconds": 90,
             "max_output_tokens_default": None,
         }
@@ -138,17 +139,35 @@ class GoogleAdapter(ChatProvider):
         if merged.get("model") is None:
             merged["model"] = cfg.get("model") or "gemini-3.5-flash-lite"
         if merged.get("temperature") is None and cfg.get("temperature") is not None:
-            merged["temperature"] = cfg.get("temperature")
+            cast_temp = _safe_cast(cfg.get("temperature"), float, None)
+            if cast_temp is not None:
+                merged["temperature"] = cast_temp
         if merged.get("top_p") is None:
-            merged["top_p"] = cfg.get("top_p", cfg.get("topP"))
+            raw_top_p = cfg.get("top_p", cfg.get("topP"))
+            if raw_top_p is not None:
+                cast_top_p = _safe_cast(raw_top_p, float, None)
+                if cast_top_p is not None:
+                    merged["top_p"] = cast_top_p
         if merged.get("top_k") is None:
-            merged["top_k"] = cfg.get("top_k", cfg.get("topK"))
+            raw_top_k = cfg.get("top_k", cfg.get("topK"))
+            if raw_top_k is not None:
+                cast_top_k = _safe_cast(raw_top_k, int, None)
+                if cast_top_k is not None:
+                    merged["top_k"] = cast_top_k
         if merged.get("max_tokens") is None:
-            merged["max_tokens"] = cfg.get("max_output_tokens", cfg.get("max_tokens"))
+            raw_max = cfg.get("max_output_tokens", cfg.get("max_tokens"))
+            if raw_max is not None:
+                cast_max = _safe_cast(raw_max, int, None)
+                if cast_max is not None:
+                    merged["max_tokens"] = cast_max
         if merged.get("stop") is None and cfg.get("stop_sequences") is not None:
             merged["stop"] = cfg.get("stop_sequences")
         if merged.get("n") is None:
-            merged["n"] = cfg.get("candidate_count", cfg.get("n"))
+            raw_n = cfg.get("candidate_count", cfg.get("n"))
+            if raw_n is not None:
+                cast_n = _safe_cast(raw_n, int, None)
+                if cast_n is not None:
+                    merged["n"] = cast_n
         if merged.get("response_format") is None and cfg.get("response_format") is not None:
             merged["response_format"] = cfg.get("response_format")
         if merged.get("tools") is None and cfg.get("tools") is not None:
@@ -358,8 +377,15 @@ class GoogleAdapter(ChatProvider):
             else:
                 gc["stopSequences"] = [stop_val]
         response_format = request.get("response_format")
-        if isinstance(response_format, dict) and response_format.get("type") == "json_object":
-            gc["responseMimeType"] = "application/json"
+        if isinstance(response_format, dict):
+            rf_type = response_format.get("type")
+            if rf_type == "json_object":
+                gc["responseMimeType"] = "application/json"
+            elif rf_type == "json_schema":
+                gc["responseMimeType"] = "application/json"
+                schema_spec = response_format.get("json_schema")
+                if isinstance(schema_spec, dict) and isinstance(schema_spec.get("schema"), dict):
+                    gc["responseSchema"] = schema_spec["schema"]
         # Best-effort system instruction
         if system_message:
             payload["systemInstruction"] = {"parts": [{"text": system_message}]}
@@ -439,6 +465,7 @@ class GoogleAdapter(ChatProvider):
                 content = (cand or {}).get("content") or {}
                 parts = content.get("parts") or []
                 text_accum = ""
+                reasoning_accum = ""
                 tool_calls: list[dict[str, Any]] = []
                 if parts:
                     tc_idx = 0
@@ -446,7 +473,10 @@ class GoogleAdapter(ChatProvider):
                         if not isinstance(p, dict):
                             continue
                         if isinstance(p.get("text"), str):
-                            text_accum += p.get("text") or ""
+                            if p.get("thought") is True:
+                                reasoning_accum += p.get("text") or ""
+                            else:
+                                text_accum += p.get("text") or ""
                         elif isinstance(p.get("functionCall"), dict):
                             fc = p["functionCall"]
                             name = str(fc.get("name", ""))
@@ -466,6 +496,8 @@ class GoogleAdapter(ChatProvider):
                             })
                             tc_idx += 1
                 message: dict[str, Any] = {"role": "assistant", "content": text_accum or None}
+                if reasoning_accum:
+                    message["reasoning_content"] = reasoning_accum
                 if tool_calls:
                     message["tool_calls"] = tool_calls
                 finish_reason_raw = cand.get("finishReason")
@@ -552,8 +584,9 @@ class GoogleAdapter(ChatProvider):
                 if isinstance(part.get("text"), str):
                     text = part.get("text") or ""
                     if text:
+                        delta_field = "reasoning_content" if part.get("thought") is True else "content"
                         yield sse_data({
-                            "choices": [{"delta": {"content": text}}],
+                            "choices": [{"delta": {delta_field: text}}],
                             "provider_response": event,
                         })
                         emitted = True
@@ -658,7 +691,7 @@ class GoogleAdapter(ChatProvider):
         headers = self._headers(api_key)
         payload = self._build_payload(request)
         payload, cache_intent_diagnostic = apply_billing_prompt_cache_intent(self.name, payload, request)
-        payload = merge_extra_body(payload, request)
+        payload = merge_extra_body(payload, request, deep_merge_keys=("generationConfig",))
         headers = merge_extra_headers(headers, request)
         try:
             resolved_timeout = self._resolve_timeout(request, timeout)
@@ -691,7 +724,7 @@ class GoogleAdapter(ChatProvider):
         headers = self._headers(api_key)
         payload = self._build_payload(request)
         payload, _cache_intent_diagnostic = apply_billing_prompt_cache_intent(self.name, payload, request)
-        payload = merge_extra_body(payload, request)
+        payload = merge_extra_body(payload, request, deep_merge_keys=("generationConfig",))
         headers = merge_extra_headers(headers, request)
         tool_state: dict[str, Any] = {"tool_index": 0}  # the next tool-call index and the last usage block
         try:

@@ -1201,6 +1201,9 @@ def _build_openai_call_params(
         "tools": tools,
         "tool_choice": tool_choice,
     }
+    thinking_cfg = getattr(request_data, "thinking", None)
+    if thinking_cfg is not None:
+        call_params["thinking"] = thinking_cfg
     return call_params
 
 

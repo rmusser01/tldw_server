@@ -77,6 +77,7 @@ class OpenAIAdapter(ChatProvider):
         return {
             "supports_streaming": True,
             "supports_tools": True,
+            "supports_json_object": True,
             "default_timeout_seconds": 90,
             "max_output_tokens_default": 4096,
         }
@@ -161,30 +162,73 @@ class OpenAIAdapter(ChatProvider):
         v = (os.getenv("LLM_ADAPTERS_NATIVE_HTTP_OPENAI") or "").lower()
         return v not in {"0", "false", "no", "off"}
 
+    @staticmethod
+    def _is_o_series_reasoning_model(model: Any) -> bool:
+        if not isinstance(model, str):
+            return False
+        lowered = model.strip().lower()
+        return lowered in {"o1", "o3"} or lowered.startswith(("o1-", "o3-", "o4-"))
+
+    @staticmethod
+    def _is_gpt5_model(model: Any) -> bool:
+        return isinstance(model, str) and model.strip().lower().startswith("gpt-5")
+
     def _build_openai_payload(self, request: dict[str, Any]) -> dict[str, Any]:
         payload = build_openai_chat_payload(request)
         from tldw_Server_API.app.core.LLM_Calls.commercial_model_defaults import is_bundled_model_endpoint
 
         model = payload.get("model")
         bundled = model == "gpt-6-luna" and is_bundled_model_endpoint(self.name, model, self._resolve_base_url(request))
-        is_gpt5 = isinstance(model, str) and model.lower().startswith("gpt-5")
-        if bundled or is_gpt5:
+        is_o_series = self._is_o_series_reasoning_model(model)
+        is_gpt5 = self._is_gpt5_model(model)
+        if bundled or is_o_series or is_gpt5:
             if "max_tokens" in payload and "max_completion_tokens" not in payload:
                 payload["max_completion_tokens"] = payload.pop("max_tokens")
             else:
                 payload.pop("max_tokens", None)
-            if is_gpt5:
-                payload.pop("top_p", None)
-        if bundled and "reasoning_effort" not in (request.get("extra_body") or {}):
-            payload["reasoning_effort"] = request.get("reasoning_effort") or "none"
+        if is_o_series:
+            for key in ("temperature", "top_p", "logprobs", "top_logprobs"):
+                payload.pop(key, None)
+        elif is_gpt5:
+            payload.pop("top_p", None)
+            extra = request.get("extra_body") or {}
+            effective_effort = payload.get("reasoning_effort") or (
+                extra.get("reasoning_effort") if isinstance(extra, dict) else None
+            )
+            if effective_effort != "none":
+                if payload.get("temperature") != 1.0:
+                    payload.pop("temperature", None)
+                for key in ("logprobs", "top_logprobs"):
+                    payload.pop(key, None)
+        extra_body = request.get("extra_body") or {}
+        if bundled and payload.get("reasoning_effort") is None and "reasoning_effort" not in extra_body:
+            payload["reasoning_effort"] = "none"
         return payload
 
     def _finalize_openai_payload(self, payload: dict[str, Any], request: dict[str, Any]) -> dict[str, Any]:
         from tldw_Server_API.app.core.LLM_Calls.commercial_model_defaults import is_bundled_model_endpoint
 
         payload = merge_extra_body(payload, request)
-        if payload.get("reasoning_effort") not in (None, "none") and is_bundled_model_endpoint(
-            self.name, payload.get("model"), self._resolve_base_url(request)
+        model = payload.get("model")
+        is_o_series = self._is_o_series_reasoning_model(model)
+        is_gpt5 = self._is_gpt5_model(model)
+        if is_o_series or is_gpt5:
+            if "max_tokens" in payload and "max_completion_tokens" not in payload:
+                payload["max_completion_tokens"] = payload.pop("max_tokens")
+            else:
+                payload.pop("max_tokens", None)
+        if is_o_series:
+            for key in ("temperature", "top_p", "top_logprobs", "logprobs"):
+                payload.pop(key, None)
+        elif is_gpt5:
+            payload.pop("top_p", None)
+            if payload.get("reasoning_effort") != "none":
+                if payload.get("temperature") != 1.0:
+                    payload.pop("temperature", None)
+                for key in ("top_logprobs", "logprobs"):
+                    payload.pop(key, None)
+        elif payload.get("reasoning_effort") not in (None, "none") and is_bundled_model_endpoint(
+            self.name, model, self._resolve_base_url(request)
         ):
             for key in ("temperature", "top_p", "top_logprobs", "logprobs"):
                 payload.pop(key, None)

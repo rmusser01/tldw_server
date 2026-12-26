@@ -43,6 +43,10 @@ from tldw_Server_API.app.core.Character_Chat.modules.character_prompt_presets im
     build_saved_builtin_system_prompt,
 )
 from tldw_Server_API.app.core.Chat.history_selection import HistorySelectionError
+from tldw_Server_API.app.core.Chat.retained_thinking import (
+    RETAINED_THINKING_KEY,
+    build_thinking_replay_fields,
+)
 
 
 def selected_unanswered_text_question(
@@ -1042,6 +1046,22 @@ async def build_context_and_messages(
                         name = _character_utils.sanitize_sender_name(name_source)
                         if name:
                             hist_entry["name"] = name
+                    if RETAINED_THINKING_KEY in extra_meta:
+                        effective_target_provider = (
+                            history_runtime.get("resolved_target_provider")
+                            or getattr(request_data, "api_provider", None)
+                        )
+                        effective_target_model = (
+                            history_runtime.get("resolved_target_model")
+                            or getattr(request_data, "model", None)
+                        )
+                        replay_fields = build_thinking_replay_fields(
+                            extra_meta.get(RETAINED_THINKING_KEY),
+                            target_provider=effective_target_provider,
+                            target_model=effective_target_model,
+                        )
+                        if replay_fields:
+                            hist_entry.update(replay_fields)
 
                 if tool_calls_meta is not None:
                     hist_entry["tool_calls"] = tool_calls_meta

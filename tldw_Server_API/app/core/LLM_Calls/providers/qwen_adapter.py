@@ -10,6 +10,7 @@ from loguru import logger
 from tldw_Server_API.app.core.http_client import (
     create_client as _hc_create_client,
 )
+from tldw_Server_API.app.core.LLM_Calls.adapter_utils import _safe_cast
 from tldw_Server_API.app.core.LLM_Calls.capability_registry import validate_payload
 from tldw_Server_API.app.core.LLM_Calls.payload_utils import merge_extra_body, merge_extra_headers
 from tldw_Server_API.app.core.LLM_Calls.streaming import (
@@ -38,6 +39,8 @@ class QwenAdapter(ChatProvider):
         return {
             "supports_streaming": True,
             "supports_tools": True,
+            "supports_json_object": True,
+            "supports_json_schema": True,
             "default_timeout_seconds": 90,
             "max_output_tokens_default": 8192,
         }
@@ -75,40 +78,53 @@ class QwenAdapter(ChatProvider):
     def _apply_config_defaults(self, request: dict[str, Any]) -> dict[str, Any]:
         merged = dict(request)
         cfg = (merged.get("app_config") or {}).get("qwen_api", {})
+        numeric_casts = {
+            "temperature": float,
+            "top_p": float,
+            "min_p": float,
+            "repetition_penalty": float,
+            "max_tokens": int,
+            "max_completion_tokens": int,
+            "seed": int,
+            "n": int,
+            "top_k": int,
+            "presence_penalty": float,
+            "frequency_penalty": float,
+            "top_logprobs": int,
+        }
         if merged.get("api_key") is None and cfg.get("api_key") is not None:
             merged["api_key"] = cfg.get("api_key")
         if merged.get("model") is None:
             merged["model"] = cfg.get("model") or "qwen-plus"
-        if merged.get("temperature") is None and cfg.get("temperature") is not None:
-            merged["temperature"] = cfg.get("temperature")
-        if merged.get("top_p") is None and cfg.get("top_p") is not None:
-            merged["top_p"] = cfg.get("top_p")
-        if merged.get("max_tokens") is None and cfg.get("max_tokens") is not None:
-            merged["max_tokens"] = cfg.get("max_tokens")
-        if merged.get("seed") is None and cfg.get("seed") is not None:
-            merged["seed"] = cfg.get("seed")
-        if merged.get("stop") is None and cfg.get("stop") is not None:
-            merged["stop"] = cfg.get("stop")
-        if merged.get("response_format") is None and cfg.get("response_format") is not None:
-            merged["response_format"] = cfg.get("response_format")
-        if merged.get("n") is None and cfg.get("n") is not None:
-            merged["n"] = cfg.get("n")
-        if merged.get("user") is None and cfg.get("user") is not None:
-            merged["user"] = cfg.get("user")
-        if merged.get("tools") is None and cfg.get("tools") is not None:
-            merged["tools"] = cfg.get("tools")
-        if merged.get("tool_choice") is None and cfg.get("tool_choice") is not None:
-            merged["tool_choice"] = cfg.get("tool_choice")
-        if merged.get("logit_bias") is None and cfg.get("logit_bias") is not None:
-            merged["logit_bias"] = cfg.get("logit_bias")
-        if merged.get("presence_penalty") is None and cfg.get("presence_penalty") is not None:
-            merged["presence_penalty"] = cfg.get("presence_penalty")
-        if merged.get("frequency_penalty") is None and cfg.get("frequency_penalty") is not None:
-            merged["frequency_penalty"] = cfg.get("frequency_penalty")
-        if merged.get("logprobs") is None and cfg.get("logprobs") is not None:
-            merged["logprobs"] = cfg.get("logprobs")
-        if merged.get("top_logprobs") is None and cfg.get("top_logprobs") is not None:
-            merged["top_logprobs"] = cfg.get("top_logprobs")
+        for key in (
+            "temperature",
+            "top_p",
+            "top_k",
+            "min_p",
+            "repetition_penalty",
+            "max_tokens",
+            "max_completion_tokens",
+            "seed",
+            "stop",
+            "response_format",
+            "n",
+            "user",
+            "tools",
+            "tool_choice",
+            "logit_bias",
+            "presence_penalty",
+            "frequency_penalty",
+            "logprobs",
+            "top_logprobs",
+        ):
+            if merged.get(key) is None and cfg.get(key) is not None:
+                val = cfg.get(key)
+                caster = numeric_casts.get(key)
+                if caster is not None:
+                    val = _safe_cast(val, caster, None)
+                    if val is None:
+                        continue
+                merged[key] = val
         return merged
 
     def _base_url(self, cfg: dict[str, Any] | None, request: dict[str, Any] | None = None) -> str:
@@ -165,7 +181,7 @@ class QwenAdapter(ChatProvider):
         messages: list[dict[str, Any]] = request.get("messages") or []
         system_message = request.get("system_message")
         payload_messages: list[dict[str, Any]] = []
-        if system_message and not any((m.get("role") == "system") for m in messages):
+        if system_message:
             payload_messages.append({"role": "system", "content": system_message})
         payload_messages.extend(messages)
         payload: dict[str, Any] = {
@@ -176,6 +192,9 @@ class QwenAdapter(ChatProvider):
         for k in (
             "temperature",
             "top_p",
+            "top_k",
+            "min_p",
+            "repetition_penalty",
             "max_tokens",
             "seed",
             "stop",
@@ -186,6 +205,11 @@ class QwenAdapter(ChatProvider):
             "logit_bias",
             "logprobs",
             "top_logprobs",
+            "enable_thinking",
+            "thinking",
+            "reasoning_effort",
+            "reasoning",
+            "chat_template_kwargs",
         ):
             if request.get(k) is not None:
                 payload[k] = request.get(k)

@@ -84,8 +84,18 @@ def _truncate_content_by_tokens(
     except (ImportError, KeyError, OSError, RuntimeError, ValueError):
         logger.debug("Web evidence tokenizer unavailable, using UTF-8 byte limit")
 
-    # Each BPE token represents at least one byte. This conservative limit
-    # also handles an unavailable tokenizer without splitting a character.
+    # When tiktoken is unavailable, approximate ASCII text at ~4 chars/token
+    # (max_chars = max_tokens * 4) so plain English evidence is not truncated 4x
+    # too aggressively. For multi-byte Unicode text (e.g. CJK/emoji where a
+    # single character can encode to multiple BPE tokens), keep the conservative
+    # UTF-8 byte limit so token counts remain safely upper-bounded.
+    if content.isascii():
+        max_chars = max_tokens * 4
+        if len(content) <= max_chars:
+            return content
+        suffix = marker if len(marker) < max_chars else ""
+        return content[:max_chars - len(suffix)].rstrip() + suffix
+
     data = content[:max_tokens + 1].encode("utf-8")
     if len(data) <= max_tokens:
         return content

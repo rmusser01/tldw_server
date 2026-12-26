@@ -396,19 +396,27 @@ class StreamModerator:
         self._held = ""
         self._on_action = on_action
         self._seen: set[str] = set()
+        self._redacted = False
 
     @property
     def held(self) -> str:
         return self._held
 
+    @property
+    def redacted(self) -> bool:
+        return self._redacted
+
     def feed(self, text: str) -> tuple[str, bool]:
         """``(text to emit now, blocked)``. After a block nothing is held."""
-        full = self._held + text
+        original = self._held + text
         try:
-            full, action = _moderate_text(full, self._policy, "output") if self._policy.output_enabled else (full, "pass")
+            full, action = _moderate_text(original, self._policy, "output") if self._policy.output_enabled else (original, "pass")
         except Exception as exc:  # noqa: BLE001 - block the stream on any evaluation failure.
             logger.warning("moderation output evaluator failed ({}); blocking stream", type(exc).__name__)
+            full = original
             action = "block"
+        if action == "redact" or full != original:
+            self._redacted = True
         if action != "pass" and action not in self._seen:
             self._seen.add(action)
             if self._on_action is not None:
@@ -833,10 +841,11 @@ class _AnthropicStreamState:
         self._moderators: dict[int, StreamModerator] = {}
         self._open: set[int] = set()
         self._context = (surface, user_id)
-        # Set whenever text is held or rewritten, which is nearly every text frame while the holdback is above 0.
-        # That is why later thinking/citations deltas are dropped even when nothing was redacted, and why text
-        # frames are rarely the same object. The OpenAI path does the same.
+        # ``changed`` tracks frame rewrites (including sliding-window holdback);
+        # ``redacted`` tracks actual moderation redactions so clean streams keep
+        # subsequent thinking/signature/citations deltas.
         self.changed = False
+        self.redacted = False
         self.stopped = False
         self.blocked = False
         self._used: set[int] = set()  # every block index seen
@@ -924,7 +933,7 @@ class _AnthropicStreamState:
         elif kind == "content_block_delta" and isinstance(event.get("delta"), dict):
             delta = event["delta"]
             if delta.get("type") in _THINKING_DELTAS:
-                return [] if self.changed else [item]
+                return [] if self.redacted else [item]
             if (text := _anthropic_delta_text(delta)) is not None:
                 return self._process_text(item, event, index, text)
         return [item]
@@ -956,6 +965,7 @@ class _AnthropicStreamState:
         if blocks is None:
             return [item]
         self.changed = True
+        self.redacted = True
         return [_with_data(item, {**event, "message": {**message, "content": blocks}})]
 
     def _process_text(self, item: str, event: dict, index: int, text: str, start: bool = False) -> list[Any]:
@@ -964,6 +974,8 @@ class _AnthropicStreamState:
         emit, blocked = moderator.feed(text)
         if blocked:
             return self.block(index)
+        if moderator.redacted:
+            self.redacted = True
         if emit == text and not moderator.held:
             return [item]
         self.changed = True

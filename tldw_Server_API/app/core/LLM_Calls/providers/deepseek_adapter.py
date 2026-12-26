@@ -221,6 +221,9 @@ class DeepSeekAdapter(ChatProvider):
             "response_format",
             "n",
             "user",
+            "thinking",
+            "reasoning_effort",
+            "reasoning",
         ):
             if request.get(k) is not None:
                 payload[k] = request.get(k)

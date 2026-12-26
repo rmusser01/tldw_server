@@ -2376,7 +2376,12 @@ def load_qwen2audio(
         ),
     )
 
-def transcribe_with_qwen2audio(audio: np.ndarray, sample_rate: int = 16000) -> str:
+def transcribe_with_qwen2audio(
+    audio: np.ndarray,
+    sample_rate: int = 16000,
+    *,
+    max_new_tokens: int | None = None,
+) -> str:
     """
     Transcribes an audio waveform using the Qwen2Audio model.
 
@@ -2407,7 +2412,23 @@ def transcribe_with_qwen2audio(audio: np.ndarray, sample_rate: int = 16000) -> s
         sample_rate,
         processor=processor,
         model=model,
+        max_new_tokens=max_new_tokens,
     )
+
+
+def _resolve_qwen2audio_max_new_tokens(explicit: int | None = None) -> int:
+    """Resolve Qwen2Audio max_new_tokens from explicit arg, env, or sensible default."""
+    if isinstance(explicit, int) and not isinstance(explicit, bool) and explicit > 0:
+        return explicit
+    raw_env = os.getenv("QWEN2AUDIO_MAX_NEW_TOKENS")
+    if raw_env:
+        try:
+            parsed = int(raw_env.strip())
+            if parsed > 0:
+                return parsed
+        except ValueError:
+            pass
+    return 1024
 
 
 def _transcribe_with_qwen2audio_components(
@@ -2416,6 +2437,7 @@ def _transcribe_with_qwen2audio_components(
     *,
     processor: Any,
     model: Any,
+    max_new_tokens: int | None = None,
 ) -> str:
     """Run Qwen2Audio inference with already-loaded immutable components."""
 
@@ -2440,8 +2462,9 @@ def _transcribe_with_qwen2audio_components(
         if isinstance(v, torch_mod.Tensor):
             inputs[k] = v.to(device)
 
+    resolved_max_new_tokens = _resolve_qwen2audio_max_new_tokens(max_new_tokens)
     with torch_mod.no_grad():
-        generated_ids = model.generate(**inputs, max_new_tokens=128)
+        generated_ids = model.generate(**inputs, max_new_tokens=resolved_max_new_tokens)
     # The raw output has prompt + transcription + possibly more text
     transcription = processor.decode(generated_ids[0], skip_special_tokens=True)
 

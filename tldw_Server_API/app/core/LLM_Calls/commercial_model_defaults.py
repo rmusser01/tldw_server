@@ -34,10 +34,13 @@ NATIVE_COMPLETION_TOKEN_PROVIDERS = frozenset({"openai", "groq", "moonshot", "qw
 _MODEL_FEATURES = {
     "anthropic": ("vision", "tool_use", "function_calling", "thinking"),
     "deepseek": ("tool_use", "function_calling", "json_mode", "thinking"),
-    "google": ("vision", "tool_use", "function_calling", "json_mode", "thinking"),
-    "groq": ("tool_use", "function_calling", "json_mode", "thinking"),
+    "google": ("vision", "tool_use", "function_calling", "json_mode", "supports_json_schema", "thinking"),
+    "groq": ("tool_use", "function_calling", "json_mode", "supports_json_schema", "thinking"),
+    "mistral": ("tool_use", "function_calling", "json_mode", "supports_json_schema"),
     "moonshot": ("tool_use", "function_calling", "json_mode", "thinking"),
     "openai": ("vision", "tool_use", "function_calling", "json_mode", "supports_json_schema", "thinking"),
+    "openrouter": ("vision", "tool_use", "function_calling", "json_mode", "supports_json_schema", "thinking"),
+    "qwen": ("tool_use", "function_calling", "json_mode", "supports_json_schema", "thinking"),
 }
 
 
@@ -129,8 +132,19 @@ def apply_commercial_output_default(provider: str, request: dict[str, Any]) -> N
         )
     if not is_bundled_model_endpoint(provider, selected_model, endpoint):
         # Older shipped configs supplied this cap even for another model or endpoint.
+        # Do not silently truncate known non-bundled models whose published max_output_tokens
+        # exceeds 4096 (e.g. o1/o3/o4-mini, gpt-5*, claude-opus-4-6, deepseek-reasoner, gemini-2.5-pro).
         if "max_tokens" in scoped and provider not in {"moonshot", "zai"}:
-            request["max_tokens"] = 4096
+            skip_legacy_cap = False
+            if isinstance(selected_model, str) and selected_model and selected_model != _model:
+                from tldw_Server_API.app.core.LLM_Calls.model_metadata import get_model_metadata
+
+                known_meta = get_model_metadata(provider, selected_model, include_default_capabilities=False)
+                known_limit = known_meta.get("max_output_tokens")
+                if isinstance(known_limit, int) and known_limit > 4096:
+                    skip_legacy_cap = True
+            if not skip_legacy_cap:
+                request["max_tokens"] = 4096
         return
 
     if provider == "anthropic" and not request.get("stream"):
