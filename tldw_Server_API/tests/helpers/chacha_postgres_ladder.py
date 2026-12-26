@@ -86,6 +86,18 @@ def ladder_calls(fn: Callable) -> list[LadderCall]:
     return _calls_in(_tree(fn).body)
 
 
+def assert_schema_locks_before(calls: list[LadderCall], migration: str) -> None:
+    """Check the advisory lock around preflight and the row lock before the migration."""
+    order = names(calls)
+    version = "_get_schema_version_postgres"
+    predecessor = order.index("verify_postgres_predecessor")
+    step = order.index(migration)
+    assert order.index("postgres_schema_migration") < order.index(version) < predecessor < step
+    # The last read supplies current_version. An earlier locked read alone is insufficient.
+    reads = [call for call in calls[predecessor + 1 : step] if call.name == version]
+    assert reads and reads[-1].kwargs == {"lock": True}
+
+
 def branch_calls(fn: Callable, version: int) -> list[LadderCall]:
     """The calls inside each ``if current_version < <version>:`` of ``fn``, in source order."""
     wanted = f"current_version < {version}"

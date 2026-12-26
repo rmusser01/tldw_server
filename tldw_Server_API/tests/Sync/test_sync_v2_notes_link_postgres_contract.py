@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import pytest
 
-from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseConfig, DatabaseError
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseBackend, DatabaseError
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.chacha.migrations import postgres_steps
 from tldw_Server_API.app.core.DB_Management.chacha.note_link_store import (
@@ -26,8 +26,7 @@ def test_postgres_initializer_serializes_v58_before_policy_install() -> None:
     calls = ladder.ladder_calls(ladder.postgres_init_function())
     order = ladder.names(calls)
 
-    assert calls[order.index("_get_schema_version_postgres")].kwargs == {"lock": True}
-    assert "_migrate_from_v57_to_v58_postgres" in order
+    ladder.assert_schema_locks_before(calls, "_migrate_from_v57_to_v58_postgres")
     assert "_ensure_chacha_rls_postgres" in order
     migration = order.index("_migrate_from_v57_to_v58_postgres")
     policy = order.index("_ensure_chacha_rls_postgres")
@@ -86,15 +85,15 @@ def test_notes_link_store_queries_require_owner_on_edge_and_both_endpoints() -> 
     reason="A PostgreSQL TEST_DATABASE_URL or POSTGRES_TEST_DSN is required",
 )
 def test_postgres_notes_link_same_edge_scope_is_tenant_isolated_by_rls(
-    pg_database_config: DatabaseConfig,
+    pg_restricted_backend: DatabaseBackend,
 ) -> None:
     owner_a = "920001"
     owner_b = "920002"
     source_a, target_a = str(uuid4()), str(uuid4())
     source_b, target_b = str(uuid4()), str(uuid4())
     edge_a = str(uuid4())
-    backend_a = DatabaseBackendFactory.create_backend(pg_database_config)
-    backend_b = DatabaseBackendFactory.create_backend(pg_database_config)
+    backend_a = DatabaseBackendFactory.create_backend(pg_restricted_backend.config)
+    backend_b = DatabaseBackendFactory.create_backend(pg_restricted_backend.config)
     db_a = CharactersRAGDB(db_path=":memory:", client_id=owner_a, backend=backend_a)
     db_b = CharactersRAGDB(db_path=":memory:", client_id=owner_b, backend=backend_b)
     try:
