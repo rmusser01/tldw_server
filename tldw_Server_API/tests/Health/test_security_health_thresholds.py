@@ -2,6 +2,7 @@ import importlib
 from collections.abc import Iterator
 from contextlib import contextmanager
 
+import pytest
 from fastapi.testclient import TestClient
 
 
@@ -24,10 +25,7 @@ def _monkeypatch_audit_summary(monkeypatch, high_risk: int, failures: int):
     from tldw_Server_API.app.api.v1.endpoints import health as health_mod
 
     class _DummyAudit:
-        async def initialize(self, *args, **kwargs):
-            return None
-
-        async def get_security_summary(self, hours=24, **_kwargs):
+        async def committed_security_summary(self, user_id: int):
             return {
                 "high_risk_events": high_risk,
                 "failure_events": failures,
@@ -36,7 +34,7 @@ def _monkeypatch_audit_summary(monkeypatch, high_risk: int, failures: int):
                 "total_events": high_risk + failures,
             }
 
-    monkeypatch.setattr(health_mod, "UnifiedAuditService", lambda: _DummyAudit())
+    monkeypatch.setattr(health_mod, "UnifiedAuditService", _DummyAudit())
 
 
 def _get_client(monkeypatch, env: dict):
@@ -111,41 +109,26 @@ def test_security_low_when_some_failures_below_threshold(monkeypatch):
 
 
 def test_security_health_shared_mode_scoped(monkeypatch):
-    class _ScopedAudit:
-        _shared_mode = True
-
-        async def initialize(self, *args, **kwargs):
-            return None
-
-        async def get_security_summary(self, hours=24, **kwargs):
-            assert kwargs.get("allow_cross_tenant") is False
-            return {
-                "high_risk_events": 0,
-                "failure_events": 0,
-                "unique_security_users": 0,
-                "top_failing_ips": [],
-                "total_events": 0,
-            }
-
     from tldw_Server_API.app.api.v1.endpoints import health as health_mod
 
-    monkeypatch.setattr(health_mod, "UnifiedAuditService", lambda: _ScopedAudit())
+    class _ScopedAudit:
+        async def committed_security_summary(self, user_id: int):
+            assert user_id > 0
+            return {"high_risk_events": 0, "failure_events": 0}
+
+    monkeypatch.setattr(health_mod, "UnifiedAuditService", _ScopedAudit())
     client = _get_client(monkeypatch, {})
-    r = client.get("/api/v1/health/security")
-    assert r.status_code == 200 or r.status_code == 503 or r.status_code == 206
+    assert client.get("/api/v1/health/security").status_code == 200
 
 
 def test_security_health_sanitizes_audit_service_failure(monkeypatch):
     from tldw_Server_API.app.api.v1.endpoints import health as health_mod
 
     class _FailingAudit:
-        async def initialize(self, *args, **kwargs):
-            return None
-
-        async def get_security_summary(self, hours=24, **_kwargs):
+        async def committed_security_summary(self, user_id: int):
             raise RuntimeError("audit backend exploded at /private/audit.db")
 
-    monkeypatch.setattr(health_mod, "UnifiedAuditService", lambda: _FailingAudit())
+    monkeypatch.setattr(health_mod, "UnifiedAuditService", _FailingAudit())
     client = _get_client(monkeypatch, {})
 
     with _capture_health_logs() as messages:
@@ -160,14 +143,11 @@ def test_security_health_sanitizes_audit_service_failure(monkeypatch):
     assert "/private/" not in joined
 
 
-def test_security_health_sanitizes_audit_service_stop_failure(monkeypatch):
+def test_security_health_does_not_stop_writer(monkeypatch):
     from tldw_Server_API.app.api.v1.endpoints import health as health_mod
 
     class _AuditWithFailingStop:
-        async def initialize(self, *args, **kwargs):
-            return None
-
-        async def get_security_summary(self, hours=24, **_kwargs):
+        async def committed_security_summary(self, user_id: int):
             return {
                 "high_risk_events": 0,
                 "failure_events": 0,
@@ -177,9 +157,9 @@ def test_security_health_sanitizes_audit_service_stop_failure(monkeypatch):
             }
 
         async def stop(self):
-            raise RuntimeError("audit stop leaked at /private/audit.db")
+            pytest.fail("A health read must not stop the writer")
 
-    monkeypatch.setattr(health_mod, "UnifiedAuditService", lambda: _AuditWithFailingStop())
+    monkeypatch.setattr(health_mod, "UnifiedAuditService", _AuditWithFailingStop())
     client = _get_client(monkeypatch, {})
 
     with _capture_health_logs() as messages:
@@ -188,6 +168,6 @@ def test_security_health_sanitizes_audit_service_stop_failure(monkeypatch):
     joined = "\n".join(messages)
 
     assert r.status_code == 200
-    assert "UnifiedAuditService stop() ignored" in joined
+    assert "UnifiedAuditService stop() ignored" not in joined
     assert "audit stop leaked" not in joined
     assert "/private/" not in joined
