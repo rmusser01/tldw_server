@@ -152,7 +152,7 @@ const ResetPasswordLanding = ({ ready, token, replacementPending, setRequestPend
               Choose a new password. Setting it signs out every signed-in session of the account.
             </p>
             <p className="text-sm text-text-muted">{RULES}</p>
-            <form className="space-y-3" onSubmit={handleSubmit} noValidate>
+            <form method="post" className="space-y-3" onSubmit={handleSubmit} noValidate>
               {accountEmail ? (
                 <label className="block">
                   <span className="text-sm font-medium text-text">Account email</span>

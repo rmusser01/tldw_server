@@ -36,8 +36,11 @@ async def test_mfa_setup_and_verify_roundtrip_pg(monkeypatch, setup_test_databas
 
             return ["code1", "code2", "code3"]
 
-        def verify_totp(self, secret: str, token: str) -> bool:
-            return token == "000000"
+        def totp_step(self, secret: str, token: str) -> int | None:
+            return 1 if token == "000000" else None
+
+        async def record_totp_step(self, user_id: int, step: int, *, conn) -> bool:
+            return True
 
         async def enable_mfa(self, user_id: int, secret: str, backup_codes: list[str], *, conn=None) -> bool:
             enabled.append(conn is not None)  # the write joins the route's transaction

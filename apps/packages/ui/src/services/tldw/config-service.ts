@@ -97,6 +97,37 @@ const withManualSessionCredentialLock = async <T>(
   return await navigator.locks.request(MANUAL_SESSION_CREDENTIAL_LOCK, operation)
 }
 
+/** A build-time key, a runtime key or a legacy stored credential is an account the config does not show. */
+const hasCredentialOutsideConfig = (): boolean => {
+  const env = (import.meta as unknown as { env?: Record<string, unknown> }).env || {}
+  const processEnv: Record<string, string | undefined> = typeof process === "undefined" ? {} : process.env
+  if ([env.VITE_TLDW_API_KEY, env.VITE_TLDW_DEFAULT_API_KEY,
+    processEnv.VITE_TLDW_API_KEY, processEnv.VITE_TLDW_DEFAULT_API_KEY,
+    processEnv.NEXT_PUBLIC_X_API_KEY, processEnv.NEXT_PUBLIC_API_BEARER]
+    .some(value => value !== undefined && value !== "")) return true
+  if (typeof window === "undefined") return false
+  if ((window as Window & { __tldwRuntimeApiKey?: unknown }).__tldwRuntimeApiKey != null) return true
+  try {
+    return [COOKIE_SESSION_CONFIG_KEY, "apiKey", "accessToken", "access_token", "tldwRuntimeSessionSingleUserApiKey"]
+      .some(key => window.localStorage.getItem(key) !== null)
+  } catch {
+    // Unreadable storage cannot prove that no credential is there.
+    return true
+  }
+}
+
+/**
+ * Whether a boundary leaves a browser that held no account: never connected, or signed out.
+ * `stored` is the raw stored config, which keeps the tokens of a session that was only invalidated.
+ */
+const hadNoAccount = (previous: Partial<TldwConfig>, stored: Partial<TldwConfig> | null): boolean =>
+  !isHostedTldwDeployment() &&
+  !getRuntimeSingleUserApiKeyOverride() &&
+  previous.authSource !== "cookie-session" &&
+  ![previous.accessToken, previous.refreshToken, previous.apiKey, previous.apiBearer,
+    stored?.accessToken, stored?.refreshToken].some(Boolean) &&
+  !hasCredentialOutsideConfig()
+
 export class TldwConfigService {
   private storage: Storage
   private sessionStorage: Storage
@@ -654,17 +685,11 @@ export class TldwConfigService {
       } : undefined
       const sync = createSafeStorage({ area: "sync", serde: safeStorageSerde })
       const rawAbsent = () => {
-        const env = (import.meta as unknown as { env?: Record<string, unknown> }).env || {}
-        const processEnv: Record<string, string | undefined> = typeof process === "undefined" ? {} : process.env
         if (getCurrentBrowserSurface() !== "webui-page" ||
           (this.config !== null && (!expected || !connectionAuthoritiesMatch(this.config, expected))) ||
           isHostedTldwDeployment() || getRuntimeSingleUserApiKeyOverride() ||
           getQuickstartWebUiServerUrl() ||
-          [env.VITE_TLDW_API_KEY, env.VITE_TLDW_DEFAULT_API_KEY,
-            processEnv.VITE_TLDW_API_KEY, processEnv.VITE_TLDW_DEFAULT_API_KEY,
-            processEnv.NEXT_PUBLIC_X_API_KEY, processEnv.NEXT_PUBLIC_API_BEARER]
-            .some(value => value !== undefined && value !== "") ||
-          (window as Window & { __tldwRuntimeApiKey?: unknown }).__tldwRuntimeApiKey != null) return false
+          hasCredentialOutsideConfig()) return false
         // The WebUI shim may fall back to memory; that cannot prove disk absence.
         if ((this.storage as Storage & { hasPersistentBackend?: boolean }).hasPersistentBackend === false ||
           (sync as Storage & { hasPersistentBackend?: boolean }).hasPersistentBackend === false) return false
@@ -774,6 +799,11 @@ export class TldwConfigService {
       assertCommitted?.((await this.entry.getConfig()) || {})
       return
     }
+    const firstConnection = hadNoAccount(
+      previousConfig,
+      // An unreadable stored config cannot prove there is no account, so it counts as one.
+      await this.storage.get<TldwConfig>("tldwConfig").catch(() => ({ refreshToken: "unreadable" }))
+    )
 
     const authModeChanged = Boolean(
       config.authMode && config.authMode !== currentConfig.authMode
@@ -847,14 +877,14 @@ export class TldwConfigService {
       } finally {
         unwatch()
       }
-      this.publishConfigUpdated(previousConfig, true, initialSetupToken)
+      this.publishConfigUpdated(previousConfig, true, initialSetupToken, firstConnection)
       this.publishConfigUpdated(this.config, false, initialSetupToken)
       return
     }
     await this.storage.set("tldwConfig", persisted)
     this.config = newConfig
     this.applyConfigState()
-    this.publishConfigUpdated(previousConfig, true)
+    this.publishConfigUpdated(previousConfig, true, undefined, firstConnection)
     if (Object.prototype.hasOwnProperty.call(config, "serverUrl")) {
       await this.syncConnectionServerUrl(config.serverUrl)
     }

@@ -1091,8 +1091,11 @@ class _MFALoginLimiter:
         self.reset_calls.append((identifier, attempt_type))
 
 
-def _patch_mfa_login(monkeypatch):
-    """Stub everything ``mfa_login`` touches except the session manager and limiter."""
+def _patch_mfa_login(monkeypatch, *, record_error: Exception | None = None):
+    """Stub everything ``mfa_login`` touches except the session manager and limiter.
+
+    ``record_error``: what recording the accepted TOTP step raises (it is recorded by default).
+    """
     monkeypatch.setenv("AUTH_MODE", "multi_user")
     monkeypatch.setenv("REDIS_URL", "redis://localhost:6379/0")
     reset_settings()
@@ -1118,8 +1121,13 @@ def _patch_mfa_login(monkeypatch):
         async def get_user_totp_secret(self, user_id: int):
             return "SECRET"
 
-        def verify_totp(self, secret: str, token: str) -> bool:
-            return token == "123456"
+        def totp_step(self, secret: str, token: str) -> int | None:
+            return 1 if token == "123456" else None
+
+        async def record_totp_step(self, user_id: int, step: int, *, conn) -> bool:
+            if record_error is not None:
+                raise record_error
+            return True
 
         async def verify_backup_code(self, user_id: int, code: str) -> bool:
             return False
@@ -1248,6 +1256,24 @@ async def test_mfa_login_is_single_use(monkeypatch):
         await _submit_mfa_login(auth, session_manager, _MFALoginLimiter(), token)
     assert exc.value.status_code == 400
     assert len(session_manager.created_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_mfa_login_grants_nothing_when_the_code_cannot_be_recorded(monkeypatch):
+    auth = _patch_mfa_login(monkeypatch, record_error=RuntimeError("failed_attempts unavailable"))
+    session_manager = _MFALoginSessionManager()
+    token = "mfa-session-token"
+    cache_key = auth._mfa_login_cache_key(token)
+    session_manager.ephemeral[cache_key] = json.dumps(
+        {"user_id": 5, "session_id": 55, "login_lockout_key": build_login_client_lockout_key("203.0.113.9", "mfa_user")}
+    )
+
+    with pytest.raises(auth.HTTPException) as exc:
+        await _submit_mfa_login(auth, session_manager, _MFALoginLimiter(), token)
+    assert exc.value.status_code == 500
+    assert exc.value.detail == "Failed to complete MFA login"
+    assert session_manager.created_calls == []
+    assert cache_key in session_manager.ephemeral
 
 
 @pytest.mark.asyncio
@@ -1410,8 +1436,8 @@ async def test_verify_mfa_setup_rate_limited_returns_429(monkeypatch):
             return self.values.get(key)
 
     class _StubMFA:
-        def verify_totp(self, _secret: str, _token: str) -> bool:
-            return True
+        def totp_step(self, _secret: str, _token: str) -> int | None:
+            return 1
 
     async def _deny_rg(*args, **kwargs):
         return False, 3

@@ -190,13 +190,13 @@ async def test_mfa_sign_in_of_an_account_locked_after_the_password_step_is_423(t
     assert challenge.status_code == 202 and challenge.json()["mfa_required"] is True, challenge.text
     await lock_user(ctx.alice_id)
     checked: list[str] = []
-    verify_totp = mfa_module.MFAService.verify_totp
+    totp_step = mfa_module.MFAService.totp_step
 
-    def _record_second_factor_check(self, totp_secret, token, window=None):
+    def _record_second_factor_check(self, totp_secret, token):
         checked.append(token)
-        return verify_totp(self, totp_secret, token, window)
+        return totp_step(self, totp_secret, token)
 
-    monkeypatch.setattr(mfa_module.MFAService, "verify_totp", _record_second_factor_check)
+    monkeypatch.setattr(mfa_module.MFAService, "totp_step", _record_second_factor_check)
     response = ctx.client.post(
         "/api/v1/auth/mfa/login",
         json={"session_token": challenge.json()["session_token"], "mfa_token": pyotp.TOTP(secret).now()},

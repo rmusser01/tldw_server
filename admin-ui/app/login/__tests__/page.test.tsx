@@ -1,4 +1,5 @@
 /* @vitest-environment jsdom */
+import { renderToString } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -39,6 +40,7 @@ vi.mock('@/components/ui/button', () => ({
 describe('LoginPage', () => {
   afterEach(() => {
     cleanup();
+    vi.unstubAllEnvs();
   });
 
   beforeEach(() => {
@@ -73,6 +75,29 @@ describe('LoginPage', () => {
 
     expect(await screen.findByText(/submit your totp or backup code/i)).toBeInTheDocument();
     expect(screen.getByLabelText(/verification code/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/verification code/i).closest('form')?.getAttribute('method')).toBe('post');
     expect(routerPushMock).not.toHaveBeenCalled();
+  });
+
+  const formOf = (html: string, selector: string) => {
+    const template = document.createElement('template');
+    template.innerHTML = html;
+    return template.content.querySelector(selector)?.closest('form');
+  };
+
+  it('server-renders the sign-in form as a POST so an early click keeps the password out of the URL', () => {
+    const html = renderToString(<LoginPage />);
+    expect(formOf(html, 'input[name="password"]')?.getAttribute('method')).toBe('post');
+  });
+
+  it('server-renders the API key form as a POST', async () => {
+    vi.stubEnv('NEXT_PUBLIC_ALLOW_ADMIN_API_KEY_LOGIN', 'true');
+    vi.stubEnv('NEXT_PUBLIC_DEFAULT_AUTH_MODE', 'apikey');
+    vi.resetModules();
+    const { createElement: create } = await import('react');
+    const { renderToString: render } = await import('react-dom/server');
+    const { default: Page } = await import('../page');
+    const html = render(create(Page));
+    expect(formOf(html, 'input[name="apiKey"]')?.getAttribute('method')).toBe('post');
   });
 });

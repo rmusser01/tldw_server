@@ -848,6 +848,7 @@ class RateLimitHandler:
 
 ```python
 # test_auth.py
+import time
 import pyotp
 from fastapi.testclient import TestClient
 from tldw_Server_API.app.main import app
@@ -904,7 +905,7 @@ def test_complete_auth_flow():
     login_mfa_response = await auth_client.post("/auth/login", json={
         "username": "testuser",
         "password": "TestPass123!",
-        "mfa_token": totp.now()
+        "mfa_token": totp.at(time.time() + 30)  # a code works once: use the app's next code
     })
     assert login_mfa_response.status_code == 200
 
