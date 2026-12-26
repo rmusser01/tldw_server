@@ -95,9 +95,28 @@ describe("SharedResearchWorkspace responsive layout", () => {
     ).toHaveAttribute("aria-live", "polite")
   })
 
+  it("fills the route while loading a shared workspace", () => {
+    api.bootstrap.mockReturnValueOnce(new Promise(() => undefined))
+    renderAt(1440, 900)
+    expect(
+      screen.getByRole("region", { name: "Loading shared workspace" })
+    ).toHaveClass("w-full", "min-w-0", "flex-1")
+  })
+
+  it("fills the route when a shared workspace is unavailable", async () => {
+    api.bootstrap.mockRejectedValueOnce(new Error("Unavailable"))
+    renderAt(1440, 900)
+    expect(
+      await screen.findByRole("region", { name: "Shared workspace unavailable" })
+    ).toHaveClass("w-full", "min-w-0", "flex-1")
+  })
+
   it("uses fixed minmax Sources and Chat tracks in a bounded 1440x900 shell", async () => {
     renderAt(1440, 900)
     await screen.findByTestId("shared-workspace-desktop-grid")
+    expect(screen.getByTestId("shared-workspace-shell")).toHaveClass(
+      "w-full", "min-w-0", "flex-1"
+    )
     expect(screen.getByTestId("shared-workspace-sources-pane")).toBeVisible()
     expect(screen.getByTestId("shared-workspace-chat-pane")).toBeVisible()
     expect(screen.queryByRole("tablist", { name: "Shared workspace panes" })).not.toBeInTheDocument()

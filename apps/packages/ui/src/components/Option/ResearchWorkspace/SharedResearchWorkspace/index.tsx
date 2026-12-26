@@ -32,7 +32,7 @@ const SharedWorkspaceUnavailable: React.FC<UnavailableProps> = ({
   return (
     <section
       aria-label={t("sharedWorkspace.unavailableLabel", "Shared workspace unavailable")}
-      className="flex h-full min-h-0 w-full flex-1 items-center justify-center bg-bg p-6 text-center text-text"
+      className="flex h-full min-h-0 w-full min-w-0 flex-1 items-center justify-center bg-bg p-6 text-center text-text"
     >
       <div className="max-w-md space-y-3">
         <h1 ref={headingRef} tabIndex={-1} className="text-xl font-semibold">
@@ -103,7 +103,7 @@ const LoadedSharedWorkspace: React.FC<{ shareId: number }> = ({ shareId }) => {
     return (
       <section
         aria-label={t("sharedWorkspace.loading", "Loading shared workspace")}
-        className="flex h-full min-h-0 w-full flex-1 items-center justify-center bg-bg p-6 text-text"
+        className="flex h-full min-h-0 w-full min-w-0 flex-1 items-center justify-center bg-bg p-6 text-text"
         aria-live="polite"
       >
         <h1 className="text-lg font-semibold">
@@ -145,7 +145,7 @@ const LoadedSharedWorkspace: React.FC<{ shareId: number }> = ({ shareId }) => {
   return (
     <div
       data-testid="shared-workspace-shell"
-      className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-bg text-text"
+      className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden bg-bg text-text"
     >
       <SharedWorkspaceHeader
         allowedActions={state.allowedActions}
