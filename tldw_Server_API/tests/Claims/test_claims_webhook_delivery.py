@@ -1,8 +1,10 @@
+import contextlib
 import json
 import types
 from contextlib import contextmanager
 
 from tldw_Server_API.app.core.Claims_Extraction import claims_alert_delivery
+from tldw_Server_API.app.core.DB_Management.media_db.errors import MediaConnectionUnavailableError
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 
 
@@ -294,3 +296,23 @@ def test_record_webhook_event_uses_managed_media_database(monkeypatch):
             },
         }
     ]
+
+
+def test_a_sent_alert_is_not_reported_as_failed_when_recording_it_finds_no_connection(monkeypatch):
+    """Otherwise the job is retried and the receiver gets the alert again."""
+    posts = []
+
+    def no_connection(**_kwargs):
+        raise MediaConnectionUnavailableError("PostgreSQL checkout unavailable")
+
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.create_client", lambda **_kwargs: contextlib.nullcontext())
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.http_client.fetch",
+        lambda **kwargs: posts.append(kwargs["url"]) or types.SimpleNamespace(status_code=200),
+    )
+    monkeypatch.setattr(claims_alert_delivery, "managed_media_database", no_connection)
+
+    assert claims_alert_delivery.deliver_claims_alert_webhook(
+        url="https://example.com/webhook", payload={}, channel="webhook", db_path="unused.db", user_id="1"
+    )
+    assert posts == ["https://example.com/webhook"]

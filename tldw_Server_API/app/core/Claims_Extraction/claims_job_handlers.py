@@ -14,6 +14,9 @@ from loguru import logger
 from tldw_Server_API.app.core.claims_cluster_rebuild_contract import ClusterRebuildSettings, canonical_cluster_settings
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.backends.base import (
+    ConnectionUnavailableError,
+)
+from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError as BackendDatabaseError,
 )
 from tldw_Server_API.app.core.DB_Management.chroma_existing import ChromaPreflightLimits
@@ -245,7 +248,7 @@ def _is_transient_claims_storage_error(exc: BaseException) -> bool:
         return False
 
     for current in _exception_chain(exc):
-        if isinstance(current, (ConnectionError, TimeoutError)):
+        if isinstance(current, (ConnectionError, TimeoutError, ConnectionUnavailableError)):
             return True
         if isinstance(current, sqlite3.OperationalError):
             code = getattr(current, "sqlite_errorcode", None)

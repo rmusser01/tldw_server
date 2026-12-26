@@ -14,6 +14,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.Claims_Extraction.monitoring import record_claims_webhook_delivery
 from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.DB_Management.backends.base import ConnectionUnavailableError
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
 from tldw_Server_API.app.core.exceptions import EgressPolicyError, RetryExhaustedError
 
@@ -35,6 +36,7 @@ _CLAIMS_ALERT_DELIVERY_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] =
     json.JSONDecodeError,
     socket.timeout,
     ssl.SSLError,
+    ConnectionUnavailableError,  # a sent alert whose record is lost must not be sent again
     HTTPException,
     EgressPolicyError,
     RetryExhaustedError,
