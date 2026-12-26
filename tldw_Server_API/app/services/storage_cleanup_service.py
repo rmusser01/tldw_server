@@ -18,7 +18,6 @@ from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError, StorageError
 from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import (
-    FILE_CATEGORY_TTS_AUDIO,
     FILE_CATEGORY_VOICE_CLONE,
     AuthnzGeneratedFilesRepo,
 )
@@ -139,7 +138,7 @@ def _mark_tts_history_artifact_deleted(user_id: int | None, file_id: int | None)
                 user_id=str(user_id),
                 file_id=int(file_id),
             )
-    except _STORAGE_CLEANUP_EXCEPTIONS as exc:
+    except Exception as exc:  # noqa: BLE001 - the file is already gone; the media store has its own error types
         logger.debug(f"storage_cleanup: failed to update tts_history for file {file_id}: {exc}")
 
 
@@ -151,7 +150,10 @@ async def cleanup_expired_files(
     """
     Delete files that have passed their expiration date.
 
+    Bytes that another registration still uses are kept.
+
     Args:
+        storage_service: Service that retires the registrations and their usage
         files_repo: Generated files repository
         batch_size: Maximum files to process per batch
 
@@ -161,32 +163,10 @@ async def cleanup_expired_files(
     total_deleted = 0
 
     try:
-        expired_files = await files_repo.get_expired_files(limit=batch_size)
-
-        for file_record in expired_files:
-            file_id = file_record.get("id")
-            user_id = file_record.get("user_id")
-            storage_path = file_record.get("storage_path", "")
-            file_category = file_record.get("file_category")
-
+        for file_record in await files_repo.get_expired_files(limit=batch_size):
             try:
-                # Update usage counters and hard-delete record first
-                deleted = False
-                if file_id:
-                    deleted = await storage_service.unregister_generated_file(file_id, hard_delete=True)
-                    if deleted:
-                        total_deleted += 1
-
-                if deleted and file_category == FILE_CATEGORY_TTS_AUDIO:
-                    _mark_tts_history_artifact_deleted(user_id, file_id)
-
-                # Delete physical file if it exists (with path validation)
-                resolved_path = _safe_resolve_user_path(user_id, storage_path, file_category=file_category)
-                if deleted and resolved_path and resolved_path.exists():
-                    resolved_path.unlink()
-                    logger.debug(f"Deleted expired file: {resolved_path}")
-
-            except _STORAGE_CLEANUP_EXCEPTIONS as exc:
+                total_deleted += await storage_service.purge_generated_files([file_record], expired_only=True)
+            except _STORAGE_CLEANUP_EXCEPTIONS + (DatabaseError, StorageError) as exc:
                 logger.bind(error_type=type(exc).__name__).warning("Failed to cleanup expired file")
 
     except _STORAGE_CLEANUP_EXCEPTIONS as exc:
