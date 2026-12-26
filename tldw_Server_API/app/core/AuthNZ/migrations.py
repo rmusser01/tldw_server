@@ -6595,15 +6595,16 @@ def get_authnz_migrations() -> list[Migration]:
         Migration(111, "Retain revocable recipient share links", migration_111_create_share_library_links),
         Migration(112, "Index users.previous_email for the previous-address lookups", migration_112_add_users_previous_email_index),
         Migration(113, "Track MCP Hub permission profile revisions", migration_113_mcp_permission_profile_revisions),
+        Migration(114, "Keep revoked workspace shares and canonical sharing settings", migration_114_sharing_keys, foreign_keys_off=True),
     ] + _workspace_vector_migrations()
 
 
 def _workspace_vector_migrations() -> list[Migration]:
     """Migrations for indexing workspace sources, which end the ordered list."""
-    return [Migration(114, "Seed workspace source indexing permission", migration_114_workspace_source_index)]
+    return [Migration(115, "Seed workspace source indexing permission", migration_115_workspace_source_index)]
 
 
-def migration_114_workspace_source_index(conn: sqlite3.Connection) -> None:
+def migration_115_workspace_source_index(conn: sqlite3.Connection) -> None:
     """Grant indexing only on first creation, preserving operator edits on replay."""
     permission = conn.execute(
         "INSERT OR IGNORE INTO permissions (name, description, category) VALUES (?, ?, ?)",
@@ -6616,6 +6617,14 @@ def migration_114_workspace_source_index(conn: sqlite3.Connection) -> None:
             (permission.lastrowid,),
         )
     conn.commit()
+
+
+def migration_114_sharing_keys(conn: sqlite3.Connection) -> None:
+    """Retain revoked share IDs and deduplicate settings before constraining null scopes."""
+    from .share_library_schema import migrate_sharing_keys
+
+    with _rebuild_sqlite_table(conn):
+        migrate_sharing_keys(conn)
 
 
 def migration_113_mcp_permission_profile_revisions(conn: sqlite3.Connection) -> None:
@@ -7118,8 +7127,11 @@ def ensure_authnz_tables(db_path: Path) -> None:
     else:
         logger.debug("AuthNZ tables are up to date")
 
+    from .share_library_schema import SHARING_CATALOG_SQL, validate_sqlite_sharing_schema
+
     with sqlite3.connect(db_path) as conn:
         conn.execute(USAGE_ROLLUP_RETENTION_DDL)
+        validate_sqlite_sharing_schema(dict(conn.execute(SHARING_CATALOG_SQL)))
         validate_sqlite_profile_version_readiness(conn)
         validate_sqlite_profile_candidate_schema(conn)
         # Existing ledgers already ran the original usage-table migration.

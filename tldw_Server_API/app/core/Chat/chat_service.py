@@ -2690,7 +2690,7 @@ def _find_history_tail_overlap(
     if n_hist == 0 or n_req == 0:
         return None, 0
     pattern = hist_sigs[::-1]
-    text = req_sigs[::-1]
+    text = reversed(req_sigs)
     # KMP failure function for the reversed history.
     fail = [0] * n_hist
     state = 0
@@ -2700,7 +2700,7 @@ def _find_history_tail_overlap(
         if pattern[idx] == pattern[state]:
             state += 1
         fail[idx] = state
-    # Single scan over the reversed request. The KMP state after each item is
+    # Iterate backward without copying the request. The KMP state after each item is
     # the longest prefix of `pattern` matching a suffix of the scanned text,
     # so the largest state seen is the longest overlap length. The last
     # position reaching that maximum is the latest start in reversed
@@ -3831,7 +3831,8 @@ def _evaluate_chat_prompt_cost_guardrails(
                 {"role": "system", "content": system_message},
                 *envelope_messages,
             ]
-        envelope = build_prompt_cost_envelope(envelope_messages)
+        tools = cleaned_args.get("tools")
+        envelope = build_prompt_cost_envelope(envelope_messages, tools=tools if isinstance(tools, list) else None)
         from tldw_Server_API.app.core.LLM_Calls.commercial_model_defaults import apply_commercial_output_default
 
         request_options = dict(cleaned_args, model=model, messages=templated_llm_payload, stream=streaming)

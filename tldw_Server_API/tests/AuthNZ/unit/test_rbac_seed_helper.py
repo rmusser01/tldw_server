@@ -468,7 +468,7 @@ def _migrate_version_089_database(db_path: Path) -> None:
     manager.migrate()
 
 
-def test_migration_114_only_grants_workspace_index_to_legacy_admin(tmp_path: Path) -> None:
+def test_migration_115_only_grants_workspace_index_to_legacy_admin(tmp_path: Path) -> None:
     db_path = tmp_path / "authnz-v089.db"
     _create_version_089_rbac_database(db_path)
     _migrate_version_089_database(db_path)
