@@ -767,6 +767,39 @@ class PersonalizationDB:
                 conn.close()
         return self.get_or_create_profile(user_id)
 
+    def write_persona_turn_once(self, record_id: str, event: UsageEvent, memory: SemanticMemory | None) -> bool:
+        """Commit a cutover event and optional summary together, leaving later user edits intact."""
+        user_id = str(event.user_id)
+        if memory is not None and str(memory.user_id) != user_id:
+            raise ValueError("Persona event and summary owners must agree")
+        tags = json.dumps(event.tags)
+        metadata = json.dumps(event.metadata, sort_keys=True)
+        timestamp = event.timestamp or _utcnow_iso()
+        with self.transaction(immediate=True) as conn:
+            existing = conn.execute(
+                "SELECT user_id, type, resource_id, tags, metadata FROM usage_events WHERE id = ?", (record_id,)
+            ).fetchone()
+            if existing is not None:
+                if tuple(existing) != (user_id, event.type, event.resource_id, tags, metadata):
+                    return False
+                stored = conn.execute(
+                    "SELECT content FROM semantic_memories WHERE id = ? AND user_id = ?", (record_id, user_id)
+                ).fetchone()
+                return (stored[0] if stored else None) == (memory.content if memory else None)
+
+            conn.execute(
+                """INSERT INTO usage_events (id, user_id, timestamp, type, resource_id, tags, metadata)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (record_id, user_id, timestamp, event.type, event.resource_id, tags, metadata),
+            )
+            if memory is not None:
+                conn.execute(
+                    """INSERT INTO semantic_memories (id, user_id, content, tags, pinned, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    (record_id, user_id, memory.content, json.dumps(memory.tags), int(memory.pinned), timestamp),
+                )
+        return True
+
     # Usage events
     def insert_usage_event(self, evt: UsageEvent) -> str:
         import uuid
@@ -1084,10 +1117,11 @@ class PersonalizationDB:
     ) -> list[dict[str, Any]]:
         """Seek by the stored timestamp and immutable ID, including hidden memories for cutover."""
         if stream == "semantic":
-            sql = """SELECT id, created_at AS timestamp, content, pinned, hidden FROM semantic_memories
-                     WHERE user_id = ? AND (created_at, id) > (?, ?) ORDER BY created_at, id LIMIT ?"""
+            sql = """SELECT m.id, m.created_at AS timestamp, m.content, m.pinned, m.hidden, e.metadata AS turn_metadata
+                     FROM semantic_memories m LEFT JOIN usage_events e ON e.id = m.id AND e.user_id = m.user_id
+                     WHERE m.user_id = ? AND (m.created_at, m.id) > (?, ?) ORDER BY m.created_at, m.id LIMIT ?"""
         elif stream == "events":
-            sql = """SELECT id, timestamp, type, resource_id, tags FROM usage_events
+            sql = """SELECT id, timestamp, type, resource_id, tags, metadata AS turn_metadata FROM usage_events
                      WHERE user_id = ? AND (timestamp, id) > (?, ?) ORDER BY timestamp, id LIMIT ?"""
         else:
             raise ValueError("Unknown Persona backfill stream")

@@ -46,6 +46,11 @@ _EXEMPLAR_INSERT = (
     ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
 
+# Match Python str.strip() for legacy rows on both SQL backends.
+_MEMORY_WHITESPACE = (
+    " \t\n\r\v\f\x1c\x1d\x1e\x1f\x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005"
+    "\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+)
 _UNSET = object()
 _SEALED_VISUAL_PACK_STATUSES = frozenset({"active", "archived"})
 # The previous Python fold used str.strip() on stored event fields. SQL TRIM
@@ -5006,6 +5011,8 @@ class PersonaStateStore:
         include_archived: bool = False,
         include_deleted: bool = False,
         state_only: bool = False,
+        retrievable_only: bool = False,
+        content_query: str | None = None,
         limit: int = 100,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
@@ -5021,13 +5028,34 @@ class PersonaStateStore:
         if state_only:
             where_sql += " AND memory_type IN (?, ?, ?)"
             params.extend(PERSONA_STATE_FIELD_TO_MEMORY_TYPE.values())
+        if retrievable_only:
+            # Exclude telemetry and empty imports before they consume a top-k slot.
+            where_sql += " AND LOWER(TRIM(memory_type)) IN ('summary', 'semantic', 'legacy_semantic')"
+            if self.backend_type == BackendType.POSTGRESQL:
+                where_sql += " AND BTRIM(content, ?) <> ''"
+            else:
+                where_sql += " AND TRIM(content, ?) <> ''"
+            params.append(_MEMORY_WHITESPACE)
+        if content_query:
+            if self.backend_type == BackendType.POSTGRESQL:
+                from tldw_Server_API.app.core.DB_Management.media_db.runtime.postgres_literal_substring import (
+                    postgres_lowered_position,
+                )
+
+                # Reuse Python-compatible case mapping even on C-locale databases.
+                position, values = postgres_lowered_position(content_query)
+                where_sql += " AND " + position.replace("keyword", "content") + " > 0"
+                params.extend(values)
+            else:
+                where_sql += " AND INSTR(tldw_unicode_lower(content), ?) > 0"
+                params.append(content_query.lower())
         query = (
             "SELECT * FROM persona_memory_entries "  # nosec B608
             f"WHERE {where_sql} "
             "ORDER BY last_modified DESC, id ASC LIMIT ? OFFSET ?"
         )
         params.extend([max(1, int(limit)), max(0, int(offset))])
-        cursor = self.execute_query(query, tuple(params), read_only=True)
+        cursor = self.execute_query(query, tuple(params), read_only=True, log_params=not content_query)
         return [self._persona_memory_row_to_dict(row) for row in cursor.fetchall() if row]
 
     def get_persona_memory_entry_by_id(
@@ -5046,7 +5074,7 @@ class PersonaStateStore:
             include_deleted=include_deleted,
         )
         query = f"SELECT * FROM persona_memory_entries WHERE {where_sql}"  # nosec B608
-        cursor = self.execute_query(query, tuple(params))
+        cursor = self.execute_query(query, tuple(params), read_only=True)
         return self._persona_memory_row_to_dict(cursor.fetchone())
 
     def count_persona_memory_entries(

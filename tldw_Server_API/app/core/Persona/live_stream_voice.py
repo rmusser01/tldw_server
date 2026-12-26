@@ -139,6 +139,7 @@ async def _record_turn(
     if persist_personalization:
         _ = await asyncio.to_thread(
             _memory_integration.persist_persona_turn,
+            turn_id=prepared["turn_id"],
             user_id=st.authenticated_user_id,
             session_id=session_id,
             persona_id=effective_persona_id,

@@ -10,6 +10,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 from typing import Any
+from uuid import uuid4
 
 from loguru import logger
 
@@ -28,6 +29,7 @@ from tldw_Server_API.app.core.DB_Management.Personalization_DB import (
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.feature_flags import is_personalization_enabled
 
+_CUTOVER_RECORD_PREFIX = "pm1_"
 _DEFAULT_PERSONA_MEMORY_READ_MODE = "legacy_only"
 _DEFAULT_PERSONA_MEMORY_WRITE_MODE = "legacy_only"
 _ALLOWED_PERSONA_MEMORY_READ_MODES = {
@@ -40,11 +42,6 @@ _ALLOWED_PERSONA_MEMORY_WRITE_MODES = {
     "chacha_only",
     "dual_write",
 }
-_CHACHA_RETRIEVABLE_MEMORY_TYPES = {
-    "summary",
-    "semantic",
-    "legacy_semantic",
-}
 _DEFAULT_PERSONA_TOOL_OUTCOME_SUMMARY_MAX_CHARS = 2_048
 _TRUNCATION_SUFFIX = "... [truncated]"
 
@@ -53,6 +50,24 @@ _TRUNCATION_SUFFIX = "... [truncated]"
 class RetrievedMemory:
     content: str
     memory_id: str | None = None
+
+
+@dataclass(frozen=True)
+class PersonaTurnWriteResult:
+    """Per-destination acknowledgements. None means a write was not requested."""
+
+    turn_id: str
+    legacy_ok: bool | None = None
+    chacha_ok: bool | None = None
+
+    @property
+    def partial(self) -> bool:
+        return (self.legacy_ok, self.chacha_ok) in ((True, False), (False, True))
+
+    @property
+    def persisted(self) -> bool:
+        outcomes = (self.legacy_ok, self.chacha_ok)
+        return True in outcomes and False not in outcomes
 
 
 @dataclass
@@ -152,7 +167,7 @@ def _resolve_persona_memory_namespace(
         return _persistent_scope_fallback_namespace_from_session(normalized_session_id), None
     if mode == "session_scoped":
         return normalized_scope_snapshot_id, normalized_session_id
-    return None, None
+    return normalized_scope_snapshot_id, None
 
 
 def _truncate_text(value: Any, *, max_chars: int) -> str:
@@ -279,115 +294,94 @@ def _ensure_persona_profile_for_memory(
 
 
 def _write_legacy_persona_turn(
-    *,
-    user_id: str,
-    normalized_user_id: str,
-    session_id: str,
-    persona_id: str,
-    role: str,
-    content: str,
-    turn_type: str,
-    metadata: dict[str, Any] | None,
-    store_as_memory: bool,
+    *, db: PersonalizationDB, user_id: str, payload: dict[str, Any], summary: str, record_id: str | None
 ) -> bool:
-    db = PersonalizationDB.for_user(normalized_user_id)
-    clean_metadata = dict(metadata or {})
-    clean_metadata["persona_id"] = str(persona_id or "")
-    clean_metadata["turn_type"] = str(turn_type or "text")
-    clean_metadata["content_length"] = len(str(content or ""))
-    _ = db.insert_usage_event(
-        UsageEvent(
-            user_id=normalized_user_id,
-            type="persona.turn",
-            resource_id=str(session_id or ""),
-            tags=["persona", str(role or "unknown")],
-            metadata=clean_metadata,
-        )
+    tags = ["persona", payload["role"]]
+    metadata = dict(payload["metadata"])
+    for key in ("persona_id", "turn_type", "content_length"):
+        metadata[key] = payload[key]
+    if record_id:
+        # Keep enough provenance to recover the original namespace on a later backfill.
+        metadata["_persona_cutover"] = payload
+    event = UsageEvent(
+        user_id=user_id, type="persona.turn", resource_id=payload["session_id"], tags=tags, metadata=metadata
     )
-    if store_as_memory:
-        memory_text = str(content or "").strip()
-        if memory_text:
-            if len(memory_text) > 1024:
-                memory_text = memory_text[:1024]
-            _ = db.add_semantic_memory(
-                SemanticMemory(
-                    user_id=normalized_user_id,
-                    content=memory_text,
-                    tags=["persona", str(role or "unknown"), str(persona_id or "")],
-                    pinned=False,
-                )
-            )
+    memory = None
+    if summary:
+        memory = SemanticMemory(user_id=user_id, content=summary, tags=[*tags, payload["persona_id"]])
+    if record_id:
+        return db.write_persona_turn_once(record_id, event, memory)
+    db.insert_usage_event(event)
+    if memory:
+        db.add_semantic_memory(memory)
     return True
 
 
-def _write_chacha_persona_turn(
-    *,
-    user_id: str,
-    normalized_user_id: str,
-    session_id: str,
-    persona_id: str,
-    role: str,
-    content: str,
-    turn_type: str,
-    metadata: dict[str, Any] | None,
-    store_as_memory: bool,
-    scope_snapshot_id: str | None,
-    namespace_session_id: str | None,
-) -> bool:
-    chacha_db = None
-    try:
-        chacha_db, _ = _open_chacha_db_for_user(user_id)
-        if not _ensure_persona_profile_for_memory(chacha_db, user_id=normalized_user_id, persona_id=persona_id):
-            return False
+def _turn_entry(
+    user_id: str, payload: dict[str, Any], record_id: str | None, *, summary: str | None = None
+) -> dict[str, Any]:
+    """Use the same identity and representation for live delivery and backfill."""
+    entry = {
+        "persona_id": payload["persona_id"],
+        "user_id": user_id,
+        "memory_type": "summary" if summary else "usage_event",
+        "content": summary or json.dumps(payload, ensure_ascii=True, sort_keys=True),
+        "scope_snapshot_id": payload["scope_snapshot_id"] or None,
+        "session_id": payload["namespace_session_id"] or None,
+        "salience": 0.5 if summary else 0.0,
+    }
+    if record_id:
+        source = "legacy_semantic" if summary else "legacy_usage_event"
+        entry["id"] = _deterministic_backfill_entry_id(source, user_id, payload["persona_id"], record_id)
+    return entry
 
-        telemetry_payload = {
-            "role": str(role or "unknown"),
-            "turn_type": str(turn_type or "text"),
-            "session_id": str(session_id or ""),
-            "namespace_session_id": str(namespace_session_id or ""),
-            "scope_snapshot_id": str(scope_snapshot_id or ""),
-            "persona_id": str(persona_id or ""),
-            "content_length": len(str(content or "")),
-            "metadata": dict(metadata or {}),
-        }
-        _ = chacha_db.add_persona_memory_entry(
-            {
-                "persona_id": str(persona_id),
-                "user_id": str(normalized_user_id),
-                "memory_type": "usage_event",
-                "content": json.dumps(telemetry_payload, ensure_ascii=True, sort_keys=True),
-                "scope_snapshot_id": scope_snapshot_id,
-                "session_id": namespace_session_id,
-                "salience": 0.0,
-            }
+
+def _missing_turn_entries(db: CharactersRAGDB, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Accept only matching owned copies. Never overwrite edits or resurrect deleted memories."""
+    missing = []
+    for entry in entries:
+        existing = db.get_persona_memory_entry_by_id(
+            entry_id=entry["id"], user_id=entry["user_id"], persona_id=entry["persona_id"], include_deleted=True
         )
-        if store_as_memory:
-            memory_text = str(content or "").strip()
-            if memory_text:
-                if len(memory_text) > 1024:
-                    memory_text = memory_text[:1024]
-                _ = chacha_db.add_persona_memory_entry(
-                    {
-                        "persona_id": str(persona_id),
-                        "user_id": str(normalized_user_id),
-                        "memory_type": "summary",
-                        "content": memory_text,
-                        "scope_snapshot_id": scope_snapshot_id,
-                        "session_id": namespace_session_id,
-                        "salience": 0.5,
-                    }
-                )
-        return True
-    except (CharactersRAGDBError, OSError, RuntimeError, ValueError, ConflictError) as exc:
-        logger.debug("persona chacha memory write skipped: {}", exc)
-        return False
-    finally:
-        if chacha_db is not None:
+        if existing is None:
+            missing.append(entry)
+        elif any(existing[key] != entry[key] for key in ("memory_type", "content", "scope_snapshot_id", "session_id")):
+            raise ValueError("Persona turn differs from the stored copy")
+    return missing
+
+
+def _write_chacha_persona_turn(
+    *, user_id: str, normalized_user_id: str, payload: dict[str, Any], summary: str, record_id: str | None
+) -> bool:
+    chacha_db, _ = _open_chacha_db_for_user(user_id)
+    try:
+        if not _ensure_persona_profile_for_memory(
+            chacha_db, user_id=normalized_user_id, persona_id=payload["persona_id"]
+        ):
+            return False
+        entries = [_turn_entry(normalized_user_id, payload, record_id)]
+        if summary:
+            entries.append(_turn_entry(normalized_user_id, payload, record_id, summary=summary))
+        if not record_id:
+            for entry in entries:
+                chacha_db.add_persona_memory_entry(entry)
+            return True
+
+        missing = _missing_turn_entries(chacha_db, entries)
+        if missing:
             try:
-                chacha_db.close_all_connections()
-                chacha_db.close_connection()
-            except Exception as close_exc:
-                logger.debug("persona chacha memory close skipped: {}", close_exc)
+                chacha_db.persona_state_store.add_persona_memory_entries(missing)
+            except Exception as exc:
+                # A concurrent replay may have committed since our read.
+                if not _is_unique_entry_conflict(exc) or _missing_turn_entries(chacha_db, entries):
+                    raise
+        return True
+    finally:
+        try:
+            chacha_db.close_all_connections()
+            chacha_db.close_connection()
+        except Exception:
+            logger.debug("persona chacha memory close skipped")
 
 
 def _read_legacy_memories(
@@ -458,87 +452,48 @@ def _read_chacha_memories(
         if normalized_runtime_mode == "session_scoped" and not namespace_session_id:
             return []
 
-        def _query_rows(
-            *,
-            scope_id: str | None,
-            sid: str | None,
-        ) -> list[dict[str, Any]]:
-            return chacha_db.list_persona_memory_entries(
-                user_id=str(normalized_user_id),
-                persona_id=normalized_persona_id,
-                scope_snapshot_id=scope_id,
-                session_id=sid,
-                include_archived=False,
-                include_deleted=False,
-                limit=candidate_limit,
-                offset=0,
-            )
-
-        candidate_limit = max(25, min(500, int(top_k) * 25))
-        rows = _query_rows(scope_id=namespace_scope_snapshot_id, sid=namespace_session_id)
-
+        namespaces = [(namespace_scope_snapshot_id, namespace_session_id)]
         if missing_scope_requested and normalized_persona_id:
-            legacy_scope_namespace = _legacy_persistent_scope_namespace_for_persona(
-                normalized_user_id=str(normalized_user_id),
-                persona_id=normalized_persona_id,
+            legacy_scope = _legacy_persistent_scope_namespace_for_persona(
+                normalized_user_id=normalized_user_id, persona_id=normalized_persona_id
             )
-            if legacy_scope_namespace:
-                legacy_rows = _query_rows(scope_id=legacy_scope_namespace, sid=None)
-                if not legacy_rows:
-                    migrated_count = chacha_db.backfill_persona_memory_scope_namespace(
-                        user_id=str(normalized_user_id),
+            if legacy_scope:
+                if not chacha_db.list_persona_memory_entries(
+                    user_id=normalized_user_id,
+                    persona_id=normalized_persona_id,
+                    scope_snapshot_id=legacy_scope,
+                    limit=1,
+                ):
+                    chacha_db.backfill_persona_memory_scope_namespace(
+                        user_id=normalized_user_id,
                         persona_id=normalized_persona_id,
-                        scope_snapshot_id=legacy_scope_namespace,
+                        scope_snapshot_id=legacy_scope,
                         require_missing_session_id=True,
-                        include_archived=False,
-                        include_deleted=False,
                     )
-                    if migrated_count > 0:
-                        logger.debug(
-                            "persona persistent scope namespace backfilled rows={} user={} persona={}",
-                            migrated_count,
-                            normalized_user_id,
-                            normalized_persona_id,
-                        )
-                        legacy_rows = _query_rows(scope_id=legacy_scope_namespace, sid=None)
-                if legacy_rows:
-                    seen_ids: set[str] = set()
-                    merged_rows: list[dict[str, Any]] = []
-                    for row in [*rows, *legacy_rows]:
-                        row_id = str(row.get("id") or "").strip()
-                        if row_id and row_id in seen_ids:
-                            continue
-                        if row_id:
-                            seen_ids.add(row_id)
-                        merged_rows.append(row)
-                    rows = merged_rows
+                namespaces.append((legacy_scope, None))
 
-        query = str(query_text or "").strip().lower()
-        retrievable_rows = [
-            row for row in rows
-            if str(row.get("memory_type") or "").strip().lower() in _CHACHA_RETRIEVABLE_MEMORY_TYPES
-        ]
-        if query:
-            filtered = [
-                row for row in retrievable_rows
-                if query in str(row.get("content") or "").strip().lower()
-            ]
-            if filtered:
-                retrievable_rows = filtered
-
-        out: list[RetrievedMemory] = []
-        for row in retrievable_rows[: max(1, min(int(top_k), 10))]:
-            content = str(row.get("content") or "").strip()
-            if not content:
-                continue
-            memory_id = row.get("id")
-            out.append(
-                RetrievedMemory(
-                    content=content,
-                    memory_id=(str(memory_id) if memory_id is not None else None),
+        limit = max(1, min(int(top_k), 10))
+        query = str(query_text or "").strip()
+        # Try all namespaces for a literal match before falling back to recent memories.
+        for term in (query, None) if query else (None,):
+            rows: list[dict[str, Any]] = []
+            for scope, session in namespaces:
+                rows.extend(
+                    chacha_db.list_persona_memory_entries(
+                        user_id=normalized_user_id,
+                        persona_id=normalized_persona_id,
+                        scope_snapshot_id=scope,
+                        session_id=session,
+                        retrievable_only=True,
+                        content_query=term,
+                        limit=limit - len(rows),
+                    )
                 )
-            )
-        return out
+                if len(rows) >= limit:
+                    break
+            if rows:
+                return [RetrievedMemory(content=row["content"].strip(), memory_id=row["id"]) for row in rows]
+        return []
     except (CharactersRAGDBError, OSError, RuntimeError, ValueError) as exc:
         logger.debug("persona chacha memory retrieval skipped: {}", exc)
         return []
@@ -599,7 +554,7 @@ def _insert_backfill_entry(db: CharactersRAGDB, entry: dict[str, Any]) -> bool:
             entry["id"],
             entry["user_id"],
             entry["persona_id"],
-            hidden=entry["memory_type"] == "legacy_semantic" and entry["archived"],
+            hidden=entry["memory_type"] in {"legacy_semantic", "summary"} and entry["archived"],
         ):
             raise
         return False
@@ -636,18 +591,7 @@ def retrieve_top_memories(
             return []
 
         read_mode = _get_persona_memory_read_mode()
-        if read_mode == "chacha_only":
-            return _read_chacha_memories(
-                user_id=user_id,
-                normalized_user_id=normalized_user_id,
-                persona_id=persona_id,
-                query_text=query_text,
-                top_k=top_k,
-                runtime_mode=runtime_mode,
-                scope_snapshot_id=scope_snapshot_id,
-                session_id=session_id,
-            )
-        if read_mode == "chacha_first_fallback_legacy":
+        if read_mode in {"chacha_only", "chacha_first_fallback_legacy"}:
             chacha_result = _read_chacha_memories(
                 user_id=user_id,
                 normalized_user_id=normalized_user_id,
@@ -658,14 +602,10 @@ def retrieve_top_memories(
                 scope_snapshot_id=scope_snapshot_id,
                 session_id=session_id,
             )
-            if chacha_result:
+            # Legacy semantic search is owner-wide and cannot enforce a namespace.
+            scoped = str(runtime_mode or "").strip().lower() in {"persistent_scoped", "session_scoped"}
+            if chacha_result or read_mode == "chacha_only" or scoped or _normalize_namespace_value(scope_snapshot_id):
                 return chacha_result
-            return _read_legacy_memories(
-                user_id=user_id,
-                normalized_user_id=normalized_user_id,
-                query_text=query_text,
-                top_k=top_k,
-            )
         return _read_legacy_memories(
             user_id=user_id,
             normalized_user_id=normalized_user_id,
@@ -689,58 +629,97 @@ def persist_persona_turn(
     store_as_memory: bool = False,
     runtime_mode: str | None = None,
     scope_snapshot_id: str | None = None,
+    turn_id: str | None = None,
 ) -> bool:
+    """Report persistence only if every configured store acknowledged this turn."""
+    return persist_persona_turn_result(
+        user_id=user_id,
+        session_id=session_id,
+        persona_id=persona_id,
+        role=role,
+        content=content,
+        turn_type=turn_type,
+        metadata=metadata,
+        store_as_memory=store_as_memory,
+        runtime_mode=runtime_mode,
+        scope_snapshot_id=scope_snapshot_id,
+        turn_id=turn_id,
+    ).persisted
+
+
+def persist_persona_turn_result(
+    *,
+    user_id: str | None,
+    session_id: str,
+    persona_id: str,
+    role: str,
+    content: str,
+    turn_type: str,
+    metadata: dict[str, Any] | None = None,
+    store_as_memory: bool = False,
+    runtime_mode: str | None = None,
+    scope_snapshot_id: str | None = None,
+    turn_id: str | None = None,
+) -> PersonaTurnWriteResult:
+    """Return the identity to reuse with the same inputs for dual-write recovery."""
+    key = turn_id or uuid4().hex
     if not user_id or not is_personalization_enabled():
-        return False
+        return PersonaTurnWriteResult(key)
     try:
         legacy_db, normalized_user_id = _get_db_for_user(user_id)
         if not _is_profile_opted_in(legacy_db, normalized_user_id):
-            return False
-
-        write_mode = _get_persona_memory_write_mode()
-        legacy_ok = False
-        chacha_ok = False
-        namespace_scope_snapshot_id, namespace_session_id = _resolve_persona_memory_namespace(
-            runtime_mode=runtime_mode,
-            scope_snapshot_id=scope_snapshot_id,
-            session_id=session_id,
+            return PersonaTurnWriteResult(key)
+        mode = _get_persona_memory_write_mode()
+        scope, session = _resolve_persona_memory_namespace(
+            runtime_mode=runtime_mode, scope_snapshot_id=scope_snapshot_id, session_id=session_id
         )
+        payload = {
+            "role": str(role or "unknown"),
+            "turn_type": str(turn_type or "text"),
+            "session_id": str(session_id or ""),
+            "namespace_session_id": session or "",
+            "scope_snapshot_id": scope or "",
+            "persona_id": str(persona_id or ""),
+            "content_length": len(str(content or "")),
+            "metadata": dict(metadata or {}),
+        }
+        summary = str(content or "").strip()[:1024] if store_as_memory else ""
+        record_id = None
+        if mode == "dual_write":
+            summary = summary.rstrip()
+            identity = json.dumps([normalized_user_id, persona_id, session_id, scope, session, key])
+            record_id = _CUTOVER_RECORD_PREFIX + hashlib.sha256(identity.encode()).hexdigest()[:32]
+    except Exception:
+        logger.debug("persona turn persistence skipped")
+        return PersonaTurnWriteResult(key)
 
-        if write_mode in {"legacy_only", "dual_write"}:
+    legacy_ok = chacha_ok = None
+    if mode in {"legacy_only", "dual_write"}:
+        try:
             legacy_ok = _write_legacy_persona_turn(
-                user_id=user_id,
-                normalized_user_id=normalized_user_id,
-                session_id=session_id,
-                persona_id=persona_id,
-                role=role,
-                content=content,
-                turn_type=turn_type,
-                metadata=metadata,
-                store_as_memory=bool(store_as_memory),
+                db=legacy_db, user_id=normalized_user_id, payload=payload, summary=summary, record_id=record_id
             )
-        if write_mode in {"chacha_only", "dual_write"}:
+        except Exception:
+            legacy_ok = False
+            logger.debug("persona legacy memory write skipped")
+    if mode in {"chacha_only", "dual_write"}:
+        try:
             chacha_ok = _write_chacha_persona_turn(
                 user_id=user_id,
                 normalized_user_id=normalized_user_id,
-                session_id=session_id,
-                persona_id=persona_id,
-                role=role,
-                content=content,
-                turn_type=turn_type,
-                metadata=metadata,
-                store_as_memory=bool(store_as_memory),
-                scope_snapshot_id=namespace_scope_snapshot_id,
-                namespace_session_id=namespace_session_id,
+                payload=payload,
+                summary=summary,
+                record_id=record_id,
             )
-
-        if write_mode == "dual_write":
-            return legacy_ok or chacha_ok
-        if write_mode == "chacha_only":
-            return chacha_ok
-        return legacy_ok
-    except Exception:
-        logger.debug("persona turn persistence skipped")
-        return False
+        except Exception:
+            chacha_ok = False
+            logger.debug("persona chacha memory write skipped")
+    result = PersonaTurnWriteResult(key, legacy_ok, chacha_ok)
+    if mode == "dual_write" and not result.persisted:
+        logger.bind(
+            record_id=record_id, legacy_ok=legacy_ok, chacha_ok=chacha_ok, generated_turn_id=None if turn_id else key
+        ).warning("Persona memory dual write incomplete")
+    return result
 
 
 def persist_tool_outcome(
@@ -754,6 +733,7 @@ def persist_tool_outcome(
     store_as_memory: bool = True,
     runtime_mode: str | None = None,
     scope_snapshot_id: str | None = None,
+    turn_id: str | None = None,
 ) -> bool:
     safe_outcome = dict(outcome or {}) if isinstance(outcome, dict) else {"value": str(outcome)}
     serialized_summary = _summarize_tool_outcome_payload(safe_outcome)
@@ -764,6 +744,7 @@ def persist_tool_outcome(
         session_id=session_id,
         persona_id=persona_id,
         role="tool",
+        turn_id=turn_id,
         content=tool_summary,
         turn_type="tool_result",
         metadata={"tool_name": str(tool_name or ""), "step_idx": int(step_idx)},
@@ -771,6 +752,12 @@ def persist_tool_outcome(
         runtime_mode=runtime_mode,
         scope_snapshot_id=scope_snapshot_id,
     )
+
+
+def _cutover_payload(item: dict[str, Any]) -> dict[str, Any]:
+    """Missing provenance must never turn a scoped summary into a global one."""
+    metadata = json.loads(item.get("turn_metadata") or "{}")
+    return metadata.get("_persona_cutover") or {}
 
 
 def backfill_persona_memory_from_legacy(
@@ -848,6 +835,13 @@ def backfill_persona_memory_from_legacy(
                 "salience": 0.8 if bool(item.get("pinned")) else 0.4,
                 "archived": hidden,
             }
+            if legacy_memory_id.startswith(_CUTOVER_RECORD_PREFIX):
+                turn = _cutover_payload(item)
+                if turn.get("persona_id") != persona_id:
+                    skipped_semantic += 1
+                    continue
+                entry = _turn_entry(normalized_user_id, turn, legacy_memory_id, summary=content[:1024].rstrip())
+                entry["archived"] = hidden
             if _insert_backfill_entry(chacha_db, entry):
                 inserted_semantic += 1
             else:
@@ -886,6 +880,12 @@ def backfill_persona_memory_from_legacy(
                     "salience": 0.0,
                     "archived": True,
                 }
+                if legacy_event_id.startswith(_CUTOVER_RECORD_PREFIX):
+                    turn = _cutover_payload(event)
+                    if turn.get("persona_id") != persona_id:
+                        skipped_usage_events += 1
+                        continue
+                    entry = _turn_entry(normalized_user_id, turn, legacy_event_id)
                 if _insert_backfill_entry(chacha_db, entry):
                     inserted_usage_events += 1
                 else:
