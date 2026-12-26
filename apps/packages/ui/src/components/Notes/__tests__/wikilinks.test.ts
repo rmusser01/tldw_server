@@ -5,6 +5,7 @@ import {
   buildWikilinkIndex,
   buildWikilinkNoteHref,
   collectWikilinkTargets,
+  noteRowWikilink,
   getActiveWikilinkQuery,
   insertWikilinkAtCursor,
   parseWikilinkHref,
@@ -33,6 +34,14 @@ describe("notes wikilink utilities", () => {
     expect(tokens).toHaveLength(1)
     expect(tokens[0].noteId).toBe(TARGET_ID)
     expect(tokens[0].raw).toBe(`[[id:${TARGET_ID.toUpperCase()}]]`)
+  })
+
+  it("copies a stable ID or a complete legacy title without changing its target", () => {
+    expect(noteRowWikilink(TARGET_ID.toUpperCase(), "Shared")).toBe(`[[id:${TARGET_ID}]]`)
+    expect(noteRowWikilink("legacy", " [Draft] Plan ")).toBe("[[[Draft] Plan]]")
+    for (const title of ["", "   ", "one]] and [[two", "nested [[link", "id:" + TARGET_ID, "id:bad"]) {
+      expect(noteRowWikilink("legacy", title)).toBeNull()
+    }
   })
 
   it("ignores malformed id links instead of treating them as titles", () => {

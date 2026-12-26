@@ -6875,8 +6875,17 @@
   "notesSearch_closeMobileSidebar": {
     "message": "Close notes list"
   },
+  "notesSearch_copyNoteLink": {
+    "message": "Copy note link for {{title}}"
+  },
+  "notesSearch_noteLinkCopied": {
+    "message": "Note link copied"
+  },
+  "notesSearch_noteLinkCopyFailed": {
+    "message": "Could not copy the note link."
+  },
   "notesSearch_listRowKeyboardHint": {
-    "message": "Press Enter to open. Use the arrow keys to move between notes, X to select, P to pin, and C to open the chat a note came from."
+    "message": "Press Enter to open. Use the arrow keys to move between notes, X to select, P to pin, L to copy a note link, and C to open the chat a note came from."
   },
   "notesSearch_tagFilterNoMatch": {
     "message": "No tag named \"{{query}}\""

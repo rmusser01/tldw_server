@@ -156,6 +156,15 @@ export const tokenizeWikilinks = (content: string): WikilinkToken[] => {
   return tokens
 }
 
+/** Prefer rename-safe links. Legacy titles must parse as one complete title link. */
+export const noteRowWikilink = (id: string, title?: string | null): string | null => {
+  const canonical = canonicalWikilinkNoteId(id)
+  if (canonical) return `[[${ID_PREFIX}${canonical}]]`
+  const link = `[[${collapseWikilinkTitle(title ?? "")}]]`
+  const [token] = tokenizeWikilinks(link)
+  return token?.raw === link && !token.noteId ? link : null
+}
+
 /**
  * Resolve a title against locally known notes. This is only a fallback for
  * the server's answer: an exact title match wins, then the lowest id.

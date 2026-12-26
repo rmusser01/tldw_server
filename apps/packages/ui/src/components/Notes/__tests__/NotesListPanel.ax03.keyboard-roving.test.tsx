@@ -40,7 +40,7 @@ const renderPanel = (overrides: PanelOverrides = {}) => {
     isFetching: false,
     demoEnabled: false,
     capsLoading: false,
-    capabilities: { hasNotes: true } as any,
+    capabilities: { hasNotes: true } as PanelOverrides["capabilities"],
     notes: makeNotes(3),
     total: 3,
     page: 1,
@@ -133,6 +133,45 @@ describe("NotesListPanel AX-03 keyboard access", () => {
     const notCancelled = fireEvent.keyUp(rowButton(1), { key: " " })
     expect(notCancelled).toBe(false)
     expect(onToggleBulkSelection).toHaveBeenCalledTimes(1)
+  })
+
+  it("copies the target row by click or L and reports refused writes without opening it", async () => {
+    const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("denied"))
+    const previous = Object.getOwnPropertyDescriptor(navigator, "clipboard")
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } })
+    try {
+      const { props } = renderPanel()
+      const copy = screen.getByRole("button", { name: "Copy note link for Note 2 title" })
+      expect(copy).toHaveAttribute("tabindex", "-1")
+      fireEvent.click(copy)
+      expect(await screen.findByText("Note link copied")).toBeInTheDocument()
+      expect(writeText).toHaveBeenCalledWith("[[Note 2 title]]")
+      const row = rowButton(1)
+      row.focus()
+      fireEvent.keyDown(row, { key: "l", ctrlKey: true })
+      fireEvent.keyDown(row, { key: "l" })
+      expect(await screen.findByText("Could not copy the note link.")).toBeInTheDocument()
+      expect(writeText).toHaveBeenCalledTimes(2)
+      expect(writeText).toHaveBeenLastCalledWith("[[Note 1 title]]")
+      expect(row).toHaveFocus()
+      expect(props.onSelectNote).not.toHaveBeenCalled()
+      expect(props.onToggleBulkSelection).not.toHaveBeenCalled()
+    } finally {
+      if (previous) Object.defineProperty(navigator, "clipboard", previous)
+      else Reflect.deleteProperty(navigator, "clipboard")
+    }
+  })
+
+  it("offers neither a button nor a shortcut for an unsafe legacy title", () => {
+    const notes = [{ ...makeNotes(1)[0], title: "one]] and [[two" }]
+    renderPanel({ notes, total: 1 })
+    expect(screen.queryByRole("button", { name: /Copy note link/ })).toBeNull()
+    expect(screen.getByTestId("notes-open-button-n1")).not.toHaveAttribute("aria-keyshortcuts")
+  })
+
+  it("omits copy actions in Trash", () => {
+    renderPanel({ listMode: "trash" })
+    expect(screen.queryByRole("button", { name: /Copy note link/ })).toBeNull()
   })
 
   it("opens through the keyboard handler on Enter so the editor can take focus", () => {
