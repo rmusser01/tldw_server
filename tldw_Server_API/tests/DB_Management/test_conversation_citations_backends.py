@@ -156,3 +156,43 @@ def test_citations_respect_backend_conversation_ownership(citation_db):
     docs = citation_db.get_conversation_citations(conversation)
     # SQLite stores each owner separately. Its client ID can name another device.
     assert [doc["id"] for doc in docs] == (["other-doc"] if citation_db.backend_type == BackendType.SQLITE else [])
+
+
+def test_citations_ignore_string_valued_documents_heal_dropped_table_and_close_cursor(citation_db, monkeypatch):
+    conversation = citation_db.add_conversation({"title": "EdgeCases"})
+    _messages(citation_db, conversation, ["str-json", "str-plain", "valid"])
+    citation_db.set_message_rag_context("str-json", {"retrieved_documents": '[{"id": "phantom"}]'})
+    citation_db.set_message_rag_context("str-plain", {"retrieved_documents": "not-json"})
+    citation_db.set_message_rag_context("valid", {"retrieved_documents": [{"id": "real-doc"}]})
+
+    closed = []
+    real_exec = citation_db.execute_query
+
+    class TrackingCursor:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def fetchmany(self, size):
+            return self._inner.fetchmany(size)
+
+        def close(self):
+            closed.append(True)
+            close_fn = getattr(self._inner, "close", None)
+            if callable(close_fn):
+                close_fn()
+
+    def wrapped_exec(query, *args, **kwargs):
+        cur = real_exec(query, *args, **kwargs)
+        if "message_metadata" in query.lower() and query.lstrip().lower().startswith("select"):
+            return TrackingCursor(cur)
+        return cur
+
+    monkeypatch.setattr(citation_db, "execute_query", wrapped_exec)
+    docs = citation_db.get_conversation_citations(conversation)
+    assert [doc["id"] for doc in docs] == ["real-doc"]
+    assert closed == [True]
+
+    # Dropping message_metadata post-init must heal transparently across backends
+    with citation_db.transaction():
+        citation_db.execute_query("DROP TABLE message_metadata")
+    assert citation_db.get_conversation_citations(conversation) == []

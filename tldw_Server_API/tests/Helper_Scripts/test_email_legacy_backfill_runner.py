@@ -287,3 +287,37 @@ def test_real_tenant_on_same_media_is_never_reassigned_or_duplicated(tmp_path, r
         assert db.execute_query("SELECT COUNT(*) FROM email_messages").fetchone()[0] == 1
     finally:
         db.close_connection()
+
+
+def test_repair_includes_soft_deleted_legacy_worker_emails(tmp_path, run_cli):
+    path = tmp_path / "mail.db"
+    db = MediaDatabase(client_id="legacy_backfill_worker", db_path=str(path))
+    try:
+        media_id = _seed(db, "trashed", 42)
+        assert db.run_email_legacy_backfill_worker(tenant_id="legacy_backfill_worker")["ingested"] == 1
+        with db.transaction() as conn:
+            conn.execute("UPDATE Media SET deleted = 1, version = version + 1 WHERE id = ?", (media_id,))
+        result = run_cli(path)
+        assert result["tenant_id"] == "user:42"
+        assert result["repaired"] == 1
+        row = db.execute_query("SELECT tenant_id FROM email_messages WHERE media_id = ?", (media_id,)).fetchone()
+        assert row is not None and row["tenant_id"] == "user:42"
+    finally:
+        db.close_connection()
+
+
+def test_resolve_legacy_email_target_canonicalizes_relative_path(tmp_path, monkeypatch):
+    from pathlib import Path
+    from tldw_Server_API.app.core.DB_Management.media_db.email_legacy_backfill import (
+        resolve_legacy_email_target,
+    )
+
+    path = tmp_path / "relative_mail.db"
+    db = MediaDatabase(client_id="legacy_backfill_worker", db_path=str(path))
+    try:
+        _seed(db, "rel", 42)
+    finally:
+        db.close_connection()
+    monkeypatch.chdir(tmp_path)
+    target = resolve_legacy_email_target(Path("relative_mail.db"), None)
+    assert target.tenant_id == "user:42"

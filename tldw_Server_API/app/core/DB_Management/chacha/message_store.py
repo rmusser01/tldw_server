@@ -3953,6 +3953,21 @@ class MessageStore:
         self._ctx.db.ensure_message_metadata_table(force=True)
         return True
 
+    def _heal_message_metadata_table_if_absent(self) -> bool:
+        """Recreate message_metadata when a redacted query failure finds the table absent."""
+        backend = getattr(self._ctx.db, "backend", None)
+        table_exists = getattr(backend, "table_exists", None)
+        if not callable(table_exists):
+            return False
+        try:
+            exists = bool(table_exists("message_metadata"))
+        except _CHACHA_NONCRITICAL_EXCEPTIONS:
+            return False
+        if exists:
+            return False
+        self._ctx.db.ensure_message_metadata_table(force=True)
+        return True
+
     def _message_metadata_from_row(self, row: Any) -> dict[str, Any]:
         """Decode the same three metadata columns on both backends."""
         return {
@@ -4201,12 +4216,20 @@ class MessageStore:
         if self._ctx.backend_type == BackendType.POSTGRESQL:
             query = """
                 SELECT m.id, m.timestamp,
-                       CAST(CAST(mm.extra_json AS JSON) -> 'rag_context' -> 'retrieved_documents' AS TEXT) AS documents
+                       CASE
+                           WHEN json_typeof(CAST(mm.extra_json AS JSON) -> 'rag_context' -> 'retrieved_documents') = 'array'
+                           THEN CAST(CAST(mm.extra_json AS JSON) -> 'rag_context' -> 'retrieved_documents' AS TEXT)
+                           ELSE NULL
+                       END AS documents
             """
         else:
             query = """
                 SELECT m.id, m.timestamp,
-                       json_extract(mm.extra_json, '$.rag_context.retrieved_documents') AS documents
+                       CASE
+                           WHEN json_type(mm.extra_json, '$.rag_context.retrieved_documents') = 'array'
+                           THEN json_extract(mm.extra_json, '$.rag_context.retrieved_documents')
+                           ELSE NULL
+                       END AS documents
             """
         query += """
             FROM messages m
@@ -4220,29 +4243,50 @@ class MessageStore:
         citations: dict[Any, dict[str, Any]] = {}
         try:
             self._ctx.db.ensure_message_metadata_table()
-            cursor = self._ctx.execute_query(
-                query, (conversation_id, *owner_params), read_only=True, log_params=False, log_errors=False
-            )
-            while rows := cursor.fetchmany(256):
-                for row in rows:
-                    documents = self._metadata_json_value(self._row_value(row, "documents", 2))
-                    if not isinstance(documents, list):
+            cursor = None
+            for attempt in range(2):
+                try:
+                    cursor = self._ctx.execute_query(
+                        query, (conversation_id, *owner_params), read_only=True, log_params=False, log_errors=False
+                    )
+                    break
+                except _CHACHA_NONCRITICAL_EXCEPTIONS as fetch_exc:
+                    if attempt == 0 and (
+                        self._heal_message_metadata_table_if_missing(fetch_exc)
+                        or self._heal_message_metadata_table_if_absent()
+                    ):
                         continue
-                    message_id = self._row_value(row, "id")
-                    for doc in documents:
-                        if not isinstance(doc, dict):
+                    raise
+            if cursor is None:
+                return []
+            try:
+                while rows := cursor.fetchmany(256):
+                    for row in rows:
+                        documents = self._metadata_json_value(self._row_value(row, "documents", 2))
+                        if not isinstance(documents, list):
                             continue
-                        # Unidentified documents are independent, even alongside a real "anon_0" ID.
-                        key = doc.get("id") or doc.get("chunk_id") or object()
-                        if key not in citations:
-                            citations[key] = {
-                                **doc,
-                                "message_ids": [message_id],
-                                "first_cited_at": self._row_value(row, "timestamp", 1),
-                            }
-                        elif citations[key]["message_ids"][-1] != message_id:
-                            # Every message contributes exactly one row, so repeats are contiguous.
-                            citations[key]["message_ids"].append(message_id)
+                        message_id = self._row_value(row, "id")
+                        for doc in documents:
+                            if not isinstance(doc, dict):
+                                continue
+                            # Unidentified documents are independent, even alongside a real "anon_0" ID.
+                            key = doc.get("id") or doc.get("chunk_id") or object()
+                            if key not in citations:
+                                citations[key] = {
+                                    **doc,
+                                    "message_ids": [message_id],
+                                    "first_cited_at": self._row_value(row, "timestamp", 1),
+                                }
+                            elif citations[key]["message_ids"][-1] != message_id:
+                                # Every message contributes exactly one row, so repeats are contiguous.
+                                citations[key]["message_ids"].append(message_id)
+            finally:
+                close_cursor = getattr(cursor, "close", None)
+                if callable(close_cursor):
+                    try:
+                        close_cursor()
+                    except _CHACHA_NONCRITICAL_EXCEPTIONS as close_exc:
+                        logger.debug("Cursor cleanup failed while reading citations: {}", type(close_exc).__name__)
         except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
             raise CharactersRAGDBError("Conversation citations could not be read completely.") from exc
         return list(citations.values())
