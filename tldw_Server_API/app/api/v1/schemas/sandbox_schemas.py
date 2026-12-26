@@ -273,6 +273,8 @@ class RunResources(BaseModel):
 
 
 class RunFile(BaseModel):
+    # Limits are checked in core.Sandbox.inline_files: a pydantic max_length would echo the
+    # oversized input back in a second 422 format.
     path: str
     content_b64: str
 
@@ -288,7 +290,9 @@ class SandboxRunCreateRequest(BaseModel):
     timeout_sec: int | None = Field(default=300, ge=1, le=3600)
     resources: RunResources | None = None
     network_policy: Literal["deny_all", "allowlist"] | None = Field(default=None)
-    files: list[RunFile] | None = Field(default=None, description="Inline small files to write before run")
+    files: list[RunFile] | None = Field(
+        default=None, description="Up to 32 inline files, 1 MiB each and 4 MiB total"
+    )
     capture_patterns: list[str] | None = Field(default=None, description="Glob patterns for artifact capture")
     # Spec 1.1: interactive stdin over WS (backward compatible; ignored when runtime does not support it)
     interactive: bool | None = Field(default=None, description="Enable interactive mode with stdin over WS (spec 1.1)")
