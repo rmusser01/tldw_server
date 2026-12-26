@@ -1313,6 +1313,7 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "tldw_Server_API/tests/Media/test_auto_chunking_process_endpoints.py",
             "tldw_Server_API/tests/Media/test_cache_index.py",
             "tldw_Server_API/tests/Media/test_capture_version_deletion_current_material.py",
+            "tldw_Server_API/tests/Media/test_code_processing_workers.py",
             "tldw_Server_API/tests/Media/test_ebook_summary_service_prompt.py",
             "tldw_Server_API/tests/Media/test_email_summary_service_prompt.py",
             "tldw_Server_API/tests/Media/test_ingest_web_content_endpoint_sanitization.py",
@@ -1368,6 +1369,7 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_persistence_*.py",
         }
         assert shard_path_sets["media-ingestion-new-unit-processing"] == {
+            "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_code_chunk_limits.py",
             "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_plaintext_*.py",
             "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_playlist_*.py",
             "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_process_batch_media_*.py",
