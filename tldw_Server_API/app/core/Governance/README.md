@@ -57,7 +57,7 @@ Governance resolves policy rules and records policy gaps for ACP and MCP executi
 ### Security And Operations
 
 - Enforce rollout mode can block a denied action; shadow mode records the decision without making every trace a runtime block.
-- Empty rule sets should be handled by service fallback or gap creation before calling `resolve_effective_action`.
+- An empty successful match allows the request. An unavailable reader invokes the configured fallback. Neither calls `resolve_effective_action`.
 - Audit traces should describe decisions and scope without embedding sensitive request bodies.
 
 ### Extension Checklist

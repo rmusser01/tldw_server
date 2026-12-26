@@ -517,9 +517,47 @@ describe("SourceFormModal test-source preflight", () => {
 
     const modal = screen.getByTestId("source-form-modal")
     expect(modal).toHaveAttribute("data-width", "100vw")
-    expect(modal.getAttribute("data-body-max-height")).toContain("calc(100vh")
+    expect(modal.getAttribute("data-body-max-height")).toContain("calc(100dvh")
     expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Create" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Test Feed" })).toBeInTheDocument()
+  })
+
+  it("maps FastAPI 422 array detail errors onto specific form fields and hides skip_article_fetch for websites", async () => {
+    const error = Object.assign(new Error("Validation failed"), {
+      status: 422,
+      details: {
+        detail: [
+          { loc: ["body", "name"], msg: "Name already exists" },
+          { loc: ["body", "url"], msg: "Unsupported scheme" }
+        ]
+      }
+    })
+    render(
+      <SourceFormModal
+        open
+        onClose={vi.fn()}
+        onSubmit={vi.fn().mockRejectedValue(error)}
+        initialValues={{
+          name: "Company Blog",
+          url: "https://example.com/blog",
+          source_type: "site",
+          tags: []
+        }}
+        existingTags={[]}
+      />
+    )
+
+    expect(screen.queryByTestId("source-form-skip-article-fetch")).not.toBeInTheDocument()
+    expect(screen.getByTestId("source-form-advanced-rules")).toHaveAttribute("open")
+
+    fireEvent.click(screen.getByRole("button", { name: "Create" }))
+
+    await waitFor(() => {
+      expect(formApi.setFields).toHaveBeenCalledWith([
+        { name: "name", errors: ["Name already exists"] },
+        { name: "url", errors: ["Unsupported scheme"] }
+      ])
+    })
   })
 })

@@ -18,6 +18,20 @@ Resolution order:
 
 Invalid values fall back to `off`.
 
+## Rule storage and fallback
+
+The MCP tool preflight, governance module and ACP coordinator read the same SQLite rules from `MCP_GOVERNANCE_DB_PATH` (default `Databases/governance.db`). An explicit governance module `sqlite_path` or `db_path` still takes precedence for that module. Rule windows include the effective time and exclude the expiration time. SQLite timestamps and ISO 8601 timestamps with UTC offsets are compared by instant.
+
+A successful lookup with no matching active rule returns `allow`. A missing reader or a storage failure sets `fallback_reason` to `backend_unavailable`. The shared setting `MCP_GOVERNANCE_FALLBACK_MODE` controls the resulting action.
+
+| Mode | Action |
+| --- | --- |
+| `warn_only` (default) | `warn` |
+| `fail_open` | `allow` |
+| `fail_closed` | `deny` |
+
+Off mode skips the preflight. Shadow mode records the decision and enforcement applies it. The explicit validation tool retains its per-call fallback override. A failed initialization is retried on the next call. Gap writes still require a working store.
+
 ## MCP Wire Compatibility
 
 Compatibility contract:

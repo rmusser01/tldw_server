@@ -6,12 +6,14 @@ from collections.abc import Iterable
 from pathlib import Path
 
 
-def atomic_write(path: Path, data: str, encoding: str = "utf-8", *, mode: int | None = None) -> None:
+def atomic_write(
+    path: Path, data: str, encoding: str = "utf-8", *, mode: int | None = None, newline: str | None = None
+) -> None:
     """Write file atomically by using a temp file and replace."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=path.name + ".", dir=str(path.parent))
     try:
-        with os.fdopen(fd, "w", encoding=encoding) as f:
+        with os.fdopen(fd, "w", encoding=encoding, newline=newline) as f:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())

@@ -787,6 +787,11 @@ pre-commit and non-activating: they do not create preview rows, enqueue Jobs,
 commit imports, activate packs, change renderer support, or expose raw provider
 payloads in diagnostics.
 
+The normalizer checks provider diagnostic status, codes and messages against
+the metadata policy before shortening text for display. Unsafe text adds the
+`unsafe_provider_metadata` blocker and prevents archive handoff. Safe codes
+retain their original order, with the first message kept for each code.
+
 Provider provenance is metadata only. It must not override user ownership,
 persona scope, activation state, or personal-library source references. The
 server must sanitize provenance before storage and reject secrets, API keys,

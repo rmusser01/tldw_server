@@ -136,7 +136,8 @@ class SharedWorkspaceRepo:
                          created_by, created_at, updated_at)
                     SELECT resource_id, owner_user_id, 'token', id, access_level, allow_clone, owner_user_id, ?, ?
                     FROM share_tokens WHERE id = ?
-                    ON CONFLICT(workspace_id, owner_user_id, share_scope_type, share_scope_id) DO NOTHING
+                    ON CONFLICT(workspace_id, owner_user_id, share_scope_type, share_scope_id)
+                    WHERE revoked_at IS NULL OR share_scope_type = 'token' DO NOTHING
                     """,
                     (created_at, created_at, token_id),
                 )
@@ -183,45 +184,44 @@ class SharedWorkspaceRepo:
         return self._row_to_dict(row) if row else None
 
     async def ensure_tables(self) -> None:
+        """Check only this backend's sharing objects and their runtime contract."""
+        if not self._is_postgres_backend():
+            from tldw_Server_API.app.core.AuthNZ.share_library_schema import (
+                SHARING_CATALOG_SQL,
+                validate_sqlite_sharing_schema,
+            )
+
+            rows = await self.db_pool.fetchall(SHARING_CATALOG_SQL, ())
+            validate_sqlite_sharing_schema({row["name"]: row["sql"] for row in rows})
+            return
+
+        from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import sharing_schema_issues_pg
+
         required = {"shared_workspaces", "share_tokens", "share_token_recipients", "share_audit_log", "sharing_config"}
-        if self._is_postgres_backend():
-            catalog_query = """
-                SELECT table_name AS name
-                FROM information_schema.tables
-                WHERE table_schema = current_schema()
-                  AND table_name IN (
-                      'shared_workspaces', 'share_tokens', 'share_token_recipients',
-                      'share_audit_log', 'sharing_config'
-                  )
-            """
-        else:
-            catalog_query = "SELECT name FROM sqlite_master WHERE type='table'"
         rows = await self.db_pool.fetchall(
-            catalog_query,
+            """
+            SELECT table_name AS name
+            FROM information_schema.tables
+            WHERE table_schema = current_schema()
+              AND table_name IN (
+                  'shared_workspaces', 'share_tokens', 'share_token_recipients',
+                  'share_audit_log', 'sharing_config'
+              )
+            """,
             (),
         )
-        existing = {
-            str(name)
-            for row in rows
-            if (name := self._row_to_dict(row).get("name")) and str(name) in required
-        }
-        missing = required - existing
+        missing = required - {row["name"] for row in rows}
         if missing:
             raise RuntimeError(
                 "Sharing tables are missing. Run AuthNZ migrations. "
                 f"Missing: {sorted(missing)}"
             )
-        if self._is_postgres_backend():
-            from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import (
-                sharing_schema_issues_pg,
+        issues = await sharing_schema_issues_pg(self.db_pool)
+        if issues:
+            raise RuntimeError(
+                "Sharing schema contract mismatch. Run AuthNZ migrations. "
+                f"Issues: {issues}"
             )
-
-            issues = await sharing_schema_issues_pg(self.db_pool)
-            if issues:
-                raise RuntimeError(
-                    "Sharing schema contract mismatch. Run AuthNZ migrations. "
-                    f"Issues: {issues}"
-                )
 
     _row_to_dict = staticmethod(row_dict)
 
@@ -267,31 +267,24 @@ class SharedWorkspaceRepo:
         ts = self._ts()
         clone_val = self._bool(allow_clone)
 
-        await self.db_pool.execute(
-            """
-            INSERT INTO shared_workspaces (
-                workspace_id, owner_user_id, share_scope_type, share_scope_id,
-                access_level, allow_clone, created_by, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                workspace_id, owner_user_id, scope_type, share_scope_id,
-                level, clone_val, created_by, ts, ts,
-            ),
-        )
-        row = await self.db_pool.fetchone(
-            """
-            SELECT id FROM shared_workspaces
-            WHERE workspace_id = ? AND owner_user_id = ?
-              AND share_scope_type = ? AND share_scope_id = ?
-            ORDER BY id DESC LIMIT 1
-            """,
-            (workspace_id, owner_user_id, scope_type, share_scope_id),
-        )
-        if not row:
-            return {}
-        created = await self.get_share(int(row["id"]))
-        return created or {}
+        # A separate lookup by scope could return a replacement grant after a concurrent revoke.
+        async with self.db_pool.acquire_statement_autocommit() as conn:
+            row = await fetch_one(
+                conn,
+                self._is_postgres_backend(),
+                """
+                INSERT INTO shared_workspaces (
+                    workspace_id, owner_user_id, share_scope_type, share_scope_id,
+                    access_level, allow_clone, created_by, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                RETURNING id, workspace_id, owner_user_id, share_scope_type, share_scope_id,
+                          access_level, allow_clone, created_by, created_at, updated_at, revoked_at
+                """,
+                (workspace_id, owner_user_id, scope_type, share_scope_id, level, clone_val, created_by, ts, ts),
+                ("id", "workspace_id", "owner_user_id", "share_scope_type", "share_scope_id",
+                 "access_level", "allow_clone", "created_by", "created_at", "updated_at", "revoked_at"),
+            )
+        return self._normalize_share_row(row) or {}
 
     async def get_share(self, share_id: int) -> dict[str, Any] | None:
         row = await self.db_pool.fetchone(
@@ -799,7 +792,7 @@ class SharedWorkspaceRepo:
         updated_by: int | None = None,
     ) -> None:
         ts = self._ts()
-        if self._is_postgres_backend() and scope_id is None:
+        if scope_id is None:
             await self.db_pool.execute(
                 """
                 INSERT INTO sharing_config (
