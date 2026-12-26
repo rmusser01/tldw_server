@@ -6,15 +6,19 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, field, replace
+from sqlite3 import Error as SQLiteError
 from typing import TYPE_CHECKING, Any
 
+from loguru import logger
+
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.chacha.organization_sync_store import (
     NotesOrganizationSyncStore,
 )
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDBError,
     ConflictError,
-    InputError,
+    KeywordPublicationCommittedCleanupError,
 )
 from tldw_Server_API.app.core.Notes.organization_capture import (
     active_coordinator,
@@ -28,7 +32,9 @@ from tldw_Server_API.app.core.Sync.v2.notes_organization_coordinator import (
 from tldw_Server_API.app.core.Sync.v2.server_origin_batch import ServerOriginMutationStep
 
 if TYPE_CHECKING:
-    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+    from sqlite3 import Connection
+
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import BackendConnectionWrapper, CharactersRAGDB
 
 
 OPENWEBUI_COLLECTION_ROOT = "OpenWebUI"
@@ -107,6 +113,39 @@ def mirror_openwebui_folder_for_conversation(
             warnings=warnings,
         )
 
+    result = None
+    try:
+        with db._keyword_publication() as conn:
+            result = _mirror_local_openwebui_folder(
+                db,
+                conn=conn,
+                conversation_id=conversation_id,
+                full_path=full_path,
+                source_folder_id=source_folder_id,
+                metadata=metadata or {},
+                warnings=warnings,
+            )
+        return result
+    except KeywordPublicationCommittedCleanupError:
+        if result is None:
+            raise
+        logger.warning("Local OpenWebUI folder mirror committed but database checkout cleanup failed")
+        return result
+    except (SQLiteError, BackendDatabaseError):
+        raise CharactersRAGDBError("OpenWebUI folder mirror database write failed.") from None
+
+
+def _mirror_local_openwebui_folder(
+    db: CharactersRAGDB,
+    *,
+    conn: Connection | BackendConnectionWrapper,
+    conversation_id: str,
+    full_path: list[str],
+    source_folder_id: str | None,
+    metadata: dict[str, Any],
+    warnings: list[str],
+) -> OpenWebUIFolderMirrorResult:
+    """Publish the full local hierarchy and relationships on the admitted checkout."""
     collection_ids: list[int] = []
     created_collections = 0
     reused_collections = 0
@@ -118,7 +157,7 @@ def mirror_openwebui_folder_for_conversation(
             parent_id=parent_id,
             path_segments=full_path[: index + 1],
             source_folder_id=source_folder_id,
-            metadata=metadata or {},
+            metadata=metadata,
         )
         if disambiguated_name is not None:
             warnings.append(
@@ -139,8 +178,9 @@ def mirror_openwebui_folder_for_conversation(
             warnings=warnings,
         )
 
-    keyword_text = _keyword_text_for_path(collection_ids, full_path, source_folder_id, metadata or {})
-    keyword_id, _keyword_created = _get_or_create_keyword_id(db, keyword_text)
+    keyword_text = _keyword_text_for_path(collection_ids, full_path, source_folder_id, metadata)
+    keyword, = db.keyword_store.resolve_desired_keywords(conn, (keyword_text,))
+    keyword_id = int(keyword["id"])
     collection_keyword_linked = db.link_collection_to_keyword(final_collection_id, keyword_id)
     conversation_keyword_linked = db.link_conversation_to_keyword(conversation_id, keyword_id)
 
@@ -463,34 +503,10 @@ def _create_collection(
     name: str,
     parent_id: int | None,
 ) -> int:
-    try:
-        collection_id = db.add_keyword_collection(name, parent_id=parent_id)
-    except ConflictError:
-        existing = db.get_keyword_collection_by_name(name)
-        if existing is not None and _same_parent(existing.get("parent_id"), parent_id):
-            return int(existing["id"])
-        raise
+    collection_id = db.add_keyword_collection(name, parent_id=parent_id)
     if collection_id is None:
         raise CharactersRAGDBError(f"Keyword collection '{name}' could not be created.")
     return int(collection_id)
-
-
-def _get_or_create_keyword_id(db: CharactersRAGDB, keyword_text: str) -> tuple[int, bool]:
-    existing = db.get_keyword_by_text(keyword_text)
-    if existing is not None:
-        return int(existing["id"]), False
-    try:
-        keyword_id = db.add_keyword(keyword_text)
-    except ConflictError:
-        existing = db.get_keyword_by_text(keyword_text)
-        if existing is not None:
-            return int(existing["id"]), False
-        raise
-    except InputError:
-        raise
-    if keyword_id is None:
-        raise CharactersRAGDBError(f"Keyword '{keyword_text}' could not be created.")
-    return int(keyword_id), True
 
 
 def _keyword_text_for_path(

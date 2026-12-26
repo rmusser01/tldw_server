@@ -1,4 +1,6 @@
 import base64
+import json
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any, Dict, List
 
@@ -12,6 +14,12 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import ConflictError
 
 
 class FakeFlashcardsDB:
+    def transaction(self):
+        return nullcontext()
+
+    def _keyword_publication(self):
+        return nullcontext()
+
     flashcard_store = property(lambda self: self)  # the fake defines the flashcard methods itself
     def __init__(self) -> None:
         self._deck_id = 0
@@ -185,6 +193,7 @@ class FakeFlashcardsDB:
         if not card:
             return False
         card["tags"] = tags
+        card["tags_json"] = json.dumps(tags)
         return True
 
     def get_keywords_for_flashcard(self, card_uuid: str):

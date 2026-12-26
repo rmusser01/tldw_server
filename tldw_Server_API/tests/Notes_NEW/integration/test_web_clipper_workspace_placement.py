@@ -7,7 +7,7 @@ from threading import Barrier, Event
 import pytest
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, InputError
 from tldw_Server_API.app.core.WebClipper.schemas import WebClipperSaveRequest
 from tldw_Server_API.app.core.WebClipper.service import WebClipperService
 
@@ -56,10 +56,13 @@ def test_placement_failure_rolls_back_workspace_note(db, existing):
                 "BEGIN SELECT RAISE(ABORT, 'injected placement write failure'); END"
             )
 
-    # The service deliberately absorbs placement failure. Even a caller that
-    # commits its enclosing transaction must never commit half the projection.
-    with db.transaction():
-        result = service.save_clip(_request("Changed"))
+    # An enclosing ordinary transaction is refused before anything is written.
+    with db.transaction(), pytest.raises(InputError, match="Keyword publication requires a fresh"):
+        service.save_clip(_request("Changed"))
+    assert store.list_workspace_notes("desk") == before
+
+    # The service deliberately absorbs placement failure, but must never commit half the projection.
+    result = service.save_clip(_request("Changed"))
 
     assert result.status == "partially_saved"
     assert store.list_workspace_notes("desk") == before
@@ -161,4 +164,4 @@ def test_delayed_first_save_projects_the_current_note_revision(db, monkeypatch, 
     assert note["title"] == newer_request.note.title
     assert newer_request.content.visible_body in note["content"]
     assert json.loads(note["keywords_json"]) == ["newer"]
-    assert db.get_note_clipper_document_by_clip_id("my-clip")["source_note_version"] == newer.note.version
+    assert db.note_clipper_store.get_note_clipper_document_by_clip_id("my-clip")["source_note_version"] == newer.note.version

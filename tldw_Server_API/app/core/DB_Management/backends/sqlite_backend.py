@@ -7,19 +7,23 @@ existing codebase while enabling multi-backend support.
 """
 
 import hashlib
+import operator
 import re
 import sqlite3
 import threading
 import time
 import urllib.parse as _url
 import weakref
-from collections.abc import Generator, Sequence
+from collections.abc import Generator, Iterable, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Optional, Union
+from types import GetSetDescriptorType
+from typing import Any, Optional, Union, cast
 
 from loguru import logger as _loguru_logger
+from sqlglot.dialects import Dialect
+from sqlglot.errors import TokenError
 
 from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import exception_type_for_log
 from tldw_Server_API.app.core.Utils.backoff import is_sqlite_locked_error
@@ -40,12 +44,16 @@ from .base import (
     UniqueConstraintError,
 )
 from .fts_translator import FTSQueryTranslator
+from .publication_control import PublicationControl, PublicationControlError, guard_publication_lifecycle
 
 logger = _loguru_logger
 
 _NUMERIC_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _QUOTED_IDENTIFIER_RE = re.compile(r'^"[^"]+"$')
+_SQLITE_FTS_CHECKPOINT_NAME = "tldw_fts_checkpoint"
+_SQLITE_WRITE_ACTIONS = frozenset({sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE})
+_SQLITE_FTS_SHADOW_ACTIONS = _SQLITE_WRITE_ACTIONS | {sqlite3.SQLITE_READ}
 
 
 def _classify_sqlite_path(db_path: str) -> tuple[bool, bool]:
@@ -88,6 +96,451 @@ def _sqlite_allows_creation(db_path: str) -> bool:
     return mode not in {"rw", "ro"}
 
 
+class _PublicationSQLiteCursor(sqlite3.Cursor):
+    """Retained cursors consult their connection's live generation fence."""
+
+    connection: "_PublicationSQLiteConnection"
+
+    def execute(self, *args, **kwargs):
+        """Dispatch with current-command refusal attribution."""
+        with self.connection._publication_dispatch():
+            return self._publication_execute(*args, **kwargs)
+
+    def _publication_execute(self, *args: Any, **kwargs: Any) -> sqlite3.Cursor:
+        """Native delegate also used by a connection's single dispatch."""
+        args, returning = self.connection._publication_bindings(args, kwargs)
+        cursor = sqlite3.Cursor.execute(self, *args, **kwargs)
+        if returning and cursor.description is not None:
+            control = self.connection._publication_control
+            if control is not None:
+                # RETURNING executes the write before yielding rows, but reports counts later.
+                control.confirm_sqlite_fts_writes(True)
+        return cursor
+
+    def executemany(self, *args, **kwargs):
+        """Preserve native batches while fencing structured control actions."""
+        with self.connection._publication_dispatch():
+            return self._publication_executemany(*args, **kwargs)
+
+    def _publication_executemany(self, *args: Any, **kwargs: Any) -> sqlite3.Cursor:
+        """Snapshot the entire finite batch before its first native row."""
+        args, _ = self.connection._publication_bindings(args, kwargs, many=True)
+        return sqlite3.Cursor.executemany(self, *args, **kwargs)
+
+    def executescript(self, *args, **kwargs):
+        """Refuse before SQLite's implicit commit or first script effect."""
+        self.connection._check_publication_control("script")
+        return super().executescript(*args, **kwargs)
+
+    def fetchone(self, *args, **kwargs):
+        """Validate the live generation around native row stepping."""
+        with self.connection._publication_dispatch():
+            return super().fetchone(*args, **kwargs)
+
+    def fetchmany(self, *args, **kwargs):
+        """Preserve native size/default semantics while guarding row stepping."""
+        with self.connection._publication_dispatch():
+            return super().fetchmany(*args, **kwargs)
+
+    def fetchall(self, *args, **kwargs):
+        """Validate the live generation around native result exhaustion."""
+        with self.connection._publication_dispatch():
+            return super().fetchall(*args, **kwargs)
+
+    def close(self, *args, **kwargs):
+        """Fence native reset/finalization, not merely statement execution."""
+        with self.connection._publication_dispatch():
+            return super().close(*args, **kwargs)
+
+    def __iter__(self):
+        """An iterator request consults the same live record as stepping."""
+        with self.connection._publication_dispatch():
+            return super().__iter__()
+
+    def __next__(self):
+        """Retained iterators cannot step an invalidated generation."""
+        with self.connection._publication_dispatch():
+            if self.connection._publication_control is None:
+                return super().__next__()
+            factory = self.row_factory
+
+            def box(cursor, values):
+                cursor.row_factory = factory
+                return (values if factory is None else factory(cursor, values),)
+
+            self.row_factory = box
+            try:
+                row = super().fetchone()
+            finally:
+                if self.row_factory is box:
+                    self.row_factory = factory
+            if row is not None:
+                return row[0]
+        raise StopIteration
+
+
+class _PublicationSQLiteConnection(sqlite3.Connection):
+    """Factory-created SQLite connection with tracked authorizer provenance."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._publication_control: PublicationControl | None = None
+        self._publication_pool: SQLiteConnectionPool | None = None
+        self._publication_authorizer = None
+        self._publication_trace_callback: Any = None
+        self._publication_progress_handler: Any = None
+        self._publication_capable = True
+        self._refresh_publication_authorizer()
+
+    @contextmanager
+    def _publication_dispatch(self):
+        control = self._publication_control
+        if control is None:
+            yield
+            return
+        with control.dispatch_scope(self):
+            changes_before = self.total_changes
+            rows_changed = False
+            try:
+                yield
+            except BaseException as exc:
+                # Automatic rollback is not an authorizer control action. Record
+                # its loss even when the caller catches the original driver error.
+                if isinstance(exc, sqlite3.Error) and not self.in_transaction:
+                    control.native_outcome = "rolled_back"
+                control.validate_generation(self)
+                if isinstance(exc, sqlite3.Error) and control.control_violation:
+                    raise PublicationControlError() from None
+                raise
+            else:
+                if not control.validate_generation(self) or control.control_violation:
+                    raise PublicationControlError() from None
+                rows_changed = self.total_changes > changes_before
+            finally:
+                control.confirm_sqlite_fts_writes(rows_changed)
+
+    def _check_publication_control(self, operation):
+        control = self._publication_control
+        if control is not None and not control.allow_control(self, operation):
+            raise PublicationControlError() from None
+
+    def _publication_bindings(
+        self, args: tuple[Any, ...], kwargs: dict[str, Any], *, many: bool = False
+    ) -> tuple[tuple[Any, ...], bool]:
+        """Own native inputs and identify real RETURNING before driver dispatch."""
+        if self._publication_control is None:
+            return args, False
+        if kwargs or len(args) not in ((2,) if many else (1, 2)):
+            self._check_publication_control("binding")
+        sql = args[0]
+        if type(sql) is not str:
+            self._check_publication_control("binding")
+        try:
+            dialect = Dialect.get_or_raise("sqlite")
+            # SQLite line comments end at LF, not CR; normalize classification only.
+            tokens = dialect.tokenize(sql.replace("\r", " "))
+            index = 0
+            while index + 1 < len(tokens):
+                tail = tokens[index + 1]
+                # Literals span their quotes; opaque tails exceed their final-token span.
+                if (
+                    tokens[index].token_type.name in {"COMMAND", "REPLACE"}
+                    and tail.token_type.name == "STRING"
+                    and len(tail.text) > tail.end - tail.start + 1
+                ):
+                    tokens[index + 1 : index + 2] = dialect.tokenize(tail.text)
+                index += 1
+        except TokenError:
+            self._check_publication_control("binding")
+        named = False
+        returning = False
+        for index, token in enumerate(tokens):
+            kind = token.token_type.name
+            if kind in {"STRING", "IDENTIFIER"}:
+                continue
+            if kind == "RETURNING":
+                returning = True
+            if kind in {"COLON", "PARAMETER"} or token.text.startswith("$"):
+                named = True
+            if token.text.startswith("$") and index + 1 < len(tokens):
+                following = tokens[index + 1]
+                if following.start == token.end + 1 and following.token_type.name in {"DCOLON", "L_PAREN"}:
+                    self._check_publication_control("binding")
+
+        def snapshot(parameters: Any) -> tuple[Any, ...] | dict[str, Any]:
+            values: Iterable[object]
+            if type(parameters) is dict:
+                items = tuple(parameters.items())
+                if any(type(key) is not str for key, _ in items):
+                    self._check_publication_control("binding")
+                values = (value for _, value in items)
+            elif type(parameters) is tuple or type(parameters) is list:
+                if named:
+                    self._check_publication_control("binding")
+                owned = tuple(parameters)
+                values = owned
+            else:
+                self._check_publication_control("binding")
+            for value in values:
+                if not (
+                    value is None
+                    or type(value) is int
+                    or type(value) is float
+                    or type(value) is str
+                    or type(value) is bytes
+                ):
+                    self._check_publication_control("binding")
+            return dict(items) if type(parameters) is dict else owned
+
+        parameters = args[1] if len(args) == 2 else ()
+        if many:
+            if type(parameters) is not tuple and type(parameters) is not list:
+                self._check_publication_control("binding")
+            return (sql, tuple(snapshot(row) for row in tuple(parameters))), False
+        return (sql, snapshot(parameters)), returning and tokens[0].text.upper() != "EXPLAIN"
+
+    def _authorizer_dispatch(self, action, arg1, arg2, database, trigger):
+        control = self._publication_control
+        decision = sqlite3.SQLITE_OK
+        if self._publication_authorizer is not None:
+            if control is None:
+                decision = self._publication_authorizer(action, arg1, arg2, database, trigger)
+            else:
+                with control.callback_scope():
+                    result = self._publication_authorizer(action, arg1, arg2, database, trigger)
+                    if type(result) is int and result in (
+                        sqlite3.SQLITE_OK,
+                        sqlite3.SQLITE_DENY,
+                        sqlite3.SQLITE_IGNORE,
+                    ):
+                        decision = result
+                    else:
+                        control.refuse()
+                        decision = sqlite3.SQLITE_DENY
+                    # A non-exact result may finalize when our reference drops.
+                    del result
+        if control is not None and control.sqlite_fts_checkpoint_active:
+            # Only FTS5 engine work from the fixed nested checkpoint is permitted.
+            if trigger is None and (
+                (action == sqlite3.SQLITE_SAVEPOINT and arg1 in {"BEGIN", "RELEASE"} and arg2 == _SQLITE_FTS_CHECKPOINT_NAME and database is None)
+                or (action == sqlite3.SQLITE_SELECT and database is None)
+                or (action == sqlite3.SQLITE_PRAGMA and database == "main" and arg1 == "data_version" and arg2 is None)
+                or (action in _SQLITE_FTS_SHADOW_ACTIONS and database == "main" and control.sqlite_fts_shadow_is_touched(arg1))
+            ) and control.authorize_owner(self, "fts_checkpoint", decision):
+                return sqlite3.SQLITE_OK
+            control.refuse()
+            return sqlite3.SQLITE_DENY
+        elif control is not None and action in {sqlite3.SQLITE_TRANSACTION, sqlite3.SQLITE_SAVEPOINT}:
+            operation = {"BEGIN": "start", "COMMIT": "commit", "ROLLBACK": "rollback"}.get(arg1)
+            if action == sqlite3.SQLITE_SAVEPOINT or not control.authorize_owner(
+                self, operation or "unknown", decision
+            ):
+                control.refuse()
+                return sqlite3.SQLITE_DENY
+        elif control is not None:
+            if not control.validate_generation(self) or control.control_violation:
+                return sqlite3.SQLITE_DENY
+            if action in _SQLITE_WRITE_ACTIONS and decision != sqlite3.SQLITE_DENY and database == "main":
+                # A prepared virtual-table write is not an executed FTS5 update.
+                control.observe_sqlite_fts_shadow_write(arg1)
+        return decision
+
+    def _publication_owner_begin(self, control: PublicationControl) -> None:
+        """Start only the pinned, transaction-free private owner checkout."""
+        with control.owner_control(self, "start"):
+            if self.in_transaction:
+                raise PublicationControlError()
+            try:
+                cursor = sqlite3.Connection.execute(self, "BEGIN IMMEDIATE")
+            finally:
+                # Native BEGIN may succeed even if its return is interrupted.
+                control.owner_began = self.in_transaction
+            sqlite3.Cursor.close(cursor)
+            if not control.owner_began:
+                raise PublicationControlError()
+
+    def _publication_owner_commit(self, control: PublicationControl) -> None:
+        """Commit through documented native control, never a public permit."""
+        with control.owner_control(self, "commit"):
+            try:
+                sqlite3.Connection.commit(self)
+                if self.in_transaction:
+                    raise PublicationControlError()
+                control.native_outcome = "committed"
+            except BaseException:
+                if control.native_outcome == "pending" and not self.in_transaction:
+                    control.native_outcome = "unknown"
+                raise
+
+    def _publication_owner_fts_checkpoint(self, control: PublicationControl) -> None:
+        """Flush FTS5 before settlement without publishing the outer transaction."""
+        with control.owner_control(self, "fts_checkpoint"):
+            try:
+                # Renew cached FTS5 statement decisions under the checkpoint policy.
+                self._refresh_publication_authorizer()
+                for sql in (f"SAVEPOINT {_SQLITE_FTS_CHECKPOINT_NAME}", f"RELEASE SAVEPOINT {_SQLITE_FTS_CHECKPOINT_NAME}"):
+                    cursor = sqlite3.Connection.execute(self, sql)
+                    sqlite3.Cursor.close(cursor)
+                    if not control.validate_generation(self) or control.control_violation:
+                        raise PublicationControlError()
+            except BaseException:
+                # These fixed operations cannot commit the already open outer transaction.
+                with suppress(sqlite3.Error):
+                    if not self.in_transaction:
+                        control.native_outcome = "rolled_back"
+                raise
+
+    def _publication_owner_rollback(self, control: PublicationControl) -> None:
+        """Rollback remains private even after unexpected transaction loss."""
+        with control.owner_control(self, "rollback"):
+            had_transaction = self.in_transaction
+            sqlite3.Connection.rollback(self)
+            if self.in_transaction:
+                raise PublicationControlError()
+            if had_transaction:
+                control.native_outcome = "rolled_back"
+            elif control.native_outcome == "pending":
+                control.native_outcome = "unknown"
+
+    def _publication_owner_dispose(self, control: PublicationControl) -> None:
+        """Close an unsafe native handle while its admission is still armed."""
+        with control.owner_control(self, "dispose"):
+            sqlite3.Connection.close(self)
+
+    def _refresh_publication_authorizer(self):
+        """Real installation expires prepared authorizer decisions."""
+        super().set_authorizer(self._authorizer_dispatch)
+
+    def set_authorizer(self, authorizer_callback):
+        """Track caller policy; never replace an active publication callback."""
+        self._check_publication_control("authorizer")
+        super().set_authorizer(authorizer_callback)
+        self._publication_authorizer = authorizer_callback
+        self._refresh_publication_authorizer()
+
+    def set_trace_callback(self, trace_callback: Any) -> None:
+        """Track native registration; refuse changes to an armed generation."""
+        self._check_publication_control("trace_callback")
+        super().set_trace_callback(trace_callback)
+        self._publication_trace_callback = trace_callback
+
+    def set_progress_handler(self, progress_handler: Any, n: int) -> None:
+        """Track enabled native handlers without altering inactive behavior."""
+        self._check_publication_control("progress_handler")
+        steps = operator.index(n)
+        super().set_progress_handler(progress_handler, steps)
+        # SQLite disables the handler for a nonpositive instruction interval.
+        self._publication_progress_handler = progress_handler if steps > 0 else None
+
+    def create_function(self, *args, **kwargs):
+        """Attempted native callback capability is sticky, even on failure."""
+        self._check_publication_control("function")
+        self._publication_capable = False
+        return super().create_function(*args, **kwargs)
+
+    def create_aggregate(self, *args, **kwargs):
+        """Mark before native arity conversion or callback registration."""
+        self._check_publication_control("aggregate")
+        self._publication_capable = False
+        return super().create_aggregate(*args, **kwargs)
+
+    def create_window_function(self, *args, **kwargs):
+        """Retained window reset remains incompatible with fresh admission."""
+        self._check_publication_control("window")
+        self._publication_capable = False
+        return super().create_window_function(*args, **kwargs)
+
+    def create_collation(self, *args, **kwargs):
+        """Refuse active changes without releasing native callback state."""
+        self._check_publication_control("collation")
+        self._publication_capable = False
+        return super().create_collation(*args, **kwargs)
+
+    def setconfig(self, *args, **kwargs):
+        """Refuse before native option or boolean conversion and effect."""
+        self._check_publication_control("config")
+        return super().setconfig(*args, **kwargs)
+
+    def setlimit(self, *args, **kwargs):
+        """Preserve native inactive limits; never change an armed connection."""
+        self._check_publication_control("limit")
+        return super().setlimit(*args, **kwargs)
+
+    def cursor(self, *args, **kwargs):
+        """Only the covered cursor factory is an eligible publication path."""
+        with self._publication_dispatch():
+            factory = args[0] if args else kwargs.get("factory", _PublicationSQLiteCursor)
+            if factory is not _PublicationSQLiteCursor:
+                self._check_publication_control("cursor_factory")
+                self._publication_capable = False
+            if not args and "factory" not in kwargs:
+                kwargs["factory"] = _PublicationSQLiteCursor
+            cursor = sqlite3.Connection.cursor(self, *args, **kwargs)
+            if type(cursor) is not _PublicationSQLiteCursor:
+                self._publication_capable = False
+            return cursor
+
+    def _publication_cursor(self) -> _PublicationSQLiteCursor:
+        return sqlite3.Connection.cursor(self, _PublicationSQLiteCursor)
+
+    def execute(self, *args, **kwargs):
+        with self._publication_dispatch():
+            return self._publication_cursor()._publication_execute(*args, **kwargs)
+
+    def executemany(self, *args, **kwargs):
+        with self._publication_dispatch():
+            return self._publication_cursor()._publication_executemany(*args, **kwargs)
+
+    def executescript(self, *args, **kwargs):
+        self._check_publication_control("script")
+        return sqlite3.Cursor.executescript(self._publication_cursor(), *args, **kwargs)
+
+    def commit(self, *args, **kwargs):
+        self._check_publication_control("commit")
+        return super().commit(*args, **kwargs)
+
+    def rollback(self, *args, **kwargs):
+        self._check_publication_control("rollback")
+        return super().rollback(*args, **kwargs)
+
+    def close(self):
+        pool = self._publication_pool
+        if pool is None:
+            self._check_publication_control("dispose")
+        else:
+            # Reserve close before native disposal, which can run finalizers.
+            with pool._lock:
+                guard_publication_lifecycle(self)
+                self._publication_pool = None
+        return super().close()
+
+    def __enter__(self):
+        self._check_publication_control("context")
+        return super().__enter__()
+
+    def __exit__(self, *args):
+        self._check_publication_control("context")
+        return super().__exit__(*args)
+
+    @property
+    def isolation_level(self):
+        return super().isolation_level
+
+    @isolation_level.setter
+    def isolation_level(self, value):
+        self._check_publication_control("mode")
+        cast(GetSetDescriptorType, vars(sqlite3.Connection)["isolation_level"]).__set__(self, value)
+
+    @property
+    def autocommit(self):
+        return super().autocommit
+
+    @autocommit.setter
+    def autocommit(self, value):
+        self._check_publication_control("mode")
+        cast(GetSetDescriptorType, vars(sqlite3.Connection)["autocommit"]).__set__(self, value)
+
+
 class SQLiteConnectionPool(ConnectionPool):
     """SQLite-specific connection pool using thread-local storage."""
 
@@ -116,6 +569,34 @@ class SQLiteConnectionPool(ConnectionPool):
         self._lock = threading.RLock()
         self._closed = False
 
+    def _check_publication_lifecycle(self) -> None:
+        """Preflight every affected checkout while the caller holds the pool lock."""
+        for conn in self._connections.values():
+            guard_publication_lifecycle(conn)
+
+    def _attach_publication(self, control: Any) -> None:
+        """Serialize attachment with shutdown, pruning and factory retirement."""
+        with control.backend._pool_lock, self._lock:
+            if (
+                control.backend._retired
+                or self._closed
+                or control.connection._publication_pool is not self
+                or self._connections.get(threading.get_ident()) is not control.connection
+            ):
+                raise PublicationControlError() from None
+            guard_publication_lifecycle(control.connection, control.state)
+            control.pool = self
+            control.state.publication_admission = control.connection._publication_control = control
+
+    def _detach_connection(self, connection: sqlite3.Connection) -> None:
+        """Detach a matching checkout under the caller's pool lock."""
+        for tid, conn in list(self._connections.items()):
+            if conn is connection:
+                self._connections.pop(tid, None)
+                self._thread_refs.pop(tid, None)
+        if getattr(self._local, "connection", None) is connection:
+            self._local.connection = None
+
     def _prune_dead_threads(self) -> None:
         """Close connections owned by threads that have exited."""
         with self._lock:
@@ -125,32 +606,48 @@ class SQLiteConnectionPool(ConnectionPool):
                 if thread_obj is None or not thread_obj.is_alive():
                     stale_ids.append(tid)
             for tid in stale_ids:
+                guard_publication_lifecycle(self._connections.get(tid))
+            connections = []
+            for tid in stale_ids:
                 conn = self._connections.pop(tid, None)
                 if conn:
-                    with suppress(OSError, RuntimeError, sqlite3.Error):
-                        conn.close()
+                    connections.append(conn)
                 self._thread_refs.pop(tid, None)
+        for conn in connections:
+            with suppress(OSError, RuntimeError, sqlite3.Error):
+                conn.close()
 
     def get_connection(self) -> sqlite3.Connection:
         """Get a thread-local connection."""
-        if self._closed:
-            raise DatabaseError("Connection pool is closed")
         thread_id = threading.get_ident()
+        with self._lock:
+            conn = getattr(self._local, "connection", None) or self._connections.get(thread_id)
+            control = getattr(conn, "_publication_control", None)
+            if control is not None:
+                return cast(sqlite3.Connection, control.acquire(conn))
+            if self._closed:
+                raise DatabaseError("Connection pool is closed")
         self._prune_dead_threads()
-
-        # Check if we have a connection for this thread
-        if not hasattr(self._local, 'connection') or self._local.connection is None:
-            with self._lock:
+        with self._lock:
+            conn = getattr(self._local, "connection", None) or self._connections.get(thread_id)
+            control = getattr(conn, "_publication_control", None)
+            if control is not None:
+                return cast(sqlite3.Connection, control.acquire(conn))
+            if self._closed:
+                raise DatabaseError("Connection pool is closed")
+            if not hasattr(self._local, "connection") or self._local.connection is None:
                 if thread_id not in self._connections or self._connections[thread_id] is None:
                     conn = self._create_connection()
+                    if type(conn) is _PublicationSQLiteConnection:
+                        conn._publication_pool = self
                     self._connections[thread_id] = conn
                     self._local.connection = conn
                     self._thread_refs[thread_id] = weakref.ref(threading.current_thread())
                 else:
                     self._local.connection = self._connections[thread_id]
 
-        connection: sqlite3.Connection = self._local.connection
-        return connection
+            connection: sqlite3.Connection = self._local.connection
+            return connection
 
     def _create_connection(self) -> sqlite3.Connection:
         """Create a new SQLite connection with optimal settings."""
@@ -165,9 +662,12 @@ class SQLiteConnectionPool(ConnectionPool):
 
         conn = sqlite3.connect(
             self.db_path,
+            factory=_PublicationSQLiteConnection,
             check_same_thread=False,
             isolation_level=None,  # Autocommit mode
             uri=self._use_uri,
+            # Typeshed only models bool; pass the native sentinel unchanged.
+            autocommit=cast(bool, sqlite3.LEGACY_TRANSACTION_CONTROL),
         )
 
         try:
@@ -188,13 +688,13 @@ class SQLiteConnectionPool(ConnectionPool):
                     return None
                 return hashlib.sha256(value.encode("utf-8") if isinstance(value, str) else bytes(value)).hexdigest()
 
-            # Register once on the real handle before any statement can use it.
-            conn.create_function("h1_sha256", 1, history_sha256, deterministic=True)
+            # These built-ins are trusted setup, not caller-installed callbacks.
+            sqlite3.Connection.create_function(conn, "h1_sha256", 1, history_sha256, deterministic=True)
             # Built-in SQLite date functions round timestamps to milliseconds.
-            conn.create_function("tldw_utc_timestamp", 1, utc_iso_sort_key, deterministic=True)
+            sqlite3.Connection.create_function(conn, "tldw_utc_timestamp", 1, utc_iso_sort_key, deterministic=True)
             # SQLite's built-in LOWER handles ASCII only.
-            conn.create_function(
-                "tldw_unicode_lower", 1, lambda s: s.lower() if s is not None else None, deterministic=True
+            sqlite3.Connection.create_function(
+                conn, "tldw_unicode_lower", 1, lambda s: s.lower() if s is not None else None, deterministic=True
             )
         except BaseException:
             conn.close()
@@ -202,15 +702,16 @@ class SQLiteConnectionPool(ConnectionPool):
         return conn
 
     def return_connection(self, connection: sqlite3.Connection) -> None:
-        """SQLite connections are thread-local, no action needed."""
-        pass
+        """Keep a thread-local checkout cached after checking publication."""
+        with self._lock:
+            guard_publication_lifecycle(connection)
 
     def invalidate_connection(self, connection: sqlite3.Connection) -> None:
         """Close a failed handle and remove its matching current-thread cache entry.
 
         A different current handle remains cached and usable. Matching cached
-        handles use ``clear_thread_local_connection()``: ordinary close failures
-        are logged by exception type, and the handle is detached to prevent reuse
+        handles are detached before close. Ordinary close failures are logged
+        by exception type, and the handle cannot be reused
         even if the underlying resource could not be closed.
 
         Args:
@@ -225,11 +726,16 @@ class SQLiteConnectionPool(ConnectionPool):
             BaseException: Process-control exceptions during cached close, such
                 as KeyboardInterrupt, propagate after the handle is detached.
         """
+        thread_id = threading.get_ident()
         with self._lock:
-            if self._connections.get(threading.get_ident()) is connection:
-                self.clear_thread_local_connection()
-            else:
-                connection.close()
+            guard_publication_lifecycle(connection)
+            cached = self._connections.get(thread_id) is connection
+            if cached:
+                self._detach_connection(connection)
+        if cached:
+            self._close_rejected_connection(connection, thread_id)
+        else:
+            connection.close()
 
     def clear_thread_local_connection(self) -> None:
         """Close and detach the current thread's cached connection.
@@ -248,22 +754,26 @@ class SQLiteConnectionPool(ConnectionPool):
         """
         thread_id = threading.get_ident()
         with self._lock:
+            conn = self._connections.get(thread_id)
+            guard_publication_lifecycle(conn)
+            self._connections.pop(thread_id, None)
+            self._thread_refs.pop(thread_id, None)
+            self._local.connection = None
+        self._close_rejected_connection(conn, thread_id)
+
+    def _close_rejected_connection(self, conn: sqlite3.Connection | None, thread_id: int) -> None:
+        """Keep failed-close diagnostics without holding lifecycle locks in native close."""
+        if conn is not None:
             try:
-                conn = self._connections.get(thread_id)
-                if conn:
-                    try:
-                        conn.close()
-                    except Exception as exc:  # noqa: BLE001 - detach after any ordinary close failure
-                        logger.error(  # noqa: TRY400 - privacy boundary excludes exception details
-                            "Failed to close rejected SQLite connection {connection_id} "
-                            "on thread {thread_id}; detaching it to prevent reuse (error_type={error_type})",
-                            connection_id=id(conn), thread_id=thread_id,
-                            error_type=exception_type_for_log(exc),
-                        )
-            finally:
-                self._connections.pop(thread_id, None)
-                self._thread_refs.pop(thread_id, None)
-                self._local.connection = None
+                conn.close()
+            except Exception as exc:  # noqa: BLE001 - detach after any ordinary close failure
+                logger.error(  # noqa: TRY400 - privacy boundary excludes exception details
+                    "Failed to close rejected SQLite connection {connection_id} "
+                    "on thread {thread_id}; detaching it to prevent reuse (error_type={error_type})",
+                    connection_id=id(conn),
+                    thread_id=thread_id,
+                    error_type=exception_type_for_log(exc),
+                )
 
     @contextmanager
     def connection(self) -> Generator[sqlite3.Connection, None, None]:
@@ -276,33 +786,39 @@ class SQLiteConnectionPool(ConnectionPool):
             raise
 
     def close_all(self) -> None:
-        """Close the pool and the connections no other live thread is using.
+        """Close the pool and the connections no other live thread is using."""
+        self._close_connections(self._take_all_connections())
 
-        Connections are thread-local and opened with ``check_same_thread=False``,
-        which does not serialize them: closing one from here while its owning
-        thread is mid-statement segfaults the interpreter (CI shutdown did this
-        to a background loop). This thread's connection and those of exited
-        threads close now; another live thread's connection is released from the
-        pool and closes when that thread drops it. New checkouts are refused.
-        """
+    def _take_all_connections(self) -> list[sqlite3.Connection]:
+        """Preflight and detach atomically; return only handles safe to close."""
         current_thread_id = threading.get_ident()
         with self._lock:
+            self._check_publication_lifecycle()
             self._closed = True
+            connections = []
             for thread_id, conn in self._connections.items():
-                if not conn:
+                if conn is None:
                     continue
                 owner_ref = self._thread_refs.get(thread_id)
                 owner = owner_ref() if owner_ref is not None else None
+                # Closing under another live owner can race an in-flight statement.
                 if thread_id != current_thread_id and owner is not None and owner.is_alive():
                     continue
-                try:
-                    conn.close()
-                except (OSError, RuntimeError, sqlite3.Error) as e:
-                    logger.error(  # noqa: TRY400 - no exception data
-                        "SQLite connection close failed (error_type={})", exception_type_for_log(e)
-                    )
+                connections.append(conn)
             self._connections.clear()
             self._thread_refs.clear()
+            self._local.connection = None
+            return connections
+
+    def _close_connections(self, connections: list[sqlite3.Connection]) -> None:
+        """Close detached handles outside lifecycle locks."""
+        for conn in connections:
+            try:
+                conn.close()
+            except (OSError, RuntimeError, sqlite3.Error) as exc:
+                logger.error(  # noqa: TRY400 - no exception data
+                    "SQLite connection close failed (error_type={})", exception_type_for_log(exc)
+                )
 
     def get_stats(self) -> dict[str, Any]:
         """Get pool statistics."""
@@ -386,9 +902,11 @@ class SQLiteBackend(DatabaseBackend):
 
         conn = sqlite3.connect(
             raw_path if use_uri or is_memory else str(db_path),
+            factory=_PublicationSQLiteConnection,
             check_same_thread=False,
             isolation_level=None,
             uri=use_uri,
+            autocommit=cast(bool, sqlite3.LEGACY_TRANSACTION_CONTROL),
         )
 
         try:

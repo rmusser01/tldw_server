@@ -769,7 +769,7 @@ class TestSlidesSourceDedicatedSqlRetrievers:
             assert adapter.options == [{"log_errors": False}]
         else:
             assert adapter.options == [
-                {"log_params": False, "log_errors": False}
+                {"log_params": False, "log_errors": False, "read_only": True}
             ]
 
     @pytest.mark.asyncio

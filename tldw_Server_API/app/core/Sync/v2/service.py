@@ -9,7 +9,7 @@ import hmac
 import inspect
 import json
 import os
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from time import monotonic_ns
@@ -68,6 +68,7 @@ from .errors import (
     SyncStoreError,
 )
 from .materializers import MaterializationResult, SyncMaterializer
+from .materializers.base import require_outside_product_publication
 from .materializers.guarded_product_mutation import (
     GuardedProductMutation,
     has_guard_required_routing_key,
@@ -3914,6 +3915,7 @@ class SyncV2Service:
         requested_metadata = dict(metadata or {})
         reserved_metadata = {
             PRODUCT_SELECTIONS,
+            "workspace_tag_capture_v1",
             "notes_organization_v1",
             "notes_link_v1",
             "notes_provenance_v1",
@@ -4938,6 +4940,21 @@ class SyncV2Service:
             )
         return None
 
+    def _push_exchange(
+        self,
+        dataset: SyncDataset,
+        user_id: str,
+        device_id: str,
+        envelopes: Sequence[SyncEnvelopeCreate],
+        exchange: object | None,
+    ) -> PersonalContextExchangeProof | None:
+        """Verify the exchange when the push carries personal context; other pushes need none."""
+        if not any(envelope.domain in PERSONAL_CONTEXT_SYNC_DOMAINS for envelope in envelopes):
+            return None
+        return self.require_active_exchange(
+            dataset=dataset, user_id=user_id, device_id=device_id, exchange=exchange,
+        )
+
     def push(
         self,
         *,
@@ -4968,19 +4985,9 @@ class SyncV2Service:
                 message="Sync dataset was not found or is not accessible",
             )
 
-        verified_exchange = (
-            self.require_active_exchange(
-                dataset=dataset,
-                user_id=user_id,
-                device_id=device_id,
-                exchange=personal_context_exchange,
-            )
-            if any(
-                envelope.domain in PERSONAL_CONTEXT_SYNC_DOMAINS
-                for envelope in envelopes
-            )
-            else None
-        )
+        if "workspace_tag_capture_v1" in dataset.metadata:
+            raise SyncStoreError("workspace_tag_capture_server_only")
+        verified_exchange = self._push_exchange(dataset, user_id, device_id, envelopes, personal_context_exchange)
         device = self._require_registered_device(user_id, device_id)
         # A stranded tombstone would refuse every envelope below. Settling it here lets a
         # user who writes only from devices recover without a server write. It comes before
@@ -8279,6 +8286,8 @@ class SyncV2Service:
                 )
             return dataset
         if dataset.scope_type == "workspace":
+            if "workspace_tag_capture_v1" in dataset.metadata and dataset.owner_user_id != user_id:
+                raise SyncStoreError("Sync dataset was not found or is not accessible")
             self._require_workspace_sync_access(
                 user_id=user_id,
                 workspace_id=dataset.workspace_id,
@@ -10168,6 +10177,12 @@ class SyncV2Service:
                 exchange=exchange,
             )
 
+    def _require_outside_product_publication(self, domains: Iterable[SyncDomain]) -> None:
+        """Prevent a server-origin writer from acquiring Sync after product admission."""
+        for domain in set(domains):
+            materializer = self.materializers.get(domain)
+            require_outside_product_publication(getattr(materializer, "note_db", None))
+
     def _materialize_envelope(
         self,
         envelope: SyncEnvelope,
@@ -10182,6 +10197,7 @@ class SyncV2Service:
         if envelope.apply_status == "superseded":
             return MaterializationResult(status="skipped")
         if store is None:
+            require_outside_product_publication(getattr(materializer, "note_db", None))
             try:
                 unit = (
                     self.store.list_mutation_group(envelope.dataset_id, envelope.mutation_group_id)
@@ -10239,9 +10255,16 @@ class SyncV2Service:
             else:
                 result = materializer.apply(clear_envelope, store=store, guarded_mutation=guarded_mutation)
             if result.status == "conflict" and result.error_code != "research_note_membership_changed":
+                projected = self._envelope_snapshot(envelope, store=store)
+                if (
+                    guarded_mutation is not None
+                    and envelope.domain in {"notes.keyword", "notes.keyword_link"}
+                    and projected.apply_status == "applied"
+                ):
+                    return result
                 self._store_materialization_conflict(
                     envelope.dataset_id,
-                    self._envelope_snapshot(envelope, store=store),
+                    projected,
                     result,
                     store=store,
                     exchange=exchange,

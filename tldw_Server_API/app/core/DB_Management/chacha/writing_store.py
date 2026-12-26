@@ -34,7 +34,7 @@ class WritingStore:
                 query = (
                     "SELECT * FROM writing_sessions WHERE id IN (" + placeholders + ") AND deleted = 0"  # nosec B608 - placeholders only; values bound
                 )
-                cursor = self._db.execute_query(query, tuple(chunk))
+                cursor = self._db.execute_query(query, tuple(chunk), read_only=True)
                 for row in cursor.fetchall():
                     item = self._db.ctx.deserialize_row_fields(row, ["payload_json"])
                     if item:

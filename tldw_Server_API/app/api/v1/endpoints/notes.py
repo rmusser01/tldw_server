@@ -10,7 +10,8 @@ import json
 import mimetypes
 import os
 import re
-from collections.abc import Mapping
+import sqlite3
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import cached_property
@@ -169,6 +170,7 @@ from tldw_Server_API.app.core.config_sections.notes import notes_trash_retention
 
 #
 # Local Imports
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.backends.base import UniqueConstraintError
 from tldw_Server_API.app.core.DB_Management.chacha.note_attachment_store import (
     NoteAttachment,
@@ -178,6 +180,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (  # Corrected
     CharactersRAGDBError,
     ConflictError,
     InputError,
+    KeywordPublicationCommittedCleanupError,
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.legacy_attachment_source import (
@@ -1584,10 +1587,10 @@ def _save_local_provenance_note(
     db: CharactersRAGDB,
     *,
     note_id: str,
-    fields: dict[str, Any],
+    fields: dict[str, Any] | Callable[[], dict[str, Any]],
     provenance: dict[str, Any] | None,
     provenance_version: int | None,
-    expected_version: int = 0,
+    expected_version: int | None = None,
     keywords: list[str] | None = None,
     folder_paths: list[str] | None = None,
     receipt_key: str | None = None,
@@ -1597,17 +1600,17 @@ def _save_local_provenance_note(
 ) -> dict[str, Any]:
     """Include organization and the validated acknowledgment in the shared local save."""
 
-    def load_result(saved_id: str) -> dict[str, Any]:
-        summary = _sync_note_keywords(db, note_id=saved_id, keywords=keywords) if keywords is not None else None
+    def load_result(saved_id: str, conn: Any) -> dict[str, Any]:
+        if keywords is not None:
+            _replace_admitted_note_keywords(db, conn, saved_id, _desired_note_keywords(keywords).values())
         if folder_paths is not None:
             db.sync_note_folders(saved_id, folder_paths)
         note = db.get_note_by_id(saved_id)
         if note is None:
-            raise CharactersRAGDBError("Created note could not be retrieved.")
-        response = _attach_folders_inline(db, _attach_keywords_inline(db, note))
-        if summary and summary.get("failed_count", 0):
-            response["keyword_sync"] = {key: summary[key] for key in ("failed_count", "failed_keywords")}
-        return NoteResponse.model_validate(response).model_dump(mode="json")
+            raise CharactersRAGDBError("Saved note could not be retrieved.")
+        note["keywords"] = db.get_keywords_for_note(saved_id)
+        note["folders"] = db.get_note_folders_for_note(saved_id)
+        return NoteResponse.model_validate(_attach_note_provenance(db, note)).model_dump(mode="json")
 
     try:
         return save_local_note(
@@ -2319,97 +2322,40 @@ def _desired_note_keywords(keywords: list[str]) -> dict[str, str]:
     return desired
 
 
-def _resolve_note_keyword_rows(
-    db: CharactersRAGDB, desired: dict[str, str]
-) -> dict[str, Optional[dict[str, Any]]]:
-    """Get or create the keyword row for each requested tag (None when that fails).
-
-    Creation is idempotent by identity, so it needs no lock. Run it outside any
-    transaction: on PostgreSQL a concurrent insert of the same tag fails with a unique
-    violation, which would abort the whole enclosing transaction.
-    """
-    resolved: dict[str, Optional[dict[str, Any]]] = {}
-    for key, text in desired.items():
-        try:
-            row = _get_or_create_keyword_row(db, text)
-        except _NOTES_NONCRITICAL_EXCEPTIONS as err:
-            logger.warning(f"Keyword lookup or creation failed for '{text}': {err}")
-            row = None
-        resolved[key] = row if row and row.get("id") is not None else None
-    return resolved
-
-
-def _relink_note_keywords(
-    db: CharactersRAGDB,
-    note_id: str,
-    desired: dict[str, str],
-    resolved: dict[str, Optional[dict[str, Any]]],
-) -> dict[str, Any]:
-    """Link and unlink a note's keywords to match ``desired``, using resolved rows only."""
-    try:
-        existing_rows = db.get_keywords_for_note(note_id=note_id)
-    except _NOTES_NONCRITICAL_EXCEPTIONS as err:
-        logger.warning(f"Keyword sync lookup failed for note {note_id}: {err}")
-        existing_rows = []
-
-    existing_by_key: dict[str, dict[str, Any]] = {}
-    for row in existing_rows:
-        text = _keyword_text_from_row(row)
-        if not text:
-            continue
-        existing_by_key[normalize_keyword_identity(text)] = row
-
-    failed_keywords: list[str] = []
-    attached_count = 0
-
-    for key, row in existing_by_key.items():
-        if key in desired:
-            attached_count += 1
-            continue
-        kw_id = row.get("id") if isinstance(row, dict) else None
-        if kw_id is None:
-            continue
-        try:
-            db.unlink_note_from_keyword(note_id=note_id, keyword_id=int(kw_id))
-        except _NOTES_NONCRITICAL_EXCEPTIONS as err:
-            logger.warning(f"Keyword unlink failed for note {note_id}, keyword {kw_id}: {err}")
-
-    for key, text in desired.items():
-        if key in existing_by_key:
-            continue
-        kw_row = resolved.get(key)
-        if kw_row is None:
-            failed_keywords.append(text)
-            continue
-        try:
-            db.link_note_to_keyword(note_id=note_id, keyword_id=int(kw_row["id"]))
-            attached_count += 1
-        except _NOTES_NONCRITICAL_EXCEPTIONS as err:
-            failed_keywords.append(text)
-            logger.warning(f"Keyword attach failed for '{text}' on note {note_id}: {err}")
-
-    return {
-        "failed_count": len(failed_keywords),
-        "failed_keywords": failed_keywords,
-        "requested_count": len(desired),
-        "attached_count": attached_count,
-    }
-
-
 def _sync_note_keywords(db: CharactersRAGDB, note_id: str, keywords: list[str]) -> dict[str, Any]:
-    """Sync note keywords and return a summary of attachment failures.
+    """Report attachment failures separately from the committed note save."""
+    from tldw_Server_API.app.core.Notes.local_keyword_links import sync_saved_note_keywords
 
-    The note save itself should succeed even if one or more keyword operations fail.
-    This summary allows clients to surface a partial-success warning.
-    """
-    desired = _desired_note_keywords(keywords)
-    return _relink_note_keywords(db, note_id, desired, _resolve_note_keyword_rows(db, desired))
+    desired = list(_desired_note_keywords(keywords).values())
+    failed = sync_saved_note_keywords(db, note_id, desired)
+    return {
+        "failed_count": len(failed),
+        "failed_keywords": failed,
+        "requested_count": len(desired),
+        "attached_count": max(0, len(desired) - len(failed)),
+    }
 
 
 def _note_organization_ids(db: CharactersRAGDB, note_id: str) -> tuple[set[Any], set[Any]]:
     keyword_ids = {row.get("id") for row in db.get_keywords_for_note(note_id=note_id)}
     folder_ids = {row.get("id") for row in db.get_note_folders_for_note(note_id)}
     return keyword_ids, folder_ids
+
+
+def _replace_admitted_note_keywords(
+    db: CharactersRAGDB, conn: Any, note_id: str, desired: Iterable[str],
+) -> set[int]:
+    """Replace atomic note tags by canonical ID while the caller owns publication."""
+    keyword_ids = {row["id"] for row in db.keyword_store.resolve_desired_keywords(conn, desired)}
+    # Restoring a keyword can make a retained link visible again.
+    current_ids = {row["id"] for row in db.get_keywords_for_note(note_id)}
+    for keyword_id in sorted(current_ids - keyword_ids):
+        if not db.unlink_note_from_keyword(note_id, keyword_id):
+            raise CharactersRAGDBError("Note keyword unlink did not change the relationship")
+    for keyword_id in sorted(keyword_ids - current_ids):
+        if not db.link_note_to_keyword(note_id, keyword_id):
+            raise CharactersRAGDBError("Note keyword link did not change the relationship")
+    return keyword_ids
 
 
 def _sync_note_organization(
@@ -2422,27 +2368,43 @@ def _sync_note_organization(
 ) -> dict[str, Any] | None:
     """Relink a note's tags and folders, and return the keyword sync summary.
 
-    With ``bump_from_version`` set, nothing else saved the note in this request, so a
-    relink that changes the links also advances the note's version (#3157). Without
-    that, two clients at the same version could both replace the tags. The relink and
-    the version check share one transaction: a stale version rolls the relink back.
-    Keyword rows are resolved or created before it opens (see
-    ``_resolve_note_keyword_rows``), so it only links, unlinks and bumps.
+    With ``bump_from_version`` set, relinking is the entire edit. Recheck the
+    version before resolving tags or folders and bump it only if the effective
+    links change, all in the same publication. A separate note save still allows
+    best-effort keyword attachment.
     """
     if bump_from_version is None:
         summary = _sync_note_keywords(db, note_id=note_id, keywords=keywords) if keywords is not None else None
         if folder_paths is not None:
             db.sync_note_folders(note_id, folder_paths)
         return summary
-    desired = _desired_note_keywords(keywords) if keywords is not None else None
-    resolved = _resolve_note_keyword_rows(db, desired) if desired is not None else {}
-    with db.transaction():
-        before = _note_organization_ids(db, note_id)
-        summary = _relink_note_keywords(db, note_id, desired, resolved) if desired is not None else None
-        if folder_paths is not None:
-            db.sync_note_folders(note_id, folder_paths)
-        if _note_organization_ids(db, note_id) != before:
-            db.note_store.bump_note_version(note_id, bump_from_version)
+    summary = None
+    try:
+        with db._keyword_publication() as conn:
+            db._require_selected_owner_row(conn, "notes", note_id, db.client_id)
+            current_version = db._get_current_db_version(conn, "notes", "id", note_id, owner_client_id=db.client_id)
+            if current_version != bump_from_version:
+                raise ConflictError("Note version mismatch", entity="notes", entity_id=note_id)
+
+            before = _note_organization_ids(db, note_id)
+            keyword_ids, folder_ids = before
+            if keywords is not None:
+                desired = _desired_note_keywords(keywords)
+                keyword_ids = _replace_admitted_note_keywords(db, conn, note_id, desired.values())
+                summary = {
+                    "failed_count": 0,
+                    "failed_keywords": [],
+                    "requested_count": len(desired),
+                    "attached_count": len(keyword_ids),
+                }
+            if folder_paths is not None:
+                folder_ids = {row["id"] for row in db.sync_note_folders(note_id, folder_paths)}
+            if (keyword_ids, folder_ids) != before:
+                db.note_store.bump_note_version(note_id, bump_from_version, conn=conn)
+    except KeywordPublicationCommittedCleanupError:
+        logger.warning("Local Notes organization update committed but database checkout cleanup failed")
+    except (sqlite3.Error, BackendDatabaseError):
+        raise CharactersRAGDBError("Failed to update note organization") from None
     return summary
 
 
@@ -2462,7 +2424,7 @@ def _relink_one_note_keyword(
     under Sync v2 a note's version is its ``notes.note`` revision, and those routes
     capture a ``notes.keyword_link`` relationship instead.
     """
-    with db.transaction():
+    with db._keyword_publication():
         if link:
             changed = db.link_note_to_keyword(note_id=note_id, keyword_id=keyword_id)
         else:
@@ -2478,17 +2440,19 @@ def _build_import_note_companion_event(
     note_id: str | int,
     operation: str,
     patch: dict[str, Any] | None = None,
+    snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Reload an imported note and build a stable companion activity payload."""
-    reloaded_note = db.get_note_by_id(str(note_id))
-    if not reloaded_note:
-        raise CharactersRAGDBError(
-            f"Imported {str(operation).replace('_', ' ')} note could not be reloaded."
-        )
-    reloaded_note = _attach_keywords_inline(db, reloaded_note)
-    reloaded_note = _attach_folders_inline(db, reloaded_note)
+    """Use the committed local snapshot when the writer already assembled it."""
+    if snapshot is None:
+        snapshot = db.get_note_by_id(str(note_id))
+        if not snapshot:
+            raise CharactersRAGDBError(
+                f"Imported {str(operation).replace('_', ' ')} note could not be reloaded."
+            )
+        snapshot = _attach_keywords_inline(db, snapshot)
+        snapshot = _attach_folders_inline(db, snapshot)
     return build_note_bulk_import_activity(
-        note=reloaded_note,
+        note=snapshot,
         operation=operation,
         route="/api/v1/notes/import",
         surface="api.notes.import",
@@ -2555,80 +2519,68 @@ def _attach_collection_keywords_inline(
     return collection_dict
 
 
-def _sync_collection_keywords(
+def _save_local_collection(
     db: CharactersRAGDB,
-    collection_id: int,
-    keywords: list[str],
+    fields: dict[str, Any],
+    keywords: list[str] | None,
+    *,
+    collection_id: int | None = None,
+    expected_version: int | None = None,
 ) -> dict[str, Any]:
-    """Sync keyword links for a collection using desired keyword texts."""
-    desired: dict[str, str] = {}
-    for kw in keywords:
-        text = _normalize_keyword_text(kw)
-        if not text:
-            continue
-        key = normalize_keyword_identity(text)
-        if key not in desired:
-            desired[key] = text
-
+    """Settle local collection metadata, version and canonical links together."""
+    result = None
+    current = None
     try:
-        existing_rows = db.get_keywords_for_collection(collection_id=collection_id)
-    except _NOTES_NONCRITICAL_EXCEPTIONS as err:
-        logger.warning("Collection keyword lookup failed for {}: {}", collection_id, err)
-        existing_rows = []
-
-    existing_by_key: dict[str, dict[str, Any]] = {}
-    for row in existing_rows:
-        text = _keyword_text_from_row(row)
-        if not text:
-            continue
-        existing_by_key[normalize_keyword_identity(text)] = row
-
-    desired_keys = set(desired.keys())
-    failed_keywords: list[str] = []
-    linked_count = 0
-
-    for key, row in existing_by_key.items():
-        if key in desired_keys:
-            linked_count += 1
-            continue
-        kw_id = row.get("id") if isinstance(row, dict) else None
-        if kw_id is None:
-            continue
-        try:
-            db.unlink_collection_from_keyword(collection_id=collection_id, keyword_id=int(kw_id))
-        except _NOTES_NONCRITICAL_EXCEPTIONS as err:
-            logger.warning(
-                "Collection keyword unlink failed for collection {}, keyword {}: {}",
-                collection_id,
-                kw_id,
-                err,
-            )
-
-    for key, text in desired.items():
-        if key in existing_by_key:
-            continue
-        try:
-            kw_row = _get_or_create_keyword_row(db, text)
-            if kw_row and kw_row.get("id") is not None:
-                db.link_collection_to_keyword(collection_id=collection_id, keyword_id=int(kw_row["id"]))
-                linked_count += 1
+        with db._keyword_publication() as conn:
+            if collection_id is None:
+                collection_id = db.add_keyword_collection(**fields)
+                if collection_id is None:
+                    raise CharactersRAGDBError("Collection creation failed to return an ID.")
             else:
-                failed_keywords.append(text)
-        except _NOTES_NONCRITICAL_EXCEPTIONS as err:
-            failed_keywords.append(text)
-            logger.warning(
-                "Collection keyword link failed for collection {}, keyword '{}': {}",
-                collection_id,
-                text,
-                err,
-            )
+                current = db.get_keyword_collection_by_id(collection_id=collection_id)
+                if not current:
+                    raise HTTPException(status_code=404, detail="Collection not found")
+                version = expected_version if expected_version is not None else int(current["version"])
+                if version != int(current["version"]):
+                    raise ConflictError("Collection version mismatch", entity="keyword_collections", entity_id=collection_id)
+                if fields:
+                    if not db.update_keyword_collection(
+                        collection_id=collection_id, update_data=fields, expected_version=version,
+                    ):
+                        raise CharactersRAGDBError("Collection update failed")
 
-    return {
-        "failed_count": len(failed_keywords),
-        "failed_keywords": failed_keywords,
-        "requested_count": len(desired),
-        "linked_count": linked_count,
-    }
+            if keywords is not None:
+                before = {row["id"] for row in db.get_keywords_for_collection(collection_id)}
+                desired = {row["id"] for row in db.keyword_store.resolve_desired_keywords(conn, keywords)}
+                # Restoring a keyword may make a retained link visible again.
+                linked = {row["id"] for row in db.get_keywords_for_collection(collection_id)}
+                for keyword_id in sorted(linked - desired):
+                    if not db.unlink_collection_from_keyword(collection_id=collection_id, keyword_id=keyword_id):
+                        raise CharactersRAGDBError("Collection keyword unlink failed")
+                for keyword_id in sorted(desired - linked):
+                    if not db.link_collection_to_keyword(collection_id=collection_id, keyword_id=keyword_id):
+                        raise CharactersRAGDBError("Collection keyword link failed")
+                if current is not None and not fields and before != desired:
+                    # Touch the unchanged name to advance the optimistic version once.
+                    if not db.update_keyword_collection(
+                        collection_id=collection_id, update_data={"name": current["name"]}, expected_version=version,
+                    ):
+                        raise CharactersRAGDBError("Collection version update failed")
+
+            saved = db.keyword_store.get_keyword_collection_by_id(collection_id=collection_id)
+            if not saved:
+                raise CharactersRAGDBError("Failed to retrieve saved collection")
+            members = db.get_keywords_for_collection(collection_id=collection_id)
+            if keywords is not None and {row["id"] for row in members} != desired:
+                raise CharactersRAGDBError("Incomplete collection keyword replacement")
+            result = {**saved, "keywords": members}
+    except KeywordPublicationCommittedCleanupError:
+        if result is None:
+            raise
+        logger.warning("Local collection committed but database checkout cleanup failed")
+    except (sqlite3.Error, BackendDatabaseError):
+        raise CharactersRAGDBError("Failed to save collection") from None
+    return result
 
 
 # --- Helper for Exception Handling (largely the same) ---
@@ -4492,9 +4444,6 @@ async def import_notes(
                         parsed_note["content"]
                     )
                     provenance_version = parsed_note.get("expected_provenance_version")
-                    local_provenance_save = coordinator is None and (
-                        provenance is not None or bool(request.headers.get("Idempotency-Key", "").strip())
-                    )
                     raw_note_payload = {
                         "title": parsed_note["title"],
                         "content": parsed_note["content"],
@@ -4503,6 +4452,10 @@ async def import_notes(
                     }
                     request_fingerprint = None
                     local_receipt_key = request_key if request.headers.get("Idempotency-Key", "").strip() else None
+                    # An explicit empty list is a replacement, not an omitted field.
+                    local_compound_save = coordinator is None and (
+                        keywords is not None or provenance is not None or local_receipt_key is not None
+                    )
                     if coordinator is None:
                         request_fingerprint, local_replayed_note = _replay_local_provenance(
                             db,
@@ -4609,7 +4562,7 @@ async def import_notes(
                                     "Compound note projection did not return a note"
                                 )
                             overwritten_note: dict[str, Any] | None = overwrite_result
-                        elif local_provenance_save:
+                        elif local_compound_save:
                             overwritten_note = _save_local_provenance_note(
                                 db,
                                 note_id=str(imported_id),
@@ -4640,18 +4593,13 @@ async def import_notes(
                             current_user=current_user,
                             task_service=task_service,
                         )
-                        if coordinator is None and not local_provenance_save and parsed_note.get("keywords_provided"):
-                            _sync_note_keywords(
-                                db,
-                                note_id=str(imported_id),
-                                keywords=parsed_note.get("keywords", []),
-                            )
                         companion_events.append(
                             _build_import_note_companion_event(
                                 db=db,
                                 note_id=str(imported_id),
                                 operation="import_overwrite",
                                 patch=update_patch,
+                                snapshot=overwritten_note if local_compound_save else None,
                             )
                         )
                         file_result.updated_count += 1
@@ -4697,7 +4645,7 @@ async def import_notes(
                                 "Compound note projection did not return a note"
                             )
                         created_note: dict[str, Any] | None = create_result
-                    elif local_provenance_save:
+                    elif local_compound_save:
                         created_note = _save_local_provenance_note(
                             db,
                             note_id=str(create_with_id or uuid4()),
@@ -4732,27 +4680,21 @@ async def import_notes(
                         current_user=current_user,
                         task_service=task_service,
                     )
-                    if coordinator is None and not local_provenance_save and parsed_note.get("keywords"):
-                        _sync_note_keywords(
-                            db,
-                            note_id=str(created_note_id),
-                            keywords=parsed_note.get("keywords", []),
-                        )
                     companion_events.append(
                         _build_import_note_companion_event(
                             db=db,
                             note_id=str(created_note_id),
                             operation="import_create",
+                            snapshot=created_note if local_compound_save else None,
                         )
                     )
                     file_result.created_count += 1
                 except ConflictError as conflict_err:
-                    # If "create_copy" still conflicts (for example, stale imported ID edge case),
-                    # retry once without imported ID before surfacing a failure.
+                    # Never retry a compound conflict as a plain insert without its children.
                     if (
                         payload.duplicate_strategy == "create_copy"
                         and coordinator is None
-                        and local_receipt_key is None
+                        and not local_compound_save
                     ):
                         try:
                             created_note_id = save_local_note(
@@ -4773,12 +4715,6 @@ async def import_notes(
                                 current_user=current_user,
                                 task_service=task_service,
                             )
-                            if parsed_note.get("keywords"):
-                                _sync_note_keywords(
-                                    db,
-                                    note_id=str(created_note_id),
-                                    keywords=parsed_note.get("keywords", []),
-                                )
                             companion_events.append(
                                 _build_import_note_companion_event(
                                     db=db,
@@ -4990,25 +4926,10 @@ async def create_keyword_collection_endpoint(
                 raise SyncStoreError("Notes collection projection did not return a collection")
             return _attach_collection_keywords_inline(db, dict(collection_data))
 
-        collection_id = db.add_keyword_collection(
-            name=collection_name,
-            parent_id=collection_in.parent_id,
+        return _save_local_collection(
+            db, {"name": collection_name, "parent_id": collection_in.parent_id},
+            collection_in.normalized_keywords or None,
         )
-        if collection_id is None:
-            raise CharactersRAGDBError("Collection creation failed to return an ID.")
-
-        kw_list = collection_in.normalized_keywords or []
-        if kw_list:
-            _sync_collection_keywords(db, collection_id=int(collection_id), keywords=kw_list)
-
-        collection_data = db.get_keyword_collection_by_id(collection_id=int(collection_id))
-        if not collection_data:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Collection created but could not be retrieved."
-            )
-
-        return _attach_collection_keywords_inline(db, collection_data)
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
         handle_db_errors(e, "collection")
 
@@ -5156,11 +5077,10 @@ async def update_keyword_collection_endpoint(
         if not update_data and not keywords_supplied:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No changes provided.")
 
-        current_collection = db.get_keyword_collection_by_id(collection_id=collection_id)
-        if not current_collection:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Collection not found")
-
         if coordinator is not None:
+            current_collection = db.get_keyword_collection_by_id(collection_id=collection_id)
+            if not current_collection:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Collection not found")
             target_name = str(update_data.get("name", current_collection["name"]))
             target_parent = (
                 update_data["parent_id"]
@@ -5199,25 +5119,11 @@ async def update_keyword_collection_endpoint(
                 raise SyncStoreError("Notes collection projection did not return a collection")
             return _attach_collection_keywords_inline(db, dict(updated_collection))
 
-        if update_data:
-            version_to_use = (
-                expected_version
-                if expected_version is not None
-                else int(current_collection.get("version", 1))
-            )
-            db.update_keyword_collection(
-                collection_id=collection_id,
-                update_data=update_data,
-                expected_version=version_to_use,
-            )
-
-        if keywords_supplied:
-            _sync_collection_keywords(db, collection_id=collection_id, keywords=kw_list or [])
-
-        updated_collection = db.get_keyword_collection_by_id(collection_id=collection_id)
-        if not updated_collection:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Collection not found")
-        return _attach_collection_keywords_inline(db, updated_collection)
+        # Normalization can return None for an explicit clear; omission preserves links.
+        return _save_local_collection(
+            db, update_data, (kw_list or []) if keywords_supplied else None,
+            collection_id=collection_id, expected_version=expected_version,
+        )
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
         handle_db_errors(e, "collection")
 
@@ -5346,12 +5252,11 @@ async def link_collection_to_keyword_endpoint(
         collection = db.get_keyword_collection_by_id(collection_id=collection_id)
         if not collection:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Collection not found")
-        keyword = db.get_keyword_by_id(keyword_id=keyword_id)
-        if not keyword:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Keyword not found")
-
         coordinator = _active_notes_organization_coordinator(db, current_user)
         if coordinator is not None:
+            keyword = db.get_keyword_by_id(keyword_id=keyword_id)
+            if not keyword:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Keyword not found")
             request_key = _organization_request_key(idempotency_key)
             plan = coordinator.plan_relationship(
                 "notes.keyword_collection_link",
@@ -5374,7 +5279,11 @@ async def link_collection_to_keyword_endpoint(
                 message="Keyword linked to collection.",
             )
 
-        linked = db.link_collection_to_keyword(collection_id=collection_id, keyword_id=keyword_id)
+        with db._keyword_publication() as conn:
+            target = db.keyword_store.local_keyword_link_target(conn, keyword_id)
+            if target is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Keyword not found")
+            linked = db.link_collection_to_keyword(collection_id=collection_id, keyword_id=target)
         msg = "Keyword linked to collection." if linked else "Link already exists or was created."
         return CollectionKeywordLinkResponse(success=True, message=msg)
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
@@ -5601,12 +5510,11 @@ async def link_conversation_to_keyword_endpoint(
         conv = db.conversation_store.get_conversation_by_id(conversation_id)
         if not conv:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
-        keyword = db.get_keyword_by_id(keyword_id)
-        if not keyword:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Keyword not found")
-
         coordinator = _active_notes_organization_coordinator(db, current_user)
         if coordinator is not None:
+            keyword = db.get_keyword_by_id(keyword_id)
+            if not keyword:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Keyword not found")
             request_key = _organization_request_key(idempotency_key)
             plan = coordinator.plan_relationship(
                 "notes.keyword_link",
@@ -5630,7 +5538,11 @@ async def link_conversation_to_keyword_endpoint(
                 message="Keyword linked to conversation.",
             )
 
-        linked = db.link_conversation_to_keyword(conversation_id=conversation_id, keyword_id=keyword_id)
+        with db._keyword_publication() as conn:
+            target = db.keyword_store.local_keyword_link_target(conn, keyword_id)
+            if target is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Keyword not found")
+            linked = db.link_conversation_to_keyword(conversation_id=conversation_id, keyword_id=target)
         msg = "Keyword linked to conversation." if linked else "Link already exists or was created."
         return ConversationKeywordLinkResponse(success=True, message=msg)
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
@@ -7692,7 +7604,13 @@ async def update_note(
                 compound_note = replayed
                 compound_replayed = True
 
-        if compound_note is None and not update_data and (keywords_supplied or folders_supplied):
+        # A local sourced save checks the parent version after claiming its receipt.
+        if (
+            compound_note is None
+            and not update_data
+            and (keywords_supplied or folders_supplied)
+            and (sync_service is not None or provenance is None)
+        ):
             current_note = _get_current_note()
             current_version = current_note.get("version")
             if current_version is not None and int(current_version) != int(expected_version):
@@ -7808,7 +7726,7 @@ async def update_note(
                 compound_note = _save_local_provenance_note(
                     db,
                     note_id=note_id,
-                    fields=update_data or _note_payload_from_row(_get_current_note()),
+                    fields=update_data or (lambda: _note_payload_from_row(_get_current_note())),
                     expected_version=expected_version,
                     provenance=provenance,
                     provenance_version=provenance_version,
@@ -8008,7 +7926,12 @@ async def patch_note(
             if compound_note is None:
                 current = _get_current_note()
                 expected_version = int(current.get("version", 1))
-        elif compound_note is None and not update_data and (keywords_supplied or folders_supplied):
+        elif (
+            compound_note is None
+            and not update_data
+            and (keywords_supplied or folders_supplied)
+            and (sync_service is not None or provenance is None)
+        ):
             current = _get_current_note()
             current_version = current.get("version")
             if current_version is not None and int(current_version) != int(expected_version):
@@ -8102,7 +8025,7 @@ async def patch_note(
                     compound_note = _save_local_provenance_note(
                         db,
                         note_id=note_id,
-                        fields=update_data or _note_payload_from_row(_get_current_note()),
+                        fields=update_data or (lambda: _note_payload_from_row(_get_current_note())),
                         expected_version=expected_version,
                         provenance=provenance,
                         provenance_version=provenance_version,
@@ -8716,6 +8639,7 @@ async def bulk_create_notes(
             compound_note: dict[str, Any] | None = None
             request_fingerprint: str | None = None
             compound_replayed = False
+            use_local_acknowledgment = False
             local_receipt_key = item_key if idempotency_key else None
             receipt = (
                 _SyncNoteCreate(
@@ -8784,7 +8708,7 @@ async def bulk_create_notes(
             elif (
                 sync_service is None
                 and compound_note is None
-                and (provenance is not None or request_fingerprint is not None)
+                and (kw_list or provenance is not None or request_fingerprint is not None)
             ):
                 compound_note = _save_local_provenance_note(
                     db,
@@ -8798,6 +8722,8 @@ async def bulk_create_notes(
                     request_fingerprint=request_fingerprint,
                 )
                 note_id = compound_note["id"]
+                # For a fresh tags-only save, acknowledge the snapshot validated before commit.
+                use_local_acknowledgment = provenance is None and local_receipt_key is None
             elif sync_service is None and compound_note is None:
                 note_id = save_local_note(
                     db,
@@ -8835,22 +8761,8 @@ async def bulk_create_notes(
             except _NOTES_NONCRITICAL_EXCEPTIONS:
                 pass
 
-            # Attach keywords if provided
-            if sync_service is None and compound_note is None:
-                try:
-                    if kw_list:
-                        for kw in kw_list:
-                            try:
-                                kw_row = _get_or_create_keyword_row(db, kw)
-                                if kw_row and kw_row.get('id') is not None:
-                                    db.link_note_to_keyword(note_id=note_id, keyword_id=int(kw_row['id']))
-                            except _NOTES_NONCRITICAL_EXCEPTIONS as kw_err:
-                                logger.warning(f"[Bulk] Keyword attach failed for '{kw}' on note {note_id}: {kw_err}")
-                except _NOTES_NONCRITICAL_EXCEPTIONS as kw_outer_err:
-                    logger.warning(f"[Bulk] Keyword processing issue for note {note_id}: {kw_outer_err}")
-
-                if folders_supplied:
-                    db.sync_note_folders(note_id, folder_paths or [])
+            if sync_service is None and compound_note is None and folders_supplied:
+                db.sync_note_folders(note_id, folder_paths or [])
 
             nd = compound_note or db.get_note_by_id(note_id=note_id)
             if not nd:
@@ -8872,7 +8784,8 @@ async def bulk_create_notes(
             )
             results.append(
                 NoteBulkCreateItemResult(
-                    success=True, note=NoteResponse.model_validate(_attach_note_provenance(db, nd))
+                    success=True,
+                    note=NoteResponse.model_validate(nd if use_local_acknowledgment else _attach_note_provenance(db, nd)),
                 )
             )
             created += 1
@@ -9373,13 +9286,12 @@ async def link_note_to_keyword_endpoint(
         note_data = db.get_note_by_id(note_id)
         if not note_data:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Note with ID '{note_id}' not found.")
-        keyword_data = db.get_keyword_by_id(keyword_id)
-        if not keyword_data:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
-                                detail=f"Keyword with ID '{keyword_id}' not found.")
-
         coordinator = _active_notes_organization_coordinator(db, current_user)
         if coordinator is not None:
+            keyword_data = db.get_keyword_by_id(keyword_id)
+            if not keyword_data:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                                    detail=f"Keyword with ID '{keyword_id}' not found.")
             request_key = _organization_request_key(idempotency_key)
             plan = coordinator.plan_relationship(
                 "notes.keyword_link",

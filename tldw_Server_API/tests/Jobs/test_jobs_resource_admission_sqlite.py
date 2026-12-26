@@ -1,5 +1,6 @@
 """Behavioral resource-admission cases, shared with the official PG fixture."""
 
+import json
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -54,6 +55,23 @@ def sql(manager, statement, params=(), *, rows=False):
         conn.close()
 
 
+def _is_idle_clone_sweep(event):
+    """The shared PostgreSQL fixture runs the app, whose clone worker sweeps its own queue every 30 seconds."""
+    attrs = event["attrs_json"]
+    return event["event_type"] == "jobs.integrity_sweep" and (
+        json.loads(attrs) if isinstance(attrs, str) else attrs
+    ) == {
+        "fixed": 0,
+        "non_processing_with_lease": 0,
+        "processing_expired": 0,
+        # Literal: spawned race tests import this module and must start fast. The mutations tests check the names.
+        "domain": "sharing",
+        "queue": "workspace-clone",
+        "job_type": "workspace_clone",
+        "fix": True,
+    }
+
+
 def snapshot(manager):
     tables = (
         "jobs",
@@ -64,7 +82,9 @@ def snapshot(manager):
         "job_events",
         "job_counters",
     )
-    return {table: sql(manager, f"SELECT * FROM {table}", rows=True) for table in tables}
+    facts = {table: sql(manager, f"SELECT * FROM {table}", rows=True) for table in tables}
+    facts["job_events"] = [event for event in facts["job_events"] if not _is_idle_clone_sweep(event)]
+    return facts
 
 
 def archive(manager, job):

@@ -7,7 +7,7 @@ from statistics import mean, quantiles
 from time import perf_counter
 
 import pytest
-from sqlglot import exp
+from sqlglot import exp, parse_one
 from sqlglot import logger as sqlglot_logger
 
 from tldw_Server_API.app.core.AuthNZ.profile_user_write_guard import (
@@ -18,6 +18,7 @@ from tldw_Server_API.app.core.AuthNZ.profile_user_write_guard import (
     _classification_cache_info,
     _classify_sql,
     _guard_sql,
+    _is_canonical_users_bootstrap,
     _is_canonical_users_bootstrap_sql,
     _mint_profile_user_sql,
     _ProfileUserSql,
@@ -764,6 +765,34 @@ def test_the_sqlite_users_bootstrap_is_canonical() -> None:
     table". Nothing failed here, because nothing here asserted the SQLite shape.
     """
     assert _is_canonical_users_bootstrap_sql(_SQLITE_USERS_BOOTSTRAP, backend="sqlite")
+
+
+def test_users_bootstrap_accepts_legacy_create_metadata() -> None:
+    statement = parse_one(_SQLITE_USERS_BOOTSTRAP, read="sqlite")
+    for modern_key in ("refresh", "concurrently", "clustered"):
+        statement.args.pop(modern_key, None)
+    statement.args.update(end=None, replace=None, unique=None)
+
+    assert _is_canonical_users_bootstrap(statement, backend="sqlite")
+
+
+@pytest.mark.parametrize(
+    ("option", "value"),
+    [
+        ("end", True),
+        ("replace", True),
+        ("unique", True),
+        ("refresh", True),
+        ("concurrently", True),
+        ("clustered", True),
+        ("unknown", None),
+    ],
+)
+def test_users_bootstrap_rejects_unrecognized_create_metadata(option, value) -> None:
+    statement = parse_one(_SQLITE_USERS_BOOTSTRAP, read="sqlite")
+    statement.args[option] = value
+
+    assert not _is_canonical_users_bootstrap(statement, backend="sqlite")
 
 
 def test_the_sqlite_users_bootstrap_rejects_autoincrement_off_the_id_column() -> None:

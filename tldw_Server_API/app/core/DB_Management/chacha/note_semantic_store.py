@@ -88,8 +88,9 @@ class NoteSemanticStore:
             raise ValueError("notes_semantic_timestamp_invalid")
         return now.astimezone(timezone.utc).isoformat()
 
-    def _timestamp(self, now: datetime) -> datetime | str:
-        return now.astimezone(timezone.utc) if self.is_postgres else self._iso(now)
+    def _timestamp(self, now: datetime) -> str:
+        # Keep timestamps bindable by admitted Note lifecycle transactions.
+        return self._iso(now)
 
     def _set_scope(self, conn: SemanticConnection, dataset_id: str) -> None:
         if self.is_postgres:

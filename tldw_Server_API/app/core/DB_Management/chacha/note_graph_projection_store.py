@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from tldw_Server_API.app.core.Notes.wikilinks import (
@@ -293,7 +294,7 @@ class NoteGraphProjectionStore:
         ]
         if not requested:
             return {}
-        execute = conn.execute if conn is not None else self._db.execute_query
+        execute = conn.execute if conn is not None else partial(self._db.execute_query, read_only=True)
         candidates = self._title_candidates(
             execute,
             [normalize_wikilink_title(title) for title in requested],
@@ -360,7 +361,7 @@ class NoteGraphProjectionStore:
             if self._postgres:
                 query += " AND client_id = ?"
                 params.append(self._db.client_id)
-            for row in self._db.execute_query(query, tuple(params)).fetchall():
+            for row in self._db.execute_query(query, tuple(params), read_only=True).fetchall():
                 titles[str(row["id"])] = str(row["title"] or "")
         return titles
 
@@ -389,7 +390,8 @@ class NoteGraphProjectionStore:
         key = normalize_wikilink_title(title)
         if not key:
             return ()
-        candidates = self._title_candidates(self._db.execute_query, [key], exclude_note_id=None)
+        read = partial(self._db.execute_query, read_only=True)
+        candidates = self._title_candidates(read, [key], exclude_note_id=None)
         return tuple(sorted(candidate.note_id for candidate in candidates.get(key, ())))
 
     def list_title_referrers(
@@ -437,6 +439,7 @@ class NoteGraphProjectionStore:
         total_row = self._db.execute_query(
             f"SELECT COUNT(*) AS referrer_count {source}",  # nosec B608 - fixed fragments; values stay bound.
             tuple(params),
+            read_only=True,
         ).fetchone()
         total = int(total_row["referrer_count"]) if total_row else 0
         if total == 0:
@@ -451,7 +454,7 @@ class NoteGraphProjectionStore:
         page_params.append(limit + 1)
         notes = tuple(
             WikilinkTitleReferrer(str(row["id"]), str(row["title"] or ""), int(row["version"]))
-            for row in self._db.execute_query(page_query, tuple(page_params)).fetchall()
+            for row in self._db.execute_query(page_query, tuple(page_params), read_only=True).fetchall()
         )
         return WikilinkTitleReferrerPage(total, notes[:limit], has_more=len(notes) > limit)
 
@@ -543,7 +546,7 @@ class NoteGraphProjectionStore:
         query += " ORDER BY target_note_id"
         return tuple(
             str(row["target_note_id"])
-            for row in self._db.execute_query(query, params).fetchall()
+            for row in self._db.execute_query(query, params, read_only=True).fetchall()
             if not is_wikilink_title_reference_key(str(row["target_note_id"]))
         )
 
@@ -563,7 +566,7 @@ class NoteGraphProjectionStore:
             query += " AND edge.owner_user_id = ? AND source.client_id = ? AND target.client_id = ?"
             params += (self._db.client_id,) * 3
         query += " ORDER BY edge.target_note_id"
-        return tuple(str(row["target_note_id"]) for row in self._db.execute_query(query, params).fetchall())
+        return tuple(str(row["target_note_id"]) for row in self._db.execute_query(query, params, read_only=True).fetchall())
 
     def list_live_edges_for_notes(
         self,
@@ -594,7 +597,7 @@ class NoteGraphProjectionStore:
             if self._postgres:
                 query += " AND edge.owner_user_id = ? AND source.client_id = ? AND target.client_id = ?"
                 params.extend((self._db.client_id,) * 3)
-            for row in self._db.execute_query(query, tuple(params)).fetchall():
+            for row in self._db.execute_query(query, tuple(params), read_only=True).fetchall():
                 results.add((str(row["source_note_id"]), str(row["target_note_id"])))
         return tuple(WikilinkProjectionEdge(*edge) for edge in sorted(results))
 
@@ -649,7 +652,7 @@ class NoteGraphProjectionStore:
                 if self._postgres:
                     params.extend((self._db.client_id, self._db.client_id))
             linked.update(
-                str(row["note_id"]) for row in self._db.execute_query(query, tuple(params)).fetchall()
+                str(row["note_id"]) for row in self._db.execute_query(query, tuple(params), read_only=True).fetchall()
             )
         return linked
 
@@ -694,7 +697,7 @@ class NoteGraphProjectionStore:
             params.append(utc_value.isoformat())
         query += f" ORDER BY {timestamp} DESC, id ASC LIMIT ?"  # nosec B608 - fixed column expression.
         params.append(limit)
-        return tuple(str(row["id"]) for row in self._db.execute_query(query, tuple(params)).fetchall())
+        return tuple(str(row["id"]) for row in self._db.execute_query(query, tuple(params), read_only=True).fetchall())
 
     def list_orphan_note_ids(
         self,
@@ -757,7 +760,7 @@ class NoteGraphProjectionStore:
             params.extend((self._db.client_id,) * 2)
         query += ") ORDER BY note.id LIMIT ?"
         params.append(limit)
-        return tuple(str(row["note_id"]) for row in self._db.execute_query(query, tuple(params)).fetchall())
+        return tuple(str(row["note_id"]) for row in self._db.execute_query(query, tuple(params), read_only=True).fetchall())
 
     def most_linked_note_id(self) -> str | None:
         """Return the live note with the most live note relationships, or None.
@@ -793,7 +796,7 @@ class NoteGraphProjectionStore:
             "GROUP BY links.note_id ORDER BY COUNT(*) DESC, links.note_id LIMIT 1"
         )
         params.extend((live, *((client_id,) if self._postgres else ())))
-        row = self._db.execute_query(query, tuple(params)).fetchone()
+        row = self._db.execute_query(query, tuple(params), read_only=True).fetchone()
         return str(row["note_id"]) if row else None
 
     def get_projection_source(
@@ -824,7 +827,7 @@ class NoteGraphProjectionStore:
         if self._postgres:
             query += " AND owner_user_id = ?"
             params += (self._db.client_id,)
-        row = self._db.execute_query(query, params).fetchone()
+        row = self._db.execute_query(query, params, read_only=True).fetchone()
         if row is None:
             return None
         return NoteProjectionState(
@@ -840,7 +843,7 @@ class NoteGraphProjectionStore:
         if self._postgres:
             query += " WHERE owner_user_id = ?"
             params = (self._db.client_id,)
-        cursor = conn.execute(query, params) if conn is not None else self._db.execute_query(query, params)
+        cursor = conn.execute(query, params) if conn is not None else self._db.execute_query(query, params, read_only=True)
         return int(cursor.fetchone()["dirty_count"])
 
     def get_revision(self) -> int:
@@ -848,9 +851,10 @@ class NoteGraphProjectionStore:
             row = self._db.execute_query(
                 "SELECT revision FROM note_graph_revisions WHERE owner_user_id = ?",
                 (self._db.client_id,),
+                read_only=True,
             ).fetchone()
         else:
-            row = self._db.execute_query("SELECT revision FROM note_graph_revisions WHERE singleton_id = 1").fetchone()
+            row = self._db.execute_query("SELECT revision FROM note_graph_revisions WHERE singleton_id = 1", read_only=True).fetchone()
         return int(row["revision"]) if row else 0
 
     def get_projection_status(self) -> ProjectionStatus:
@@ -859,11 +863,13 @@ class NoteGraphProjectionStore:
                 "SELECT parser_version, rebuild_state, rebuild_cursor "
                 "FROM note_graph_projection_state WHERE owner_user_id = ?",
                 (self._db.client_id,),
+                read_only=True,
             ).fetchone()
         else:
             row = self._db.execute_query(
                 "SELECT parser_version, rebuild_state, rebuild_cursor "
-                "FROM note_graph_projection_state WHERE singleton_id = 1"
+                "FROM note_graph_projection_state WHERE singleton_id = 1",
+                read_only=True,
             ).fetchone()
         if row is None:
             return ProjectionStatus(1, "ready", None)

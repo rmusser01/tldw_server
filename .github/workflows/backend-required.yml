@@ -417,6 +417,7 @@ jobs:
             tldw_Server_API/tests/RAG/test_knowledge_qa_live_regressions.py \
             tldw_Server_API/tests/RAG/test_restricted_postgres_media_retrieval.py \
             tldw_Server_API/tests/RAG/test_sql_retriever_integration.py \
+            tldw_Server_API/tests/RAG/test_workspace_vector_search_pipeline.py \
             tldw_Server_API/tests/Sharing/test_shared_workspace_chat_retrieval.py
           # The skip hook cannot see collection-time skips: fail unless every listed file
           # contributed a passing case and nothing at all was skipped.
@@ -489,6 +490,7 @@ jobs:
             tldw_Server_API/tests/RAG/test_knowledge_qa_live_regressions.py \
             tldw_Server_API/tests/RAG/test_restricted_postgres_media_retrieval.py \
             tldw_Server_API/tests/RAG/test_sql_retriever_integration.py \
+            tldw_Server_API/tests/RAG/test_workspace_vector_search_pipeline.py \
             tldw_Server_API/tests/Sharing/test_shared_workspace_chat_retrieval.py <<'PY'
           import sys
           import xml.etree.ElementTree as ET

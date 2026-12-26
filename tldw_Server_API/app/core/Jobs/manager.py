@@ -56,6 +56,7 @@ from tldw_Server_API.app.core.testing import (
 from tldw_Server_API.app.core.Utils import recovery_fence
 from tldw_Server_API.app.core.Utils.jobs_errors import JobPayloadDecryptionError
 
+from .. import workspace_vector_contract as vector
 from .audio_stages import AudioStageSuccessor
 from .audit_bridge import submit_job_audit_event
 from .event_stream import emit_job_event, observe_job_event
@@ -146,7 +147,7 @@ from .operations.postgres import release_job as _postgres_release_job
 from .operations.postgres import renew_lease as _postgres_renew_lease
 from .operations.postgres import renew_leases_batch as _postgres_renew_leases_batch
 from .operations.postgres import replay_idempotent_operation as _postgres_replay_idempotent_operation
-from .operations.resource import ResourceMutation, resource_mutation
+from .operations.resource import ResourceAdmissionStore, ResourceMutation, resource_mutation
 from .operations.sqlite import acquire_job as _sqlite_acquire_job
 from .operations.sqlite import admit_idempotent_operation as _sqlite_admit_idempotent_operation
 from .operations.sqlite import apply_prepared_disposition as _sqlite_apply_prepared_disposition
@@ -166,6 +167,7 @@ from .operations.sqlite import release_job as _sqlite_release_job
 from .operations.sqlite import renew_lease as _sqlite_renew_lease
 from .operations.sqlite import renew_leases_batch as _sqlite_renew_leases_batch
 from .operations.sqlite import replay_idempotent_operation as _sqlite_replay_idempotent_operation
+from .operations.vector_execution import VectorClaimUnavailable, advance_vector_attempt
 from .pg_migrations import (
     POSTGRES_ARCHIVE_CURSOR_TIME_SQL,
     ensure_jobs_tables_pg,
@@ -173,7 +175,12 @@ from .pg_migrations import (
     slides_archive_projection_ready_pg,
 )
 from .resource_contracts import RESOURCE_METADATA_FIELDS, ResourceAdmission, ResourceAdmissionRequest, ResourceAttempt
-from .resource_policy import reject_resource_required, validate_resource_command
+from .resource_policy import (
+    reject_dedicated_work,
+    reject_reserved_queue,
+    reject_resource_required,
+    validate_resource_command,
+)
 from .tracing import job_span
 
 if TYPE_CHECKING:
@@ -627,6 +634,8 @@ class JobManager:
         Currently supports SQLite. A future path will add Postgres support via db_url.
         """
         recovery_fence.start_worker()
+        # Pagination hint only; the Jobs transaction revalidates every candidate.
+        self._vector_recovery_after: tuple[tuple[str, str], datetime | str, int] | None = None
         # Determine backend from explicit arg or env URL
         if backend is None:
             env_url = os.getenv("JOBS_DB_URL", "")
@@ -3463,6 +3472,7 @@ class JobManager:
         """Read an exact owner-scoped receipt without applying admission policy."""
 
         reject_resource_required(command.job.domain, command.job.job_type)
+        reject_reserved_queue(command.job.queue)
         conn = self._connect()
         try:
             if self.backend == "postgres":
@@ -3483,6 +3493,7 @@ class JobManager:
         """Atomically admit or replay one owner-scoped user operation."""
 
         reject_resource_required(command.job.domain, command.job.job_type)
+        reject_reserved_queue(command.job.queue)
         job = command.job
         replay = self.replay_idempotent_operation(command)
         if replay is not None:
@@ -4061,7 +4072,7 @@ class JobManager:
         ``create_job`` delegates here and maps only the final typed outcome to
         its legacy dict/exception contract.
         """
-        reject_resource_required(domain, job_type)
+        reject_dedicated_work(domain, job_type, queue)
         cancellable_upload = job_uuid is not None and isinstance(payload, dict) and bool(payload.get("upload_batch_id"))
         if cancellable_upload and (
             domain != "media_ingest"
@@ -5387,6 +5398,19 @@ class JobManager:
         """Use Jobs' injected clock at the executing, locked lifecycle boundary."""
         return resource_mutation(executor, clock=self._clock.now_utc, **kwargs)
 
+    def _preview_resource_mutation(self, conn: Any, **kwargs: Any) -> int:
+        """Count what a mutation would change, on a fresh connection's one unlocked snapshot."""
+        if self.backend == "postgres":
+            from psycopg import IsolationLevel
+
+            # Heads, Jobs and pointers are separate reads. Without locks they must still agree.
+            conn.isolation_level = IsolationLevel.REPEATABLE_READ
+            with self._resource_pg_cursor(conn, preview=True, **kwargs) as (_, mutation):
+                return len(mutation.rows)
+        conn.execute("BEGIN")
+        with self._resource_mutation(conn, preview=True, **kwargs) as mutation:
+            return len(mutation.rows)
+
     @contextlib.contextmanager
     def _resource_sqlite_transaction(self, conn: Any, **kwargs: Any) -> Iterator[ResourceMutation]:
         """Reserve SQLite's writer before discovering resource mutation targets."""
@@ -5394,6 +5418,111 @@ class JobManager:
             conn.execute("BEGIN IMMEDIATE")
             with self._resource_mutation(conn, **kwargs) as mutation:
                 yield mutation
+
+    @contextlib.contextmanager
+    def _vector_store(self) -> Iterator[ResourceAdmissionStore]:
+        """Run a short Jobs operation in the caller's current RLS scope."""
+        with contextlib.closing(self._connect()) as conn:
+            if self.backend == "postgres":
+                with self._pg_transaction(conn), self._pg_cursor(conn) as cur:
+                    yield ResourceAdmissionStore(cur, postgres=True)
+            else:
+                with conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    yield ResourceAdmissionStore(conn)
+
+    def register_vector_worker(self, *, worker_id: str, queue: str, deployment_id: str, version: int = 1) -> None:
+        """Refresh the preflighted worker's short-lived capability."""
+        from .operations.vector_capabilities import register_vector_worker
+
+        with self._vector_store() as store:
+            register_vector_worker(store, worker_id=worker_id, queue=queue, deployment_id=deployment_id, version=version)
+
+    def withdraw_vector_worker(self, *, worker_id: str, queue: str) -> None:
+        """Withdraw this instance's capability on shutdown."""
+        from .operations.vector_capabilities import withdraw_vector_worker
+
+        with self._vector_store() as store:
+            withdraw_vector_worker(store, worker_id=worker_id, queue=queue)
+
+    def vector_worker_available(self, *, queue: str, deployment_id: str) -> bool:
+        """Check deployment compatibility at database time."""
+        from .operations.vector_capabilities import vector_worker_available
+
+        with self._vector_store() as store:
+            return vector_worker_available(store, queue=queue, deployment_id=deployment_id)
+
+    def find_vector_replay(
+        self, *, owner_user_id: str, workspace_id: str, source_id: str, offer_revision: str
+    ) -> dict[str, Any] | None:
+        """Resolve a retained vector command without admission, routing or quota checks."""
+        from .operations.workspace_vector import find_vector_replay
+
+        with self._vector_store() as store:
+            return find_vector_replay(
+                store, owner_user_id=owner_user_id, workspace_id=workspace_id, source_id=source_id,
+                offer_revision=offer_revision, now=self._clock.now_utc(),
+            )
+
+    def read_vector_attempts(
+        self, *, owner_user_id: str, workspace_id: str, source_ids: list[str]
+    ) -> dict[str, dict[str, Any]]:
+        """Read current receipts without scanning job history."""
+        from .operations.workspace_vector import read_vector_attempts
+
+        with self._vector_store() as store:
+            return read_vector_attempts(
+                store, owner_user_id=owner_user_id, workspace_id=workspace_id, source_ids=source_ids
+            )
+
+    def mark_vector_removed(self, *, owner_user_id: str, workspace_id: str, source_id: str, job_uuid: str) -> bool:
+        """Start retention only for the specified removed source and attempt."""
+        from .operations.workspace_vector import mark_vector_removed
+
+        with self._vector_store() as store:
+            return mark_vector_removed(
+                store, owner_user_id=owner_user_id, workspace_id=workspace_id, source_id=source_id, job_uuid=job_uuid
+            )
+
+    def prune_vector_attempts(self) -> int:
+        """Prune only expired receipts for explicitly removed sources."""
+        from .operations.workspace_vector import prune_vector_attempts
+
+        with self._vector_store() as store:
+            return prune_vector_attempts(store)
+
+    def acquire_vector_job(
+        self, *, worker_id: str, queue: str, deployment_id: str, lease_seconds: int = 60
+    ) -> dict[str, Any] | None:
+        """Claim only a reserved route, checking capability inside the claim transaction."""
+        if not vector.is_vector_queue(queue) or not self._is_truthy(os.getenv("WORKSPACE_VECTOR_INDEX_ENABLED")):
+            return None
+        return self.acquire_next_job(
+            domain=vector.DOMAIN, queue=queue, job_type=vector.JOB_TYPE, worker_id=worker_id,
+            lease_seconds=lease_seconds, _vector_deployment_id=deployment_id,
+        )
+
+    def acquire_vector_reconciliation(
+        self, *, worker_id: str, queue: str, deployment_id: str, lease_seconds: int = 60
+    ) -> dict[str, Any] | None:
+        """Recover an expired post-dispatch attempt for reconciliation only."""
+        from .operations.vector_recovery import acquire_vector_reconciliation
+
+        return acquire_vector_reconciliation(
+            self, worker_id=worker_id, queue=queue, deployment_id=deployment_id, lease_seconds=lease_seconds
+        )
+
+    def mark_vector_dispatched(self, attempt: ResourceAttempt) -> bool:
+        """Record provider dispatch once, before crossing the provider boundary."""
+        return advance_vector_attempt(self, attempt, "dispatched")
+
+    def begin_vector_publication(self, attempt: ResourceAttempt) -> bool:
+        """Race cancellation under the same head and live Job locks."""
+        return advance_vector_attempt(self, attempt, "publishing")
+
+    def settle_vector_attempt(self, attempt: ResourceAttempt, *, published: bool) -> bool:
+        """Close a publication or reconciliation against the exact lease."""
+        return advance_vector_attempt(self, attempt, "completed" if published else "failed")
 
     def validate_resource_attempt(self, attempt: ResourceAttempt) -> bool:
         """Read exact live Jobs authority, not a cross-store cancellation promise."""
@@ -5442,6 +5571,8 @@ class JobManager:
             scope = resource_scope_for(row)
             if scope is None:
                 return payload
+            if scope.resource == vector.RESOURCE:
+                raise ValueError("resource_payload_conflict")
             old_payload = row.get("payload")
             if old_payload is None and row.get("payload_compressed") is not None:
                 old_payload = self._decode_archive_blob(row["payload_compressed"])
@@ -6890,6 +7021,8 @@ class JobManager:
         emit duplicate lifecycle events.
         """
 
+        from .operations.vector_recovery import ordinary_expiry_filter, postgres_expiry_filter
+
         job_types = normalize_acquire_job_types(job_type, job_types)
         scope = (
             ("id", job_id), ("lease_id", lease_id), ("domain", domain), ("queue", queue),
@@ -6925,7 +7058,8 @@ class JobManager:
                             "(leased_until IS NULL OR leased_until <= CASE WHEN workflow_capability_version=1 THEN clock_timestamp() ELSE NOW() END)"
                         )
                     with self._resource_pg_cursor(
-                        conn, where=" AND ".join(where), params=tuple(params), expired_recovery_limit=batch_size
+                        conn, where=" AND ".join(where), params=tuple(params), expired_recovery_limit=batch_size,
+                        vector_expiry_filter=postgres_expiry_filter,
                     ) as (cur, mutation):
                         where, params = [mutation.where], list(mutation.params)
                         counter_deltas: dict[tuple[str, str, str], tuple[int, int]] = {}
@@ -7013,12 +7147,14 @@ class JobManager:
                                 (*counter_key, ready_delta, processing_delta),
                             )
             else:
+                vector_filter, vector_params = ordinary_expiry_filter(postgres=False)
                 where = [
                     "status = 'processing'",
                     "(leased_until IS NULL OR leased_until <= "
                     "STRFTIME('%Y-%m-%d %H:%M:%f','now'))",
+                    vector_filter,
                 ]
-                params = []
+                params = list(vector_params)
                 for column, value in scope:
                     if value is not None:
                         where.append(f"{column} = ?")
@@ -7171,6 +7307,7 @@ class JobManager:
         job_type: str | None = None,
         job_types: tuple[str, ...] | None = None,
         cooperative: bool = False,
+        _vector_deployment_id: str | None = None,
     ) -> dict[str, Any] | None:
         """Atomically acquire the next eligible job and start a lease.
 
@@ -7189,6 +7326,10 @@ class JobManager:
         using database time, and a distinct error for a confirmed PostgreSQL
         claim rollback. Errors outside the claim are not classified.
         """
+        if vector.is_vector_queue(queue) and not (
+            _vector_deployment_id and domain == vector.DOMAIN and job_type == vector.JOB_TYPE
+        ):
+            return None
         job_types = normalize_acquire_job_types(job_type, job_types)
         type_filter = {"job_types": job_types} if job_types is not None else {}
         # Honor global acquire gate for graceful shutdown
@@ -7277,7 +7418,9 @@ class JobManager:
             return None
         conn = self._connect()
         acquired: dict[str, Any] | None = None
-        cooperative_option = {"cooperative": True} if cooperative else {}
+        cooperative_option: dict[str, Any] = {"cooperative": True} if cooperative else {}
+        if _vector_deployment_id:
+            cooperative_option["vector_deployment_id"] = _vector_deployment_id
         try:
             if self.backend == "postgres":
                 result = _postgres_acquire_job(
@@ -7388,6 +7531,8 @@ class JobManager:
                     except _JOB_NONCRITICAL_EXCEPTIONS:
                         pass
             return acquired
+        except VectorClaimUnavailable:
+            return None
         finally:
             conn.close()
 
@@ -7506,15 +7651,20 @@ class JobManager:
         p = "%s" if postgres else "?"
         deadline = ("GREATEST(leased_until, clock_timestamp() + %s * INTERVAL '1 second')" if postgres
                     else "MAX(leased_until, STRFTIME('%Y-%m-%d %H:%M:%f', 'now', '+' || ? || ' seconds'))")
-        query = f"UPDATE jobs SET leased_until = {deadline} WHERE id = {p} AND {self._live_lease_condition(p)}"  # nosec B608
+        # This token-only API cannot prove vector worker identity.
+        query = (
+            f"UPDATE jobs SET leased_until = {deadline} WHERE id = {p} AND job_type <> {p} "  # nosec B608
+            f"AND {self._live_lease_condition(p)}"
+        )
+        params = (seconds, int(job_id), vector.JOB_TYPE, lease_id)
         conn = self._connect()
         try:
             if postgres:
                 with self._pg_transaction(conn), self._pg_cursor(conn) as cur:
-                    cur.execute(query, (seconds, int(job_id), lease_id))
+                    cur.execute(query, params)
                     return int(cur.rowcount) == 1
             with conn:
-                return int(conn.execute(query, (seconds, int(job_id), lease_id)).rowcount) == 1
+                return int(conn.execute(query, params).rowcount) == 1
         finally:
             conn.close()
 
@@ -8452,7 +8602,7 @@ class JobManager:
                             and str(stored_uuid or "") != str(expected_uuid)
                         ):
                             return False
-                        if not mutation.worker_allowed(int(job_id), worker_id, lease_id, expected_uuid):
+                        if not mutation.completion_allowed(int(job_id), worker_id, lease_id, expected_uuid):
                             return False
                         st = str(base.get("status"))
                         ct = base.get("completion_token")
@@ -8745,7 +8895,7 @@ class JobManager:
                         and str(stored_uuid or "") != str(expected_uuid)
                     ):
                         return False
-                    if not mutation.worker_allowed(int(job_id), worker_id, lease_id, expected_uuid):
+                    if not mutation.completion_allowed(int(job_id), worker_id, lease_id, expected_uuid):
                         return False
                     st = str(base.get("status"))
                     ct = base.get("completion_token")
@@ -9130,7 +9280,7 @@ class JobManager:
                         mutation,
                     ):
                         for it in items:
-                            if not mutation.item_allowed(it):
+                            if mutation.vector_phase(int(it["job_id"])) is not None or not mutation.item_allowed(it):
                                 continue
                             res_obj = it.get("result")
                             # Optional encryption at rest: prefer provided domain, otherwise fetch
@@ -9172,7 +9322,7 @@ class JobManager:
                     conn, where="id IN (" + ",".join("?" for _ in ids) + ")", params=ids, batch=True
                 ) as mutation:
                     for it in items:
-                        if not mutation.item_allowed(it):
+                        if mutation.vector_phase(int(it["job_id"])) is not None or not mutation.item_allowed(it):
                             continue
                         res_obj = it.get("result")
                         # Optional encryption at rest (SQLite): prefer provided domain, otherwise fetch
@@ -9612,6 +9762,8 @@ class JobManager:
                         cur,
                         mutation,
                     ):
+                        if mutation.vector_protected(job_id):
+                            raise JobCancellationTooLate()
                         identity_sql, identity_params = mutation.where, mutation.params
                         if _test_mode:
                             with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
@@ -9672,6 +9824,8 @@ class JobManager:
                 with self._resource_sqlite_transaction(
                     conn, where=identity_sql, params=tuple(identity_params)
                 ) as mutation:
+                    if mutation.vector_protected(job_id):
+                        raise JobCancellationTooLate()
                     identity_sql, identity_params = mutation.where, mutation.params
                     if _test_mode:
                         with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
@@ -11731,6 +11885,7 @@ class JobManager:
         also adjusts queued scheduled jobs by clearing available_at.
         """
         eligibility = "(status='failed' AND retry_count < max_retries)"
+        count_only = dry_run and domain and domain not in ("claims", vector.DOMAIN)
         if not only_failed:
             eligibility += " OR (status='queued' AND available_at IS NOT NULL)"
         conn = self._connect()
@@ -11751,35 +11906,25 @@ class JobManager:
                     where.append("id=%s")
                     params.append(int(job_id))
                 wh = " AND ".join(where)
-                if dry_run:
+                if count_only:
                     with self._pg_cursor(conn) as cur:
                         cur.execute(
-                            (
-                                f"SELECT COUNT(*) AS c FROM jobs WHERE {wh} AND ("  # nosec B608
-                                "(status='failed' AND retry_count < max_retries) "
-                                + (
-                                    " OR (status='queued' AND available_at IS NOT NULL)"
-                                    if not only_failed
-                                    else ""
-                                )
-                                + ")"
-                            ),
+                            f"SELECT COUNT(*) AS c FROM jobs WHERE ({wh}) AND ({eligibility})",  # nosec B608
                             tuple(params),
                         )
-                        count_row = cur.fetchone()
-                        return int(
-                            count_row.get("c")
-                            if isinstance(count_row, dict)
-                            else 0
-                        )
-
+                        return int(cur.fetchone()["c"])
+                if dry_run:
+                    return self._preview_resource_mutation(
+                        conn, where=f"({wh}) AND ({eligibility})", params=tuple(params), reactivating=True,
+                    )
                 count = 0
                 counters_enabled = JobManager._is_truthy(
                     os.getenv("JOBS_COUNTERS_ENABLED", "")
                 )
                 with conn:  # noqa: SIM117
                     with self._resource_pg_cursor(
-                        conn, where=f"({wh}) AND ({eligibility})", params=tuple(params), reactivating=True
+                        conn, where=f"({wh}) AND ({eligibility})", params=tuple(params),
+                        reactivating=True,
                     ) as (cur, mutation):
                         wh, params = mutation.where, list(mutation.params)
                         cur.execute(
@@ -11884,26 +12029,21 @@ class JobManager:
                     where.append("id=?")
                     params.append(int(job_id))
                 wh = " AND ".join(where)
-                if dry_run:
+                if count_only:
                     row = conn.execute(
-                        (
-                            f"SELECT COUNT(*) FROM jobs WHERE {wh} AND ("  # nosec B608
-                            "(status='failed' AND retry_count < max_retries) "
-                            + (
-                                " OR (status='queued' AND available_at IS NOT NULL)"
-                                if not only_failed
-                                else ""
-                            )
-                            + ")"
-                        ),
+                        f"SELECT COUNT(*) FROM jobs WHERE ({wh}) AND ({eligibility})",  # nosec B608
                         tuple(params),
                     ).fetchone()
-                    return int(row[0]) if row else 0
-
+                    return int(row[0])
+                if dry_run:
+                    return self._preview_resource_mutation(
+                        conn, where=f"({wh}) AND ({eligibility})", params=tuple(params), reactivating=True,
+                    )
                 count = 0
                 counters_enabled = JobManager._is_truthy(os.getenv("JOBS_COUNTERS_ENABLED", ""))
                 with self._resource_sqlite_transaction(
-                    conn, where=f"({wh}) AND ({eligibility})", params=tuple(params), reactivating=True
+                    conn, where=f"({wh}) AND ({eligibility})", params=tuple(params),
+                    reactivating=True,
                 ) as mutation:
                     wh, params = mutation.where, list(mutation.params)
                     failed_groups = []

@@ -8,16 +8,18 @@ database backend instances based on configuration.
 import os
 import time
 import urllib.parse as _url
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from threading import RLock, Thread
-from typing import Any, Optional
+from typing import Any, Optional, cast
 
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 
 from .base import BackendType, DatabaseBackend, DatabaseConfig, DatabaseError, normalize_backend_name
+from .publication_control import PublicationControlError
 from .sqlite_backend import SQLiteBackend
 
 # Try to import PostgreSQL backend if available
@@ -194,8 +196,15 @@ def _retire_backend_instance(backend: DatabaseBackend) -> None:
 
     pool_lock = getattr(backend, "_pool_lock", None)
     if pool_lock is not None:
+        sqlite_backend = cast(SQLiteBackend, backend)
         with pool_lock:
-            backend._retired = True
+            pool = getattr(backend, "_pool", None)
+            if pool is not None and hasattr(pool, "_check_publication_lifecycle"):
+                with pool._lock:
+                    pool._check_publication_lifecycle()
+                    sqlite_backend._retired = True
+            else:
+                sqlite_backend._retired = True
         return
 
     if hasattr(backend, "_retired"):
@@ -206,7 +215,16 @@ def _close_backend_instance(name: str, backend: DatabaseBackend) -> None:
     try:
         _retire_backend_instance(backend)
         pool_lock = getattr(backend, "_pool_lock", None)
-        if pool_lock is not None:
+        if pool_lock is not None and backend.backend_type == BackendType.SQLITE:
+            with pool_lock:
+                pool = getattr(backend, "_pool", None)
+            if pool is not None:
+                # Native finalizers can reenter lifecycle preflight on this lock.
+                pool.close_all()
+                with pool_lock:
+                    if backend._pool is pool:
+                        backend._pool = None
+        elif pool_lock is not None:
             with pool_lock:
                 pool = getattr(backend, "_pool", None)
                 if pool is not None:
@@ -219,6 +237,8 @@ def _close_backend_instance(name: str, backend: DatabaseBackend) -> None:
                 if hasattr(backend, "_pool"):
                     backend._pool = None
         logger.info(f"Closed backend: {name}")
+    except PublicationControlError:
+        raise
     except Exception as e:
         logger.error(f"Error closing backend {name}: {e}")
 
@@ -242,13 +262,38 @@ def _retire_backends_deduplicated(backends: list[tuple[str, DatabaseBackend]]) -
 
 
 def _evict_backend_references() -> list[tuple[str, DatabaseBackend]]:
-    with _backend_instances_lock:
+    with _backend_instances_lock, _sqlite_registry_lock:
         named = list(_backend_instances.items())
-        _backend_instances.clear()
-    with _sqlite_registry_lock:
         sqlite_managed = [(f"sqlite::{sig[1]}", backend) for sig, backend in _sqlite_backend_registry.items()]
-        _sqlite_backend_registry.clear()
-    return named + sqlite_managed
+        evicted = named + sqlite_managed
+        with _sqlite_lifecycle_locks(evicted):
+            for _, backend in evicted:
+                if getattr(backend, "backend_type", None) == BackendType.SQLITE and hasattr(backend, "_retired"):
+                    backend._retired = True
+            _backend_instances.clear()
+            _sqlite_backend_registry.clear()
+        return evicted
+
+
+@contextmanager
+def _sqlite_lifecycle_locks(backends: list[tuple[str, DatabaseBackend]]):
+    """Preflight all affected pools before eviction, using existing lock order."""
+    unique = {id(backend): backend for _, backend in backends}
+    with ExitStack() as stack:
+        pools = []
+        for _, backend in sorted(unique.items()):
+            if getattr(backend, "backend_type", None) != BackendType.SQLITE:
+                continue
+            lock = getattr(backend, "_pool_lock", None)
+            if lock is not None:
+                stack.enter_context(lock)
+            pool = getattr(backend, "_pool", None)
+            if pool is not None and hasattr(pool, "_check_publication_lifecycle"):
+                stack.enter_context(pool._lock)
+                pools.append(pool)
+        for pool in pools:
+            pool._check_publication_lifecycle()
+        yield
 
 
 def _evict_selected_sqlite_backend_references(
@@ -257,42 +302,35 @@ def _evict_selected_sqlite_backend_references(
     sqlite_targets: list[str] | None = None,
 ) -> list[tuple[str, DatabaseBackend]]:
     selected_backend_ids = {
-        id(_unwrap_backend_reference(backend))
-        for backend in (backends or [])
-        if backend is not None
+        id(_unwrap_backend_reference(backend)) for backend in (backends or []) if backend is not None
     }
     normalized_targets = {
-        _normalize_sqlite_target(str(target))
-        for target in (sqlite_targets or [])
-        if str(target).strip()
+        _normalize_sqlite_target(str(target)) for target in (sqlite_targets or []) if str(target).strip()
     }
 
     if not selected_backend_ids and not normalized_targets:
         return []
 
     sqlite_managed: list[tuple[str, DatabaseBackend]] = []
-    with _sqlite_registry_lock:
+    with _backend_instances_lock, _sqlite_registry_lock:
+        selected_signatures = []
         for signature, backend in list(_sqlite_backend_registry.items()):
             signature_target = signature[1]
-            if (
-                id(backend) in selected_backend_ids
-                or signature_target in normalized_targets
-            ):
+            if id(backend) in selected_backend_ids or signature_target in normalized_targets:
                 sqlite_managed.append((f"sqlite::{signature_target}", backend))
                 selected_backend_ids.add(id(backend))
+                selected_signatures.append(signature)
+        named = [(name, backend) for name, backend in _backend_instances.items() if id(backend) in selected_backend_ids]
+        evicted = named + sqlite_managed
+        with _sqlite_lifecycle_locks(evicted):
+            for _, backend in evicted:
+                if getattr(backend, "backend_type", None) == BackendType.SQLITE and hasattr(backend, "_retired"):
+                    backend._retired = True
+            for signature in selected_signatures:
                 _sqlite_backend_registry.pop(signature, None)
-
-    if not selected_backend_ids:
-        return sqlite_managed
-
-    named: list[tuple[str, DatabaseBackend]] = []
-    with _backend_instances_lock:
-        for name, backend in list(_backend_instances.items()):
-            if id(backend) in selected_backend_ids:
-                named.append((name, backend))
+            for name, _ in named:
                 _backend_instances.pop(name, None)
-
-    return named + sqlite_managed
+        return evicted
 
 
 def _close_evicted_backends(evicted: list[tuple[str, DatabaseBackend]], mode: str) -> None:
@@ -360,7 +398,11 @@ def release_managed_backend(backend: DatabaseBackend | None) -> bool:
     ``reset_backend_registry()``; this helper intentionally does not close
     pools directly.
     """
-    return is_factory_managed_backend(backend)
+    backend = _unwrap_backend_reference(backend)
+    if backend is None:
+        return False
+    with _sqlite_registry_lock, _sqlite_lifecycle_locks([("release", backend)]):
+        return is_factory_managed_backend(backend)
 
 
 class DatabaseBackendFactory:

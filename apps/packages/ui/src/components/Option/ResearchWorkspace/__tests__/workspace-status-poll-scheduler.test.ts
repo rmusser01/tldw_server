@@ -65,6 +65,59 @@ describe("workspace status poll scheduler (WP-42)", () => {
     scheduler.stop()
   })
 
+  describe("backoff", () => {
+    const start = () => {
+      const state: { key: string | undefined; work: boolean } = { key: "queued", work: true }
+      const poll = vi.fn()
+      const scheduler = startWorkspaceStatusPoll({
+        intervalMs: INTERVAL_MS, shouldPoll: () => state.work, statusKey: () => state.key, poll
+      })
+      const during = (ms: number) => {
+        poll.mockClear()
+        vi.advanceTimersByTime(ms)
+        return poll.mock.calls.length
+      }
+      return { state, during, scheduler }
+    }
+
+    it("keeps the pace for a minute, then doubles the wait up to 60 s", () => {
+      const { during, scheduler } = start()
+      expect(during(60_000)).toBe(12)
+      for (const wait of [10_000, 20_000, 40_000, 60_000, 60_000]) {
+        expect(during(wait - INTERVAL_MS)).toBe(0)
+        expect(during(INTERVAL_MS)).toBe(1)
+      }
+      scheduler.stop()
+    })
+
+    it("keeps the pace while nothing is delayed, and backs off a minute after it is", () => {
+      const { state, during, scheduler } = start()
+      state.key = undefined
+      expect(during(300_000)).toBe(60)
+      state.key = "queued"
+      expect(during(60_000)).toBe(12)
+      expect(during(INTERVAL_MS)).toBe(0)
+      scheduler.stop()
+    })
+
+    it.each(["status change", "new work", "visible page"])("returns to the full pace on %s", reset => {
+      const { state, during, scheduler } = start()
+      during(300_000)
+      if (reset === "status change") state.key = "processing"
+      else if (reset === "new work") {
+        state.work = false
+        during(INTERVAL_MS)
+        state.work = true
+      } else {
+        setVisibility("hidden")
+        setVisibility("visible")
+      }
+      expect(during(60_000)).toBe(12)
+      expect(during(INTERVAL_MS)).toBe(0)
+      scheduler.stop()
+    })
+  })
+
   it("uses exactly one interval and one visibilitychange listener, both cleaned up", () => {
     const addListener = vi.spyOn(document, "addEventListener")
     const removeListener = vi.spyOn(document, "removeEventListener")

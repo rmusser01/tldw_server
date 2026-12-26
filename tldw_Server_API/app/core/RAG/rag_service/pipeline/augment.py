@@ -284,12 +284,12 @@ async def run_gap_analysis(rcfg: RagRunConfig, state: "PipelineState") -> None:
                         asyncio.TimeoutError,
                     ):
                         follow_results = []
-                # Merge by id, keep higher score
-                merged = {d.id: d for d in state.result.documents}
+                # Filter the whole batch before deduplication and the top-k cutoff.
+                merged = {d.id: d for d in state.filter_vector_selection(state.result.documents)}
                 for lst in follow_results:
-                    for d in lst or []:
+                    for d in state.filter_vector_selection(lst or []):
                         prev = merged.get(d.id)
-                        if prev is None or float(getattr(d, "score", 0.0)) > float(getattr(prev, "score", 0.0)):
+                        if state.prefer_variant(d, prev):
                             merged[d.id] = d
                 state.result.documents = sorted(merged.values(), key=lambda x: getattr(x, "score", 0.0), reverse=True)[
                     :state.top_k

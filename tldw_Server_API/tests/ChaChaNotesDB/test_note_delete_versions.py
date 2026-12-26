@@ -37,7 +37,7 @@ def test_stale_hard_delete_preserves_updated_note_and_sidecars(database: Charact
         companion_content_hash="sha256:markdown",
         render_version=1,
     )
-    db.upsert_note_clipper_document(
+    db.note_clipper_store.upsert_note_clipper_document(
         clip_id="capture",
         note_id=note_id,
         clip_type="article",
@@ -60,7 +60,7 @@ def test_stale_hard_delete_preserves_updated_note_and_sidecars(database: Charact
         return (
             db.get_note_by_id(note_id),
             db.get_note_studio_document(note_id),
-            db.get_note_clipper_document_by_clip_id("capture"),
+            db.note_clipper_store.get_note_clipper_document_by_clip_id("capture"),
             db.workspace_store.list_note_clipper_workspace_placements("capture"),
         )
 
@@ -105,7 +105,7 @@ def test_lost_delete_rolls_back_sidecar_cleanup(tmp_path) -> None:
     db = CharactersRAGDB(db_path=str(tmp_path / "rollback.db"), client_id="910001")
     try:
         note_id = db.add_note(title="Clip", content="original")
-        db.upsert_note_clipper_document(
+        db.note_clipper_store.upsert_note_clipper_document(
             clip_id="capture",
             note_id=note_id,
             clip_type="article",
@@ -124,6 +124,6 @@ def test_lost_delete_rolls_back_sidecar_cleanup(tmp_path) -> None:
         with pytest.raises(ConflictError):
             db.delete_note(note_id, expected_version=1, hard_delete=True)
         assert db.get_note_by_id(note_id)["version"] == 1  # nosec B101
-        assert db.get_note_clipper_document_by_clip_id("capture") is not None  # nosec B101
+        assert db.note_clipper_store.get_note_clipper_document_by_clip_id("capture") is not None  # nosec B101
     finally:
         db.close_all_connections()

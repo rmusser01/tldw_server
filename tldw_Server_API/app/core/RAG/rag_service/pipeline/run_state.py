@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from ..claims import ClaimsEngine as ClaimsEngineType
     from ..database_retrievers import MultiDatabaseRetriever as MultiDatabaseRetrieverType
     from ..database_retrievers import RetrievalConfig as RetrievalConfigType
+    from ..database_retrievers import SelectedSearch, VectorSelection
     from ..database_retrievers import SQLRetriever as SQLRetrieverType
     from ..generation import AnswerGenerator as AnswerGeneratorType
     from ..post_generation_verifier import VerificationOutcome
@@ -188,6 +189,8 @@ class PipelineState:
         "generation_start",
         "generator",
         "hyde_vector",
+        "hyde_query",
+        "vector_selection",
         "include_rerank_snapshots",
         "job_budget",
         "job_context",
@@ -306,6 +309,7 @@ class PipelineState:
         gated_generation: bool
         generation_start: float
         generator: AnswerGeneratorType
+        hyde_query: str | None
         hyde_vector: list[float] | None
         include_rerank_snapshots: bool
         job_budget: ClaimsJobBudget | None
@@ -328,6 +332,7 @@ class PipelineState:
         skip_claims_due_to_groundedness: bool
         standard_evidence_coordinated: bool
         start_time: float
+        vector_selection: VectorSelection | None
         vres: VerificationOutcome
 
     def __init__(self, rcfg: RagRunConfig) -> None:
@@ -428,6 +433,61 @@ class PipelineState:
                 min_score=float(self.retrieval_min_score),
                 index_namespace=self.retrieval_index_namespace,
             )
+
+    def workspace_vector_options(self) -> dict[str, Any]:
+        """Retrieval settings only an enabled workspace adds; every other pass keeps its own defaults."""
+        return {} if self.vector_selection is None else self.vector_selection.options(self.hybrid_alpha)
+
+    def workspace_source_ids(self) -> dict[str, Any]:
+        """The sources only an enabled workspace adds to passes that never had a source filter."""
+        if self.vector_selection is None:
+            return {}
+        return {
+            "allowed_media_ids": self.rcfg.scope.include_media_ids,
+            "allowed_note_ids": self.rcfg.scope.include_note_ids,
+        }
+
+    def selected_search(self) -> "SelectedSearch | None":
+        """Bind later passes to an enabled workspace's sources and pin; None keeps the ordinary ones."""
+        if self.vector_selection is None:
+            return None
+        from ..database_retrievers import SelectedSearch
+
+        return SelectedSearch(
+            retriever=self.build_multi_retriever(self.build_pipeline_db_paths()),
+            config=up.RetrievalConfig(
+                min_score=self.rcfg.retrieval.min_score,
+                use_fts=self.rcfg.retrieval.search_mode in ("fts", "hybrid"),
+                use_vector=self.rcfg.retrieval.search_mode in ("vector", "hybrid"),
+                fts_level=self.fts_level,
+                **self.workspace_vector_options(),
+            ),
+            sources=list(self.resolved_data_sources),
+            media_ids=self.rcfg.scope.include_media_ids,
+            note_ids=self.rcfg.scope.include_note_ids,
+            index_namespace=self.retrieval_index_namespace,
+            filter=self.filter_vector_selection,
+        )
+
+    def filter_vector_selection(self, documents: list[up.Document]) -> list[up.Document]:
+        """Recheck buffered evidence after a pass may have invalidated the request pin."""
+        selection = self.vector_selection
+        if selection is None:
+            return documents
+        if selection.diagnostic is not None:
+            self.result.metadata["media_vector_search"] = selection.diagnostic
+        return selection.filter_documents(documents)
+
+    def prefer_variant(self, candidate: up.Document, current: up.Document | None) -> bool:
+        """Keep independent Media text on same-ID collisions across scoped passes."""
+        if current is None:
+            return True
+        if self.vector_selection is not None and candidate.source == current.source == up.DataSource.MEDIA_DB:
+            candidate_vector = candidate.metadata.get("retrieval_mode") == "vector"
+            current_vector = current.metadata.get("retrieval_mode") == "vector"
+            if candidate_vector != current_vector:
+                return not candidate_vector
+        return float(getattr(candidate, "score", 0.0)) > float(getattr(current, "score", 0.0))
 
     def retrieval_plan_for(self, query_text: str) -> Optional[up.RetrievalPlan]:
         if self.retrieval_plan is None:

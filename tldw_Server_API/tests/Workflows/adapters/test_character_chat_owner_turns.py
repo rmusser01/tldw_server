@@ -4,6 +4,7 @@ import asyncio
 import json
 import sqlite3
 import threading
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -82,13 +83,33 @@ def test_two_workflow_owners_reopen_selected_chats_through_http(workflow_account
             )
             assert cancelled == {"__status__": "cancelled"}
         assert db.get_conversation_by_id(conversation_id)["client_id"] == runtime["user_id"]
+        # SQLite caches one handle per executor thread. A growing executor is
+        # not a leak: check transaction settlement and same-thread reuse.
+        from tldw_Server_API.app.core.Character_Chat.modules import character_chat
+
+        load = character_chat.load_owned_global_chat_and_character
+        observations = []
+
+        def observe_load(*args, **kwargs):
+            result = load(*args, **kwargs)
+            connection = db.get_connection()
+            assert not connection.in_transaction
+            observations.append((threading.get_ident(), connection))
+            return result
+
         pool = db.backend.get_pool()
         initial = pool.get_stats()["active_connections"]
-        for _ in range(6):
-            fixture.client.portal.call(
-                messaging.run_character_chat_adapter, {"action": "load", "conversation_id": conversation_id}, runtime
-            )
-        assert pool.get_stats()["active_connections"] == initial
+        handles_by_thread = {}
+        with monkeypatch.context() as patch:
+            patch.setattr(character_chat, "load_owned_global_chat_and_character", observe_load)
+            for _ in range(6):
+                loaded = fixture.client.portal.call(
+                    messaging.run_character_chat_adapter, {"action": "load", "conversation_id": conversation_id}, runtime
+                )
+                assert loaded["history"] == [{"role": "character", "content": "Welcome."}]
+                thread, connection = observations.pop()
+                assert handles_by_thread.setdefault(thread, connection) is connection
+        assert pool.get_stats()["active_connections"] <= initial + len(handles_by_thread)
 
     for i, account in enumerate(users):
         own, other = conversations[i], conversations[1 - i]
@@ -183,6 +204,31 @@ async def test_provider_error_or_empty_reply_keeps_history(live_actions, monkeyp
     )
     assert result.get("error") and "private fixture" not in str(result)
     assert db.count_messages_for_conversation(cid) == 1
+
+
+@pytest.mark.asyncio
+async def test_post_character_turn_accepts_committed_cleanup_failure(live_actions, monkeypatch):
+    from tldw_Server_API.app.core.Character_Chat.modules import character_chat
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import KeywordPublicationCommittedCleanupError
+
+    db, cid = await start_character(live_actions, 747)
+    publish = db._keyword_publication
+
+    @contextmanager
+    def fail_after_commit():
+        with publish() as conn:
+            yield conn
+        raise KeywordPublicationCommittedCleanupError("sensitive-cleanup-detail")
+
+    warnings = []
+    monkeypatch.setattr(db, "_keyword_publication", fail_after_commit)
+    monkeypatch.setattr(character_chat.logger, "warning", warnings.append)
+    character_chat.post_character_turn(db, cid, "River", "Question.", "Reply.", lambda: False, "747")
+
+    rows = db.get_messages_for_conversation(cid)
+    assert [row["content"] for row in rows] == ["Welcome.", "Question.", "Reply."]
+    assert rows[-1]["parent_message_id"] == rows[-2]["id"]
+    assert warnings == ["Character turn committed but keyword publication cleanup failed"]
 
 
 @pytest.mark.asyncio

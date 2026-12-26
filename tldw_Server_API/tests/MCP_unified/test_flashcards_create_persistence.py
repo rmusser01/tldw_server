@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.endpoints import flashcards
 from tldw_Server_API.app.core.DB_Management.chacha.flashcard_store import FlashcardStore
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError, InputError
 from tldw_Server_API.app.core.MCP_unified.modules.base import ModuleConfig
 from tldw_Server_API.app.core.MCP_unified.modules.implementations.flashcards_module import FlashcardsModule
 
@@ -106,7 +106,7 @@ async def test_failed_keyword_link_rolls_back_the_whole_create(tools_and_context
 
 
 @pytest.mark.parametrize("bulk", [False, True])
-def test_caller_can_handle_failed_tagged_create_without_committing_its_partial_rows(tmp_path, bulk):
+def test_tagged_create_refuses_unadmitted_transaction_without_settling_caller_writes(tmp_path, bulk):
     path = tmp_path / "outer.db"
     db = CharactersRAGDB(path, client_id="17")
     try:
@@ -116,7 +116,7 @@ def test_caller_can_handle_failed_tagged_create_without_committing_its_partial_r
                             BEGIN SELECT RAISE(ABORT, 'fixture link failure'); END""")
             db.flashcard_store.add_deck("Before")
             bad = {"front": "Broken", "back": "Answer", "tags": ["Broken"]}
-            with pytest.raises(CharactersRAGDBError, match="fixture link failure"):
+            with pytest.raises(InputError, match="Keyword publication requires"):
                 if bulk:
                     db.flashcard_store.add_flashcards_bulk([dict(bad, tags=["First"]), bad])
                 else:

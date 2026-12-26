@@ -58,6 +58,10 @@ class TransientContentionError(DatabaseError):
     """
 
 
+class LockWaitTimeoutError(TransientContentionError):
+    """A redacted SQLSTATE 55P03 refusal to wait for a lock."""
+
+
 class AuthorizationDeniedError(DatabaseError):
     """PostgreSQL refused the statement under SQLSTATE 42501.
 

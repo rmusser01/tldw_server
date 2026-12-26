@@ -629,10 +629,32 @@ def route_and_weight(rcfg: RagRunConfig, state: "PipelineState") -> None:
             pass
 
 
+async def embed_hypothesis(
+    rcfg: RagRunConfig, state: "PipelineState", hypothesis: str, metadata: dict[str, Any]
+) -> None:
+    """Precompute HyDE for stores that do not resolve a selected embedding space."""
+    if rcfg.runtime.credential_runtime is None:
+        vector = await up.hyde_embed_text(hypothesis)
+    else:
+        vector = await up.hyde_embed_text(
+            hypothesis, credential_runtime=rcfg.runtime.credential_runtime, stage_metadata=metadata
+        )
+    if vector:
+        state.hyde_vector = vector
+        state.result.metadata["hyde_applied"] = True
+    if metadata:
+        state.result.metadata["hyde_embedding"] = metadata
+
+
 async def prepare_hyde_and_temporal_filters(rcfg: RagRunConfig, state: "PipelineState") -> None:
     """HyDE preparation and automatic temporal filters."""
     state.hyde_vector = None
-    if state.enable_hyde and up.generate_hypothetical_answer and up.hyde_embed_text:
+    state.hyde_query = None
+    can_merge_hypothesis = state.vector_selection is None or (
+        state.retrieval_search_mode == "hybrid" and state.hybrid_alpha > 0
+        and not rcfg.runtime.evaluation_fixed_base and rcfg.runtime.evaluation_query_embedder is None
+    )
+    if state.enable_hyde and can_merge_hypothesis and up.generate_hypothetical_answer and up.hyde_embed_text:
         try:
             hyde_start = time.time()
             # Read defaults if present
@@ -652,7 +674,6 @@ async def prepare_hyde_and_temporal_filters(rcfg: RagRunConfig, state: "Pipeline
             if rcfg.runtime.credential_runtime is None:
                 # Off the loop: a sync LLM call on the loop's thread blocks it and cannot be quota-checked.
                 hypo = await asyncio.to_thread(up.generate_hypothetical_answer, state.query, state.hyde_provider, state.hyde_model)
-                vec = await up.hyde_embed_text(hypo)
             else:
                 hypo = await up.generate_hypothetical_answer_async(
                     state.query,
@@ -661,16 +682,13 @@ async def prepare_hyde_and_temporal_filters(rcfg: RagRunConfig, state: "Pipeline
                     credential_runtime=rcfg.runtime.credential_runtime,
                     stage_metadata=hyde_embedding_metadata,
                 )
-                vec = await up.hyde_embed_text(
-                    hypo,
-                    credential_runtime=rcfg.runtime.credential_runtime,
-                    stage_metadata=hyde_embedding_metadata,
-                )
-            if hyde_embedding_metadata:
-                state.result.metadata["hyde_embedding"] = hyde_embedding_metadata
-            if vec:
-                state.hyde_vector = vec
-                state.result.metadata["hyde_applied"] = True
+            if state.vector_selection is not None:
+                # The configured store is known only after constructing the Media retriever.
+                state.hyde_query = hypo
+                if hyde_embedding_metadata:
+                    state.result.metadata["hyde_embedding"] = hyde_embedding_metadata
+            else:
+                await embed_hypothesis(rcfg, state, hypo, hyde_embedding_metadata)
             state.result.timings["hyde_prep"] = time.time() - hyde_start
         except (
             AttributeError,

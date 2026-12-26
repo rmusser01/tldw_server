@@ -23,7 +23,7 @@ from tldw_Server_API.app.core.Jobs.operations.contracts import (
 )
 
 from ...resource_contracts import ResourceAdmission, ResourceAdmissionRequest
-from ...resource_policy import reject_resource_required, validate_resource_command
+from ...resource_policy import reject_reserved_queue, reject_resource_required, validate_resource_command
 from ...study_anchors import stored_anchor_key
 from ..resource import ResourceCreation, lookup_resource_admission
 from .resource import PostgresResourceAdmissionStore
@@ -268,6 +268,7 @@ def _insert_job(
 ) -> dict[str, Any] | None:
     if resource_creation is None:
         reject_resource_required(command.domain, command.job_type)
+        reject_reserved_queue(command.queue)
     sql = (
         "INSERT INTO jobs (uuid, domain, queue, job_type, owner_user_id, project_id, batch_group, idempotency_key, "
         "payload, result, status, priority, max_retries, expired_lease_policy, quarantine_threshold, retry_count, "
@@ -376,6 +377,7 @@ def create_job_admission(
 
     if resource_request is None:
         reject_resource_required(command.domain, command.job_type)
+        reject_reserved_queue(command.queue)
     else:
         command, resource_request = validate_resource_command(command, resource_request)
         if prepare_command is None:

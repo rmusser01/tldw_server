@@ -272,7 +272,7 @@ def test_missing_selection_target_is_not_typed_default_unavailability(
             assistant_defaults.resolve_workspace_assistant_startup(
                 creation_db, user_id="user-1", request=request, conn=conn,
             )
-    assert type(error.value) is HTTPException
+    assert type(error.value) is (HTTPException if explicit_persona else assistant_defaults.WorkspaceNotFound)
     assert (error.value.status_code, error.value.detail) == (
         404, "Persona not found" if explicit_persona else "Workspace not found",
     )

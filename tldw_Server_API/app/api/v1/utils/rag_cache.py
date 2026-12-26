@@ -54,6 +54,7 @@ async def delete_media_vectors(
         return
 
     try:
+        from tldw_Server_API.app.core.RAG.rag_service.vector_stores.chromadb_adapter import ChromaDBAdapter
         from tldw_Server_API.app.core.RAG.rag_service.vector_stores.factory import (
             create_from_settings_for_user,
         )
@@ -67,7 +68,8 @@ async def delete_media_vectors(
             if adapter is None:
                 continue
             try:
-                if not getattr(adapter, "_initialized", False):
+                # Chroma's exact Media delete must check for absence before provisioning.
+                if not isinstance(adapter, ChromaDBAdapter) and not getattr(adapter, "_initialized", False):
                     await adapter.initialize()
                 collection_name = f"user_{user_id}_media_embeddings"
                 await adapter.delete_by_filter(collection_name, {"media_id": str(media_id)})

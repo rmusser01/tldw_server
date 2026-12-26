@@ -4,6 +4,7 @@ HyDE (Hypothetical Document Embeddings) utilities.
 This module provides helpers to generate a hypothetical answer for a query
 using a lightweight LLM and to compute its embedding for use in retrieval.
 """
+
 import asyncio
 import math
 from collections.abc import Awaitable
@@ -294,10 +295,7 @@ async def _mark_runtime_used_for_embeddings(
         if not isinstance(vector, (list, tuple)) or not vector:
             raise ValueError
         if not all(
-            not isinstance(value, bool)
-            and isinstance(value, Real)
-            and math.isfinite(float(value))
-            for value in vector
+            not isinstance(value, bool) and isinstance(value, Real) and math.isfinite(float(value)) for value in vector
         ):
             raise ValueError
     except (AttributeError, IndexError, OverflowError, TypeError, ValueError):
@@ -316,6 +314,7 @@ async def _embed_texts_via_runtime(
     model_id_override: str | None = None,
     hosted_providers: frozenset[str] = frozenset({"openai"}),
     metadata: dict[str, Any] | None = None,
+    cache_scope_sensitive: bool = False,
 ) -> list[list[float]]:
     """Embed ``texts`` through the embeddings runtime, which applies admin policy to every call (TASK-13950.222).
 
@@ -323,7 +322,7 @@ async def _embed_texts_via_runtime(
     its model spec names an endpoint; otherwise it runs in process). ``local_api`` always takes the selected
     deployment's endpoint and key. A refusal propagates. Any other runtime HTTP error becomes the type the engine
     raised on that path before: a typed provider error on the explicit path (a runtime with openai or local_api),
-    else ``RuntimeError``.
+    else ``RuntimeError``. Scoped searches bypass shared provider memoization even without a handle.
     """
     from fastapi import HTTPException
 
@@ -350,7 +349,7 @@ async def _embed_texts_via_runtime(
                 api_key=api_key,
                 api_url=api_url,
                 metadata=metadata,
-                cache_scope_sensitive=explicit,
+                cache_scope_sensitive=explicit or cache_scope_sensitive,
                 credentials=handle,
             ),
             on_cancel_result=mark if handle is not None else None,

@@ -229,11 +229,13 @@ from tldw_Server_API.app.core.Chat.streaming_utils import (
 from tldw_Server_API.app.core.Chat.validate_dictionary import validate_dictionary as _validate_dictionary
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
+    CharactersRAGDBError,
     ConflictError,
     InputError,
+    KeywordPublicationCommittedCleanupError,
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.DB_Management.transaction_utils import sync_db_transaction
+from tldw_Server_API.app.core.DB_Management.transaction_utils import sync_keyword_publication
 from tldw_Server_API.app.core.exceptions import (
     LLMPolicyRefusal,
     LLMQuotaExceededError,
@@ -2095,43 +2097,57 @@ def save_chat_knowledge(
                     }
                 )
         else:
-            # Preserve the pre-Sync transaction contract when the dataset is inactive.
-            with sync_db_transaction(db):
-                note_id = db.add_note(
-                    title=note_title,
-                    content=payload.snippet,
-                    conversation_id=payload.conversation_id,
-                    message_id=payload.message_id,
-                )
-
-                if payload.tags:
-                    failed_tags = 0
-                    for tag in payload.tags:
-                        try:
-                            kw = db.get_keyword_by_text(tag)
-                            if not kw:
-                                kw_id = db.add_keyword(tag)
-                                kw = db.get_keyword_by_id(kw_id) if kw_id is not None else None
-                            if kw and kw.get("id") is not None and note_id is not None:
-                                db.link_note_to_keyword(note_id, int(kw["id"]))
-                        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                            failed_tags += 1
-                    if failed_tags:
-                        logger.warning("Could not attach {} chat knowledge tags", failed_tags)
-
-                if payload.make_flashcard:
-                    flashcard_id = db.flashcard_store.add_flashcard(
-                        {
-                            "front": flashcard_front,
-                            "back": flashcard_back,
-                            "notes": f"From {safe_title}",
-                            "source_ref_type": "note",
-                            "source_ref_id": note_id,
-                            "conversation_id": payload.conversation_id,
-                            "message_id": payload.message_id,
-                            "model_type": "basic",
-                        }
+            try:
+                with sync_keyword_publication(db) as conn:
+                    note_id = db.add_note(
+                        title=note_title,
+                        content=payload.snippet,
+                        conversation_id=payload.conversation_id,
+                        message_id=payload.message_id,
+                        conn=conn,
                     )
+                    if not note_id:
+                        raise CharactersRAGDBError("Snippet note creation returned no ID")
+                    if payload.tags:
+                        # Skip only rejected inputs. A failed mutation must abort the whole save.
+                        keyword_ids: dict[int, None] = {}
+                        missing = []
+                        rejected = 0
+                        for tag in payload.tags:
+                            try:
+                                existing = db.get_keyword_by_text(tag)
+                            except InputError:
+                                rejected += 1
+                                continue
+                            if existing is None:
+                                missing.append(tag)
+                            else:
+                                keyword_ids[existing["id"]] = None
+                        if rejected:
+                            logger.warning("Could not attach {} chat knowledge tags", rejected)
+                        for keyword in db.keyword_store.resolve_desired_keywords(conn, missing):
+                            keyword_ids[keyword["id"]] = None
+                        for keyword_id in keyword_ids:
+                            if not db.link_note_to_keyword(note_id, keyword_id):
+                                raise CharactersRAGDBError("Snippet keyword link was not created")
+
+                    if payload.make_flashcard:
+                        flashcard_id = db.flashcard_store.add_flashcard(
+                            {
+                                "front": flashcard_front,
+                                "back": flashcard_back,
+                                "notes": f"From {safe_title}",
+                                "source_ref_type": "note",
+                                "source_ref_id": note_id,
+                                "conversation_id": payload.conversation_id,
+                                "message_id": payload.message_id,
+                                "model_type": "basic",
+                            }
+                        )
+                        if not flashcard_id:
+                            raise CharactersRAGDBError("Snippet flashcard creation returned no ID")
+            except KeywordPublicationCommittedCleanupError:
+                logger.warning("Chat knowledge save committed but checkout cleanup failed")
 
         return KnowledgeSaveResponse(
             note_id=note_id,

@@ -57,20 +57,24 @@ import {
   RESEARCH_WORKSPACE_INDEXEDDB_NAME
 } from "@/store/research-workspace-legacy-storage-inventory"
 import { useMobile } from "@/hooks/useMediaQuery"
-import { tldwClient } from "@/services/tldw/TldwApiClient"
+import { tldwClient, type ScopedRequestOptions } from "@/services/tldw/TldwApiClient"
+import { resolveBrowserRequestTransport, normalizeHttpBase } from "@/services/tldw/recipe-request-snapshot"
+import { isCookieSessionBrowserTransport } from "@/services/tldw/browser-networking"
+import { isRequestConfigScopeChangedError } from "@/services/tldw/request-scope-change"
 import { bgRequest } from "@/services/background-proxy"
 import type { AllowedPath } from "@/services/tldw/openapi-guard"
 import type {
   WorkspaceCapabilitiesResponse,
-  WorkspaceSourceLifecycleState,
   WorkspaceSourceStatusApiResponse,
   WorkspaceSourceStatusListResponse
 } from "@/services/tldw/domains/workspace-api"
-import type {
-  GeneratedArtifact,
-  WorkspaceSourceStatus,
-  WorkspaceSourceStatusDetails
-} from "@/types/workspace"
+import type { GeneratedArtifact, VectorIndexCommand, WorkspaceSource } from "@/types/workspace"
+import { isWorkspaceSourceActive, isWorkspaceSourceIndexDelayed } from "@/store/workspace-source-status"
+import {
+  matchWorkspaceSourceStatuses,
+  normalizeWorkspaceSourceStatus,
+  selectedWorkspaceVectorSummary
+} from "@/services/workspace-context/normalizers"
 import { useResearchWorkspacePrefill } from "@/utils/use-research-workspace-prefill"
 import { FEATURE_FLAGS, useFeatureFlag } from "@/hooks/useFeatureFlags"
 import { trackResearchWorkspaceTelemetry } from "@/utils/research-workspace-telemetry"
@@ -344,6 +348,7 @@ type WorkspaceNoteSearchItem = ResearchQuickNoteLinkFields & {
   content?: string
   version?: number
   keywords?: WorkspaceNoteKeywordLike[]
+  keywords_json?: string
   metadata?: {
     keywords?: WorkspaceNoteKeywordLike[]
   }
@@ -448,11 +453,21 @@ const extractNoteKeywords = (
   note: WorkspaceNoteSearchItem | null | undefined
 ): string[] => {
   if (!note) return []
+  let canonicalKeywords: unknown = []
+  if (typeof note.keywords_json === "string") {
+    try {
+      canonicalKeywords = JSON.parse(note.keywords_json)
+    } catch {
+      // Invalid keyword metadata must not prevent opening the note content.
+    }
+  }
   const raw = Array.isArray(note.metadata?.keywords)
     ? note.metadata?.keywords
     : Array.isArray(note.keywords)
       ? note.keywords
-      : []
+      : Array.isArray(canonicalKeywords)
+        ? canonicalKeywords
+        : []
 
   return normalizeNoteKeywords(
     raw
@@ -808,70 +823,6 @@ const isTransientSourceStatusError = (
   return { transient, message }
 }
 
-const mapWorkspaceLifecycleToLocalSourceStatus = (
-  state: WorkspaceSourceLifecycleState
-): WorkspaceSourceStatus => {
-  switch (state) {
-    case "queryable":
-      return "ready"
-    case "queued":
-    case "ingesting":
-    case "extracting":
-    case "chunking":
-    case "indexing":
-    case "retrying":
-    case "partially_queryable":
-      return "processing"
-    case "failed":
-    case "missing_media":
-    case "blocked_by_permissions":
-    default:
-      return "error"
-  }
-}
-
-const getWorkspaceSourceStatusMessage = (
-  source: WorkspaceSourceStatusApiResponse
-): string | undefined =>
-  source.progress_message || source.status_reason || undefined
-
-const parseWorkspaceSourceStatusUpdatedAt = (
-  updatedAt: string | null
-): Date | undefined => {
-  if (!updatedAt) return undefined
-  const parsed = new Date(updatedAt)
-  return Number.isNaN(parsed.getTime()) ? undefined : parsed
-}
-
-const buildWorkspaceSourceStatusDetails = (
-  source: WorkspaceSourceStatusApiResponse
-): WorkspaceSourceStatusDetails => ({
-  lifecycleState: source.state,
-  statusReason: source.status_reason || undefined,
-  sourceOfTruth: "workspace-status-projection",
-  updatedAt: parseWorkspaceSourceStatusUpdatedAt(source.updated_at),
-  stale: source.stale ?? false,
-  retryEligible:
-    source.retry_eligible ??
-    (source.state === "failed" ||
-      source.state === "missing_media" ||
-      source.state === "blocked_by_permissions"),
-  nextAction: source.next_action || undefined,
-  progressPercent: source.progress_percent,
-  progressMessage: source.progress_message,
-  job: source.job
-    ? {
-        id: source.job.id,
-        uuid: source.job.uuid,
-        status: source.job.status,
-        jobType: source.job.job_type,
-        progressPercent: source.job.progress_percent,
-        progressMessage: source.job.progress_message,
-        errorMessage: source.job.error_message
-      }
-    : null
-})
-
 const describeWorkspaceStatusProjectionError = (error: unknown): string => {
   if (error instanceof Error && error.message.trim().length > 0) {
     return error.message
@@ -1135,9 +1086,6 @@ const ResearchWorkspaceBody: React.FC = () => {
       scopeKey: string | undefined
       preview: { sourceId: string; excerpt?: string }
     } | null>(null)
-  React.useLayoutEffect(() => watchChatAccountChanges((invalidated) => {
-    if (invalidated) setCitationPreviewRequest(null)
-  }), [])
   // Mobile drawer state
   const [leftDrawerOpen, setLeftDrawerOpen] = React.useState(false)
   const [rightDrawerOpen, setRightDrawerOpen] = React.useState(false)
@@ -1209,8 +1157,14 @@ const ResearchWorkspaceBody: React.FC = () => {
     accountUsedBytes: null,
     accountQuotaBytes: null
   })
-  const [, setWorkspaceSourceStatus] =
-    React.useState<WorkspaceSourceStatusListResponse | null>(null)
+  const [workspaceSourceStatus, setWorkspaceSourceStatus] = React.useState<{
+    view: object
+    summary: WorkspaceSourceStatusListResponse["summary"]
+    matches: ReturnType<typeof matchWorkspaceSourceStatuses>
+    selectionExplicit?: boolean
+    userId?: string | number | null
+    changedSources?: Set<string>
+  } | null>(null)
   const [workspaceCapabilities, setWorkspaceCapabilities] =
     React.useState<WorkspaceCapabilitiesResponse | null>(null)
   const [workspaceSourceReconcileVersion, setWorkspaceSourceReconcileVersion] =
@@ -1275,9 +1229,36 @@ const ResearchWorkspaceBody: React.FC = () => {
   // Workspace store
   const workspaceId = useWorkspaceStore((s) => s.workspaceId)
   const webCapture = useResearchWebCapture(workspaceId)
-  const workspaceName = useWorkspaceStore((s) => s.workspaceName) || ""
+  const activeWorkspaceOrigin = useWorkspaceStore((s) => s.activeWorkspaceOrigin)
+  const ownedWorkspaceBundle = useWorkspaceStore((s) => s.ownedWorkspaceBundle)
+  const ownedWorkspaceAttempt = useWorkspaceStore((s) => s.ownedWorkspaceAttempt)
+  const isOwnedWorkspace = activeWorkspaceOrigin?.kind === "server-owned"
   const serverWorkspace = useWorkspaceStore((s) => s.serverWorkspace)
   const workspaceScopeKey = serverWorkspace?.scopeKey
+  // A local workspace names no account; every other view binds one request scope.
+  const isAccountBound = isOwnedWorkspace || !!serverWorkspace
+  const workspaceViewKey = JSON.stringify([
+    workspaceId,
+    workspaceScopeKey,
+    activeWorkspaceOrigin?.kind || "legacy-local",
+    isOwnedWorkspace ? activeWorkspaceOrigin.scope.serverBase : null,
+    isOwnedWorkspace ? activeWorkspaceOrigin.scope.principalId : null,
+    isOwnedWorkspace ? activeWorkspaceOrigin.scope.organizationId : null
+  ])
+  // Distinguish same-ID account changes and A -> B -> A transitions.
+  const workspaceView = React.useMemo(
+    () => ({ key: workspaceViewKey, attempt: ownedWorkspaceAttempt }),
+    [workspaceViewKey, ownedWorkspaceAttempt]
+  )
+  const currentWorkspaceViewRef = React.useRef(workspaceView)
+  currentWorkspaceViewRef.current = workspaceView
+  const retiredStatusView = React.useRef<typeof workspaceView | null>(null)
+  const statusConnection = React.useRef<{
+    controller: AbortController
+    options?: ScopedRequestOptions
+    release?: () => void
+  } | null>(null)
+  const workspaceName = useWorkspaceStore((s) => s.workspaceName) || ""
   const [discussion, setDiscussion] = React.useState<{
     workspaceId: typeof workspaceId
     scopeKey: typeof workspaceScopeKey
@@ -1289,10 +1270,33 @@ const ResearchWorkspaceBody: React.FC = () => {
     citationPreviewRequest.scopeKey === workspaceScopeKey
       ? citationPreviewRequest.preview
       : null
+  const retireStatusView = React.useCallback(() => {
+    if (currentWorkspaceViewRef.current !== workspaceView || retiredStatusView.current === workspaceView) return
+    retiredStatusView.current = workspaceView
+    workspaceStatusRequestSeqRef.current += 1
+    workspaceStatusProjectionRef.current = { workspaceId: null, fallbackReady: false }
+    statusConnection.current?.release?.()
+    statusConnection.current?.controller.abort()
+    setCitationPreviewRequest(null)
+    setWorkspaceSourceStatus(null)
+    setWorkspaceCapabilities(null)
+    setWorkspaceStatusProjectionLoading(false)
+  }, [workspaceView])
   React.useLayoutEffect(() => {
     setCitationPreviewRequest(null)
     setDiscussion(null)
-  }, [workspaceId, workspaceScopeKey])
+    setWorkspaceSourceStatus(null)
+    statusConnection.current = { controller: new AbortController() }
+    const unwatch = watchChatAccountChanges((invalidated) => {
+      if (invalidated) retireStatusView()
+    })
+    return () => {
+      unwatch()
+      statusConnection.current?.release?.()
+      statusConnection.current?.controller.abort()
+      statusConnection.current = null
+    }
+  }, [retireStatusView])
   const studyMaterialsPolicy = useWorkspaceStore((s) => s.studyMaterialsPolicy)
   const activeDeepResearchReturnContext =
     isResearchWorkspaceDeepResearchReturnForWorkspace(
@@ -1358,12 +1362,12 @@ const ResearchWorkspaceBody: React.FC = () => {
   const focusSourceById = useWorkspaceStore((s) => s.focusSourceById)
   const focusChatMessageById = useWorkspaceStore((s) => s.focusChatMessageById)
   const focusWorkspaceNote = useWorkspaceStore((s) => s.focusWorkspaceNote)
-  const setSourceStatusByMediaId = useWorkspaceStore(
-    (s) => s.setSourceStatusByMediaId
+  const setSourceStatusById = useWorkspaceStore(
+    (s) => s.setSourceStatusById
   )
   const storeHydrated = useWorkspaceStore((s) => s.storeHydrated)
   const isStoreHydrated = storeHydrated !== false
-  const sourceStatusFailureRef = React.useRef<Record<number, number>>({})
+  const sourceStatusFailureRef = React.useRef(new Map<string, { mediaId: number; count: number }>())
   const workspaceStatusRequestSeqRef = React.useRef(0)
   const workspaceStatusInFlightRef = React.useRef(false)
   const sourceLayoutWitness = React.useRef<SourceLayoutWitness | null>(null)
@@ -1397,6 +1401,14 @@ const ResearchWorkspaceBody: React.FC = () => {
     workspaceId && serverWorkspaceIdentity === workspaceId &&
     workspaceCapabilities?.workspace_id === workspaceId && workspaceCapabilities.versioned_quick_note_unlink
       ? workspaceId : null
+  const ownedWorkspaceReady =
+    isOwnedWorkspace &&
+    storeHydrated === true &&
+    ownedWorkspaceBundle?.workspace.id === workspaceId &&
+    !ownedWorkspaceAttempt
+  const workspaceServerReady = isOwnedWorkspace
+    ? ownedWorkspaceReady
+    : workspaceId != null && serverWorkspaceIdentity === workspaceId
   const isMountedRef = React.useRef(false)
   const deepResearchBundleImportRequestSeqRef = React.useRef(0)
   const [deepResearchBundleImportState, setDeepResearchBundleImportState] =
@@ -1410,14 +1422,14 @@ const ResearchWorkspaceBody: React.FC = () => {
     deepResearchBundleImportState?.contextKey === activeDeepResearchReturnKey
       ? deepResearchBundleImportState
       : null
-  const workspaceProjectedSourceStatusByMediaIdRef = React.useRef<{
+  const workspaceStatusProjectionRef = React.useRef<{
     workspaceId: string | null
     fallbackReady: boolean
-    statuses: Record<number, WorkspaceSourceStatus>
+    matches?: ReturnType<typeof matchWorkspaceSourceStatuses>
+    unconfirmed?: Set<string>
   }>({
     workspaceId: null,
-    fallbackReady: false,
-    statuses: {}
+    fallbackReady: false
   })
   const lastStatusViewSignatureRef = React.useRef<string | null>(null)
   const {
@@ -1428,9 +1440,10 @@ const ResearchWorkspaceBody: React.FC = () => {
   } = useSourceListViewState()
   const sourceSavedViewsController = useSourceSavedViews(
     workspaceId,
-    workspaceId !== null && serverWorkspaceIdentity === workspaceId,
+    workspaceServerReady,
     sourceListViewState,
-    applySourceListViewState
+    applySourceListViewState,
+    workspaceView
   )
   const [sourceViewOverlayRequest, setSourceViewOverlayRequest] =
     React.useState<SourceViewOverlayRequest | null>(null)
@@ -1472,12 +1485,14 @@ const ResearchWorkspaceBody: React.FC = () => {
   React.useLayoutEffect(() => {
     workspaceServerReconcileRequestSeqRef.current += 1
     workspaceServerReconcileSignatureRef.current = null
+    sourceStatusFailureRef.current.clear()
+    workspaceStatusProjectionRef.current = { workspaceId: null, fallbackReady: false }
     setServerWorkspaceIdentity(null)
     sourceLayoutWitness.current = null
-  }, [workspaceId, workspaceScopeKey])
+  }, [workspaceView, workspaceScopeKey])
 
   React.useEffect(() => {
-    if (!isStoreHydrated || !workspaceId) return
+    if (isOwnedWorkspace || !isStoreHydrated || !workspaceId) return
 
     if (!canReconcileWorkspaceServer) {
       if (statusGuardrailsEnabled) {
@@ -1576,6 +1591,10 @@ const ResearchWorkspaceBody: React.FC = () => {
             studyMaterialsPolicy,
             sources: sourcesToReconcile,
             selectedSourceIds,
+            isCurrent: () =>
+              !cancelled &&
+              currentWorkspaceViewRef.current === workspaceView &&
+              requestSeq === workspaceServerReconcileRequestSeqRef.current,
             onWorkspaceReady: workspace => {
               // Advance only on our own acknowledgement, never rebase an edit
               // onto a newer version returned by an unrelated source read.
@@ -1660,6 +1679,8 @@ const ResearchWorkspaceBody: React.FC = () => {
     }
   }, [
     canReconcileWorkspaceServer,
+    isOwnedWorkspace,
+    workspaceView,
     isStoreHydrated,
     selectedSourceIds,
     statusGuardrailsEnabled,
@@ -1719,6 +1740,32 @@ const ResearchWorkspaceBody: React.FC = () => {
     selectedSourceIds,
     sources
   ])
+  // Once a user clears a selection, an old implicit-all response must not restore it.
+  const selectedInView = React.useRef<typeof workspaceView | null>(null)
+  React.useLayoutEffect(() => {
+    if (selectedSourceIds.length || selectedSourceFolderIds?.length) selectedInView.current = workspaceView
+  }, [selectedSourceIds, selectedSourceFolderIds, workspaceView])
+  const vectorSearch = React.useMemo(() => {
+    if (workspaceSourceStatus?.view !== workspaceView) return undefined
+    const explicit = workspaceSourceStatus.selectionExplicit ??
+      ownedWorkspaceBundle?.workspace.source_selection_explicit ??
+      serverWorkspace?.metadata.source_selection_explicit ??
+      (workspaceSourceStatus.summary?.vector_search?.selected === 0)
+    const implicitAll = !explicit && !selectedSourceIds.length && !selectedSourceFolderIds?.length &&
+      selectedInView.current !== workspaceView
+    const selection = implicitAll ? sources : effectiveSelectedSourceEntries
+    const missing = new Set(selectedSourceIds)
+    for (const source of selection) missing.delete(source.id)
+    const summary = selectedWorkspaceVectorSummary(
+      workspaceSourceStatus.summary?.vector_search,
+      workspaceSourceStatus.matches,
+      selection,
+      !missing.size && !selection.some(source => workspaceSourceStatus.changedSources?.has(source.id))
+    )
+    if (!summary || !missing.size) return summary
+    return { ...summary, selected: summary.selected + missing.size, availability: "unsupported" as const }
+  }, [workspaceSourceStatus, ownedWorkspaceBundle, serverWorkspace, effectiveSelectedSourceEntries,
+    workspaceView, sources, selectedSourceIds, selectedSourceFolderIds])
   const readyEffectiveSelectedSourceEntries = React.useMemo(
     () =>
       effectiveSelectedSourceEntries.filter((source) =>
@@ -1807,8 +1854,31 @@ const ResearchWorkspaceBody: React.FC = () => {
         : "full"
 
   const workspaceChatMessages = React.useMemo(
-    () => (workspaceId ? workspaceChatSessions[workspaceId]?.messages || [] : []),
-    [workspaceChatSessions, workspaceId]
+    () =>
+      !isOwnedWorkspace && workspaceId
+        ? workspaceChatSessions[workspaceId]?.messages || []
+        : [],
+    [isOwnedWorkspace, workspaceChatSessions, workspaceId]
+  )
+  const activeWorkspaceSearchNotes = React.useMemo(
+    () =>
+      isOwnedWorkspace
+        ? (ownedWorkspaceReady ? ownedWorkspaceBundle?.notes || [] : []).map(
+            (note) => ({
+              id: note.id,
+              title: note.title,
+              content: note.content,
+              keywords: extractNoteKeywords(note),
+              isDraft: false
+            })
+          )
+        : workspaceSearchNotes,
+    [
+      isOwnedWorkspace,
+      ownedWorkspaceReady,
+      ownedWorkspaceBundle,
+      workspaceSearchNotes
+    ]
   )
 
   const globalSearchResults = React.useMemo(
@@ -1818,33 +1888,31 @@ const ResearchWorkspaceBody: React.FC = () => {
         sources,
         chatMessages: workspaceChatMessages,
         currentNote,
-        workspaceNotes: workspaceSearchNotes
+        workspaceNotes: activeWorkspaceSearchNotes
       }),
     [
       currentNote,
       globalSearchQuery,
       sources,
       workspaceChatMessages,
-      workspaceSearchNotes
+      activeWorkspaceSearchNotes
     ]
   )
 
-  const processingMediaIds = React.useMemo(
-    () =>
-      sources
-        .filter((source) => (source.status || "ready") === "processing")
-        .map((source) => source.mediaId),
+  const processingSources = React.useMemo(
+    () => sources.filter(isWorkspaceSourceActive),
     [sources]
   )
   // WP-42: the consolidated poller reads the latest ticks and processing set
   // through refs so neither restarting itself nor re-rendering the workspace
   // disturbs the polling effect.
-  const workspaceStatusTickRef = React.useRef<(() => void) | null>(null)
+  const workspaceStatusTickRef = React.useRef<((force?: boolean) =>
+    Promise<ReturnType<typeof matchWorkspaceSourceStatuses> | undefined>) | null>(null)
   const processingSourceTickRef = React.useRef<(() => void) | null>(null)
-  const processingMediaIdsRef = React.useRef(processingMediaIds)
+  const processingSourcesRef = React.useRef(processingSources)
   React.useEffect(() => {
-    processingMediaIdsRef.current = processingMediaIds
-  }, [processingMediaIds])
+    processingSourcesRef.current = processingSources
+  }, [processingSources])
   // WP-42 follow-up: an in-flight migration is workspace activity too — the
   // status projection should keep refreshing while the migration promise is
   // pending (stage3 pins this; idle workspaces with the migration already
@@ -1856,12 +1924,12 @@ const ResearchWorkspaceBody: React.FC = () => {
   const activeWorkspaceOperations = React.useMemo(() => {
     const operations: string[] = []
 
-    if (processingMediaIds.length > 0) {
+    if (processingSources.length > 0) {
       operations.push(
         `${t("playground:workspace.activityProcessing", "Processing")} ${
-          processingMediaIds.length
+          processingSources.length
         } ${t("playground:workspace.activitySource", "source")}${
-          processingMediaIds.length === 1 ? "" : "s"
+          processingSources.length === 1 ? "" : "s"
         }`
       )
     }
@@ -1879,7 +1947,7 @@ const ResearchWorkspaceBody: React.FC = () => {
     }
 
     return operations
-  }, [generatingOutputType, isGeneratingOutput, processingMediaIds.length, t])
+  }, [generatingOutputType, isGeneratingOutput, processingSources.length, t])
 
   const workspaceContextStatus = React.useMemo(() => {
     if (!workspaceStatusProjectionError) return null
@@ -1986,12 +2054,12 @@ const ResearchWorkspaceBody: React.FC = () => {
   }, [activeWorkspaceOperations, statusGuardrailsEnabled, workspaceId])
 
   const workspaceMigrationReady =
-    workspaceProjectedSourceStatusByMediaIdRef.current.workspaceId ===
+    workspaceStatusProjectionRef.current.workspaceId ===
       workspaceId &&
-    workspaceProjectedSourceStatusByMediaIdRef.current.fallbackReady;
+    workspaceStatusProjectionRef.current.fallbackReady;
 
   useEffect(() => {
-    if (!statusGuardrailsEnabled) {
+    if (isOwnedWorkspace || !statusGuardrailsEnabled) {
       workspaceMigrationSignatureRef.current = null
       setWorkspaceMigrationLoading(false)
       setWorkspaceMigrationResult(null)
@@ -2150,6 +2218,8 @@ const ResearchWorkspaceBody: React.FC = () => {
         workspaceMigrationSignatureRef.current = null;
     }
   }, [
+    isOwnedWorkspace,
+    workspaceView,
     isStoreHydrated,
     serverWorkspace,
     statusGuardrailsEnabled,
@@ -2159,14 +2229,25 @@ const ResearchWorkspaceBody: React.FC = () => {
     workspaceName
   ])
 
+  const vectorRefreshFailure = t("playground:sources.vectorAction.reload",
+    "Could not refresh the index status. Reload the workspace before trying again.")
+  const projectSource = React.useCallback((local: WorkspaceSource, source: WorkspaceSourceStatusApiResponse) => {
+    // A status projection cannot validate an immutable capture pin.
+    const reason = local.statusDetails?.statusReason
+    if (local.status === "error" && (reason === "capture_unavailable" ||
+      (local.webCapture && reason === "capture_head_changed"))) return
+    const projected = normalizeWorkspaceSourceStatus(source)
+    setSourceStatusById(local.id, projected.status, projected.statusMessage,
+      projected.readiness, projected.statusDetails)
+  }, [setSourceStatusById])
+
   useEffect(() => {
     if (!statusGuardrailsEnabled) {
       workspaceStatusRequestSeqRef.current += 1
       workspaceStatusInFlightRef.current = false
-      workspaceProjectedSourceStatusByMediaIdRef.current = {
+      workspaceStatusProjectionRef.current = {
         workspaceId: null,
-        fallbackReady: false,
-        statuses: {}
+        fallbackReady: false
       }
       setWorkspaceSourceStatus(null)
       setWorkspaceCapabilities(null)
@@ -2177,14 +2258,13 @@ const ResearchWorkspaceBody: React.FC = () => {
     if (
       !isStoreHydrated ||
       !workspaceId ||
-      serverWorkspaceIdentity !== workspaceId
+      !workspaceServerReady
     ) {
       workspaceStatusRequestSeqRef.current += 1
       workspaceStatusInFlightRef.current = false
-      workspaceProjectedSourceStatusByMediaIdRef.current = {
+      workspaceStatusProjectionRef.current = {
         workspaceId: null,
-        fallbackReady: false,
-        statuses: {}
+        fallbackReady: false
       }
       setWorkspaceSourceStatus(null)
       setWorkspaceCapabilities(null)
@@ -2200,10 +2280,9 @@ const ResearchWorkspaceBody: React.FC = () => {
     if (!hasWorkspaceContextApi && !hasLegacyWorkspaceStatusApis) {
       workspaceStatusRequestSeqRef.current += 1
       workspaceStatusInFlightRef.current = false
-      workspaceProjectedSourceStatusByMediaIdRef.current = {
+      workspaceStatusProjectionRef.current = {
         workspaceId,
-        fallbackReady: true,
-        statuses: {}
+        fallbackReady: true
       }
       setWorkspaceStatusProjectionReadyVersion((version) => version + 1)
       setWorkspaceSourceStatus(null)
@@ -2216,76 +2295,117 @@ const ResearchWorkspaceBody: React.FC = () => {
     let cancelled = false
     const activeWorkspaceId = workspaceId
     if (
-      workspaceProjectedSourceStatusByMediaIdRef.current.workspaceId !==
+      workspaceStatusProjectionRef.current.workspaceId !==
       activeWorkspaceId
     ) {
-      workspaceProjectedSourceStatusByMediaIdRef.current = {
+      workspaceStatusProjectionRef.current = {
         workspaceId: activeWorkspaceId,
-        fallbackReady: false,
-        statuses: {}
+        fallbackReady: false
       }
     }
     workspaceStatusRequestSeqRef.current += 1
     workspaceStatusInFlightRef.current = false
-    setWorkspaceSourceStatus(null)
     setWorkspaceCapabilities(null)
     setWorkspaceStatusProjectionError(null)
     setWorkspaceStatusProjectionLoading(true)
 
     const applySourceStatusProjection = (
       sourceStatus: WorkspaceSourceStatusListResponse,
-      statusProjectionErrors: string[]
+      statusProjectionErrors: string[],
+      selectionExplicit?: boolean
     ) => {
       if (sourceStatus.workspace_id === activeWorkspaceId) {
-        setWorkspaceSourceStatus(sourceStatus)
-        const projectedStatusesByMediaId: Record<number, WorkspaceSourceStatus> = {}
-
-        for (const source of sourceStatus.sources || []) {
-          if (
-            typeof source.media_id !== "number" ||
-            !Number.isFinite(source.media_id)
-          ) {
-            continue
-          }
-          const mappedStatus = mapWorkspaceLifecycleToLocalSourceStatus(
-            source.state
-          )
-          projectedStatusesByMediaId[source.media_id] = mappedStatus
-          setSourceStatusByMediaId(
-            source.media_id,
-            mappedStatus,
-            getWorkspaceSourceStatusMessage(source),
-            source.readiness,
-            buildWorkspaceSourceStatusDetails(source)
-          )
+        const current = useWorkspaceStore.getState()
+        if (current.workspaceId !== activeWorkspaceId) return
+        const matches = matchWorkspaceSourceStatuses(
+          sourceStatus, current.sources, !isOwnedWorkspace && !current.serverWorkspace
+        )
+        setWorkspaceSourceStatus({
+          view: workspaceView, summary: sourceStatus.summary, matches, selectionExplicit,
+          userId: statusConnection.current?.options?.requestScope?.userId
+        })
+        for (const local of current.sources) {
+          const source = matches.get(local.id)
+          if (source) projectSource(local, source)
         }
-        workspaceProjectedSourceStatusByMediaIdRef.current = {
+        workspaceStatusProjectionRef.current = {
           workspaceId: activeWorkspaceId,
           fallbackReady: true,
-          statuses: projectedStatusesByMediaId
+          matches
         }
         setWorkspaceStatusProjectionReadyVersion((version) => version + 1)
-        return
+        return matches
       }
       statusProjectionErrors.push("Source status response did not match active workspace")
     }
 
-    const refreshWorkspaceStatusProjection = async () => {
-      if (workspaceStatusInFlightRef.current) return
+    const refreshWorkspaceStatusProjection = async (force = false) => {
+      if (cancelled || currentWorkspaceViewRef.current !== workspaceView || retiredStatusView.current === workspaceView) return
+      if (!force && workspaceStatusInFlightRef.current) return
       workspaceStatusInFlightRef.current = true
       const requestSeq = ++workspaceStatusRequestSeqRef.current
       setWorkspaceStatusProjectionLoading(true)
       try {
         const statusProjectionErrors: string[] = []
+        let refreshed: ReturnType<typeof matchWorkspaceSourceStatuses> | undefined
+        // Bind once per view, not once per poll or recovery attempt.
+        const connection = statusConnection.current
+        if (!connection || connection.controller.signal.aborted) return
+        if (isAccountBound && !connection.options) {
+          const snapshot = await loadServicePromptSnapshot([], { signal: connection.controller.signal })
+          if (cancelled || connection.controller.signal.aborted || requestSeq !== workspaceStatusRequestSeqRef.current) {
+            snapshot.release()
+            return
+          }
+          const { config, userId } = snapshot.requestScope
+          let principal = userId
+          // The installed scope key names the server, organization and account that opened the workspace.
+          let ownsView = snapshot.scopeKey === workspaceScopeKey
+          if (activeWorkspaceOrigin?.kind === "server-owned") {
+            const owner = activeWorkspaceOrigin.scope
+            const transport = resolveBrowserRequestTransport({ config, path: "/" })
+            const serverBase = transport.kind === "same-origin" ? window.location.origin : normalizeHttpBase(config.serverUrl)
+            const cookieSession = isCookieSessionBrowserTransport({
+              ...config, transportMode: transport.mode, transportKind: transport.kind, pageOrigin: window.location.origin
+            })
+            const organizationId = cookieSession || config.orgId == null ? null : String(config.orgId)
+            // Single-user snapshots identify the credential, not the profile ID verified at opening.
+            principal = userId === null && config.authMode === "single-user" ? owner.principalId : userId
+            ownsView = String(principal) === owner.principalId && serverBase === owner.serverBase &&
+              organizationId === (owner.organizationId ?? null)
+          }
+          if (snapshot.scopeInvalidatedSignal.aborted || snapshot.scopeSignal.aborted || (isOwnedWorkspace && !ownsView)) {
+            snapshot.release()
+            retireStatusView()
+            return
+          }
+          if (ownsView) {
+            connection.options = { requestScope: { config, userId: principal }, signal: snapshot.scopeSignal }
+            snapshot.scopeInvalidatedSignal.addEventListener("abort", retireStatusView)
+            connection.release = () => {
+              snapshot.scopeInvalidatedSignal.removeEventListener("abort", retireStatusView)
+              snapshot.release()
+            }
+          } else {
+            // A changed address or API key outdates the stored key for good. Keep plain status;
+            // without a request scope this view has no user and can never send a command.
+            snapshot.release()
+            connection.options = {}
+          }
+        }
+        const args: [string, ScopedRequestOptions?] = connection.options?.requestScope
+          ? [activeWorkspaceId, connection.options] : [activeWorkspaceId]
         if (hasWorkspaceContextApi) {
-          const workspaceContext = await tldwClient.getWorkspaceContext(
-            activeWorkspaceId
-          )
-          if (cancelled || requestSeq !== workspaceStatusRequestSeqRef.current) {
+          const workspaceContext = await tldwClient.getWorkspaceContext(...args)
+          if (
+            cancelled ||
+            currentWorkspaceViewRef.current !== workspaceView ||
+            requestSeq !== workspaceStatusRequestSeqRef.current
+          ) {
             return
           }
           if (workspaceContext.workspace_id === activeWorkspaceId) {
-            applySourceStatusProjection(
+            refreshed = applySourceStatusProjection(
               {
                 workspace_id: workspaceContext.workspace_id,
                 sources: workspaceContext.sources?.items || [],
@@ -2300,7 +2420,8 @@ const ResearchWorkspaceBody: React.FC = () => {
                     missing: 0
                   }
               },
-              statusProjectionErrors
+              statusProjectionErrors,
+              workspaceContext.workspace?.source_selection_explicit
             )
             if (workspaceContext.capabilities?.workspace_id === activeWorkspaceId) {
               setWorkspaceCapabilities(workspaceContext.capabilities)
@@ -2320,32 +2441,41 @@ const ResearchWorkspaceBody: React.FC = () => {
           setWorkspaceStatusProjectionError(
             statusProjectionErrors.length > 0 ? statusProjectionErrors.join("; ") : null
           )
-          return
+          return refreshed
         }
 
         const [sourceStatusResult, capabilitiesResult] = await Promise.allSettled([
-          tldwClient.getWorkspaceSourcesStatus(activeWorkspaceId),
-          tldwClient.getWorkspaceCapabilities(activeWorkspaceId)
+          tldwClient.getWorkspaceSourcesStatus(...args),
+          tldwClient.getWorkspaceCapabilities(...args)
         ])
-        if (cancelled || requestSeq !== workspaceStatusRequestSeqRef.current) {
+        if (
+          cancelled ||
+          currentWorkspaceViewRef.current !== workspaceView ||
+          requestSeq !== workspaceStatusRequestSeqRef.current
+        ) {
           return
         }
 
+        if ([sourceStatusResult, capabilitiesResult].some(result =>
+          result.status === "rejected" && isRequestConfigScopeChangedError(result.reason))) {
+          retireStatusView()
+          return
+        }
         if (sourceStatusResult.status === "fulfilled") {
           const sourceStatus = sourceStatusResult.value
-          applySourceStatusProjection(sourceStatus, statusProjectionErrors)
+          refreshed = applySourceStatusProjection(sourceStatus, statusProjectionErrors)
         } else {
           if (
-            workspaceProjectedSourceStatusByMediaIdRef.current.workspaceId ===
+            workspaceStatusProjectionRef.current.workspaceId ===
             activeWorkspaceId
           ) {
-            workspaceProjectedSourceStatusByMediaIdRef.current = {
-              ...workspaceProjectedSourceStatusByMediaIdRef.current,
+            workspaceStatusProjectionRef.current = {
+              ...workspaceStatusProjectionRef.current,
               fallbackReady: true
             }
             setWorkspaceStatusProjectionReadyVersion((version) => version + 1)
           }
-          statusProjectionErrors.push(describeWorkspaceStatusProjectionError(sourceStatusResult.reason))
+          statusProjectionErrors.push(force ? vectorRefreshFailure : describeWorkspaceStatusProjectionError(sourceStatusResult.reason))
         }
 
         if (capabilitiesResult.status === "fulfilled") {
@@ -2356,19 +2486,32 @@ const ResearchWorkspaceBody: React.FC = () => {
             statusProjectionErrors.push("Capabilities response did not match active workspace")
           }
         } else {
-          statusProjectionErrors.push(describeWorkspaceStatusProjectionError(capabilitiesResult.reason))
+          statusProjectionErrors.push(force ? vectorRefreshFailure : describeWorkspaceStatusProjectionError(capabilitiesResult.reason))
         }
 
         setWorkspaceStatusProjectionError(
           statusProjectionErrors.length > 0 ? statusProjectionErrors.join("; ") : null
         )
+        return refreshed
       } catch (error) {
-        if (cancelled || requestSeq !== workspaceStatusRequestSeqRef.current) {
+        if (
+          cancelled ||
+          currentWorkspaceViewRef.current !== workspaceView ||
+          requestSeq !== workspaceStatusRequestSeqRef.current
+        ) {
           return
         }
-        setWorkspaceStatusProjectionError(describeWorkspaceStatusProjectionError(error))
+        if (isRequestConfigScopeChangedError(error)) {
+          retireStatusView()
+          return
+        }
+        setWorkspaceStatusProjectionError(force ? vectorRefreshFailure : describeWorkspaceStatusProjectionError(error))
       } finally {
-        if (!cancelled && requestSeq === workspaceStatusRequestSeqRef.current) {
+        if (
+          !cancelled &&
+          currentWorkspaceViewRef.current === workspaceView &&
+          requestSeq === workspaceStatusRequestSeqRef.current
+        ) {
           setWorkspaceStatusProjectionLoading(false)
           workspaceStatusInFlightRef.current = false
         }
@@ -2378,8 +2521,17 @@ const ResearchWorkspaceBody: React.FC = () => {
     void refreshWorkspaceStatusProjection()
     // WP-42: no private interval here — the consolidated scheduler below
     // drives this tick while sources are processing and the page is visible.
-    workspaceStatusTickRef.current = () => void refreshWorkspaceStatusProjection()
+    workspaceStatusTickRef.current = refreshWorkspaceStatusProjection
+    const resume = () => {
+      if (document.visibilityState !== "hidden") void refreshWorkspaceStatusProjection()
+    }
+    if (isAccountBound) {
+      document.addEventListener("visibilitychange", resume)
+      window.addEventListener("online", resume)
+    }
     return () => {
+      document.removeEventListener("visibilitychange", resume)
+      window.removeEventListener("online", resume)
       cancelled = true
       workspaceStatusRequestSeqRef.current += 1
       workspaceStatusInFlightRef.current = false
@@ -2387,8 +2539,15 @@ const ResearchWorkspaceBody: React.FC = () => {
     }
   }, [
     isStoreHydrated,
-    serverWorkspaceIdentity,
-    setSourceStatusByMediaId,
+    isOwnedWorkspace,
+    isAccountBound,
+    workspaceScopeKey,
+    workspaceServerReady,
+    workspaceView,
+    activeWorkspaceOrigin,
+    retireStatusView,
+    projectSource,
+    vectorRefreshFailure,
     statusGuardrailsEnabled,
     selectedSourceIds,
     workspaceId,
@@ -2397,6 +2556,126 @@ const ResearchWorkspaceBody: React.FC = () => {
     workspaceServerSelectedSourceSignature,
     workspaceServerSourceSignature
   ])
+
+  const pendingVectorCommands = React.useRef(new Map<string, typeof workspaceView>())
+  const vectorCommands = React.useMemo(() => {
+    if (!statusGuardrailsEnabled || !workspaceServerReady || !workspaceId ||
+      workspaceSourceStatus?.view !== workspaceView ||
+      typeof tldwClient.submitWorkspaceVectorCommand !== "function") return
+    // Only a bound view has a user; null means the scope could not verify one.
+    if (workspaceSourceStatus.userId == null) return
+    const expectedUserId = String(workspaceSourceStatus.userId)
+
+    const currentSource = (source: WorkspaceSource) => {
+      const state = useWorkspaceStore.getState()
+      if (!isMountedRef.current || currentWorkspaceViewRef.current !== workspaceView ||
+        retiredStatusView.current === workspaceView || state.workspaceId !== workspaceId ||
+        state.activeWorkspaceOrigin !== activeWorkspaceOrigin || state.ownedWorkspaceAttempt ||
+        (isOwnedWorkspace ? state.ownedWorkspaceBundle?.workspace.id !== workspaceId
+          : state.serverWorkspace?.scopeKey !== workspaceScopeKey)) return
+      return state.sources.find(item => item.id === source.id && item.mediaId === source.mediaId)
+    }
+    const isCurrent = (source: WorkspaceSource) => {
+      // React can commit the store's new source before this page's own state. The ref moves with
+      // the store, so an open dialog is not torn down, and its result lost, in between.
+      const row = workspaceStatusProjectionRef.current.matches?.get(source.id)
+      return row?.id === source.id && row.media_id === source.mediaId && !!row.vector_index &&
+        row.vector_index.offer_revision === source.statusDetails?.vectorIndex?.offer_revision
+    }
+    const submit = async (source: WorkspaceSource, command: VectorIndexCommand) => {
+      const { id, mediaId } = source
+      const offer = workspaceStatusProjectionRef.current.matches?.get(id)
+      const options = statusConnection.current?.options
+      const pending = pendingVectorCommands.current
+      if (!currentSource(source) || !options?.requestScope || options.signal?.aborted ||
+        workspaceStatusProjectionRef.current.unconfirmed?.has(id) ||
+        offer?.id !== id || offer.media_id !== mediaId ||
+        offer.vector_index?.action !== command.action || offer.vector_index.offer_revision !== command.offer_revision ||
+        pending.get(id) === workspaceView) throw new Error("refresh_failed")
+
+      // Fence reads started before admission, including a poll already in flight.
+      pending.set(id, workspaceView)
+      workspaceStatusRequestSeqRef.current += 1
+      workspaceStatusInFlightRef.current = false
+      try {
+        const { source: row } = await tldwClient.submitWorkspaceVectorCommand(
+          workspaceId, id, command, expectedUserId, options
+        )
+        const local = currentSource(source)
+        if (!local || row.workspace_id !== workspaceId || row.id !== id || row.media_id !== mediaId) {
+          throw new Error("refresh_failed")
+        }
+        const projection = workspaceStatusProjectionRef.current
+        const matches = new Map(projection.matches)
+        matches.set(id, row)
+        workspaceStatusProjectionRef.current = { ...projection, matches }
+        setWorkspaceSourceStatus(previous => previous?.view === workspaceView ? {
+          ...previous, matches, changedSources: new Set(previous.changedSources).add(id)
+        } : previous)
+        projectSource(local, row)
+        void workspaceStatusTickRef.current?.(true)
+      } catch (error) {
+        if (isRequestConfigScopeChangedError(error)) {
+          retireStatusView()
+          throw new Error("refresh_failed")
+        }
+        // A lost response may have admitted work. Only a fresh, exact read permits replay.
+        if (!currentSource(source)) throw new Error("refresh_failed")
+        const refreshed = await workspaceStatusTickRef.current?.(true)
+        const row = refreshed?.get(id)
+        if (!currentSource(source)) throw new Error("refresh_failed")
+        if (row?.media_id !== mediaId || !row.vector_index) {
+          // An ended session admits nothing and also fails this read, so nothing is left uncertain.
+          if ((error as { status?: number } | null)?.status === 401) throw error
+          // Closing details must not bypass the failed-refresh guard.
+          const projection = workspaceStatusProjectionRef.current
+          projection.unconfirmed ??= new Set()
+          projection.unconfirmed.add(id)
+          throw new Error("refresh_failed")
+        }
+        throw error
+      } finally {
+        if (pending.get(id) === workspaceView) pending.delete(id)
+      }
+    }
+    const cancel = async (source: WorkspaceSource) => {
+      const { id, mediaId } = source
+      const job = workspaceStatusProjectionRef.current.matches?.get(id)?.job
+      const options = statusConnection.current?.options
+      const pending = pendingVectorCommands.current
+      if (!currentSource(source) || !options?.requestScope || options.signal?.aborted ||
+        job?.id == null || job.job_type !== "workspace_source_reindex" ||
+        pending.get(id) === workspaceView) throw new Error("refresh_failed")
+
+      pending.set(id, workspaceView)
+      workspaceStatusRequestSeqRef.current += 1
+      workspaceStatusInFlightRef.current = false
+      try {
+        let failure: unknown
+        try {
+          await tldwClient.cancelWorkspaceVectorJob(job.id, options)
+        } catch (error) {
+          if (isRequestConfigScopeChangedError(error)) {
+            retireStatusView()
+            throw new Error("refresh_failed")
+          }
+          failure = error
+        }
+        const refreshed = await workspaceStatusTickRef.current?.(true)
+        const row = refreshed?.get(id)
+        if (!currentSource(source) || row?.media_id !== mediaId) throw new Error("refresh_failed")
+        // The server names only unfinished jobs, so a lost reply is harmless once this one is gone.
+        if (failure && row.job?.id === job.id) throw failure
+      } finally {
+        if (pending.get(id) === workspaceView) pending.delete(id)
+      }
+    }
+    return { scopeKey: workspaceView.key, isCurrent, submit, cancel }
+  }, [activeWorkspaceOrigin, isOwnedWorkspace, projectSource, retireStatusView, statusGuardrailsEnabled,
+    workspaceId, workspaceScopeKey, workspaceServerReady, workspaceSourceStatus, workspaceView])
+
+  const vectorAccountUnverified = statusGuardrailsEnabled && workspaceServerReady &&
+    workspaceSourceStatus?.view === workspaceView && workspaceSourceStatus.userId == null
 
   const refreshWorkspaceStorageUsage = React.useCallback(async () => {
     if (typeof window === "undefined") return
@@ -2560,6 +2839,7 @@ const ResearchWorkspaceBody: React.FC = () => {
   }, [dismissOnboardingOverlay, messageApi, startTutorial, t])
 
   useEffect(() => {
+    if (isOwnedWorkspace) return
     const normalizedWorkspaceTag =
       typeof workspaceTag === "string" ? workspaceTag.trim() : ""
 
@@ -2580,7 +2860,7 @@ const ResearchWorkspaceBody: React.FC = () => {
             : buildWorkspaceNotesSearchPath(normalizedWorkspaceTag),
           method: "GET"
         })
-        if (controller.signal.aborted || scope?.scopeInvalidatedSignal.aborted) return
+        if (currentWorkspaceViewRef.current !== workspaceView || controller.signal.aborted || scope?.scopeInvalidatedSignal.aborted) return
 
         const noteById = new Map<string | number, SearchableWorkspaceNote>()
         const readScope = scope && { authority: servicePromptAuthorityKey(scope.requestScope), signal: controller.signal }
@@ -2624,10 +2904,32 @@ const ResearchWorkspaceBody: React.FC = () => {
       window.removeEventListener("research-quick-notes-changed", refresh)
       controller.abort()
     }
-  }, [workspaceId, workspaceTag, linkedQuickNotesWorkspaceId])
+  }, [isOwnedWorkspace, workspaceView, workspaceId, workspaceTag, linkedQuickNotesWorkspaceId])
 
   const hydrateAndFocusNote = React.useCallback(
     async (result: WorkspaceGlobalSearchResult) => {
+      if (
+        !isMountedRef.current ||
+        currentWorkspaceViewRef.current !== workspaceView
+      ) return
+      if (isOwnedWorkspace) {
+        if (!ownedWorkspaceReady) return
+        if (result.noteId != null && currentNote?.id !== result.noteId) {
+          const note = ownedWorkspaceBundle?.notes.find(
+            (entry) => entry.id === result.noteId
+          )
+          if (!note) return
+          loadNote({
+            id: note.id,
+            title: note.title,
+            content: note.content,
+            keywords: extractNoteKeywords(note),
+            version: note.version
+          })
+        }
+        focusWorkspaceNote(result.noteField || "content")
+        return
+      }
       if (
         result.noteId != null &&
         (typeof result.noteId === "string" || Number.isFinite(result.noteId)) &&
@@ -2645,7 +2947,7 @@ const ResearchWorkspaceBody: React.FC = () => {
             path: buildWorkspaceNotePath(result.noteId),
             method: "GET"
           })
-          if (!isMountedRef.current || scope?.scopeInvalidatedSignal.aborted ||
+          if (currentWorkspaceViewRef.current !== workspaceView || !isMountedRef.current || scope?.scopeInvalidatedSignal.aborted ||
               useWorkspaceStore.getState().workspaceId !== workspaceId || String(note.id) !== String(result.noteId)) return
           const workspaceTagBase = listed?.workspaceTagBase
           loadNote({
@@ -2667,9 +2969,24 @@ const ResearchWorkspaceBody: React.FC = () => {
         }
       }
 
-      focusWorkspaceNote(result.noteField || "content")
+      if (
+        isMountedRef.current &&
+        currentWorkspaceViewRef.current === workspaceView
+      ) {
+        focusWorkspaceNote(result.noteField || "content")
+      }
     },
-    [currentNote?.id, focusWorkspaceNote, loadNote, workspaceId, workspaceSearchNotes]
+    [
+      currentNote?.id,
+      focusWorkspaceNote,
+      loadNote,
+      isOwnedWorkspace,
+      ownedWorkspaceReady,
+      ownedWorkspaceBundle,
+      workspaceId,
+      workspaceSearchNotes,
+      workspaceView
+    ]
   )
 
   const focusWorkspacePane = React.useCallback(
@@ -3222,7 +3539,7 @@ const ResearchWorkspaceBody: React.FC = () => {
   const initRef = React.useRef(initializeWorkspace)
   initRef.current = initializeWorkspace
   useEffect(() => {
-    if (!isStoreHydrated) return
+    if (isOwnedWorkspace || !isStoreHydrated) return
     if (workspaceId) return
 
     let cancelled = false
@@ -3235,6 +3552,7 @@ const ResearchWorkspaceBody: React.FC = () => {
       lastWorkspaceId = nextWorkspaceId
     })
     const current = () => !cancelled && !restoration.signal.aborted &&
+      currentWorkspaceViewRef.current === workspaceView &&
       useWorkspaceStore.getState().storeHydrated !== false &&
       useWorkspaceStore.getState().workspaceId === origin
     void Promise.resolve().then(async () => {
@@ -3282,7 +3600,7 @@ const ResearchWorkspaceBody: React.FC = () => {
       restoration.abort()
       stopWorkspace()
     }
-  }, [isStoreHydrated, workspaceId, installServerWorkspace, workspaceRestoreAttempt])
+  }, [isOwnedWorkspace, workspaceView, isStoreHydrated, workspaceId, installServerWorkspace, workspaceRestoreAttempt])
 
   useEffect(() => {
     if (!statusGuardrailsEnabled) return
@@ -3346,10 +3664,10 @@ const ResearchWorkspaceBody: React.FC = () => {
   ])
 
   const knowledgeImport = useResearchWorkspacePrefill(
-    workspaceId,
-    isStoreHydrated &&
+    isOwnedWorkspace ? null : workspaceId,
+    !isOwnedWorkspace && isStoreHydrated &&
       (!canReconcileWorkspaceServer || serverWorkspaceIdentity === workspaceId),
-    workspaceId !== null && serverWorkspaceIdentity === workspaceId,
+    !isOwnedWorkspace && workspaceId !== null && serverWorkspaceIdentity === workspaceId,
   )
 
   useEffect(() => {
@@ -3385,6 +3703,19 @@ const ResearchWorkspaceBody: React.FC = () => {
     if (typeof window === "undefined") return
 
     const handleKeyboardShortcut = (event: KeyboardEvent) => {
+      // The recovery modal must retain focus and the unsaved owned activation.
+      if (
+        isOwnedWorkspace &&
+        Array.from(
+          document.querySelectorAll<HTMLElement>(
+            "[data-workspace-blocking-recovery]"
+          )
+        ).some(
+          (element) => element.dataset.workspaceBlockingRecovery === workspaceId
+        )
+      )
+        return
+
       const key = event.key.toLowerCase()
       const code = event.code
       const hasPrimaryModifier = event.metaKey || event.ctrlKey
@@ -3503,6 +3834,8 @@ const ResearchWorkspaceBody: React.FC = () => {
     focusNewNoteTitle,
     focusWorkspaceNote,
     focusWorkspacePane,
+    isOwnedWorkspace,
+    workspaceId,
     openGlobalSearch,
     startNewNoteWithUndo,
     t
@@ -3642,29 +3975,38 @@ const ResearchWorkspaceBody: React.FC = () => {
   }, [workspaceId])
 
   useEffect(() => {
+    // Owned workspaces use the canonical status projection, even when degraded.
+    if (isOwnedWorkspace) return
     if (!statusGuardrailsEnabled) return
     if (!isStoreHydrated) return
-    if (processingMediaIds.length === 0) return
+    if (processingSources.length === 0) return
 
     let cancelled = false
 
     const pollStatuses = async () => {
+      const isCurrent = () => !cancelled && currentWorkspaceViewRef.current === workspaceView &&
+        retiredStatusView.current !== workspaceView
+      if (!isCurrent()) return
       void trackResearchWorkspaceTelemetry({
         type: "source_status_polled",
         workspace_id: workspaceId || null,
-        processing_count: processingMediaIds.length
+        processing_count: processingSources.length
       })
       await Promise.all(
-        processingMediaIds.map(async (mediaId) => {
-          const initialProjectedSourceSnapshot =
-            workspaceProjectedSourceStatusByMediaIdRef.current
-          if (
-            initialProjectedSourceSnapshot.workspaceId === workspaceId &&
-            !initialProjectedSourceSnapshot.fallbackReady
-          ) {
-            return
+        processingSources.map(async ({ id, mediaId }) => {
+          const projectionLacksSource = () => {
+            const projection = workspaceStatusProjectionRef.current
+            return projection.workspaceId !== workspaceId ||
+              (projection.fallbackReady && projection.matches?.get(id)?.media_id !== mediaId)
           }
+          // The detail read carries the full text, so skip it when its answer would be discarded.
+          if (!projectionLacksSource()) return
 
+          const canApplyFallback = () => {
+            return isCurrent() && projectionLacksSource() &&
+              useWorkspaceStore.getState().sources.some(source =>
+                source.id === id && source.mediaId === mediaId && isWorkspaceSourceActive(source))
+          }
           try {
             const detail = await tldwClient.getMediaDetails(mediaId, {
               include_content: true,
@@ -3672,26 +4014,11 @@ const ResearchWorkspaceBody: React.FC = () => {
               include_version_content: false,
               suppressBackendUnavailableEvent: true
             })
-            if (cancelled) return
+            if (!canApplyFallback()) return
 
             if (isMediaLikelyReadyForRag(detail)) {
-              const projectedSourceSnapshot =
-                workspaceProjectedSourceStatusByMediaIdRef.current
-              if (
-                projectedSourceSnapshot.workspaceId === workspaceId &&
-                !projectedSourceSnapshot.fallbackReady
-              ) {
-                return
-              }
-              const projectedSourceStatus =
-                projectedSourceSnapshot.workspaceId === workspaceId
-                  ? projectedSourceSnapshot.statuses[mediaId]
-                  : undefined
-              if (projectedSourceStatus && projectedSourceStatus !== "ready") {
-                return
-              }
-              setSourceStatusByMediaId(mediaId, "ready")
-              delete sourceStatusFailureRef.current[mediaId]
+              setSourceStatusById(id, "ready")
+              sourceStatusFailureRef.current.delete(id)
               void trackResearchWorkspaceTelemetry({
                 type: "source_status_ready",
                 workspace_id: workspaceId || null,
@@ -3699,16 +4026,16 @@ const ResearchWorkspaceBody: React.FC = () => {
               })
             }
           } catch (error) {
-            if (cancelled) return
+            if (!canApplyFallback()) return
 
-            const nextFailureCount =
-              (sourceStatusFailureRef.current[mediaId] || 0) + 1
-            sourceStatusFailureRef.current[mediaId] = nextFailureCount
+            const previous = sourceStatusFailureRef.current.get(id)
+            const nextFailureCount = previous?.mediaId === mediaId ? previous.count + 1 : 1
+            sourceStatusFailureRef.current.set(id, { mediaId, count: nextFailureCount })
 
             const { transient, message } = isTransientSourceStatusError(error)
             if (!transient && nextFailureCount >= 2) {
-              setSourceStatusByMediaId(mediaId, "error", message)
-              delete sourceStatusFailureRef.current[mediaId]
+              setSourceStatusById(id, "error", message)
+              sourceStatusFailureRef.current.delete(id)
             }
           }
         })
@@ -3724,9 +4051,11 @@ const ResearchWorkspaceBody: React.FC = () => {
       processingSourceTickRef.current = null
     }
   }, [
+    isOwnedWorkspace,
+    workspaceView,
     isStoreHydrated,
-    processingMediaIds,
-    setSourceStatusByMediaId,
+    processingSources,
+    setSourceStatusById,
     statusGuardrailsEnabled,
     workspaceStatusProjectionReadyVersion,
     workspaceId
@@ -3739,8 +4068,19 @@ const ResearchWorkspaceBody: React.FC = () => {
     const poll = startWorkspaceStatusPoll({
       intervalMs: WORKSPACE_SOURCE_STATUS_POLL_INTERVAL_MS,
       shouldPoll: () =>
-        processingMediaIdsRef.current.length > 0 ||
+        processingSourcesRef.current.length > 0 ||
         workspaceMigrationLoadingRef.current,
+      // Running work, ordinary ingest and migrations keep the pace, so their end shows at once.
+      statusKey: () => workspaceMigrationLoadingRef.current ||
+        !processingSourcesRef.current.every(isWorkspaceSourceIndexDelayed)
+        ? undefined
+        : JSON.stringify(processingSourcesRef.current.map(
+          ({ id, mediaId, status, statusMessage, statusDetails: details }) => [
+            id, mediaId, status, statusMessage, details?.lifecycleState, details?.statusReason,
+            details?.progressPercent, details?.progressMessage, details?.job?.id, details?.job?.status,
+            details?.job?.progressPercent, details?.vectorIndex?.availability,
+            details?.vectorIndex?.activity, details?.vectorIndex?.reason
+          ])),
       poll: () => {
         workspaceStatusTickRef.current?.()
         processingSourceTickRef.current?.()
@@ -3916,6 +4256,8 @@ const ResearchWorkspaceBody: React.FC = () => {
         fallback={<WorkspacePaneFallback testId="workspace-sources-pane" />}
       >
         <SourcesPane
+          vectorCommands={vectorCommands}
+          vectorAccountUnverified={vectorAccountUnverified}
           onCaptureArticle={webCapture.open}
           citationPreviewRequest={activeCitationPreviewRequest}
           onCitationPreviewOpened={() => setCitationPreviewRequest((current) =>
@@ -4579,6 +4921,7 @@ const ResearchWorkspaceBody: React.FC = () => {
           storageUsedBytes={workspaceStorageUsage.usedBytes}
           storageQuotaBytes={workspaceStorageUsage.quotaBytes}
           activeOperations={activeWorkspaceOperations}
+          vectorSearch={vectorSearch}
           statusMessages={workspaceMigrationStatusMessages}
           statusAction={workspaceMigrationStatusAction}
           statusGuardrailsEnabled={statusGuardrailsEnabled}

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import builtins
 import contextlib
 import copy
 import hmac
@@ -63,6 +64,13 @@ def _same_slides_jobs_key(left: object, right: object) -> bool:
         and _SLIDES_JOBS_KEY_RE.fullmatch(right) is not None
         and hmac.compare_digest(left, right)
     )
+
+
+def exception_types(exc: BaseException) -> str:
+    """Name what failed for a log line. Messages can hold source text, endpoints or credentials."""
+    if isinstance(exc, builtins.BaseExceptionGroup):
+        return ", ".join(exception_types(inner) for inner in exc.exceptions)
+    return type(exc).__name__
 
 
 class WorkerLeaseLost(Exception):
@@ -823,6 +831,32 @@ class WorkerSDK:
                 return job
         return None
 
+    async def _run_managed(
+        self, handler: JobHandler, managed_claim: Callable[[], Awaitable[dict[str, Any] | None]]
+    ) -> None:
+        """Poll and dispatch work whose domain owns it.
+
+        The domain owns selection, lease renewal and all settlement (including
+        recovery after errors). The SDK only polls, dispatches serially and
+        handles backoff and stop requests.
+        """
+        backoff = max(1, int(self.cfg.backoff_base_seconds))
+        backoff_max = max(backoff, int(self.cfg.backoff_max_seconds))
+        while not self._stop.is_set():
+            try:
+                job = await managed_claim()
+                if job is not None:
+                    with llm_call_root(job.get("owner_user_id")):
+                        await handler(job)
+                    backoff = max(1, int(self.cfg.backoff_base_seconds))
+                    continue
+            except Exception as exc:  # noqa: BLE001 - no generic retry or raw domain errors
+                logger.warning(
+                    "Managed delivery interrupted ({}); leaving recovery to the domain", exception_types(exc)
+                )
+            await self._sleep_chunked(float(min(backoff, backoff_max)))
+            backoff = min(backoff * 2, backoff_max)
+
     async def run(
         self,
         *,
@@ -838,6 +872,7 @@ class WorkerSDK:
         on_completion_rejected: CompletionCallback | None = None,
         on_failed: FailureCallback | None = None,
         on_failure_rejected: FailureCallback | None = None,
+        managed_claim: Callable[[], Awaitable[dict[str, Any] | None]] | None = None,
     ) -> None:
         """Run the worker loop until stop() is called.
 
@@ -847,7 +882,16 @@ class WorkerSDK:
         the acquired job plus the normalized result. An optional `job_types`
         tuple restricts selection within the same serial claim loop. A typed
         consumer may also drain a legacy queue without adding another lease.
+
+        With managed_claim, the domain owns the work: see _run_managed.
         """
+        if managed_claim is not None:
+            if any(option is not None for option in (
+                cancel_check, progress_cb, acquire_guard, owner_user_id, job_type, job_types, legacy_queue,
+                on_completed, on_completion_rejected, on_failed, on_failure_rejected,
+            )):
+                raise ValueError("Managed claims cannot use generic selection or settlement hooks")
+            return await self._run_managed(handler, managed_claim)
         job_types = normalize_acquire_job_types(job_type, job_types)
         queues = deque([self.cfg.queue])
         if legacy_queue is not None:
@@ -874,7 +918,7 @@ class WorkerSDK:
                 continue
             backoff = max(1, int(self.cfg.backoff_base_seconds))
 
-            job_id = int(job.get('id'))
+            job_id = int(job["id"])
             lease_id = job.get('lease_id')
             lease_id_str = str(lease_id) if lease_id is not None else None
             # Only start auto-renew after we know we will actually handle the job

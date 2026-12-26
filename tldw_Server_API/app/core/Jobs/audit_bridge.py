@@ -97,6 +97,7 @@ _JOB_FIELDS = (
 _ATTR_FIELDS = (
     "request_id", "trace_id", "worker_id", "owner_user_id", "retry_count", "seconds", "kind",
     "value", "threshold", "origin", "reason_code", "error_code", "reason", "terminal", "idempotency_key",
+    "admin_user_id",
 )
 
 _AUDIT_EVENT_MAP: dict[str, tuple[AuditEventType, AuditEventCategory, AuditSeverity, str]] = {}

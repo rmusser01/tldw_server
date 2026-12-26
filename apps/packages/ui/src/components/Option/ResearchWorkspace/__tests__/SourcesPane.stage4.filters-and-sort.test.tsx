@@ -37,6 +37,16 @@ const defaultSources: WorkspaceSource[] = [
     title: "Alpha PDF",
     type: "pdf",
     status: "ready",
+    // The server always sends readiness; a partial source is selectable by it.
+    readiness: {
+      metadata_ready: true,
+      text_extracted: true,
+      fts_ready: true,
+      vector_ready: false,
+      citation_ready: true,
+      summary_ready: false,
+      tool_accessible: true
+    },
     statusDetails: { lifecycleState: "partially_queryable" },
     addedAt: new Date("2026-03-11T00:00:00.000Z"),
     pageCount: 12,

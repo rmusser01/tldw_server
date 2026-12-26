@@ -4,7 +4,7 @@ import contextlib
 import json
 from collections.abc import Iterator, Sequence
 from itertools import batched
-from typing import TYPE_CHECKING, Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast, overload
 
 from loguru import logger
 
@@ -30,6 +30,11 @@ from tldw_Server_API.app.core.DB_Management.media_db.repositories import (
 )
 from tldw_Server_API.app.core.DB_Management.media_db.repositories import (
     hash_media_clone_snapshot as _hash_media_clone_snapshot,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.repositories.chunks_repository import (
+    ChunksRepository,
+    VectorChunk,
+    VectorSnapshot,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_lookup_repository import (
     MediaLookupRepository,
@@ -391,6 +396,16 @@ def get_media_source_projection(
     )
 
 
+def read_vector_snapshot(db: MediaDbLike, media_id: int) -> VectorSnapshot:
+    """Return the scoped owner's bounded, revision-bound stored embedding input."""
+    return ChunksRepository(unwrap_media_database_like(db)).read_vector_snapshot(media_id)
+
+
+def read_vector_markers(db: MediaDbLike, media_ids: list[int]) -> tuple[tuple[Any, ...], ...]:
+    """Return one comparable row per scoped, active item; equal rows mean unchanged embedding input."""
+    return ChunksRepository(unwrap_media_database_like(db)).read_vector_markers(media_ids)
+
+
 def has_unvectorized_chunks(
     db: MediaDbLike | MediaDbReadLike,
     media_id: int,
@@ -731,10 +746,22 @@ def get_paginated_files(
     return reader.get_paginated_files(page=page, results_per_page=results_per_page)
 
 
+@overload
 def list_media_vector_tombstones(
-    db: "MediaDatabase", *, owner_id: int, after_id: int, limit: int
-) -> list[int]:
-    """Page ordinary tombstones for the owner-specific vector maintenance job."""
+    db: "MediaDatabase", *, owner_id: int, after_id: int, limit: int, include_revisions: Literal[False] = False
+) -> list[int]: ...
+
+
+@overload
+def list_media_vector_tombstones(
+    db: "MediaDatabase", *, owner_id: int, after_id: int, limit: int, include_revisions: Literal[True]
+) -> list[tuple[int, str]]: ...
+
+
+def list_media_vector_tombstones(
+    db: "MediaDatabase", *, owner_id: int, after_id: int, limit: int, include_revisions: bool = False
+) -> list[int] | list[tuple[int, str]]:
+    """Page owner tombstones, optionally binding each ID to this exact deletion."""
     if owner_id <= 0 or limit <= 0:
         raise ValueError("Expected a positive owner and page size")
     if db.backend_type == BackendType.POSTGRESQL:
@@ -745,17 +772,20 @@ def list_media_vector_tombstones(
 
         with scoped_context(user_id=owner_id, is_admin=True):
             rows = db.execute_query(
-                "SELECT id FROM Media WHERE deleted IS TRUE AND owner_user_id = ? "
+                "SELECT id, uuid, version FROM Media WHERE deleted IS TRUE AND owner_user_id = ? "
                 "AND system_operation_id IS NULL AND id > ? ORDER BY id LIMIT ?",
                 (owner_id, after_id, limit),
             ).fetchall()
     else:
         # The caller has confined SQLite to this owner's directory.
         rows = db.execute_query(
-            "SELECT id FROM Media WHERE deleted = 1 AND (owner_user_id = ? OR owner_user_id IS NULL) "
+            "SELECT id, uuid, version FROM Media WHERE deleted = 1 AND (owner_user_id = ? OR owner_user_id IS NULL) "
             "AND system_operation_id IS NULL AND id > ? ORDER BY id LIMIT ?",
             (owner_id, after_id, limit),
         ).fetchall()
+    if include_revisions:
+        # Version distinguishes re-deletion after restore; UUID distinguishes ID reuse.
+        return [(int(row["id"]), f"{row['uuid']}:{row['version']}") for row in rows]
     return [int(row["id"]) for row in rows]
 
 
@@ -1670,6 +1700,10 @@ __all__ = [
     "OperationOwnedMediaPublicationState",
     "OperationOwnedMediaReference",
     "OperationOwnedMediaResult",
+    "VectorChunk",
+    "VectorSnapshot",
+    "read_vector_markers",
+    "read_vector_snapshot",
     "confirm_operation_owned_clone_media",
     "create_media_database",
     "create_document_version",

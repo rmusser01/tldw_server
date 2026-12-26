@@ -6483,7 +6483,7 @@ async def update_persona_live_voice_session_analytics(
     response_model=VoiceCommandListResponse,
     tags=["persona"],
     status_code=status.HTTP_200_OK,
-    dependencies=[Depends(check_rate_limit), Depends(require_expected_user)],
+    dependencies=[Depends(require_expected_user), Depends(check_rate_limit)],
 )
 async def list_persona_voice_commands(
     persona_id: str,
@@ -6896,7 +6896,7 @@ async def dry_run_persona_voice_command(
     response_model=list[PersonaConnectionResponse],
     tags=["persona"],
     status_code=status.HTTP_200_OK,
-    dependencies=[Depends(check_rate_limit), Depends(require_expected_user)],
+    dependencies=[Depends(require_expected_user), Depends(check_rate_limit)],
 )
 async def list_persona_connections(
     persona_id: str,
@@ -7077,25 +7077,38 @@ async def test_persona_connection(
         raise _to_http_exception(exc, action="test persona connection") from exc
 
 
-@router.get("/catalog", response_model=list[PersonaInfo], tags=["persona"], status_code=status.HTTP_200_OK)
+@router.get(
+    "/catalog",
+    response_model=list[PersonaInfo],
+    tags=["persona"],
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_expected_user)],
+)
 async def persona_catalog(
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    ensure_default: bool = Query(True, description="Create the default persona when the catalog is empty."),
 ) -> list[PersonaInfo]:
     """Return persona catalog backed by ChaCha profile records."""
     if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
-        return await _run_persona_db_call(_build_persona_catalog, db, user_id=user_id)
+        return await _run_persona_db_call(
+            _build_persona_catalog, db, user_id=user_id, ensure_default=ensure_default,
+        )
     except (InputError, ConflictError, CharactersRAGDBError) as exc:
         raise _to_http_exception(exc, action="list persona catalog") from exc
 
 
-def _build_persona_catalog(db: CharactersRAGDB, *, user_id: str) -> list[PersonaInfo]:
+def _build_persona_catalog(
+    db: CharactersRAGDB, *, user_id: str, ensure_default: bool = True,
+) -> list[PersonaInfo]:
     """Load profiles, buddies and policy rules in a fixed number of queries."""
     profiles = db.list_persona_profiles(user_id=user_id, active_only=True, limit=200)
     if not profiles:
+        if not ensure_default:
+            return []
         profiles = [_ensure_default_persona_profile(db, user_id=user_id)]
     buddy_rows = _load_persona_buddy_rows_for_projection(db, profiles=profiles)
     persona_ids = [str(profile.get("id") or "").strip() for profile in profiles]

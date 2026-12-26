@@ -70,7 +70,8 @@ import type {
 import {
   DEFAULT_AUDIO_SETTINGS,
   DEFAULT_WORKSPACE_BANNER,
-  DEFAULT_WORKSPACE_NOTE
+  DEFAULT_WORKSPACE_NOTE,
+  workspaceVectorEvidence
 } from "@/types/workspace"
 import { normalizeWorkspaceAssistantDefaults } from "@/types/workspace-assistant-defaults"
 import {
@@ -83,6 +84,14 @@ import { createSourcesSlice } from "./workspace-slices/sources-slice"
 import { createStudioSlice } from "./workspace-slices/studio-slice"
 import { createUISlice } from "./workspace-slices/ui-slice"
 import { createWorkspaceListSlice } from "./workspace-slices/workspace-list-slice"
+import { createOwnedWorkspaceDraftStore } from "./owned-workspace-state"
+import {
+  createOwnedWorkspaceSlice,
+  initialOwnedWorkspaceState,
+  preserveOwnedWorkspaceDrafts,
+  type OwnedWorkspaceState,
+  type OwnedWorkspaceActions
+} from "./workspace-slices/owned-workspace-slice"
 import type { LocalWorkspaceState, ServerWorkspaceCache } from "./workspace-api"
 import { isWorkspaceSourceSelectable } from "./workspace-source-status"
 
@@ -2618,6 +2627,7 @@ export const workspacePersistWriterInternals = {
  */
 type WorkspaceStorageOptions = {
   indexedDbAdapter?: WorkspaceIndexedDbAdapter
+  canWrite?: () => boolean
 }
 
 export const createWorkspaceStorage = (
@@ -2667,6 +2677,7 @@ export const createWorkspaceStorage = (
       const generation = workspacePersistenceGeneration
       const trustPartializeRecords = workspacePersistPartializeRecordsFresh
       workspacePersistPartializeRecordsFresh = false
+      if (options.canWrite && !options.canWrite()) return Promise.resolve()
       return enqueueWorkspacePersistWrite({
         name,
         value,
@@ -3227,6 +3238,8 @@ interface ResetActions {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export type WorkspaceState = WorkspaceIdentityState &
+  OwnedWorkspaceState &
+  OwnedWorkspaceActions &
   SourcesState &
   StudioState &
   UIState &
@@ -3322,6 +3335,7 @@ const initialWorkspaceChatSessionsState: WorkspaceChatSessionsState = {
 }
 
 export const initialState = {
+  ...initialOwnedWorkspaceState,
   ...initialIdentityState,
   ...initialSourcesState,
   ...initialStudioState,
@@ -3638,12 +3652,22 @@ export const reviveDateOrUndefined = (
   return revived ?? undefined
 }
 
+const snapshotSource = (source: WorkspaceSource): WorkspaceSource => {
+  const details = source.statusDetails
+  if (!details?.vectorIndex) return { ...source }
+  return {
+    ...source,
+    statusDetails: { ...details, vectorIndex: workspaceVectorEvidence(details.vectorIndex) }
+  }
+}
+
 const reviveSourceStatusDetails = (
   details: WorkspaceSourceStatusDetails | undefined
 ): WorkspaceSourceStatusDetails | undefined =>
   details
     ? {
         ...details,
+        vectorIndex: details.vectorIndex && workspaceVectorEvidence(details.vectorIndex),
         updatedAt: reviveDateOrUndefined(
           details.updatedAt as Date | string | null | undefined
         )
@@ -4375,7 +4399,8 @@ export const applyWorkspaceSnapshot = (
   | "leftPaneCollapsed"
   | "rightPaneCollapsed"
   | "audioSettings"
-> => ({
+> & OwnedWorkspaceState => ({
+  ...initialOwnedWorkspaceState,
   workspaceId: snapshot.workspaceId,
   workspaceName: snapshot.workspaceName,
   workspaceTag: snapshot.workspaceTag,
@@ -4384,7 +4409,7 @@ export const applyWorkspaceSnapshot = (
   effectiveAssistantDefault: null,
   workspaceCreatedAt: snapshot.workspaceCreatedAt,
   workspaceChatReferenceId: snapshot.workspaceChatReferenceId,
-  sources: snapshot.sources.map((source) => ({ ...source })),
+  sources: snapshot.sources.map(snapshotSource),
   selectedSourceIds: [...snapshot.selectedSourceIds],
   sourceFolders: snapshot.sourceFolders.map((folder) => ({ ...folder })),
   sourceFolderMemberships: snapshot.sourceFolderMemberships.map((membership) => ({
@@ -4412,7 +4437,7 @@ export const buildWorkspaceSnapshot = (state: WorkspaceState): WorkspaceSnapshot
   assistantDefaults: state.assistantDefaults ?? null,
   workspaceCreatedAt: state.workspaceCreatedAt,
   workspaceChatReferenceId: state.workspaceChatReferenceId || state.workspaceId,
-  sources: state.sources.map((source) => ({ ...source })),
+  sources: state.sources.map(snapshotSource),
   selectedSourceIds: [...state.selectedSourceIds],
   sourceFolders: state.sourceFolders.map((folder) => ({ ...folder })),
   sourceFolderMemberships: state.sourceFolderMemberships.map((membership) => ({
@@ -4439,7 +4464,7 @@ export const buildWorkspaceBundleSnapshot = (
   workspaceTag: snapshot.workspaceTag,
   studyMaterialsPolicy: snapshot.studyMaterialsPolicy ?? null,
   workspaceCreatedAt: snapshot.workspaceCreatedAt,
-  sources: snapshot.sources.map((source) => ({ ...source })),
+  sources: snapshot.sources.map(snapshotSource),
   selectedSourceIds: [...snapshot.selectedSourceIds],
   sourceFolders: snapshot.sourceFolders.map((folder) => ({ ...folder })),
   sourceFolderMemberships: snapshot.sourceFolderMemberships.map((membership) => ({
@@ -4546,7 +4571,7 @@ export const buildWorkspaceUndoSnapshot = (
     workspaceCreatedAt: state.workspaceCreatedAt,
     workspaceChatReferenceId:
       state.workspaceChatReferenceId || state.workspaceId,
-    sources: state.sources,
+    sources: state.sources.map(snapshotSource),
     selectedSourceIds: state.selectedSourceIds,
     sourceFolders: state.sourceFolders,
     sourceFolderMemberships: state.sourceFolderMemberships,
@@ -4784,23 +4809,55 @@ export const duplicateWorkspaceSnapshot = (
 // storage is synchronous and hydration happens during store construction).
 let publishWorkspaceHydration: ((next: Partial<WorkspaceState>) => void) | null = null
 let workspaceHydrationBlocked = true
+let readWorkspaceHydrationState: (() => WorkspaceState) | null = null
 
 export const useWorkspaceStore = createWithEqualityFn<WorkspaceState>()(
   persist<WorkspaceState, [], [], PersistedWorkspaceState>(
     (set, get) => {
-      publishWorkspaceHydration = (next) => set(next)
+      const drafts = createOwnedWorkspaceDraftStore(() => localStorage)
+      publishWorkspaceHydration = (next) => set({
+        ...next,
+        ...(drafts.hasPendingWrites()
+          ? { ownedWorkspaceDraftStatus: "unavailable" as const }
+          : {})
+      })
+      readWorkspaceHydrationState = get
+      const setWorkspace: Parameters<typeof createWorkspaceListSlice>[0] = (
+        partial
+      ) => {
+        set((before) => {
+          const patch = typeof partial === "function" ? partial(before) : partial
+          if (patch === before) return before
+          return preserveOwnedWorkspaceDrafts(
+            before,
+            { ...before, ...patch },
+            drafts,
+            buildWorkspaceSnapshot
+          )
+        })
+      }
       return {
         ...initialState,
-        ...createSourcesSlice(set, get),
-        ...createStudioSlice(set, get),
-        ...createUISlice(set, get),
-        ...createWorkspaceListSlice(set, get),
+        ...createSourcesSlice(setWorkspace, get),
+        ...createStudioSlice(setWorkspace, get),
+        ...createUISlice(setWorkspace, get),
+        ...createWorkspaceListSlice(setWorkspace, get),
+        ...createOwnedWorkspaceSlice(setWorkspace, get, drafts, {
+          applyWorkspaceSnapshot,
+          buildWorkspaceSnapshot,
+          createEmptyWorkspaceSnapshot,
+          createSavedWorkspaceEntry,
+          getSavedWorkspaceCollectionId,
+          upsertSavedWorkspace
+        }),
       }
     },
     {
       name: WORKSPACE_STORAGE_KEY,
       storage: createJSONStorage(() => {
-        const storage = createWorkspaceStorage()
+        const storage = createWorkspaceStorage({
+          canWrite: () => readWorkspaceHydrationState?.()?.storeHydrated === true
+        })
         return {
           ...storage,
           // Persist wraps both action setters and setState with writes. Keep
@@ -4815,14 +4872,36 @@ export const useWorkspaceStore = createWithEqualityFn<WorkspaceState>()(
       }),
       version: 1,
       migrate: (persistedState) => migratePersistedWorkspaceState(persistedState),
+      merge: (persisted, current) => {
+        // A later disk read is not authorization to replace an active server view.
+        if (
+          current.activeWorkspaceOrigin.kind === "server-owned" ||
+          current.ownedWorkspaceAttempt
+        ) return current
+        // The last legacy cache can be retired without writing an empty index.
+        // Apply the same receipts to the in-memory fallback as to a disk read.
+        const restored =
+          (persisted as PersistedWorkspaceState | undefined) ??
+          omitDeletedLegacyWorkspaceCaches(current)
+        return {
+          ...current,
+          ...restored,
+          workspaceChatSessions: normalizeWorkspaceChatSessionsForRehydrate(
+            restored?.workspaceChatSessions ?? current.workspaceChatSessions
+          ),
+          ...initialOwnedWorkspaceState,
+          ownedWorkspaceDraftStatus: current.ownedWorkspaceDraftStatus
+        }
+      },
       // NOTE: The rest of persist config follows below (was already here)
 
       // Only persist essential state, not transient UI state
       partialize: (state): PersistedWorkspaceState => {
         const nextSnapshots = { ...state.workspaceSnapshots }
-        if (state.workspaceId) {
-          nextSnapshots[state.workspaceId] = buildWorkspaceSnapshot(state)
-        }
+        const activeSnapshot = state.workspaceId && state.activeWorkspaceOrigin.kind === "legacy-local"
+          ? buildWorkspaceSnapshot(state)
+          : null
+        if (activeSnapshot) nextSnapshots[state.workspaceId] = activeSnapshot
 
         // WP-16: unchanged workspaces keep their raw snapshot reference
         // between passes, so reuse the previous sanitized persist output
@@ -4839,6 +4918,7 @@ export const useWorkspaceStore = createWithEqualityFn<WorkspaceState>()(
           }
           const persisted: WorkspaceSnapshot = {
             ...snapshot,
+            sources: snapshot === activeSnapshot ? snapshot.sources : snapshot.sources.map(snapshotSource),
             generatedArtifacts: sanitizeArtifactsForPersistence(
               snapshot.generatedArtifacts
             )
@@ -4871,7 +4951,10 @@ export const useWorkspaceStore = createWithEqualityFn<WorkspaceState>()(
 
         const persistedState: PersistedWorkspaceState = {
           // Active workspace identity
-          workspaceId: state.workspaceId,
+          workspaceId:
+            state.activeWorkspaceOrigin.kind === "legacy-local"
+              ? state.workspaceId
+              : "",
 
           // Workspace lists
           savedWorkspaces: state.savedWorkspaces,
@@ -4925,6 +5008,17 @@ export const useWorkspaceStore = createWithEqualityFn<WorkspaceState>()(
               storeHydrated: false,
               storeHydrationError: currentState.storeHydrationError
             })
+            return
+          }
+          // A later edit, account change or owned activation supersedes the disk read.
+          const current = readWorkspaceHydrationState?.()
+          if (
+            (current && current !== state) ||
+            state.activeWorkspaceOrigin.kind === "server-owned" ||
+            state.ownedWorkspaceAttempt
+          ) {
+            workspaceHydrationBlocked = false
+            publishWorkspaceHydration?.({ storeHydrated: true, storeHydrationError: null })
             return
           }
           if (!state.workspaceId && hasResearchWorkspaceMigrationTombstone(currentState.workspaceId) &&

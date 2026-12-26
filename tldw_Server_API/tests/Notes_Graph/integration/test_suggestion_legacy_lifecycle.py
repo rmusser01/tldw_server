@@ -122,7 +122,7 @@ def test_local_note_mutation_invalidates_review_in_its_transaction(local_product
     acceptance_fixture._publish(db, suggestion_id="local-note-change", kind="related_note")
     note_id = SOURCE_ID if changed == "source" else acceptance_fixture.TARGET_ID
     with pytest.raises(RuntimeError, match="caller rollback"):
-        with db.transaction() as conn:
+        with db._keyword_publication() as conn:
             if mutation == "edit":
                 db.update_note(note_id, {"content": "rolled back edit"}, expected_version=1, conn=conn)
             else:

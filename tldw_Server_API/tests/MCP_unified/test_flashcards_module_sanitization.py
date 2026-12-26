@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any, Callable
 
@@ -23,6 +24,12 @@ class _LoggerStub:
 
 
 class _CloseFailsDB:
+    def transaction(self):
+        return nullcontext()
+
+    def _keyword_publication(self):
+        return nullcontext()
+
     flashcard_store = property(lambda self: self)  # the fake defines the flashcard methods itself
     def __init__(self, sensitive_detail: str) -> None:
         self.sensitive_detail = sensitive_detail
@@ -46,7 +53,7 @@ class _CloseFailsDB:
         return 0
 
     def get_flashcard(self, card_uuid: str | None) -> dict[str, Any]:
-        return {"uuid": card_uuid or "card-1", "workspace_id": None}
+        return {"uuid": card_uuid or "card-1", "workspace_id": None, "tags_json": '["tag"]'}
 
     def add_flashcard(self, _card_data: dict[str, Any]) -> str:
         return "card-1"
@@ -119,13 +126,11 @@ def _assert_close_fallback_log_is_sanitized(
         lambda module, context: module._create_deck_sync(context, {"name": "deck"}),
         lambda module, context: module._list_cards_sync(context, {}),
         lambda module, context: module._get_card_sync(context, "card-1"),
-        lambda module, context: module._create_card_sync(
-            context,
-            {"deck_id": 1, "front": "front", "back": "back"},
+        lambda module, context: module._create_cards_sync(
+            context, [{"deck_id": 1, "front": "front", "back": "back"}], bulk=False,
         ),
-        lambda module, context: module._create_cards_bulk_sync(
-            context,
-            {"cards": [{"deck_id": 1, "front": "front", "back": "back"}]},
+        lambda module, context: module._create_cards_sync(
+            context, [{"deck_id": 1, "front": "front", "back": "back", "tags": ["tag"]}], bulk=True,
         ),
         lambda module, context: module._update_card_sync(
             context,

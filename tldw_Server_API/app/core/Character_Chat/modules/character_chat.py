@@ -17,7 +17,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable
 from contextlib import nullcontext
 from datetime import datetime, timezone
-from typing import Any, Optional, Union
+from typing import Any, Optional, Protocol, Union, cast
 
 from loguru import logger
 from PIL import Image
@@ -33,6 +33,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDBError,
     ConflictError,
     InputError,
+    KeywordPublicationCommittedCleanupError,
 )
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 from tldw_Server_API.app.core.Workspaces.assistant_defaults import project_assistant_startup
@@ -55,11 +56,16 @@ _MESSAGE_LIMIT_LOCKS: dict[str, threading.RLock] = {}
 _MESSAGE_LIMIT_LOCKS_GUARD = threading.Lock()
 
 
-def _get_message_limit_lock(conversation_id: str) -> threading.RLock:
+def get_message_publication_lock(conversation_id: str) -> threading.RLock:
     """Serialize per-conversation message-limit preflight and insert in this process."""
     with _MESSAGE_LIMIT_LOCKS_GUARD:
         return _MESSAGE_LIMIT_LOCKS.setdefault(str(conversation_id), threading.RLock())
 
+
+from tldw_Server_API.app.core.DB_Management.chacha.keyword_publication import (
+    require_keyword_publication,
+    require_managed_transaction_connection,
+)
 
 from .character_db import load_character_and_image
 from .character_utils import (
@@ -1230,10 +1236,11 @@ def post_character_turn(
 ) -> None:
     """Publish a linked user/assistant pair or roll back the complete exchange."""
     role = "user"
+    pair_complete = False
     try:
         # Take the quota lock before the database write lock, as standalone user posts do.
         # The user writer below re-enters the same lock.
-        with _get_message_limit_lock(conversation_id), db.transaction() as conn:
+        with get_message_publication_lock(conversation_id), db._keyword_publication() as conn:
             if is_cancelled():
                 raise asyncio.CancelledError
             if not db.conversation_store.lock_owned_global_conversation(conversation_id, owner_id, conn=conn):
@@ -1254,10 +1261,23 @@ def post_character_turn(
                 raise CharacterTurnWriteError(role)
             if is_cancelled():
                 raise asyncio.CancelledError
+            pair_complete = True
+    except KeywordPublicationCommittedCleanupError as exc:
+        if not pair_complete:
+            raise CharacterTurnWriteError(role) from exc
+        logger.warning("Character turn committed but keyword publication cleanup failed")
     except CharacterTurnWriteError:
         raise
     except (*_CHAR_CHAT_NONCRITICAL_EXCEPTIONS, sqlite3.Error, BackendDatabaseError) as exc:
         raise CharacterTurnWriteError(role) from exc
+
+
+class _MessageMetadataWriter(Protocol):
+    """MessageStore method dynamically delegated by CharactersRAGDB."""
+
+    def set_message_metadata_extra(
+        self, message_id: str, extra: dict[str, Any], *, conn: Any, _advance_history: bool,
+    ) -> bool: ...
 
 
 def _finish_message_batch(
@@ -1292,9 +1312,20 @@ def post_message_to_conversation(
     owner_user_id: int | str | None = None,
     *,
     metadata_extra: dict[str, Any] | None = None,
+    original_files: list[dict[str, Any]] | None = None,
+    conn: Any | None = None,
     defer_conversation_update: bool = False,
 ) -> Optional[str]:
-    """Post a message. Batch importers may defer the final update to _finish_message_batch."""
+    """Post a new message to a specified conversation.
+
+    Batch importers may defer the final update to _finish_message_batch.
+
+    With ``conn`` from the current ``db.transaction()``, the caller owns publication locks, admission, cap validation,
+    commit/rollback, and postcommit enrichment. This mode propagates metadata
+    failures and never takes the process lock or schedules side effects.
+    Exceptions must reach the transaction owner; nested transactions are not
+    savepoints and must not be caught followed by a partial commit.
+    """
 
     if not conversation_id:
         logger.error("Cannot post message: conversation_id is required.")
@@ -1308,7 +1339,7 @@ def post_message_to_conversation(
         logger.error("Cannot post message: sender name could not be determined.")
         raise InputError("sender name could not be determined for message.")
 
-    if not message_content and not image_data:
+    if not message_content and not image_data and not original_files:
         logger.error("Cannot post message: Message must have text content or image data.")
         raise InputError("Message must have text content or image data.")
 
@@ -1338,7 +1369,7 @@ def post_message_to_conversation(
         if isinstance(raw, (bytes, bytearray)) and len(raw) > max_bytes:
             raise InputError(f"Image attachment exceeds maximum size of {max_bytes} bytes")
 
-    msg_payload = {
+    msg_payload: dict[str, str | int | bytes | list[dict[str, Any]] | None] = {
         "id": message_id,
         "conversation_id": conversation_id,
         "sender": sender_name,
@@ -1349,7 +1380,26 @@ def post_message_to_conversation(
         "image_mime_type": image_mime_type,
     }
 
-    limit_context = _get_message_limit_lock(conversation_id) if is_user_message else nullcontext()
+    if conn is not None:
+        require_managed_transaction_connection(db, conn)
+        require_keyword_publication(db, conn)
+        if original_files:
+            msg_payload["original_files"] = original_files
+        created_id = db.add_message(msg_payload, conn=conn)
+        if not created_id:
+            raise CharactersRAGDBError("Message publication returned no message ID")
+        if metadata_extra is not None and not cast(_MessageMetadataWriter, db).set_message_metadata_extra(
+            created_id, metadata_extra, conn=conn, _advance_history=False,
+        ):
+            raise InputError("Failed to retain message references")
+        conversation = db.conversation_store.get_conversation_by_id(conversation_id)
+        if not conversation or not isinstance(conversation.get("version"), int):
+            raise CharactersRAGDBError("Message publication lost its conversation version")
+        if not db.update_conversation(conversation_id, {}, conversation["version"]):
+            raise CharactersRAGDBError("Message publication failed to update conversation metadata")
+        return created_id
+
+    limit_context = get_message_publication_lock(conversation_id) if is_user_message else nullcontext()
     try:
         with limit_context:
             if is_user_message:
@@ -1372,7 +1422,7 @@ def post_message_to_conversation(
                 # A citation failure must not acknowledge an uncited saved answer.
                 with db.transaction() as conn:
                     message_id = db.add_message(msg_payload, conn=conn)
-                    if not message_id or not db.set_message_metadata_extra(
+                    if not message_id or not cast(_MessageMetadataWriter, db).set_message_metadata_extra(
                         message_id, metadata_extra, conn=conn, _advance_history=False
                     ):
                         raise InputError("Failed to retain message references")

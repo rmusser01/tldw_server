@@ -275,6 +275,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDBError,
     ConflictError,
     InputError,
+    KeywordPublicationCommittedCleanupError,
 )
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
@@ -4637,6 +4638,29 @@ def _client_chat_replay_response(
     )
 
 
+def _resolve_new_chat_assistant(
+    db: CharactersRAGDB, session_data: ChatSessionCreate, user_id: str
+) -> tuple[dict[str, Any] | None, str]:
+    """Return the selected character, if any, and the name the new chat shows for its assistant."""
+    if session_data.assistant_kind == "persona":
+        persona_profile = db.get_persona_profile(session_data.assistant_id or "", user_id=user_id)
+        if not persona_profile:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Persona with ID {session_data.assistant_id} not found",
+            )
+        return None, persona_profile.get("name") or "Assistant"
+    if session_data.assistant_kind == "character":
+        character = db.get_character_card_by_id(session_data.character_id)
+        if not character:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Character with ID {session_data.character_id} not found"
+            )
+        return character, character.get("name") or "Assistant"
+    return None, "Assistant"
+
+
 @router.post("/", response_model=ChatSessionResponse, status_code=status.HTTP_201_CREATED,
              summary="Create a new chat session", tags=["Chat Sessions"],
              dependencies=[Depends(require_expected_user)],
@@ -4698,6 +4722,7 @@ async def create_chat_session(
             raise document_chat_unavailable()
         from tldw_Server_API.app.core.Chat.assistant_startup import AssistantStartup
         from tldw_Server_API.app.core.Workspaces.assistant_defaults import (
+            WorkspaceNotFound,
             create_workspace_persona_conversation,
             require_workspace_for_chat_creation,
         )
@@ -4748,26 +4773,7 @@ async def create_chat_session(
                 detail="Quota enforcement unavailable. Please try again later."
             ) from e
 
-        character: dict[str, Any] | None = None
-        persona_profile: dict[str, Any] | None = None
-        assistant_display_name = "Assistant"
-
-        if session_data.assistant_kind == "persona":
-            persona_profile = db.get_persona_profile(session_data.assistant_id or "", user_id=str(current_user.id))
-            if not persona_profile:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail=f"Persona with ID {session_data.assistant_id} not found",
-                )
-            assistant_display_name = persona_profile.get("name") or assistant_display_name
-        elif session_data.assistant_kind == "character":
-            character = db.get_character_card_by_id(session_data.character_id)
-            if not character:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail=f"Character with ID {session_data.character_id} not found"
-                )
-            assistant_display_name = character.get("name") or assistant_display_name
+        character, assistant_display_name = _resolve_new_chat_assistant(db, session_data, str(current_user.id))
 
         # Validate parent conversation (if any) for ownership and root lineage
         parent_conversation = None
@@ -4933,11 +4939,17 @@ async def create_chat_session(
                 )
             created_with_factory = True
         elif scope.scope_type == "workspace":
-            created_id = create_workspace_persona_conversation(
-                db, user_id=str(current_user.id), request=session_data,
-                conversation_data=conv_data, title_timestamp=timestamp,
-                create_request_fingerprint=create_fingerprint,
-            )
+            try:
+                created_id = create_workspace_persona_conversation(
+                    db, user_id=str(current_user.id), request=session_data,
+                    conversation_data=conv_data, title_timestamp=timestamp,
+                    create_request_fingerprint=create_fingerprint,
+                )
+            except WorkspaceNotFound as exc:
+                # The initial scope check succeeded before the locked creation read.
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT, detail="Workspace no longer available"
+                ) from exc
         else:
             # Add to database
             new_id = db.add_conversation(conv_data, create_request_fingerprint=create_fingerprint)
@@ -5031,6 +5043,8 @@ async def create_chat_session(
     except HTTPException:
         raise
     except ConflictError as e:
+        if getattr(e, "entity", None) == "workspaces":
+            raise map_db_error_to_http(e) from e
         if (
             create_fingerprint is None
             or getattr(e, "entity", None) != "conversations"
@@ -8505,8 +8519,39 @@ async def update_chat_session(
             except Exception as sync_exc:
                 raise _chat_sync_http_error(sync_exc) from sync_exc
         else:
-            # db.update_conversation updates metadata and bumps version even if payload is empty
-            db.update_conversation(chat_id, allowed_update, expected_version)
+            response = None
+            try:
+                with db._keyword_publication() as conn:
+                    # Admit the parent before locking the conversation, as deletion
+                    # claims the parent before walking scoped children.
+                    if scope.scope_type == "workspace":
+                        if scope.workspace_id is None:
+                            raise HTTPException(status_code=400, detail="Workspace ID is required")
+                        db.workspace_store.lock_workspace_for_content_write(conn, scope.workspace_id)
+                    resume_state = db.conversation_resume_store.get_roleplay_resume_state(
+                        chat_id, conn=conn, lock_for_update=True,
+                        owner_client_id=str(current_user.id),
+                    )
+                    _verify_chat_ownership(
+                        resume_state.get("conversation"), current_user.id, chat_id, scope,
+                    )
+                    # Metadata updates advance the version even for an empty payload.
+                    db.update_conversation(chat_id, allowed_update, expected_version)
+                    updated_conv = db.get_conversation_by_id(chat_id)
+                    if updated_conv is None:
+                        raise CharactersRAGDBError("Conversation missing after session update")
+                    messages = db.get_messages_for_conversation(chat_id, limit=1000)
+                    updated_conv['message_count'] = len(messages) if messages else 0
+                    response = _convert_db_conversation_to_response(
+                        _attach_conversation_assistant_names(db, updated_conv, str(current_user.id)),
+                        resume_state=db.conversation_resume_store.get_roleplay_resume_state(chat_id, conn=conn),
+                        db=db, user_id=str(current_user.id),
+                    )
+            except KeywordPublicationCommittedCleanupError:
+                if response is None:
+                    raise
+                logger.warning("Session update committed but publication cleanup failed for chat {}", chat_id)
+            return response
 
         # Retrieve updated conversation
         updated_conv = db.get_conversation_by_id(chat_id)
@@ -8528,7 +8573,7 @@ async def update_chat_session(
         # Optimistic locking or state conflicts
         logger.warning(f"Conflict updating chat session {chat_id}: {e}")
         raise map_db_error_to_http(e) from e
-    except CharactersRAGDBError as e:
+    except (CharactersRAGDBError, NotFoundError) as e:
         logger.error(f"DB error updating chat session {chat_id}: {e}", exc_info=True)
         raise map_db_error_to_http(e, default_detail="Failed to update chat session") from e
     except HTTPException:
@@ -8678,6 +8723,10 @@ def _update_chat_settings_sync(
         )
 
         with db.transaction() as conn:
+            if scope.scope_type == "workspace":
+                if scope.workspace_id is None:
+                    raise HTTPException(status_code=400, detail="Workspace ID is required")
+                db.workspace_store.lock_workspace_for_content_write(conn, scope.workspace_id)
             resume_state = db.conversation_resume_store.get_roleplay_resume_state(
                 chat_id,
                 conn=conn,
@@ -8788,6 +8837,8 @@ def _update_chat_settings_sync(
         )
     except HTTPException:
         raise
+    except NotFoundError as exc:
+        raise map_db_error_to_http(exc) from exc
     except ConflictError as exc:
         logger.warning(f"Concurrent settings update for {chat_id}: {exc}")
         raise map_db_error_to_http(exc) from exc
@@ -8927,18 +8978,25 @@ async def delete_chat_session(
                                 )
 
                 def delete_chat_directly(_unpublished: Sequence[tuple[str, str]]) -> None:
-                    with db.transaction() as conn:
-                        db.soft_delete_conversation(
-                            chat_id,
-                            expected_version if expected_version is not None else conversation.get('version', 1),
-                        )
-                        db.sync_outbox.enqueue(
-                            conn,
-                            owner_id=owner,
-                            domain="chat.conversation",
-                            object_id=chat_id,
-                            tombstone_payload=chat_tombstone_payload,
-                        )
+                    enqueued = False
+                    try:
+                        with db._keyword_publication() as conn:
+                            db.soft_delete_conversation(
+                                chat_id,
+                                expected_version if expected_version is not None else conversation.get('version', 1),
+                            )
+                            db.sync_outbox.enqueue(
+                                conn,
+                                owner_id=owner,
+                                domain="chat.conversation",
+                                object_id=chat_id,
+                                tombstone_payload=chat_tombstone_payload,
+                            )
+                            enqueued = True
+                    except KeywordPublicationCommittedCleanupError:
+                        if not enqueued:
+                            raise
+                        logger.warning("Chat delete committed but publication cleanup failed for chat {}", chat_id)
 
                 # One check covers the whole chat, so a dataset that cannot take a needed
                 # tombstone refuses the request before anything is deleted.

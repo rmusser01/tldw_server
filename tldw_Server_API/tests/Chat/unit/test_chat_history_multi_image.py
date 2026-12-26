@@ -79,6 +79,10 @@ class ExistingConversationDB(DummyDB):
         finally:
             self.active_transaction_id = previous
 
+    def _keyword_publication(self):
+        return self.transaction()
+
+
     def get_conversation_by_id(self, _conversation_id):
         return {"id": "conv-1", "character_id": 1, "version": 1, "title": "Existing"}
 
@@ -186,6 +190,30 @@ def test_legacy_history_replacement_rolls_back_deletes_when_insert_fails():
     assert conv_id == "conv-1"
     assert status.startswith("Error saving messages:")
     assert active_message_ids == ["old-1"]
+    assert db.added_messages == []
+
+
+def test_history_metadata_conflict_rolls_back_without_retrying_in_failed_publication():
+    from unittest.mock import Mock
+
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import ConflictError
+
+    db = FailingReplacementDB()
+    db.add_message = DummyDB.add_message.__get__(db)
+    db.update_conversation = Mock(side_effect=[ConflictError("stale"), True])
+
+    _, status = save_chat_history_to_db_wrapper(
+        db=db,
+        chatbot_history=[{"role": "user", "content": "replacement"}],
+        conversation_id="conv-1",
+        media_content_for_char_assoc=None,
+        media_name_for_char_assoc=None,
+        character_name_for_chat=DEFAULT_CHARACTER_NAME,
+    )
+
+    db.update_conversation.assert_called_once()
+    assert status.startswith("Error saving messages:")
+    assert not db.active_messages[0]["deleted"]
     assert db.added_messages == []
 
 

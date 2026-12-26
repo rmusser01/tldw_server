@@ -1,8 +1,18 @@
 import type {
   WorkspaceAllowedAction,
   WorkspaceApiResponse,
-  WorkspaceContextResponse
+  WorkspaceContextResponse,
+  WorkspaceSourceStatusApiResponse,
+  WorkspaceSourceStatusListResponse
 } from "@/services/tldw/domains/workspace-api"
+import type {
+  WorkspaceSource,
+  WorkspaceSourceStatus,
+  WorkspaceSourceStatusDetails,
+  WorkspaceVectorSummary
+} from "@/types/workspace"
+import { workspaceVectorEvidence } from "@/types/workspace"
+import { hasWorkspaceSourceWork } from "@/store/workspace-source-status"
 import type {
   ACPWorkspaceContextContract,
   ACPWorkspaceContextInput,
@@ -16,6 +26,155 @@ import type {
 import { EMPTY_WORKSPACE_SOURCE_SUMMARY } from "./contracts"
 
 const WORKSPACES_MANAGER_HREF = "#/workspaces"
+
+const parseWorkspaceSourceStatusUpdatedAt = (
+  updatedAt: string | null
+): Date | undefined => {
+  if (!updatedAt) return undefined
+  const parsed = new Date(updatedAt)
+  return Number.isNaN(parsed.getTime()) ? undefined : parsed
+}
+
+const buildWorkspaceSourceStatusDetails = (
+  source: WorkspaceSourceStatusApiResponse
+): WorkspaceSourceStatusDetails => ({
+  vectorIndex: source.vector_index ? {
+    ...workspaceVectorEvidence(source.vector_index),
+    action: source.vector_index.action,
+    blocked_reason: source.vector_index.blocked_reason,
+    offer_revision: source.vector_index.offer_revision,
+    provider: source.vector_index.provider,
+    model: source.vector_index.model,
+    destination: source.vector_index.destination,
+    predecessor_uuid: source.vector_index.predecessor_uuid,
+    generation: source.vector_index.generation
+  } : undefined,
+  lifecycleState: source.state,
+  statusReason: source.status_reason || undefined,
+  sourceOfTruth: "workspace-status-projection",
+  updatedAt: parseWorkspaceSourceStatusUpdatedAt(source.updated_at),
+  // Legacy /context stripped stale from jobs attached after Media won projection.
+  stale: source.stale ?? (
+    !source.vector_index && Boolean(source.job) &&
+    (source.state === "queryable" ||
+      (source.state === "partially_queryable" && source.job?.job_type === "workspace_source_ingest"))
+  ),
+  retryEligible:
+    source.retry_eligible ??
+    (source.state === "failed" ||
+      source.state === "missing_media" ||
+      source.state === "blocked_by_permissions"),
+  nextAction: source.next_action || undefined,
+  progressPercent: source.progress_percent,
+  progressMessage: source.progress_message,
+  job: source.job
+    ? {
+        id: source.job.id,
+        uuid: source.job.uuid,
+        status: source.job.status,
+        jobType: source.job.job_type,
+        progressPercent: source.job.progress_percent,
+        progressMessage: source.job.progress_message,
+        errorMessage: source.job.error_message
+      }
+    : null
+})
+
+export const normalizeWorkspaceSourceStatus = (source: WorkspaceSourceStatusApiResponse) => {
+  const statusDetails = buildWorkspaceSourceStatusDetails(source)
+  const partial = source.state === "partially_queryable"
+  const inactivePartial = partial && !hasWorkspaceSourceWork(statusDetails)
+  const status: WorkspaceSourceStatus =
+    source.state === "queryable" || inactivePartial
+      ? "ready"
+      : partial || ["queued", "ingesting", "extracting", "chunking", "indexing", "retrying"].includes(source.state)
+        ? "processing"
+        : "error"
+
+  // Legacy partial responses fabricated a percentage even without a job.
+  if (inactivePartial) {
+    statusDetails.progressPercent = null
+    statusDetails.progressMessage = null
+  }
+  return {
+    status,
+    statusDetails,
+    readiness: source.readiness,
+    statusMessage: inactivePartial ? undefined : source.progress_message || source.status_reason || undefined
+  }
+}
+
+/** Restored snapshots and local aliases cannot carry a live source's authorization. */
+export const withoutWorkspaceVectorOffer = (
+  source: WorkspaceSourceStatusApiResponse
+): WorkspaceSourceStatusApiResponse => source.vector_index
+  ? { ...source, vector_index: workspaceVectorEvidence(source.vector_index) }
+  : source
+
+/** Local references can predate a server-assigned ID. Never guess between aliases. */
+export const matchWorkspaceSourceStatuses = (
+  projection: WorkspaceSourceStatusListResponse,
+  sources: WorkspaceSource[],
+  allowLocalAliases: boolean
+) => {
+  const byId = new Map<string, WorkspaceSourceStatusApiResponse | null>()
+  const byMedia = new Map<number, WorkspaceSourceStatusApiResponse | null>()
+  for (const row of projection.sources) {
+    if (row.workspace_id !== projection.workspace_id) continue
+    byId.set(row.id, byId.has(row.id) ? null : row)
+    if (row.media_id != null) byMedia.set(row.media_id, byMedia.has(row.media_id) ? null : row)
+  }
+  const localIds = new Set(sources.map(source => source.id))
+  const localCounts = new Map<number, number>()
+  for (const { mediaId } of sources) localCounts.set(mediaId, (localCounts.get(mediaId) ?? 0) + 1)
+
+  const matches = new Map<string, WorkspaceSourceStatusApiResponse>()
+  for (const { id, mediaId } of sources) {
+    if (!Number.isFinite(mediaId)) continue
+    let row = byId.get(id)
+    if (row === undefined && allowLocalAliases && localCounts.get(mediaId) === 1) {
+      const alias = byMedia.get(mediaId)
+      if (alias && !localIds.has(alias.id) && byId.get(alias.id) === alias) {
+        row = withoutWorkspaceVectorOffer(alias)
+      }
+    }
+    if (row?.media_id === mediaId) matches.set(id, row)
+  }
+  return matches
+}
+
+/** A selection edit can precede the server's next reconciled summary. */
+export const selectedWorkspaceVectorSummary = (
+  summary: WorkspaceVectorSummary | null | undefined,
+  matches: ReadonlyMap<string, WorkspaceSourceStatusApiResponse>,
+  selection: WorkspaceSource[],
+  trustSummary = true
+): WorkspaceVectorSummary | undefined => {
+  if (!summary) return undefined
+  const selected = selection.length
+  if (!selected) return { selected, verified: 0, availability: "unknown" }
+
+  const rows = selection.map(source => {
+    const row = matches.get(source.id)
+    return row?.media_id === source.mediaId ? row : undefined
+  })
+  if (trustSummary && summary.selected === selected && rows.every(row => row?.selected) &&
+    (summary.availability !== "ready" || summary.verified === selected)) return summary
+
+  // Individual verification cannot prove compatibility across a new selection.
+  const states = rows.map(row => !row || row.state === "missing_media"
+    ? "unsupported"
+    : row.vector_index?.availability ?? "unknown")
+  const verified = states.filter(state => state === "ready").length
+  let availability: WorkspaceVectorSummary["availability"] = "unknown"
+  if (states.includes("unsupported")) availability = "unsupported"
+  else if (states.every(state => state === "not_configured")) availability = "not_configured"
+  else if (!states.includes("unknown") && !states.includes("not_configured")) {
+    if (states.includes("repair_required")) availability = "repair_required"
+    else if (states.includes("needs_indexing")) availability = "needs_indexing"
+  }
+  return { selected, verified, availability }
+}
 
 const normalizeOptionalId = (value?: string | null): string | null => {
   if (typeof value !== "string") return null

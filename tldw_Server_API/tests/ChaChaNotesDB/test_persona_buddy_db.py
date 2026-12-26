@@ -358,7 +358,7 @@ def test_get_persona_buddy_uses_backend_aware_deleted_filter_for_postgres(
         def fetchone(self):
             return None
 
-    def _fake_execute_query(query: str, params: tuple[object, ...]):
+    def _fake_execute_query(query: str, params: tuple[object, ...], *, read_only: bool = False):
         captured["query"] = query
         captured["params"] = params
         return _Cursor()

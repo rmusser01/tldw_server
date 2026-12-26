@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
+from dataclasses import replace
 from importlib import import_module
 from types import SimpleNamespace
 from typing import Any
@@ -8,6 +10,7 @@ from typing import Any
 import pytest
 
 from tldw_Server_API.app.api.v1.schemas.study_packs import StudyPackCreateJobRequest, StudyPackSourceSelection
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.StudyPacks.chapter_browser import browse_deck_cards
@@ -464,6 +467,117 @@ async def test_create_study_pack_from_request_rolls_back_empty_deck_on_persisten
 
     assert "TCP Fundamentals" not in deck_names  # nosec B101
     assert int(study_packs["count"]) == 0  # nosec B101
+
+
+@pytest.mark.parametrize("engine", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
+async def test_tagged_study_pack_generation_is_atomic(
+    tmp_path, request, engine, bundle, study_pack_request, monkeypatch,
+):
+    """A late regeneration failure must leave neither a replacement nor orphaned tags."""
+    backend = request.getfixturevalue("pg_restricted_backend") if engine == "postgres" else None
+    database = CharactersRAGDB(str(tmp_path / "tagged.db"), client_id="1", backend=backend)
+    request.addfinalizer(database.close_all_connections)
+    database.workspace_store.upsert_workspace("ws-1", "Workspace 1")
+    store = database.flashcard_store
+    old_id = store.create_study_pack(
+        title="Original", workspace_id="ws-1", deck_id=store.add_deck("Original", workspace_id="ws-1"),
+        source_bundle_json={"items": [{"source_type": "note", "source_id": "note-1"}]},
+        generation_options_json={"deck_mode": "new"},
+    )
+    database.merge_keywords(
+        source_keyword_id=database.add_keyword("Alias"),
+        target_keyword_id=database.add_keyword("Canonical"),
+        expected_source_version=1,
+    )
+    types_mod, service = _load_generation_modules()
+    monkeypatch.setattr(service.StudySourceResolver, "resolve", lambda self, selections: bundle)
+
+    async def generate(self, resolved_bundle, generation_request):
+        draft = _generation_result(types_mod).cards[0]
+        return types_mod.StudyPackGenerationResult(cards=[
+            replace(draft, tags=["New", "Alias", "Canonical"]), replace(draft, front="Other", tags=[]),
+        ])
+
+    monkeypatch.setattr(service.StudyPackGenerationService, "generate_validated_cards", generate)
+
+    async def regenerate():
+        return await service.create_study_pack_from_request(
+            note_db=database, media_db=SimpleNamespace(), request=study_pack_request,
+            regenerate_from_pack_id=old_id, provider="openai", model="gpt-test",
+        )
+
+    def check_replacement(pack_id):
+        assert store.get_study_pack(old_id)["superseded_by_pack_id"] == pack_id
+        rows = store.list_study_pack_cards(pack_id)
+        assert len(rows) == 2
+        ids = [row["flashcard_uuid"] for row in rows]
+        for uid in ids:
+            assert store.list_flashcard_citations(uid)[0]["source_id"] == "note-1"
+        assert {row["keyword"] for row in store.get_keywords_for_flashcard(ids[0])} == {"Canonical", "New"}
+        assert store.get_keywords_for_flashcard(ids[1]) == []
+        return ids
+
+    supersede = store.supersede_study_pack
+    attempted = {}
+
+    def fail_after_supersession(*args, **kwargs):
+        supersede(*args, **kwargs)
+        attempted["pack"] = kwargs["superseded_by_pack_id"]
+        attempted["cards"] = check_replacement(attempted["pack"])
+        raise CharactersRAGDBError("Injected after supersession")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "supersede_study_pack", fail_after_supersession)
+        with pytest.raises(CharactersRAGDBError, match="Injected after supersession"):
+            await regenerate()
+
+    with chacha_operation(independent=True):
+        old = store.get_study_pack(old_id)
+        assert (old["status"], old["version"], old["superseded_by_pack_id"]) == ("active", 1, None)
+        assert store.get_deck_by_name(study_pack_request.title) is None
+        assert store.get_study_pack(attempted["pack"]) is None
+        assert store.list_study_pack_cards(attempted["pack"]) == []
+        assert database.get_keyword_by_text("New") is None
+        for uid in attempted["cards"]:
+            assert store.get_flashcard(uid) is None
+            assert store.list_flashcard_citations(uid) == []
+            assert store.get_keywords_for_flashcard(uid) == []
+
+    result = await regenerate()
+    with chacha_operation(independent=True):
+        assert check_replacement(result.pack_id) == result.card_uuids
+        assert store.get_deck_by_name(study_pack_request.title)["id"] == result.deck_id
+        assert store.get_study_pack(result.pack_id)["deck_id"] == result.deck_id
+        tags = json.loads(store.get_flashcard(result.card_uuids[0])["tags_json"])
+        assert sorted(tags) == ["Canonical", "New"]
+        assert result.cards[0].tags == tags
+        assert result.cards[1].tags == []
+
+
+async def test_tagged_pack_acknowledges_committed_cleanup_failure(db, bundle, study_pack_request, monkeypatch):
+    """Cleanup after a known commit must not cause the job to create a second deck."""
+    types_mod, service = _load_generation_modules()
+    monkeypatch.setattr(service.StudySourceResolver, "resolve", lambda self, selections: bundle)
+    publication = db._keyword_publication
+
+    @contextmanager
+    def cleanup_failure():
+        with publication() as conn:
+            yield conn
+        raise service.KeywordPublicationCommittedCleanupError("Injected after commit")
+
+    async def generate(self, resolved_bundle, generation_request):
+        draft = _generation_result(types_mod).cards[0]
+        return types_mod.StudyPackGenerationResult(cards=[replace(draft, tags=["TCP"])])
+
+    monkeypatch.setattr(db, "_keyword_publication", cleanup_failure)
+    monkeypatch.setattr(service.StudyPackGenerationService, "generate_validated_cards", generate)
+    result = await service.create_study_pack_from_request(
+        note_db=db, media_db=SimpleNamespace(), request=study_pack_request, provider="openai", model="gpt-test",
+    )
+    with chacha_operation(independent=True):
+        assert db.flashcard_store.get_study_pack(result.pack_id)["deck_id"] == result.deck_id
+        assert db.flashcard_store.get_keywords_for_flashcard(result.card_uuids[0])[0]["keyword"] == "TCP"
 
 
 async def test_create_study_pack_from_request_only_supersedes_prior_pack_after_replacement_commit(

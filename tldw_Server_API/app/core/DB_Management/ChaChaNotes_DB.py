@@ -61,7 +61,10 @@ if TYPE_CHECKING:
 
     from tldw_Server_API.app.api.v1.schemas.quizzes import OsceQuizExportV2
     from tldw_Server_API.app.core.Chat.assistant_startup import AssistantStartup
-    from tldw_Server_API.app.core.DB_Management.backends.postgresql_backend import PostgreSQLBackend
+    from tldw_Server_API.app.core.DB_Management.backends.postgresql_backend import (
+        PostgreSQLBackend,
+        PostgreSQLConnectionPool,
+    )
     from tldw_Server_API.app.core.DB_Management.chacha.character_store import CharacterStore
     from tldw_Server_API.app.core.DB_Management.chacha.context import ChaChaContext
     from tldw_Server_API.app.core.DB_Management.chacha.conversation_store import ConversationStore
@@ -112,16 +115,22 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (  # noqa: E402
 )
 from tldw_Server_API.app.core.DB_Management.backends.factory import (  # noqa: E402
     DatabaseBackendFactory,
-    is_factory_managed_backend,
     release_managed_backend,
 )
 from tldw_Server_API.app.core.DB_Management.backends.fts_translator import FTSQueryTranslator  # noqa: E402
+from tldw_Server_API.app.core.DB_Management.backends.publication_control import (
+    PublicationControlError,
+    guard_publication_lifecycle,
+)
 from tldw_Server_API.app.core.DB_Management.backends.query_utils import (  # noqa: E402
     normalise_params,
     prepare_backend_many_statement,
     transform_sqlite_query_for_postgres,
 )
-from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend  # noqa: E402
+from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import (
+    SQLiteBackend,
+    SQLiteConnectionPool,
+)
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import (  # noqa: E402
     ChaChaOperation,
     ClosedChaChaOperationError,
@@ -295,6 +304,10 @@ class CharactersRAGDBError(Exception):
     pass
 
 
+class KeywordPublicationCommittedCleanupError(CharactersRAGDBError):
+    """Publication is durable, but the checkout had to be discarded."""
+
+
 class SchemaError(CharactersRAGDBError):
     """Exception for schema version mismatches or migration failures."""
     pass
@@ -343,6 +356,14 @@ class ConflictError(CharactersRAGDBError):
 
 class NoteAlreadyExistsError(ConflictError):
     """An insert encountered an existing note with the requested ID."""
+
+
+class KeywordPublicationBusyError(ConflictError):
+    """A fresh keyword publication could not acquire its writer guard."""
+
+
+class MergedKeywordIdentityConflict(ConflictError):
+    """A participating writer attempted to reuse a merged keyword identity."""
 
 
 class OwnerScopeRequiredError(CharactersRAGDBError):
@@ -508,11 +529,9 @@ class _LegacyCheckout:
                 return  # disarmed, or a forked child: the parent still owns this session
             owner = self.owner
             if threading.get_ident() == self.thread_id:
-                # The owner's own slot: nothing else is using the connection, so end the
-                # session now (PQfinish). psycopg's close() takes no lock and makes no pool
-                # call, because these pools do not set close_returns.
-                self.conn.close()
-                owner = None  # closed, so the drain may return it at once
+                close = getattr(self.conn, "_close_legacy_checkout", self.conn.close)
+                if close() is not False:
+                    owner = None  # closed, so the drain may return it at once
             # Lock-free: a collection can run this on any thread, even one holding the
             # pool's own lock, so the pool's bookkeeping waits for _return_dropped_checkouts().
             _DROPPED_CHECKOUTS.put((self.backend, self.conn, owner, self.pid))
@@ -756,6 +775,7 @@ class BackendConnectionWrapper:
 
     @_owned_wrapper_call
     def executescript(self, script: str, *, log_errors: bool = True):
+        guard_publication_lifecycle(self._connection)
         statements = [stmt.strip() for stmt in script.split(';') if stmt.strip()]
         cursor = self.cursor(log_errors=log_errors)
         for stmt in statements:
@@ -807,10 +827,13 @@ RawBackendConnection: TypeAlias = sqlite3.Connection | SupportsRawBackendConnect
 class BackendManagedTransaction:
     """Context manager leveraging the backend's native transaction handling."""
 
-    def __init__(self, db: CharactersRAGDB, *, preserve_existing: bool = False):
+    def __init__(
+        self, db: CharactersRAGDB, *, preserve_existing: bool = False, publication_admission: Any = None
+    ):
         self._db = db
         self._preserve_existing = preserve_existing
-        self._raw_conn = None
+        self._publication_admission = publication_admission
+        self._raw_conn: RawBackendConnection | None = None
         self._wrapper: BackendConnectionWrapper | None = None
         self._managed = False
         self._depth = 0
@@ -828,7 +851,15 @@ class BackendManagedTransaction:
             raise
         self._depth = getattr(self._state, "tx_depth", 0)
         try:
-            self._raw_conn = self._db._get_thread_connection()
+            admission = self._publication_admission
+            if admission is not None:
+                self._raw_conn = admission.connection
+                if self._depth or admission.connection.in_transaction:
+                    raise InputError("Keyword publication requires a fresh transaction-free connection")
+                admission.connection._publication_owner_begin(admission)
+                self.conn = self._raw_conn
+            else:
+                self._raw_conn = self._db._get_thread_connection()
             self._managed = self._depth == 0
             backend = self._db._get_pinned_backend() or self._db.backend
             if self._preserve_existing:
@@ -850,6 +881,21 @@ class BackendManagedTransaction:
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         try:
+            admission = getattr(self._state, "publication_admission", None)
+            if admission is not None:
+                if exc_type is not None:
+                    admission.rollback_only = True
+                if self._publication_admission is admission and self._managed:
+                    try:
+                        return TransactionContextManager._exit_publication(self, exc_type)
+                    except CharactersRAGDBError:
+                        # A body conflict must not invite a retry when rollback could not be verified.
+                        if exc_val is None or (
+                            admission.native_outcome == "unknown" and isinstance(exc_val, ConflictError)
+                        ):
+                            raise
+                        logger.error("Keyword publication settlement failed while preserving the primary body error")
+                return False
             if self._managed and self._raw_conn is not None:
                 if exc_type is None:
                     try:
@@ -890,6 +936,68 @@ class BackendManagedTransaction:
             cleanup_error = sys.exc_info()
             self._use.__exit__(*(cleanup_error if cleanup_error[0] is not None else (exc_type, exc_val, exc_tb)))
         return False
+
+    def _finish_publication(self, *, discard: bool = False) -> None:
+        """Keep the PostgreSQL fence through disposal and retire the outcome."""
+        admission = self._publication_admission
+        if admission.phase == "retired":
+            return
+        if not admission.owner_began:
+            with admission.pool._lock:
+                if admission.untracked_checkout:
+                    admission.pool._connections[:] = [
+                        item for item in admission.pool._connections if item is not admission.connection
+                    ]
+                admission.retire()
+            return
+        admission.phase = "settling"
+        conn = admission.connection
+        process_control_error = None
+        try:
+            if admission.native_outcome == "pending" and conn.in_transaction:
+                conn._publication_owner_rollback(admission)
+        except BaseException as exc:  # noqa: BLE001 - invalidate before preserving process control
+            discard = True
+            if not isinstance(exc, Exception):
+                process_control_error = exc
+        if admission.native_outcome == "pending":
+            admission.native_outcome = "unknown"
+        try:
+            discard = discard or conn.in_transaction or admission.native_outcome == "unknown"
+        except BaseException as exc:  # noqa: BLE001 - uncertain native verification must invalidate
+            discard = True
+            if not isinstance(exc, Exception) and process_control_error is None:
+                process_control_error = exc
+        if discard:
+            try:
+                conn._publication_owner_dispose(admission)
+            except BaseException as exc:  # noqa: BLE001 - detach even on interrupted native disposal
+                logger.error("Keyword publication native checkout disposal failed")
+                if not isinstance(exc, Exception) and process_control_error is None:
+                    process_control_error = exc
+        with admission.pool._lock:
+            if discard:
+                _disarm_legacy_checkout(admission.state)
+                admission.state.conn = None
+                admission.state.backend_ref = None
+            if admission.untracked_checkout:
+                admission.pool._connections[:] = [item for item in admission.pool._connections if item is not conn]
+            admission.retire()
+        if discard:
+            try:
+                admission.pool.discard_connection(conn)
+            except BaseException as exc:  # noqa: BLE001 - preserve process control after pool invalidation
+                logger.error("Keyword publication checkout invalidation failed")
+                if not isinstance(exc, Exception) and process_control_error is None:
+                    process_control_error = exc
+        if process_control_error is not None:
+            raise process_control_error
+        if discard:
+            if admission.native_outcome == "committed":
+                raise KeywordPublicationCommittedCleanupError("Keyword publication committed but cleanup failed") from None
+            if admission.native_outcome == "rolled_back":
+                raise CharactersRAGDBError("Keyword publication rolled back but cleanup failed") from None
+            raise CharactersRAGDBError("Keyword publication settlement outcome is unknown; cleanup failed") from None
 
 
 def _utc_timestamp_expr(backend_type: BackendType, column: str) -> str:
@@ -1069,7 +1177,7 @@ class CharactersRAGDB:
         def unsynced_conversation_is_foreign(self, *, conversation_id: str, sync_client_id: str) -> bool: ...
 
         def update_conversation(
-            self, conversation_id: str, update_data: dict[str, Any], expected_version: int
+            self, conversation_id: str, update_data: dict[str, Any], expected_version: int, *, conn: Any | None = None
         ) -> bool | None: ...
 
         def restore_conversation(
@@ -1079,6 +1187,12 @@ class CharactersRAGDB:
         def count_keywords(self) -> int: ...
 
         def add_message(self, msg_data: dict[str, Any], *, conn: Any | None = None) -> str | None: ...
+
+        def append_message_image(
+            self, message_id: str, image_bytes: bytes, mime_type: str, *, commit: bool = True, conn: Any | None = None
+        ) -> int: ...
+
+        def get_message_images(self, message_id: str, *, strict: bool = False) -> list[dict[str, Any]]: ...
 
         def insert_or_validate_user_turn(
             self,
@@ -1288,7 +1402,13 @@ class CharactersRAGDB:
 
         def get_note_counts_for_keywords(self, keyword_ids: list[int] | None = None) -> dict[int, int]: ...
 
-        def get_note_studio_document(self, note_id: str) -> dict[str, Any] | None: ...
+        def get_note_studio_document(
+            self,
+            note_id: str,
+            *,
+            conn: sqlite3.Connection | BackendConnectionWrapper | None = None,
+            for_update: bool = False,
+        ) -> dict[str, Any] | None: ...
 
         def get_notes_for_keyword(self, keyword_id: int, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]: ...
 
@@ -1837,7 +1957,7 @@ class CharactersRAGDB:
         self.writing_store = WritingStore(self)
         self.quiz_store = QuizStore(self)
         self.study_assistant_store = StudyAssistantStore(self)
-        self.note_clipper_store = NoteClipperStore(self)
+        self.note_clipper_store = NoteClipperStore(ctx)
         self.sync_outbox = SyncOutboxStore(ctx)
 
         if self.backend_type != BackendType.SQLITE:
@@ -2172,21 +2292,25 @@ class CharactersRAGDB:
         connection: RawBackendConnection,
         backend: DatabaseBackend | None = None,
     ) -> None:
+        guard_publication_lifecycle(connection, self._connection_state())
         active_backend = backend or self._get_pinned_backend() or self._backend
         try:
             if active_backend.backend_type == BackendType.SQLITE:
                 thread_id = threading.get_ident()
                 try:
-                    pool = active_backend.get_pool()
-                    pool._connections[thread_id] = None  # type: ignore[attr-defined]  # discard both thread-local and pooled handles after connection failure
-                    if hasattr(pool._local, 'connection'):  # type: ignore[attr-defined]  # discard both thread-local and pooled handles after connection failure
-                        pool._local.connection = None  # type: ignore[attr-defined]  # discard both thread-local and pooled handles after connection failure
+                    pool = cast(SQLiteConnectionPool, active_backend.get_pool())
+                    with pool._lock:
+                        guard_publication_lifecycle(connection)
+                        if pool._connections.get(thread_id) is connection:
+                            pool._detach_connection(connection)
                 except AttributeError:
                     pass
                 with contextlib.suppress(sqlite3.Error):
                     connection.close()
             else:
                 active_backend.get_pool().return_connection(connection)
+        except PublicationControlError:
+            raise
         except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
             logger.warning("Error while releasing connection: {}", exc)
 
@@ -2213,6 +2337,11 @@ class CharactersRAGDB:
 
     def _get_connection_for_state(self, state: Any) -> Any:
         conn = getattr(state, 'conn', None)
+        admission = getattr(state, "publication_admission", None)
+        if admission is None and isinstance(conn, sqlite3.Connection):
+            admission = getattr(conn, "_publication_control", None)
+        if admission is not None:
+            return admission.acquire(conn)
         backend = self._get_pinned_backend() or self.backend
 
         if backend.backend_type == BackendType.SQLITE:
@@ -2296,6 +2425,7 @@ class CharactersRAGDB:
         """
         _return_dropped_checkouts()
         state = self._connection_state()
+        guard_publication_lifecycle(getattr(state, "conn", None), state)
         if state is not self._local:
             state.release()
             return
@@ -2303,6 +2433,14 @@ class CharactersRAGDB:
         if conn is None:
             return
         backend = self._get_pinned_backend() or self._backend
+        cached = False
+        pool = getattr(backend, "_pool", None)
+        if backend.backend_type == BackendType.SQLITE and isinstance(pool, SQLiteConnectionPool):
+            with pool._lock:
+                guard_publication_lifecycle(conn, state)
+                cached = pool._connections.get(threading.get_ident()) is conn
+                if cached:
+                    pool._detach_connection(conn)
 
         try:
             if backend.backend_type == BackendType.SQLITE:
@@ -2357,15 +2495,21 @@ class CharactersRAGDB:
                 exc,
             )
         finally:
-            if hasattr(self._local, 'conn'):
-                self._local.conn = None
-            if hasattr(self._local, 'backend_ref'):
-                self._local.backend_ref = None
-            if backend.backend_type == BackendType.SQLITE:
+            if backend.backend_type != BackendType.SQLITE or getattr(self._local, "conn", None) is conn:
+                if hasattr(self._local, "conn"):
+                    self._local.conn = None
+                if hasattr(self._local, "backend_ref"):
+                    self._local.backend_ref = None
+            if cached and isinstance(pool, SQLiteConnectionPool):
+                pool._close_rejected_connection(conn, threading.get_ident())
+            elif backend.backend_type == BackendType.SQLITE and not isinstance(pool, SQLiteConnectionPool):
                 try:
-                    pool = backend.get_pool()
-                    if hasattr(pool, 'clear_thread_local_connection'):
-                        pool.clear_thread_local_connection()
+                    legacy_pool = pool if pool is not None else backend.get_pool()
+                    clear = getattr(legacy_pool, "clear_thread_local_connection", None)
+                    if callable(clear):
+                        clear()
+                except PublicationControlError:
+                    raise
                 except _CHACHA_NONCRITICAL_EXCEPTIONS:
                     pass
 
@@ -2379,7 +2523,7 @@ class CharactersRAGDB:
         self._local.conn = None
         self._local.backend_ref = None
         _disarm_legacy_checkout(self._local)
-        backend.get_pool().discard_connection(conn)
+        cast("PostgreSQLConnectionPool", backend.get_pool()).discard_connection(conn)
 
     def close_all_connections(self) -> None:
         """
@@ -2390,55 +2534,79 @@ class CharactersRAGDB:
         handle draws from it, and content-backend shutdown owns it. Other threads'
         checkouts are left to those threads, which close them on their own exit.
         """
-        self._last_healthy_at: float | None = None
-        if self.backend_type == BackendType.POSTGRESQL:
-            if self._uses_shared_content_backend:
+        state = self._connection_state()
+        guard_publication_lifecycle(getattr(state, "conn", None), state)
+        backend = self._get_pinned_backend() or self._backend
+        if backend.backend_type == BackendType.SQLITE:
+            if getattr(backend, "_retired", False):
                 self.close_connection()
+                with contextlib.suppress(*_CHACHA_NONCRITICAL_EXCEPTIONS):
+                    self._local = threading.local()
+                self._last_healthy_at = None
                 return
-            # The caller's pool is closed below. putconn hands a checkout to a pool
-            # worker for its reset, and a pool closed first discards that work, leaving
-            # the connection open and unreset, so close this thread's checkout now.
-            self._discard_legacy_checkout()
-        else:
-            self.close_connection()
+            managed = release_managed_backend(backend)
+            try:
+                pool = backend.get_pool()
+            except PublicationControlError:
+                raise
+            except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
+                logger.warning("Unable to retrieve SQLite pool while closing connections: {}", exc)
+                pool = None
 
-        if (
-            self.backend_type == BackendType.SQLITE
-            and is_factory_managed_backend(self.backend)
-        ):
-            release_managed_backend(self.backend)
-            with contextlib.suppress(*_CHACHA_NONCRITICAL_EXCEPTIONS):
-                self._local = threading.local()
+            if isinstance(pool, SQLiteConnectionPool):
+                with pool._lock:
+                    pool._check_publication_lifecycle()
+                    connections = None if managed else pool._take_all_connections()
+                self.close_connection()
+                if connections is not None:
+                    pool._close_connections(connections)
+                with pool._lock:
+                    pool._check_publication_lifecycle()
+                    if not managed:
+                        with contextlib.suppress(*_CHACHA_NONCRITICAL_EXCEPTIONS):
+                            self._local = threading.local()
+            else:
+                self.close_connection()
+                if not managed:
+                    close_all = getattr(pool, "close_all", None)
+                    if callable(close_all):
+                        try:
+                            close_all()
+                        except PublicationControlError:
+                            raise
+                        except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
+                            logger.warning("Error closing all SQLite connections for {}: {}", self.db_path_str, exc)
+                with contextlib.suppress(*_CHACHA_NONCRITICAL_EXCEPTIONS):
+                    self._local = threading.local()
+            self._last_healthy_at = None
             return
 
+        if self._uses_shared_content_backend:
+            self._last_healthy_at = None
+            self.close_connection()
+            return
         try:
-            pool = self.backend.get_pool()
+            pool = backend.get_pool()
         except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
             logger.warning("Unable to retrieve backend pool while closing connections: {}", exc)
             pool = None
 
-        if self.backend_type == BackendType.SQLITE and pool is not None:
-            close_all = getattr(pool, "close_all", None)
-            if callable(close_all):
+        reserve_shutdown = getattr(pool, "_reserve_shutdown", None)
+        if callable(reserve_shutdown):
+            reserve_shutdown()
+        self._last_healthy_at = None
+        try:
+            self._discard_legacy_checkout()
+        finally:
+            if pool is not None:
                 try:
-                    close_all()
+                    pool.close_all()
+                except AttributeError:
+                    pass
+                except PublicationControlError:
+                    raise
                 except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
-                    logger.warning("Error closing all SQLite connections for {}: {}", self.db_path_str, exc)
-        elif pool is not None:
-            try:
-                pool.close_all()
-            except AttributeError:
-                pass
-            except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
-                logger.warning("Error closing all backend connections for {}: {}", self.db_path_str, exc)
-
-
-        # Reset the thread-local reference, except on PostgreSQL: replacing it would drop every
-        # other thread's slot here, while those threads may be inside libpq on their checkouts.
-        # Each guard stays in its own slot and is finalized on its own thread instead.
-        if self.backend_type != BackendType.POSTGRESQL:
-            with contextlib.suppress(*_CHACHA_NONCRITICAL_EXCEPTIONS):
-                self._local = threading.local()
+                    logger.warning("Error closing all backend connections for {}: {}", self.db_path_str, exc)
 
     def backup_database(self, backup_file_path: str) -> bool:
         """
@@ -2843,6 +3011,14 @@ class CharactersRAGDB:
             raise CharactersRAGDBError(f"Execute Many failed: {exc}") from exc
 
     # --- Transaction Context ---
+    def _keyword_publication(
+        self, *, owner_client_ids: tuple[str, ...] | None = None
+    ) -> contextlib.AbstractContextManager[Any]:
+        """Enter a private fresh publication or join its current generation."""
+        from .chacha.keyword_publication import keyword_publication
+
+        return keyword_publication(self, owner_client_ids=owner_client_ids)
+
     def transaction(self, *, preserve_existing: bool = False) -> TransactionContextManager | BackendManagedTransaction:
         """Optionally join driver-open caller work without committing or rolling it back."""
         if self.backend_type == BackendType.SQLITE:
@@ -3146,205 +3322,6 @@ class CharactersRAGDB:
                 return int(cached) >= 63
             return postgres_schema._get_schema_version_postgres(self.ctx, None) >= 63
         return self._CURRENT_SCHEMA_VERSION >= 63
-
-    @staticmethod
-    def _serialize_note_clipper_json_field(value: Any, field_name: str) -> str:
-        if value is None:
-            return "{}"
-        if isinstance(value, str):
-            try:
-                json.loads(value)
-            except json.JSONDecodeError as exc:
-                raise InputError(f"{field_name} must be valid JSON when provided as a string.") from exc
-            return value
-        if isinstance(value, (dict, list)):
-            try:
-                return json.dumps(value)
-            except TypeError as exc:
-                raise InputError(f"{field_name} must be JSON serializable.") from exc
-        raise InputError(f"{field_name} must be a mapping, list, JSON string, or None.")
-
-    @staticmethod
-    def _is_canonical_uuid4(value: str) -> bool:
-        try:
-            parsed = uuid.UUID(value)
-        except (AttributeError, ValueError):
-            return False
-        return parsed.version == 4 and str(parsed) == value
-
-    def _fetch_note_clipper_document_row(
-        self,
-        *,
-        column: str,
-        value: str,
-        conn: sqlite3.Connection | BackendConnectionWrapper | None = None,
-        include_deleted: bool = False,
-    ) -> dict[str, Any] | None:
-        if column not in {"clip_id", "note_id"}:
-            raise InputError("Unsupported note clipper document lookup column.")
-        owner_clause = "client_id = ? AND " if self.backend_type == BackendType.POSTGRESQL else ""
-        query = f"SELECT * FROM note_clipper_documents WHERE {owner_clause}{column} = ?"  # nosec B608
-        params: list[Any] = []
-        if owner_clause:
-            params.append(self.client_id)
-        params.append(value)
-        if not include_deleted:
-            query += " AND deleted = ?"
-            params.append(False if self.backend_type == BackendType.POSTGRESQL else 0)
-        if conn is None:
-            cursor = self.execute_query(query, tuple(params))
-        else:
-            prepared_query, prepared_params = self._prepare_backend_statement(query, tuple(params))
-            cursor = conn.execute(prepared_query, prepared_params or ())
-        row = cursor.fetchone()
-        return self._deserialize_row_fields(
-            row,
-            ["capture_metadata_json", "analysis_json", "content_budget_json"],
-        ) if row else None
-
-    def get_note_clipper_document_by_clip_id(self, clip_id: str) -> dict[str, Any] | None:
-        """Return the active clipper document for a clip id."""
-        return self._fetch_note_clipper_document_row(column="clip_id", value=clip_id)
-
-    def get_note_clipper_document_by_note_id(self, note_id: str) -> dict[str, Any] | None:
-        """Return the active clipper document for a note id."""
-        return self._fetch_note_clipper_document_row(column="note_id", value=note_id)
-
-    def upsert_note_clipper_document(
-        self,
-        *,
-        clip_id: str,
-        note_id: str,
-        clip_type: str,
-        source_url: str | None = None,
-        source_title: str | None = None,
-        capture_metadata: dict[str, Any] | list[Any] | str | None = None,
-        enrichments: dict[str, Any] | list[Any] | str | None = None,
-        content_budget: dict[str, Any] | list[Any] | str | None = None,
-        source_note_version: int | None = None,
-        conn: sqlite3.Connection | BackendConnectionWrapper | None = None,
-    ) -> dict[str, Any]:
-        normalized_clip_id = str(clip_id).strip()
-        normalized_note_id = str(note_id).strip()
-        normalized_clip_type = str(clip_type).strip()
-        if not normalized_clip_id or not normalized_note_id:
-            raise InputError("clip_id and note_id are required.")
-        if not self._is_canonical_uuid4(normalized_note_id):
-            raise InputError("note_id must be a canonical UUIDv4 string.")
-        if not normalized_clip_type:
-            raise InputError("clip_type cannot be empty.")
-        if source_note_version is not None and (not isinstance(source_note_version, int) or source_note_version < 1):
-            raise InputError("source_note_version must be an integer >= 1 when provided.")
-
-        now = self._get_current_utc_timestamp_iso()
-        capture_metadata_json = self._serialize_note_clipper_json_field(capture_metadata, "capture_metadata")
-        analysis_json = self._serialize_note_clipper_json_field(enrichments, "enrichments")
-        content_budget_json = self._serialize_note_clipper_json_field(content_budget, "content_budget")
-        deleted_value = False if self.backend_type == BackendType.POSTGRESQL else 0
-        postgres = self.backend_type == BackendType.POSTGRESQL
-        if postgres:
-            query = (
-                "INSERT INTO note_clipper_documents ("
-                "client_id, clip_id, note_id, clip_type, source_url, source_title, capture_metadata_json, "
-                "analysis_json, content_budget_json, source_note_version, created_at, last_modified, deleted"
-                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-                "ON CONFLICT(client_id, clip_id) DO UPDATE SET "
-                "clip_type = excluded.clip_type, "
-                "source_url = excluded.source_url, "
-                "source_title = excluded.source_title, "
-                "capture_metadata_json = excluded.capture_metadata_json, "
-                "analysis_json = excluded.analysis_json, "
-                "content_budget_json = excluded.content_budget_json, "
-                "source_note_version = excluded.source_note_version, "
-                "last_modified = excluded.last_modified, "
-                "deleted = excluded.deleted"
-            )
-        else:
-            query = (
-                "INSERT INTO note_clipper_documents ("
-                "clip_id, note_id, clip_type, source_url, source_title, capture_metadata_json, "
-                "analysis_json, content_budget_json, source_note_version, created_at, last_modified, deleted"
-                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-                "ON CONFLICT(clip_id) DO UPDATE SET "
-                "clip_type = excluded.clip_type, "
-                "source_url = excluded.source_url, "
-                "source_title = excluded.source_title, "
-                "capture_metadata_json = excluded.capture_metadata_json, "
-                "analysis_json = excluded.analysis_json, "
-                "content_budget_json = excluded.content_budget_json, "
-                "source_note_version = excluded.source_note_version, "
-                "last_modified = excluded.last_modified, "
-                "deleted = excluded.deleted"
-            )
-        # A delayed save can finish its status write after a newer capture committed.
-        query += (
-            " WHERE note_clipper_documents.source_note_version IS NULL "
-            "OR excluded.source_note_version IS NULL "
-            "OR note_clipper_documents.source_note_version <= excluded.source_note_version"
-        )
-        params = (
-            *((self.client_id,) if postgres else ()),
-            normalized_clip_id,
-            normalized_note_id,
-            normalized_clip_type,
-            source_url,
-            source_title,
-            capture_metadata_json,
-            analysis_json,
-            content_budget_json,
-            source_note_version,
-            now,
-            now,
-            deleted_value,
-        )
-
-        def _execute(inner_conn: sqlite3.Connection | BackendConnectionWrapper) -> dict[str, Any]:
-            owner_clause = "client_id = ? AND " if postgres else ""
-            owner_params: tuple[Any, ...] = (self.client_id,) if postgres else ()
-            existing_mapping = inner_conn.execute(
-                f"SELECT note_id FROM note_clipper_documents WHERE {owner_clause}clip_id = ?",  # nosec B608
-                (*owner_params, normalized_clip_id),
-            ).fetchone()
-            if (
-                existing_mapping is not None
-                and str(existing_mapping["note_id"]) != normalized_note_id
-            ):
-                raise ConflictError(
-                    "Clip ID is already mapped to a different canonical note.",
-                    entity="note_clipper_documents",
-                    entity_id=normalized_clip_id,
-                )
-            note_row = inner_conn.execute(
-                f"SELECT id FROM notes WHERE {owner_clause}id = ? AND deleted = ?",  # nosec B608
-                (
-                    *owner_params,
-                    normalized_note_id,
-                    False if self.backend_type == BackendType.POSTGRESQL else 0,
-                ),
-            ).fetchone()
-            if note_row is None:
-                raise ConflictError(
-                    "Canonical note not found or deleted.",
-                    entity="notes",
-                    entity_id=normalized_note_id,
-                )
-            prepared_query, prepared_params = self._prepare_backend_statement(query, params)
-            inner_conn.execute(prepared_query, prepared_params or ())
-            document = self._fetch_note_clipper_document_row(
-                column="clip_id",
-                value=normalized_clip_id,
-                conn=inner_conn,
-            )
-            if document is None:
-                raise CharactersRAGDBError(
-                    f"Failed to read web clipper document for clip ID '{normalized_clip_id}'."
-                )
-            return document
-
-        if conn is None:
-            with self.transaction() as transaction_conn:
-                return _execute(transaction_conn)
-        return _execute(conn)
 
     def _initialize_schema(self) -> bool:
         """Initialize stores and report whether this was more than a SQLite probe."""
@@ -3775,7 +3752,7 @@ class CharactersRAGDB:
                 if limit and isinstance(limit, int):
                     query += " LIMIT ?"
                     params = ("assistant", limit)
-                cur = self.execute_query(query, params)
+                cur = self.execute_query(query, params, read_only=True)
                 rows = [dict(r) for r in cur.fetchall()]
             else:
                 q = "SELECT id, content, version FROM messages WHERE sender = %s AND deleted = false"
@@ -4236,7 +4213,7 @@ class CharactersRAGDB:
             query += " LIMIT ? OFFSET ?"
             params.extend([limit, offset])
         try:
-            cursor = self.execute_query(query, tuple(params))
+            cursor = self.execute_query(query, tuple(params), read_only=True)
             return [item for row in cursor.fetchall() if (item := self._skill_row_to_dict(row))]
         except CharactersRAGDBError as exc:
             logger.error(f"Database error listing skills: {exc}")
@@ -4267,7 +4244,7 @@ class CharactersRAGDB:
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         query = f"SELECT COUNT(*) AS cnt FROM skill_registry {where_sql}"  # nosec B608
         try:
-            cursor = self.execute_query(query, tuple(params))
+            cursor = self.execute_query(query, tuple(params), read_only=True)
             row = cursor.fetchone()
             return int(row["cnt"]) if row else 0
         except CharactersRAGDBError as exc:
@@ -4283,7 +4260,7 @@ class CharactersRAGDB:
             query += " AND deleted = ?"
             params.append(self._skill_bool_value(False))
         try:
-            cursor = self.execute_query(query, tuple(params))
+            cursor = self.execute_query(query, tuple(params), read_only=True)
             return self._skill_row_to_dict(cursor.fetchone())
         except CharactersRAGDBError as exc:
             logger.error(f"Database error fetching skill '{name}': {exc}")
@@ -4299,6 +4276,7 @@ class CharactersRAGDB:
             cursor = self.execute_query(
                 "SELECT * FROM skill_registry WHERE uuid = ?",
                 (normalized_uuid,),
+                read_only=True,
             )
             return self._skill_row_to_dict(cursor.fetchone())
         except CharactersRAGDBError as exc:
@@ -4626,6 +4604,7 @@ class CharactersRAGDB:
             cursor = self.execute_query(
                 query,
                 (self._skill_bool_value(True), limit, offset),
+                read_only=True,
             )
             return [item for row in cursor.fetchall() if (item := self._skill_row_to_dict(row))]
         except CharactersRAGDBError as exc:
@@ -4639,6 +4618,7 @@ class CharactersRAGDB:
             cursor = self.execute_query(
                 "SELECT COUNT(*) AS cnt FROM skill_registry WHERE deleted = ?",
                 (self._skill_bool_value(True),),
+                read_only=True,
             )
             row = cursor.fetchone()
             return int(row["cnt"]) if row else 0
@@ -5054,7 +5034,7 @@ class CharactersRAGDB:
         owner_clause, owner_params = self._selected_owner_filter(owner_client_id, table=table_name)
         query = f"SELECT * FROM {table_name} WHERE {unique_match_sql} AND deleted = 0{owner_clause}"  # nosec B608
         try:
-            cursor = self.execute_query(query, (value,) + owner_params)
+            cursor = self.execute_query(query, (value,) + owner_params, read_only=True)
             row = cursor.fetchone()
             return dict(row) if row else None
         except CharactersRAGDBError as e:
@@ -5232,6 +5212,10 @@ class CharactersRAGDB:
         query = f"UPDATE {table_name} SET deleted = 1, last_modified = ?, version = ?, client_id = ? WHERE {pk_col_name} = ? AND version = ? AND deleted = 0{owner_clause}"  # nosec B608
         params = (now, next_version_val, self.client_id, item_id, expected_version) + owner_params
 
+        if logical_table_name == "keywords":
+            if owner_client_id is OwnerScope.NOT_APPLICABLE:
+                raise InputError("Keyword deletion requires a selected owner")
+            require_keyword_publication(self, self.get_connection(), owner_client_id=owner_client_id)
         try:
             with self.transaction() as conn:
                 try:
@@ -5324,7 +5308,7 @@ class CharactersRAGDB:
             owner_sql, owner_params = (" AND n.client_id = ?", [self.client_id]) if is_postgres else ("", [])
             deleted = "FALSE" if is_postgres else "0"
             query = f"SELECT COUNT(*) AS cnt FROM notes n WHERE n.deleted = {deleted}{owner_sql} AND ({substring_match})"  # nosec B608
-            row = self.execute_query(query, (*owner_params, *substring_params)).fetchone()
+            row = self.execute_query(query, (*owner_params, *substring_params), read_only=True).fetchone()
             return int(row["cnt"]) if row else 0
 
         if is_postgres:
@@ -5336,7 +5320,7 @@ class CharactersRAGDB:
                   AND n.notes_fts_tsv @@ to_tsquery('english', ?)
             """
             try:
-                cursor = self.execute_query(query, (self.client_id, tsquery))
+                cursor = self.execute_query(query, (self.client_id, tsquery), read_only=True)
                 row = cursor.fetchone()
                 return int(row["cnt"]) if row else 0
             except CharactersRAGDBError as exc:
@@ -5352,7 +5336,7 @@ class CharactersRAGDB:
                   AND main.deleted = 0
         """
         try:
-            cursor = self.execute_query(query, (safe_search_term,))
+            cursor = self.execute_query(query, (safe_search_term,), read_only=True)
             row = cursor.fetchone()
             return int(row["cnt"]) if row else 0
         except CharactersRAGDBError as exc:
@@ -5380,7 +5364,7 @@ class CharactersRAGDB:
             params = (self.client_id,)
         try:
             # Category selects a fixed allowlisted query; no user input enters SQL.
-            cursor = self.execute_query(query, params)  # nosec B608
+            cursor = self.execute_query(query, params, read_only=True)  # nosec B608
             row = cursor.fetchone()
             if not row:
                 return 0
@@ -5414,7 +5398,7 @@ class CharactersRAGDB:
             params = (self.client_id,)
         try:
             # Category selects a fixed allowlisted query; no user input enters SQL.
-            cursor = self.execute_query(query, params)  # nosec B608
+            cursor = self.execute_query(query, params, read_only=True)  # nosec B608
             ids: list[str] = []
             for row in cursor.fetchall() or []:
                 try:
@@ -5709,7 +5693,7 @@ class CharactersRAGDB:
             where_deleted = " AND deleted = ?"
             params.append(False if self.backend_type == BackendType.POSTGRESQL else 0)
         query = f"SELECT * FROM moodboards WHERE id = ?{scope}{where_deleted}"  # nosec B608
-        cursor = self.execute_query(query, tuple(params))
+        cursor = self.execute_query(query, tuple(params), read_only=True)
         return self._deserialize_moodboard_row(cursor.fetchone())
 
     def list_moodboards(
@@ -5767,7 +5751,7 @@ class CharactersRAGDB:
             "LIMIT ? OFFSET ?"
         )
         params.extend([limit, offset])
-        cursor = self.execute_query(query, tuple(params))
+        cursor = self.execute_query(query, tuple(params), read_only=True)
         rows = cursor.fetchall()
         return [item for row in rows if (item := self._deserialize_moodboard_row(row)) is not None]
 
@@ -5811,7 +5795,7 @@ class CharactersRAGDB:
         where_clause = " WHERE " + " AND ".join(predicates) if predicates else ""
 
         query = f"SELECT COUNT(*) AS total FROM moodboards{where_clause}"  # nosec B608
-        cursor = self.execute_query(query, tuple(params))
+        cursor = self.execute_query(query, tuple(params), read_only=True)
         row = cursor.fetchone()
         return int(row["total"]) if row and row["total"] is not None else 0
 
@@ -6513,7 +6497,7 @@ class CharactersRAGDB:
             f"WHERE {' AND '.join(where_clauses)} "
             f"ORDER BY {_utc_timestamp_expr(self.backend_type, 'n.last_modified')} DESC, n.id DESC"
         )
-        cursor = self.execute_query(query, tuple(params))
+        cursor = self.execute_query(query, tuple(params), read_only=True)
         return [dict(row) for row in cursor.fetchall()]
 
     def count_moodboard_notes(self, moodboard_id: int) -> int:
@@ -6546,7 +6530,7 @@ class CharactersRAGDB:
                 cursor = conn.execute(count_query, union_params)
                 row = cursor.fetchone()
                 return int(row["total"]) if row and row["total"] is not None else 0
-        cursor = self.execute_query(count_query, union_params)
+        cursor = self.execute_query(count_query, union_params, read_only=True)
         row = cursor.fetchone()
         return int(row["total"]) if row and row["total"] is not None else 0
 
@@ -6607,7 +6591,7 @@ class CharactersRAGDB:
                 cursor = conn.execute(page_query, page_params)
                 paged = [dict(row) for row in cursor.fetchall()]
         else:
-            cursor = self.execute_query(page_query, page_params)
+            cursor = self.execute_query(page_query, page_params, read_only=True)
             paged = [dict(row) for row in cursor.fetchall()]
 
         note_ids = [str(item.get("id")) for item in paged if item.get("id") is not None]
@@ -6631,20 +6615,44 @@ class CharactersRAGDB:
         log_sync_entry = False
         rows_affected = 0
 
+        keyword_parents = {
+            "note_keywords": ("notes", "note_id"),
+            "conversation_keywords": ("conversations", "conversation_id"),
+            "collection_keywords": ("keyword_collections", "collection_id"),
+        }
+        keyword_parent = keyword_parents.get(link_table)
         scoped = _owner_is_scoped(self.backend_type, owner_client_id, "manage_link", link_table)
+        if keyword_parent is not None:
+            parent, subject_column = keyword_parent
+            if col1_name != subject_column or col2_name != "keyword_id" or operation not in {"link", "unlink"}:
+                raise InputError("Unsupported keyword link operation")
+            if self.backend_type == BackendType.POSTGRESQL and not scoped:
+                raise InputError("Keyword link requires a selected owner")
+            scope = self._keyword_publication(owner_client_ids=(owner_client_id,) if scoped and isinstance(owner_client_id, str) else None)
+        else:
+            if scoped:
+                raise InputError("Unsupported scoped keyword link")
+            scope = self.transaction()
         try:
-            with self.transaction() as conn:
-                if scoped:
-                    parents = {
-                        "note_keywords": "notes",
-                        "conversation_keywords": "conversations",
-                        "collection_keywords": "keyword_collections",
-                    }
-                    parent = parents.get(link_table)
-                    if parent is None or col2_name != "keyword_id":
-                        raise InputError("Unsupported scoped keyword link")
+            with scope as conn:
+                if keyword_parent is not None:
+                    require_keyword_publication(self, conn, owner_client_id=owner_client_id if isinstance(owner_client_id, str) else None)
                     self._require_selected_owner_row(conn, parent, col1_val, owner_client_id)
-                    self._require_selected_owner_row(conn, "keywords", col2_val, owner_client_id)
+                    subject_active = True
+                    if self.backend_type == BackendType.SQLITE and operation == "link":
+                        subject_active = conn.execute(
+                            f"SELECT 1 FROM {parent} WHERE id = ? AND deleted = 0",  # nosec B608
+                            (col1_val,),
+                        ).fetchone() is not None
+                    col2_val = self.keyword_store.resolve_keyword_link_id(conn, col2_val, operation=operation)
+                    present = conn.execute(
+                        f"SELECT 1 FROM {link_table} WHERE {col1_name} = ? AND {col2_name} = ?",  # nosec B608
+                        (col1_val, col2_val),
+                    ).fetchone() is not None
+                    if present == (operation == "link"):
+                        return False
+                    if not subject_active:
+                        raise ConflictError("Referenced record not found", entity=parent, entity_id=col1_val)
                 if operation == "link":
                     if self.backend_type == BackendType.POSTGRESQL:
                         query = (
@@ -6673,6 +6681,8 @@ class CharactersRAGDB:
                 else:
                     raise InputError("Invalid operation for link management.")
 
+                if keyword_parent is not None and rows_affected != 1:
+                    raise CharactersRAGDBError("Keyword relationship write affected no row")
                 if log_sync_entry:
                     sync_entity_id = f"{col1_val}_{col2_val}"
                     sync_op = 'create' if operation == 'link' else 'delete'
@@ -6685,6 +6695,8 @@ class CharactersRAGDB:
                             if 'entity_uuid' in cols and 'entity_id' not in cols:
                                 entity_col = 'entity_uuid'
                         except _CHACHA_NONCRITICAL_EXCEPTIONS as e:
+                            if keyword_parent is not None:
+                                raise
                             logger.debug("sync_log column introspection failed on {}: {}", self.backend_type.value, e)
                     if entity_col not in ("entity_id", "entity_uuid"):
                         raise CharactersRAGDBError(
@@ -6700,12 +6712,14 @@ class CharactersRAGDB:
                         self.client_id, 1, # Link table entries don't have their own version, use 1 for sync log
                         json.dumps(sync_payload_dict)
                     )
-                    conn.execute(sync_log_query, sync_log_params)
+                    change = conn.execute(sync_log_query, sync_log_params)
+                    if keyword_parent is not None and change.rowcount != 1:
+                        raise CharactersRAGDBError("Keyword relationship change log write failed")
                     logger.debug(f"Logged sync event for {link_table}: {sync_op} on {sync_entity_id}")
 
             logger.info(
                 f"{operation.capitalize()}ed {link_table}: {col1_name}={col1_val}, {col2_name}={col2_val}. Rows affected: {rows_affected}")
-            return rows_affected > 0
+            return bool(rows_affected > 0)
         except sqlite3.Error as e:  # Catch SQLite specific errors from conn.execute
             logger.error(
                 f"SQLite error during {operation} for {link_table} ({col1_name}={col1_val}, {col2_name}={col2_val}): {e}",
@@ -7390,6 +7404,7 @@ class CharactersRAGDB:
             "FROM quiz_questions AS qq JOIN quizzes AS q ON q.id = qq.quiz_id "
             f"WHERE qq.id = ?{parent_clause}{owner_clause}",  # nosec B608
             tuple(params),
+            read_only=True,
         ).fetchone()
         if row and str(row["activity_type"]) != "questions":
             raise self._quiz_not_found(int(row["quiz_id"]))
@@ -7768,9 +7783,9 @@ class CharactersRAGDB:
                 f"WHERE s.quiz_id = ? {station_deleted_clause} AND q.client_id = ?"  # nosec B608
             )
             params = (quiz_id, self.client_id)
-            rows = self.execute_query(query, (*params, limit, offset)).fetchall()
+            rows = self.execute_query(query, (*params, limit, offset), read_only=True).fetchall()
             items = [self._deserialize_osce_station_row(row) for row in rows]
-            count_row = self.execute_query(count_query, params).fetchone()
+            count_row = self.execute_query(count_query, params, read_only=True).fetchone()
             return {
                 "items": [item for item in items if item is not None],
                 "count": int(count_row["count"]) if count_row else 0,
@@ -7780,9 +7795,9 @@ class CharactersRAGDB:
             f"WHERE quiz_id = ? {deleted_clause} ORDER BY order_index ASC, id ASC LIMIT ? OFFSET ?"  # nosec B608
         )
         count_query = f"SELECT COUNT(*) AS count FROM osce_stations WHERE quiz_id = ? {deleted_clause}"  # nosec B608
-        rows = self.execute_query(query, (quiz_id, limit, offset)).fetchall()
+        rows = self.execute_query(query, (quiz_id, limit, offset), read_only=True).fetchall()
         items = [self._deserialize_osce_station_row(row) for row in rows]
-        count_row = self.execute_query(count_query, (quiz_id,)).fetchone()
+        count_row = self.execute_query(count_query, (quiz_id,), read_only=True).fetchone()
         return {
             "items": [item for item in items if item is not None],
             "count": int(count_row["count"]) if count_row else 0,
@@ -8200,11 +8215,13 @@ class CharactersRAGDB:
             f"{join_clause}{where_clause} "  # nosec B608
             "ORDER BY a.last_modified_at DESC, a.id DESC LIMIT ? OFFSET ?",
             (*params, limit, offset),
+            read_only=True,
         ).fetchall()
         count_row = self.execute_query(
             f"SELECT COUNT(*) AS count FROM osce_practice_attempts AS a"  # nosec B608
             f"{join_clause}{where_clause}",  # nosec B608
             tuple(params),
+            read_only=True,
         ).fetchone()
 
         from tldw_Server_API.app.services.osce_practice import summarize_osce_attempt
@@ -8619,7 +8636,7 @@ class CharactersRAGDB:
                 if self.backend_type == BackendType.POSTGRESQL
                 else (quiz_id,)
             )
-            cursor = self.execute_query(query, params)
+            cursor = self.execute_query(query, params, read_only=True)
             row = cursor.fetchone()
             return self._deserialize_quiz_row(row) if row else None
         except CharactersRAGDBError:  # noqa: TRY203
@@ -8687,10 +8704,10 @@ class CharactersRAGDB:
         )
         count_query = f"SELECT COUNT(*) AS count FROM quizzes WHERE {where_sql}"  # nosec B608
         try:
-            cursor = self.execute_query(query, tuple(params + [limit, offset]))
+            cursor = self.execute_query(query, tuple(params + [limit, offset]), read_only=True)
             items = [self._deserialize_quiz_row(row) for row in cursor.fetchall()]
             items = [item for item in items if item is not None]
-            count_cursor = self.execute_query(count_query, tuple(params))
+            count_cursor = self.execute_query(count_query, tuple(params), read_only=True)
             count_row = count_cursor.fetchone()
             total = int(count_row["count"]) if count_row else 0
             return {"items": items, "count": total}  # noqa: TRY300
@@ -8959,7 +8976,7 @@ class CharactersRAGDB:
             )
             params = (question_id, quiz_id) if quiz_id is not None else (question_id,)
         try:
-            cursor = self.execute_query(query, params)
+            cursor = self.execute_query(query, params, read_only=True)
             row = cursor.fetchone()
             return self._deserialize_quiz_question(row) if row else None
         except CharactersRAGDBError:  # noqa: TRY203
@@ -9015,7 +9032,7 @@ class CharactersRAGDB:
         )
         count_query = f"SELECT COUNT(*) AS count FROM quiz_questions WHERE {where_sql} {fts_filter}"  # nosec B608
         try:
-            cursor = self.execute_query(query, tuple(query_params))
+            cursor = self.execute_query(query, tuple(query_params), read_only=True)
             items: list[dict[str, Any]] = []
             for row in cursor.fetchall():
                 question = self._deserialize_quiz_question(row)
@@ -9024,7 +9041,7 @@ class CharactersRAGDB:
                 if not include_answers:
                     question = self._public_quiz_question(question)
                 items.append(question)
-            count_cursor = self.execute_query(count_query, tuple(params))
+            count_cursor = self.execute_query(count_query, tuple(params), read_only=True)
             count_row = count_cursor.fetchone()
             total = int(count_row["count"]) if count_row else 0
             return {"items": items, "count": total}  # noqa: TRY300
@@ -9466,12 +9483,12 @@ class CharactersRAGDB:
         )
         count_query = f"SELECT COUNT(*) AS count FROM {from_clause} WHERE {where_sql}"  # nosec B608
         try:
-            cursor = self.execute_query(query, tuple(params + [limit, offset]))
+            cursor = self.execute_query(query, tuple(params + [limit, offset]), read_only=True)
             items = [dict(row) for row in cursor.fetchall()]
             for item in items:
                 item["started_at"] = self._osce_timestamp(item.get("started_at"))
                 item["completed_at"] = self._osce_timestamp(item.get("completed_at"))
-            count_cursor = self.execute_query(count_query, tuple(params))
+            count_cursor = self.execute_query(count_query, tuple(params), read_only=True)
             count_row = count_cursor.fetchone()
             total = int(count_row["count"]) if count_row else 0
             return {"items": items, "count": total}  # noqa: TRY300
@@ -9659,8 +9676,10 @@ class CharactersRAGDB:
                 raise InputError(f"Deck {target_deck_id} does not exist or is deleted.")  # noqa: TRY003
             target_deck = {"id": int(deck["id"]), "name": str(deck.get("name") or f"Deck #{deck['id']}")}
 
+        result = None
         try:
-            with self.transaction() as conn:
+            # Remediation cards always publish quiz tags, even for an existing deck.
+            with self._keyword_publication() as conn:
                 active_rows = conn.execute(
                     "SELECT qrc.id, qrc.attempt_id, qrc.quiz_id, qrc.question_id, qrc.status, "
                     "qrc.superseded_by_id, qrc.target_deck_id, qrc.target_deck_name_snapshot, "
@@ -9724,7 +9743,7 @@ class CharactersRAGDB:
                         payload["deck_id"] = int(target_deck["id"])
                         flashcard_payloads.append(payload)
                     created_flashcard_uuids = self.flashcard_store.add_flashcards_bulk(flashcard_payloads)
-                    for dedupe_entry, flashcard_uuid in zip(deduped_entries.values(), created_flashcard_uuids, strict=False):
+                    for dedupe_entry, flashcard_uuid in zip(deduped_entries.values(), created_flashcard_uuids, strict=True):
                         dedupe_uuid_map[str(dedupe_entry["dedupe_key"])] = [flashcard_uuid]
 
                 for entry in pending_entries:
@@ -9804,13 +9823,19 @@ class CharactersRAGDB:
                     }
 
                 ordered_results = [results_by_question[question_id] for question_id in ordered_question_ids]
-                return {
+                result = {
                     "attempt_id": int(attempt_id),
                     "quiz_id": int(quiz["id"]),
                     "target_deck": target_deck,
                     "results": ordered_results,
                     "created_flashcard_uuids": created_flashcard_uuids,
                 }
+            return result
+        except KeywordPublicationCommittedCleanupError:
+            if result is None:
+                raise
+            logger.warning("Quiz remediation committed but keyword publication cleanup failed")
+            return result
         except sqlite3.IntegrityError as exc:
             if self._is_unique_violation(exc):
                 raise ConflictError(
@@ -9889,6 +9914,7 @@ class CharactersRAGDB:
                 "source_ref_id, created_at, last_modified, client_id, version "
                 "FROM quiz_remediation_conversions WHERE id = ?",
                 (conversion_id,),
+                read_only=True,
             ).fetchone()
             payload = self._deserialize_quiz_remediation_conversion_row(created)
             if not payload:
@@ -9944,6 +9970,7 @@ class CharactersRAGDB:
                 "source_ref_id, created_at, last_modified, client_id, version "
                 "FROM quiz_remediation_conversions WHERE id = ?",
                 (conversion_id,),
+                read_only=True,
             ).fetchone()
             return self._deserialize_quiz_remediation_conversion_row(row)
         except sqlite3.Error as exc:
@@ -9965,6 +9992,7 @@ class CharactersRAGDB:
                 "FROM quiz_remediation_conversions qrc WHERE qrc.attempt_id = ? AND qrc.status = ? "
                 "ORDER BY qrc.question_id ASC, qrc.created_at DESC, qrc.id DESC",
                 ("superseded", int(attempt_id), "active"),
+                read_only=True,
             )
             items = [
                 item
@@ -9978,6 +10006,7 @@ class CharactersRAGDB:
                 "SELECT COUNT(*) AS count FROM quiz_remediation_conversions "
                 "WHERE attempt_id = ? AND status = ?",
                 (int(attempt_id), "superseded"),
+                read_only=True,
             ).fetchone()
             superseded_count = int(count_row["count"]) if count_row else 0
             return {
@@ -10588,7 +10617,7 @@ class CharactersRAGDB:
         deleted_clause = "" if include_deleted else "AND deleted = 0"
         query = f"SELECT * FROM writing_sessions WHERE id = ? {deleted_clause}"  # nosec B608
         try:
-            cursor = self.execute_query(query, (session_id,))
+            cursor = self.execute_query(query, (session_id,), read_only=True)
             row = cursor.fetchone()
             if not row:
                 return None
@@ -10620,7 +10649,7 @@ class CharactersRAGDB:
             "ORDER BY last_modified DESC LIMIT ? OFFSET ?"
         )
         try:
-            cursor = self.execute_query(query, (limit, offset))
+            cursor = self.execute_query(query, (limit, offset), read_only=True)
             return [dict(row) for row in cursor.fetchall()]
         except CharactersRAGDBError as exc:
             logger.error(f"Database error listing writing sessions: {exc}")
@@ -10638,7 +10667,7 @@ class CharactersRAGDB:
         """
         query = "SELECT COUNT(*) AS cnt FROM writing_sessions WHERE deleted = 0"
         try:
-            cursor = self.execute_query(query)
+            cursor = self.execute_query(query, read_only=True)
             row = cursor.fetchone()
             return int(row["cnt"]) if row else 0
         except CharactersRAGDBError as exc:
@@ -11050,7 +11079,7 @@ class CharactersRAGDB:
             "ORDER BY name ASC LIMIT ? OFFSET ?"
         )
         try:
-            cursor = self.execute_query(query, (limit, offset))
+            cursor = self.execute_query(query, (limit, offset), read_only=True)
             items = []
             for row in cursor.fetchall():
                 item = dict(row)
@@ -11081,7 +11110,7 @@ class CharactersRAGDB:
         """
         query = "SELECT COUNT(*) AS cnt FROM writing_templates WHERE deleted = 0"
         try:
-            cursor = self.execute_query(query)
+            cursor = self.execute_query(query, read_only=True)
             row = cursor.fetchone()
             return int(row["cnt"]) if row else 0
         except CharactersRAGDBError as exc:
@@ -11253,7 +11282,7 @@ class CharactersRAGDB:
             "ORDER BY order_index ASC, name ASC LIMIT ? OFFSET ?"
         )
         try:
-            cursor = self.execute_query(query, (limit, offset))
+            cursor = self.execute_query(query, (limit, offset), read_only=True)
             return [dict(row) for row in cursor.fetchall()]
         except CharactersRAGDBError as exc:
             logger.error(f"Database error listing writing themes: {exc}")
@@ -11271,7 +11300,7 @@ class CharactersRAGDB:
         """
         query = "SELECT COUNT(*) AS cnt FROM writing_themes WHERE deleted = 0"
         try:
-            cursor = self.execute_query(query)
+            cursor = self.execute_query(query, read_only=True)
             row = cursor.fetchone()
             return int(row["cnt"]) if row else 0
         except CharactersRAGDBError as exc:
@@ -11417,7 +11446,7 @@ class CharactersRAGDB:
             raise InputError("Wordcloud ID cannot be empty.")  # noqa: TRY003
         query = "SELECT * FROM writing_wordclouds WHERE id = ?"
         try:
-            cursor = self.execute_query(query, (str(wordcloud_id),))
+            cursor = self.execute_query(query, (str(wordcloud_id),), read_only=True)
             row = cursor.fetchone()
             if not row:
                 return None
@@ -11534,7 +11563,7 @@ class CharactersRAGDB:
         )
 
         try:
-            cursor = self.execute_query(query, (*params, limit))
+            cursor = self.execute_query(query, (*params, limit), read_only=True)
             entries: list[dict[str, Any]] = []
             for row in cursor.fetchall():
                 entry = dict(row)
@@ -11583,7 +11612,7 @@ class CharactersRAGDB:
         query = " ".join(query_parts)
 
         try:
-            cursor = self.execute_query(query, tuple(params_list))
+            cursor = self.execute_query(query, tuple(params_list), read_only=True)
             results = []
             for row in cursor.fetchall():
                 entry = dict(row)
@@ -11603,7 +11632,7 @@ class CharactersRAGDB:
         """Returns the highest change_id from the sync_log table."""
         query = "SELECT MAX(change_id) as max_id FROM sync_log"
         try:
-            cursor = self.execute_query(query)
+            cursor = self.execute_query(query, read_only=True)
             row = cursor.fetchone()
             return row['max_id'] if row and row['max_id'] is not None else 0
         except CharactersRAGDBError as e:
@@ -11747,6 +11776,7 @@ class CharactersRAGDB:
              LIMIT 1
             """,  # nosec B608
             tuple(params),
+            read_only=True,
         )
         return self._chat_grammar_from_row(cursor.fetchone())
 
@@ -11780,6 +11810,7 @@ class CharactersRAGDB:
              LIMIT ? OFFSET ?
             """,  # nosec B608
             tuple(params),
+            read_only=True,
         )
         return [
             grammar
@@ -11805,6 +11836,7 @@ class CharactersRAGDB:
         cursor = self.execute_query(
             f"SELECT COUNT(*) AS cnt FROM chat_grammars WHERE {' AND '.join(conditions)}",  # nosec B608
             tuple(params),
+            read_only=True,
         )
         row = cursor.fetchone()
         return int(row["cnt"] if row else 0)
@@ -11990,6 +12022,7 @@ class CharactersRAGDB:
              LIMIT 1
             """,
             (preset_id_value, active_value),
+            read_only=True,
         )
         return self._prompt_preset_from_row(cursor.fetchone())
 
@@ -12005,6 +12038,7 @@ class CharactersRAGDB:
              ORDER BY last_modified DESC, preset_id ASC
             """,
             (active_value,),
+            read_only=True,
         )
         return [
             preset
@@ -12225,7 +12259,14 @@ def _resolve_studio_compatibility_dataset_id(
 def _get_note_studio_document_v61_scoped(
     self: CharactersRAGDB,
     note_id: str,
+    *,
+    conn: sqlite3.Connection | BackendConnectionWrapper | None = None,
+    for_update: bool = False,
 ) -> dict[str, Any] | None:
+    if conn is not None:
+        return self.note_store._fetch_note_studio_document_row(note_id, conn=conn, for_update=for_update)
+    if for_update:
+        raise InputError("Locking a Studio document requires a caller-owned transaction.")
     if not self.supports_notes_moodboard_studio_v61():
         return self.note_store.get_note_studio_document(note_id)
     with self.transaction() as conn:
@@ -12522,7 +12563,6 @@ for _persona_state_store_method in (
     "_persona_visual_candidate_row_to_dict",
     "_persona_visual_library_item_row_to_dict",
     "_normalize_persona_visual_library_tags",
-    "_require_persona_visual_library_item_owner",
     "_normalize_persona_visual_enum",
     "_require_persona_visual_pack_owner",
     "_persona_scope_rule_row_to_dict",
@@ -12606,12 +12646,21 @@ for _persona_state_store_method in (
 
 # --- Transaction Context Manager Class (Helper for `with db.transaction():`) ---
 class TransactionContextManager:
-    def __init__(self, db_instance: CharactersRAGDB):
+    def __init__(self, db_instance: CharactersRAGDB, *, publication_admission: Any = None):
         self.db = db_instance
         self.conn: sqlite3.Connection | None = None
         self.is_outermost_transaction = False
+        self._publication_admission = publication_admission
 
     def __enter__(self) -> sqlite3.Connection:
+        admission = self._publication_admission
+        if admission is not None:
+            self.conn = admission.connection
+            if self.conn.in_transaction:
+                raise InputError("Keyword publication requires a fresh transaction-free connection")
+            admission.connection._publication_owner_begin(admission)
+            self.is_outermost_transaction = True
+            return self.conn
         self.conn = self.db.get_connection()
         if not self.conn.in_transaction:
             begin_immediate_if_needed(self.conn)
@@ -12635,6 +12684,14 @@ class TransactionContextManager:
         if not self.conn:  # Should not happen if __enter__ succeeded
             logger.error("Transaction context: Connection is None in __exit__.")
             return False # Re-raise exception if any
+
+        admission = getattr(self.db._connection_state(), "publication_admission", None)
+        if admission is not None:
+            if exc_type is not None:
+                admission.rollback_only = True
+            if self._publication_admission is admission and self.is_outermost_transaction:
+                return self._exit_publication(exc_type)
+            return False
 
         if self.is_outermost_transaction:
             if exc_type:
@@ -12678,12 +12735,107 @@ class TransactionContextManager:
         # This is standard behavior for context managers.
         return False
 
+    def _exit_publication(self: TransactionContextManager | BackendManagedTransaction, exc_type) -> bool:
+        """Settle only this owner's publication, never swallow strict failure."""
+        admission = self._publication_admission
+        admission.validate_generation(self.conn)
+        admission.phase = "settling"
+        failed = admission.rollback_only or exc_type is not None
+        settlement_error = False
+        try:
+            if not failed:
+                try:
+                    admission.connection._publication_owner_commit(admission)
+                except Exception:  # noqa: BLE001 - sanitized owner settlement boundary
+                    settlement_error = True
+                    admission.rollback_only = True
+                    if not admission.connection.in_transaction and admission.native_outcome != "committed":
+                        admission.native_outcome = "unknown"
+            if failed or settlement_error:
+                admission.connection._publication_owner_rollback(admission)
+            if admission.connection.in_transaction or admission.native_outcome == "unknown":
+                raise CharactersRAGDBError("Keyword publication settlement failed")
+        except BaseException as exc:  # noqa: BLE001 - retire before preserving process control
+            if admission.native_outcome == "pending":
+                admission.native_outcome = "unknown"
+            try:
+                self._finish_publication(discard=True)
+            except BaseException as cleanup_error:
+                if isinstance(exc, Exception) and not isinstance(cleanup_error, Exception):
+                    raise
+            if not isinstance(exc, Exception):
+                raise
+            message = (
+                "Keyword publication settlement outcome is unknown"
+                if admission.native_outcome == "unknown"
+                else "Keyword publication settlement failed"
+            )
+            raise CharactersRAGDBError(message) from None
+        try:
+            self._finish_publication()
+        except CharactersRAGDBError:
+            if exc_type is None:
+                raise
+            logger.error("Keyword publication cleanup failed while preserving the primary body error")
+        if settlement_error or (failed and exc_type is None):
+            raise CharactersRAGDBError("Keyword publication was rolled back") from None
+        return False
+
+    def _finish_publication(self, *, discard: bool = False) -> None:
+        """Verify cleanup before retirement; invalidate any uncertain checkout."""
+        admission = self._publication_admission
+        if admission.phase == "retired":
+            return
+        if not admission.owner_began:
+            # A provisional owner must never settle a pre-start borrower's work.
+            admission.retire()
+            return
+        admission.phase = "settling"
+        conn = admission.connection
+        process_control_error = None
+        try:
+            if admission.native_outcome == "pending":
+                admission.native_outcome = "unknown"
+            if discard or conn.in_transaction or admission.native_outcome == "unknown":
+                discard = True
+            else:
+                conn._refresh_publication_authorizer()
+        except BaseException as exc:  # noqa: BLE001 - interrupted cleanup invalidates capability
+            discard = True
+            if not isinstance(exc, Exception):
+                process_control_error = exc
+        try:
+            if discard:
+                try:
+                    conn._publication_owner_dispose(admission)
+                except BaseException as exc:  # noqa: BLE001 - detach even interrupted native disposal
+                    logger.error("Keyword publication native checkout disposal failed")
+                    if not isinstance(exc, Exception) and process_control_error is None:
+                        process_control_error = exc
+        finally:
+            with admission.pool._lock:
+                if discard:
+                    admission.pool._detach_connection(conn)
+                    admission.state.conn = None
+                admission.retire()
+        if process_control_error is not None:
+            raise process_control_error
+        if discard:
+            if admission.native_outcome == "committed":
+                raise KeywordPublicationCommittedCleanupError(
+                    "Keyword publication committed but cleanup failed"
+                ) from None
+            if admission.native_outcome == "rolled_back":
+                raise CharactersRAGDBError("Keyword publication rolled back but cleanup failed") from None
+            raise CharactersRAGDBError("Keyword publication settlement outcome is unknown; cleanup failed") from None
+
 
 from tldw_Server_API.app.core.DB_Management.chacha import (
     postgres_schema,
     schema_bootstrap,
     sqlite_schema,
 )
+from tldw_Server_API.app.core.DB_Management.chacha.keyword_publication import require_keyword_publication
 from tldw_Server_API.app.core.DB_Management.chacha.migrations import (
     bind,
     sqlite_steps,

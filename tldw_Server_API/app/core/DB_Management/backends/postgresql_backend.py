@@ -12,15 +12,18 @@ core dependencies:
 
 import contextlib
 import os
+import re
 import time
 import weakref
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager, suppress
-from threading import Lock
+from threading import Lock, RLock
 from types import ModuleType
 from typing import Any, Optional, Union
 
 from loguru import logger
+from sqlglot import Dialect
+from sqlglot.errors import TokenError
 
 from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
 from tldw_Server_API.app.core.DB_Management.sql_utils import split_sql_statements
@@ -36,6 +39,7 @@ from .base import (
     DatabaseConfig,
     DatabaseError,
     FTSQuery,
+    LockWaitTimeoutError,
     NoteIdentityUniqueConstraintError,
     QueryResult,
     SavedViewNameUniqueConstraintError,
@@ -44,6 +48,7 @@ from .base import (
 )
 from .fts_translator import FTSQueryTranslator
 from .postgres_fts import postgres_fts_catalog_is_current, postgres_fts_trigger_body
+from .publication_control import PublicationControlError, guard_publication_lifecycle
 from .query_utils import (
     prepare_backend_many_statement,
     prepare_backend_statement,
@@ -53,6 +58,9 @@ from .query_utils import (
 try:
     import psycopg
     from psycopg.rows import dict_row
+    from psycopg.types.numeric import Int4Dumper, IntLoader
+    from psycopg.types.string import StrDumper, TextLoader
+
     try:
         import psycopg_pool as _psycopg_pool
         psycopg_pool: ModuleType | None = _psycopg_pool
@@ -121,6 +129,577 @@ _WRITE_COMMANDS = {
     "REINDEX",
     "CLUSTER",
 }
+
+
+if PSYCOPG2_AVAILABLE:
+
+    class _PublicationPostgreSQLQuery(psycopg.sql.Composable):
+        """Check the command in the driver's own rendering and binding context."""
+
+        def __init__(self, query, check):
+            super().__init__(query)
+            self._check = check
+
+        def as_bytes(self, context):
+            rendered = self._obj.as_bytes(context)
+            self._check(rendered)
+            return rendered
+
+    class _PublicationPostgreSQLCursor(psycopg.Cursor):
+        """Retained native cursors consult the current connection fence."""
+
+        connection: "_PublicationPostgreSQLConnection"
+
+        def execute(self, query, params=None, **kwargs):
+            with self.connection._publication_dispatch():
+                query, params = self.connection._publication_bindings(self, query, params)
+                return psycopg.Cursor.execute(self, query, params, **kwargs)
+
+        def executemany(self, query, params_seq, **kwargs):
+            with self.connection._publication_dispatch():
+                query, params_seq = self.connection._publication_bindings(self, query, params_seq, many=True)
+                if self.connection._publication_control is not None and psycopg.Pipeline.is_supported():
+                    # Psycopg 3.1 otherwise enters the forbidden public pipeline.
+                    with psycopg.Connection.pipeline(self.connection):
+                        return psycopg.Cursor.executemany(self, query, params_seq, **kwargs)
+                return psycopg.Cursor.executemany(self, query, params_seq, **kwargs)
+
+        def fetchone(self):
+            with self.connection._publication_dispatch():
+                return psycopg.Cursor.fetchone(self)
+
+        def fetchmany(self, size=0):
+            with self.connection._publication_dispatch():
+                return psycopg.Cursor.fetchmany(self, size)
+
+        def fetchall(self):
+            with self.connection._publication_dispatch():
+                return psycopg.Cursor.fetchall(self)
+
+        def __iter__(self):
+            with self.connection._publication_dispatch():
+                iterator = psycopg.Cursor.__iter__(self)
+            if iterator is self:
+                return iterator
+
+            def iterate():
+                # Native generators retain a row until advancement or retirement.
+                row = None
+                try:
+                    while True:
+                        with self.connection._publication_dispatch():
+                            try:
+                                row = next(iterator)
+                            except StopIteration:
+                                return
+                        yield row
+                finally:
+                    with self.connection._publication_dispatch():
+                        iterator.close()
+                        row = None
+
+            return iterate()
+
+        if hasattr(psycopg.Cursor, "__next__"):
+
+            def __next__(self):
+                with self.connection._publication_dispatch():
+                    if self.connection._publication_control is None:
+                        return psycopg.Cursor.__next__(self)
+                    try:
+                        return psycopg.Cursor.__next__(self)
+                    except StopIteration as exc:
+                        if self.rownumber is not None and self.rownumber < self.rowcount:
+                            raise
+                        exhaustion = exc
+                raise exhaustion
+
+        def close(self):
+            with self.connection._publication_dispatch():
+                return psycopg.Cursor.close(self)
+
+        def nextset(self):
+            with self.connection._publication_dispatch():
+                return psycopg.Cursor.nextset(self)
+
+        def scroll(self, value, mode="relative"):
+            with self.connection._publication_dispatch():
+                return psycopg.Cursor.scroll(self, value, mode)
+
+        def stream(self, *args, **kwargs):
+            self.connection._check_publication_control()
+
+            def iterate():
+                with self.connection._ordinary_operation():
+                    self.connection._publication_advanced += 1
+                    try:
+                        yield from psycopg.Cursor.stream(self, *args, **kwargs)
+                    finally:
+                        self.connection._publication_advanced -= 1
+
+            return iterate()
+
+        def copy(self, *args, **kwargs):
+            # Check deferred contexts again at entry, including retained ones.
+            @contextmanager
+            def enter():
+                with self.connection._ordinary_operation():
+                    self.connection._publication_advanced += 1
+                    try:
+                        with psycopg.Cursor.copy(self, *args, **kwargs) as copy:
+                            yield copy
+                    finally:
+                        self.connection._publication_advanced -= 1
+
+            self.connection._check_publication_control()
+            return enter()
+
+        @psycopg.Cursor.row_factory.setter
+        def row_factory(self, value):
+            with self.connection._ordinary_operation():
+                psycopg.Cursor.row_factory.fset(self, value)
+
+    class _PublicationPostgreSQLConnection(psycopg.Connection):
+        """Documented native factory subclass with one live admission reference."""
+
+        _publication_pool_ref: Any = None
+
+        @property
+        def _publication_pool(self) -> Any:
+            """The owning pool, held weakly so an unused pool can still be finalized."""
+            ref = self._publication_pool_ref
+            return None if ref is None else ref()
+
+        @_publication_pool.setter
+        def _publication_pool(self, pool: Any) -> None:
+            self._publication_pool_ref = None if pool is None else weakref.ref(pool)
+
+        def __init__(self, *args, **kwargs):
+            self._publication_control = None
+            self._publication_pool = None
+            self._ordinary_dispatches = 0
+            self._publication_retiring = False
+            self._publication_capable = True
+            self._publication_native_contexts = 0
+            self._publication_pipelines = 0
+            self._publication_advanced = 0
+            self._publication_callbacks: dict[str, list[Callable[..., object]]] = {"notice": [], "notify": []}
+            super().__init__(*args, **kwargs)
+            self.cursor_factory = _PublicationPostgreSQLCursor
+
+        def __setattr__(self, name, value):
+            if name in {
+                "autocommit",
+                "isolation_level",
+                "read_only",
+                "deferrable",
+                "row_factory",
+                "cursor_factory",
+                "server_cursor_factory",
+                "prepare_threshold",
+                "prepared_max",
+            }:
+                with self._ordinary_operation():
+                    return super().__setattr__(name, value)
+            super().__setattr__(name, value)
+
+        def _check_publication_control(self):
+            control = getattr(self, "_publication_control", None)
+            if control is not None:
+                control.refuse()
+                raise PublicationControlError() from None
+
+        def _publication_lexical_mode(self):
+            return self.info.parameter_status("standard_conforming_strings") == "on"
+
+        @property
+        def in_transaction(self):
+            """Native status, not the ChaCha wrapper's legacy constant."""
+            return self.info.transaction_status != psycopg.pq.TransactionStatus.IDLE
+
+        @contextmanager
+        def _ordinary_operation(self):
+            """Exclude attachment until a public control operation finishes."""
+            with self._publication_dispatch():
+                self._check_publication_control()
+                yield
+
+        @contextmanager
+        def _publication_dispatch(self):
+            # Pair the inactive check with attachment without holding the pool
+            # lock across driver I/O, user callbacks or streamed results.
+            pool = self._publication_pool
+            lock = pool._lock if pool is not None else contextlib.nullcontext()
+            with lock:
+                control = self._publication_control
+                if control is None:
+                    self._ordinary_dispatches += 1
+            if control is None:
+                try:
+                    yield
+                finally:
+                    with lock:
+                        self._ordinary_dispatches -= 1
+                return
+            with control.dispatch_scope(self):
+                if not self._publication_lexical_mode():
+                    self._check_publication_control()
+                try:
+                    yield
+                except BaseException:
+                    control.validate_generation(self)
+                    if not self._publication_lexical_mode() or control.control_violation:
+                        self._check_publication_control()
+                    raise
+                else:
+                    if (
+                        not control.validate_generation(self)
+                        or not self._publication_lexical_mode()
+                        or control.control_violation
+                    ):
+                        self._check_publication_control()
+
+        def _publication_bindings(self, cursor, query, params, *, many=False):
+            """Classify the whole rendered command; never render data parameters."""
+            if self._publication_control is None:
+                return query, params
+            if isinstance(query, psycopg.sql.Composable):
+                query = _PublicationPostgreSQLQuery(query, self._check_publication_statement)
+            else:
+                self._check_publication_statement(query)
+
+            def snapshot(row):
+                owned: dict[str, object] | tuple[object, ...]
+                values: Iterable[object]
+                if type(row) is dict and all(type(key) is str for key in row):
+                    owned = dict(row)
+                    values = owned.values()
+                elif type(row) in {tuple, list}:
+                    owned = tuple(row)
+                    values = owned
+                else:
+                    self._check_publication_control()
+                if any(value is not None and type(value) not in {str, bytes, int, float, bool} for value in values):
+                    self._check_publication_control()
+                return owned
+
+            if many:
+                if type(params) not in {tuple, list}:
+                    self._check_publication_control()
+                params = tuple(snapshot(row) for row in tuple(params))
+                if not params and isinstance(query, _PublicationPostgreSQLQuery):
+                    # Psycopg never renders an empty batch, but control checks still apply.
+                    query = query.as_bytes(psycopg.adapt.Transformer(cursor))
+            elif params is not None:
+                params = snapshot(params)
+            return query, params
+
+        def _check_publication_statement(self, query):
+            """Refuse invalid native statements before dispatch."""
+            if type(query) is str:
+                rendered = query
+            elif type(query) is bytes:
+                try:
+                    rendered = query.decode(self.info.encoding)
+                except UnicodeError:
+                    self._check_publication_control()
+            else:
+                self._check_publication_control()
+            try:
+                dialect = Dialect.get_or_raise("postgres")
+                tokens = dialect.tokenize(rendered)
+                # SQLGlot COMMAND tails can be opaque: tokenize their source,
+                # not their text (which can include quoted semicolons).
+                index = 0
+                while index + 1 < len(tokens):
+                    head, tail = tokens[index : index + 2]
+                    if head.token_type.name == "COMMAND" and tail.token_type.name == "STRING":
+                        source = rendered[head.end + 1 : tail.end + 1]
+                        tokens[index + 1 : index + 2] = dialect.tokenize(source)
+                    index += 1
+            except (TokenError, UnicodeError, ValueError):
+                self._check_publication_control()
+            commands = []
+            current: list[str] = []
+            for token in tokens:
+                if token.token_type.name == "SEMICOLON":
+                    if current:
+                        commands.append(current)
+                        current = []
+                else:
+                    current.append(token.text.upper())
+            if current:
+                commands.append(current)
+            if len(commands) != 1:
+                self._check_publication_control()
+            words = commands[0]
+            # PostgreSQL decodes U&"..." identifiers (including function names)
+            # after tokenization. Their spelling cannot be classified here.
+            if any(
+                first.text.upper() == "U"
+                and amp.text == "&"
+                and name.token_type.name == "IDENTIFIER"
+                and first.end + 1 == amp.start
+                and amp.end + 1 == name.start
+                for first, amp, name in zip(tokens, tokens[1:], tokens[2:])
+            ):
+                self._check_publication_control()
+            # Only the reviewed dataset selector may change settings through set_config.
+            if any(t.text.upper() == "SET_CONFIG" and t.token_type.name != "STRING" for t in tokens) and not re.fullmatch(
+                r"\s*SELECT\s+(?:pg_catalog\.)?set_config\(\s*'app\.current_dataset_id'\s*,\s*%s\s*,\s*true\s*\)\s*;?\s*",
+                rendered, re.IGNORECASE,
+            ):
+                self._check_publication_control()
+            if words[0] in {
+                "BEGIN",
+                "START",
+                "COMMIT",
+                "END",
+                "ROLLBACK",
+                "ABORT",
+                "SAVEPOINT",
+                "RELEASE",
+                "PREPARE",
+                "COPY",
+            }:
+                self._check_publication_control()
+            if words[0] in {"SET", "RESET"}:
+                target = 2 if len(words) > 1 and words[1] in {"LOCAL", "SESSION"} else 1
+                if len(words) > target and words[target] in {
+                    "APP",
+                    "APP.CURRENT_USER_ID",
+                    "SEARCH_PATH",
+                    "SCHEMA",
+                    # A $user entry in search_path follows the effective role.
+                    "ROLE",
+                    "SESSION",
+                    "AUTHORIZATION",
+                    "SESSION_AUTHORIZATION",
+                    "TRANSACTION",
+                    "CHARACTERISTICS",
+                    "STANDARD_CONFORMING_STRINGS",
+                    "ALL",
+                    "DEFAULT_TRANSACTION_ISOLATION",
+                    "DEFAULT_TRANSACTION_READ_ONLY",
+                    "DEFAULT_TRANSACTION_DEFERRABLE",
+                }:
+                    self._check_publication_control()
+
+        def cursor(self, name="", **kwargs):
+            with self._publication_dispatch():
+                if self._publication_control is not None and (
+                    name or self.cursor_factory is not _PublicationPostgreSQLCursor
+                ):
+                    self._check_publication_control()
+                cursor = psycopg.Connection.cursor(self, name, **kwargs)
+                if type(cursor) is not _PublicationPostgreSQLCursor:
+                    self._publication_capable = False
+                return cursor
+
+        def execute(self, query, params=None, **kwargs):
+            with self._publication_dispatch():
+                if self._publication_control is None:
+                    return psycopg.Connection.execute(self, query, params, **kwargs)
+                cursor = psycopg.Connection.cursor(self, binary=kwargs.get("binary", False))
+                query, params = self._publication_bindings(cursor, query, params)
+                return psycopg.Cursor.execute(cursor, query, params, **kwargs)
+
+        def commit(self):
+            with self._ordinary_operation():
+                return psycopg.Connection.commit(self)
+
+        def rollback(self):
+            with self._ordinary_operation():
+                return psycopg.Connection.rollback(self)
+
+        def close(self):
+            reserve = getattr(self._publication_pool, "_reserve_lifecycle", None)
+            if callable(reserve):
+                reserve(self)
+            else:
+                self._check_publication_control()
+            return psycopg.Connection.close(self)
+
+        def _close_legacy_checkout(self) -> bool:
+            """Close an abandoned checkout from its own thread without pool bookkeeping."""
+            if self._publication_control is not None:
+                return False
+            psycopg.Connection.close(self)
+            return True
+
+        def __enter__(self):
+            with self._ordinary_operation():
+                return psycopg.Connection.__enter__(self)
+
+        def __exit__(self, *args):
+            with self._ordinary_operation():
+                return psycopg.Connection.__exit__(self, *args)
+
+        @contextmanager
+        def transaction(self, *args, **kwargs):
+            with self._ordinary_operation():
+                self._publication_native_contexts += 1
+                try:
+                    with psycopg.Connection.transaction(self, *args, **kwargs) as transaction:
+                        yield transaction
+                finally:
+                    self._publication_native_contexts -= 1
+
+        @contextmanager
+        def pipeline(self):
+            with self._ordinary_operation():
+                self._publication_pipelines += 1
+                try:
+                    with psycopg.Connection.pipeline(self) as pipeline:
+                        yield pipeline
+                finally:
+                    self._publication_pipelines -= 1
+
+        def set_autocommit(self, value):
+            with self._ordinary_operation():
+                return psycopg.Connection.set_autocommit(self, value)
+
+        def set_isolation_level(self, value):
+            with self._ordinary_operation():
+                return psycopg.Connection.set_isolation_level(self, value)
+
+        def set_read_only(self, value):
+            with self._ordinary_operation():
+                return psycopg.Connection.set_read_only(self, value)
+
+        def set_deferrable(self, value):
+            with self._ordinary_operation():
+                return psycopg.Connection.set_deferrable(self, value)
+
+        def tpc_begin(self, xid):
+            with self._ordinary_operation():
+                return psycopg.Connection.tpc_begin(self, xid)
+
+        def tpc_prepare(self):
+            with self._ordinary_operation():
+                return psycopg.Connection.tpc_prepare(self)
+
+        def tpc_commit(self, xid=None):
+            with self._ordinary_operation():
+                return psycopg.Connection.tpc_commit(self, xid)
+
+        def tpc_rollback(self, xid=None):
+            with self._ordinary_operation():
+                return psycopg.Connection.tpc_rollback(self, xid)
+
+        def tpc_recover(self):
+            with self._ordinary_operation():
+                return psycopg.Connection.tpc_recover(self)
+
+        def add_notice_handler(self, callback):
+            with self._ordinary_operation():
+                psycopg.Connection.add_notice_handler(self, callback)
+                self._publication_callbacks["notice"].append(callback)
+
+        def remove_notice_handler(self, callback):
+            with self._ordinary_operation():
+                psycopg.Connection.remove_notice_handler(self, callback)
+                if callback in self._publication_callbacks["notice"]:
+                    self._publication_callbacks["notice"].remove(callback)
+
+        def add_notify_handler(self, callback):
+            with self._ordinary_operation():
+                psycopg.Connection.add_notify_handler(self, callback)
+                self._publication_callbacks["notify"].append(callback)
+
+        def remove_notify_handler(self, callback):
+            with self._ordinary_operation():
+                psycopg.Connection.remove_notify_handler(self, callback)
+                if callback in self._publication_callbacks["notify"]:
+                    self._publication_callbacks["notify"].remove(callback)
+
+        def _publication_owner_begin(self, control):
+            try:
+                with control.owner_control(self, "start"):
+                    if self.info.transaction_status != psycopg.pq.TransactionStatus.IDLE or not control.authorize_owner(
+                        self, "start"
+                    ):
+                        raise PublicationControlError()
+                    cursor = psycopg.Cursor(self, row_factory=dict_row)
+                    try:
+                        # Admission can wait for another writer. Later statements must
+                        # see its commit even if the session defaults to repeatable read.
+                        psycopg.Cursor.execute(cursor, "BEGIN ISOLATION LEVEL READ COMMITTED")
+                    finally:
+                        control.owner_began = self.info.transaction_status in {
+                            psycopg.pq.TransactionStatus.INTRANS,
+                            psycopg.pq.TransactionStatus.INERROR,
+                        }
+                        psycopg.Cursor.close(cursor)
+                    if not control.owner_began or control.rollback_only:
+                        raise PublicationControlError()
+            except psycopg.Error:
+                error = DatabaseError("PostgreSQL publication start failed")
+            else:
+                return
+            raise error from None
+
+        def _publication_admission_execute(self, control, query, params=None):
+            """Only the fixed admission phase uses a private native cursor."""
+            if control.phase != "admitting" or not control._current(self) or control._in_flight:
+                raise PublicationControlError()
+            control._in_flight = True
+            cursor = None
+            try:
+                cursor = psycopg.Cursor(self, row_factory=dict_row)
+                # The fixed private protocol uses int4/text parameters and
+                # text/name/char/int8 metadata and void results, never public conversion.
+                cursor.adapters.register_dumper(int, Int4Dumper)
+                cursor.adapters.register_dumper(str, StrDumper)
+                for oid in (25, 19, 18, 2278):
+                    cursor.adapters.register_loader(oid, TextLoader)
+                cursor.adapters.register_loader(20, IntLoader)
+                psycopg.Cursor.execute(cursor, query, params)
+                return psycopg.Cursor.fetchall(cursor) if cursor.description else []
+            except psycopg.Error as exc:
+                lock_wait = exc.sqlstate == "55P03"
+            finally:
+                if cursor is not None:
+                    psycopg.Cursor.close(cursor)
+                control._in_flight = False
+            if lock_wait:
+                raise LockWaitTimeoutError("PostgreSQL lock wait timed out") from None
+            raise DatabaseError("PostgreSQL publication admission failed") from None
+
+        def _publication_owner_commit(self, control):
+            with control.owner_control(self, "commit"):
+                with psycopg.Cursor(self, row_factory=dict_row) as cursor:
+                    cursor.adapters.register_loader(25, TextLoader)
+                    cursor.execute("SELECT pg_catalog.current_setting('app.current_user_id', true) AS owner")
+                    if (cursor.fetchone()["owner"],) != control.owner_client_ids:
+                        control.refuse()
+                        raise PublicationControlError()
+                if not self._publication_lexical_mode() or not control.authorize_owner(self, "commit"):
+                    raise PublicationControlError()
+                try:
+                    psycopg.Connection.commit(self)
+                    if self.info.transaction_status != psycopg.pq.TransactionStatus.IDLE:
+                        raise PublicationControlError()
+                    control.native_outcome = "committed"
+                except BaseException:
+                    if self.info.transaction_status == psycopg.pq.TransactionStatus.IDLE:
+                        control.native_outcome = "unknown"
+                    raise
+
+        def _publication_owner_rollback(self, control):
+            with control.owner_control(self, "rollback"):
+                had_transaction = self.info.transaction_status != psycopg.pq.TransactionStatus.IDLE
+                psycopg.Connection.rollback(self)
+                if self.info.transaction_status != psycopg.pq.TransactionStatus.IDLE:
+                    raise PublicationControlError()
+                if had_transaction:
+                    control.native_outcome = "rolled_back"
+                elif control.native_outcome == "pending":
+                    control.native_outcome = "unknown"
+
+        def _publication_owner_dispose(self, control):
+            with control.owner_control(self, "dispose"):
+                psycopg.Connection.close(self)
 
 
 def _reset_pooled_connection(conn: Any) -> None:
@@ -192,6 +771,9 @@ class PostgreSQLConnectionPool(ConnectionPool):
             raise DatabaseError("psycopg-pool is not installed. Install with: pip install psycopg-pool")
 
         self.config = config
+        self._closed = False
+        self._lock = RLock()
+        self._connections: list[_PublicationPostgreSQLConnection] = []
         self._dsn = config.postgres_connection_string()
         # Create a psycopg_pool.ConnectionPool with sane production defaults
         max_size, timeout = config.postgres_pool_limits()
@@ -200,6 +782,7 @@ class PostgreSQLConnectionPool(ConnectionPool):
         try:
             self._pool = psycopg_pool.ConnectionPool(
                 self._dsn,
+                connection_class=_PublicationPostgreSQLConnection,
                 min_size=1,
                 max_size=max_size,
                 timeout=timeout,
@@ -212,7 +795,7 @@ class PostgreSQLConnectionPool(ConnectionPool):
         except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS:
             # Session cleanup is owned by return_connection on both paths.
             self._pool = psycopg_pool.ConnectionPool(
-                self._dsn, min_size=1, max_size=max_size, timeout=timeout, open=True
+                self._dsn, connection_class=_PublicationPostgreSQLConnection, min_size=1, max_size=max_size, timeout=timeout, open=True
             )
         self._close_pool = weakref.finalize(self, _close_native_pool, self._pool)
         pool_class = type(self._pool)
@@ -228,8 +811,13 @@ class PostgreSQLConnectionPool(ConnectionPool):
         return self._closed or self._pool.closed
 
     def get_connection(self, *, timeout: float | None = None) -> Any:
-        if self._closed:
-            raise DatabaseError("Connection pool is closed")
+        with self._lock:
+            if self._closed:
+                raise DatabaseError("Connection pool is closed")
+            for connection in self._connections:
+                control = connection._publication_control
+                if control is not None and control.execution_is_current():
+                    guard_publication_lifecycle(connection)
         if timeout is None:
             conn = self._pool.getconn()
         else:
@@ -237,9 +825,16 @@ class PostgreSQLConnectionPool(ConnectionPool):
                 conn = self._pool.getconn(timeout=timeout)
             except _PSYCOPG_DRIVER_EXCEPTIONS:
                 raise DatabaseError("PostgreSQL checkout unavailable") from None
-        if hasattr(conn, 'row_factory'):
-            conn.row_factory = dict_row
         try:
+            with self._lock:
+                if self._closed:
+                    raise DatabaseError("Connection pool is closed")
+                if type(conn) is _PublicationPostgreSQLConnection:
+                    conn._publication_pool = self
+                    conn._publication_retiring = False
+                    self._connections.append(conn)
+            if hasattr(conn, "row_factory"):
+                conn.row_factory = dict_row
             self._apply_scope_settings(conn)
         except BaseException:
             # The checkout may still carry the previous borrower's tenant GUCs.
@@ -247,10 +842,26 @@ class PostgreSQLConnectionPool(ConnectionPool):
             raise
         return conn
 
+    def _reserve_lifecycle(self, connection: Any, state: Any = None) -> None:
+        """Exclude attachment before retirement effects, without locking native I/O."""
+        with self._lock:
+            guard_publication_lifecycle(connection, state)
+            if type(connection) is _PublicationPostgreSQLConnection:
+                connection._publication_retiring = True
+
     def return_connection(self, connection: Any) -> None:
-        if self._closed or connection is None:
+        if connection is None:
+            return
+        self._reserve_lifecycle(connection)
+        with self._lock:
+            self._connections[:] = [conn for conn in self._connections if conn is not connection]
+        if self._closed:
             with suppress(*_POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS):
                 connection.close()
+            return
+        if type(connection) is _PublicationPostgreSQLConnection and not connection._publication_capable:
+            # Retained foreign cursors must never meet a later armed checkout.
+            self.discard_connection(connection)
             return
         # Queued psycopg reset tasks can be discarded at shutdown; finish the
         # return here so close_all() owns every checked-in connection.
@@ -296,6 +907,9 @@ class PostgreSQLConnectionPool(ConnectionPool):
 
         if connection is None:
             return
+        self._reserve_lifecycle(connection)
+        with self._lock:
+            self._connections[:] = [conn for conn in self._connections if conn is not connection]
         # psycopg_pool must receive every checkout back for bookkeeping.
         # A closed connection is recognized as broken and replaced.
         try:
@@ -313,16 +927,50 @@ class PostgreSQLConnectionPool(ConnectionPool):
         finally:
             self.return_connection(conn)
 
+    def _reserve_shutdown(self) -> None:
+        """Refuse active publication before changing any checkout or pool state."""
+        with self._lock:
+            for connection in self._connections:
+                guard_publication_lifecycle(connection)
+            for connection in self._connections:
+                connection._publication_retiring = True
+            self._closed = True
+            self._connections.clear()
+
     def close_all(self) -> None:
+        self._reserve_shutdown()
         self._close_pool()
 
     def get_stats(self) -> dict[str, Any]:
         return {"closed": self._closed, "backend": "postgresql"}
 
-    @property
-    def _closed(self) -> bool:
-        """Whether shutdown has claimed the one-shot native pool closer."""
-        return not self._close_pool.alive
+    def _attach_publication(self, admission) -> None:
+        """Attach the sole admission under the existing pool bookkeeping lock."""
+        with self._lock:
+            if self._closed:
+                raise DatabaseError("Connection pool is closed")
+            guard_publication_lifecycle(admission.connection, admission.state)
+            if (
+                admission.connection._publication_pool is not self
+                or admission.connection._publication_retiring
+                or admission.connection._ordinary_dispatches
+                or not admission.connection._publication_capable
+                or admission.connection.cursor_factory is not _PublicationPostgreSQLCursor
+                or admission.connection.autocommit
+                or admission.connection.in_transaction
+                or any(admission.connection._publication_callbacks.values())
+                or not admission.connection._publication_lexical_mode()
+                or admission.connection.closed
+                or getattr(admission.state, "retiring", False)
+            ):
+                raise PublicationControlError()
+            admission.pool = self
+            admission.untracked_checkout = not any(conn is admission.connection for conn in self._connections)
+            if admission.untracked_checkout:
+                # Direct leases participate in shutdown preflight until admission retires.
+                self._connections.append(admission.connection)
+            admission.state.publication_admission = admission
+            admission.connection._publication_control = admission
 
 
 class PostgreSQLBackend(DatabaseBackend):
@@ -804,7 +1452,10 @@ class PostgreSQLBackend(DatabaseBackend):
             raise DatabaseError("psycopg2 is not installed")
 
         dsn = self.config.postgres_connection_string()
-        conn = psycopg.connect(dsn, row_factory=dict_row)
+        conn = _PublicationPostgreSQLConnection.connect(dsn, row_factory=dict_row)
+        if type(conn) is _PublicationPostgreSQLConnection:
+            # Bind to the existing authority without starting pool workers for a direct checkout.
+            conn._publication_pool = self._pool
         try:
             self._apply_scope_settings(conn)
         except BaseException:
@@ -815,6 +1466,11 @@ class PostgreSQLBackend(DatabaseBackend):
 
     def disconnect(self, connection: Any) -> None:
         """Close a PostgreSQL connection."""
+        reserve = getattr(getattr(connection, "_publication_pool", None), "_reserve_lifecycle", None)
+        if PSYCOPG2_AVAILABLE and type(connection) is _PublicationPostgreSQLConnection and callable(reserve):
+            reserve(connection)
+        else:
+            guard_publication_lifecycle(connection)
         self._managed_tx_depths.pop(id(connection), None)
         if connection and not connection.closed:
             connection.close()
@@ -825,6 +1481,7 @@ class PostgreSQLBackend(DatabaseBackend):
         conn, pool = self._borrow_connection(connection)
 
         primary_failure: BaseException | None = None
+        guard_publication_lifecycle(conn)
 
         def _rollback() -> None:
             try:
@@ -1052,7 +1709,8 @@ class PostgreSQLBackend(DatabaseBackend):
         if constraint_failure:
             raise ConstraintViolationError("PostgreSQL query execution failed")
         if contention_failure:
-            raise TransientContentionError("PostgreSQL query execution failed")
+            error_type = LockWaitTimeoutError if _sqlstate == "55P03" else TransientContentionError
+            raise error_type("PostgreSQL query execution failed")
         raise DatabaseError("PostgreSQL query execution failed")
 
     def execute_many(

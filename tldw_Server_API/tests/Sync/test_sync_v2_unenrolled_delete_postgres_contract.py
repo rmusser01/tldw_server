@@ -14,9 +14,7 @@ transaction (§5.2, Q8). The tests skip when no PostgreSQL server is reachable.
 from __future__ import annotations
 
 from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
-from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -822,7 +820,7 @@ def test_postgres_object_tombstone_never_reaches_another_owners_row(
 
 @pytest.mark.parametrize("domain", OBJECT_DOMAINS)
 def test_postgres_object_tombstone_under_forced_row_level_security(
-    pg_database_config: DatabaseConfig,
+    pg_restricted_backend,
     domain: str,
 ) -> None:
     """The store methods behind the rule, run as a role that does not bypass row-level security.
@@ -831,28 +829,9 @@ def test_postgres_object_tombstone_under_forced_row_level_security(
     the same table is neither seen nor changed: the forced tenant policy and the
     owner filter agree. Before the rule, these methods did not exist.
     """
-    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    backend = pg_restricted_backend
     owner = CharactersRAGDB(db_path=":memory:", client_id=USER, backend=backend)
     other = CharactersRAGDB(db_path=":memory:", client_id="user-2", backend=backend)
-    role = backend.escape_identifier(f"sync_tombstone_rls_{uuid4().hex[:12]}")
-    role_created = False
-
-    @contextmanager
-    def restricted(database: CharactersRAGDB) -> Iterator[None]:
-        with chacha_operation(independent=True), database.transaction() as conn:
-            conn.execute(f"SET LOCAL ROLE {role}")
-            flags = dict(
-                conn.execute("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user").fetchone()
-            )
-            assert flags == {"rolsuper": False, "rolbypassrls": False}
-            table = "conversations" if domain == "chat.conversation" else "notes"
-            policy = dict(
-                conn.execute(
-                    "SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE relname = ?", (table,)
-                ).fetchone()
-            )
-            assert policy == {"relrowsecurity": True, "relforcerowsecurity": True}
-            yield
 
     def tombstone(object_id: str) -> str:
         if domain == "chat.conversation":
@@ -869,15 +848,18 @@ def test_postgres_object_tombstone_under_forced_row_level_security(
             other.add_conversation({"id": "theirs", "character_id": None, "title": "Theirs", "client_id": "user-2"})
         else:
             other.add_note(title="Theirs", content="not yours to delete", note_id="theirs")
-        with backend.transaction() as conn:
-            backend.execute(f"CREATE ROLE {role} NOLOGIN NOSUPERUSER NOBYPASSRLS", connection=conn)
-            backend.execute(f"GRANT USAGE ON SCHEMA public TO {role}", connection=conn)
-            backend.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {role}", connection=conn)
-            backend.execute(f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {role}", connection=conn)
-            backend.execute(f"GRANT {role} TO CURRENT_USER", connection=conn)
-        role_created = True
-
-        with restricted(owner):
+        with chacha_operation(independent=True), owner._keyword_publication() as conn:
+            flags = dict(
+                conn.execute("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user").fetchone()
+            )
+            assert flags == {"rolsuper": False, "rolbypassrls": False}
+            table = "conversations" if domain == "chat.conversation" else "notes"
+            policy = dict(
+                conn.execute(
+                    "SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE relname = ?", (table,)
+                ).fetchone()
+            )
+            assert policy == {"relrowsecurity": True, "relforcerowsecurity": True}
             assert _row(owner, domain, "theirs") is None  # the policy hides the other owner's row
             assert tombstone("mine") == "deleted"
             assert tombstone("theirs") == "absent"
@@ -886,12 +868,5 @@ def test_postgres_object_tombstone_under_forced_row_level_security(
         assert _object_is_deleted(owner, domain, "mine")
         assert not _object_is_deleted(other, domain, "theirs")
     finally:
-        try:
-            if role_created:
-                with backend.transaction() as conn:
-                    backend.execute(f"DROP OWNED BY {role}", connection=conn)
-                    backend.execute(f"DROP ROLE {role}", connection=conn)
-        finally:
-            for database in (owner, other):
-                database.close_connection()
-            backend.get_pool().close_all()
+        for database in (owner, other):
+            database.close_all_connections()

@@ -1366,6 +1366,7 @@ class TestTransactions:
             conn.rollback.side_effect = sqlite3.OperationalError(private_marker)
         db = MagicMock()
         db.get_connection.return_value = conn
+        db._connection_state.return_value.publication_admission = None
         messages = []
         sink = logger.add(messages.append, format="{message}")
         try:
@@ -1450,6 +1451,7 @@ class TestTransactions:
         conn = _RecordingConnection()
         db = CharactersRAGDB.__new__(CharactersRAGDB)
         db.get_connection = lambda: conn
+        db._connection_state = lambda: None
 
         with TransactionContextManager(db):
             pass

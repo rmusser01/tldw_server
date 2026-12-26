@@ -7,7 +7,7 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from itertools import islice
@@ -56,6 +56,7 @@ def _is_transient_chroma_segment_error(error: BaseException) -> bool:
 #
 # Local Imports:
 from tldw_Server_API.app.core.Chunking import Chunker, chunk_for_embedding  # Using V2 through compatibility layer
+from tldw_Server_API.app.core.DB_Management import media_vector_publication as publication
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
 from tldw_Server_API.app.core.Embeddings.chroma_storage import (
@@ -384,7 +385,7 @@ class ChromaDBManager:
             raise
 
         if not existing_only:
-            logger.info(f"ChromaDBManager for user '{self.user_id}' initialized. Path: {self.user_chroma_path}")
+            logger.info(f"ChromaDBManager for user '{self.user_id}' initialized.")
 
         chroma_client_settings_config = self.user_embedding_config.get("chroma_client_settings", {})
 
@@ -1469,6 +1470,37 @@ class ChromaDBManager:
                 exc_info=True)
             raise  # Re-raise for unhandled issues
 
+    @contextlib.contextmanager
+    def _unverified_write(
+        self, name: str, ids: list[str] | None = None, metadatas: list[dict[str, Any]] | None = None
+    ) -> Iterator[None]:
+        """Retire proof before a non-journalled mutation under the caller's storage lock."""
+        if name != publication.media_embedding_collection(self.user_id):
+            yield
+            return
+
+        from tldw_Server_API.app.core.RAG.rag_service.cache_invalidation import invalidate_rag_caches
+
+        affected = None
+        if ids is not None:
+            # An overwrite can change the media tag on a previously verified ID.
+            affected = {
+                int(match[1]) for key in ids if (match := re.fullmatch(r"media_([0-9]+)_chunk_[0-9]+", key))
+            }
+            for meta in metadatas or ():
+                mid = str(meta.get("media_id"))
+                if mid.isdecimal():
+                    affected.add(int(mid))
+        publication.invalidate_media_proofs(self, affected)
+        try:
+            yield
+        finally:
+            if affected:
+                for media_id in affected:
+                    invalidate_rag_caches(None, namespaces=[self.user_id], media_id=media_id)
+            else:
+                invalidate_rag_caches(None, namespaces=[self.user_id])
+
     def store_in_chroma(self, collection_name: Optional[str], texts: list[str],
                         embeddings: Union[np.ndarray, list[list[float]]],  # Type hint improved
                         ids: list[str], metadatas: list[dict[str, Any]],
@@ -1530,7 +1562,8 @@ class ChromaDBManager:
                         f"'{target_collection.name}' due to embedding dimension mismatch: {reason}"
                     )
                     collection_name_to_recreate = target_collection.name
-                    self.client.delete_collection(name=collection_name_to_recreate)
+                    with self._unverified_write(collection_name_to_recreate):
+                        self.client.delete_collection(name=collection_name_to_recreate)
                     target_collection = self.client.create_collection(
                         name=collection_name_to_recreate,
                         metadata=self._clean_metadata(recreate_metadata),
@@ -1565,18 +1598,20 @@ class ChromaDBManager:
                                 f"Existing: {existing_dim_from_sample}, New: {new_embedding_dim}."
                             )
 
-                # Batch upsert for potentially large number of embeddings
-                # ChromaDB's upsert handles batching internally, but if we had extremely large lists,
-                # we might do it with self._batched here. For now, single upsert is fine.
+                def upsert() -> None:
+                    guard = (
+                        self._unverified_write(target_collection.name, ids, cleaned_metadatas)
+                        if before_upsert is None else contextlib.nullcontext()
+                    )
+                    with guard:
+                        target_collection.upsert(
+                            documents=texts, embeddings=embeddings_list, ids=ids, metadatas=cleaned_metadatas
+                        )
+
                 if before_upsert is not None:
                     before_upsert(target_collection)
                     prepared = True
-                target_collection.upsert(
-                    documents=texts,
-                    embeddings=embeddings_list,
-                    ids=ids,
-                    metadatas=cleaned_metadatas
-                )
+                upsert()
                 logger.info(
                     f"User '{self.user_id}': Successfully upserted {len(embeddings_list)} items to '{target_collection.name}'.")
 
@@ -1591,12 +1626,7 @@ class ChromaDBManager:
                         time.sleep(retry_delay)
                         try:
                             target_collection = self.client.get_or_create_collection(name=target_collection.name)
-                            target_collection.upsert(
-                                documents=texts,
-                                embeddings=embeddings_list,
-                                ids=ids,
-                                metadatas=cleaned_metadatas
-                            )
+                            upsert()
                             logger.info(
                                 f"User '{self.user_id}': Successfully upserted {len(embeddings_list)} "
                                 f"items to '{target_collection.name}' after retry attempt {retry_attempt}.")
@@ -1763,7 +1793,7 @@ class ChromaDBManager:
     def reset_chroma_collection(self, collection_name: Optional[str] = None):
         """Resets (deletes and recreates) a ChromaDB collection."""
         name_to_reset = collection_name or self.get_user_default_collection_name()
-        with self._lock:
+        with self._lock, self._unverified_write(name_to_reset):
             try:
                 logger.info(f"User '{self.user_id}': Attempting to reset ChromaDB collection: '{name_to_reset}'.")
                 self.client.delete_collection(name=name_to_reset)
@@ -1801,21 +1831,29 @@ class ChromaDBManager:
             logger.warning(f"User '{self.user_id}': No IDs provided for deletion. Skipping.")
             return
 
-        target_collection = self.get_or_create_collection(collection_name)
+        name = collection_name or self.get_user_default_collection_name()
         with self._lock:
             try:
+                if name == publication.media_embedding_collection(self.user_id):
+                    try:
+                        target_collection = self.get_existing_collection_strict(name)
+                    except NotFoundError:
+                        return
+                else:
+                    target_collection = self.get_or_create_collection(name)
                 logger.info(
                     f"User '{self.user_id}': Deleting {len(ids)} item(s) from collection '{target_collection.name}'.")
-                target_collection.delete(ids=ids)
+                with self._unverified_write(name, ids):
+                    target_collection.delete(ids=ids)
             except chromadb.errors.ChromaError as ce:
                 logger.error(
                     f"User '{self.user_id}': ChromaDB error deleting IDs {ids} from collection "
-                    f"'{target_collection.name}': {ce}", exc_info=True)
+                    f"'{name}': {ce}", exc_info=True)
                 raise RuntimeError(f"ChromaDB operation failed: {ce}") from ce
             except _CHROMA_NONCRITICAL_EXCEPTIONS as e:
                 logger.error(
                     f"User '{self.user_id}': Unexpected error deleting IDs {ids} from collection "
-                    f"'{target_collection.name}': {e}", exc_info=True)
+                    f"'{name}': {e}", exc_info=True)
                 raise RuntimeError(f"Unexpected error during deletion: {e}") from e
 
     # --- Ingest-time utilities ---
@@ -2087,20 +2125,21 @@ class ChromaDBManager:
             self._lock.media_recovery_required = True
 
     def media_publication_database(self):
-        from tldw_Server_API.app.core.DB_Management.media_vector_publication import publication_database
-
         if isinstance(self.client, _InMemoryChromaClient):
-            return publication_database(self.user_chroma_path, self.client.media_publication_state())
+            return publication.publication_database(self.user_chroma_path, self.client.media_publication_state())
         if not isinstance(self._lock, StorageSession) or self.existing_only:
             raise ChromaStorageError("media_vector_publication_unsupported", retryable=False)
-        return publication_database(self._lock.path, None)
+        # Even a reset or collection drop must recover before touching proof.
+        self.client._sdk()
+        return publication.publication_database(self._lock.path, None)
 
-    def publish_media_vectors(self, media_id: int, generation: int, *, texts, embeddings, metadatas, model):
+    def publish_media_vectors(
+        self, media_id: int, generation: int, *, texts, embeddings, metadatas, model, provenance=None
+    ):
         """Replace this owner's generated chunks while preserving concurrent publications."""
-        from tldw_Server_API.app.core.DB_Management.media_vector_publication import replace_media_vectors
-
-        return replace_media_vectors(
-            self, media_id, generation, texts=texts, embeddings=embeddings, metadatas=metadatas, model=model
+        return publication.replace_media_vectors(
+            self, media_id, generation, texts=texts, embeddings=embeddings, metadatas=metadatas, model=model,
+            provenance=provenance,
         )
 
     @property
@@ -2115,6 +2154,26 @@ class ChromaDBManager:
         persistent client/collection calls also acquire it automatically.
         """
         return self._lock
+
+    @classmethod
+    @contextlib.contextmanager
+    def existing_media_writer(
+        cls, user_id: str, config: dict[str, Any]
+    ) -> Iterator[Optional["ChromaDBManager"]]:
+        """Keep absence stable through fencing, without creating an owner index."""
+        path = DatabasePaths.resolve_user_chroma_directory(user_id, base_dir_override=config["USER_DB_BASE_DIR"])
+        settings = config.get("chroma_client_settings", {})
+        # Only the coordination directory must exist before taking the storage lock.
+        path.parent.parent.mkdir(parents=True, exist_ok=True)
+        guard = contextlib.nullcontext() if _use_in_memory(settings) else _storage_session_for_path(path, settings)
+        with guard:
+            manager = cls.open_existing_for_update(user_id, config)
+            if manager is None:
+                yield None
+                return
+        # Existing writers take their own storage session per operation/page.
+        with manager:
+            yield manager
 
     @classmethod
     def open_existing_for_update(
@@ -2197,7 +2256,7 @@ class ChromaDBManager:
         """Deletes a specific collection by name."""
         if not collection_name:
             raise ValueError("collection_name must be provided for deletion.")
-        with self._lock:
+        with self._lock, self._unverified_write(collection_name):
             try:
                 self.client.delete_collection(name=collection_name)
                 logger.info(f"User '{self.user_id}': Successfully deleted collection '{collection_name}'.")

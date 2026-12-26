@@ -620,6 +620,10 @@ onnx_model_path = ./App_Function_Libraries/models/onnx_models/
 model_dir = ./App_Function_Libraries/models/embedding_models
 # Dev default — override via .env for deployment
 embedding_api_url = http://localhost:8080/v1/embeddings
+# Workspace vector indexing needs both for a local_api model it does not know: the vector width
+# and the largest input in tokens (default 512). Example: 1024 and 8192 for bge-m3.
+# embedding_dimension =
+# embedding_max_tokens =
 chunk_size = 400
 overlap = 200
 # Comma-separated media types that may legitimately produce zero embeddings

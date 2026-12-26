@@ -1013,7 +1013,9 @@ async def test_media_ingest_heavy_worker_uses_configured_queue(monkeypatch):
         *,
         queue=None,
         worker_id=None,
+        heavy=False,
     ):
+        called["heavy"] = heavy
         called["stop_event"] = stop_event
         called["queue"] = queue
         called["worker_id"] = worker_id
@@ -1026,8 +1028,82 @@ async def test_media_ingest_heavy_worker_uses_configured_queue(monkeypatch):
     )
 
     await worker.run_media_ingest_heavy_jobs_worker(None)
+    assert called["heavy"] is True
     assert called["queue"] == "media-heavy-q"
     assert called["worker_id"] == "media-ingest-worker-media-heavy-q"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["disabled", "heavy", "mismatch", "preflight", "registration"])
+async def test_vector_consumer_startup_is_isolated(monkeypatch, case):
+    """Invalid routes and unavailable vector infrastructure never stop ordinary ingest."""
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from tldw_Server_API.app.services import media_ingest_jobs_worker as worker
+
+    monkeypatch.setenv("WORKSPACE_VECTOR_INDEX_ENABLED", str(case != "disabled"))
+    monkeypatch.setenv("MEDIA_INGEST_JOBS_QUEUE", "default")
+    monkeypatch.setenv("JOBS_ALLOWED_QUEUES_MEDIA_INGEST", "default,workspace-vector-v1-default")
+    preflight = Mock(return_value="a" * 64)
+    if case == "preflight":
+        preflight.side_effect = RuntimeError("storage unavailable")
+    modules = "tldw_Server_API.app.core.Workspaces."
+    monkeypatch.setitem(sys.modules, modules + "vector_policy", SimpleNamespace(vector_deployment_id=preflight))
+    monkeypatch.setitem(sys.modules, modules + "vector_execution", SimpleNamespace(execute_vector_attempt=AsyncMock()))
+    manager = Mock()
+    manager.register_vector_worker.side_effect = RuntimeError("registration unavailable")
+    monkeypatch.setattr(worker, "_jobs_manager", lambda: manager)
+    ran = []
+    import asyncio
+
+    retrying = asyncio.Event()
+
+    async def wait(stop, seconds):
+        retrying.set()
+        await stop.wait()
+
+    monkeypatch.setattr(worker.workspace_vector_worker, "_wait", wait)
+
+    async def normal(self, **kwargs):
+        # Wait for startup to settle even on a saturated executor. Only an outage is retried.
+        if case in {"preflight", "registration"}:
+            await asyncio.wait_for(retrying.wait(), timeout=5)
+        for task in asyncio.all_tasks():
+            if case == "mismatch" and task.get_name() == "media-ingest-workspace-vector":
+                await asyncio.wait_for(asyncio.shield(task), timeout=5)
+        ran.append(True)
+
+    monkeypatch.setattr(worker.WorkerSDK, "run", normal)
+    if case == "heavy":
+        monkeypatch.setenv("MEDIA_INGEST_JOBS_HEAVY_QUEUE", "default")
+        monkeypatch.setenv("MEDIA_INGEST_HEAVY_JOBS_CONCURRENCY", "2")
+        await worker.run_media_ingest_heavy_jobs_worker()
+    else:
+        await worker.run_media_ingest_jobs_worker(queue="low" if case == "mismatch" else None)
+    assert len(ran) == (2 if case == "heavy" else 1)
+    assert preflight.call_count == int(case in {"preflight", "registration"})
+    assert manager.register_vector_worker.call_count == int(case == "registration")
+    assert retrying.is_set() == (case in {"preflight", "registration"})
+    manager.acquire_vector_job.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("guard", ["_handle_job", "_handle_job_in_scope"])
+async def test_generic_ingest_dispatch_rejects_reserved_route(monkeypatch, guard):
+    """Neither guard can treat a reserved delivery as ordinary workspace ingest."""
+    from tldw_Server_API.app.services import media_ingest_jobs_worker as worker
+
+    ingest = AsyncMock()
+    monkeypatch.setattr(worker, "_handle_workspace_source_job", ingest)
+    job = {
+        "id": 1, "owner_user_id": "1", "job_type": "workspace_source_ingest",
+        "queue": "workspace-vector-v1-default",
+    }
+    with pytest.raises(worker.MediaIngestJobError, match="unsupported"):
+        await getattr(worker, guard)(job, None, worker._ProgressState())
+    ingest.assert_not_awaited()
 
 
 @pytest.mark.asyncio

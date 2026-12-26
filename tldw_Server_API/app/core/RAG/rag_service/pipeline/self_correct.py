@@ -166,6 +166,7 @@ async def run_rewrite_loop(rcfg: RagRunConfig, state: "PipelineState") -> None:
                         retrieval_config = up.RetrievalConfig(
                             max_results=state.retrieval_top_k,
                             min_score=state.retrieval_min_score,
+                            **state.workspace_vector_options(),
                             use_fts=(state.retrieval_search_mode in ["fts", "hybrid"]),
                             use_vector=(state.retrieval_search_mode in ["vector", "hybrid"]),
                             include_metadata=True,
@@ -185,8 +186,10 @@ async def run_rewrite_loop(rcfg: RagRunConfig, state: "PipelineState") -> None:
                             source_failures=state.source_failures,
                             index_namespace=state.retrieval_index_namespace,
                             retrieval_plan=state.retrieval_plan_for(rewritten_query),
+                            **state.workspace_source_ids(),
                         )
 
+                        new_docs = state.filter_vector_selection(new_docs)
                         if new_docs:
                             # Re-grade the new documents
                             if rcfg.self_correct.enable_document_grading and up.DocumentGrader:
@@ -253,6 +256,9 @@ async def run_rewrite_loop(rcfg: RagRunConfig, state: "PipelineState") -> None:
                     ) as ret_err:
                         up.logger.warning(f"Retrieval with rewritten query failed: {ret_err}")
                         rewrite_attempts[-1]["error"] = str(ret_err)
+                    finally:
+                        state.result.documents = state.filter_vector_selection(state.result.documents)
+                        best_docs = state.filter_vector_selection(best_docs)
 
             # Update result with best documents found
             if best_docs:

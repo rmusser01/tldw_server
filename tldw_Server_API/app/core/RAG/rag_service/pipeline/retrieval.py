@@ -7,13 +7,15 @@ import sqlite3
 import time
 from dataclasses import replace
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Optional, cast
 
 from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
 
+from .query_prep import embed_hypothesis
 from .run_config import RagRunConfig
 
 if TYPE_CHECKING:
+    from ..database_retrievers import MediaDBRetriever
     from .run_state import PipelineState
 
 
@@ -113,6 +115,8 @@ async def prepare_retriever(rcfg: RagRunConfig, state: "PipelineState") -> None:
     state.config = up.RetrievalConfig(
         max_results=state.retrieval_top_k,
         min_score=state.retrieval_min_score,
+        workspace_vector_scope=state.vector_selection is not None,
+        vector_selection=state.vector_selection,
         require_existing_index=rcfg.runtime.evaluation_fixed_base or arm_query_vector is not None,
         query_vector=arm_query_vector,
         hybrid_alpha=state.hybrid_alpha,
@@ -248,7 +252,7 @@ async def prepare_retriever(rcfg: RagRunConfig, state: "PipelineState") -> None:
     if (rcfg.runtime.evaluation_fixed_base or arm_query_vector is not None) and state.source_failures:
         raise ValueError("A serving source could not be read for this fixed-index comparison")
     state.base_retrieval_executed = True
-    state.documents = list(retrieved_evidence.documents)
+    state.documents = state.filter_vector_selection(list(retrieved_evidence.documents))
 
 
 def _allows_lexical_fallback(state: "PipelineState") -> bool:
@@ -305,25 +309,53 @@ async def merge_hyde_and_variants(rcfg: RagRunConfig, state: "PipelineState") ->
     # Optionally run HyDE-enhanced media retrieval and merge
     if (
         state.enable_hyde
-        and state.hyde_vector
+        and (state.hyde_vector or state.hyde_query)
         and state.retrieval_search_mode == "hybrid"
         and up._scope_includes_data_source(state.resolved_data_sources, up.DataSource.MEDIA_DB)
     ):
         try:
             media_retr = state.retriever.retrievers.get(up.DataSource.MEDIA_DB)
             if media_retr and hasattr(media_retr, "retrieve_hybrid"):
-                hyde_docs = await media_retr.retrieve_hybrid(
-                    query=state.retrieval_query,
-                    alpha=state.hybrid_alpha,
-                    index_namespace=state.retrieval_index_namespace,
-                    query_vector=state.hyde_vector,
-                )
+                # The shared retriever has no request config, so only the request state knows its scope.
+                if (
+                    state.hyde_query
+                    and state.vector_selection is not None
+                    and cast("MediaDBRetriever", media_retr).searches_chroma()
+                ):
+                    hyde_docs = await state.retriever.retrieve(
+                        query=state.hyde_query,
+                        sources=[up.DataSource.MEDIA_DB],
+                        config=replace(state.config, use_fts=False),
+                        source_failures=state.source_failures,
+                        index_namespace=state.retrieval_index_namespace,
+                        allowed_media_ids=rcfg.scope.include_media_ids,
+                    )
+                    hyde_docs = state.filter_vector_selection(hyde_docs)
+                    state.result.metadata["hyde_applied"] = bool(hyde_docs)
+                else:
+                    scoped_kwargs: dict[str, Any] = {}
+                    if state.hyde_query:
+                        await embed_hypothesis(
+                            rcfg, state, state.hyde_query, state.result.metadata.get("hyde_embedding", {})
+                        )
+                        scoped_kwargs["allowed_media_ids"] = rcfg.scope.include_media_ids
+                        # Alpha 1 already disables fallback inside retrieve_hybrid.
+                        if state.hybrid_alpha < 1:
+                            scoped_kwargs["allow_fts_fallback"] = False
+                    hyde_docs = []
+                    if state.hyde_vector:
+                        hyde_docs = await media_retr.retrieve_hybrid(
+                            query=state.retrieval_query,
+                            alpha=state.hybrid_alpha,
+                            index_namespace=state.retrieval_index_namespace,
+                            query_vector=state.hyde_vector,
+                            **scoped_kwargs,
+                        )
+                state.documents = state.filter_vector_selection(state.documents)
                 by_id: dict[str, up.Document] = {d.id: d for d in state.documents}
                 for d in hyde_docs:
                     cur = by_id.get(d.id)
-                    if cur is None or float(getattr(d, "score", 0.0)) > float(
-                        getattr(cur, "score", 0.0)
-                    ):
+                    if state.prefer_variant(d, cur):
                         by_id[d.id] = d
                 state.documents = sorted(by_id.values(), key=lambda x: getattr(x, "score", 0.0), reverse=True)
                 state.result.metadata["hyde_merged_count"] = len(hyde_docs)
@@ -372,14 +404,14 @@ async def merge_hyde_and_variants(rcfg: RagRunConfig, state: "PipelineState") ->
                     state.result.errors.append(f"Query expansion retrieval failed: {eq}: {str(_eq_err)}")
                     continue
 
+            state.documents = state.filter_vector_selection(state.documents)
+            exp_docs = state.filter_vector_selection(exp_docs)
             if exp_docs:
                 by_id = {d.id: d for d in state.documents}
                 added = 0
                 for d in exp_docs:
                     cur = by_id.get(d.id)
-                    if cur is None or float(getattr(d, "score", 0.0)) > float(
-                        getattr(cur, "score", 0.0)
-                    ):
+                    if state.prefer_variant(d, cur):
                         if cur is None:
                             added += 1
                         by_id[d.id] = d
@@ -437,7 +469,8 @@ async def run_prf(rcfg: RagRunConfig, state: "PipelineState") -> None:
                         prf_query,
                         top_k_override=remaining_slots,
                     )
-                    prf_docs = prf_docs or []
+                    state.result.documents = state.filter_vector_selection(state.result.documents)
+                    prf_docs = state.filter_vector_selection(prf_docs or [])
                     existing_ids = {d.id for d in state.result.documents}
                     added = 0
                     for d in prf_docs:
@@ -540,7 +573,6 @@ async def run_decomposition(rcfg: RagRunConfig, state: "PipelineState") -> None:
             except (TypeError, ValueError):
                 doc_budget = None
 
-            base_ids = {d.id for d in state.result.documents}
             total_added = 0
 
             # Only run additional retrievals for secondary subqueries
@@ -614,12 +646,15 @@ async def run_decomposition(rcfg: RagRunConfig, state: "PipelineState") -> None:
                         ) as _sq_err:
                             state.result.errors.append(f"Decomposition subquery retrieval failed: {_sq_err}")
 
+                # A later sibling can revoke an earlier subquery's hits.
+                state.result.documents = state.filter_vector_selection(state.result.documents)
+                base_ids = {d.id for d in state.result.documents}
                 for sq in subqueries_to_run:
                     if time_budget is not None and (time.time() - decomp_start) >= time_budget:
                         break
                     if doc_budget is not None and total_added >= doc_budget:
                         break
-                    sq_docs = subquery_results.get(sq) or []
+                    sq_docs = state.filter_vector_selection(subquery_results.get(sq) or [])
                     added_ids: list[str] = []
                     for d in sq_docs:
                         if d.id not in base_ids:
@@ -765,7 +800,7 @@ async def run_retrieval(rcfg: RagRunConfig, state: "PipelineState") -> None:
                 # to silently return an empty set even when media is present.
                 await merge_hyde_and_variants(rcfg, state)
 
-                state.result.documents = state.documents
+                state.result.documents = state.filter_vector_selection(state.documents)
                 state.apply_workspace_filtering_to_result()
                 # Optional PRF second-pass retrieval to fill remaining slots
                 await run_prf(rcfg, state)

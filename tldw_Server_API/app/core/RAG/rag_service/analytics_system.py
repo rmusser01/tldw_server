@@ -757,7 +757,7 @@ class UserFeedbackStore:
             select_sql = select_sql.replace('%s', '?')
 
         try:
-            cursor = self.db.execute_query(select_sql, (conversation_id,))
+            cursor = self.db.execute_query(select_sql, (conversation_id,), read_only=True)
             return [self._feedback_record(row) for row in cursor.fetchall()]
         except (
             sqlite3.Error,
@@ -779,7 +779,7 @@ class UserFeedbackStore:
             select_sql = select_sql.replace('%s', '?')
 
         try:
-            cursor = self.db.execute_query(select_sql, (feedback_id,))
+            cursor = self.db.execute_query(select_sql, (feedback_id,), read_only=True)
             row = cursor.fetchone()
             return self._feedback_record(row) if row else None
         except (

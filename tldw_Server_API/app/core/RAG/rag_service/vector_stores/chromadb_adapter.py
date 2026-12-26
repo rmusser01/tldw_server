@@ -6,16 +6,29 @@ the existing ChromaDBManager functionality.
 """
 
 import asyncio
-from collections.abc import Sequence, Sized
+import re
+import sqlite3
+from collections.abc import Iterator, Sequence, Sized
+from contextlib import contextmanager, nullcontext
+from dataclasses import replace
 from typing import Any, Literal, Optional, TypedDict, cast
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management import media_vector_publication as publication
+from tldw_Server_API.app.core.DB_Management.chroma_storage_errors import ChromaStorageError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.media_vector_proof import (
+    VectorSearchChanged,
+    VectorSearchSnapshot,
+    VectorSearchUnavailable,
+    VectorSpace,
+    page_size,
+)
 from tldw_Server_API.app.core.Embeddings.chroma_results import embedding_rows, vector_page_items
 
 # Import existing ChromaDB implementation
-from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
+from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager, validate_user_id
 from tldw_Server_API.app.core.Metrics.traces import get_tracing_manager
 
 from .base import VectorSearchResult, VectorStoreAdapter, VectorStoreConfig
@@ -64,20 +77,30 @@ class ChromaDBAdapter(VectorStoreAdapter):
             raise ChromaDBNotInitializedError()
         return self.manager
 
+    def _embedding_config(self) -> dict[str, Any]:
+        """Resolve the same storage location for regular and existing-only writers."""
+        from tldw_Server_API.app.core.config import settings
+
+        config: dict[str, Any] = self.config.connection_params.get("embedding_config", {}).copy()
+        try:
+            config["USER_DB_BASE_DIR"] = str(DatabasePaths.get_user_db_base_dir())
+        except Exception:  # noqa: BLE001 - preserve adapter initialization fallback
+            config["USER_DB_BASE_DIR"] = settings.get("USER_DB_BASE_DIR")
+        return config
+
+    def _is_media_collection(self, name: str) -> bool:
+        """Only the owner's generated Media collection has publication proofs."""
+        owner = getattr(self.manager, "user_id", self.config.user_id) if self._initialized else self.config.user_id
+        canonical: str = publication.media_embedding_collection(str(owner).strip())
+        return name == canonical
+
     async def initialize(self) -> None:
         """Initialize ChromaDB connection."""
         try:
             # Always use a fresh manager bound to current settings (avoids cross-test leakage)
-            from tldw_Server_API.app.core.config import settings
-            user_id = self.config.user_id
-            embedding_config = self.config.connection_params.get("embedding_config", {}).copy()
-            try:
-                embedding_config["USER_DB_BASE_DIR"] = str(DatabasePaths.get_user_db_base_dir())
-            except Exception:  # noqa: BLE001 - preserve adapter initialization fallback
-                embedding_config["USER_DB_BASE_DIR"] = settings.get("USER_DB_BASE_DIR")
             self.manager = ChromaDBManager(
-                user_id=user_id,
-                user_embedding_config=embedding_config
+                user_id=self.config.user_id,
+                user_embedding_config=self._embedding_config(),
             )
 
             self._initialized = True
@@ -136,7 +159,11 @@ class ChromaDBAdapter(VectorStoreAdapter):
 
         try:
             manager = self._require_manager()
-            manager.client.delete_collection(name=collection_name)
+            canonical = self._is_media_collection(collection_name)
+            lock = manager.storage_access() if canonical else nullcontext()
+            guard = manager._unverified_write(collection_name) if canonical else nullcontext()
+            with lock, guard:
+                manager.client.delete_collection(name=collection_name)
             logger.info(f"Deleted collection '{collection_name}'")
         except Exception:
             logger.error("Failed to delete ChromaDB collection")
@@ -217,41 +244,87 @@ class ChromaDBAdapter(VectorStoreAdapter):
 
         try:
             manager = self._require_manager()
-            # Use get-only to avoid creating missing collections implicitly
-            collection = manager.client.get_collection(name=collection_name)
-            # Verify the vectors exist before attempting deletion
-            try:
-                data = collection.get(ids=ids, include=[])
-                existing_ids = set(data.get("ids") or []) if isinstance(data, dict) else set()
-                missing = [vid for vid in ids if vid not in existing_ids]
+            canonical = self._is_media_collection(collection_name)
+            with manager.storage_access() if canonical else nullcontext():
+                # Preserve not-found errors without invalidating proofs on a rejected request.
+                collection = manager.client.get_collection(name=collection_name)
+                pages = [ids]
+                if canonical and ids:
+                    size = page_size(collection)
+                    pages = [ids[start:start + size] for start in range(0, len(ids), size)]
+                missing: list[str] = []
+                for page in pages:
+                    data = collection.get(ids=page, include=[])
+                    existing_ids = set(data.get("ids") or []) if isinstance(data, dict) else set()
+                    missing.extend(vid for vid in page if vid not in existing_ids)
                 if missing:
                     _raise_missing_vectors(missing)
-            except Exception:
-                # Bubble up as not-found for endpoint to translate to 404/400
-                raise
-            collection.delete(ids=ids)
+                with manager._unverified_write(collection_name, ids) if canonical else nullcontext():
+                    for page in pages:
+                        collection.delete(ids=page)
             logger.info(f"Deleted {len(ids)} vectors from collection '{collection_name}'")
         except Exception:
             logger.error("Failed to delete ChromaDB vectors")
             raise
+
+    def _delete_media(self, media_id: int) -> None:
+        """Fence late publication even when the owner has no Chroma index yet."""
+        from tldw_Server_API.app.core.RAG.rag_service.cache_invalidation import invalidate_rag_caches
+
+        owner = validate_user_id(self.config.user_id)
+        try:
+            if self._initialized:
+                manager = self._require_manager()
+                owner = str(manager.user_id)
+                with manager.storage_access():
+                    publication.delete_media_generation(manager, media_id)
+                return
+
+            config = self._embedding_config()
+            with ChromaDBManager.existing_media_writer(owner, config) as writer:
+                if writer is None:
+                    publication.fence_absent_media(owner, config, media_id)
+                else:
+                    with writer.storage_access():
+                        publication.delete_media_generation(writer, media_id)
+        finally:
+            # Trash can refill the cache between its initial eviction and settlement.
+            invalidate_rag_caches(None, namespaces=[owner], media_id=media_id)
 
     async def delete_by_filter(self, collection_name: str, filter: dict[str, Any]) -> int:
         """Delete vectors by metadata filter (best-effort) in ChromaDB.
 
         Returns 0 when count is not available.
         """
-        if not self._initialized:
+        canonical = self._is_media_collection(collection_name)
+        media_id = filter.get("media_id") if canonical and len(filter) == 1 else None
+        exact = re.fullmatch(r"[1-9][0-9]*", media_id) if isinstance(media_id, str) else None
+        if not self._initialized and exact is None:
             await self.initialize()
         try:
+            if exact is not None:
+                await asyncio.to_thread(self._delete_media, int(exact.group()))
+                return 0
             manager = self._require_manager()
+            if canonical:
+                if not filter:
+                    return 0
+                with manager.storage_access():
+                    collection = manager.client.get_collection(name=collection_name)
+                    size = page_size(collection)
+                    with manager._unverified_write(collection_name):
+                        # Each deletion shifts the next matching page to offset zero.
+                        while ids := collection.get(where=filter, limit=size, offset=0, include=[])["ids"]:
+                            publication.delete_media_vector_ids(collection, ids)
+                            if collection.get(ids=ids, include=[])["ids"]:
+                                raise RuntimeError("Vector deletion incomplete")
+                return 0
             collection = manager.get_or_create_collection(collection_name)
             delete = getattr(collection, 'delete', None)
             if callable(delete):
                 delete(where=filter)
         except Exception:  # noqa: BLE001 - best-effort delete
             logger.error("Failed to delete ChromaDB vectors by filter")
-        else:
-            return 0
         return 0
 
     # Adapter-specific helper: list vectors with pagination
@@ -324,13 +397,129 @@ class ChromaDBAdapter(VectorStoreAdapter):
             data = {**data, "embeddings": rows}
         return {"items": vector_page_items(data), "total": total}
 
+    @contextmanager
+    def _search_session(self, allowed_ids: tuple[int, ...]) -> Iterator[tuple[Any, VectorSearchSnapshot]]:
+        """Resolve the native collection and its live receipts under one owner guard."""
+        if not allowed_ids or any(type(mid) is not int or mid <= 0 for mid in allowed_ids):
+            raise VectorSearchUnavailable("media_vector_selection_invalid")
+        ids = sorted(set(allowed_ids))
+        try:
+            owner = validate_user_id(self.config.user_id)
+            access = (
+                nullcontext(self._require_manager()) if self._initialized
+                else ChromaDBManager.existing_media_writer(owner, self._embedding_config())
+            )
+            with access as manager:
+                if manager is None or manager.user_id != owner or not manager.is_persistent:
+                    raise VectorSearchUnavailable("media_vector_store_unavailable")
+                with manager.storage_access():
+                    name = publication.media_embedding_collection(owner)
+                    collection = manager.get_existing_collection_strict(name)
+                    proofs = publication.read_session_proofs(manager, str(collection.id), ids)
+                    if collection.name != name or proofs.keys() != set(ids):
+                        raise VectorSearchUnavailable("media_vector_proof_unavailable")
+                    generations = tuple(proofs[mid] for mid in ids)
+                    spaces = {VectorSpace.from_proof(receipt) for receipt in generations}
+                    if len(spaces) != 1:
+                        raise VectorSearchUnavailable("media_vector_space_mixed")
+                    yield collection, VectorSearchSnapshot(owner, tuple(ids), generations, spaces.pop())
+        except VectorSearchUnavailable:
+            raise
+        except Exception:  # noqa: BLE001 - native errors may disclose private rows.
+            raise VectorSearchUnavailable("media_vector_search_unavailable") from None
+
+    def _still_published(self, pinned: VectorSearchSnapshot) -> bool:
+        """Compare a pin with the journal alone. The search itself rechecks the native collection."""
+        base = self._embedding_config()["USER_DB_BASE_DIR"]
+        try:
+            _, evidence, uncertain = publication.read_publication_state(
+                pinned.owner, list(pinned.allowed_ids), base=base
+            )
+        except (ChromaStorageError, sqlite3.Error):
+            # Opening the store waits for a busy writer and recovers an interrupted one, or says why it cannot.
+            return False
+        return not uncertain and evidence == {proof.media_id: proof for proof in pinned.generations}
+
+    async def vector_search_snapshot(
+        self, allowed_ids: tuple[int, ...], pinned: VectorSearchSnapshot | None = None
+    ) -> VectorSearchSnapshot:
+        """Release storage before the caller performs asynchronous query embedding.
+
+        A request's later passes offer their pin, which spares an unchanged selection a second
+        opening of the store and a second hash of its text.
+        """
+        def read() -> VectorSearchSnapshot:
+            try:
+                if (
+                    pinned is not None
+                    and (pinned.owner, pinned.allowed_ids) == (self.config.user_id, allowed_ids)
+                    and self._still_published(pinned)
+                ):
+                    snapshot = pinned
+                else:
+                    with self._search_session(allowed_ids) as (_, snapshot):
+                        pass
+                hashed = pinned.sources if pinned == snapshot else ()
+                sources = publication.proofs_match_sources(snapshot.owner, snapshot.generations, hashed)
+            except VectorSearchUnavailable:
+                raise
+            except Exception:  # noqa: BLE001 - database errors may disclose private rows.
+                raise VectorSearchUnavailable("media_vector_search_unavailable") from None
+            if not sources:
+                raise VectorSearchUnavailable("media_vector_source_changed")
+            return replace(snapshot, sources=sources)
+
+        return await asyncio.to_thread(read)
+
+    def _scoped_search(
+        self,
+        collection_name: str,
+        query_vector: list[float],
+        k: int,
+        caller_filter: Optional[dict[str, Any]],
+        include_metadata: bool,
+        snapshot: VectorSearchSnapshot,
+    ) -> list[VectorSearchResult]:
+        """Recheck every pass and rank only selected rows before releasing storage."""
+        with self._search_session(snapshot.allowed_ids) as (collection, current):
+            if collection_name != collection.name or snapshot.owner != current.owner:
+                raise VectorSearchUnavailable("media_vector_scope_invalid")
+            if snapshot != current:
+                raise VectorSearchChanged("media_vector_snapshot_changed")
+
+            counts = {str(p.media_id): p.chunks for p in current.generations}
+            scope = {"media_id": {"$in": list(counts)}}
+            rows = collection.query(
+                query_embeddings=[current.space.query_vector(query_vector)],
+                n_results=k,
+                where={"$and": [scope, caller_filter]} if caller_filter else scope,
+                include=["documents", "metadatas", "distances"],
+            )
+            results = []
+            for key, text, metadata, distance in zip(
+                rows["ids"][0], rows["documents"][0], rows["metadatas"][0], rows["distances"][0], strict=True,
+            ):
+                mid, index = metadata["media_id"], metadata["chunk_index"]
+                if (
+                    mid not in counts or type(index) is not int or not 0 <= index < counts[mid]
+                    or key != f"media_{mid}_chunk_{index}"
+                ):
+                    raise VectorSearchUnavailable("media_vector_result_invalid")
+                results.append(VectorSearchResult(
+                    id=key, content=text, metadata=metadata if include_metadata else {},
+                    score=1.0 - distance, distance=distance,
+                ))
+            return results
+
     async def search(
         self,
         collection_name: str,
         query_vector: list[float],
         k: int = 10,
         filter: Optional[dict[str, Any]] = None,
-        include_metadata: bool = True
+        include_metadata: bool = True,
+        *,
+        snapshot: VectorSearchSnapshot | None = None,
     ) -> list[VectorSearchResult]:
         """
         Search for similar vectors in ChromaDB collection.
@@ -341,10 +530,15 @@ class ChromaDBAdapter(VectorStoreAdapter):
             k: Number of results to return
             filter: Optional metadata filters
             include_metadata: Whether to include metadata in results
+            snapshot: Required generation binding for scoped Media queries
 
         Returns:
             List of search results ordered by similarity
         """
+        if snapshot is not None:
+            return await asyncio.to_thread(
+                self._scoped_search, collection_name, query_vector, k, filter, include_metadata, snapshot,
+            )
         if not self._initialized:
             await self.initialize()
 

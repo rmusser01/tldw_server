@@ -39,6 +39,7 @@ from tldw_Server_API.app.core.Sync.v2.notes_organization_coordinator import (
     NotesOrganizationCoordinator,
     NotesOrganizationDomainsIncompleteError,
     NotesOrganizationNotReadyError,
+    NotesOrganizationPreflightError,
     NotesOrganizationVersionConflictError,
 )
 from tldw_Server_API.app.core.Sync.v2.server_origin import capture_server_origin_mutation
@@ -59,7 +60,7 @@ def _patch_active_service(monkeypatch: pytest.MonkeyPatch, service) -> None:
     monkeypatch.setattr(
         server_origin,
         "get_active_server_origin_sync_service_for_user",
-        lambda _user_id: service,
+        lambda _user_id, **_: service,
     )
 
 
@@ -442,7 +443,352 @@ def test_auto_tag_background_worker_uses_active_sync_authority(tmp_path, monkeyp
     )
 
     assert result.updated is True
-    assert "notes.keyword_link" in _domains(sync_store)
+    dataset = sync_store.list_datasets_for_user("user-1")[0]
+    links = sync_store.list_envelopes_after(dataset.dataset_id, 0, domains=["notes.keyword_link"], limit=100)
+    assert links and all(link.apply_status == "applied" for link in links)
+    assert {link.payload["subject_id"] for link in links} == {conversation_id}
+    assert {link.payload["keyword_sync_id"] for link in links} == {
+        row["sync_id"] for row in db.get_keywords_for_conversation(conversation_id)
+    }
+
+
+@pytest.fixture(params=["sqlite", "postgres"])
+def tag_stack(request, tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+    from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
+    from tldw_Server_API.app.core.Sync.v2.store import SyncV2Store
+    from tldw_Server_API.tests.Sync.notes_organization_test_support import ready_notes_service
+
+    if request.param == "postgres":
+        config = request.getfixturevalue("pg_database_config")
+        product, sync = (DatabaseBackendFactory.create_backend(config) for _ in range(2))
+        request.addfinalizer(product.get_pool().close_all)
+        request.addfinalizer(sync.get_pool().close_all)
+        db = CharactersRAGDB(":memory:", client_id="user-1", backend=product)
+        store = SyncV2Store(SyncDatabase(backend=sync))
+        service = ready_notes_service(db, store, "user-1")
+    else:
+        db, store, service = build_ready_notes_sync_stack(tmp_path)
+    request.addfinalizer(db.close_all_connections)
+    from tldw_Server_API.app.core.Sync.v2 import factory
+
+    monkeypatch.setattr(factory, "existing_sync_v2_service_for_user", lambda _: service)
+    service.workspace_access_checker = lambda owner, wid, permission: (
+        owner == "user-1" and wid in {"billing", "other"} and permission == "sync"
+    )
+    for wid in ("billing", "other"):
+        db.workspace_store.upsert_workspace(wid, wid)
+    cid = db.add_conversation({"title": "Billing", "scope_type": "workspace", "workspace_id": "billing"})
+    db.add_message({"conversation_id": cid, "sender": "user", "content": "invoice payment"})
+    return db, store, service, cid
+
+
+def test_workspace_auto_tag_canonical_capture(tag_stack, monkeypatch):
+    from tldw_Server_API.app.core.Sync.v2.workspace_tag_capture import enroll_workspace_tags
+
+    db, store, service, cid = tag_stack
+    personal = store.list_datasets_for_user("user-1")[0]
+    other = enroll_workspace_tags(service, user_id="user-1", workspace_id="other")
+    dataset = enroll_workspace_tags(service, user_id="user-1", workspace_id="billing")
+    assert dataset.workspace_id == "billing" and dataset.scope_type == "workspace"
+
+    def tag():
+        return auto_tag_conversation(db, cid, owner_user_id="user-1", force=True, trigger_clustering=False)
+
+    def history():
+        return store.list_envelopes_after(dataset.dataset_id, 0, limit=100)
+
+    assert tag().updated
+    first = history()
+    assert first[0].domain == "chat.conversation" and first[0].object_id == cid
+    assert first[0].mutation_group_id
+    assert {e.mutation_group_id for e in first} == {first[0].mutation_group_id}
+    assert [e.mutation_step for e in first] == list(range(len(first)))
+    ids = {row["sync_id"] for row in db.get_keywords_for_conversation(cid)}
+    assert len(ids) == 2
+    assert {e.object_id for e in first if e.domain == "notes.keyword"} == ids
+    links = [e for e in first if e.domain == "notes.keyword_link"]
+    assert {e.payload["keyword_sync_id"] for e in links} == ids
+    assert all(e.payload["subject_id"] == cid for e in links)
+    assert tag().updated and history() == first
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.conversation_enrichment._extract_keywords", lambda *_: [])
+    assert tag().updated
+    assert {e.object_id for e in history() if e.operation == "tombstone"} == {e.object_id for e in links}
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.conversation_enrichment._extract_keywords", lambda *_: ["invoice"])
+    assert tag().updated
+    assert history()[-1].object_revision == 3
+    assert history()[-1].routing_metadata["restore_intent"] is True
+    assert all(e.apply_status == "applied" for e in history())
+    for untouched in (personal, other):
+        assert not store.list_envelopes_after(untouched.dataset_id, 0, limit=100)
+
+
+def test_workspace_auto_tag_capture_refusal(tag_stack, monkeypatch):
+    from tldw_Server_API.app.core.Sync.v2.workspace_tag_capture import enroll_workspace_tags
+
+    db, store, service, cid = tag_stack
+    dataset = enroll_workspace_tags(service, user_id="user-1", workspace_id="billing")
+    before = db.get_conversation_by_id(cid)
+    def reject_link(self, envelopes):
+        assert any(e.domain == "notes.keyword_link" for e in envelopes)
+        raise SyncStoreError("rejected link")
+
+    monkeypatch.setattr(type(store), "insert_envelopes_atomic", reject_link)
+    for allowed, reason in [(True, "batch_append_failed"), (False, "not accessible")]:
+        if not allowed:
+            service.workspace_access_checker = lambda *_: False
+        with pytest.raises(SyncStoreError, match=reason):
+            auto_tag_conversation(db, cid, owner_user_id="user-1", force=True, trigger_clustering=False)
+        assert db.get_conversation_by_id(cid) == before
+        assert not db.get_keywords_for_conversation(cid)
+        assert not store.list_envelopes_after(dataset.dataset_id, 0, limit=100)
+
+
+def test_workspace_auto_tag_resumes_after_projection_failure(tag_stack, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.chacha.organization_sync_store import NotesOrganizationSyncStore
+    from tldw_Server_API.app.core.Sync.v2.workspace_tag_capture import enroll_workspace_tags
+
+    db, store, service, cid = tag_stack
+    dataset = enroll_workspace_tags(service, user_id="user-1", workspace_id="billing")
+    before = db.get_conversation_by_id(cid)
+
+    def fail(*args, **kwargs):
+        raise ValueError("injected link failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(NotesOrganizationSyncStore, "apply_relationship", fail)
+        with pytest.raises(SyncStoreError, match="materialization_failed"):
+            auto_tag_conversation(db, cid, owner_user_id="user-1", force=True, trigger_clustering=False)
+    assert db.get_conversation_by_id(cid) == before
+    first = store.list_envelopes_after(dataset.dataset_id, 0, limit=100)
+    assert first[0].apply_status == "applied"
+    assert any(e.apply_status == "failed" for e in first)
+    assert auto_tag_conversation(db, cid, owner_user_id="user-1", force=True, trigger_clustering=False).updated
+    after = store.list_envelopes_after(dataset.dataset_id, 0, limit=100)
+    assert [e.server_cursor for e in after] == [e.server_cursor for e in first]
+    assert all(e.apply_status == "applied" for e in after)
+
+
+def test_workspace_auto_tag_never_projects_to_replaced_chat(tag_stack, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.chacha.organization_sync_store import NotesOrganizationSyncStore
+    from tldw_Server_API.app.core.Sync.v2.workspace_tag_capture import enroll_workspace_tags
+
+    db, _, service, cid = tag_stack
+    enroll_workspace_tags(service, user_id="user-1", workspace_id="billing")
+    original = NotesOrganizationSyncStore.apply_relationship
+
+    def replace_chat(self, **kwargs):
+        assert db.hard_delete_conversation(cid)
+        assert db.add_conversation({
+            "id": cid, "title": "Replacement", "scope_type": "workspace", "workspace_id": "billing",
+        }) == cid
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(NotesOrganizationSyncStore, "apply_relationship", replace_chat)
+    with pytest.raises(SyncStoreError, match="materialization_failed"):
+        auto_tag_conversation(db, cid, owner_user_id="user-1", force=True, trigger_clustering=False)
+    assert not db.get_keywords_for_conversation(cid)
+    assert db.get_conversation_by_id(cid)["title"] == "Replacement"
+
+
+def test_workspace_auto_tag_adopts_existing_keyword_and_retires_local_link(tag_stack, monkeypatch):
+    from tldw_Server_API.app.core.Sync.v2.workspace_tag_capture import enroll_workspace_tags
+
+    db, store, service, cid = tag_stack
+    old = db.add_keyword("outdated")
+    assert db.link_conversation_to_keyword(cid, old)
+    old_id = db.get_keyword_by_text("outdated")["sync_id"]
+    db.add_keyword("Invoice")
+    keep_id = db.get_keyword_by_text("Invoice")["sync_id"]
+    dataset = enroll_workspace_tags(service, user_id="user-1", workspace_id="billing")
+    original = store.list_datasets_for_user
+    monkeypatch.setattr(store, "list_datasets_for_user", lambda user: [
+        d for d in original(user) if d.scope_type != "personal"
+    ])
+    result = auto_tag_conversation(db, cid, owner_user_id="user-1", force=True, trigger_clustering=False)
+    assert result.updated
+    ids = {row["sync_id"] for row in db.get_keywords_for_conversation(cid)}
+    assert keep_id in ids and old_id not in ids
+    history = store.list_envelopes_after(dataset.dataset_id, 0, limit=100)
+    assert all(e.apply_status == "applied" for e in history)
+    assert {e.payload["keyword_sync_id"] for e in history if e.operation == "tombstone"} == {old_id}
+
+
+def test_workspace_tag_review_personal_bootstrap(tag_stack, tmp_path):
+    from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
+    from tldw_Server_API.app.core.Sync.v2.store import SyncV2Store
+    from tldw_Server_API.app.core.Sync.v2.workspace_tag_capture import enroll_workspace_tags
+    from tldw_Server_API.tests.Sync.notes_organization_test_support import ready_notes_service
+
+    db, _, service, cid = tag_stack
+    enroll_workspace_tags(service, user_id="user-1", workspace_id="billing")
+    assert auto_tag_conversation(db, cid, owner_user_id="user-1", force=True, trigger_clustering=False).updated
+    personal = SyncV2Store(SyncDatabase(sqlite_path=tmp_path / "fresh-personal.sqlite"))
+    ready_notes_service(db, personal, "user-1")
+    dataset = personal.list_datasets_for_user("user-1")[0]
+    assert dataset.metadata["notes_organization_v1"]["state"] == "ready"
+    assert not personal.list_envelopes_after(dataset.dataset_id, 0, domains=["notes.keyword_link"], limit=100)
+
+
+@pytest.mark.parametrize("change", ["rename", "delete"])
+def test_workspace_tag_review_adoption_cannot_clobber_native_keyword(tag_stack, monkeypatch, change):
+    from tldw_Server_API.app.core.Sync.v2.workspace_tag_capture import enroll_workspace_tags
+
+    db, store, service, cid = tag_stack
+    enroll_workspace_tags(service, user_id="user-1", workspace_id="billing")
+    kid = db.add_keyword("invoice")
+    version = db.get_keyword_by_id(kid)["version"]
+    append = store.insert_envelopes_atomic
+
+    def race(*args, **kwargs):
+        accepted = append(*args, **kwargs)
+        if change == "delete":
+            assert db.soft_delete_keyword(kid, version)
+        else:
+            db.rename_keyword(kid, "renamed", version)
+        return accepted
+
+    monkeypatch.setattr(store, "insert_envelopes_atomic", race)
+    for _ in range(2):
+        with pytest.raises(SyncStoreError, match="materialization_failed"):
+            auto_tag_conversation(db, cid, owner_user_id="user-1", force=True, trigger_clustering=False)
+        assert not db.get_keyword_by_text("invoice")
+        if change == "rename":
+            assert db.get_keyword_by_text("renamed")["id"] == kid
+        assert not db.get_conversation_by_id(cid)["topic_last_tagged_message_id"]
+
+
+@pytest.mark.parametrize("existing", [True, False])
+def test_workspace_tag_legacy_keyword_witness(tag_stack, monkeypatch, existing):
+    from tldw_Server_API.app.core.Sync.v2 import workspace_tag_capture
+
+    db, _, service, cid = tag_stack
+    workspace_tag_capture.enroll_workspace_tags(service, user_id="user-1", workspace_id="billing")
+    if existing:
+        db.add_keyword("invoice")
+        db.add_keyword("payment")
+    plan = workspace_tag_capture._plan
+
+    def legacy_plan(*args):
+        steps, desired = plan(*args)
+        return [
+            replace(step, routing_metadata={}) if step.domain == "notes.keyword" else step
+            for step in steps
+        ], desired
+
+    monkeypatch.setattr(workspace_tag_capture, "_plan", legacy_plan)
+    if existing:
+        assert auto_tag_conversation(db, cid, owner_user_id="user-1", force=True, trigger_clustering=False).updated
+    else:
+        with pytest.raises(SyncStoreError, match="materialization_failed"):
+            auto_tag_conversation(db, cid, owner_user_id="user-1", force=True, trigger_clustering=False)
+        assert not db.get_keyword_by_text("invoice")
+        assert not db.get_conversation_by_id(cid)["topic_last_tagged_message_id"]
+
+
+def test_workspace_tag_review_sqlite_second_device(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+    from tldw_Server_API.app.core.Sync.v2.workspace_tag_capture import enroll_workspace_tags
+
+    db, _, service = build_ready_notes_sync_stack(tmp_path)
+    _patch_active_service(monkeypatch, service)
+    service.workspace_access_checker = lambda *_: True
+    db.workspace_store.upsert_workspace("billing", "Billing")
+    enroll_workspace_tags(service, user_id="user-1", workspace_id="billing")
+    writer = CharactersRAGDB(db.db_path_str, client_id="device-b", owner_user_id="user-1")
+    try:
+        cid = writer.add_conversation({"title": "Billing", "scope_type": "workspace", "workspace_id": "billing"})
+        writer.add_message({"conversation_id": cid, "sender": "user", "content": "invoice payment"})
+        writer.add_keyword("invoice")
+        assert auto_tag_conversation(db, cid, owner_user_id="user-1", force=True, trigger_clustering=False).updated
+        assert len(writer.get_keywords_for_conversation(cid)) == 2
+        monkeypatch.setattr("tldw_Server_API.app.core.Chat.conversation_enrichment._extract_keywords", lambda *_: [])
+        assert auto_tag_conversation(db, cid, owner_user_id="user-1", force=True, trigger_clustering=False).updated
+        assert not writer.get_keywords_for_conversation(cid)
+    finally:
+        writer.close_all_connections()
+        db.close_all_connections()
+
+
+def test_workspace_auto_tag_profile_is_server_only(tag_stack):
+    from tldw_Server_API.app.core.Sync.v2.workspace_tag_capture import enroll_workspace_tags
+
+    _, _, service, _ = tag_stack
+    dataset = enroll_workspace_tags(service, user_id="user-1", workspace_id="billing")
+    assert enroll_workspace_tags(service, user_id="user-1", workspace_id="billing") == dataset
+    with pytest.raises(SyncStoreError, match="reserved"):
+        service.enroll_dataset(user_id="user-1", scope_type="workspace", workspace_id="billing",
+                               metadata=dataset.metadata)
+    with pytest.raises(SyncStoreError, match="immutable"):
+        service.enroll_dataset(user_id="user-1", dataset_id=dataset.dataset_id)
+    with pytest.raises(SyncStoreError, match="server_only"):
+        service.push(user_id="user-1", dataset_id=dataset.dataset_id, device_id="frontend-device", envelopes=[])
+    from tldw_Server_API.app.core.Sync.v2.server_origin_batch import (
+        ServerOriginMutationStep,
+        capture_server_origin_mutation_batch,
+    )
+
+    with pytest.raises(SyncStoreError, match="workspace_tag_plan_invalid"):
+        capture_server_origin_mutation_batch(
+            service=service, user_id="user-1", workspace_tag_dataset_id=dataset.dataset_id,
+            steps=[ServerOriginMutationStep("chat.conversation", "upsert", "foreign", {"workspace_id": "other"})],
+            source="workspace-auto-tag", idempotency_key="foreign",
+        )
+    assert not service.store.list_envelopes_after(dataset.dataset_id, 0, limit=100)
+    service.workspace_access_checker = lambda *_: True
+    with pytest.raises(SyncStoreError, match="not accessible"):
+        service._require_dataset_access(user_id="other-user", dataset_id=dataset.dataset_id)
+
+
+def test_workspace_auto_tag_cannot_capture_links_into_ready_personal_sync(tmp_path, monkeypatch) -> None:
+    db, sync_store, service = build_ready_notes_sync_stack(tmp_path)
+    _patch_active_service(monkeypatch, service)
+    db.workspace_store.upsert_workspace("billing", "Billing")
+    conversation_id = db.add_conversation(
+        {"title": "Billing", "scope_type": "workspace", "workspace_id": "billing"}
+    )
+    assert conversation_id is not None
+    for content in ("invoice payment", "invoice charge", "payment receipt"):
+        db.add_message({"conversation_id": conversation_id, "sender": "user", "content": content})
+
+    with pytest.raises(NotesOrganizationPreflightError) as caught:
+        auto_tag_conversation(db, conversation_id, owner_user_id="user-1", trigger_clustering=False)
+
+    assert str(caught.value.__cause__) == "workspace_tag_capture_not_ready"
+    assert not db.get_conversation_by_id(conversation_id)["topic_last_tagged_message_id"]
+    dataset = sync_store.list_datasets_for_user("user-1")[0]
+    assert sync_store.list_envelopes_after(dataset.dataset_id, 0, limit=100) == []
+    assert db.get_keywords_for_conversation(conversation_id) == []
+    assert db.get_conversation_by_id(conversation_id)["workspace_id"] == "billing"
+
+
+@pytest.mark.parametrize("state", ["partial", "initializing", "failed"])
+@pytest.mark.parametrize("branch", ["insufficient", "no_messages", "manual"])
+def test_workspace_auto_tag_skip_and_manual_do_not_require_sync_readiness(tmp_path, monkeypatch, state, branch):
+    db, sync_store, service = build_ready_notes_sync_stack(tmp_path)
+    _patch_active_service(monkeypatch, service)
+    db.workspace_store.upsert_workspace("sync-workspace", "Workspace")
+    conversation_id = db.add_conversation({"title": "Billing", "scope_type": "workspace", "workspace_id": "sync-workspace"})
+    if branch == "manual":
+        for content in ("invoice", "payment", "receipt"):
+            db.add_message({"conversation_id": conversation_id, "sender": "user", "content": content})
+        conversation = db.get_conversation_by_id(conversation_id)
+        assert db.update_conversation(conversation_id, {"topic_label": "Manual", "topic_label_source": "manual"}, conversation["version"])
+    before = db.get_conversation_by_id(conversation_id)
+    _make_notes_sync_not_ready(service, monkeypatch, state)
+    result = auto_tag_conversation(db, conversation_id, owner_user_id="user-1", force=branch == "no_messages", trigger_clustering=False)
+    assert result.updated is False
+    assert result.reason == {"insufficient": "insufficient_new_messages", "no_messages": "no_messages", "manual": "manual_override"}[branch]
+    after = db.get_conversation_by_id(conversation_id)
+    if branch == "manual":
+        assert after["topic_label"] == "Manual"
+        assert after["topic_last_tagged_message_id"]
+        assert after["version"] == before["version"] + 1
+    else:
+        assert after == before
+    assert db.get_keywords_for_conversation(conversation_id) == []
+    assert _domains(sync_store) == []
 
 
 def test_openwebui_folder_import_uses_active_sync_authority(tmp_path, monkeypatch) -> None:
@@ -661,15 +1007,16 @@ def test_active_coordinator_requires_explicit_owner(tmp_path) -> None:
         )
 
 
-def test_active_service_lookup_propagates_store_failure(monkeypatch) -> None:
+def test_active_service_lookup_propagates_store_failure(tmp_path, monkeypatch) -> None:
     from tldw_Server_API.app.core.Sync.v2 import factory
 
-    failing_service = SyncV2Service(
-        adapters=factory.default_sync_v2_registry(),
-        store=SimpleNamespace(
-            list_datasets_for_user=lambda _user_id: (_ for _ in ()).throw(SyncStoreError("lookup failed"))
-        )
-    )
+    _, store, failing_service = build_ready_notes_sync_stack(tmp_path)
+
+    def fail_lookup(_user_id):
+        raise SyncStoreError("lookup failed")
+
+    monkeypatch.setattr(store, "list_datasets_for_user", fail_lookup)
+
     monkeypatch.setattr(factory, "existing_sync_v2_service_for_user", lambda _user_id: failing_service)
 
     with pytest.raises(SyncStoreError, match="lookup failed"):
@@ -678,20 +1025,15 @@ def test_active_service_lookup_propagates_store_failure(monkeypatch) -> None:
 
 @pytest.mark.parametrize("storage_exists", [False, True])
 def test_active_service_lookup_returns_none_only_for_authoritative_inactive_state(
+    tmp_path,
     monkeypatch,
     storage_exists,
 ) -> None:
     from tldw_Server_API.app.core.Sync.v2 import factory
 
-    monkeypatch.setattr(
-        factory,
-        "existing_sync_v2_service_for_user",
-        lambda _user_id: SyncV2Service(
-            adapters=factory.default_sync_v2_registry(),
-            store=SimpleNamespace(list_datasets_for_user=lambda _owner: []),
-        )
-        if storage_exists else None,
-    )
+    _, store, service = build_ready_notes_sync_stack(tmp_path)
+    monkeypatch.setattr(store, "list_datasets_for_user", lambda _owner: [])
+    monkeypatch.setattr(factory, "existing_sync_v2_service_for_user", lambda _user_id: service if storage_exists else None)
 
     assert server_origin.get_active_server_origin_sync_service_for_user("user-1") is None
 
@@ -1346,7 +1688,7 @@ def test_conversation_keyword_retry_after_store_commit_failure(tmp_path, monkeyp
         ):
             pass
 
-    target, attr = (store.db, "materialization_transaction") if failed_store == "journal" else (db, "transaction")
+    target, attr = (store.db, "materialization_transaction") if failed_store == "journal" else (db, "_keyword_publication")
     with _failed_store_commit(monkeypatch, target, attr):
         with pytest.raises(RuntimeError, match="injected store commit failure"):
             edit()
@@ -1473,7 +1815,7 @@ def test_auto_tag_recovers_an_interrupted_product_commit(tmp_path, monkeypatch, 
     cid = _conversation(db, service)
     for _ in range(3):
         last = db.add_message({"conversation_id": cid, "sender": "user", "content": "billing invoices"})
-    with _failed_store_commit(monkeypatch, db, "transaction"):
+    with _failed_store_commit(monkeypatch, db, "_keyword_publication"):
         with pytest.raises(RuntimeError, match="injected store commit failure"):
             auto_tag_conversation(db, cid, owner_user_id="user-1", trigger_clustering=False)
     assert db.get_conversation_by_id(cid)["topic_last_tagged_message_id"] is None
@@ -1537,7 +1879,7 @@ def test_recover_conversation_update_contains_nested_conflict_and_failure(tmp_pa
     version = db.get_conversation_by_id(cid)["version"]
     dataset = store.list_datasets_for_user("user-1")[0]
 
-    with _failed_store_commit(monkeypatch, db, "transaction"):
+    with _failed_store_commit(monkeypatch, db, "_keyword_publication"):
         with pytest.raises(RuntimeError, match="injected store commit failure"):
             with conversation_keyword_update(
                 db,

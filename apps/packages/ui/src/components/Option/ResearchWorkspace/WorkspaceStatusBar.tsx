@@ -7,6 +7,7 @@ import { useConnectionStore } from "@/store/connection"
 import { useWorkspaceStore } from "@/store/workspace"
 import { deriveConnectionUxState, type ConnectionUxState } from "@/types/connection"
 import { WORKSPACE_STORAGE_KEY } from "@/store/workspace-events"
+import type { WorkspaceVectorSummary } from "@/types/workspace"
 
 type ConnectionTone = {
   label: string
@@ -23,6 +24,7 @@ type WorkspaceContextStatus = {
 }
 
 interface WorkspaceStatusBarProps {
+  vectorSearch?: WorkspaceVectorSummary
   /** Approximate persisted workspace payload bytes in local storage */
   storageUsedBytes?: number
   /** Estimated available local storage budget for workspace payload data */
@@ -105,6 +107,7 @@ const deriveConnectionTone = (
 }
 
 export const WorkspaceStatusBar: React.FC<WorkspaceStatusBarProps> = ({
+  vectorSearch,
   storageUsedBytes,
   storageQuotaBytes,
   activeOperations = [],
@@ -288,6 +291,29 @@ export const WorkspaceStatusBar: React.FC<WorkspaceStatusBarProps> = ({
 
       {/* Active operations */}
       <div className={`flex min-w-0 items-center ${compact ? "gap-2" : "gap-3"}`}>
+        {vectorSearch && (
+          <span role="status" aria-atomic="true" className="truncate">
+            {t("playground:statusBar.vectorSearch", "Vector search for selected sources")}:{" "}
+            <span aria-hidden="true">{vectorSearch.verified}/{vectorSearch.selected}</span>{" "}
+            <span className="sr-only">
+              {t("playground:sources.vectorSelectedCounts", {
+                defaultValue: "{{verified}} of {{selected}} verified",
+                verified: vectorSearch.verified,
+                selected: vectorSearch.selected
+              })}
+            </span>{" "}
+            {vectorSearch.selected === 0
+              ? t("playground:statusBar.emptySelection", "No sources selected")
+              : t(`playground:sources.vector.${vectorSearch.availability}`, {
+                  not_configured: "Not configured",
+                  unsupported: "Unsupported",
+                  needs_indexing: "Not indexed",
+                  ready: "Ready",
+                  unknown: "Unknown",
+                  repair_required: "Repair required"
+                }[vectorSearch.availability])}
+          </span>
+        )}
         {statusMessages.length > 0 && (
           <div
             data-testid="workspace-statusbar-notice"

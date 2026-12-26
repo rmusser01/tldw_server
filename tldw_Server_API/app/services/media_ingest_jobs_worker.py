@@ -23,6 +23,7 @@ from tldw_Server_API.app.api.v1.API_Deps.media_processing_deps import (
     media_analysis_requested,
 )
 from tldw_Server_API.app.api.v1.schemas.media_request_models import AddMediaForm
+from tldw_Server_API.app.core import workspace_vector_contract as vector
 from tldw_Server_API.app.core.Chunking.templates import TemplateClassifier
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
@@ -58,6 +59,7 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.staged_upload import (
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerLeaseLost, WorkerSDK
 from tldw_Server_API.app.core.Jobs.worker_utils import coerce_int as _coerce_int
+from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.app.core.Usage.llm_call_context import (
     FRESH_ROOT,
     bind_provider_credentials,
@@ -66,9 +68,10 @@ from tldw_Server_API.app.core.Usage.llm_call_context import (
     mark_llm_quota_prechecked,
 )
 from tldw_Server_API.app.core.Usage.llm_quota_gate import check_user_async, user_to_check
-from tldw_Server_API.app.core.Usage.llm_roots import ensure_llm_state_executor
+from tldw_Server_API.app.core.Usage.llm_roots import ensure_llm_state_executor, llm_call_root
 from tldw_Server_API.app.core.Utils.media_ids import positive_quick_ingest_media_id
 from tldw_Server_API.app.core.Workspaces.status_projection import derive_workspace_source_media_status
+from tldw_Server_API.app.services import workspace_vector_worker
 
 _MEDIA_DOMAIN = "media_ingest"
 _MEDIA_JOB_TYPE = "media_ingest_item"
@@ -570,8 +573,21 @@ async def _handle_workspace_source_job(job: dict[str, Any], jm: JobManager, prog
                 db.close_connection()
 
 
-async def _handle_job(job: dict[str, Any], jm: JobManager, progress: _ProgressState) -> dict[str, Any]:
+async def _handle_job(
+    job: dict[str, Any], jm: JobManager, progress: _ProgressState, *,
+    route: workspace_vector_worker.VectorRoute | None = None, reconciliation: bool = False,
+) -> dict[str, Any]:
     """Authorize content work from the persisted owner, independent of dispatcher scope."""
+    if route is not None or vector.is_vector_queue(job.get("queue", "")) or job.get("job_type") == vector.JOB_TYPE:
+        if route is None or job.get("queue") != route.queue or job.get("job_type") != vector.JOB_TYPE:
+            raise MediaIngestJobError("unsupported vector delivery", failure_code="media_ingest_unsupported_job_type")
+        user_id = _resolve_user_id(job)
+        with (
+            JobManager.scoped_rls_context(is_admin=False, domain_allowlist=_MEDIA_DOMAIN, owner_user_id=user_id),
+            scoped_context(user_id=int(user_id), is_admin=False),
+            llm_call_root(user_id),
+        ):
+            return await _handle_job_in_scope(job, jm, progress, route=route, reconciliation=reconciliation)
     if str(job.get("job_type") or "").lower() not in {_MEDIA_JOB_TYPE, _WORKSPACE_SOURCE_JOB_TYPE}:
         return await _handle_job_in_scope(job, jm, progress)
     user_id = _resolve_user_id(job)
@@ -582,7 +598,15 @@ async def _handle_job(job: dict[str, Any], jm: JobManager, progress: _ProgressSt
         return await _handle_job_in_scope(job, jm, progress)
 
 
-async def _handle_job_in_scope(job: dict[str, Any], jm: JobManager, progress: _ProgressState) -> dict[str, Any]:
+async def _handle_job_in_scope(
+    job: dict[str, Any], jm: JobManager, progress: _ProgressState, *,
+    route: workspace_vector_worker.VectorRoute | None = None, reconciliation: bool = False,
+) -> dict[str, Any]:
+    if route is not None:
+        await workspace_vector_worker.dispatch(job, jm, route, reconciliation=reconciliation)
+        return {}
+    if vector.is_vector_queue(job.get("queue", "")):
+        raise MediaIngestJobError("unsupported vector delivery", failure_code="media_ingest_unsupported_job_type")
     job_id = int(job.get("id"))
     latest_job_id = str(job_id)
     payload = _normalize_payload(job.get("payload"))
@@ -874,6 +898,7 @@ async def run_media_ingest_jobs_worker(
     *,
     queue: str | None = None,
     worker_id: str | None = None,
+    heavy: bool = False,
 ) -> None:
     if stop_event is not None and stop_event.is_set():
         return
@@ -907,6 +932,11 @@ async def run_media_ingest_jobs_worker(
     async def _handler(job: dict[str, Any]) -> dict[str, Any]:
         return await _handle_job(job, jm, progress_state)
 
+    async def _vector_handler(
+        job: dict[str, Any], route: workspace_vector_worker.VectorRoute, reconciliation: bool,
+    ) -> None:
+        await _handle_job(job, jm, _ProgressState(), route=route, reconciliation=reconciliation)
+
     async def _settlement_rejected(job: dict[str, Any], outcome: dict[str, Any] | Exception) -> None:
         if job.get("job_type") != _MEDIA_JOB_TYPE:
             return
@@ -917,17 +947,25 @@ async def run_media_ingest_jobs_worker(
         if stored and stored.get("status") == "cancelled" and stored.get("uuid") == job["uuid"]:
             await _sync_settled_media_job(job, outcome, cancelled=True)
 
+    vector_stop = asyncio.Event()
+
     async def _watch_stop() -> None:
         if stop_event is None:
             return
         try:
             await stop_event.wait()
+            vector_stop.set()
             sdk.stop()
         except Exception:
             sdk.stop()
 
     logger.info("Starting Media Ingest Jobs worker (queue={}, worker={})", queue_name, resolved_worker_id)
     watcher = asyncio.create_task(_watch_stop())
+    vector_task = None
+    if not heavy and is_truthy(os.getenv("WORKSPACE_VECTOR_INDEX_ENABLED")):
+        vector_task = asyncio.create_task(workspace_vector_worker.run(
+            jm, vector_stop, _vector_handler, override=queue, lease_seconds=cfg.lease_seconds,
+        ), name="media-ingest-workspace-vector")
     try:
         # The trusted dispatcher crosses Job owners; content work still uses each persisted owner.
         with JobManager.scoped_rls_context(is_admin=True, domain_allowlist=_MEDIA_DOMAIN, owner_user_id=None):
@@ -936,10 +974,17 @@ async def run_media_ingest_jobs_worker(
                 on_completed=_sync_settled_media_job, on_failed=_sync_settled_media_job,
                 on_completion_rejected=_settlement_rejected, on_failure_rejected=_settlement_rejected,
             )
+    except BaseException:
+        if vector_task is not None:
+            vector_task.cancel()
+        raise
     finally:
+        vector_stop.set()
         watcher.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await watcher
+        if vector_task is not None:
+            await asyncio.gather(vector_task, return_exceptions=True)
 
 
 async def run_media_ingest_heavy_jobs_worker(stop_event: asyncio.Event | None = None) -> None:
@@ -947,7 +992,7 @@ async def run_media_ingest_heavy_jobs_worker(stop_event: asyncio.Event | None = 
     concurrency = max(1, min(4, _coerce_int(os.getenv("MEDIA_INGEST_HEAVY_JOBS_CONCURRENCY"), 2)))
     worker_prefix = f"media-ingest-worker-{heavy_queue}"
     if concurrency == 1:
-        await run_media_ingest_jobs_worker(stop_event, queue=heavy_queue, worker_id=worker_prefix)
+        await run_media_ingest_jobs_worker(stop_event, queue=heavy_queue, worker_id=worker_prefix, heavy=True)
         return
 
     pool_id = uuid4().hex
@@ -955,7 +1000,7 @@ async def run_media_ingest_heavy_jobs_worker(stop_event: asyncio.Event | None = 
         for slot in range(1, concurrency + 1):
             worker_id = f"{worker_prefix}-{pool_id}-{slot}"
             pool.create_task(
-                run_media_ingest_jobs_worker(stop_event, queue=heavy_queue, worker_id=worker_id),
+                run_media_ingest_jobs_worker(stop_event, queue=heavy_queue, worker_id=worker_id, heavy=True),
                 name=worker_id,
             )
 
