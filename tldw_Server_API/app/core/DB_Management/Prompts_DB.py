@@ -417,6 +417,7 @@ class PromptsDatabase:
                     self._unicode_contains,
                     deterministic=True,
                 )
+                conn.create_function("prompt_keyword_identity", 1, normalize_keyword_identity, deterministic=True)
                 self._local.conn = conn
                 with self._connections_lock:
                     self._open_connections.add(conn)
@@ -2713,7 +2714,7 @@ class PromptsDatabase:
     def search_prompts(
         self,
         search_query: Optional[str],
-        search_fields: Optional[list[str]] = None,  # e.g. ['name', 'details', 'keywords']
+        search_fields: Optional[list[str]] = None,
         page: int = 1,
         results_per_page: int = 20,
         include_deleted: bool = False,
@@ -2721,282 +2722,107 @@ class PromptsDatabase:
         offset: Optional[int] = None,
         allowed_prompt_ids: Optional[list[int]] = None,
     ) -> tuple[list[dict[str, Any]], int]:
-        """Search visible prompts using either page numbering or an explicit row offset.
+        """Count matching prompts and load only the requested page and its keywords.
 
+        A working FTS index defines prefix semantics even on a miss. An unavailable
+        index can use the Unicode substring fallback. Storage failures propagate
+        as DatabaseError so callers can distinguish them from an empty page.
         The scope applies to both the count and the page. An empty list denies
         all prompts, while None leaves the library unrestricted.
         """
-        if page < 1: raise ValueError("Page must be >= 1")  # noqa: E701, TRY003
-        if results_per_page < 1: raise ValueError("Results per page must be >= 1")  # noqa: E701, TRY003
-
-        # Keep a copy of caller intent before we normalize fields
-        original_fields = search_fields
-
-        # Normalize fields
-        if search_query and not search_fields:
-            search_fields = ["name", "details", "system_prompt", "user_prompt", "author"]
-        elif not search_fields:
-            search_fields = []
-
+        if page < 1:
+            raise ValueError("Page must be >= 1")  # noqa: TRY003
+        if results_per_page < 1:
+            raise ValueError("Results per page must be >= 1")  # noqa: TRY003
         if offset is None:
             offset = (page - 1) * results_per_page
         elif offset < 0:
             raise ValueError("Offset must be nonnegative")  # noqa: TRY003 -- match page validation errors
-
-        base_select = "SELECT p.*"
-        count_select = "SELECT COUNT(p.id)"
-        from_clause = "FROM Prompts p"
-        order_by_clause = "ORDER BY p.last_modified DESC, p.id DESC"
-        conditions = []
-        params = []
-
-        if not include_deleted:
-            conditions.append("p.deleted = 0")
-
-        if allowed_prompt_ids is not None:
-            if not allowed_prompt_ids:
-                return [], 0
-            # One bound array avoids exceeding SQLite's variable limit on large scopes.
-            conditions.append("p.id IN (SELECT value FROM json_each(?))")
-            params.append(json.dumps(allowed_prompt_ids))
-
-        # Handle field-prefixed query patterns
-        # Case-insensitive prefix handling for field-specific filters
-        if isinstance(search_query, str) and ":" in search_query:
-            _sq = search_query.lstrip()
-            _pfx, _rest = _sq.split(":", 1)
-            _pfx_norm = _pfx.strip().lower()
-        else:
-            _pfx_norm, _rest = None, None
-
-        if _pfx_norm == "author":
-            author_value = _rest
-            if author_value is None:
-                author_value = ""
-            author_value = author_value.strip()
-            # Exact author match (case-insensitive)
-            cond = "p.author = ? COLLATE NOCASE"
-            conditions.append(cond)
-            where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
-            results_sql = f"{base_select} {from_clause} {where_clause} {order_by_clause} LIMIT ? OFFSET ?"
-            count_sql = f"{count_select} {from_clause} {where_clause}"
-            params.append(author_value)
-            try:
-                total_matches = self.execute_query(count_sql, tuple(params)).fetchone()[0]
-                results_list = []
-                if total_matches > 0:
-                    paginated_params = tuple(params + [results_per_page, offset])
-                    results_cursor = self.execute_query(results_sql, paginated_params)
-                    results_list = [dict(row) for row in results_cursor.fetchall()]
-                    if results_list:
-                        keywords_map = self.fetch_keywords_for_prompts(
-                            [int(res['id']) for res in results_list if res.get('id') is not None],
-                            include_deleted=False,
-                        )
-                        for res in results_list:
-                            if res.get('id') is not None:
-                                res['keywords'] = keywords_map.get(int(res['id']), [])
-                return results_list, total_matches  # noqa: TRY300
-            except (DatabaseError, sqlite3.Error) as e:
-                logging.error(f"DB error during author filter search: {e}", exc_info=True)
-                return [], 0
-
-        if _pfx_norm == "keyword":
-            kw_value_raw = (_rest or "")
-            try:
-                matches = self._match_keyword_identities([kw_value_raw], include_deleted=False, all_matches=True)
-                kw_ids = [row['id'] for rows in matches.values() for row in rows]
-                if not kw_ids:
-                    return [], 0
-                placeholders = ','.join('?' * len(kw_ids))
-                link_cursor = self.execute_query(
-                    f"SELECT DISTINCT prompt_id FROM PromptKeywordLinks WHERE keyword_id IN ({placeholders})",  # nosec B608
-                    tuple(kw_ids),
-                )
-                prompt_ids = [row['prompt_id'] for row in link_cursor.fetchall()]
-                if not prompt_ids:
-                    return [], 0
-                id_placeholders = ','.join('?' * len(prompt_ids))
-                params.extend(prompt_ids)
-                conditions.append(f"p.id IN ({id_placeholders})")
-                where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
-                results_sql = f"{base_select} {from_clause} {where_clause} {order_by_clause} LIMIT ? OFFSET ?"
-                count_sql = f"{count_select} {from_clause} {where_clause}"
-                total_matches = self.execute_query(count_sql, tuple(params)).fetchone()[0]
-                results_list = []
-                if total_matches > 0:
-                    paginated_params = tuple(params + [results_per_page, offset])
-                    results_cursor = self.execute_query(results_sql, paginated_params)
-                    results_list = [dict(row) for row in results_cursor.fetchall()]
-                    if results_list:
-                        keywords_map = self.fetch_keywords_for_prompts(
-                            [int(res['id']) for res in results_list if res.get('id') is not None],
-                            include_deleted=False,
-                        )
-                        for res in results_list:
-                            if res.get('id') is not None:
-                                res['keywords'] = keywords_map.get(int(res['id']), [])
-                return results_list, total_matches  # noqa: TRY300
-            except (DatabaseError, sqlite3.Error) as e:
-                logging.error(f"DB error during keyword filter search: {e}", exc_info=True)
-                return [], 0
-
-        # --- FTS search using subqueries, with robust fallback ---
-        used_fts = False
-        fts_error = False
-        # Prefer the bounded SQL LIKE path only in TEST_MODE and when caller didn't specify fields
-        prefer_naive = (
-            is_test_mode()
-            and ((original_fields is None) or (isinstance(original_fields, list) and len(original_fields) == 0))
-        )
-
-        if search_query and search_fields and not prefer_naive:
-            fts_terms = self._build_fts5_prefix_expression(search_query)
-            if fts_terms is None:
-                return [], 0
-
-            matching_prompt_ids = set()
-            text_search_fields = {"name", "author", "details", "system_prompt", "user_prompt"}
-
-            # Search in prompt text fields using column-qualified FTS5 token-prefix query
-            # restricted to requested fields (matches non-adjacent tokens and prefixes).
-            selected_text_fields = [f for f in search_fields if f in text_search_fields]
-            if selected_text_fields:
-                try:
-                    field_filter = "{" + " ".join(selected_text_fields) + "}"
-                    fts_query = f"{field_filter}:({fts_terms})"
-                    cursor = self.execute_query("SELECT rowid FROM prompts_fts WHERE prompts_fts MATCH ?", (fts_query,))
-                    used_fts = True
-                    matching_prompt_ids.update(row['rowid'] for row in cursor.fetchall())
-                except (DatabaseError, sqlite3.Error) as e:
-                    logging.warning(f"FTS search on prompts failed: {e}; will fallback to naive search.")
-                    fts_error = True
-
-
-            # Search in keywords
-            if "keywords" in search_fields:
-                try:
-                    # 1. Find keyword IDs matching the tokenized prefix query
-                    kw_cursor = self.execute_query("SELECT rowid FROM prompt_keywords_fts WHERE prompt_keywords_fts MATCH ?", (fts_terms,))
-                    used_fts = True
-                    matching_keyword_ids = {row['rowid'] for row in kw_cursor.fetchall()}
-
-                    # 2. Find prompt IDs linked to those keywords
-                    if matching_keyword_ids:
-                        placeholders = ','.join('?' * len(matching_keyword_ids))
-                        link_cursor = self.execute_query(
-                            f"SELECT DISTINCT prompt_id FROM PromptKeywordLinks WHERE keyword_id IN ({placeholders})",  # nosec B608
-                            tuple(matching_keyword_ids)
-                        )
-                        matching_prompt_ids.update(row['prompt_id'] for row in link_cursor.fetchall())
-                except (DatabaseError, sqlite3.Error) as e:
-                    logging.warning(f"FTS search on keywords failed: {e}; will fallback to naive search.")
-                    fts_error = True
-
-            if not matching_prompt_ids and not used_fts and not fts_error:
-                return [], 0  # No FTS used and no matches requested
-
-            # Add the final ID list to the main query conditions.
-            # On FTS errors the bounded SQL LIKE fallback below replaces any
-            # partial FTS matches (LIKE is a substring superset of FTS for
-            # the same fields), so the id-IN clause is skipped there.
-            if matching_prompt_ids and not fts_error:
-                id_placeholders = ','.join('?' * len(matching_prompt_ids))
-                conditions.append(f"p.id IN ({id_placeholders})")
-                params.extend(list(matching_prompt_ids))
-
-        # FTS errors (syntax/runtime) degrade to a bounded SQL LIKE query
-        # over the requested fields — never to a full-table Python scan.
-        # Zero-match FTS searches are NOT a fallback trigger: they must
-        # return the empty page.
-        if search_query and fts_error:
-            like_cond, like_params = self._build_prompt_like_conditions(search_query, search_fields)
-            if like_cond is None:
-                conditions.append("1 = 0")
-            else:
-                conditions.append(like_cond)
-                params.extend(like_params)
-        elif (
-            search_query
-            and search_fields
-            and used_fts
-            and not fts_error
-            and not matching_prompt_ids
-        ):
-            # FTS was used but resulted in no matches: return the empty page.
-            conditions.append("1 = 0")
-
-        # --- Build and Execute Final Query ---
-        where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
-        order_by_clause = "ORDER BY p.last_modified DESC, p.id DESC"
-
-        # The naive (bounded SQL LIKE) path is allowed ONLY for the explicit
-        # listing modes: TEST_MODE preference, or a caller that passed a
-        # query with no search fields. FTS errors were handled above; FTS
-        # misses return the empty page.
-        do_naive = bool(
-            search_query
-            and not used_fts
-            and not fts_error
-            and (prefer_naive or not search_fields)
-        )
-
-        try:
-            if do_naive:
-                try:
-                    naive_cond, naive_params = self._build_prompt_like_conditions(search_query, search_fields)
-                    if naive_cond is None:
-                        return [], 0
-                    naive_conditions = [*conditions, naive_cond]
-                    naive_params = [*params, *naive_params]
-                    naive_where = f"WHERE {' AND '.join(naive_conditions)}"
-                    count_sql = f"{count_select} {from_clause} {naive_where}"
-                    total_matches = self.execute_query(count_sql, tuple(naive_params)).fetchone()[0]
-                    results_list = []
-                    if total_matches > 0:
-                        results_sql = f"{base_select} {from_clause} {naive_where} {order_by_clause} LIMIT ? OFFSET ?"
-                        results_cursor = self.execute_query(
-                            results_sql, tuple(list(naive_params) + [results_per_page, offset])
-                        )
-                        results_list = [dict(row) for row in results_cursor.fetchall()]
-                        if results_list:
-                            keywords_map = self.fetch_keywords_for_prompts(
-                                [int(res['id']) for res in results_list if res.get('id') is not None],
-                                include_deleted=False,
-                            )
-                            for res in results_list:
-                                if res.get('id') is not None:
-                                    res['keywords'] = keywords_map.get(int(res['id']), [])
-                    return results_list, total_matches
-                except _PROMPTS_NONCRITICAL_EXCEPTIONS as fe:
-                    logging.warning(f"Bounded naive listing search failed: {fe}")
-                return [], 0
-
-            # Get total count
-            count_sql = f"{count_select} {from_clause} {where_clause}"
-            total_matches = self.execute_query(count_sql, tuple(params)).fetchone()[0]
-
-            results_list = []
-            if total_matches > 0:
-                # Get paginated results
-                results_sql = f"{base_select} {from_clause} {where_clause} {order_by_clause} LIMIT ? OFFSET ?"
-                paginated_params = tuple(params + [results_per_page, offset])
-                results_cursor = self.execute_query(results_sql, paginated_params)
-                results_list = [dict(row) for row in results_cursor.fetchall()]
-                # Attach keywords to each result (one batched query)
-                if results_list:
-                    keywords_map = self.fetch_keywords_for_prompts(
-                        [int(res_dict['id']) for res_dict in results_list if res_dict.get('id') is not None],
-                        include_deleted=False,
-                    )
-                    for res_dict in results_list:
-                        if res_dict.get('id') is not None:
-                            res_dict['keywords'] = keywords_map.get(int(res_dict['id']), [])
-            return results_list, total_matches  # noqa: TRY300
-        except (DatabaseError, sqlite3.Error) as e:
-            logging.error(f"DB error during prompt search: {e}", exc_info=True)
-            # Last-resort fallback to empty set
+        if allowed_prompt_ids is not None and not allowed_prompt_ids:
             return [], 0
+        allowed_ids_json = json.dumps(allowed_prompt_ids) if allowed_prompt_ids is not None else None
+
+        def read_page(condition: str, params: tuple[Any, ...]) -> tuple[list[dict[str, Any]], int]:
+            """Share visibility, ordering and page enrichment across all search modes."""
+            if allowed_ids_json is not None:
+                # One bound array avoids exceeding SQLite's variable limit on large scopes.
+                condition = "p.id IN (SELECT value FROM json_each(?)) AND " + condition
+                params = (allowed_ids_json, *params)
+            if not include_deleted:
+                condition = "p.deleted = 0 AND " + condition
+            source = " FROM Prompts p WHERE " + condition
+            try:
+                count_sql = "SELECT COUNT(p.id)" + source
+                total = self.execute_query(count_sql, params).fetchone()[0]
+                if offset >= total:
+                    return [], total
+                page_sql = "SELECT p.*" + source + " ORDER BY p.last_modified DESC, p.id DESC LIMIT ? OFFSET ?"
+                rows = self.execute_query(page_sql, (*params, results_per_page, offset)).fetchall()
+            except sqlite3.Error as exc:
+                # Errors while stepping a cursor occur after execute_query returns.
+                raise DatabaseError("Failed to read prompt search results") from exc  # noqa: TRY003
+            keywords = self.fetch_keywords_for_prompts([row["id"] for row in rows])
+            return [dict(row, keywords=keywords.get(row["id"], [])) for row in rows], total
+
+        if not search_query:
+            return read_page("1", ())
+
+        prefix, separator, value = search_query.partition(":")
+        field = prefix.strip().lower() if separator else ""
+        if field == "author":
+            return read_page("p.author = ? COLLATE NOCASE", (value.strip(),))
+        if field == "keyword":
+            identity = normalize_keyword_identity(self._normalize_keyword(value))
+            if not identity:
+                return [], 0
+            # NOCASE covers ASCII spellings. Compare legacy Unicode variants
+            # with the same NFC and casefold rule used by keyword writes.
+            return read_page(
+                "p.id IN (SELECT prompt_id FROM PromptKeywordLinks WHERE keyword_id IN ("
+                "SELECT id FROM PromptKeywordsTable WHERE deleted = 0 AND "
+                "(keyword = ? OR (keyword GLOB '*[^ -~]*' AND prompt_keyword_identity(keyword) = ?))))",
+                (identity, identity),
+            )
+
+        fields = search_fields or list(_PROMPT_TEXT_FIELDS)
+        if search_fields or not is_test_mode():
+            terms = self._build_fts5_prefix_expression(search_query)
+            if not terms:
+                return [], 0
+            text_fields = [name for name in _PROMPT_TEXT_FIELDS if name in fields]
+            matches = []
+            bindings = []
+            if text_fields:
+                matches.append("SELECT rowid FROM prompts_fts WHERE prompts_fts MATCH ?")
+                bindings.append("{" + " ".join(text_fields) + "}:(" + terms + ")")
+            if "keywords" in fields:
+                matches.append(
+                    "SELECT prompt_id FROM PromptKeywordLinks WHERE keyword_id IN "
+                    "(SELECT rowid FROM prompt_keywords_fts WHERE prompt_keywords_fts MATCH ?)"
+                )
+                bindings.append(terms)
+            if not matches:
+                return [], 0
+            # IN already provides set membership, even when both branches match.
+            try:
+                return read_page("p.id IN (" + " UNION ALL ".join(matches) + ")", tuple(bindings))
+            except DatabaseError as exc:
+                cause = exc.__cause__
+                if not isinstance(cause, sqlite3.OperationalError) or not str(cause).startswith(
+                    (
+                        "no such table: prompts_fts",
+                        "no such table: prompt_keywords_fts",
+                        "no such module: fts5",
+                        "fts5: syntax error",
+                    )
+                ):
+                    raise
+                logger.warning("Prompt full-text index unavailable, using substring search")
+
+        condition, params = self._build_prompt_like_conditions(search_query, fields)
+        if condition is None:
+            return [], 0
+        return read_page(condition, tuple(params))
 
     # Keys of a v1 prompt definition that are searchable, mirroring
     # ``build_structured_prompt_searchable_text``: a variable's name, label and
