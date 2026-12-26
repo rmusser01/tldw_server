@@ -36,8 +36,9 @@ A second pass found that normalize_pg_dsn split a Jobs URL at "#", which libpq d
 
 Accepted limits, where a URL reads the same either way:
 - "user:one@two/three@host" and "user:12/three@host", without a port or a database name, are accepted, because a database can be named "three@host".
-- An unescaped "@" in a socket directory in the host part, an abstract socket after a comma, and a database named "a@b:c" or "a@b/c" are now refused. They work when percent-encoded or given in the query. Jobs URLs without a host part still fail in schema setup, valid or not; that is the separate Unix-socket task.
-- For Redis, unix://:password@/dir@/redis.sock is refused; the directory works as "dir%40".
+- An unescaped "@" in a socket directory in the host part, an abstract socket after a comma, and a database named "a@b:c" or "a@b/c" are now refused. They work when percent-encoded or given in the query. Jobs URLs with neither a user nor a host part ("postgresql:///app?host=/tmp") still fail in schema setup; that is the separate Unix-socket task.
+- For Redis, unix://:password@/dir@/redis.sock is refused; so is a directory that ends in "@localhost". Both work with "%40".
+- Jobs schema setup still refuses an unescaped "?" in a password, which libpq allows. It never worked there, because normalize_pg_dsn splits the URL at the "?". The error says to percent-encode it.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

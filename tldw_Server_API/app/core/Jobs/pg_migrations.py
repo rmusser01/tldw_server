@@ -1630,7 +1630,8 @@ def ensure_jobs_tables_pg(db_url: str) -> str:
         check_pg_conninfo(normalize_pg_dsn(db_url))
     except ValueError:
         raise RuntimeError(
-            "Failed to ensure Jobs schema in Postgres: the database URL is malformed or not supported"
+            "Failed to ensure Jobs schema in Postgres: the database URL is malformed or not supported; "
+            "percent-encode special characters in the password"
         ) from None
     _dsn = negotiate_pg_dsn(db_url)
     try:
