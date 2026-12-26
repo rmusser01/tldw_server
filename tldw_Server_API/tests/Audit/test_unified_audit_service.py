@@ -2517,12 +2517,53 @@ async def test_a_stop_cut_short_while_a_background_flush_runs_does_not_go_on(tmp
         event_type=AuditEventType.DATA_READ, context=AuditContext(user_id="1"), resource_id="periodic"
     )
     await asyncio.wait_for(flushing.wait(), 30)
+    periodic = [service._cleanup_task, service._replay_task]
     stopping = asyncio.create_task(service.stop())
     await asyncio.sleep(0.05)
     stopping.cancel()
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(stopping, 20)
+    assert all(task.done() for task in periodic)
+    assert service._flush_task is service._cleanup_task is service._replay_task is None
     assert '"periodic"' in service._fallback_queue_path().read_text(encoding="utf-8")
+    assert service._db_pool is None
+
+
+async def test_a_failing_stop_that_is_cut_short_still_keeps_its_events(tmp_path):
+    """The limit can also pass after stop()'s own write failed, while it waits for another one."""
+    service = UnifiedAuditService(
+        db_path=str(tmp_path / "audit.db"), buffer_size=2, flush_interval=60.0, inline_io=False
+    )
+    await service.initialize(start_background_tasks=False)
+    context = AuditContext(user_id="1")
+    writes = 0
+    first_write, fail_first, second_write = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def disk_error(_db, _events):
+        nonlocal writes
+        writes += 1
+        if writes == 1:
+            first_write.set()
+            await fail_first.wait()
+        else:
+            second_write.set()
+            await asyncio.sleep(60)
+        raise sqlite3.OperationalError("disk I/O error")
+
+    service._filter_new_events = disk_error
+    await service.log_event(event_type=AuditEventType.DATA_READ, context=context, resource_id="first")
+    stopping = asyncio.create_task(service.stop())
+    await asyncio.wait_for(first_write.wait(), 30)
+    for resource_id in ("second", "third"):
+        await service.log_event(event_type=AuditEventType.DATA_READ, context=context, resource_id=resource_id)
+    fail_first.set()
+    await asyncio.wait_for(second_write.wait(), 30)
+    await asyncio.sleep(0.05)
+    stopping.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(stopping, 20)
+    saved = service._fallback_queue_path().read_text(encoding="utf-8")
+    assert all(f'"{resource_id}"' in saved for resource_id in ("first", "second", "third"))
     assert service._db_pool is None
 
 

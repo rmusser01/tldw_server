@@ -64,6 +64,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         log_level=args.log_level,
         proxy_headers=args.proxy_headers,
         forwarded_allow_ips=args.forwarded_allow_ips,
+        # Without a limit one slow request delays the shutdown that saves audit events until Docker kills the server.
+        timeout_graceful_shutdown=30,
         ws=guarded_websocket,
         ws_per_message_deflate=False,
     )

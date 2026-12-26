@@ -54,6 +54,7 @@ overlay.
     'test -e /app/Databases/.single-user.env || install -m 600 /app/tldw_Server_API/Config_Files/.env /app/Databases/.single-user.env'
   ```
 - `docker compose down` keeps named volumes. `docker compose down -v` deletes them and will remove the persisted databases, user files, and vector stores.
+- Stopping the app container can take up to 2 minutes while requests or AI calls are running (`stop_grace_period`). Do not shorten it: the server saves audit events and usage records in that time.
 - If you want host-visible storage for easier inspection or external backups, use `Dockerfiles/docker-compose.host-storage.yml` instead of the default compose file:
   - `docker compose --env-file tldw_Server_API/Config_Files/.env -f Dockerfiles/docker-compose.host-storage.yml up -d --build`
   - Optional WebUI: `docker compose --env-file tldw_Server_API/Config_Files/.env -f Dockerfiles/docker-compose.host-storage.yml -f Dockerfiles/docker-compose.webui.yml up -d --build`

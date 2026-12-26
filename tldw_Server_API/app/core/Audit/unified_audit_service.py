@@ -2165,38 +2165,59 @@ class UnifiedAuditService:
         if self._owner_loop and (not owner_closed) and current_loop is not self._owner_loop:
             raise RuntimeError("UnifiedAuditService.stop must run on the owner event loop")
 
-        async def _cancel_and_await(task: Optional[asyncio.Task]) -> None:
-            if task is None:
-                return
-            with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
-                task.cancel()
-
-            task_loop = self._task_loop(task)
-            if task_loop is None or task_loop is current_loop:
-                # Unlike awaiting the task itself, this lets a cancellation of stop() through.
-                await asyncio.wait({task})
-
         try:
-            # Cancel background tasks (await only when bound to the current loop).
-            await _cancel_and_await(self._flush_task)
-            self._flush_task = None
-            await _cancel_and_await(self._cleanup_task)
-            self._cleanup_task = None
-            await _cancel_and_await(self._replay_task)
-            self._replay_task = None
+            # Cancel the periodic tasks all at once: the limit can pass while waiting for one, and a replay left
+            # running would hold the fallback file. Wait only for those bound to the current loop.
+            tasks = [task for task in (self._flush_task, self._cleanup_task, self._replay_task) if task is not None]
+            self._flush_task = self._cleanup_task = self._replay_task = None
+            for task in tasks:
+                with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
+                    task.cancel()
+            own = [task for task in tasks if self._task_loop(task) in (None, current_loop)]
+            if own:
+                # Unlike awaiting the tasks themselves, this lets a cancellation of stop() through.
+                await asyncio.wait(own)
 
-            await self._drain_requested_flush_task(current_loop)
-            # Recheck: an overlapping stop() may have taken over already.
-            if owner_closed and self._owner_loop_is_dead():
-                await self._take_over_from_dead_loop(current_loop)
-            # Finish existing work before sealing admission. Producers may already
-            # have received receipts for events submitted while this write ran.
-            await self.flush(raise_on_failure=True)
-            async with self.buffer_lock:
-                self._accepting_events = False
-            # Drain any late threshold/high-risk worker spawned before sealing.
-            await self._drain_requested_flush_task(current_loop)
-            await self.flush(raise_on_failure=True)
+            try:
+                await self._drain_requested_flush_task(current_loop)
+                # Recheck: an overlapping stop() may have taken over already.
+                if owner_closed and self._owner_loop_is_dead():
+                    await self._take_over_from_dead_loop(current_loop)
+                # Finish existing work before sealing admission. Producers may already
+                # have received receipts for events submitted while this write ran.
+                await self.flush(raise_on_failure=True)
+                async with self.buffer_lock:
+                    self._accepting_events = False
+                # Drain any late threshold/high-risk worker spawned before sealing.
+                await self._drain_requested_flush_task(current_loop)
+                await self.flush(raise_on_failure=True)
+            except _AUDIT_NONCRITICAL_EXCEPTIONS as exc:
+                await self._drain_requested_flush_task(current_loop)
+                async with self.buffer_lock:
+                    # Another caller's flush can hold accepted events; the replay skips stored ones.
+                    remaining = [*self._in_flight, *self.event_buffer]
+                fb_path: Optional[Path] = None
+                spill_exc: Optional[BaseException] = None
+                if remaining:
+                    try:
+                        fb_path = await self._spill_events_to_fallback(remaining)
+                    except _AUDIT_NONCRITICAL_EXCEPTIONS as spill_error:
+                        spill_exc = spill_error
+                    else:
+                        async with self.buffer_lock:
+                            spilled_ids = {event.event_id for event in remaining if event.event_id}
+                            if spilled_ids:
+                                self.event_buffer = [
+                                    event for event in self.event_buffer
+                                    if event.event_id not in spilled_ids
+                                ]
+
+                detail = "UnifiedAuditService.stop failed to complete a durable shutdown"
+                if fb_path is not None:
+                    detail = f"{detail}; buffered events spilled to {fb_path}"
+                if spill_exc is not None:
+                    detail = f"{detail}; fallback spill failed: {spill_exc}"
+                raise AuditShutdownError(detail) from exc
         except asyncio.CancelledError:
             # Usually the shutdown time limit. Keep the events on disk too, in case nothing flushes them any more.
             # The replay skips what is already stored.
@@ -2211,33 +2232,6 @@ class UnifiedAuditService:
                 except _AUDIT_NONCRITICAL_EXCEPTIONS as spill_error:
                     logger.error("Audit stop was cut short and its events could not be kept: {}", spill_error)
             raise
-        except _AUDIT_NONCRITICAL_EXCEPTIONS as exc:
-            await self._drain_requested_flush_task(current_loop)
-            async with self.buffer_lock:
-                # Another caller's flush can hold accepted events; the replay skips stored ones.
-                remaining = [*self._in_flight, *self.event_buffer]
-            fb_path: Optional[Path] = None
-            spill_exc: Optional[BaseException] = None
-            if remaining:
-                try:
-                    fb_path = await self._spill_events_to_fallback(remaining)
-                except _AUDIT_NONCRITICAL_EXCEPTIONS as spill_error:
-                    spill_exc = spill_error
-                else:
-                    async with self.buffer_lock:
-                        spilled_ids = {event.event_id for event in remaining if event.event_id}
-                        if spilled_ids:
-                            self.event_buffer = [
-                                event for event in self.event_buffer
-                                if event.event_id not in spilled_ids
-                            ]
-
-            detail = "UnifiedAuditService.stop failed to complete a durable shutdown"
-            if fb_path is not None:
-                detail = f"{detail}; buffered events spilled to {fb_path}"
-            if spill_exc is not None:
-                detail = f"{detail}; fallback spill failed: {spill_exc}"
-            raise AuditShutdownError(detail) from exc
         finally:
             await self._drain_requested_flush_task(current_loop, cancel=True)
             # Close connection pool deterministically even when shutdown fails.

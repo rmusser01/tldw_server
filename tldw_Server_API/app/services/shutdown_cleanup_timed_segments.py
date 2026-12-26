@@ -54,6 +54,10 @@ async def shutdown_cleanup_timed_segments(
             startup_guard_exceptions=startup_guard_exceptions,
             import_exceptions=import_exceptions,
         )
+        # After the worker threads: one still waiting for a provider's reply would lose its connection.
+        await _shutdown_http_client(
+            guard_exceptions=startup_guard_exceptions,
+        )
         await _shutdown_cpu_pools(
             guard_exceptions=startup_guard_exceptions,
         )
@@ -94,6 +98,19 @@ async def _shutdown_executor_resources(**kwargs) -> None:
     )
 
     await shutdown_executor_resources(**kwargs)
+
+
+async def _shutdown_http_client(
+    *,
+    guard_exceptions: tuple[type[BaseException], ...],
+) -> None:
+    try:
+        from tldw_Server_API.app.core.http_client import shutdown_http_client
+
+        await shutdown_http_client()
+        logger.info("App Shutdown: HTTP client sessions shutdown complete")
+    except guard_exceptions as exc:
+        logger.exception(f"App Shutdown: Error shutting down HTTP client sessions: {exc}")
 
 
 async def _shutdown_cpu_pools(**kwargs) -> None:

@@ -473,5 +473,6 @@ def test_guarded_launcher_uses_exact_protocol_and_disables_compression(monkeypat
         "forwarded_allow_ips": "10.0.0.1",
         "ws": run_server_guarded_mcp.guarded_websocket,
         "lifespan": "on",
+        "timeout_graceful_shutdown": 30,
         "ws_per_message_deflate": False,
     }

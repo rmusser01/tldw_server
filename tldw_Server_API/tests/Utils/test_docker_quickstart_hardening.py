@@ -329,3 +329,11 @@ def test_docker_host_storage_overlay_uses_bind_mounts():
         "../docker-data/user_data:/app/Databases/user_databases" in app_volumes,
         "Expected app service to bind-mount repo-visible user_data storage",
     )
+
+
+def test_compose_gives_the_server_time_to_save_what_it_holds_when_stopped():
+    """Docker kills a container after 10 s by default. Open requests get 30 s, then audit events are saved."""
+    for path in sorted(Path("Dockerfiles").glob("docker-compose*.yml")):
+        app = (_load_yaml(str(path)).get("services") or {}).get("app") or {}
+        if "image" in app:
+            assert app.get("stop_grace_period") == "120s", path.name

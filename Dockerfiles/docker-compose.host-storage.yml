@@ -15,6 +15,9 @@ services:
       context: ..
       dockerfile: Dockerfiles/Dockerfile.prod
     image: tldw-server:prod
+    # Docker kills a container 10 s after a stop by default. Open requests get 30 s, then the server saves
+    # audit events (up to about 30 s) and waits for AI calls that still run.
+    stop_grace_period: 120s
     container_name: tldw-app
     ports:
       - "8000:8000"

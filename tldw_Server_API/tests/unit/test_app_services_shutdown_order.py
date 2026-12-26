@@ -19,9 +19,9 @@ pytestmark = pytest.mark.unit
 
 ORDER = [
     "session_manager", "mcp_server", "mcp_server.wait",
-    "mcp_rate_limiter", "tts_service", "tts_resource_manager", "http_client",
+    "mcp_rate_limiter", "tts_service", "tts_resource_manager",
     "chacha", "prompts", "chat_workflows", "provider_manager", "request_queue", "local_llm_manager",
-    "evaluations", "unified_audit", "executors", "cpu_pools", "telemetry",
+    "evaluations", "unified_audit", "executors", "http_client", "cpu_pools", "telemetry",
 ]
 
 
@@ -62,7 +62,6 @@ async def test_final_cleanup_closes_the_container_services_in_adr_021_order(monk
         ("_shutdown_mcp_rate_limiter", "mcp_rate_limiter"),
         ("_shutdown_tts_service", "tts_service"),
         ("_shutdown_tts_resource_manager", "tts_resource_manager"),
-        ("_shutdown_http_client", "http_client"),
         ("_shutdown_prompts_resources", "prompts"),
         ("_shutdown_chat_workflows_resources", "chat_workflows"),
         ("_shutdown_provider_manager", "provider_manager"),
@@ -74,6 +73,7 @@ async def test_final_cleanup_closes_the_container_services_in_adr_021_order(monk
         ("_shutdown_evaluations_resources", "evaluations"),
         ("_shutdown_unified_audit_services", "unified_audit"),
         ("_shutdown_executor_resources", "executors"),
+        ("_shutdown_http_client", "http_client"),
         ("_shutdown_cpu_pools", "cpu_pools"),
         ("_shutdown_telemetry_services", "telemetry"),
     ):
