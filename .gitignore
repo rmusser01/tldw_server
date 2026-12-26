@@ -158,6 +158,7 @@ celerybeat.pid
 # Environments
 .env
 .env.*.bak
+.env.lock
 .venv
 .setup-venv
 env/

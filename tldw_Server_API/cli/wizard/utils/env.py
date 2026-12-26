@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Mapping
+import sys
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from urllib.parse import SplitResult, urlsplit
 
@@ -197,6 +200,40 @@ def generate_single_user_api_key() -> str:
     return format_api_key(generate_api_key_id(), generate_api_key_secret())
 
 
+@contextmanager
+def env_writer(path: Path, *, dry_run: bool = False) -> Iterator[partial[EnvUpdateResult]]:
+    """Serialize decisions and writes for one target, even across atomic replacements.
+
+    Keep the empty lock file in place so all waiting processes lock the same inode.
+    A preview does not publish a generation and must leave no files behind.
+    """
+    write = partial(_write_env, path, dry_run=dry_run)
+    if dry_run:
+        yield write
+        return
+
+    # Importing server Infrastructure starts its registries. Keep CLI startup standalone.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_name(f"{path.name}.lock")
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+            try:
+                yield write
+            finally:
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield write
+    finally:
+        os.close(fd)
+
+
 def ensure_env(
     path: Path,
     *,
@@ -207,13 +244,26 @@ def ensure_env(
     raw_values: bool = False,
 ) -> EnvUpdateResult:
     """Create or update a .env file idempotently with backups."""
+    with env_writer(path, dry_run=dry_run) as write:
+        return write(updates=updates, defaults=defaults, remove_keys=remove_keys, raw_values=raw_values)
+
+
+def _write_env(
+    path: Path,
+    *,
+    updates: Mapping[str, str | None] | None = None,
+    defaults: dict[str, str | None] | None = None,
+    remove_keys: set[str] | frozenset[str] | tuple[str, ...] | list[str] | None = None,
+    dry_run: bool = False,
+    raw_values: bool = False,
+) -> EnvUpdateResult:
+    """Render, back up and publish inside the caller's environment-file lock."""
     updates = updates or {}
     defaults = defaults or {}
     remove_keys_set = set(remove_keys or ())
     updates_clean = {k: v for k, v in updates.items() if v is not None}
     defaults_clean = {k: v for k, v in defaults.items() if v not in (None, "")}
 
-    path.parent.mkdir(parents=True, exist_ok=True)
     existed = path.exists()
     content = path.read_text(encoding="utf-8") if existed else ""
     lines = content.splitlines() if content else []
