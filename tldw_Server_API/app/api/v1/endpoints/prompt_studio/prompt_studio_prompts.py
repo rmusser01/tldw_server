@@ -1204,6 +1204,7 @@ async def update_prompt(
         new_prompt = db.create_prompt_version(
             prompt_id,
             change_description=updates.change_description,
+            expected_version=current_prompt.get("version_number"),
             name=updates.name,
             system_prompt=normalized_prompt_fields["system_prompt"],
             user_prompt=normalized_prompt_fields["user_prompt"],
@@ -1302,10 +1303,7 @@ async def get_prompt_history(
         project_id = prompt["project_id"]
         await _prompt_studio_deps.require_project_access(project_id, user_context=user_context, db=db)
 
-        versions = [
-            PromptVersion(**version)
-            for version in db.list_prompt_versions(project_id, prompt["name"])
-        ]
+        versions = [PromptVersion(**version) for version in db.list_prompt_versions(project_id, prompt_id=prompt_id)]
 
         return StandardResponse(
             success=True,

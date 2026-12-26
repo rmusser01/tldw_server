@@ -29,13 +29,65 @@ def ensure_lineage_columns(conn: Any, *, postgres: bool) -> None:
 
 def inherited_family(db: Any, conn: Any, project_id: int, parent_id: int) -> str:
     """Require a live same-project parent and hold it until the child is inserted."""
-    query = "SELECT family_uuid FROM prompt_studio_prompts WHERE id = ? AND project_id = ? AND deleted = FALSE"
+    query = (
+        "SELECT family_uuid FROM prompt_studio_prompts "
+        "WHERE id = ? AND project_id = ? AND deleted = FALSE AND lineage_error IS NULL"
+    )
     if db.backend_type == BackendType.POSTGRESQL:
         query += " FOR SHARE"
     parent = db._cursor_exec(conn, query, (parent_id, project_id)).fetchone()
     if not parent or not parent[0]:
         raise InputError("Prompt parent is unavailable or has no verified family.")
     return str(parent[0])
+
+
+def history_families(db: Any, conn: Any, project_id: int, family: str | None) -> tuple[str, ...]:
+    """Expand only an unambiguous run of legacy, unlinked versions.
+
+    Old rows with no parent were each assigned their own root UUID. A run
+    must start at one and have no gaps. A revert from an older anchor creates
+    a descendant after the run. A preexisting or overlapping branch instead
+    makes that root ambiguous. Keep reviewed-case family identities intact.
+    """
+    if not family:
+        raise InputError("Prompt has no verified family.")
+    rows = db._cursor_exec(
+        conn,
+        """
+        SELECT peer.family_uuid, peer.version_number, peer.uuid, peer.lineage_error,
+               peer.id, MIN(child.id), MIN(child.version_number)
+        FROM prompt_studio_prompts root
+        JOIN prompt_studio_prompts peer ON peer.project_id = root.project_id AND peer.name = root.name
+        LEFT JOIN prompt_studio_prompts child ON child.project_id = peer.project_id
+          AND child.family_uuid = peer.family_uuid AND child.id <> peer.id
+        WHERE root.project_id = ? AND root.family_uuid = ? AND root.parent_version_id IS NULL
+          AND REPLACE(LOWER(root.uuid), '-', '') = REPLACE(LOWER(root.family_uuid), '-', '')
+          AND peer.parent_version_id IS NULL
+        GROUP BY peer.id, peer.family_uuid, peer.version_number, peer.uuid, peer.lineage_error
+        ORDER BY peer.version_number
+        """,
+        (project_id, family),
+    ).fetchall()
+    if len(rows) < 2:
+        return (family,)
+    last_root_id = max(row[4] for row in rows)
+    for number, row in enumerate(rows, start=1):
+        identity, version, prompt_uuid, error, _, first_child_id, lowest_child_version = row
+        # A hard-deleted ancestor can leave an unlinked descendant. Its own
+        # UUID differs from the preserved family and it is not a legacy root.
+        if (
+            version != number
+            or not identity
+            or error
+            or str(identity).replace("-", "").lower() != str(prompt_uuid).replace("-", "").lower()
+            or (
+                number < len(rows)
+                and first_child_id is not None
+                and (first_child_id <= last_root_id or lowest_child_version <= len(rows))
+            )
+        ):
+            return (family,)
+    return tuple(str(row[0]) for row in rows)
 
 
 def _backfill_project(db: Any, conn: Any, project_id: int) -> None:
