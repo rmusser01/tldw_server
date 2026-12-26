@@ -74,6 +74,17 @@ def test_scan_finds_the_tables_and_policies_that_exist(report):
     assert "prompt_studio_projects" in report.policy_tables
 
 
+def test_media_original_and_owned_workspace_policies_are_visible(report):
+    """Both schema owners must expose all three RLS statements to the scanner."""
+    tables = {
+        "media_original_enrollments", "media_original_homes", "media_original_log",
+        "media_original_receipts", "owned_workspace_changes", "owned_workspace_devices",
+        "owned_workspace_items", "owned_workspace_receipts", "owned_workspace_stores",
+    }
+    assert tables <= report.owned_tables
+    assert tables <= report.policy_tables
+
+
 def test_workspace_startup_receipts_are_covered_without_baseline_exemption(report):
     """Permanent retry tombstones must participate in the standard tenant ratchet."""
     table = "workspace_chat_startup_receipts"

@@ -21,6 +21,8 @@ pytestmark = pytest.mark.integration
 def command_env(directory, overrides=None):
     return {
         "PATH": os.defpath,
+        # Windows needs SystemRoot to initialize Winsock when asyncio imports.
+        **({"SYSTEMROOT": os.environ["SYSTEMROOT"]} if "SYSTEMROOT" in os.environ else {}),
         "PYTHONPATH": os.pathsep.join([str(REPO), *filter(None, sys.path)]),
         "PYTHONDONTWRITEBYTECODE": "1",
         "TLDW_ENV_FILE": str(directory / ".env"),
@@ -28,6 +30,14 @@ def command_env(directory, overrides=None):
         "TLDW_CONFIG_FILE": str(directory / "config.txt"),
         **(overrides or {}),
     }
+
+
+def test_command_env_preserves_windows_system_root_without_provider_keys(tmp_path, monkeypatch):
+    monkeypatch.setenv("SYSTEMROOT", r"C:\Windows")
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic")
+    env = command_env(tmp_path)
+    assert env["SYSTEMROOT"] == r"C:\Windows"
+    assert "OPENAI_API_KEY" not in env
 
 
 def run_python(directory, args, *, stdin="", overrides=None):
