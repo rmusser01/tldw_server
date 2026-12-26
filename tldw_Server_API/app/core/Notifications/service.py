@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -210,7 +211,7 @@ class NotificationsService:
 
         deliveries: list[dict[str, Any]] = []
         email_service = self._ensure_email_service()
-        for addr in recips:
+        for recipient_index, addr in enumerate(recips):
             masked_addr = _mask_email_address(addr)
             try:
                 ok = await email_service.send_email(
@@ -221,22 +222,19 @@ class NotificationsService:
                     attachments=attachments,
                 )
                 deliveries.append({"recipient": masked_addr, "status": "sent" if ok else "failed"})
-            except Exception as exc:
+            except Exception:
+                # A redacted exception still lets diagnostic sinks render the original frame locals.
+                exc_type = sys.exc_info()[0]
+                is_timeout = exc_type is not None and (
+                    issubclass(exc_type, TimeoutError) or "timeout" in exc_type.__name__.lower()
+                )
+                error_type = "email_delivery_timeout" if is_timeout else "email_delivery_failed"
                 logger.bind(
                     operation="notifications.deliver_email",
-                    user_id=self.user_id,
-                    recipient=masked_addr,
-                    exception_type=type(exc).__name__,
-                ).opt(exception=_redacted_exception_for_log(exc)).error(
-                    "Email delivery failed"
-                )
-                deliveries.append(
-                    {
-                        "recipient": masked_addr,
-                        "status": "error",
-                        "error_type": type(exc).__name__,
-                    }
-                )
+                    recipient_index=recipient_index,
+                    error_type=error_type,
+                ).error("Email delivery failed")
+                deliveries.append({"recipient": masked_addr, "status": "error", "error_type": error_type})
 
         if all(entry["status"] == "sent" for entry in deliveries):
             status = "sent"

@@ -25,7 +25,7 @@ class _FakeEmailService:
 
 class _FailingEmailService:
     async def send_email(self, *, to_email, subject, html_body, text_body, attachments=None):  # noqa: ARG002
-        raise RuntimeError(f"failed to send to {to_email} with subject {subject}")
+        raise RuntimeError(f"mail.internal.test failed to send to {to_email} with subject {subject}")
 
 
 class _FakeLogger:
@@ -292,37 +292,79 @@ async def test_notifications_email_rejects_invalid_attachment_content(monkeypatc
 
 @pytest.mark.asyncio
 async def test_notifications_email_redacts_failure_details(monkeypatch):
-    fake_logger = _FakeLogger()
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.Notifications.service.get_email_service",
-        lambda: _FailingEmailService(),
+    monkeypatch.setattr(notifications_service, "get_email_service", _FailingEmailService)
+    logs = []
+    sink_id = notifications_service.logger.add(
+        logs.append,
+        diagnose=True,
+        filter=lambda record: record["extra"].get("operation") == "notifications.deliver_email",
+        format="{message} {extra}",
     )
-    monkeypatch.setattr(notifications_service, "logger", fake_logger)
+    try:
+        result = await NotificationsService(user_id=1).deliver_email(
+            subject="Sensitive Subject",
+            html_body="<p>Private body</p>",
+            text_body="Private body",
+            recipients=["person@example.com"],
+        )
+    finally:
+        notifications_service.logger.remove(sink_id)
 
-    svc = NotificationsService(user_id=1, user_email=None)
-    result = await svc.deliver_email(
-        subject="Sensitive Subject",
-        html_body="<p>fail</p>",
-        text_body="fail",
-        recipients=["person@example.com"],
-    )
-
-    rendered_details = repr(result.details)
     assert result.status == "failed"
-    assert "person@example.com" not in rendered_details
-    assert "Sensitive Subject" not in rendered_details
-    assert "RuntimeError" in rendered_details
-    assert "p***@example.com" in rendered_details
-    assert fake_logger.bound_calls[0] == {
-        "operation": "notifications.deliver_email",
-        "user_id": 1,
-        "recipient": "p***@example.com",
-        "exception_type": "RuntimeError",
+    assert len(logs) == 1
+    for private_value in ("person@example.com", "Sensitive Subject", "Private body", "mail.internal.test"):
+        assert private_value not in str(logs[0])
+        assert private_value not in repr(result.details)
+    assert logs[0].record["exception"] is None
+    assert {"recipient", "user_id", "exception_type"}.isdisjoint(logs[0].record["extra"])
+    assert logs[0].record["extra"]["recipient_index"] == 0
+    assert logs[0].record["extra"]["error_type"] == "email_delivery_failed"
+    assert result.details == {
+        "recipient_count": 1,
+        "deliveries": [{"recipient": "p***@example.com", "status": "error", "error_type": "email_delivery_failed"}],
     }
-    redacted_exception = fake_logger.opt_calls[0]["exception"]
-    assert redacted_exception.__traceback__ is not None
-    assert "person@example.com" not in str(redacted_exception)
-    assert "Sensitive Subject" not in str(redacted_exception)
+
+
+@pytest.mark.asyncio
+async def test_notifications_email_timeout_preserves_unknown_delivery_outcome(monkeypatch):
+    from tldw_Server_API.app.core.Watchlists import briefing_delivery
+
+    class _TimedOutEmailService:
+        async def send_email(self, *, to_email, subject, html_body, text_body, attachments=None):  # noqa: ARG002
+            raise TimeoutError(f"smtp.internal.test timed out for {to_email}")
+
+    monkeypatch.setattr(notifications_service, "get_email_service", _TimedOutEmailService)
+    logs = []
+    sink_id = notifications_service.logger.add(
+        logs.append,
+        diagnose=True,
+        filter=lambda record: record["extra"].get("operation") == "notifications.deliver_email",
+        format="{message} {extra}",
+    )
+    try:
+        result = await NotificationsService(user_id=1).deliver_email(
+            subject="Sensitive Subject",
+            html_body="<p>Private body</p>",
+            text_body="Private body",
+            recipients=["person@example.com"],
+        )
+    finally:
+        notifications_service.logger.remove(sink_id)
+
+    assert result.status == "failed"
+    assert len(logs) == 1
+    assert logs[0].record["exception"] is None
+    assert logs[0].record["extra"]["error_type"] == "email_delivery_timeout"
+    for private_value in ("person@example.com", "Sensitive Subject", "Private body", "smtp.internal.test"):
+        assert private_value not in str(logs[0])
+        assert private_value not in repr(result.details)
+    assert result.details == {
+        "recipient_count": 1,
+        "deliveries": [{"recipient": "p***@example.com", "status": "error", "error_type": "email_delivery_timeout"}],
+    }
+    outcome, code, _details = briefing_delivery._result_outcome("email", result)
+    assert outcome == "unknown"
+    assert code == "delivery_outcome_unknown"
 
 
 def test_notifications_chatbook_delivery(monkeypatch):
