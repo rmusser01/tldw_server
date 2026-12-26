@@ -67,14 +67,15 @@ def _resolve_quickstart_target(env_values: dict[str, str]) -> str:
     except (ImportError, OSError, ValueError, RuntimeError, configparser.Error):
         cfg = None
     if cfg is not None:
-        for section in ("UI", "Docs"):
-            try:
-                if cfg.has_section(section) and cfg.has_option(section, "quickstart_url"):
-                    candidate = str(cfg.get(section, "quickstart_url", fallback="") or "").strip()
-                    if candidate:
-                        return candidate
-            except (configparser.Error, ValueError, TypeError):
-                continue
+        try:
+            if cfg.has_section("UI") and cfg.has_option("UI", "quickstart_url"):
+                candidate = str(cfg.get("UI", "quickstart_url", fallback="") or "").strip()
+                return candidate or "/docs"
+            if cfg.has_section("Docs") and cfg.has_option("Docs", "quickstart_url"):
+                candidate = str(cfg.get("Docs", "quickstart_url", fallback="") or "").strip()
+                return candidate or "/docs"
+        except (configparser.Error, ValueError, TypeError):
+            pass
     return "/docs"
 
 

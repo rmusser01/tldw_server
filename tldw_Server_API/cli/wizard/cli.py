@@ -68,7 +68,10 @@ def _load_deployment_env(env_path: Path, *, force_raw: bool = False) -> tuple[di
     """Load an env file preserving Docker Compose raw format for structured-Postgres files."""
     if force_raw:
         return env_utils.load_env(env_path, raw_values=True), True
-    raw_env = env_utils.load_env(env_path, raw_values=True)
+    try:
+        raw_env = env_utils.load_env(env_path, raw_values=True)
+    except ValueError:
+        return env_utils.load_env(env_path, raw_values=False), False
     if _structured_postgres(raw_env):
         return raw_env, True
     return env_utils.load_env(env_path, raw_values=False), False
@@ -174,7 +177,7 @@ def _timestamped_backup(path: Path, content: str) -> Path:
     return backup
 
 
-def _replace_ini_value(line: str, start: int, value: str) -> str:
+def _replace_ini_value(line: str, start: int, value: str, newline: str = "\n") -> str:
     """Keep the original option spelling, delimiter, spacing, comment and line ending."""
     raw = line[start:]
     comment = re.search(r"(?<!\S)[#;]", raw)
@@ -182,9 +185,10 @@ def _replace_ini_value(line: str, start: int, value: str) -> str:
     left = len(field) - len(field.lstrip(" \t"))
     if comment:
         line_ending = raw[len(raw.rstrip("\r\n")) :]
+        sep = line_ending or newline
         comment_text = raw[comment.start() :].rstrip("\r\n")
         indent_prefix = line[: len(line) - len(line.lstrip(" \t"))]
-        return f"{indent_prefix}{comment_text}{line_ending}{line[:start]}{raw[:left]}{value}{line_ending}"
+        return f"{indent_prefix}{comment_text}{sep}{line[:start]}{raw[:left]}{value}{line_ending}"
     right = max(left, len(field.rstrip()))
     suffix = raw[right:]
     return line[:start] + raw[:left] + value + suffix
@@ -248,7 +252,7 @@ def _update_ini_section(content: str, section: str, updates: dict[str, str]) -> 
     changed_key_set: set[str] = set(removed_keys)
     for key, (idx, start) in last.items():
         original_line = lines[idx]
-        replacement_line = _replace_ini_value(original_line, start, requested[key][1])
+        replacement_line = _replace_ini_value(original_line, start, requested[key][1], newline)
         lines[idx] = replacement_line
         if replacement_line != original_line:
             changed_key_set.add(key)
@@ -540,12 +544,15 @@ _DEPLOYMENT_ENV_SCRUB_KEYS = (
 def _deployment_env(env_path: Path) -> dict[str, str]:
     """Pin child processes to the selected deployment, including generated key writes."""
     env = os.environ.copy()
-    for key in _DEPLOYMENT_ENV_SCRUB_KEYS:
-        env.pop(key, None)
-    loaded_env, _ = _load_deployment_env(env_path)
-    env.update(loaded_env)
+    if env_path.is_file():
+        for key in _DEPLOYMENT_ENV_SCRUB_KEYS:
+            env.pop(key, None)
+        loaded_env, _ = _load_deployment_env(env_path)
+        env.update(loaded_env)
+        env["TLDW_ENV_FILE_EXCLUSIVE"] = "1"
+    else:
+        env["TLDW_ENV_FILE_EXCLUSIVE"] = "0"
     env["TLDW_ENV_FILE"] = str(env_path)
-    env["TLDW_ENV_FILE_EXCLUSIVE"] = "1" if env_path.is_file() else "0"
     return env
 
 
@@ -651,6 +658,8 @@ def init(
 
     profile_raw = bool(setup_profile and profile_utils.profile_uses_structured_postgres(setup_profile))
     existing_env, uses_structured_postgres = _load_deployment_env(env_path, force_raw=profile_raw)
+    if setup_profile is not None:
+        uses_structured_postgres = profile_raw
     updates: dict[str, str] = {}
     if setup_profile:
         requested_admin_username = admin_username or os.getenv("ADMIN_USERNAME")
@@ -924,6 +933,20 @@ def verify(
             }
             _emit(result, json_out)
             raise typer.Exit(0)
+
+        if env_file is not None and not env_path.is_file():
+            result = {
+                "command": "verify",
+                "status": "error",
+                "facts": facts,
+                "actions": [{"env": {"path": str(env_path), "status": "missing"}}],
+                "notes": [f"Specified env file does not exist: {env_path}"],
+                "check_provider": bool(check_provider),
+                "dry_run": False,
+                "paths": {"env": str(env_path)},
+            }
+            _emit(result, json_out)
+            raise typer.Exit(2)
 
         check_result = profile_verify.run_profile_checks(
             profile=setup_profile,

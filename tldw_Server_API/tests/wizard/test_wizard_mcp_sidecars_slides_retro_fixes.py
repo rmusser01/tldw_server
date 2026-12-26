@@ -35,7 +35,9 @@ runner = CliRunner()
 
 
 @pytest.mark.asyncio
-async def test_command_runtime_long_inline_chain_yields_for_timeout(tmp_path: Path) -> None:
+async def test_command_runtime_long_inline_chain_yields_for_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     class _FastBackend:
         async def execute(self, argv, stdin, ctx):
             return CommandStepResult(stdout="ok", stderr="", exit_code=0)
@@ -50,12 +52,8 @@ async def test_command_runtime_long_inline_chain_yields_for_timeout(tmp_path: Pa
         yields += 1
         await real_sleep(delay)
 
-    original = asyncio.sleep
-    asyncio.sleep = _counting_sleep  # type: ignore[assignment]  # local test counter
-    try:
-        res = await executor.execute(chain)
-    finally:
-        asyncio.sleep = original  # type: ignore[assignment]  # restore after test
+    monkeypatch.setattr(asyncio, "sleep", _counting_sleep)
+    res = await executor.execute(chain)
     assert res.exit_code == 0
     assert yields >= 5000 // 64
 
@@ -173,8 +171,29 @@ async def test_sqlite_normalizes_noncanonical_utc_timestamps_and_uses_microsecon
 
 
 def test_inmemory_assignment_store_has_thread_lock() -> None:
+    import threading
+
     store = InMemoryProfileAssignmentStore()
     assert hasattr(store, "_lock")
+    errors: list[Exception] = []
+
+    def _worker(idx: int) -> None:
+        try:
+            for i in range(25):
+                aid = f"assign-{idx}-{i}"
+                asyncio.run(store.upsert_assignment(ProfileAssignment(id=aid, profile_id="p1", is_default=True)))
+                asyncio.run(store.get_gateway_default_assignment())
+                asyncio.run(store.delete_assignment(aid))
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=_worker, args=(n,)) for n in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    assert asyncio.run(store.get_gateway_default_assignment()) is None
 
 
 # --- PR #5083: profile_verify provider, WebUI HTML, and config.txt quickstart_url ---
@@ -271,6 +290,13 @@ def test_wizard_structured_postgres_raw_hash_password_and_nonpositive_fixed_id(t
     assert is_raw is True
     assert loaded["POSTGRES_PASSWORD"] == "#secret123"
 
+    export_env = tmp_path / "export.env"
+    export_env.write_text("export AUTH_MODE=single_user\n  SINGLE_USER_API_KEY = spaced-key\n", encoding="utf-8")
+    loaded_std, is_raw_std = wizard_cli._load_deployment_env(export_env)
+    assert is_raw_std is False
+    assert loaded_std["AUTH_MODE"] == "single_user"
+    assert loaded_std["SINGLE_USER_API_KEY"] == "spaced-key"
+
     bad_single = tmp_path / "single.env"
     bad_single.write_text(
         f"AUTH_MODE=single_user\nSINGLE_USER_FIXED_ID=0\nDATABASE_URL=sqlite:///{tmp_path / 'auth.db'}\n",
@@ -283,19 +309,34 @@ def test_wizard_structured_postgres_raw_hash_password_and_nonpositive_fixed_id(t
 
 def test_wizard_init_install_dir_inside_repo_targets_install_dir(tmp_path: Path, monkeypatch) -> None:
     fake_repo = tmp_path / "repo"
-    (fake_repo / ".git").mkdir(parents=True)
+    (fake_repo / "tldw_Server_API" / "Config_Files").mkdir(parents=True)
+    (fake_repo / "pyproject.toml").write_text("[project]\nname='tldw'\n", encoding="utf-8")
     sub = fake_repo / "deploy-sub"
     sub.mkdir()
     monkeypatch.chdir(fake_repo)
     res = runner.invoke(wizard_cli.app, ["init", "--default", "--yes", "--json", "--install-dir", str(sub)])
     assert res.exit_code == 0, res.output
     assert (sub / ".env").is_file()
+    assert (sub / ".gitignore").is_file()
     assert not (fake_repo / ".env").exists()
+    assert not (fake_repo / ".gitignore").exists()
 
 
 def test_wizard_ini_rejects_newlines_escapes_percent_and_reports_only_changed_keys() -> None:
     with pytest.raises(ValueError, match="newline"):
         wizard_cli._update_ini_section("[API]\n", "API", {"openai_api_key": "abc\n[Evil]\nx=1"})
+
+    eof_inline, eof_changed, eof_keys = wizard_cli._update_ini_section(
+        "[API]\nopenai_api_key = old # explanation",
+        "API",
+        {"openai_api_key": "new-key"},
+    )
+    assert eof_changed is True
+    assert eof_keys == ["openai_api_key"]
+    assert eof_inline == "[API]\n# explanation\nopenai_api_key = new-key"
+    eof_parser = configparser.ConfigParser()
+    eof_parser.read_string(eof_inline)
+    assert eof_parser.get("API", "openai_api_key") == "new-key"
 
     updated, changed, changed_keys = wizard_cli._update_ini_section(
         "[API]\nopenai_api_key = same\nanthropic_api_key = old\n",
