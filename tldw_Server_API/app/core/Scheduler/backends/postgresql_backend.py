@@ -298,7 +298,10 @@ class PostgreSQLBackend(QueueBackend):
         if not tasks:
             return []
 
-        values = []
+        values: list[tuple[
+            str, str, str | None, str | None, str, int, str, datetime | None, list[str],
+            str | None, int, int, int, str | None,
+        ]] = []
         external = {}
         keyed = [task for task in tasks if task.idempotency_key is not None]
         # Concurrent batches must acquire overlapping unique keys in the same order.

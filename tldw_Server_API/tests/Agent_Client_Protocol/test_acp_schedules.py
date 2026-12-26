@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -233,8 +234,8 @@ def test_delete_acp_schedule(scheduler):
 # 5. _load_all() routes ACP schedules to _add_acp_job
 # ---------------------------------------------------------------------------
 
-def test_list_registered_schedules_falls_back_to_list_schedules(monkeypatch):
-    """Older/test scheduler DB handles may not expose list_all_schedules."""
+def test_list_registered_schedules_reads_existing_store_across_tenants(monkeypatch):
+    """Existing shared stores must expose schedules for every owner and tenant."""
     svc = workflows_scheduler_mod._WFRecurringScheduler()
     acp_schedule = WorkflowSchedule(
         id="legacy-acp-1",
@@ -265,18 +266,18 @@ def test_list_registered_schedules_falls_back_to_list_schedules(monkeypatch):
         def __init__(self):
             self.calls: list[dict[str, Any]] = []
 
-        def list_schedules(self, **kwargs):
+        def list_all_schedules(self, **kwargs):
             self.calls.append(kwargs)
             return [acp_schedule]
 
     fake_db = FakeDB()
-    monkeypatch.setattr(svc, "_get_db", lambda _uid: fake_db)
+    monkeypatch.setattr(svc, "_existing_schedule_store", lambda _uid: nullcontext(fake_db))
 
     schedules = svc._list_registered_schedules(7)
 
     assert schedules == [acp_schedule]
     assert fake_db.calls == [
-        {"tenant_id": "default", "user_id": None, "limit": 1000, "offset": 0}
+        {"user_id": None, "limit": 1000, "offset": 0}
     ]
 
 
@@ -313,16 +314,11 @@ async def test_load_all_routes_acp_to_add_acp_job(monkeypatch, tmp_path):
     )
 
     class FakeDB:
-        def list_schedules(self, **kwargs):
+        def list_all_schedules(self, **kwargs):
             return [acp_schedule]
 
-    monkeypatch.setattr(svc, "_get_db", lambda uid: FakeDB())
-    monkeypatch.setattr(
-        workflows_scheduler_mod.DatabasePaths,
-        "get_user_db_base_dir",
-        lambda: tmp_path,
-    )
-    (tmp_path / "1").mkdir()
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    monkeypatch.setattr(svc, "_existing_schedule_store", lambda uid: nullcontext(FakeDB()))
 
     add_job_calls = []
     add_acp_job_calls = []
@@ -376,16 +372,11 @@ async def test_load_all_routes_workflow_to_add_job(monkeypatch, tmp_path):
     )
 
     class FakeDB:
-        def list_schedules(self, **kwargs):
+        def list_all_schedules(self, **kwargs):
             return [workflow_schedule]
 
-    monkeypatch.setattr(svc, "_get_db", lambda uid: FakeDB())
-    monkeypatch.setattr(
-        workflows_scheduler_mod.DatabasePaths,
-        "get_user_db_base_dir",
-        lambda: tmp_path,
-    )
-    (tmp_path / "1").mkdir()
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    monkeypatch.setattr(svc, "_existing_schedule_store", lambda uid: nullcontext(FakeDB()))
 
     add_job_calls = []
     add_acp_job_calls = []
@@ -608,6 +599,8 @@ async def test_run_acp_schedule_submits_acp_run():
     captured: dict[str, Any] = {}
 
     class _StubScheduler:
+        worker_pool = None
+
         async def submit(self, *args: Any, **kwargs: Any) -> str:
             captured["handler"] = kwargs.get("handler")
             captured["payload"] = kwargs.get("payload")
@@ -710,6 +703,8 @@ async def test_run_acp_schedule_records_error_on_submit_failure(monkeypatch):
             history_updates.append(kwargs)
 
     class FailingScheduler:
+        worker_pool = None
+
         async def submit(self, **_kwargs):
             raise RuntimeError("scheduler submit failed")
 
@@ -754,16 +749,11 @@ async def test_rescan_routes_acp_schedules(monkeypatch, tmp_path):
     )
 
     class FakeDB:
-        def list_schedules(self, **kwargs):
+        def list_all_schedules(self, **kwargs):
             return [acp_schedule]
 
-    monkeypatch.setattr(svc, "_get_db", lambda uid: FakeDB())
-    monkeypatch.setattr(
-        workflows_scheduler_mod.DatabasePaths,
-        "get_user_db_base_dir",
-        lambda: tmp_path,
-    )
-    (tmp_path / "1").mkdir()
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    monkeypatch.setattr(svc, "_existing_schedule_store", lambda uid: nullcontext(FakeDB()))
 
     add_job_calls = []
     add_acp_job_calls = []

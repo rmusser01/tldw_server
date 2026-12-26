@@ -10,7 +10,6 @@ from pydantic import BaseModel, Field
 
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import McpHubRepo
-from tldw_Server_API.app.services.mcp_hub_policy_resolver import McpHubPolicyResolver
 
 
 def _utcnow_iso() -> str:
@@ -79,6 +78,9 @@ class ACPRuntimePolicyService:
 
     async def _get_policy_resolver(self) -> Any:
         if self.policy_resolver is None:
+            # The resolver imports ACP utilities during its own initialization.
+            from tldw_Server_API.app.services.mcp_hub_policy_resolver import McpHubPolicyResolver
+
             repo = McpHubRepo(await get_db_pool())
             self.policy_resolver = McpHubPolicyResolver(repo)
         return self.policy_resolver

@@ -90,6 +90,10 @@ class _Controls:
         self.remaining_s = remaining_s
         self.calls = 0
 
+    def cap_timeout(self, requested_s: float | None) -> float | None:
+        assert requested_s is None
+        return self.remaining_seconds()
+
     def remaining_seconds(self) -> float | None:
         self.calls += 1
         return self.remaining_s

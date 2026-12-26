@@ -540,3 +540,107 @@ def test_combined_report_preserves_order_scope_and_private_evidence(
     other = _create_watchlist(client, domain="news")
     db.update_job(job["id"], {"watchlist_id": other["id"]})
     assert client.post(path, json=request).status_code == 400
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_exclusions_count_the_whole_run_and_limit_only_the_preview(client_with_user, monkeypatch, explicit):
+    client = client_with_user
+    seeded = _seed_report_case(client)
+    db = WatchlistsDatabase.for_user(888)
+    source_id = db.get_item(seeded["excluded_item_id"]).source_id
+    run_id = seeded["run_id"]
+    job_id = seeded["job"]["id"]
+    # In default mode every excluded item is older than the first thousand ingested items.
+    statuses = ["filtered"] * 4 + ["ingested"] * 1005
+    with db.backend.transaction() as conn:
+        db.backend.execute_many(
+            "INSERT INTO scraped_items (run_id, job_id, source_id, title, status, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                (run_id, job_id, source_id, f"Item {i}", status, "2024-01-01T00:00:00+00:00")
+                for i, status in enumerate(statuses)
+            ],
+            connection=conn,
+        )
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.endpoints.watchlists.REPORT_EXCLUDED_ITEMS_MAX", 2)
+    payload = {"run_id": run_id, "title": "Whole run", "format": "md", "retention_seconds": 0}
+    if explicit:
+        payload["item_ids"] = seeded["included_item_ids"]
+    response = client.post("/api/v1/watchlists/outputs", json=payload)
+    assert response.status_code == 200, response.text  # nosec B101
+    output = response.json()
+    evidence = client.get(f"/api/v1/watchlists/outputs/{output['id']}/evidence").json()["snapshot"]
+    expected = 1010 if explicit else 4
+    assert output["metadata"]["excluded_item_total_count"] == expected  # nosec B101
+    assert evidence["excluded_total_count"] == expected  # nosec B101
+    assert evidence["excluded_items_truncated"] is True  # nosec B101
+    assert evidence["excluded_count"] == 2  # nosec B101
+    assert [item["title"] for item in evidence["excluded_items"]] == (  # nosec B101
+        ["Background item", "Item 1008"] if explicit else ["Item 3", "Item 2"]
+    )
+
+
+def test_disabled_exclusions_skip_all_exclusion_reads(client_with_user, monkeypatch):
+    client = client_with_user
+    seeded = _seed_report_case(client)
+
+    def unexpected_read(*args, **kwargs):
+        pytest.fail("explicit selection with exclusions disabled must not list candidates")
+
+    monkeypatch.setattr(WatchlistsDatabase, "list_items", unexpected_read)
+    monkeypatch.setattr(WatchlistsDatabase, "report_exclusions", unexpected_read)
+    response = client.post(
+        "/api/v1/watchlists/outputs",
+        json={
+            "run_id": seeded["run_id"],
+            "item_ids": seeded["included_item_ids"],
+            "include_excluded_items": False,
+            "title": "Selected",
+            "format": "md",
+        },
+    )
+    assert response.status_code == 200, response.text  # nosec B101
+    metadata = response.json()["metadata"]
+    assert metadata["excluded_item_count"] == metadata["excluded_item_total_count"] == 0  # nosec B101
+    assert not metadata["excluded_items_truncated"]  # nosec B101
+
+
+@pytest.mark.parametrize("postgres", [False, pytest.param(True, marks=pytest.mark.postgres)])
+def test_exclusion_projection_scopes_selection_and_handles_zero_preview(postgres, request, tmp_path):
+    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
+    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+
+    config = (
+        request.getfixturevalue("pg_database_config")
+        if postgres
+        else DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(tmp_path / "reports.db"))
+    )
+    backend = DatabaseBackendFactory.create_backend(config)
+    try:
+        db = WatchlistsDatabase("7", backend=backend)
+        with backend.transaction() as conn:
+            backend.execute(
+                "INSERT INTO scrape_jobs (id, user_id, name, created_at, updated_at) "
+                "VALUES (1, '7', 'Owned', '2025', '2025'), (2, '8', 'Other', '2025', '2025')",
+                connection=conn,
+            )
+            backend.execute_many(
+                "INSERT INTO scraped_items (id, run_id, job_id, source_id, status, created_at) "
+                "VALUES (?, ?, ?, 1, ?, '2025')",
+                [
+                    (1, 11, 1, "filtered"),
+                    (2, 11, 1, "ingested"),
+                    (3, 11, 1, "error"),
+                    (4, 12, 1, "error"),
+                    (5, 11, 2, "error"),
+                ],
+                connection=conn,
+            )
+        default = db.report_exclusions(run_id=11, included_ids=[2], explicit=False, limit=0)
+        assert default == ([], 2)  # nosec B101
+        rows, count = db.report_exclusions(run_id=11, included_ids=[1], explicit=True, limit=2)
+        assert count == 2  # nosec B101
+        assert [row["id"] for row in rows] == [3, 2]  # nosec B101
+        assert all(set(row) == {"id", "title", "url", "status", "queued_for_briefing"} for row in rows)  # nosec B101
+        assert db.report_exclusions(run_id=11, included_ids=list(range(1, 2001)), explicit=True, limit=2) == ([], 0)  # nosec B101
+    finally:
+        backend.get_pool().close_all()
