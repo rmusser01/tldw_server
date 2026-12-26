@@ -36,7 +36,6 @@ from tldw_Server_API.app.core.DB_Management.Voice_Registry_DB import VoiceRegist
 from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Storage.generated_file_helpers import AUDIO_MIME_TYPES
 from tldw_Server_API.app.core.testing import is_test_mode
-from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
 from tldw_Server_API.app.services.storage_quota_service import get_storage_service
 
 from .tts_exceptions import TTSError
@@ -1346,28 +1345,19 @@ class VoiceManager:
     async def _encode_neutts_reference(self, audio_path: Path) -> list[int]:
         """Encode NeuTTS reference codes from a stored audio file."""
         try:
-            from tldw_Server_API.app.core.TTS.adapters.neutts_adapter import NeuTTSAdapter
-            from tldw_Server_API.app.core.TTS.tts_config import get_tts_config_manager
+            from tldw_Server_API.app.core.TTS.adapter_registry import TTSProvider, get_tts_factory
 
-            manager = get_tts_config_manager()
-            provider_cfg = manager.get_provider_config("neutts")
-            cfg = model_dump_compat(provider_cfg) if provider_cfg is not None else {}
-            adapter = NeuTTSAdapter(config=cfg)
-            await adapter.ensure_initialized()
-            engine = adapter._engine
-            if engine is None:
-                raise VoiceProcessingError("NeuTTS encoder is not initialized")
-            codes = engine.encode_reference(str(audio_path))
-            if hasattr(codes, "tolist"):
-                codes = codes.tolist()
-            if not isinstance(codes, (list, tuple)):
-                raise VoiceProcessingError("NeuTTS encoder returned invalid ref_codes")
-            return [int(x) for x in codes]
+            factory = await get_tts_factory()
+            adapter = await factory.registry.get_adapter(TTSProvider.NEUTTS)
+            if adapter is None or not hasattr(adapter, "encode_stored_reference"):
+                raise VoiceProcessingError("NeuTTS encoder is not available")
+            codes: list[int] = await adapter.encode_stored_reference(audio_path)
+            return codes
         except VoiceProcessingError:
             raise
         except Exception as e:
-            logger.error(f"NeuTTS reference encoding failed: {e}")
-            raise VoiceProcessingError(f"Failed to encode NeuTTS reference: {e}") from e
+            logger.error("NeuTTS reference encoding failed; exception_type={}", type(e).__name__)
+            raise VoiceProcessingError("Failed to encode NeuTTS reference") from e
 
     async def _get_audio_duration(self, file_path: Path) -> float:
         """Get audio file duration using ffprobe (non-blocking)."""
