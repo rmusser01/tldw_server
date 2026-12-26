@@ -94,21 +94,24 @@ def _sqlite_claims_fts_repaired(conn: sqlite3.Connection) -> bool:
 
     Earlier versions deleted them twice, which corrupts the index. The comment in the trigger
     is the marker: it is stored with the repair, and an earlier version overwrites it.
+    The triggers outlive a dropped index, so a missing index counts as not repaired.
     """
     return conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='claims_au' "
-        "AND instr(sql, 'Only this trigger removes updated claims from the index')"
+        "AND instr(sql, 'Only this trigger removes updated claims from the index') "
+        "AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='claims_fts')"
     ).fetchone() is not None
 
 
 def ensure_sqlite_fts(db: Any, conn: sqlite3.Connection) -> None:
     """Install Media, Keywords and Claims search structures for a SQLite schema."""
     ensure_sqlite_media_keyword_fts(db, conn)
-    conn.executescript(db._CLAIMS_FTS_TABLE_SQL)
     repair = "" if _sqlite_claims_fts_repaired(conn) else _SQLITE_CLAIMS_FTS_REPAIR_SQL
     try:
         with conn:  # Rolls back if the script fails part-way.
-            conn.executescript(f"BEGIN IMMEDIATE;{repair}{db._CLAIMS_FTS_TRIGGERS_SQL}COMMIT;")
+            conn.executescript(
+                f"BEGIN IMMEDIATE;{db._CLAIMS_FTS_TABLE_SQL}{repair}{db._CLAIMS_FTS_TRIGGERS_SQL}COMMIT;"
+            )
     except sqlite3.DatabaseError as exc:
         if not repair or isinstance(exc, sqlite3.OperationalError):
             raise

@@ -205,7 +205,7 @@ def _replace_claims(db: MediaDatabase, media_id: int, word: str, count: int) -> 
 
 
 def _indexed_ids(db: MediaDatabase) -> list[int]:
-    # Read the index directly: search_claims rebuilds it first and hides deleted claims.
+    # Read the index directly: search_claims hides deleted claims.
     rows = db.execute_query("SELECT rowid FROM claims_fts WHERE claims_fts MATCH 'claim' ORDER BY rowid")
     return [row[0] for row in rows.fetchall()]
 
@@ -282,6 +282,24 @@ def test_claims_index_repair_runs_only_once(tmp_path: Path) -> None:
             "INSERT INTO claims_fts(rowid, claim_text) VALUES (999, 'claim')", commit=True
         )
     db.close_connection()
+
+
+def test_reopening_refills_a_missing_claims_index(tmp_path: Path) -> None:
+    db = _make_db(tmp_path, "claims-missing-index.sqlite")
+    try:
+        media_id = _add_media(db, "missing")
+        _add_claims(db, media_id, "missing", 3)
+        db.execute_query("UPDATE Claims SET deleted = 1 WHERE id = 1", commit=True)
+        db.execute_query("DROP TABLE claims_fts", commit=True)
+        db.close_connection()
+        reset_schema_verification_cache()
+        db = _make_db(tmp_path, "claims-missing-index.sqlite")
+
+        assert _indexed_ids(db) == _active_ids(db) == [2, 3]
+        _replace_claims(db, media_id, "missing", 3)  # Fails if deleted claims were never indexed.
+        assert _indexed_ids(db) == _active_ids(db)
+    finally:
+        db.close_connection()
 
 
 def test_failed_claims_index_repair_is_rolled_back_and_retried(tmp_path: Path, monkeypatch) -> None:

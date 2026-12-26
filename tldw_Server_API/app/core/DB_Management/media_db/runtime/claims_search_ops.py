@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import sqlite3
-from contextlib import suppress
 from typing import Any
 
 from loguru import logger
@@ -61,11 +60,8 @@ def search_claims(
     visible, params = claim_visibility(get_scope(), owner_user_id=owner_user_id)
 
     try:
-        with self.transaction() as conn:
+        with self.read_transaction() as conn:
             if self.backend_type == BackendType.SQLITE:
-                with suppress(sqlite3.Error):
-                    conn.execute("INSERT INTO claims_fts(claims_fts) VALUES('rebuild')")
-
                 sql = (
                     "SELECT c.id, c.media_id, c.chunk_index, c.claim_text, c.claim_cluster_id, "  # nosec B608
                     "       bm25(claims_fts) AS relevance_score "
@@ -80,12 +76,19 @@ def search_claims(
                     "JOIN Media m ON c.media_id = m.id "
                     f"WHERE claims_fts MATCH ? AND {visible}"
                 )
-                if include_total:
-                    total_matches = _count_from_row(
-                        self._fetchone_with_connection(conn, count_sql, (cleaned_query, *params))
-                    )
-                rows = self._fetchall_with_connection(conn, sql, (cleaned_query, *params, limit, offset))
-                results.extend(dict(row) for row in rows)
+                try:
+                    if include_total:
+                        total_matches = _count_from_row(
+                            self._fetchone_with_connection(conn, count_sql, (cleaned_query, *params))
+                        )
+                    rows = self._fetchall_with_connection(conn, sql, (cleaned_query, *params, limit, offset))
+                    results.extend(dict(row) for row in rows)
+                except sqlite3.DatabaseError as exc:
+                    if not fallback_to_like:
+                        raise
+                    # The index is missing or damaged, or the query is not valid FTS5 syntax.
+                    logger.warning("Claims index search failed, matching text instead (error_type={})", type(exc).__name__)
+                    total_matches = 0
             elif self.backend_type == BackendType.POSTGRESQL:
                 tsquery = FTSQueryTranslator.normalize_query(cleaned_query, "postgresql")
                 if tsquery:
