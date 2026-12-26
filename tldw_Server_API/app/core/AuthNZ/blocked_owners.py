@@ -33,7 +33,9 @@ READ_DEADLINE_SECONDS = 2 * LOOKUP_TIMEOUT_SECONDS + 1.0
 OWNER_BLOCKED_REASON = "owner_blocked"
 REFRESH_THREAD_NAME = "blocked-owners-refresh"
 # Owner decision, 2026-11-28: the Jobs domains whose work runs for a blocked owner too.
-PAUSE_EXEMPT_JOB_DOMAINS: frozenset[str] = frozenset({"admin_backups", "maintenance", "byok", "privilege_maps"})
+PAUSE_EXEMPT_JOB_DOMAINS: frozenset[str] = frozenset(
+    {"admin_backups", "admin_webhooks", "maintenance", "byok", "privilege_maps"}
+)
 _MAX_USER_ID = 2_147_483_647
 _monotonic = time.monotonic
 
