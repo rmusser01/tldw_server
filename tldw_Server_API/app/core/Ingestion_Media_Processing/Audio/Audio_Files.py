@@ -38,9 +38,18 @@ from urllib.parse import urlparse
 # External Imports
 import yt_dlp
 
+from tldw_Server_API.app.core.AuthNZ.exceptions import (
+    DatabaseError as AuthNZDatabaseError,
+)
+from tldw_Server_API.app.core.AuthNZ.exceptions import (
+    StorageError,
+    UserNotFoundError,
+)
+
 #
 # Local Imports
 from tldw_Server_API.app.core.config import MAX_STANDARD_MEDIA_UPLOAD_MIB, loaded_config_data
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, TranscriptionCancelled
 from tldw_Server_API.app.core.http_client import RetryPolicy
 from tldw_Server_API.app.core.http_client import download as http_download
@@ -141,6 +150,10 @@ _AUDIO_FILES_NONCRITICAL_EXCEPTIONS = (
     AudioProcessingError,
     AudioTranscriptionError,
     AudioConversionError,
+    AuthNZDatabaseError,
+    BackendDatabaseError,
+    StorageError,
+    UserNotFoundError,
 )
 
 

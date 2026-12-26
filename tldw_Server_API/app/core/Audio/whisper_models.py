@@ -40,13 +40,15 @@ def normalize_whisper_model(model: str | None, known_sizes: Iterable[str] | None
     if name in {"whisper-large-v3-turbo", "whisper-large-v3-turbo-ct2", "large-v3-turbo"}:
         return TURBO_WHISPER_MODEL
 
-    sizes = {size.lower() for size in known_sizes or ()} or WHISPER_MODEL_SIZES
+    sizes = {size.lower(): size for size in known_sizes or ()} or {
+        size.lower(): size for size in WHISPER_MODEL_SIZES
+    }
     if name in sizes:
-        return raw
+        return sizes[name]
     if name.startswith("whisper-"):
         size = name.removeprefix("whisper-").removesuffix("-ct2")
     elif name.startswith("distil-whisper-"):
         size = "distil-" + name.removeprefix("distil-whisper-").removesuffix("-ct2")
     else:
         return DEFAULT_WHISPER_MODEL
-    return size if size in sizes else DEFAULT_WHISPER_MODEL
+    return sizes.get(size, DEFAULT_WHISPER_MODEL)

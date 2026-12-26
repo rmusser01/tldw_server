@@ -78,11 +78,19 @@ def load_predictor(runtime: Any, path: Path, rate: int) -> "SileroPredictor":
     """Create fresh recurrent state even when two streams share the same session."""
     stat = path.stat()
     version = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+    providers = tuple(runtime.get_available_providers())
     try:
-        session = _session(runtime.InferenceSession, str(path), version, tuple(runtime.get_available_providers()))
+        session = _session(runtime.InferenceSession, str(path), version, providers)
     except Exception as exc:
-        # The runtime defines its own exception hierarchy in a native extension.
-        raise RuntimeError("onnx_session_error") from exc
+        if providers != ("CPUExecutionProvider",) and "CPUExecutionProvider" in providers:
+            try:
+                session = _session(runtime.InferenceSession, str(path), version, ("CPUExecutionProvider",))
+            except Exception as cpu_exc:
+                # The runtime defines its own exception hierarchy in a native extension.
+                raise RuntimeError("onnx_session_error") from cpu_exc
+        else:
+            # The runtime defines its own exception hierarchy in a native extension.
+            raise RuntimeError("onnx_session_error") from exc
     return SileroPredictor(session, rate)
 
 
