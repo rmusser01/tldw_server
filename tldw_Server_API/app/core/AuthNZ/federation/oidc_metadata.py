@@ -54,7 +54,8 @@ class OIDCMetadataCache:
                     return entry.value, True
             if len(self._pending) >= _MAX_IN_FLIGHT:
                 raise ValueError("OIDC metadata refresh capacity exhausted")
-            self._entries.pop(key, None)
+            if entry and now >= entry.expires_at:
+                self._entries.pop(key, None)
             task = asyncio.create_task(self._load(key, load, forced=refresh is not None))
             self._pending[key] = task
             task.add_done_callback(lambda done: self._finish(key, done))
@@ -67,11 +68,24 @@ class OIDCMetadataCache:
             task.exception()
 
     async def _load(self, key: CacheKey, load: Loader, *, forced: bool) -> Metadata:
-        metadata = await load()
+        try:
+            metadata = await load()
+        except BaseException:
+            if forced:
+                now = monotonic()
+                existing = self._entries.get(key)
+                if existing and now < existing.expires_at:
+                    self._entries[key] = _Entry(
+                        existing.value,
+                        existing.expires_at,
+                        max(existing.refresh_after, now + _REFRESH_COOLDOWN_SECONDS),
+                    )
+            raise
         now = monotonic()
         self._entries[key] = _Entry(
             metadata, now + _TTL_SECONDS, now + _REFRESH_COOLDOWN_SECONDS if forced else now,
         )
+        self._entries.move_to_end(key)
         if len(self._entries) > _MAX_ENTRIES:
             self._entries.popitem(last=False)
         return metadata

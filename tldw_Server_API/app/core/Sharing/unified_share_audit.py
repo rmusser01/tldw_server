@@ -1,6 +1,7 @@
 """Unified Sharing audit writer and compatibility projection helpers."""
 from __future__ import annotations
 
+import asyncio
 import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -127,22 +128,36 @@ class UnifiedShareAuditWriter:
             self._service = UnifiedAuditService(db_path=self.db_path, storage_mode="shared")
             self._owns_service = True
         self._initialized = False
+        self._service_started = False
+        self._init_lock: asyncio.Lock | None = None
+        self._init_lock_loop: asyncio.AbstractEventLoop | None = None
+
+    def _get_init_lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        if self._init_lock is None or self._init_lock_loop is not loop:
+            self._init_lock = asyncio.Lock()
+            self._init_lock_loop = loop
+        return self._init_lock
 
     async def initialize(self) -> None:
         if self._initialized:
             return
-        await self._service.initialize(start_background_tasks=False)
-        # Mark initialized immediately so stop() can clean up the embedded
-        # service if the compatibility steps below fail.
-        self._initialized = True
-        await self._ensure_compatibility_state()
-        await self._sync_compatibility_floor()
+        async with self._get_init_lock():
+            if self._initialized:
+                return
+            if not self._service_started:
+                await self._service.initialize(start_background_tasks=False)
+                self._service_started = True
+            await self._ensure_compatibility_state()
+            await self._sync_compatibility_floor()
+            self._initialized = True
 
     async def stop(self) -> None:
-        if not self._initialized:
+        if not self._initialized and not self._service_started:
             return
         if self._owns_service:
             await self._service.stop()
+        self._service_started = False
         self._initialized = False
 
     async def _open_db(self) -> aiosqlite.Connection:

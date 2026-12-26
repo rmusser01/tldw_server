@@ -168,7 +168,7 @@ from tldw_Server_API.app.core.AuthNZ.single_user_session import (
 from tldw_Server_API.app.core.AuthNZ.transaction_hooks import defer_until_after_commit
 from tldw_Server_API.app.core.AuthNZ.transaction_policy import get_authnz_transaction_policy
 from tldw_Server_API.app.core.config_sections.auth import api_key_env, single_user_api_key_env
-from tldw_Server_API.app.core.exceptions import FederatedIdentityConflict
+from tldw_Server_API.app.core.exceptions import FederatedIdentityConflict, MembershipReadError
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_histogram
 from tldw_Server_API.app.core.Resource_Governance.governor import MemoryResourceGovernor, RGRequest
 from tldw_Server_API.app.core.Resource_Governance.policy_loader import default_policy_loader
@@ -1475,7 +1475,7 @@ async def _build_scope_claims(user_id: int) -> dict[str, Any]:
         memberships = await _orgs_teams.list_active_scope_memberships_for_user(int(user_id))
     except asyncio.CancelledError:
         raise
-    except _AUTH_NONCRITICAL_EXCEPTIONS:
+    except (*_AUTH_NONCRITICAL_EXCEPTIONS, MembershipReadError):
         return {}
 
     team_ids = sorted({m["team_id"] for m in memberships if m.get("team_id") is not None})

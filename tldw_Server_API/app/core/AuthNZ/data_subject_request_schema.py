@@ -62,6 +62,8 @@ class DataSubjectRequestSchema:
         """Share one setup attempt between loops. Failed or cancelled attempts allow retry."""
         while True:
             with self._lock:
+                if hasattr(pool, "_initialized") and not pool._initialized:
+                    raise SchemaReadinessError("AuthNZ database pool is not initialized")
                 if self is not pool.data_subject_requests_schema:
                     raise SchemaReadinessError("data_subject_requests target changed during initialization")
                 if self._ready:
@@ -75,14 +77,25 @@ class DataSubjectRequestSchema:
 
         try:
             await self._prepare(pool)
-            if self is not pool.data_subject_requests_schema:
+            if (hasattr(pool, "_initialized") and not pool._initialized) or (
+                self is not pool.data_subject_requests_schema
+            ):
                 raise SchemaReadinessError("data_subject_requests target changed during initialization")
             with self._lock:
                 self._ready = True
-        finally:
+        except BaseException as exc:
             with self._lock:
                 self._inflight = None
-            # Notify on every outcome so one waiter can retry if necessary.
+            if isinstance(exc, asyncio.CancelledError):
+                # Allow a surviving waiter to retry when the leader was cancelled.
+                pending.set_result(None)
+            else:
+                # Propagate the same failure to coalesced waiters instead of N serial retries.
+                pending.set_exception(exc)
+            raise
+        else:
+            with self._lock:
+                self._inflight = None
             pending.set_result(None)
 
     @staticmethod
