@@ -1583,10 +1583,16 @@ class SyncV2Store:
         return self.db.restore_candidate_ranges(dataset_id, versions, connection=self._connection)
 
     def list_restore_object_heads(
-        self, dataset_id: str, versions: Mapping[SyncDomain, Sequence[int]], object_ids: set[str], *, limit: int,
+        self,
+        dataset_id: str,
+        versions: Mapping[SyncDomain, Sequence[int]],
+        object_ids: set[str],
+        *,
+        limit: int,
+        max_cursor: int | None = None,
     ) -> list[SyncEnvelope]:
         return self.db.list_restore_object_heads(
-            dataset_id, versions, object_ids, limit=limit, connection=self._connection,
+            dataset_id, versions, object_ids, limit=limit, max_cursor=max_cursor, connection=self._connection,
         )
 
     def restore_object_states(
@@ -1600,13 +1606,15 @@ class SyncV2Store:
         adapter_versions: Sequence[int],
         selected_object_ids: set[str],
         selected_attachment_ids: set[str],
+        *,
+        max_cursor: int | None = None,
     ) -> list[SyncEnvelope]:
         """Read the latest visible attachment references in the requested selection."""
         from tldw_Server_API.app.core.DB_Management.sync_restore_attachments import list_restore_attachment_heads
 
         return list_restore_attachment_heads(
             self.db, dataset_id, adapter_versions, selected_object_ids,
-            selected_attachment_ids, connection=self._connection,
+            selected_attachment_ids, max_cursor=max_cursor, connection=self._connection,
         )
 
     def restore_attachment_statuses(

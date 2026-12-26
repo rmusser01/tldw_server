@@ -5916,11 +5916,20 @@ class SyncV2Service:
 
             object_versions = {
                 domain: [version for version in versions if domain != "attachment.ref" or version == 2]
-                for domain, versions in adapter_versions_by_domain.items() if domain in OBJECT_RESTORE_DOMAINS
+                for domain, versions in adapter_versions_by_domain.items()
+                if domain in OBJECT_RESTORE_DOMAINS and domain in ranges
             }
             remaining_actions = self.settings.restore_preview_action_limit - planned_action_count
-            selected_envelopes = self.store.list_restore_object_heads(
-                dataset.dataset_id, object_versions, selected_object_id_set, limit=remaining_actions + 1,
+            selected_envelopes = (
+                self.store.list_restore_object_heads(
+                    dataset.dataset_id,
+                    object_versions,
+                    selected_object_id_set,
+                    limit=remaining_actions + 1,
+                    max_cursor=latest_cursor,
+                )
+                if latest_cursor is not None
+                else []
             )
             if len(selected_envelopes) > remaining_actions:
                 raise SyncStoreError("sync_restore_action_limit_exceeded")
@@ -6237,8 +6246,11 @@ class SyncV2Service:
             attachment_heads = []
             if "attachment.ref" in ranges:
                 attachment_heads = self.store.list_restore_attachment_heads(
-                    dataset.dataset_id, adapter_versions_by_domain["attachment.ref"],
-                    selected_object_id_set, selected_attachment_id_set,
+                    dataset.dataset_id,
+                    adapter_versions_by_domain["attachment.ref"],
+                    selected_object_id_set,
+                    selected_attachment_id_set,
+                    max_cursor=ranges["attachment.ref"].last_cursor,
                 )
             refs = self._selected_restore_attachment_refs(
                 attachment_heads, selected_object_id_set, selected_attachment_id_set,
