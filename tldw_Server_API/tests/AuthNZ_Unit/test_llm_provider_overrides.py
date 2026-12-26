@@ -2783,9 +2783,27 @@ def test_each_standalone_worker_runs_main_as_a_module(monkeypatch, module_name, 
 
     monkeypatch.setattr(asyncio, "run", _run)
     monkeypatch.setattr(sys, "argv", [module_name])
-    with warnings.catch_warnings(), pytest.raises(_Ran, match=r"^main$"):
+    # Media ingestion installs its SIGTERM handler around main.
+    entry = "_run_cli" if run_name == "run_media_ingest_jobs_worker" else "main"
+    with warnings.catch_warnings(), pytest.raises(_Ran, match=f"^{entry}$"):
         warnings.simplefilter("ignore", RuntimeWarning)  # runpy warns that the module is already imported
         runpy.run_module(module_name, run_name="__main__")
+
+
+@pytest.mark.parametrize("heavy", [False, True])
+async def test_media_ingest_cli_enters_provider_aware_main(monkeypatch, heavy: bool) -> None:
+    """The signal wrapper must forward both worker modes through provider setup."""
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.services import media_ingest_jobs_worker as worker
+
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(loop, "add_signal_handler", lambda *_args: None)
+    monkeypatch.setattr(loop, "remove_signal_handler", lambda *_args: True)
+    main = AsyncMock()
+    monkeypatch.setattr(worker, "main", main)
+    await worker._run_cli(heavy=heavy)
+    main.assert_awaited_once_with(heavy=heavy)
 
 
 async def test_a_stale_read_leaves_the_refresh_to_a_service_on_another_loop():
