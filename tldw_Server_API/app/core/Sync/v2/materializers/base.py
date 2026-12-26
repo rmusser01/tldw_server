@@ -5,11 +5,23 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
+from ..errors import SyncMaterializationContractError
 from ..models import SyncDomain, SyncEnvelope, SyncObjectState
 from ..store import SyncV2Store
 from .guarded_product_mutation import GuardedProductMutation
 
 MaterializationStatus = Literal["applied", "conflict", "failed", "skipped"]
+
+
+def require_outside_product_publication(note_db: object) -> None:
+    """A Sync checkpoint cannot depend on an unsettled product owner."""
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+
+    if (
+        isinstance(note_db, CharactersRAGDB)
+        and getattr(note_db._connection_state(), "publication_admission", None) is not None
+    ):
+        raise SyncMaterializationContractError()
 
 
 @dataclass(frozen=True, slots=True)

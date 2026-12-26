@@ -33,12 +33,12 @@ EXPECTED_CATEGORIES = {
 
 
 class CountingDB:
-    def execute_query(self, query, params=()):
+    def execute_query(self, query, params=(), *, read_only=False):
         return []
 
 
 class FailingCountDB:
-    def execute_query(self, query, params=()):
+    def execute_query(self, query, params=(), *, read_only=False):
         if str(query).lstrip().upper().startswith("SELECT"):
             raise CharactersRAGDBError("optional table is unavailable")
         return []

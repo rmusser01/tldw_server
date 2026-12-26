@@ -134,7 +134,7 @@ def search(ctx, workspace_id, tag, query, limit, offset=0) -> list[dict]:
     )
     sql += " ORDER BY CASE WHEN l.note_id IS NULL THEN 1 ELSE 0 END, n.last_modified DESC, n.id LIMIT ? OFFSET ?"
     rows = []
-    for item in ctx.execute_query(sql, (*params, limit, offset)).fetchall():
+    for item in ctx.execute_query(sql, (*params, limit, offset), read_only=True).fetchall():
         row = dict(item)
         row["workspace_tags"] = json.loads(row.pop("relation_tags_json") or "[]")
         row["workspace_message_ids"] = json.loads(row.pop("relation_messages_json") or "[]")
@@ -151,7 +151,7 @@ def _complete_native_checkpoint(service, ctx, row, operation):
         "AND workspace_id=? AND note_id=? AND fingerprint=?"
     )
     args = (owner, "native:" + operation, row["workspace_id"], note_id, operation)
-    if ctx.execute_query(receipt_query, args).fetchone() is None:
+    if ctx.execute_query(receipt_query, args, read_only=True).fetchone() is None:
         return False
 
     def require_receipt(conn):
@@ -241,7 +241,9 @@ def update(store, workspace_id, row: dict[str, Any], updates, expected_version) 
         )
 
     if service is None:
-        with ctx.transaction() as conn:
+        # The canonical body and workspace tags must settle in one admitted write.
+        with ctx.db._keyword_publication() if body else ctx.transaction() as conn:
+            store.lock_workspace_for_content_write(conn, workspace_id)
             fence(conn)
             if body:
                 ctx.db.update_note(note_id, body, canonical_version, conn=conn)

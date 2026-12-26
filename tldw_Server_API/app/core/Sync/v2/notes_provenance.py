@@ -11,13 +11,20 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
+from loguru import logger
+
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    CharactersRAGDB,
+    ConflictError,
+    KeywordPublicationCommittedCleanupError,
+)
 
 from .errors import SyncMaterializationContractError, SyncNoteAlreadyExistsError, SyncStoreError
-from .materializers.base import MaterializationResult
+from .materializers.base import MaterializationResult, require_outside_product_publication
 from .materializers.guarded_product_mutation import (
     GuardedProductMutation,
     ResearchNoteMembershipConflict,
@@ -154,6 +161,7 @@ def project_notes_provenance(
     guarded_mutation: GuardedProductMutation | None = None,
 ) -> MaterializationResult:
     """Commit both product records before atomically checkpointing both Sync states."""
+    require_outside_product_publication(note_db)
     core = NotesMaterializer(note_db)
     pair = provenance_pair(envelope, store)
     dataset = store.get_dataset(envelope.dataset_id)
@@ -206,7 +214,7 @@ def project_notes_provenance(
             raise SyncMaterializationContractError()
         guarded_mutation.require_identity("notes.note", guarded_parent.object_id)
     try:
-        with note_db.savepoint_transaction() if guarded_parent is not None else note_db.transaction() as conn:
+        with note_db._keyword_publication() if pending else nullcontext() as conn:
             if guarded_parent is not None and guarded_mutation is not None:
                 guarded_mutation.before(conn)
             for member, projected_state in pending:
@@ -225,12 +233,12 @@ def project_notes_provenance(
                 else:
                     # Applied parent state is authoritative at this projection position;
                     # a later accepted delete may already be the durable current head.
-                    parent = next((item for item in pair if item.domain == "notes.note"), None)
-                    parent_state = store.get_object_state(member.dataset_id, "notes.note", projected_state.object_id)
-                    if parent is None and (
-                        parent_state is None or (parent_state.deleted and member.operation != "tombstone")
-                    ):
-                        raise SyncStoreError("notes_provenance_parent_missing")
+                    if not any(item.domain == "notes.note" for item in pair):
+                        parent_state = store.get_object_state(
+                            member.dataset_id, "notes.note", projected_state.object_id
+                        )
+                        if parent_state is None or (parent_state.deleted and member.operation != "tombstone"):
+                            raise SyncStoreError("notes_provenance_parent_missing")
                     note_db.note_provenance_store.apply_sync(
                         projected_state.object_id,
                         member.payload,
@@ -257,6 +265,8 @@ def project_notes_provenance(
                 apply_error_code=exc.error_code, apply_error_message="Note already exists.",
             )
         return MaterializationResult(status="conflict", error_code=exc.error_code, message="Note already exists.")
+    except KeywordPublicationCommittedCleanupError:
+        logger.warning("Notes provenance product projection committed but checkout cleanup failed")
     except Exception as exc:  # noqa: BLE001 - product rollback is replayable, never expose source bytes.
         if (
             isinstance(exc, ConflictError)

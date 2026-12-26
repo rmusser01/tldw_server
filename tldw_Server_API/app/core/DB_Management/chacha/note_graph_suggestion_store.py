@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 from tldw_Server_API.app.core.DB_Management.chacha import sqlite_schema
+from tldw_Server_API.app.core.DB_Management.chacha.keyword_publication import require_keyword_publication
 from tldw_Server_API.app.core.Notes_Graph.suggestion_content import content_fingerprint
 
 from ..ChaChaNotes_DB import BackendConnectionWrapper, BackendType
@@ -227,9 +228,9 @@ class NoteGraphSuggestionStore:
     def _deleted_value(self) -> bool | int:
         return False if self.is_postgres else 0
 
-    def _db_datetime(self, value: datetime) -> datetime | str:
-        aware = self._aware_utc(value)
-        return aware if self.is_postgres else aware.isoformat()
+    def _db_datetime(self, value: datetime) -> str:
+        # Timestamp columns also receive writes inside scalar-only publication.
+        return self._aware_utc(value).isoformat()
 
     @staticmethod
     def _aware_utc(value: datetime) -> datetime:
@@ -262,11 +263,12 @@ class NoteGraphSuggestionStore:
         fn: Callable[[SuggestionConnection], SuggestionReadT],
         *,
         allow_unbound_legacy_read: bool = False,
+        publication_conn: SuggestionConnection | None = None,
     ) -> SuggestionReadT:
-        if not self.is_postgres:
-            with self._db.transaction() as conn:
-                self._set_dataset_scope(conn, dataset_id, allow_unbound_legacy_read=allow_unbound_legacy_read)
-                return fn(conn)
+        if publication_conn is not None:
+            require_keyword_publication(self._db, publication_conn)
+            self._set_dataset_scope(publication_conn, dataset_id, allow_unbound_legacy_read=allow_unbound_legacy_read)
+            return fn(publication_conn)
         with self._db.transaction() as conn:
             self._set_dataset_scope(conn, dataset_id, allow_unbound_legacy_read=allow_unbound_legacy_read)
             return fn(conn)
@@ -3191,6 +3193,7 @@ class NoteGraphSuggestionStore:
         *,
         fence: NoteGraphSuggestion,
         now: datetime,
+        publication_conn: SuggestionConnection | None = None,
     ) -> NoteGraphSuggestion:
         """Renew one unexpired acceptance without advancing its fence."""
 
@@ -3221,7 +3224,7 @@ class NoteGraphSuggestionStore:
                 raise RuntimeError("notes_graph_suggestion_conflict")
             return self._load_suggestion(conn, current.dataset_id, current.id)
 
-        return self._with_dataset_scope(fence.dataset_id, mutate)
+        return self._with_dataset_scope(fence.dataset_id, mutate, publication_conn=publication_conn)
 
     def guard_acceptance_in_transaction(
         self,
@@ -3465,6 +3468,7 @@ class NoteGraphSuggestionStore:
         accepted_resource_identity: str | None,
         resolved_keyword_sync_id: str | None,
         now: datetime,
+        publication_conn: SuggestionConnection | None = None,
     ) -> MutationResult:
         """Finalize only when the exact canonical product postcondition already exists."""
 
@@ -3497,7 +3501,7 @@ class NoteGraphSuggestionStore:
                 now=now_utc,
             )
 
-        return self._with_dataset_scope(fence.dataset_id, mutate)
+        return self._with_dataset_scope(fence.dataset_id, mutate, publication_conn=publication_conn)
 
     def claim_expired_acceptances(
         self,
@@ -3731,6 +3735,7 @@ class NoteGraphSuggestionStore:
         reason: Literal["canonical_resource_missing"],
         verifier: Callable[[SuggestionConnection], bool],
         now: datetime,
+        publication_conn: SuggestionConnection | None = None,
     ) -> MutationResult:
         """Close one exact acceptance fence when its portable resource disappeared."""
 
@@ -3760,7 +3765,7 @@ class NoteGraphSuggestionStore:
                 now_utc=now_utc,
             )
 
-        return self._with_dataset_scope(fence.dataset_id, mutate)
+        return self._with_dataset_scope(fence.dataset_id, mutate, publication_conn=publication_conn)
 
     def release_acceptance(
         self,

@@ -136,9 +136,25 @@ def test_empty_clustering_releases_actual_callback_checkout(enrichment_runtime):
     _assert_returned(f)
 
 
-def test_successful_tag_and_spawned_clustering_persist_then_release(enrichment_runtime):
+def test_successful_tag_and_spawned_clustering_persist_then_release(enrichment_runtime, monkeypatch):
     f = enrichment_runtime
     conversation = _seed(f, count=3)
+    reads = []
+    read_messages = f.db.message_store.get_recent_tagging_messages
+    extract = enrichment._extract_keywords
+
+    def observe_snapshot(*args, **kwargs):
+        assert f.db.get_connection().in_transaction
+        reads.append(f.db._connection_state().conn)
+        return read_messages(*args, **kwargs)
+
+    def observe_compute(*args, **kwargs):
+        assert not f.db.get_connection().in_transaction
+        assert reads == [f.db._connection_state().conn]
+        return extract(*args, **kwargs)
+
+    monkeypatch.setattr(f.db.message_store, "get_recent_tagging_messages", observe_snapshot)
+    monkeypatch.setattr(enrichment, "_extract_keywords", observe_compute)
     enrichment.schedule_auto_tagging(f.db, conversation, owner_user_id=3)
     _join(f)
     assert [result.reason for result in f.tags] == ["updated"]

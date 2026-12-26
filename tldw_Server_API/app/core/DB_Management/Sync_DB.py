@@ -80,6 +80,7 @@ from tldw_Server_API.app.core.Sync_Contracts.models import (
     is_server_note_create,
     normalize_sync_timestamp,
     resolve_personal_context_ingress_result_revision,
+    workspace_tags_ready,
 )
 from tldw_Server_API.app.core.Sync_Contracts.mutation_group_validation import (
     RESEARCH_MEMBERSHIP_CHANGED,
@@ -3585,6 +3586,8 @@ class SyncDatabase:
             raise SyncStoreError("notes_link_sync_not_ready")
         if domain not in NOTES_ORGANIZATION_DOMAINS:
             return
+        if row.get("scope_type") == "workspace" and workspace_tags_ready(_dataset_from_row(dict(row))):
+            return
         if set(NOTES_ORGANIZATION_DOMAINS).difference(_dataset_domains_from_row(dict(row))):
             raise SyncStoreError("notes_organization_sync_domains_incomplete")
         metadata = decode_json(row.get("metadata_json"), default={}).get(
@@ -3686,6 +3689,10 @@ class SyncDatabase:
             raise SyncStoreError(
                 f"Sync v2 M1 datasets require {DEFAULT_M1_ENCRYPTION_POLICY}"
             )
+        if "workspace_tag_capture_v1" in dataset.metadata:
+            if not workspace_tags_ready(dataset):
+                raise SyncStoreError("workspace_tag_capture_not_ready")
+            return
         if dataset.scope_type == "personal":
             if dataset.workspace_id is not None:
                 raise SyncStoreError("Personal sync datasets must not include workspace_id")
@@ -4003,6 +4010,9 @@ class SyncDatabase:
                     raise SyncStoreError("sync_dataset_metadata_invalid") from exc
                 if not isinstance(existing_metadata, dict):
                     raise SyncStoreError("sync_dataset_metadata_invalid")
+                # Neither rebind an existing history nor repurpose a capture dataset.
+                if "workspace_tag_capture_v1" in existing_metadata or "workspace_tag_capture_v1" in dataset.metadata:
+                    raise SyncStoreError("workspace_tag_capture_enrollment_immutable")
                 managed_home = (
                     existing_metadata.get(READING_ONLY_DATASET) is True or PRODUCT_SELECTIONS in existing_metadata
                 )

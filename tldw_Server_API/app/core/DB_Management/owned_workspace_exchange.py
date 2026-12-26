@@ -47,11 +47,11 @@ def _uuid(value: str) -> None:
 
 
 @contextmanager
-def _transaction(db: CharactersRAGDB):
+def _transaction(db: CharactersRAGDB, *, publication: bool = False):
     """Pin the native transaction and verify its account before exposing workspace content."""
     if db.backend_type == BackendType.POSTGRESQL and db.client_id != db.owner_user_id:
         raise BookmarkSelectionError
-    with db.transaction() as conn:
+    with (db._keyword_publication() if publication else db.transaction()) as conn:
         if db.backend_type == BackendType.POSTGRESQL:
             actor = conn.execute("SELECT current_setting('app.current_user_id',true) AS id").fetchone()["id"]
             if actor != db.owner_user_id:

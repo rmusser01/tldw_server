@@ -221,7 +221,7 @@ async def test_actual_workspace_closure_denies_restored_bytes(native_fork_db, tm
     def held_cascade(*args, **kwargs):
         raise RuntimeError("held workspace cascade")
 
-    monkeypatch.setattr(db, "soft_delete_conversation", held_cascade)
+    monkeypatch.setattr(db.conversation_store, "_soft_delete_conversation", held_cascade)
     with pytest.raises(Exception, match="workspace_delete_incomplete"):
         db.workspace_store.delete_workspace("workspace", expected_version=1)
     assert db.workspace_store.get_workspace("workspace")["native_chat_admission_closed"]

@@ -5,11 +5,13 @@ from contextlib import contextmanager
 
 import pytest
 
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
     ConflictError,
     InputError,
+    KeywordPublicationCommittedCleanupError,
 )
 
 
@@ -137,6 +139,81 @@ def test_convert_quiz_remediation_questions_rejects_correct_answers(quizzes_db: 
             target_deck_id=deck_id,
             replace_active=False,
         )
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("engine", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
+def test_remediation_publication_is_atomic(tmp_path, request, engine, monkeypatch):
+    """A conversion receipt and its tagged card must survive or disappear together."""
+    backend = request.getfixturevalue("pg_restricted_backend") if engine == "postgres" else None
+    db = CharactersRAGDB(str(tmp_path / "remediation.db"), client_id="1", backend=backend)
+    request.addfinalizer(db.close_all_connections)
+    attempt, _, missed, _ = _create_attempt_with_one_miss_and_one_correct(db)
+    db.merge_keywords(
+        source_keyword_id=db.add_keyword("quiz-missed"),
+        target_keyword_id=db.add_keyword("Review"),
+        expected_source_version=1,
+    )
+    store = db.flashcard_store
+    params = {"attempt_id": attempt, "question_ids": [missed], "create_deck_name": "Review deck"}
+    deserialize = db._deserialize_quiz_remediation_conversion_row
+    pending = []
+
+    def check_card(uid):
+        tags = json.loads(store.get_flashcard(uid)["tags_json"])
+        assert sorted(tags) == ["Review", "quiz-review"]
+        assert sorted(row["keyword"] for row in store.get_keywords_for_flashcard(uid)) == sorted(tags)
+
+    def fail_after_insert(row):
+        conversion = deserialize(row)
+        uid, = conversion["flashcard_uuids_json"]
+        check_card(uid)
+        pending.append(uid)
+        raise CharactersRAGDBError("Injected after conversion insert")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "_deserialize_quiz_remediation_conversion_row", fail_after_insert)
+        with pytest.raises(CharactersRAGDBError, match="Injected after conversion insert"):
+            db.convert_quiz_remediation_questions(**params)
+    with chacha_operation(independent=True):
+        assert db.list_attempt_remediation_conversions(attempt)["count"] == 0
+        assert store.get_deck_by_name("Review deck") is None
+        assert store.get_flashcard(pending[0]) is None
+        assert store.get_keywords_for_flashcard(pending[0]) == []
+        assert db.get_keyword_by_text("quiz-review") is None
+
+    result = db.convert_quiz_remediation_questions(**params)
+    uid, = result["created_flashcard_uuids"]
+    deck_id = result["target_deck"]["id"]
+    with chacha_operation(independent=True):
+        check_card(uid)
+        assert store.get_deck_by_name("Review deck")["id"] == deck_id
+        assert store.get_flashcard(uid)["deck_id"] == deck_id
+        assert db.list_attempt_remediation_conversions(attempt)["count"] == 1
+    retry = db.convert_quiz_remediation_questions(attempt_id=attempt, question_ids=[missed], target_deck_id=deck_id)
+    assert retry["created_flashcard_uuids"] == []
+    assert retry["results"][0]["flashcard_uuids"] == [uid]
+
+
+def test_remediation_acknowledges_committed_cleanup_failure(quizzes_db, monkeypatch):
+    """A known commit must not invite another replacement attempt."""
+    attempt, _, missed, _ = _create_attempt_with_one_miss_and_one_correct(quizzes_db)
+    publication = quizzes_db._keyword_publication
+
+    @contextmanager
+    def cleanup_failure():
+        with publication() as conn:
+            yield conn
+        raise KeywordPublicationCommittedCleanupError("Injected after commit")
+
+    monkeypatch.setattr(quizzes_db, "_keyword_publication", cleanup_failure)
+    result = quizzes_db.convert_quiz_remediation_questions(
+        attempt_id=attempt, question_ids=[missed], create_deck_name="Review deck",
+    )
+    with chacha_operation(independent=True):
+        receipt, = quizzes_db.list_attempt_remediation_conversions(attempt)["items"]
+        assert receipt["flashcard_uuids_json"] == result["created_flashcard_uuids"]
+        assert receipt["target_deck_id"] == result["target_deck"]["id"]
 
 
 def test_convert_quiz_remediation_questions_creates_new_deck_when_requested(quizzes_db: CharactersRAGDB):
@@ -302,15 +379,15 @@ def test_convert_quiz_remediation_questions_translates_unique_violation_to_confl
             ],
         ),
     )
-    monkeypatch.setattr(quizzes_db.flashcard_store, "get_deck", lambda deck_id: {"id": deck_id, "name": "Target Deck", "deleted": False})
+    target_deck_id = quizzes_db.flashcard_store.add_deck("Target Deck")
     monkeypatch.setattr(quizzes_db.flashcard_store, "add_flashcards_bulk", lambda payloads: ["fc-race-1"])
-    monkeypatch.setattr(quizzes_db, "transaction", lambda: _FakeTransaction())
+    monkeypatch.setattr(quizzes_db, "_keyword_publication", lambda: _FakeTransaction())
 
     with pytest.raises(ConflictError):
         quizzes_db.convert_quiz_remediation_questions(
             attempt_id=101,
             question_ids=[12],
-            target_deck_id=7,
+            target_deck_id=target_deck_id,
             replace_active=False,
         )
 
@@ -331,7 +408,7 @@ def test_replace_remediation_missing_generated_id_restores_cards_and_prior_activ
         for row in quizzes_db.execute_query("SELECT * FROM quiz_remediation_conversions ORDER BY id").fetchall()
     ]
     before_cards = [dict(row) for row in quizzes_db.execute_query("SELECT * FROM flashcards ORDER BY id").fetchall()]
-    original_transaction = quizzes_db.transaction
+    original_transaction = quizzes_db._keyword_publication
     inserted_ids = []
 
     class MissingIdCursor:
@@ -362,7 +439,7 @@ def test_replace_remediation_missing_generated_id_restores_cards_and_prior_activ
         with original_transaction() as conn:
             yield MissingIdConnection(conn)
 
-    monkeypatch.setattr(quizzes_db, "transaction", missing_id_transaction)
+    monkeypatch.setattr(quizzes_db, "_keyword_publication", missing_id_transaction)
 
     with pytest.raises(CharactersRAGDBError) as error:
         quizzes_db.convert_quiz_remediation_questions(

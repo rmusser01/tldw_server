@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from tldw_Server_API.app.core.Chat import conversation_enrichment as enrichment
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.tests.Chat.unit.test_chat_conversations_api import _build_app
 
 
@@ -85,8 +85,8 @@ def test_auto_tag_failure_keeps_watermark_retryable(chat):
         conn.execute(
             "CREATE TRIGGER fail_link BEFORE INSERT ON conversation_keywords BEGIN SELECT RAISE(ABORT,'failed link'); END"
         )
-    with pytest.raises(CharactersRAGDBError):
-        enrichment.auto_tag_conversation(db, cid, owner_user_id="user-1", trigger_clustering=False)
+    failed = enrichment.auto_tag_conversation(db, cid, owner_user_id="user-1", trigger_clustering=False)
+    assert not failed.updated and failed.reason == "publication_failed"
     assert db.get_conversation_by_id(cid) == before
     assert keywords(db, cid) == ["old"]
     with db.transaction() as conn:
@@ -112,11 +112,14 @@ def test_recent_text_window_avoids_attachments_offsets_and_counts(chat, monkeypa
         )
     monkeypatch.setattr(enrichment, "AUTO_TAG_MESSAGE_WINDOW", 2)
     reads = []
-    db.get_connection().set_trace_callback(reads.append)
-    try:
-        result = enrichment.auto_tag_conversation(db, cid, owner_user_id="user-1", trigger_clustering=False)
-    finally:
-        db.get_connection().set_trace_callback(None)
+    execute = db.execute_query
+
+    def observe(query, *args, **kwargs):
+        reads.append(query)
+        return execute(query, *args, **kwargs)
+
+    monkeypatch.setattr(db, "execute_query", observe)
+    result = enrichment.auto_tag_conversation(db, cid, owner_user_id="user-1", trigger_clustering=False)
     assert result.keywords == ["left", "right"]
     message_reads = [sql.lower() for sql in reads if "from messages" in sql.lower()]
     assert message_reads
@@ -202,15 +205,15 @@ def test_intervening_manual_topic_edit_wins_over_automatic_derivation(chat, monk
     db, cid = chat
     for _ in range(3):
         db.add_message({"conversation_id": cid, "sender": "user", "content": "billing"})
-    original = db.message_store.get_recent_tagging_messages
+    original = enrichment._extract_keywords
 
-    def edit_after_snapshot(conversation_id, limit):
-        rows = original(conversation_id, limit)
+    def edit_after_snapshot(texts, limit):
+        derived = original(texts, limit)
         version = db.get_conversation_by_id(cid)["version"]
         db.update_conversation(cid, {"topic_label": "Manual", "topic_label_source": "manual"}, version)
-        return rows
+        return derived
 
-    monkeypatch.setattr(db.message_store, "get_recent_tagging_messages", edit_after_snapshot)
+    monkeypatch.setattr(enrichment, "_extract_keywords", edit_after_snapshot)
     assert not enrichment.auto_tag_conversation(db, cid, owner_user_id="user-1", trigger_clustering=False).updated
     assert db.get_conversation_by_id(cid)["topic_label"] == "Manual"
     assert keywords(db, cid) == []
@@ -242,7 +245,9 @@ def test_replace_keyword_set_handles_existing_casefold_duplicates(tmp_path, chat
         patch(["Straße", "another"])
         # Existing databases can contain equivalent Unicode names after a keyword rename.
         other = db.get_keyword_by_text("another")
-        db.rename_keyword(other["id"], "STRASSE", other["version"])
+        # Current writes prevent casefold duplicates. Seed the historical state directly.
+        with db.transaction() as conn:
+            conn.execute("UPDATE keywords SET keyword = ? WHERE id = ?", ("STRASSE", other["id"]))
         assert len(keywords(db, cid)) == 2
         assert [name.casefold() for name in patch(desired)] == [name.casefold() for name in desired]
 
@@ -251,16 +256,16 @@ def test_last_scheduled_tag_recomputes_after_an_unrelated_conversation_edit(chat
     db, cid = chat
     for _ in range(3):
         last = db.add_message({"conversation_id": cid, "sender": "user", "content": "billing"})
-    original = db.message_store.get_recent_tagging_messages
+    original = enrichment._extract_keywords
 
-    def edit_after_first_snapshot(conversation_id, limit):
-        rows = original(conversation_id, limit)
-        monkeypatch.setattr(db.message_store, "get_recent_tagging_messages", original)
+    def edit_after_first_snapshot(texts, limit):
+        derived = original(texts, limit)
+        monkeypatch.setattr(enrichment, "_extract_keywords", original)
         version = db.get_conversation_by_id(cid)["version"]
         db.update_conversation(cid, {"title": "Revised title"}, version)
-        return rows
+        return derived
 
-    monkeypatch.setattr(db.message_store, "get_recent_tagging_messages", edit_after_first_snapshot)
+    monkeypatch.setattr(enrichment, "_extract_keywords", edit_after_first_snapshot)
     enrichment.schedule_auto_tagging(db, cid, owner_user_id="user-1")
     stored = db.get_conversation_by_id(cid)
     assert stored["topic_last_tagged_message_id"] == last

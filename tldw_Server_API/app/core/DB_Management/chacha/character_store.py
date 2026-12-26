@@ -319,7 +319,7 @@ class CharacterStore:
         params.extend(owner_params)
 
         try:
-            cursor = self._db.execute_query(query, tuple(params))
+            cursor = self._db.execute_query(query, tuple(params), read_only=True)
             characters: dict[int, dict[str, Any]] = {}
             for row in cursor.fetchall():
                 character = self._db._deserialize_row_fields(
@@ -460,7 +460,7 @@ class CharacterStore:
             params.append(json.dumps(tags))
         query += " ORDER BY cc.name, cc.id LIMIT ? OFFSET ?"
         try:
-            cursor = self._db.execute_query(query, (*params, limit, offset))
+            cursor = self._db.execute_query(query, (*params, limit, offset), read_only=True)
             rows = cursor.fetchall()
             return [self._db._deserialize_row_fields(row, self._db._CHARACTER_CARD_JSON_FIELDS) for row in rows if row]
         except CharactersRAGDBError as e:
@@ -663,7 +663,7 @@ class CharacterStore:
         )
 
         try:
-            total_cursor = self._db.execute_query(total_query, tuple(params))
+            total_cursor = self._db.execute_query(total_query, tuple(params), read_only=True)
             total_row = total_cursor.fetchone()
             if total_row is None:
                 total = 0
@@ -677,7 +677,7 @@ class CharacterStore:
 
             data_params = list(params)
             data_params.extend([normalized_limit, normalized_offset])
-            data_cursor = self._db.execute_query(data_query, tuple(data_params))
+            data_cursor = self._db.execute_query(data_query, tuple(data_params), read_only=True)
             rows = data_cursor.fetchall()
             items = [
                 self._db._deserialize_row_fields(row, self._db._CHARACTER_CARD_JSON_FIELDS)
@@ -743,7 +743,7 @@ class CharacterStore:
         )
 
         try:
-            total_cursor = self._db.execute_query(total_query, tuple(params))
+            total_cursor = self._db.execute_query(total_query, tuple(params), read_only=True)
             total_row = total_cursor.fetchone()
             if total_row is None:
                 total = 0
@@ -756,7 +756,7 @@ class CharacterStore:
                     total = int(total_row[0]) if len(total_row) > 0 else 0
 
             data_params = [*params, normalized_limit, normalized_offset]
-            data_cursor = self._db.execute_query(data_query, tuple(data_params))
+            data_cursor = self._db.execute_query(data_query, tuple(data_params), read_only=True)
             rows = data_cursor.fetchall()
             return [
                 self._db._deserialize_row_fields(row, self._db._CHARACTER_CARD_JSON_FIELDS)
@@ -793,7 +793,7 @@ class CharacterStore:
         query += owner_filter
         params += owner_params
         try:
-            cursor = self._db.execute_query(query, params)
+            cursor = self._db.execute_query(query, params, read_only=True)
             row = cursor.fetchone()
             return self._db._deserialize_row_fields(row, self._db._CHARACTER_CARD_JSON_FIELDS)
         except CharactersRAGDBError as e:
@@ -884,7 +884,7 @@ class CharacterStore:
         where = " WHERE deleted = ?" + owner_filter
         params = (self._deleted_value(False), *owner_params)
         maximum = self._db.execute_query(
-            "SELECT MAX(id) AS last_id FROM character_cards" + where, params  # nosec B608
+            "SELECT MAX(id) AS last_id FROM character_cards" + where, params, read_only=True  # nosec B608
         ).fetchone()["last_id"]
         after = 0
         while maximum is not None and after < maximum:
@@ -892,6 +892,7 @@ class CharacterStore:
                 "SELECT id, version, tags FROM character_cards" + where  # nosec B608
                 + " AND id > ? AND id <= ? ORDER BY id LIMIT ?",
                 (*params, after, maximum, 256),
+                read_only=True,
             ).fetchall()
             if not rows:
                 break
@@ -1592,7 +1593,7 @@ class CharacterStore:
                 LIMIT ?
             """
             try:
-                cursor = self._db.execute_query(query, (tsquery, tsquery, self._db.client_id, limit))
+                cursor = self._db.execute_query(query, (tsquery, tsquery, self._db.client_id, limit), read_only=True)
                 rows = cursor.fetchall()
                 return [
                     self._db._deserialize_row_fields(row, self._db._CHARACTER_CARD_JSON_FIELDS)
@@ -1702,7 +1703,7 @@ class CharacterStore:
             return False
 
         try:
-            cursor = self._db.execute_query("SELECT json('{}') as test")
+            cursor = self._db.execute_query("SELECT json('{}') as test", read_only=True)
             cursor.fetchone()
             return True  # noqa: TRY300
         except (sqlite3.OperationalError, CharactersRAGDBError):
@@ -1741,7 +1742,7 @@ class CharacterStore:
             """.format_map(locals())  # nosec B608
 
             params: list[Any] = normalized_tags + [f"%{tag}%" for tag in normalized_tags] + [limit]
-            cursor = self._db.execute_query(query, params)
+            cursor = self._db.execute_query(query, params, read_only=True)
             rows = cursor.fetchall()
 
             result = [
@@ -1780,6 +1781,7 @@ class CharacterStore:
                 query = "SELECT * FROM character_cards WHERE deleted = ?" + owner_filter + " ORDER BY name LIMIT ? OFFSET ?"  # nosec B608 # Fixed owner predicate; all values remain bound
                 cursor = self._db.execute_query(
                     query, (self._deleted_value(False), *owner_params, batch_size, offset),
+                    read_only=True,
                 )
                 batch_rows = cursor.fetchall()
 
@@ -2020,7 +2022,7 @@ class CharacterStore:
         params.extend(owner_params)
         query += " LIMIT 1"
         try:
-            cursor = self._db.execute_query(query, tuple(params))
+            cursor = self._db.execute_query(query, tuple(params), read_only=True)
             row = cursor.fetchone()
             return self._normalize_character_exemplar_row(row)
         except CharactersRAGDBError:
@@ -2043,6 +2045,7 @@ class CharacterStore:
             cursor = self._db.execute_query(
                 query,
                 (character_id, self._deleted_value(False), *owner_params, limit, offset),
+                read_only=True,
             )
             rows = cursor.fetchall()
             return [self._normalize_character_exemplar_row(row) for row in rows if row]
@@ -2365,7 +2368,9 @@ class CharacterStore:
                 LEFT JOIN character_exemplars ce ON ce.id = m.id
                 ORDER BY {order}
             """  # nosec B608 # Fixed SQL fragments only. User values are bound.
-            page_rows: list[sqlite3.Row | dict[str, Any]] = self._db.execute_query(sql, query_params).fetchall()
+            page_rows: list[sqlite3.Row | dict[str, Any]] = self._db.execute_query(
+                sql, query_params, read_only=True
+            ).fetchall()
             return page_rows
 
         try:

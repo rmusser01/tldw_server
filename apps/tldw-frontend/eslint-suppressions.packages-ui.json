@@ -4346,7 +4346,7 @@
   },
   "packages/ui/src/store/workspace-api.ts": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 5
+      "count": 3
     }
   },
   "packages/ui/src/store/workspace-bundle.ts": {

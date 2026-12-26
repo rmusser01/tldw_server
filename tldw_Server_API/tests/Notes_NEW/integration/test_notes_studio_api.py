@@ -6,6 +6,8 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from unittest.mock import AsyncMock
+import time
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -16,9 +18,17 @@ from tldw_Server_API.app.api.v1.endpoints import notes as notes_endpoint
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.Notes.studio_service import NotesStudioService
 from tldw_Server_API.app.core.Workflows.adapters.content import generation
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    BackendManagedTransaction,
+    BackendType,
+    CharactersRAGDB,
+    CharactersRAGDBError,
+    TransactionContextManager,
+)
+from tldw_Server_API.app.core.Notes.studio_service import stable_content_hash
+from tldw_Server_API.app.core.Sync_Contracts.notes_moodboard_studio_contract import diagram_render_hash
 
 pytestmark = pytest.mark.integration
 _NATIVE = pytest.mark.parametrize("client_with_notes_studio_db", ["sqlite", "postgres"], indirect=True)
@@ -50,11 +60,12 @@ async def _test_diagram_adapter(_request: dict[str, object], _context: dict[str,
 def client_with_notes_studio_db(tmp_path, monkeypatch, request):
     db_path = tmp_path / "notes_studio_integration.db"
     backend = (
-        DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
-        if getattr(request, "param", "sqlite") == "postgres"
+        request.getfixturevalue("pg_restricted_backend")
+        if getattr(request, "param", None) == "postgres"
         else None
     )
-    db = CharactersRAGDB(str(db_path), client_id="1", backend=backend)
+    client_id = "1" if backend is not None else "notes_studio_user"
+    db = CharactersRAGDB(str(db_path), client_id=client_id, backend=backend)
 
     async def override_user():
         return User(id=1, username="tester", email="t@e.com", is_active=True, is_admin=True)
@@ -91,13 +102,12 @@ def client_with_notes_studio_db(tmp_path, monkeypatch, request):
     fastapi_app.dependency_overrides[get_rate_limiter_dep] = lambda: _NoopRateLimiter()
     fastapi_app.state.notes_studio_db = db
 
-    with TestClient(fastapi_app) as client:
-        yield client
-
-    fastapi_app.dependency_overrides.clear()
-    db.close_all_connections()
-    if backend is not None:
-        backend.get_pool().close_all()
+    try:
+        with TestClient(fastapi_app) as client:
+            yield client
+    finally:
+        fastapi_app.dependency_overrides.clear()
+        db.close_all_connections()
 
 
 def _create_source_note(client: TestClient, *, title: str, content: str) -> str:
@@ -458,6 +468,170 @@ def test_notes_studio_regenerate_rolls_back_note_update_when_sidecar_upsert_fail
     assert note_after_failure is not None
     assert note_after_failure["title"] == "Astronomy Study Notes"
     assert note_after_failure["content"] == draft_markdown
+
+
+def _seed_regeneration_note(db: CharactersRAGDB) -> tuple[dict[str, Any], dict[str, Any]]:
+    original_markdown = "# Original study notes\n\n## Notes\n\nOriginal observation."
+    note_id = db.add_note(title="Original study notes", content=original_markdown)
+    assert note_id is not None
+    # Seed the sidecar directly; derive has a separate transaction owner.
+    before_studio = db.create_note_studio_document(
+        note_id=note_id,
+        payload_json={"sections": [
+            {"id": "notes-1", "kind": "notes", "title": "Notes", "content": "Original observation."},
+        ]},
+        template_type="lined",
+        handwriting_mode="off",
+        companion_content_hash=stable_content_hash(original_markdown),
+        render_version=1,
+    )
+    before_note = db.get_note_by_id(note_id)
+    assert before_note is not None
+    return before_note, before_studio
+
+
+@pytest.mark.parametrize(
+    "client_with_notes_studio_db",
+    ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)],
+    indirect=True,
+)
+@pytest.mark.parametrize("discard_checkout", [False, True], ids=["normal-commit", "cleanup-failure"])
+def test_local_regeneration_settles_note_and_studio_together(
+    client_with_notes_studio_db: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    discard_checkout: bool,
+) -> None:
+    client = client_with_notes_studio_db
+    db: CharactersRAGDB = client.app.state.notes_studio_db
+    before_note, before_studio = _seed_regeneration_note(db)
+    note_id = before_note["id"]
+
+    markdown = "# Revised study notes\n\n## Notes\n\nRevised observation."
+    url = f"/api/v1/notes/{note_id}/studio/regenerate"
+    body = {"expected_version": before_note["version"], "current_markdown": markdown}
+    upsert = db.upsert_note_studio_document
+    pending = {}
+
+    def fail_after_studio_write(**fields):
+        pending["studio"] = upsert(**fields)
+        pending["note"] = db.get_note_by_id(note_id)
+        raise CharactersRAGDBError("injected failure after writing the Studio document")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "upsert_note_studio_document", fail_after_studio_write)
+        failed = client.post(url, json=body)
+
+    assert failed.status_code == 500, failed.text
+    assert failed.json()["detail"] == "A database error occurred while processing your request for note studio."
+    assert pending["note"]["title"] == "Revised study notes"
+    assert pending["note"]["content"] == markdown
+    assert pending["note"]["version"] == before_note["version"] + 1
+    assert pending["studio"]["version"] == before_studio["version"] + 1
+    assert pending["studio"]["note_revision"] == pending["note"]["version"]
+    assert pending["studio"]["companion_content_hash"] == stable_content_hash(markdown)
+    assert db.get_note_by_id(note_id) == before_note
+    assert db.get_note_studio_document(note_id) == before_studio
+
+    manager_type = BackendManagedTransaction if db.backend_type == BackendType.POSTGRESQL else TransactionContextManager
+    finish = manager_type._finish_publication
+    discarded = []
+
+    def discard_after_commit(manager, *, discard=False):
+        admission = manager._publication_admission
+        if admission.native_outcome == "committed":
+            discarded.append(admission.connection)
+            discard = True
+        return finish(manager, discard=discard)
+
+    with monkeypatch.context() as patch:
+        if discard_checkout:
+            patch.setattr(manager_type, "_finish_publication", discard_after_commit)
+        retried = client.post(url, json=body)
+
+    assert len(discarded) == int(discard_checkout)
+    assert retried.status_code == 200, retried.text
+    response = retried.json()
+    assert response["is_stale"] is False
+    committed_note = db.get_note_by_id(note_id)
+    committed_studio = db.get_note_studio_document(note_id)
+    assert committed_note is not None and committed_studio is not None
+    assert committed_note["title"] == "Revised study notes"
+    assert committed_note["content"] == markdown
+    assert committed_note["version"] == response["note"]["version"] == before_note["version"] + 1
+    assert committed_studio["version"] == before_studio["version"] + 1
+    assert committed_studio["note_revision"] == committed_note["version"]
+    assert committed_studio["companion_content_hash"] == response["studio_document"]["companion_content_hash"]
+    assert committed_studio["companion_content_hash"] == stable_content_hash(committed_note["content"])
+    assert committed_studio["payload_json"]["sections"][0]["content"] == "Revised observation."
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("client_with_notes_studio_db", ["postgres"], indirect=True)
+def test_local_regeneration_preserves_concurrent_diagram(client_with_notes_studio_db: TestClient) -> None:
+    client = client_with_notes_studio_db
+    db: CharactersRAGDB = client.app.state.notes_studio_db
+    note, _ = _seed_regeneration_note(db)
+    note_id = note["id"]
+    dataset_id = "studio-regeneration-test"
+    db.moodboard_sync_store.bind_local_studio_graph_to_dataset(
+        owner_user_id=db.client_id, target_dataset_id=dataset_id,
+    )
+    studio = db.get_note_studio_document(note_id)
+    assert studio is not None and studio["dataset_id"] == dataset_id
+    diagram = "graph TD; A-->B"
+    manifest = {
+        "diagram_type": "flowchart",
+        "source_section_ids": ["notes-1"],
+        "source_graph": studio["payload_json"]["sections"],
+        "diagram": diagram,
+        "format": "mermaid",
+        "status": "ready",
+        "render_hash": diagram_render_hash(
+            diagram_type="flowchart", context="Notes\nOriginal observation.", diagram=diagram,
+        ),
+    }
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with db.transaction() as conn:
+            writer_pid = conn.execute("SELECT pg_backend_pid() AS pid").fetchone()["pid"]
+            updated = db.update_note_studio_diagram_manifest(
+                note_id=note_id,
+                diagram_manifest_json=manifest,
+                expected_companion_content_hash=studio["companion_content_hash"],
+                expected_last_modified=studio["last_modified"],
+                conn=conn,
+            )
+            pending = executor.submit(
+                client.post,
+                f"/api/v1/notes/{note_id}/studio/regenerate",
+                json={
+                    "expected_version": note["version"],
+                    "current_markdown": "# Revised study notes\n\n## Notes\n\nOriginal observation.",
+                },
+            )
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline and not pending.done():
+                with db.backend.transaction() as observer:
+                    blocked = observer.execute(
+                        "SELECT EXISTS(SELECT 1 FROM pg_stat_activity "
+                        "WHERE datname=current_database() AND pid<>pg_backend_pid() "
+                        "AND %s=ANY(pg_blocking_pids(pid))) AS waiting",
+                        (writer_pid,),
+                    ).fetchone()["waiting"]
+                if blocked:
+                    break
+                time.sleep(0.02)
+            else:
+                pytest.fail("Regeneration did not wait for the in-flight diagram write")
+        response = pending.result(timeout=15)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["studio_document"]["diagram_manifest_json"]["diagram"] == diagram
+    saved = db.get_note_studio_document(note_id)
+    assert saved is not None
+    assert saved["dataset_id"] == dataset_id
+    assert saved["diagram_manifest_json"] == updated["diagram_manifest_json"]
+    assert saved["note_revision"] == note["version"] + 1
+    assert saved["canonical_revision"] == updated["canonical_revision"] + 1
 
 
 def test_notes_studio_diagram_manifest_round_trip(client_with_notes_studio_db: TestClient):

@@ -32,6 +32,7 @@ from tldw_Server_API.app.core.DB_Management.chacha.conversation_search_snippets 
     build_match_snippet,
     extract_search_terms,
 )
+from tldw_Server_API.app.core.DB_Management.chacha.keyword_publication import keyword_publication
 from tldw_Server_API.app.core.DB_Management.chacha.schema_sql import (
     RETIRED_SYNC_PLACEHOLDER_ASSISTANT_ID,
     RETIRED_SYNC_PLACEHOLDER_ASSISTANT_KIND,
@@ -763,6 +764,8 @@ class ConversationStore:
         try:
             transaction = nullcontext(conn) if conn is not None else self._ctx.transaction()
             with transaction as transaction_conn:
+                if workspace_id is not None:
+                    self._ctx.db.workspace_store.lock_workspace_for_content_write(transaction_conn, workspace_id)
                 transaction_conn.execute(query, params)
             logger.info(f"Added conversation ID: {conv_id}.")
             return conv_id
@@ -979,12 +982,15 @@ class ConversationStore:
             self._ctx.db.workspace_chat_startups.require_outermost()
         except WorkspaceStartupError:
             owned = False
+        state = self._ctx.connection_state()
         for attempt in range(2):
+            checkout = None
             try:
-                with self._ctx.transaction(preserve_existing=True) as conn:
+                with keyword_publication(self._ctx.db) as conn:
+                    checkout = state.conn
                     result = mutation(conn)
             except _ReceiptAdmissionChanged as error:
-                if not owned or attempt == 1:
+                if not owned or attempt == 1 or state.conn is not checkout:
                     raise
                 # Managers can log a failed rollback without closing the unit.
                 try:
@@ -1053,6 +1059,10 @@ class ConversationStore:
         now = self._ctx.utc_now_iso()
         normalized_title = None if title is None else str(title)
         normalized_root_id = str(root_id).strip() if root_id else normalized_id
+        backend_type = self._ctx.backend_type
+        deleted = False if backend_type == BackendType.POSTGRESQL else 0
+        # SQLite historically stored an accepted boolean rating as an integer.
+        stored_rating = 1 if backend_type == BackendType.SQLITE and rating is True else rating
 
         query = """
             INSERT INTO conversations (
@@ -1076,12 +1086,12 @@ class ConversationStore:
             self._ctx.normalize_nullable_text(cluster_id),
             self._ctx.normalize_nullable_text(source),
             self._ctx.normalize_nullable_text(external_ref),
-            rating,
+            stored_rating,
             created_at or now,
             now,
             sync_client_id,
             object_revision,
-            False,
+            deleted,
             normalized_scope_type,
             normalized_workspace_id,
         )
@@ -1164,6 +1174,7 @@ class ConversationStore:
             raise InputError("object_revision must be greater than zero.")  # noqa: TRY003
 
         now = self._ctx.utc_now_iso()
+        deleted = True if self._ctx.backend_type == BackendType.POSTGRESQL else 1
         query = """
             UPDATE conversations
                SET deleted = ?,
@@ -1177,8 +1188,8 @@ class ConversationStore:
                AND native_creation_operation_id IS NULL
         """
         try:
-            with self._ctx.transaction() as conn:
-                cursor = conn.execute(query, (True, now, object_revision, sync_client_id, normalized_id))
+            with keyword_publication(self._ctx.db) as conn:
+                cursor = conn.execute(query, (deleted, now, object_revision, sync_client_id, normalized_id))
                 if cursor.rowcount == 0:
                     protected = conn.execute(
                         "SELECT id FROM conversations WHERE id = ? AND "
@@ -1251,10 +1262,12 @@ class ConversationStore:
             raise InputError("object_revision must be greater than zero.")  # noqa: TRY003
 
         owner = str(sync_client_id)
-        lock_suffix = " FOR UPDATE" if self._ctx.backend_type == BackendType.POSTGRESQL else ""
+        postgres = self._ctx.backend_type == BackendType.POSTGRESQL
+        lock_suffix = " FOR UPDATE" if postgres else ""
+        deleted = True if postgres else 1
         now = self._ctx.utc_now_iso()
         try:
-            with self._ctx.transaction() as conn:
+            with keyword_publication(self._ctx.db) as conn:
                 row = conn.execute(
                     "SELECT deleted, scope_type, required_projection_version, native_bundle_json, "
                     "native_creation_operation_kind, native_creation_operation_id "
@@ -1270,7 +1283,7 @@ class ConversationStore:
                 conn.execute(
                     "UPDATE conversations SET deleted = ?, last_modified = ?, version = ?, client_id = ? "
                     "WHERE id = ? AND client_id = ?",
-                    (True, now, object_revision, owner, normalized_id, owner),
+                    (deleted, now, object_revision, owner, normalized_id, owner),
                 )
         except CharactersRAGDBError:
             logger.error("Database error tombstoning unsynced conversation ID {}.", normalized_id, exc_info=True)
@@ -1336,74 +1349,19 @@ class ConversationStore:
             return None
 
         client_filter = self._ctx.client_id if client_id is None else client_id
-        if self._ctx.backend_type == BackendType.POSTGRESQL:
-            if client_filter is not None and not include_deleted:
-                query = (
-                    "SELECT * FROM conversations "
-                    "WHERE source = %s AND external_ref = %s AND client_id = %s AND deleted = FALSE "
-                    "ORDER BY last_modified DESC LIMIT 1"
-                )
-                params: list[Any] = [normalized_source, normalized_ref, client_filter]
-            elif client_filter is not None:
-                query = (
-                    "SELECT * FROM conversations "
-                    "WHERE source = %s AND external_ref = %s AND client_id = %s "
-                    "ORDER BY last_modified DESC LIMIT 1"
-                )
-                params = [normalized_source, normalized_ref, client_filter]
-            elif not include_deleted:
-                query = (
-                    "SELECT * FROM conversations "
-                    "WHERE source = %s AND external_ref = %s AND deleted = FALSE "
-                    "ORDER BY last_modified DESC LIMIT 1"
-                )
-                params = [normalized_source, normalized_ref]
-            else:
-                query = (
-                    "SELECT * FROM conversations "
-                    "WHERE source = %s AND external_ref = %s "
-                    "ORDER BY last_modified DESC LIMIT 1"
-                )
-                params = [normalized_source, normalized_ref]
-            try:
-                result = self._ctx.backend.execute(query, tuple(params))
-                return self._result_row_to_dict(result.first, result)
-            except CharactersRAGDBError as exc:
-                logger.error(f"Database error fetching conversation source ref {normalized_source}:{normalized_ref}: {exc}")
-                raise
-
-        if client_filter is not None and not include_deleted:
-            query = (
-                "SELECT * FROM conversations "
-                "WHERE source = ? AND external_ref = ? AND client_id = ? AND deleted = 0 "
-                "ORDER BY last_modified DESC LIMIT 1"
-            )
-            params = [normalized_source, normalized_ref, client_filter]
-        elif client_filter is not None:
-            query = (
-                "SELECT * FROM conversations "
-                "WHERE source = ? AND external_ref = ? AND client_id = ? "
-                "ORDER BY last_modified DESC LIMIT 1"
-            )
-            params = [normalized_source, normalized_ref, client_filter]
-        elif not include_deleted:
-            query = (
-                "SELECT * FROM conversations "
-                "WHERE source = ? AND external_ref = ? AND deleted = 0 "
-                "ORDER BY last_modified DESC LIMIT 1"
-            )
-            params = [normalized_source, normalized_ref]
-        else:
-            query = (
-                "SELECT * FROM conversations "
-                "WHERE source = ? AND external_ref = ? "
-                "ORDER BY last_modified DESC LIMIT 1"
-            )
-            params = [normalized_source, normalized_ref]
+        query = "SELECT * FROM conversations WHERE source = ? AND external_ref = ?"
+        params: list[Any] = [normalized_source, normalized_ref]
+        if client_filter is not None:
+            query += " AND client_id = ?"
+            params.append(client_filter)
+        if not include_deleted:
+            query += " AND deleted = ?"
+            params.append(False if self._ctx.backend_type == BackendType.POSTGRESQL else 0)
+        query += " ORDER BY last_modified DESC LIMIT 1"
         try:
-            cursor = self._ctx.execute_query(query, tuple(params))
-            row = cursor.fetchone()
-            return dict(row) if row else None
+            # Use the owner-bound checkout even in workers without a request scope.
+            cursor = self._ctx.execute_query(query, tuple(params), read_only=True)
+            return self._result_row_to_dict(cursor.fetchone(), cursor)
         except CharactersRAGDBError as exc:
             logger.error(f"Database error fetching conversation source ref {normalized_source}:{normalized_ref}: {exc}")
             raise
@@ -1467,7 +1425,7 @@ class ConversationStore:
             query = "SELECT id FROM conversations WHERE title = ? LIMIT 1"
             params = [normalized_title]
         try:
-            cursor = self._ctx.execute_query(query, tuple(params))
+            cursor = self._ctx.execute_query(query, tuple(params), read_only=True)
             return cursor.fetchone() is not None
         except CharactersRAGDBError as exc:
             logger.error(f"Database error checking conversation title {normalized_title}: {exc}")
@@ -1489,7 +1447,7 @@ class ConversationStore:
         query += " ORDER BY last_modified DESC LIMIT ? OFFSET ?"
         params.extend([limit, offset])
         try:
-            cursor = self._ctx.execute_query(query, tuple(params))
+            cursor = self._ctx.execute_query(query, tuple(params), read_only=True)
             return [dict(row) for row in cursor.fetchall()]
         except CharactersRAGDBError as exc:
             logger.error(f"Database error fetching conversations for character ID {character_id}: {exc}")
@@ -1524,7 +1482,7 @@ class ConversationStore:
             params.append(normalized_workspace_id)
         query = f"SELECT COUNT(*) as cnt FROM conversations WHERE {' AND '.join(clauses)}"  # nosec B608
         try:
-            cursor = self._ctx.execute_query(query, tuple(params))
+            cursor = self._ctx.execute_query(query, tuple(params), read_only=True)
             row = cursor.fetchone()
             return int(row["cnt"] if row else 0)
         except CharactersRAGDBError as exc:
@@ -1600,7 +1558,7 @@ class ConversationStore:
             query += " AND workspace_id = ?"
             params.append(normalized_workspace_id)
         try:
-            cursor = self._ctx.execute_query(query, tuple(params))
+            cursor = self._ctx.execute_query(query, tuple(params), read_only=True)
             row = cursor.fetchone()
             return int(row["cnt"]) if row is not None else 0
         except CharactersRAGDBError as exc:
@@ -1638,7 +1596,7 @@ class ConversationStore:
         )
         params: tuple[Any, ...] = (client_id, start_date, end_date)
         try:
-            cursor = self._ctx.execute_query(query, params)
+            cursor = self._ctx.execute_query(query, params, read_only=True)
             return [dict(row) for row in cursor.fetchall()]
         except CharactersRAGDBError as exc:
             logger.error("Database error grouping conversations for client_id {}: {}", client_id, exc)
@@ -1813,7 +1771,7 @@ class ConversationStore:
     def get_conversation_cluster(self, cluster_id: str) -> dict[str, Any] | None:
         query = "SELECT * FROM conversation_clusters WHERE cluster_id = ?"
         try:
-            cursor = self._ctx.execute_query(query, (cluster_id,))
+            cursor = self._ctx.execute_query(query, (cluster_id,), read_only=True)
             row = cursor.fetchone()
             if not row:
                 return None
@@ -1861,7 +1819,7 @@ class ConversationStore:
         query += "ORDER BY last_modified DESC LIMIT ? OFFSET ?"
         params.extend([limit, offset])
         try:
-            cursor = self._ctx.execute_query(query, tuple(params))
+            cursor = self._ctx.execute_query(query, tuple(params), read_only=True)
             return [dict(row) for row in cursor.fetchall()]
         except CharactersRAGDBError as exc:
             logger.error(
@@ -1869,8 +1827,12 @@ class ConversationStore:
             )
             raise
 
-    def update_conversation(self, conversation_id: str, update_data: dict[str, Any], expected_version: int) -> bool | None:
-        """CAS-update a locked binding, invalidating startup only on actual identity changes."""
+    def update_conversation(
+        self, conversation_id: str, update_data: dict[str, Any], expected_version: int, *, conn: Any | None = None,
+    ) -> bool | None:
+        """CAS-update a locked binding. Only version touches may join a message edit."""
+        if conn is not None and update_data:
+            raise InputError("Conversation field updates require their own keyword publication.")
         if {"assistant_startup", "assistant_startup_json"}.intersection(update_data):
             raise InputError("Conversation startup fields cannot be updated directly.")
         logger.debug(
@@ -1909,7 +1871,8 @@ class ConversationStore:
         now = self._ctx.utc_now_iso()
 
         try:
-            with self._ctx.transaction() as conn:
+            transaction = nullcontext(conn) if conn is not None else keyword_publication(self._ctx.db)
+            with transaction as conn:
                 current_query = "SELECT * FROM conversations WHERE id = ?"
                 if self._ctx.backend_type == BackendType.POSTGRESQL:
                     current_query += " FOR UPDATE"
@@ -2136,6 +2099,12 @@ class ConversationStore:
         Trash, and ``restore_conversation`` brings back exactly the messages
         that were active when it was trashed.
         """
+        return self._soft_delete_conversation(conversation_id, expected_version)
+
+    def _soft_delete_conversation(
+        self, conversation_id: str, expected_version: int, *, cascade_history: bool = False,
+    ) -> bool:
+        """The workspace cascade also trashes history after burning the native receipt."""
         now = self._ctx.utc_now_iso()
         next_version_val = expected_version + 1
         query = (
@@ -2145,7 +2114,7 @@ class ConversationStore:
         params = (now, next_version_val, self._ctx.client_id, conversation_id, expected_version)
 
         try:
-            with self._ctx.transaction() as conn:
+            with keyword_publication(self._ctx.db) as conn:
                 self._ctx.db.native_forks.mark_child_gone(self._ctx.client_id, conversation_id, conn=conn)
                 try:
                     current_db_version = self._ctx.current_db_version(
@@ -2174,6 +2143,9 @@ class ConversationStore:
                         entity="conversations",
                         entity_id=conversation_id,
                     )
+
+                if cascade_history:
+                    self._soft_delete_workspace_history(conn, conversation_id)
 
                 cursor = conn.execute(query, params)
                 if cursor.rowcount == 0:
@@ -2206,6 +2178,18 @@ class ConversationStore:
             raise
         except CharactersRAGDBError:
             raise
+
+    def _soft_delete_workspace_history(self, conn: Any, conversation_id: str) -> None:
+        """Keep the conversation fence from the first page through the final CAS."""
+        db = self._ctx.db
+        db.message_store._lock_history_owner(conn, conversation_id)
+        while batch := db.get_messages_for_conversation(conversation_id, limit=100, offset=0):
+            for message in batch:
+                if not db.soft_delete_message(message["id"], message["version"], conn=conn):
+                    raise ConflictError(
+                        "Message was not soft-deleted during workspace cascade",
+                        entity="messages", entity_id=message["id"],
+                    )
 
     def restore_conversation(
         self, conversation_id: str, expected_version: int, *, require_already_active: bool = False
@@ -2255,15 +2239,18 @@ class ConversationStore:
                         raise ConflictError("native_conversation_owner_mismatch", entity="conversations", entity_id=conversation_id)
                     if preflight["scope_type"] == "workspace":
                         workspace_lock = " FOR UPDATE" if self._ctx.backend_type == BackendType.POSTGRESQL else ""
+                        active = False if self._ctx.backend_type == BackendType.POSTGRESQL else 0
                         workspace = conn.execute(
                             "SELECT id FROM workspaces WHERE id = ? AND client_id = ? AND deleted = ? "
                             "AND system_operation_state IS NULL AND native_chat_admission_closed = ?" + workspace_lock,  # nosec B608 - fixed backend-only lock suffix.
-                            (preflight["workspace_id"], self._ctx.client_id, False, False),
+                            (preflight["workspace_id"], self._ctx.client_id, active, active),
                         ).fetchone()
                         if workspace is None:
                             raise ConflictError("workspace_native_unavailable", entity="workspaces", entity_id=preflight["workspace_id"])
                     elif preflight["scope_type"] != "global":
                         raise ConflictError("native_conversation_scope_invalid", entity="conversations", entity_id=conversation_id)
+                elif preflight["scope_type"] == "workspace":
+                    self._ctx.db.workspace_store.lock_workspace_for_content_write(conn, preflight["workspace_id"])
                 conversation_lock = " FOR UPDATE" if self._ctx.backend_type == BackendType.POSTGRESQL else ""
                 record_status = conn.execute(
                     f"SELECT {restore_columns} FROM conversations WHERE id = ?{conversation_lock}",  # nosec B608 - fixed column list and backend-only lock suffix.
@@ -2275,12 +2262,15 @@ class ConversationStore:
                         entity="conversations",
                         entity_id=conversation_id,
                     )
+                # Receipt changes retry only after a confirmed rollback of an owned publication.
                 self._recheck_receipt_admission(conversation_id, preflight, record_status, associated, conn=conn)
+                if (record_status["scope_type"], record_status["workspace_id"]) != (
+                    preflight["scope_type"], preflight["workspace_id"]
+                ):
+                    raise ConflictError("native_conversation_scope_changed", entity="conversations", entity_id=conversation_id)
                 if protected:
                     if (
                         record_status["client_id"] != preflight["client_id"]
-                        or record_status["scope_type"] != preflight["scope_type"]
-                        or record_status["workspace_id"] != preflight["workspace_id"]
                         or any(record_status[column] != preflight[column] for column in protected_columns)
                     ):
                         raise ConflictError("native_conversation_scope_changed", entity="conversations", entity_id=conversation_id)
@@ -2341,7 +2331,7 @@ class ConversationStore:
     def hard_delete_conversation(self, conversation_id: str) -> bool:
         """Burn native and Workspace receipts in their shared lock order before deletion."""
         try:
-            with self._ctx.transaction() as conn:
+            with keyword_publication(self._ctx.db) as conn:
                 self._ctx.db.native_forks.mark_child_gone(self._ctx.client_id, conversation_id, conn=conn)
                 self._ctx.db.workspace_chat_startups.lock_conversation(conversation_id, conn=conn)
                 self._ctx.db.workspace_chat_startups.mark_hard_deleted(conversation_id, conn=conn)

@@ -14,30 +14,46 @@ from tldw_Server_API.app.core.Character_Chat.chat_settings_validation import (
     INTERNAL_CHAT_SETTINGS_KEYS,
     MAX_CHAT_SETTINGS_BYTES,
 )
+from tldw_Server_API.app.core.Chatbooks import chatbook_service as chatbook_service_module
 from tldw_Server_API.app.core.Chatbooks.chatbook_models import ConflictResolution
 from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
 from tldw_Server_API.app.core.Chatbooks.exceptions import DatabaseError
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    BackendType,
     CharactersRAGDB,
     ConflictError,
 )
+from tldw_Server_API.app.core.Sync.v2 import server_origin
 
 pytestmark = pytest.mark.unit
 
+_IMPORT_BACKENDS = pytest.mark.parametrize(
+    "openwebui_service", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)], indirect=True,
+)
+
 
 @pytest.fixture()
-def openwebui_service(tmp_path):
+def openwebui_service(tmp_path, request, monkeypatch):
+    backend = request.getfixturevalue("pg_restricted_backend") if getattr(request, "param", None) == "postgres" else None
     db = CharactersRAGDB(
         db_path=str(tmp_path / "openwebui-import.sqlite"),
-        client_id="openwebui-import-user",
+        client_id="1" if backend is not None else "openwebui-import-user",
+        backend=backend,
     )
-    db.add_character_card({"name": "OpenWebUI Import Assistant"})
-    service = ChatbookService(user_id="1", db=db)
-    service.temp_dir = tmp_path / "chatbooks-temp"
-    service.import_dir = tmp_path / "chatbooks-imports"
-    service.temp_dir.mkdir(parents=True, exist_ok=True)
-    service.import_dir.mkdir(parents=True, exist_ok=True)
-    return service
+    monkeypatch.setattr(server_origin, "get_active_server_origin_sync_service_for_user", lambda _owner: None)
+    try:
+        with chacha_operation(independent=True):
+            db.add_character_card({"name": "OpenWebUI Import Assistant"})
+            service = ChatbookService(user_id="1", db=db)
+            service.temp_dir = tmp_path / "chatbooks-temp"
+            service.import_dir = tmp_path / "chatbooks-imports"
+            service.temp_dir.mkdir(parents=True, exist_ok=True)
+            service.import_dir.mkdir(parents=True, exist_ok=True)
+            yield service
+    finally:
+        db.close_all_connections()
 
 
 def _write_export(service: ChatbookService, payload: list[dict]) -> str:
@@ -660,6 +676,7 @@ def test_preview_openwebui_db_lists_source_users(openwebui_service):
     assert alice["pinned_chat_count"] == 1
 
 
+@_IMPORT_BACKENDS
 def test_import_openwebui_db_imports_only_selected_user(openwebui_service):
     path = _write_openwebui_db(openwebui_service)
 
@@ -676,6 +693,13 @@ def test_import_openwebui_db_imports_only_selected_user(openwebui_service):
     assert result["imported_messages"] == 3
     assert result["mirrored_folders"] == 1
     assert result["folder_links"] == 1
+
+    retried, retry_message, retry_result = openwebui_service.import_openwebui_db(
+        path, selected_user_id="user-a", conflict_resolution=ConflictResolution.SKIP,
+    )
+    assert retried is True, retry_message
+    assert retry_result["imported_chats"] == retry_result["folder_links"] == 0
+    assert retry_result["duplicate_chats"] == retry_result["skipped_chats"] == 1
 
     db = openwebui_service.db
     imported = db.get_conversation_by_source_ref("openwebui", "chat-a", client_id=db.client_id)
@@ -701,6 +725,86 @@ def test_import_openwebui_db_imports_only_selected_user(openwebui_service):
         keyword["id"] for keyword in db.get_keywords_for_conversation(imported["id"])
     }
     assert collection_keyword_ids & conversation_keyword_ids
+
+
+@_IMPORT_BACKENDS
+def test_import_openwebui_db_keeps_chat_when_local_folder_mirror_rolls_back(openwebui_service, monkeypatch):
+    service = openwebui_service
+    db = service.db
+    path = _write_openwebui_db(service)
+    link = db.link_conversation_to_keyword
+    calls = []
+
+    def fail_after_real_link(*args, **kwargs):
+        assert link(*args, **kwargs)
+        calls.append(True)
+        error = BackendDatabaseError if db.backend_type == BackendType.POSTGRESQL else sqlite3.OperationalError
+        raise error("injected storage detail after both folder links")
+
+    monkeypatch.setattr(db, "link_conversation_to_keyword", fail_after_real_link)
+    success, message, result = service.import_openwebui_db(path, selected_user_id="user-a")
+
+    assert success is True, message
+    assert calls == [True]
+    assert result["imported_chats"] == 1 and result["imported_messages"] == 3
+    assert result["failed_chats"] == result["mirrored_folders"] == result["folder_links"] == 0
+    assert any("folder mirroring failed" in warning for warning in result["warnings"])
+    assert all("injected storage detail" not in warning for warning in result["warnings"])
+    imported = db.get_conversation_by_source_ref("openwebui", "chat-a", client_id=db.client_id)
+    assert imported is not None
+    assert len(db.get_messages_for_conversation(imported["id"])) == 3
+    assert db.list_keyword_collections() == db.list_keywords() == []
+    assert db.get_keywords_for_conversation(imported["id"]) == []
+
+
+@pytest.mark.parametrize("openwebui_service", [pytest.param("postgres", marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize("begin_succeeded", [False, True], ids=["before-begin", "after-begin"])
+def test_openwebui_native_mirror_start_failure_keeps_chat_and_releases_checkout(
+    openwebui_service, monkeypatch, begin_succeeded,
+):
+    from tldw_Server_API.app.core.DB_Management.backends.postgresql_backend import psycopg
+
+    service = openwebui_service
+    db = service.db
+    path = _write_openwebui_db(service)
+    mirror = chatbook_service_module.mirror_openwebui_folder_for_conversation
+    execute = psycopg.Cursor.execute
+    begin_statuses = []
+
+    def fail_native_begin(cursor, query, *args, **kwargs):
+        if type(cursor) is psycopg.Cursor and str(query).startswith("BEGIN"):
+            if begin_succeeded:
+                execute(cursor, query, *args, **kwargs)
+            begin_statuses.append(cursor.connection.info.transaction_status)
+            raise psycopg.OperationalError("injected private native start detail")
+        return execute(cursor, query, *args, **kwargs)
+
+    def mirror_with_failed_begin(*args, **kwargs):
+        with monkeypatch.context() as patch:
+            patch.setattr(psycopg.Cursor, "execute", fail_native_begin)
+            return mirror(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(chatbook_service_module, "mirror_openwebui_folder_for_conversation", mirror_with_failed_begin)
+        success, message, result = service.import_openwebui_db(path, selected_user_id="user-a")
+
+    expected = psycopg.pq.TransactionStatus.INTRANS if begin_succeeded else psycopg.pq.TransactionStatus.IDLE
+    assert begin_statuses == [expected]
+    assert success is True, message
+    assert result["imported_chats"] == 1 and result["imported_messages"] == 3
+    assert result["mirrored_folders"] == result["folder_links"] == 0
+    assert any("folder mirroring failed" in warning for warning in result["warnings"])
+    assert all("injected private native start detail" not in warning for warning in result["warnings"])
+    assert not db.get_connection()._connection.in_transaction
+    assert db._connection_state().publication_admission is None
+    assert db.list_keyword_collections() == db.list_keywords() == []
+    retained = db.get_conversation_by_source_ref("openwebui", "chat-a")
+    assert retained is not None and len(db.get_messages_for_conversation(retained["id"])) == 3
+    assert db.get_keywords_for_conversation(retained["id"]) == []
+
+    next_success, next_message, next_result = service.import_openwebui_db(path, selected_user_id="user-b")
+    assert next_success is True, next_message
+    assert next_result["imported_chats"] == next_result["folder_links"] == 1
 
 
 def test_import_openwebui_db_reports_oversized_chat_metadata_per_item(

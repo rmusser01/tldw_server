@@ -145,7 +145,7 @@ def test_direct_connect_scope_failure_closes_and_raises(
 ) -> None:
     raw = _Conn()
     raw.fail_set_config = True
-    monkeypatch.setattr(pg_backend.psycopg, "connect", lambda *_a, **_k: raw)
+    monkeypatch.setattr(pg_backend._PublicationPostgreSQLConnection, "connect", lambda *_a, **_k: raw)
 
     with pytest.raises(DatabaseError):
         wired.backend.connect()

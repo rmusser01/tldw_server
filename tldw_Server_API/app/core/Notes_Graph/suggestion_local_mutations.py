@@ -1,8 +1,7 @@
 """Guarded local suggestion mutations through the existing Notes stores.
 
-This adapter performs no admission or authority selection. Its caller supplies a
-fresh acceptance guard; that guard runs before product locks and again inside
-the existing store mutation. Canonical Sync uses its existing coordinators.
+Keyword writes open or join publication before running the acceptance guard
+and taking product locks. Canonical Sync uses its existing coordinators.
 """
 
 from __future__ import annotations
@@ -79,7 +78,7 @@ class LocalSuggestionMutations:
         """Create or replay the guarded keyword step without finalizing it."""
 
         guarded_mutation.require_identity("notes.keyword", keyword_sync_id)
-        with self.note_db.transaction() as conn:
+        with self.note_db._keyword_publication() as conn:
             guarded_mutation.before(conn)
             return self._organization.apply_resource(
                 domain="notes.keyword",
@@ -113,7 +112,7 @@ class LocalSuggestionMutations:
 
         identity = organization_link_id("notes.keyword_link", ["note", note_id, keyword_sync_id])
         guarded_mutation.require_identity("notes.keyword_link", identity)
-        with self.note_db.transaction() as conn:
+        with self.note_db._keyword_publication() as conn:
             guarded_mutation.before(conn)
             if self.note_db.backend_type == BackendType.SQLITE:
                 keyword = self.note_db.keyword_store.resolve_merge_survivor(keyword_sync_id, conn=conn, for_update=True)

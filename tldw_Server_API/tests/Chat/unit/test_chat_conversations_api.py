@@ -15,6 +15,7 @@ from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_
 from tldw_Server_API.app.api.v1.endpoints import chat as chat_router
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user
 from tldw_Server_API.app.core.Chat.assistant_startup import AssistantStartup
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError, ConflictError, InputError
 from tldw_Server_API.app.core.Metrics.metrics_manager import get_metrics_registry
 
@@ -321,6 +322,74 @@ def test_conversation_endpoints_expose_normalized_assistant_identity(tmp_path):
     assert metadata["assistant_kind"] == "persona"
     assert metadata["assistant_id"] == "garden-helper"
     assert metadata["character_id"] is None
+
+
+@pytest.mark.parametrize("engine", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
+def test_local_conversation_patch_settles_metadata_and_links(tmp_path, request, monkeypatch, engine):
+    backend = request.getfixturevalue("pg_restricted_backend") if engine == "postgres" else None
+    db = CharactersRAGDB(str(tmp_path / "conversation.db"), client_id="1", backend=backend)
+    request.addfinalizer(db.close_all_connections)
+    client = _build_app(db)
+    client.app.add_middleware(ChaChaOperationMiddleware)
+    client.app.dependency_overrides[get_request_user] = lambda: SimpleNamespace(id=1)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Sync.v2.server_origin.get_active_server_origin_sync_service_for_user",
+        lambda *args, **kwargs: None,
+    )
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.conversation_enrichment.schedule_conversation_clustering", lambda db: None)
+    cid = db.add_conversation({"title": "Conversation"})
+    message_id = db.add_message({"conversation_id": cid, "sender": "user", "content": "Hello"})
+    assert db.link_conversation_to_keyword(cid, db.add_keyword("Old"))
+    path = f"/api/v1/chat/conversations/{cid}"
+
+    def snapshot():
+        return db.get_conversation_by_id(cid), {row["keyword"] for row in db.get_keywords_for_conversation(cid)}
+
+    with db.transaction():
+        original = snapshot()
+    version = original[0]["version"]
+    payload = {"version": version, "topic_label": "Research", "keywords": ["New"]}
+    link = db.keyword_store.link_conversation_to_keyword
+    pending = []
+
+    def fail_after_link(conversation_id, keyword_id):
+        assert link(conversation_id, keyword_id)
+        pending.append(snapshot())
+        raise CharactersRAGDBError("Injected after conversation link")
+
+    with client:
+        with monkeypatch.context() as patch:
+            patch.setattr(db.keyword_store, "link_conversation_to_keyword", fail_after_link)
+            response = client.patch(path, json=payload)
+        assert len(pending) == 1, response.text
+        changed, tags = pending[0]
+        assert changed["version"] == version + 1 and changed["topic_label"] == "Research"
+        assert tags == {"New"}
+        assert response.status_code == 500
+        with db.transaction():
+            assert snapshot() == original
+            assert db.get_keyword_by_text("New") is None
+
+        with monkeypatch.context() as patch:
+            patch.setattr(db.keyword_store, "unlink_conversation_from_keyword", lambda *args: False)
+            assert client.patch(path, json=payload).status_code == 409
+        with db.transaction():
+            assert snapshot() == original
+            assert db.get_keyword_by_text("New") is None
+
+        saved = client.patch(path, json=payload)
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["keywords"] == ["New"]
+        assert client.patch(path, json=payload).status_code == 409
+        with db.transaction():
+            updated, tags = snapshot()
+            assert updated["version"] == version + 1 and updated["topic_label"] == "Research"
+            assert updated["topic_last_tagged_message_id"] == message_id
+            assert tags == {"New"}
+        assert client.patch(path, json={"version": version + 1, "keywords": []}).status_code == 200
+        with db.transaction():
+            cleared, tags = snapshot()
+            assert cleared["version"] == version + 2 and not tags
 
 
 def test_update_conversation_maps_conflict_error(tmp_path, monkeypatch):

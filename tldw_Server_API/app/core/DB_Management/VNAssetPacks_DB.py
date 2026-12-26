@@ -457,6 +457,7 @@ class VNAssetPacksRepository:
               AND idempotency_key = ?
             """,
             (owner_user_id, scope, resource_id, idempotency_key),
+            read_only=True,
         )
         row = cursor.fetchone()
         return dict(row) if row is not None else None
@@ -807,6 +808,7 @@ class VNAssetPacksRepository:
             LIMIT ?
             """,
             (owner_user_id, f"pack:{pack_id}", before_id, before_id, limit),
+            read_only=True,
         )
         return [dict(row) for row in cursor.fetchall()]
 
@@ -921,6 +923,7 @@ class VNAssetPacksRepository:
             cursor = self.db.execute_query(
                 "SELECT * FROM vn_pack_portability_jobs WHERE id = ?",
                 (portability_job_id,),
+                read_only=True,
             )
         else:
             cursor = self.db.execute_query(
@@ -929,6 +932,7 @@ class VNAssetPacksRepository:
                 WHERE id = ? AND owner_user_id = ?
                 """,
                 (portability_job_id, owner_user_id),
+                read_only=True,
             )
         row = cursor.fetchone()
         return dict(row) if row is not None else None
@@ -944,6 +948,7 @@ class VNAssetPacksRepository:
             cursor = self.db.execute_query(
                 "SELECT * FROM vn_pack_portability_jobs WHERE job_id = ?",
                 (job_id,),
+                read_only=True,
             )
         else:
             cursor = self.db.execute_query(
@@ -952,6 +957,7 @@ class VNAssetPacksRepository:
                 WHERE job_id = ? AND owner_user_id = ?
                 """,
                 (job_id, owner_user_id),
+                read_only=True,
             )
         row = cursor.fetchone()
         return dict(row) if row is not None else None
@@ -1066,6 +1072,7 @@ class VNAssetPacksRepository:
             cursor = self.db.execute_query(
                 "SELECT * FROM vn_pack_import_previews WHERE id = ?",
                 (preview_id,),
+                read_only=True,
             )
         else:
             cursor = self.db.execute_query(
@@ -1074,6 +1081,7 @@ class VNAssetPacksRepository:
                 WHERE id = ? AND owner_user_id = ?
                 """,
                 (preview_id, owner_user_id),
+                read_only=True,
             )
         row = cursor.fetchone()
         return dict(row) if row is not None else None
@@ -1123,6 +1131,7 @@ class VNAssetPacksRepository:
             WHERE preview_id = ? AND owner_user_id = ? AND status <> 'completed'
             """,
             (preview_id, owner_user_id),
+            read_only=True,
         ).fetchall()
         return [dict(row) for row in rows]
 
@@ -1137,6 +1146,7 @@ class VNAssetPacksRepository:
             ORDER BY COALESCE(datetime(expires_at), datetime(created_at, '+7 days')), id LIMIT ?
             """,
             (owner_user_id, limit),
+            read_only=True,
         ).fetchall()
         return [dict(row) for row in rows]
 
@@ -1259,6 +1269,7 @@ class VNAssetPacksRepository:
             cursor = self.db.execute_query(
                 "SELECT * FROM vn_pack_import_journal WHERE id = ?",
                 (import_id,),
+                read_only=True,
             )
         else:
             cursor = self.db.execute_query(
@@ -1267,6 +1278,7 @@ class VNAssetPacksRepository:
                 WHERE id = ? AND owner_user_id = ?
                 """,
                 (import_id, owner_user_id),
+                read_only=True,
             )
         row = cursor.fetchone()
         return dict(row) if row is not None else None
@@ -1388,7 +1400,7 @@ class VNAssetPacksRepository:
 
     def get_pack(self, pack_id: int) -> dict[str, Any] | None:
         self._ensure_schema_initialized()
-        cursor = self.db.execute_query("SELECT * FROM vn_asset_packs WHERE id = ?", (pack_id,))
+        cursor = self.db.execute_query("SELECT * FROM vn_asset_packs WHERE id = ?", (pack_id,), read_only=True)
         row = cursor.fetchone()
         return dict(row) if row is not None else None
 
@@ -1396,7 +1408,8 @@ class VNAssetPacksRepository:
         self._ensure_schema_initialized()
         if owner_user_id is None:
             cursor = self.db.execute_query(
-                "SELECT * FROM vn_asset_packs WHERE deleted = 0 ORDER BY id ASC"
+                "SELECT * FROM vn_asset_packs WHERE deleted = 0 ORDER BY id ASC",
+                read_only=True,
             )
         else:
             cursor = self.db.execute_query(
@@ -1406,6 +1419,7 @@ class VNAssetPacksRepository:
                 ORDER BY id ASC
                 """,
                 (owner_user_id,),
+                read_only=True,
             )
         staged = self.import_staging_ids()["packs"]
         return [dict(row) for row in cursor.fetchall() if row["id"] not in staged]
@@ -1442,6 +1456,7 @@ class VNAssetPacksRepository:
             GROUP BY slot.pack_id
             """,
             {"pack_id": pack_id, "owner_user_id": owner_user_id},
+            read_only=True,
         )
         return {int(row["pack_id"]): int(row["planned_output_count"]) for row in rows.fetchall()}
 
@@ -1486,6 +1501,7 @@ class VNAssetPacksRepository:
             LIMIT ? OFFSET ?
             """,  # nosec B608
             tuple(params),
+            read_only=True,
         )
         rows = [dict(row) for row in cursor.fetchall()]
         return rows[:normalized_limit], len(rows) > normalized_limit
@@ -1522,6 +1538,7 @@ class VNAssetPacksRepository:
                 ORDER BY journal.target_pack_id
                 """,  # nosec B608
                 (owner_user_id, *batch),
+                read_only=True,
             )
             for row in cursor.fetchall():
                 provenance[int(row["target_pack_id"])] = dict(row)
@@ -1776,7 +1793,7 @@ class VNAssetPacksRepository:
 
     def get_slot(self, slot_id: int) -> dict[str, Any] | None:
         self._ensure_schema_initialized()
-        cursor = self.db.execute_query("SELECT * FROM vn_asset_slots WHERE id = ?", (slot_id,))
+        cursor = self.db.execute_query("SELECT * FROM vn_asset_slots WHERE id = ?", (slot_id,), read_only=True)
         row = cursor.fetchone()
         return dict(row) if row is not None else None
 
@@ -1793,6 +1810,7 @@ class VNAssetPacksRepository:
             cursor = self.db.execute_query(
                 "SELECT * FROM vn_asset_slots WHERE pack_id = ? ORDER BY id ASC",
                 (pack_id,),
+                read_only=True,
             )
         else:
             cursor = self.db.execute_query(
@@ -1800,6 +1818,7 @@ class VNAssetPacksRepository:
                    WHERE pack_id = ? AND id IN (SELECT value FROM json_each(?))
                    ORDER BY id ASC""",
                 (pack_id, json.dumps(sorted(slot_ids))),
+                read_only=True,
             )
         staged = set() if include_import_staging else self.import_staging_ids(pack_id=pack_id)["slots"]
         return [dict(row) for row in cursor.fetchall() if row["id"] not in staged]
@@ -1853,6 +1872,7 @@ class VNAssetPacksRepository:
                 parent_item_id,
                 json.dumps(sorted(staged["items"])),
             ),
+            read_only=True,
         ).fetchall()
         return [int(row["id"]) for row in rows]
 
@@ -2151,7 +2171,7 @@ class VNAssetPacksRepository:
 
     def get_item(self, item_id: int) -> dict[str, Any] | None:
         self._ensure_schema_initialized()
-        cursor = self.db.execute_query("SELECT * FROM vn_asset_items WHERE id = ?", (item_id,))
+        cursor = self.db.execute_query("SELECT * FROM vn_asset_items WHERE id = ?", (item_id,), read_only=True)
         row = cursor.fetchone()
         return dict(row) if row is not None else None
 
@@ -2182,6 +2202,7 @@ class VNAssetPacksRepository:
             LIMIT 1
             """,
             (item_id, item_id, item_id, item_id),
+            read_only=True,
         ).fetchone()
         return row is not None
 
@@ -2367,6 +2388,7 @@ class VNAssetPacksRepository:
             ) ORDER BY item.id ASC
             """,
             (pack_id,),
+            read_only=True,
         )
         staged = set() if include_import_staging else self.import_staging_ids(pack_id=pack_id)["items"]
         return [dict(row) for row in cursor.fetchall() if row["id"] not in staged]
@@ -2402,6 +2424,7 @@ class VNAssetPacksRepository:
                 owner_user_id, pack_id, pack_id, include_bound_portability,
                 owner_user_id, pack_id, pack_id, include_bound_portability,
             ),
+            read_only=True,
         ).fetchone()
         return row is not None
 
@@ -2422,6 +2445,7 @@ class VNAssetPacksRepository:
             LIMIT ? OFFSET ?
             """,
             (owner_user_id, limit, offset),
+            read_only=True,
         ).fetchall()
         return [dict(row) for row in rows]
 
@@ -2441,6 +2465,7 @@ class VNAssetPacksRepository:
             LIMIT 1
             """,
             (owner_user_id, item_id, storage_ref, storage_ref.replace("/", "\\"), generated_file_id),
+            read_only=True,
         ).fetchone()
         return row is not None
 
@@ -2460,6 +2485,7 @@ class VNAssetPacksRepository:
             )
             """,
             (pack_id,),
+            read_only=True,
         ).fetchone()
         return int(row["item_count"])
 
@@ -2504,6 +2530,7 @@ class VNAssetPacksRepository:
                                           - CASE WHEN h.id = ? THEN 1 ELSE 0 END))
                              FROM legacy_holds h LEFT JOIN linked ON linked.batch_id = h.id), 0)""",
             (resuming_legacy_batch, pack_id, pack_id, pack_id, materializing_legacy_batch),
+            read_only=True,
         ).fetchone()
         return materialized + int(row[0])
 
@@ -2571,6 +2598,7 @@ class VNAssetPacksRepository:
             cursor = self.db.execute_query(
                 "SELECT COUNT(*) AS count FROM vn_asset_items WHERE generated_file_id = ?",
                 (generated_file_id,),
+                read_only=True,
             )
         else:
             cursor = self.db.execute_query(
@@ -2580,6 +2608,7 @@ class VNAssetPacksRepository:
                 WHERE generated_file_id = ? AND id != ?
                 """,
                 (generated_file_id, exclude_item_id),
+                read_only=True,
             )
         row = cursor.fetchone()
         return int(row["count"] if row is not None else 0)
@@ -3351,7 +3380,7 @@ class VNAssetPacksRepository:
 
     def get_batch(self, batch_id: int) -> dict[str, Any] | None:
         self._ensure_schema_initialized()
-        cursor = self.db.execute_query("SELECT * FROM vn_asset_batches WHERE id = ?", (batch_id,))
+        cursor = self.db.execute_query("SELECT * FROM vn_asset_batches WHERE id = ?", (batch_id,), read_only=True)
         row = cursor.fetchone()
         return dict(row) if row is not None else None
 
@@ -3539,6 +3568,7 @@ class VNAssetPacksRepository:
         cursor = self.db.execute_query(
             "SELECT * FROM vn_asset_batches WHERE pack_id = ? ORDER BY id DESC",
             (pack_id,),
+            read_only=True,
         )
         return [dict(row) for row in cursor.fetchall()]
 
@@ -3661,6 +3691,7 @@ class VNAssetPacksRepository:
             WHERE batch_id = ? ORDER BY slot_id, variant_index
             """,
             (batch_id,),
+            read_only=True,
         ).fetchall()
         return [
             {
@@ -3685,6 +3716,7 @@ class VNAssetPacksRepository:
             WHERE batch_id = ? AND slot_id = ? AND variant_index = ?
             """,
             (batch_id, slot_id, variant_index),
+            read_only=True,
         ).fetchone()
         return json.loads(row["recipe_json"]) if row is not None else None
 
@@ -3696,7 +3728,7 @@ class VNAssetPacksRepository:
         This observation is not authority to mutate; database errors propagate.
         """
         self._ensure_schema_initialized()
-        with closing(self.db.execute_query(_VARIANT_OUTCOME_QUERY, (batch_id, slot_id, variant_index))) as cursor:
+        with closing(self.db.execute_query(_VARIANT_OUTCOME_QUERY, (batch_id, slot_id, variant_index), read_only=True)) as cursor:
             row = cursor.fetchone()
         return dict(row) if row is not None else None
 
@@ -4191,6 +4223,7 @@ class VNAssetPacksRepository:
         cursor = self.db.execute_query(
             "SELECT * FROM character_cards WHERE id = ? AND deleted = 0",
             (character_id,),
+            read_only=True,
         )
         row = cursor.fetchone()
         return dict(row) if row is not None else None
@@ -4204,6 +4237,7 @@ class VNAssetPacksRepository:
         cursor = self.db.execute_query(
             "SELECT 1 FROM character_cards WHERE id = ? AND deleted = 0",
             (primary_character_id,),
+            read_only=True,
         )
         return cursor.fetchone() is not None
 
@@ -4211,6 +4245,7 @@ class VNAssetPacksRepository:
         cursor = self.db.execute_query(
             "SELECT 1 FROM vn_asset_slots WHERE id = ? AND pack_id = ?",
             (slot_id, pack_id),
+            read_only=True,
         )
         return cursor.fetchone() is not None
 

@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import sqlite3
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 from tldw_Server_API.app.core.DB_Management.backends.base import (
@@ -15,6 +16,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     ConflictError,
     FTSQueryTranslator,
     InputError,
+    MergedKeywordIdentityConflict,
     OwnerScope,
     logger,
 )
@@ -23,7 +25,9 @@ from tldw_Server_API.app.core.Sync_Contracts.notes_organization import (
     new_organization_sync_id,
     validate_resource_sync_id,
 )
-from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
+from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity, rank_identity_matches
+
+from .keyword_publication import keyword_publication, require_keyword_publication
 
 _ORDER_BY_EXPR_RE = re.compile(
     r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?"
@@ -73,20 +77,157 @@ class KeywordStore:
         """
         if not keyword_text or not keyword_text.strip():
             raise InputError("Keyword text cannot be empty.")  # noqa: TRY003
-        if self.get_keyword_by_text(keyword_text) is not None:
-            raise ConflictError(  # noqa: TRY003
-                f"keywords '{keyword_text.strip()}' already exists and is active.",
-                entity="keywords",
-                entity_id=keyword_text.strip(),
+        text = keyword_text.strip()
+        try:
+            with keyword_publication(self._ctx.db) as conn:
+                current = self._find_keyword_by_text(text, conn=conn, include_deleted=True)
+                if current and not current["deleted"]:
+                    raise ConflictError(
+                        f"keywords '{text}' already exists and is active.", entity="keywords", entity_id=text,
+                    )
+                return int(self._create_or_restore_keyword(conn, text, current)["id"])
+        except (sqlite3.Error, BackendDatabaseError) as exc:
+            if self._ctx.is_unique_violation(exc):
+                raise ConflictError("Keyword already exists", entity="keywords") from None
+            raise CharactersRAGDBError("Failed to add keyword") from None
+
+    def _create_or_restore_keyword(
+        self, conn: Any, text: str, current: dict[str, Any] | None, *, replacing_flashcard_id: int | None = None,
+    ) -> dict[str, Any]:
+        require_keyword_publication(self._ctx.db, conn)
+        table = self._ctx.map_table("keywords")
+        owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
+        now = self._ctx.utc_now_iso()
+        active = self._deleted_literal(False)
+        if current is not None:
+            if current["merged_into_sync_id"] is not None:
+                raise MergedKeywordIdentityConflict("Keyword identity was merged")
+            keyword_id = current["id"]
+            self._ctx.require_owner_row(conn, "keywords", keyword_id, self._ctx.client_id, include_deleted=True)
+            flashcards = self._ctx.db.flashcard_store
+            prior = flashcards.snapshot_flashcard_keyword_order(conn, (keyword_id,), replacing_flashcard_id=replacing_flashcard_id)
+            restored = conn.execute(
+                f"UPDATE {table} SET keyword = ?, deleted = {active}, last_modified = ?, "  # nosec B608
+                f"version = version + 1, client_id = ? WHERE id = ? AND version = ? "
+                f"AND deleted = {self._deleted_literal(True)} AND merged_into_sync_id IS NULL{owner_clause}",
+                (text, now, self._ctx.client_id, keyword_id, current["version"]) + owner_params,
             )
-        return self._ctx.db.add_generic_item(
-            "keywords",
-            "keyword",
-            {"sync_id": new_organization_sync_id(), "merged_into_sync_id": None},
-            keyword_text.strip(),
-            {"sync_id": "sync_id", "merged_into_sync_id": "merged_into_sync_id"},
-            owner_client_id=self._ctx.client_id,
-        )
+            if restored.rowcount != 1:
+                raise ConflictError("Keyword changed during restore", entity="keywords", entity_id=keyword_id)
+            flashcards.refresh_flashcard_keyword_mirrors(conn, prior)
+        else:
+            returning = " RETURNING id" if self._ctx.backend_type == BackendType.POSTGRESQL else ""
+            cursor = conn.execute(
+                f"INSERT INTO {table} (keyword, sync_id, created_at, last_modified, client_id, version, deleted) "  # nosec B608
+                f"VALUES (?, ?, ?, ?, ?, 1, {active}){returning}",
+                (text, new_organization_sync_id(), now, now, self._ctx.client_id),
+            )
+            if cursor.rowcount != 1:
+                raise CharactersRAGDBError("Keyword insert affected no row")
+            inserted = cursor.fetchone() if returning else None
+            keyword_id = inserted["id"] if inserted is not None else cursor.lastrowid
+        row = self._keyword_row(conn, keyword_id)
+        if row is None or row["deleted"]:
+            raise CharactersRAGDBError("Keyword write did not produce an active identity")
+        return row
+
+    def _keyword_row(self, conn: Any, keyword_id: int) -> dict[str, Any] | None:
+        table = self._ctx.map_table("keywords")
+        owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
+        row = conn.execute(f"SELECT * FROM {table} WHERE id = ?{owner_clause}", (keyword_id,) + owner_params).fetchone()  # nosec B608
+        return dict(row) if row is not None else None
+
+    def _resolve_merged_keyword(self, conn: Any, current: dict[str, Any]) -> dict[str, Any]:
+        survivor = self.resolve_merge_survivor(current["sync_id"], conn=conn, for_update=True)
+        if survivor is None or survivor["id"] == current["id"]:
+            raise MergedKeywordIdentityConflict("Keyword identity was merged")
+        return survivor
+
+    def local_keyword_link_target(self, conn: Any, keyword_id: int) -> int | None:
+        """Look up a local link target without restoring ordinary tombstones."""
+        require_keyword_publication(self._ctx.db, conn)
+        row = self._keyword_row(conn, keyword_id)
+        if row is None or (row["deleted"] and row["merged_into_sync_id"] is None):
+            return None
+        if row["deleted"]:
+            return int(self._resolve_merged_keyword(conn, row)["id"])
+        return int(row["id"])
+
+
+    def resolve_keyword_link_id(self, conn: Any, keyword_id: int, *, operation: str) -> int:
+        """Resolve a local relationship command, never an accepted Sync reference."""
+        require_keyword_publication(self._ctx.db, conn)
+        row = self._keyword_row(conn, keyword_id)
+        if row is not None and row["deleted"] and row["merged_into_sync_id"] is not None:
+            return int(self._resolve_merged_keyword(conn, row)["id"])
+        if operation == "unlink" and self._ctx.backend_type == BackendType.SQLITE:
+            return keyword_id
+        self._ctx.require_owner_row(conn, "keywords", keyword_id, self._ctx.client_id)
+        if row is None or row["deleted"]:
+            raise ConflictError("Referenced keyword not found", entity="keywords", entity_id=keyword_id)
+        return keyword_id
+
+    def resolve_removal_keyword_ids(self, conn: Any, tags: Iterable[str]) -> set[int]:
+        """Resolve existing local tags and merged aliases without creating or restoring keywords."""
+        require_keyword_publication(self._ctx.db, conn)
+        matches = self._find_keyword_text_matches(tags, conn=conn, include_deleted=True)
+        rows = {row["id"]: row for row in matches.values() if row is not None}
+        ids = set()
+        for keyword_id, row in sorted(rows.items()):
+            if row["merged_into_sync_id"] is not None:
+                ids.add(self._resolve_merged_keyword(conn, row)["id"])
+            elif not row["deleted"]:
+                ids.add(keyword_id)
+        return ids
+
+    def resolve_desired_keywords(
+        self, conn: Any, tags: Iterable[str], *, replacing_flashcard_id: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Resolve the whole local tag intent before computing relationship differences."""
+        return self.resolve_desired_keyword_sets(conn, (tags,), replacing_flashcard_id=replacing_flashcard_id)[0]
+
+    def resolve_desired_keyword_sets(
+        self, conn: Any, tag_sets: Iterable[Iterable[str]], *, replacing_flashcard_id: int | None = None,
+    ) -> list[list[dict[str, Any]]]:
+        """Resolve a batch of local tag sets, retaining the request order within each set."""
+        require_keyword_publication(self._ctx.db, conn)
+        text_sets = [[text for tag in tags if (text := tag.strip())] for tags in tag_sets]
+        texts = dict.fromkeys(text for tags in text_sets for text in tags)
+        matches = self._find_keyword_text_matches(texts, conn=conn, include_deleted=True)
+        matched_by_id = {row["id"]: row for row in matches.values() if row is not None}
+        resolved_by_id: dict[int, dict[str, Any]] = {}
+        # Validate aliases before restoring any ordinary tombstones in this request.
+        for keyword_id, row in sorted(matched_by_id.items()):
+            if row["merged_into_sync_id"] is not None:
+                resolved_by_id[keyword_id] = self._resolve_merged_keyword(conn, row)
+            elif not row["deleted"]:
+                self._ctx.require_owner_row(conn, "keywords", keyword_id, self._ctx.client_id)
+                resolved_by_id[keyword_id] = row
+
+        created_by_identity: dict[str, dict[str, Any]] = {}
+        resolved_by_text: dict[str, dict[str, Any]] = {}
+        for text, match in matches.items():
+            if match is None:
+                identity = normalize_keyword_identity(text)
+                if identity not in created_by_identity:
+                    created_by_identity[identity] = self._create_or_restore_keyword(conn, text, None)
+                resolved_by_text[text] = created_by_identity[identity]
+            else:
+                keyword_id = match["id"]
+                if keyword_id not in resolved_by_id:
+                    resolved_by_id[keyword_id] = self._create_or_restore_keyword(
+                        conn, text, match, replacing_flashcard_id=replacing_flashcard_id,
+                    )
+                resolved_by_text[text] = resolved_by_id[keyword_id]
+
+        result = []
+        for tags in text_sets:
+            desired: dict[int, dict[str, Any]] = {}
+            for text in tags:
+                row = resolved_by_text[text]
+                desired.setdefault(row["id"], row)
+            result.append(list(desired.values()))
+        return result
 
     def resolve_merge_survivor(
         self, sync_id: str, *, conn: Any | None = None, for_update: bool = False,
@@ -160,24 +301,60 @@ class KeywordStore:
         Returns:
             Keyword data as a dictionary, or None if not found/deleted.
         """
-        text = keyword_text.strip()
-        row = self._ctx.db.get_generic_item_by_unique_text("keywords", "keyword", text, owner_client_id=self._ctx.client_id)
-        if row is not None:
-            return row
-        # SQLite NOCASE folds ASCII only and Postgres LOWER() misses folds such as ß/SS and
-        # NFC forms, so a SQL miss compares helper identities over the owner's keywords.
-        # ponytail: O(keywords) scan per miss; add a stored identity column if that gets slow.
+        return self._find_keyword_by_text(keyword_text.strip())
+
+    def _find_keyword_by_text(
+        self, text: str, *, conn: Any | None = None, include_deleted: bool = False, exclude_id: int | None = None,
+    ) -> dict[str, Any] | None:
+        return self._find_keyword_text_matches((text,), conn=conn, include_deleted=include_deleted, exclude_id=exclude_id)[text]
+
+    def _find_keyword_text_matches(
+        self, texts: Iterable[str], *, conn: Any | None = None, include_deleted: bool = False, exclude_id: int | None = None,
+    ) -> dict[str, dict[str, Any] | None]:
+        """Match each spelling by index, then scan the owner once for unresolved identities."""
         table = self._ctx.map_table("keywords")
+        owner_params: tuple[str | int, ...]
         owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
-        identity = normalize_keyword_identity(text)
-        cursor = self._ctx.execute_query(
-            f"SELECT * FROM {table} WHERE deleted = {self._deleted_literal(False)}{owner_clause} ORDER BY id",  # nosec B608
-            owner_params,
-        )
-        return next(
-            (dict(row) for row in cursor.fetchall() if normalize_keyword_identity(row["keyword"]) == identity),
-            None,
-        )
+        where = "1 = 1" if include_deleted else f"deleted = {self._deleted_literal(False)}"
+        if exclude_id is not None:
+            owner_clause += " AND id <> ?"
+            owner_params += (exclude_id,)
+
+        def execute(query: str, params: tuple) -> Any:
+            return conn.execute(query, params) if conn is not None else self._ctx.execute_query(query, params, read_only=True)
+
+        exact_match = self._ctx.unique_text_match_sql("keywords", "keyword")
+        matches: dict[str, dict[str, Any] | None] = {}
+        misses: dict[str, str] = {}
+        for text in texts:
+            row = execute(
+                f"SELECT * FROM {table} WHERE {where} AND {exact_match}{owner_clause} ORDER BY id LIMIT 1",  # nosec B608
+                (text,) + owner_params,
+            ).fetchone()
+            identity = normalize_keyword_identity(text)
+            # Ordinary tombstones must pass the canonical collision check before restoration.
+            if (
+                row is not None
+                and (not row["deleted"] or row["merged_into_sync_id"] is not None)
+                and normalize_keyword_identity(row["keyword"]) == identity
+            ):
+                matches[text] = dict(row)
+            else:
+                matches[text] = None
+                misses[text] = identity
+
+        if misses:
+            # NOCASE and LOWER() do not cover all NFC and casefold equivalents.
+            # shortcut: one O(keywords) scan per batch with misses; add a stored identity column if needed.
+            cursor = execute(f"SELECT * FROM {table} WHERE {where}{owner_clause}", owner_params)  # nosec B608
+            groups = rank_identity_matches(set(misses.values()), cursor.fetchall())
+            for text, identity in misses.items():
+                candidates = groups.get(identity)
+                if candidates:
+                    if include_deleted and len(candidates) > 1:
+                        raise ConflictError("Keyword identity is ambiguous", entity="keywords")
+                    matches[text] = candidates[0]
+        return matches
 
     def list_keywords(self, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
         """
@@ -202,7 +379,7 @@ class KeywordStore:
         owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
         query += owner_clause
         try:
-            cursor = self._ctx.execute_query(query, owner_params)
+            cursor = self._ctx.execute_query(query, owner_params, read_only=True)
             row = cursor.fetchone()
             return int(row["cnt"]) if row else 0
         except CharactersRAGDBError as exc:
@@ -228,13 +405,23 @@ class KeywordStore:
             ConflictError: If not found (not deleted), or active with version mismatch.
             CharactersRAGDBError: For other database errors.
         """
-        return self._ctx.db.soft_delete_generic_item(
-            table_name="keywords",
-            item_id=keyword_id,
-            expected_version=expected_version,
-            pk_col_name="id",  # Explicitly pass, though "id" is default
-            owner_client_id=self._ctx.client_id,
-        )
+        try:
+            with keyword_publication(self._ctx.db) as conn:
+                self._ctx.require_owner_row(conn, "keywords", keyword_id, self._ctx.client_id, include_deleted=True)
+                row = self._keyword_row(conn, keyword_id)
+                if row is not None and row["deleted"]:
+                    return True
+                flashcards = self._ctx.db.flashcard_store
+                prior = flashcards.snapshot_flashcard_keyword_order(conn, (keyword_id,))
+                if not self._ctx.db.soft_delete_generic_item(
+                    table_name="keywords", item_id=keyword_id, expected_version=expected_version,
+                    owner_client_id=self._ctx.client_id,
+                ):
+                    raise CharactersRAGDBError("Keyword delete failed")
+                flashcards.refresh_flashcard_keyword_mirrors(conn, prior)
+                return True
+        except (sqlite3.Error, BackendDatabaseError):
+            raise CharactersRAGDBError("Failed to delete keyword") from None
 
     def rename_keyword(self, keyword_id: int, new_keyword_text: str, expected_version: int) -> dict[str, Any]:
         """
@@ -255,8 +442,11 @@ class KeywordStore:
         next_version = expected_version + 1
 
         try:
-            with self._ctx.transaction() as conn:
-                self._ctx.require_owner_row(conn, "keywords", keyword_id, self._ctx.client_id)
+            with keyword_publication(self._ctx.db) as conn:
+                self._ctx.require_owner_row(conn, "keywords", keyword_id, self._ctx.client_id, include_deleted=True)
+                row = self._keyword_row(conn, keyword_id)
+                if row is not None and row["merged_into_sync_id"] is not None:
+                    raise MergedKeywordIdentityConflict("Keyword identity was merged")
                 current_version = self._ctx.current_db_version(
                     conn, keyword_table, "id", keyword_id, owner_client_id=self._ctx.client_id,
                 )
@@ -267,10 +457,7 @@ class KeywordStore:
                         entity_id=keyword_id,
                     )
 
-                duplicate = conn.execute(
-                    f"SELECT id FROM {keyword_table} WHERE deleted = {self._deleted_literal(False)} AND {self._ctx.unique_text_match_sql('keywords', 'keyword')} AND id <> ?{owner_clause} LIMIT 1",  # nosec B608
-                    (normalized_text, keyword_id) + owner_params,
-                ).fetchone()
+                duplicate = self._find_keyword_by_text(normalized_text, conn=conn, include_deleted=True, exclude_id=keyword_id)
                 if duplicate:
                     raise ConflictError(  # noqa: TRY003
                         f"Keyword '{normalized_text}' already exists.",
@@ -278,6 +465,8 @@ class KeywordStore:
                         entity_id=normalized_text,
                     )
 
+                flashcards = self._ctx.db.flashcard_store
+                prior = flashcards.snapshot_flashcard_keyword_order(conn, (keyword_id,))
                 cursor = conn.execute(
                     (
                         f"UPDATE {keyword_table} "  # nosec B608
@@ -293,7 +482,7 @@ class KeywordStore:
                         expected_version,
                     ) + owner_params,
                 )
-                if cursor.rowcount == 0:
+                if cursor.rowcount != 1:
                     raise ConflictError(  # noqa: TRY003, TRY301
                         f"Keyword {keyword_id} update affected 0 rows.",
                         entity="keywords",
@@ -310,6 +499,7 @@ class KeywordStore:
                         entity="keywords",
                         entity_id=keyword_id,
                     )
+                flashcards.refresh_flashcard_keyword_mirrors(conn, prior)
                 return dict(refreshed)
         except sqlite3.IntegrityError as exc:
             if "unique constraint failed" in str(exc).lower():
@@ -319,6 +509,8 @@ class KeywordStore:
                     entity_id=normalized_text,
                 ) from exc
             raise CharactersRAGDBError(f"Failed to rename keyword {keyword_id}: {exc}") from exc  # noqa: TRY003
+        except sqlite3.Error:
+            raise CharactersRAGDBError("Failed to rename keyword") from None
         except BackendDatabaseError as exc:
             if self._ctx.is_unique_violation(exc):
                 raise ConflictError(  # noqa: TRY003
@@ -339,7 +531,14 @@ class KeywordStore:
         now_iso: str,
     ) -> int:
         """Move link-table references from source keyword to target keyword."""
+        require_keyword_publication(self._ctx.db, conn)
         owner_clause, owner_params = self._ctx.keyword_link_filter(link_table, "src", owner_client_id=self._ctx.client_id)
+        expected = conn.execute(
+            f"SELECT COUNT(*) AS source_count, COUNT(CASE WHEN NOT EXISTS ("  # nosec B608
+            f"SELECT 1 FROM {link_table} dst WHERE dst.{entity_column} = src.{entity_column} AND dst.keyword_id = ?"
+            f") THEN 1 END) AS insert_count FROM {link_table} src WHERE src.keyword_id = ?{owner_clause}",
+            (target_keyword_id, source_keyword_id) + owner_params,
+        ).fetchone()
         if self._ctx.backend_type == BackendType.POSTGRESQL:
             insert_sql = (
                 f"INSERT INTO {link_table} ({entity_column}, keyword_id, created_at) "  # nosec B608
@@ -360,21 +559,22 @@ class KeywordStore:
             insert_sql,
             (target_keyword_id, now_iso, source_keyword_id) + owner_params,
         )
-        inserted_count = int(insert_cursor.rowcount or 0)
-        if inserted_count < 0:
-            inserted_count = 0
+        if insert_cursor.rowcount != expected["insert_count"]:
+            raise CharactersRAGDBError("Keyword merge relationship insert was incomplete")
 
         if owner_params:
-            conn.execute(
+            deleted = conn.execute(
                 f"DELETE FROM {link_table} src WHERE keyword_id = ?{owner_clause}",  # nosec B608
                 (source_keyword_id,) + owner_params,
             )
         else:
-            conn.execute(
+            deleted = conn.execute(
                 f"DELETE FROM {link_table} WHERE keyword_id = ?",  # nosec B608
                 (source_keyword_id,),
             )
-        return inserted_count
+        if deleted.rowcount != expected["source_count"]:
+            raise CharactersRAGDBError("Keyword merge relationship deletion was incomplete")
+        return int(insert_cursor.rowcount)
 
     def synchronized_merge_snapshot(
         self,
@@ -570,7 +770,7 @@ class KeywordStore:
         source_next_version = expected_source_version + 1
 
         try:
-            with self._ctx.transaction() as conn:
+            with keyword_publication(self._ctx.db) as conn:
                 for keyword_id in sorted((source_keyword_id, target_keyword_id)):
                     self._ctx.require_owner_row(conn, "keywords", keyword_id, self._ctx.client_id)
                 source_version = self._ctx.current_db_version(
@@ -602,6 +802,8 @@ class KeywordStore:
                         entity_id=target_keyword_id,
                     )
 
+                flashcards = self._ctx.db.flashcard_store
+                prior = flashcards.snapshot_flashcard_keyword_order(conn, (source_keyword_id, target_keyword_id))
                 merged_note_links = self._merge_keyword_links_for_table(
                     conn,
                     link_table="note_keywords",
@@ -655,7 +857,7 @@ class KeywordStore:
                         expected_source_version,
                     ) + owner_params,
                 )
-                if soft_delete_cursor.rowcount == 0:
+                if soft_delete_cursor.rowcount != 1:
                     raise ConflictError(  # noqa: TRY003, TRY301
                         (
                             f"Source keyword {source_keyword_id} changed during merge "
@@ -665,6 +867,7 @@ class KeywordStore:
                         entity_id=source_keyword_id,
                     )
 
+                flashcards.refresh_flashcard_keyword_mirrors(conn, prior, merged_ids=(source_keyword_id, target_keyword_id))
                 return {
                     "source_keyword_id": source_keyword_id,
                     "target_keyword_id": target_keyword_id,
@@ -725,7 +928,7 @@ class KeywordStore:
                         LIMIT ?
                     """.format_map(locals())  # nosec B608
                     try:
-                        cursor = self._ctx.execute_query(query, (tsquery,) + owner_params + (tsquery, limit))
+                        cursor = self._ctx.execute_query(query, (tsquery,) + owner_params + (tsquery, limit), read_only=True)
                         return [dict(row) for row in cursor.fetchall()]
                     except CharactersRAGDBError as exc:
                         logger.error("PostgreSQL FTS search failed for keywords term '{}': {}", search_term, exc)
@@ -744,7 +947,7 @@ class KeywordStore:
                 ORDER BY k.last_modified DESC
                 LIMIT ?
             """.format_map(locals())  # nosec B608
-            cursor = self._ctx.execute_query(query, owner_params + (f"%{escaped}%", limit))
+            cursor = self._ctx.execute_query(query, owner_params + (f"%{escaped}%", limit), read_only=True)
             return [dict(row) for row in cursor.fetchall()]
 
         # SQLite: use FTS prefix for simple tokens.
@@ -774,12 +977,24 @@ class KeywordStore:
             ORDER BY k.last_modified DESC
             LIMIT ?
         """.format_map(locals())  # nosec B608
-        cursor = self._ctx.execute_query(query, (f"%{escaped}%", limit))
+        cursor = self._ctx.execute_query(query, (f"%{escaped}%", limit), read_only=True)
         return [dict(row) for row in cursor.fetchall()]
 
     # ------------------------------------------------------------------
     # Keyword Collection CRUD
     # ------------------------------------------------------------------
+
+    def _require_active_collection_parent(self, conn: Any, parent_id: int | None) -> None:
+        if parent_id is None:
+            return
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            self._ctx.require_owner_row(conn, "keyword_collections", parent_id, self._ctx.client_id)
+        elif conn.execute(
+            "SELECT 1 FROM keyword_collections WHERE id = ? AND deleted = 0", (parent_id,)
+        ).fetchone() is None:
+            raise ConflictError(
+                "Referenced collection not found", entity="keyword_collections", entity_id=parent_id
+            )
 
     def add_keyword_collection(self, name: str, parent_id: int | None = None) -> int | None:
         """
@@ -802,14 +1017,14 @@ class KeywordStore:
         """
         if not name or not name.strip():
             raise InputError("Collection name cannot be empty.")  # noqa: TRY003
-        if self.get_keyword_collection_by_name(name) is not None:
-            raise ConflictError(  # noqa: TRY003
-                f"keyword_collections '{name.strip()}' already exists and is active.",
-                entity="keyword_collections",
-                entity_id=name.strip(),
-            )
-        with self._ctx.transaction() as conn:
-            self._ctx.require_owner_row(conn, "keyword_collections", parent_id, self._ctx.client_id)
+        with keyword_publication(self._ctx.db) as conn:
+            if self.get_keyword_collection_by_name(name) is not None:
+                raise ConflictError(
+                    f"keyword_collections '{name.strip()}' already exists and is active.",
+                    entity="keyword_collections",
+                    entity_id=name.strip(),
+                )
+            self._require_active_collection_parent(conn, parent_id)
             return self._ctx.db.add_generic_item(
                 "keyword_collections",
                 "name",
@@ -893,8 +1108,8 @@ class KeywordStore:
         """
         # pk_col_name for 'keyword_collections' is 'id' (default in update_generic_item)
         # item_id is int.
-        with self._ctx.transaction() as conn:
-            self._ctx.require_owner_row(conn, "keyword_collections", update_data.get("parent_id"), self._ctx.client_id)
+        with keyword_publication(self._ctx.db) as conn:
+            self._require_active_collection_parent(conn, update_data.get("parent_id"))
             return self._ctx.db.update_generic_item(
                 table_name="keyword_collections",
                 item_id=collection_id,
@@ -922,15 +1137,13 @@ class KeywordStore:
                            the expected_version does not match the current database version.
             CharactersRAGDBError: For other database-related errors.
         """
-        # pk_col_name for 'keyword_collections' is 'id' (default in soft_delete_generic_item)
-        # item_id is int.
-        return self._ctx.db.soft_delete_generic_item(
-            table_name="keyword_collections",
-            item_id=collection_id,
-            expected_version=expected_version,
-            pk_col_name="id",  # Explicitly pass, though "id" is default
-            owner_client_id=self._ctx.client_id,
-        )
+        with keyword_publication(self._ctx.db):
+            return self._ctx.db.soft_delete_generic_item(
+                table_name="keyword_collections",
+                item_id=collection_id,
+                expected_version=expected_version,
+                owner_client_id=self._ctx.client_id,
+            )
 
     def search_keyword_collections(self, search_term: str, limit: int = 10) -> list[dict[str, Any]]:
         safe_literal = search_term.replace('"', '""')
@@ -963,12 +1176,12 @@ class KeywordStore:
                   AND k.deleted = {deleted_false}{owner_clause} \
                 {order_clause}
                 """.format_map(locals())  # nosec B608
-        cursor = self._ctx.execute_query(query, (conversation_id,) + owner_params)
+        cursor = self._ctx.execute_query(query, (conversation_id,) + owner_params, read_only=True)
         return [dict(row) for row in cursor.fetchall()]
 
     def count_conversation_keyword_links(self) -> int:
         owner_clause, owner_params = self._ctx.keyword_link_filter("conversation_keywords", "ck", owner_client_id=self._ctx.client_id)
-        cursor = self._ctx.execute_query(f"SELECT COUNT(*) AS total FROM conversation_keywords ck WHERE 1 = 1{owner_clause}", owner_params)  # nosec B608
+        cursor = self._ctx.execute_query(f"SELECT COUNT(*) AS total FROM conversation_keywords ck WHERE 1 = 1{owner_clause}", owner_params, read_only=True)  # nosec B608
         row = cursor.fetchone()
         if row is None:
             return 0
@@ -981,6 +1194,7 @@ class KeywordStore:
             "SELECT ck.conversation_id, ck.keyword_id FROM conversation_keywords ck"  # nosec B608 - fixed fragments
             f" WHERE 1 = 1{owner_clause} ORDER BY ck.conversation_id ASC, ck.keyword_id ASC LIMIT ? OFFSET ?",
             (*owner_params, limit, offset),
+            read_only=True,
         )
         return [dict(row) for row in cursor.fetchall()]
 
@@ -1008,7 +1222,7 @@ class KeywordStore:
         if not conversation_ids:
             return 0
         selection, params = self._conversation_link_selection(conversation_ids)
-        cursor = self._ctx.execute_query("SELECT COUNT(*) AS total " + selection, params)
+        cursor = self._ctx.execute_query("SELECT COUNT(*) AS total " + selection, params, read_only=True)
         return int(cursor.fetchone()["total"])
 
     def list_conversation_keyword_links_for_ids(
@@ -1023,6 +1237,7 @@ class KeywordStore:
             f"SELECT ck.conversation_id, ck.keyword_id {selection} "
             f"ORDER BY requested.ordinal, {order}, ck.keyword_id LIMIT ? OFFSET ?",
             (*params, limit, offset),
+            read_only=True,
         )
         return [dict(row) for row in cursor.fetchall()]
 
@@ -1043,7 +1258,7 @@ class KeywordStore:
                   AND k.deleted = {deleted_false}{owner_clause} \
                 ORDER BY ck.conversation_id, {order_expr}
                 """.format_map(locals())  # nosec B608
-        cursor = self._ctx.execute_query(query, tuple(conversation_ids) + owner_params)
+        cursor = self._ctx.execute_query(query, tuple(conversation_ids) + owner_params, read_only=True)
         rows = cursor.fetchall()
         columns = [col[0] for col in cursor.description] if cursor.description else []
         result: dict[str, list[dict[str, Any]]] = {cid: [] for cid in conversation_ids}
@@ -1067,7 +1282,7 @@ class KeywordStore:
                 ORDER BY c.last_modified DESC LIMIT ? \
                 OFFSET ? \
                 """.format_map(locals())  # nosec B608
-        cursor = self._ctx.execute_query(query, (keyword_id,) + owner_params + (limit, offset))
+        cursor = self._ctx.execute_query(query, (keyword_id,) + owner_params + (limit, offset), read_only=True)
         return [dict(row) for row in cursor.fetchall()]
 
     # ------------------------------------------------------------------
@@ -1108,7 +1323,7 @@ class KeywordStore:
 
     def count_collection_keyword_links(self) -> int:
         owner_clause, owner_params = self._ctx.keyword_link_filter("collection_keywords", "ck", owner_client_id=self._ctx.client_id)
-        cursor = self._ctx.execute_query(f"SELECT COUNT(*) AS total FROM collection_keywords ck WHERE 1 = 1{owner_clause}", owner_params)  # nosec B608
+        cursor = self._ctx.execute_query(f"SELECT COUNT(*) AS total FROM collection_keywords ck WHERE 1 = 1{owner_clause}", owner_params, read_only=True)  # nosec B608
         row = cursor.fetchone()
         if row is None:
             return 0
@@ -1121,6 +1336,7 @@ class KeywordStore:
             "SELECT ck.collection_id, ck.keyword_id FROM collection_keywords ck"  # nosec B608 - fixed fragments
             f" WHERE 1 = 1{owner_clause} ORDER BY ck.collection_id ASC, ck.keyword_id ASC LIMIT ? OFFSET ?",
             (*owner_params, limit, offset),
+            read_only=True,
         )
         return [dict(row) for row in cursor.fetchall()]
 
@@ -1137,7 +1353,7 @@ class KeywordStore:
                 {order_clause} LIMIT ? \
                 OFFSET ? \
                 """.format_map(locals())  # nosec B608
-        cursor = self._ctx.execute_query(query, (keyword_id,) + owner_params + (limit, offset))
+        cursor = self._ctx.execute_query(query, (keyword_id,) + owner_params + (limit, offset), read_only=True)
         return [dict(row) for row in cursor.fetchall()]
 
     # ------------------------------------------------------------------
@@ -1163,7 +1379,7 @@ class KeywordStore:
                   AND k.deleted = {deleted_false}{owner_clause} \
                 {order_clause}
                 """.format_map(locals())  # nosec B608
-        cursor = self._ctx.execute_query(query, (note_id,) + owner_params)
+        cursor = self._ctx.execute_query(query, (note_id,) + owner_params, read_only=True)
         return [dict(row) for row in cursor.fetchall()]
 
     def get_keywords_for_notes(self, note_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
@@ -1188,7 +1404,7 @@ class KeywordStore:
                       AND k.deleted = {deleted_false}{owner_clause} \
                     {order_clause}
                     """.format_map(locals())  # nosec B608
-            cursor = self._ctx.execute_query(query, tuple(batch) + owner_params)
+            cursor = self._ctx.execute_query(query, tuple(batch) + owner_params, read_only=True)
             rows = cursor.fetchall()
             for row in rows:
                 record = dict(row)
@@ -1210,7 +1426,7 @@ class KeywordStore:
                 ORDER BY n.last_modified DESC LIMIT ? \
                 OFFSET ? \
                 """.format_map(locals())  # nosec B608
-        cursor = self._ctx.execute_query(query, (keyword_id,) + owner_params + (limit, offset))
+        cursor = self._ctx.execute_query(query, (keyword_id,) + owner_params + (limit, offset), read_only=True)
         return [dict(row) for row in cursor.fetchall()]
 
     def _get_generic_item_by_id(self, table_name: str, item_id: int, *, owner_client_id: str | OwnerScope | None = None) -> dict[str, Any] | None:
@@ -1231,7 +1447,7 @@ class KeywordStore:
         owner_clause, owner_params = self._ctx.owner_filter(owner_client_id, table=table_name)
         query = f"SELECT * FROM {table_name} WHERE id = ? AND deleted = 0{owner_clause}"  # nosec B608
         try:
-            cursor = self._ctx.execute_query(query, (item_id,) + owner_params)
+            cursor = self._ctx.execute_query(query, (item_id,) + owner_params, read_only=True)
             row = cursor.fetchone()
             return dict(row) if row else None
         except CharactersRAGDBError as e:
@@ -1327,7 +1543,7 @@ class KeywordStore:
                 LIMIT ?
             """.format_map(locals())  # nosec B608
             try:
-                cursor = self._ctx.execute_query(query, (tsquery,) + owner_params + (tsquery, limit))
+                cursor = self._ctx.execute_query(query, (tsquery,) + owner_params + (tsquery, limit), read_only=True)
                 return [dict(row) for row in cursor.fetchall()]
             except CharactersRAGDBError as exc:
                 logger.error("PostgreSQL FTS search failed for table '{}': {}", main_table_name, exc)
@@ -1343,7 +1559,7 @@ class KeywordStore:
             LIMIT ?
         """.format_map(locals())  # nosec B608
         try:
-            cursor = self._ctx.execute_query(query, (search_term, limit))
+            cursor = self._ctx.execute_query(query, (search_term, limit), read_only=True)
             return [dict(row) for row in cursor.fetchall()]
         except CharactersRAGDBError as e:
             logger.error(f"Error searching {main_table_name} for '{search_term}': {e}")

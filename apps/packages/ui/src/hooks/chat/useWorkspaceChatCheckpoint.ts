@@ -89,10 +89,18 @@ export function useWorkspaceChatCheckpoint(options: CheckpointOptions) {
   const retiredRoute = useRef<string | null>(null)
   if (retiredRoute.current !== routeSearch) retiredRoute.current = null
   const [routeRevision, setRouteRevision] = useState(0)
-  const { chat, draft, legacySessionKey } = options
+  const serverOwned = useWorkspaceStore(state => state.activeWorkspaceOrigin?.kind === "server-owned")
+  const { chat, draft } = options
+  const legacySessionKey = serverOwned ? undefined : options.legacySessionKey
   const referenceId = useWorkspaceStore(state => state.workspaceChatReferenceId)
   const hydrated = useWorkspaceStore(state => state.storeHydrated)
-  const saveSession = useWorkspaceStore(state => state.saveWorkspaceChatSession)
+  const saveLegacySession = useWorkspaceStore(state => state.saveWorkspaceChatSession)
+  // Cleanup can run after the store has switched, even when the IDs match.
+  // Neither the outgoing nor the incoming workspace may be server-owned.
+  const saveSession = useCallback((key: string, session: WorkspaceChatSession) => {
+    if (serverOwned || useWorkspaceStore.getState().activeWorkspaceOrigin?.kind === "server-owned") return
+    saveLegacySession(key, session)
+  }, [serverOwned, saveLegacySession])
   const getSession = useWorkspaceStore(state => state.getWorkspaceChatSession)
   const latest = useRef(options)
   latest.current = options
@@ -339,10 +347,10 @@ export function useWorkspaceChatCheckpoint(options: CheckpointOptions) {
         const scope = await resolveServicePromptScope({ signal: request.signal })
         if (!isCurrent() || !scope.clientPrincipalVerified) return
         const qualification = { ownerKey: serverChatMirrorOwnerKey({ requestScope: scope }), workspaceId, referenceId }
-        const stored = getSession(key, qualification)
+        const stored = serverOwned ? null : getSession(key, qualification)
         // Rejected exact records are retained, never adopted or overwritten by an empty view.
         owned = { key, generation: token, qualification, valid: true, settled: false,
-          writable: Boolean(stored) || !useWorkspaceStore.getState().workspaceChatSessions[key], allowEmpty: !explicitRoute, snapshot: null }
+          writable: serverOwned || Boolean(stored) || !useWorkspaceStore.getState().workspaceChatSessions[key], allowEmpty: !explicitRoute, snapshot: null }
         lease.current = owned
         if (explicitRoute) {
           let target: ReturnType<typeof parseWorkspaceRoute>
@@ -445,7 +453,7 @@ export function useWorkspaceChatCheckpoint(options: CheckpointOptions) {
       window.removeEventListener(CHAT_ROUTE_REPLACEMENT_EVENT, routeChanged)
       window.removeEventListener("popstate", routeChanged)
     }
-  }, [ready, workspaceId, referenceId, scopeRevision, routeSearch, routeRevision, chat.temporaryChat, control?.activate, clearView, getSession, saveSession])
+  }, [ready, workspaceId, referenceId, scopeRevision, routeSearch, routeRevision, chat.temporaryChat, control?.activate, clearView, getSession, saveSession, serverOwned])
 
   useLayoutEffect(() => {
     const owned = lease.current
@@ -476,8 +484,8 @@ export function useWorkspaceChatCheckpoint(options: CheckpointOptions) {
       checkpoint: { version: 1, ...owned.qualification, historySelectionReference: reference, draft }
     }
     saveSession(owned.key, session)
-    owned.snapshot = getSession(owned.key, owned.qualification)
-  }, [control, workspaceId, referenceId, draft, chat.messages, chat.history, chat.historyId, chat.serverChatId, chat.temporaryChat, restoring, getSession, saveSession])
+    owned.snapshot = serverOwned ? null : getSession(owned.key, owned.qualification)
+  }, [control, workspaceId, referenceId, draft, chat.messages, chat.history, chat.historyId, chat.serverChatId, chat.temporaryChat, restoring, getSession, saveSession, serverOwned])
 
   useLayoutEffect(() => {
     if (active || !legacySessionKey) return

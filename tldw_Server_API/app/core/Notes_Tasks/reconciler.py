@@ -110,6 +110,11 @@ class NotesTaskReconciler:
         parsed = parse_note_checklists(note_id=note_id, note_version=note_version, content=content)
 
         with db.transaction() as conn:
+            db.task_store.lock_authorized_write_scope(
+                owner_user_id=owner_user_id,
+                dataset_id=dataset_id,
+                conn=conn,
+            )
             self._require_current_note(
                 db=db,
                 conn=conn,

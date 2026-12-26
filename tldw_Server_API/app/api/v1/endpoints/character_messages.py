@@ -9,7 +9,7 @@ import binascii
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
-from typing import Any, Literal, TypeVar
+from typing import Any, Literal, Protocol, TypedDict, TypeVar, cast
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Request, Response, status
@@ -72,7 +72,11 @@ from tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade import (
 )
 
 # Rate limiting
-from tldw_Server_API.app.core.Character_Chat.character_rate_limiter import get_character_rate_limiter
+from tldw_Server_API.app.core.Character_Chat.character_rate_limiter import (
+    CharacterRateLimiter,
+    get_character_rate_limiter,
+)
+from tldw_Server_API.app.core.Character_Chat.modules.character_chat import get_message_publication_lock
 from tldw_Server_API.app.core.Character_Chat.modules.character_prompt_presets import (
     build_character_system_prompt,
 )
@@ -84,11 +88,13 @@ from tldw_Server_API.app.core.DB_Management.chacha.chat_files import (
     public_metadata,
     read_files,
 )
+from tldw_Server_API.app.core.DB_Management.chacha.keyword_publication import chacha_in_transaction
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
     ConflictError,
     InputError,
+    KeywordPublicationCommittedCleanupError,
 )
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 from tldw_Server_API.app.core.Sync.v2 import chat_files as sync_files
@@ -130,6 +136,19 @@ _CHARACTER_MESSAGES_NONCRITICAL_EXCEPTIONS = (
 
 
 router = APIRouter(dependencies=[Depends(require_expected_user)])
+
+
+class _PostMessageOptions(TypedDict, total=False):
+    """Optional metadata forwarded only when supplied."""
+
+    metadata_extra: dict[str, Any]
+
+
+class _CharacterCardReader(Protocol):
+    """CharacterStore lookup dynamically delegated by CharactersRAGDB."""
+
+    def get_character_card_by_id(self, character_id: int) -> dict[str, Any] | None: ...
+
 
 _HistoryWrite = TypeVar("_HistoryWrite")
 
@@ -422,9 +441,9 @@ async def append_roleplay_resume_input(
 
 async def _verify_message_send_access(
     db: CharactersRAGDB, chat_id: str, user: User, scope: ConversationScopeParams, message: MessageCreate,
+    rate_limiter: CharacterRateLimiter,
 ) -> dict[str, Any]:
     """Check message quotas, conversation ownership, and an explicit parent."""
-    rate_limiter = get_character_rate_limiter()
     await rate_limiter.check_message_send_rate(user.id)
     conversation = _verify_conversation_access(db, chat_id, user.id, scope)
     try:
@@ -539,6 +558,104 @@ def _decode_files(items) -> list[dict]:
     return files
 
 
+def _message_sender(role: str) -> str:
+    """Map a request role to the sender stored with the message."""
+    return role if role in {"user", "assistant", "system"} else "user"
+
+
+def _send_workspace_message(
+    db: CharactersRAGDB,
+    chat_id: str,
+    message_data: MessageCreate,
+    current_user: User,
+    scope: Any,
+    rate_limiter: Any,
+    *,
+    decoded_images: list[tuple[bytes, str]],
+    originals: list[dict],
+) -> MessageResponse | None:
+    """Publish one workspace message under its locks, then schedule optional tagging."""
+    image_data, image_mime_type = decoded_images[0] if decoded_images else (None, None)
+    extra_decoded_images = decoded_images[1:]
+    # This endpoint owns commit. Borrowed callers use the strict helper
+    # directly and keep their own rollback and postcommit responsibilities.
+    with get_message_publication_lock(chat_id):
+        response = None
+        try:
+            with db._keyword_publication() as conn:
+                if scope.workspace_id is None:
+                    raise HTTPException(status_code=400, detail="Workspace ID is required")
+                db.workspace_store.lock_workspace_for_content_write(conn, scope.workspace_id)
+                # Match the history writer order so a blocked reply never holds the editor's message.
+                resume = db.conversation_resume_store.get_roleplay_resume_state(
+                    chat_id, conn=conn, lock_for_update=True, owner_client_id=str(current_user.id),
+                )
+                locked = resume.get("conversation")
+                if not isinstance(locked, Mapping):
+                    raise CharactersRAGDBError("Message publication has incomplete conversation state")
+                if (
+                    str(locked.get("client_id", "")).strip() != str(current_user.id).strip()
+                    or locked.get("scope_type") != "workspace"
+                    or locked.get("workspace_id") != scope.workspace_id
+                ):
+                    raise HTTPException(status_code=404, detail=f"Chat session {chat_id} not found")
+                if message_data.parent_message_id:
+                    db.message_store.lock_message_for_edit(message_data.parent_message_id, conn=conn)
+                    parent = db.message_store.get_message_by_id(
+                        message_data.parent_message_id, include_deleted=True, strict_images=True
+                    )
+                    if not parent or parent.get("deleted") or parent.get("conversation_id") != chat_id:
+                        raise HTTPException(status_code=404, detail="Parent message no longer belongs to this conversation")
+                rate_limiter.validate_message_limit(chat_id, resume["message_count"] + 1)
+                locked_conversation = db.conversation_store.get_conversation_by_id(chat_id)
+                if not locked_conversation:
+                    raise NotFoundError("Conversation not found.")
+                character_id = locked_conversation.get("character_id")
+                character = (
+                    cast(_CharacterCardReader, db).get_character_card_by_id(character_id)
+                    if character_id else None
+                )
+                character_name = character.get("name", "Assistant") if character else "Assistant"
+                user_name = locked_conversation.get("user_name", "User")
+                published_id = _Character_Chat_Lib_facade.post_message_to_conversation(
+                    db=db, conversation_id=chat_id, character_name=character_name,
+                    message_content=message_data.content or "", is_user_message=message_data.role == "user",
+                    parent_message_id=message_data.parent_message_id, image_data=image_data,
+                    image_mime_type=image_mime_type, sender_override=_message_sender(message_data.role),
+                    owner_user_id=current_user.id, conn=conn,
+                    metadata_extra=message_data.metadata_extra, original_files=originals,
+                )
+                if not published_id:
+                    raise CharactersRAGDBError("Message publication returned no message ID")
+                created_id = published_id
+                if extra_decoded_images:
+                    images = extra_decoded_images if db.get_message_images(created_id, strict=True) else decoded_images
+                    for extra_bytes, extra_mime in images:
+                        db.message_store.append_message_image(
+                            created_id, extra_bytes, extra_mime, conn=conn, commit=False
+                        )
+                published_msg = db.message_store.get_message_by_id(created_id, strict_images=True)
+                if not published_msg:
+                    raise CharactersRAGDBError("Message publication could not read the created message")
+                published_msg["content"] = replace_placeholders(
+                    published_msg.get("content") or "", character_name, user_name,
+                )
+                response = _convert_db_message_to_response(published_msg)
+        except KeywordPublicationCommittedCleanupError:
+            if response is None:
+                raise
+            logger.warning("Workspace message committed but publication cleanup failed for chat {}", chat_id)
+    # Publication is durable and locks are released. Enrichment failure
+    # must not encourage clients to retry a message that was committed.
+    try:
+        from tldw_Server_API.app.core.Chat.conversation_enrichment import schedule_auto_tagging
+
+        schedule_auto_tagging(db, chat_id, owner_user_id=current_user.id)
+    except Exception as exc:  # noqa: BLE001 - Never fail an already committed send for an optional trigger.
+        logger.warning("Postcommit auto-tagging scheduling failed for chat {}: {}", chat_id, type(exc).__name__)
+    return response
+
+
 @router.post("/chats/{chat_id}/messages", response_model=MessageResponse,
              status_code=status.HTTP_201_CREATED,
              summary="Send a message in a chat", tags=["Messages"])
@@ -574,6 +691,9 @@ async def send_message(
     current_user, document = chat_request.user, chat_request.document
     try:
         scope = _resolve_message_scope(scope_type, workspace_id)
+        # Check before preflight reads start our own implicit PostgreSQL transaction.
+        if scope.scope_type == "workspace" and chacha_in_transaction(db):
+            raise ConflictError("Message send cannot borrow an outer transaction.", entity="conversations", entity_id=chat_id)
         citations = message_data.document_chat_sources_v1
         if citations is not None and (document is None or message_data.tldw_history_admission_v1 is None):
             raise HTTPException(422, detail="Document chat sources require a linked assistant reply")
@@ -594,15 +714,10 @@ async def send_message(
                 except ValueError as exc:
                     raise HTTPException(422, detail=str(exc)) from None
         document_write = {"document_media_uuid": str(document.media_uuid)} if document else {}
-        conversation = await _verify_message_send_access(db, chat_id, current_user, scope, message_data)
+        rate_limiter = get_character_rate_limiter()
+        conversation = await _verify_message_send_access(db, chat_id, current_user, scope, message_data, rate_limiter)
 
-        # Map role to sender format used in database
-        sender_map = {
-            "user": "user",
-            "assistant": "assistant",
-            "system": "system"
-        }
-        sender_override = sender_map.get(message_data.role, "user")
+        sender_override = _message_sender(message_data.role)
         is_user_message = message_data.role == "user"
 
         # Resolve character/user names for placeholder handling and message sender defaults
@@ -750,6 +865,11 @@ async def send_message(
                 )
             except Exception as sync_exc:
                 raise _message_sync_http_error(sync_exc) from sync_exc
+        elif scope.scope_type == "workspace":
+            return _send_workspace_message(
+                db, chat_id, message_data, current_user, scope, rate_limiter,
+                decoded_images=decoded_images, originals=originals,
+            )
         elif originals:
             def save_originals() -> str:
                 """Persist workspace references together with all ordered files or neither."""
@@ -770,6 +890,9 @@ async def send_message(
             created_id = await run_in_threadpool(save_originals)
         else:
             # Add to database via Character_Chat guardrails
+            options: _PostMessageOptions = {}
+            if message_data.metadata_extra is not None:
+                options["metadata_extra"] = message_data.metadata_extra
             posted_id = _Character_Chat_Lib_facade.post_message_to_conversation(
                 db=db,
                 conversation_id=chat_id,
@@ -781,7 +904,7 @@ async def send_message(
                 image_mime_type=image_mime_type,
                 sender_override=sender_override,
                 owner_user_id=current_user.id,
-                **({"metadata_extra": message_data.metadata_extra} if message_data.metadata_extra is not None else {}),
+                **options,
             )
 
             if not posted_id:
@@ -821,7 +944,7 @@ async def send_message(
             default_detail="Failed to send message",
             payload_too_large_substrings=("exceeds maximum size",),
         ) from exc
-    except CharactersRAGDBError as exc:
+    except (CharactersRAGDBError, NotFoundError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to send message") from exc
     except _CHARACTER_MESSAGES_NONCRITICAL_EXCEPTIONS as e:
         logger.error(f"Error sending message to chat {chat_id}: {e}", exc_info=True)
@@ -1428,18 +1551,38 @@ async def edit_message(
                 detail=f"Chat session {message['conversation_id']} not found",
             )
         with db.transaction() as conn:
+            # Admit the parent before taking any child locks to match deletion ordering.
+            if scope.scope_type == "workspace":
+                if scope.workspace_id is None:
+                    raise HTTPException(status_code=400, detail="Workspace ID is required")
+                db.workspace_store.lock_workspace_for_content_write(conn, scope.workspace_id)
             resume_state = db.conversation_resume_store.get_roleplay_resume_state(
                 message["conversation_id"],
                 conn=conn,
                 lock_for_update=True,
                 owner_client_id=str(current_user.id),
             )
-            db.message_store.lock_message_for_edit(message_id, conn=conn)
-            if metadata_updated:
-                db.message_store.lock_message_metadata_for_edit(message_id, conn=conn)
             conversation = resume_state.get("conversation")
             if not isinstance(conversation, Mapping):
                 raise InputError("Conversation resume state is incomplete")
+            if (
+                str(conversation.get("client_id", "")).strip() != str(current_user.id).strip()
+                or (conversation.get("scope_type") or "global") != scope.scope_type
+                or (
+                    scope.scope_type == "workspace"
+                    and conversation.get("workspace_id") != scope.workspace_id
+                )
+            ):
+                raise HTTPException(status_code=404, detail=f"Chat session {message['conversation_id']} not found")
+            db.message_store.lock_message_for_edit(message_id, conn=conn)
+            locked_message = db.message_store.get_message_by_id(message_id, include_deleted=True, strict_images=True)
+            if not locked_message or locked_message["conversation_id"] != message["conversation_id"]:
+                raise HTTPException(status_code=404, detail=f"Message {message_id} not found")
+            if locked_message.get("deleted"):
+                raise ConflictError("Cannot edit a deleted message.", entity="messages", entity_id=message_id)
+            message = locked_message
+            if metadata_updated:
+                db.message_store.lock_message_metadata_for_edit(message_id, conn=conn)
             update_payload = {
                 "content": (
                     update_data.content
@@ -1513,49 +1656,41 @@ async def edit_message(
                 ):
                     raise InputError("Failed to update resumable chat settings")
 
-        # Update conversation metadata (last_modified/version) via DB abstraction
-        conv = db.conversation_store.get_conversation_by_id(message["conversation_id"])
-        if conv and content_updated:
-            try:
-                db.update_conversation(
+            if content_updated:
+                # Pin settings can advance the conversation version within this transaction.
+                conversation = db.conversation_store.get_conversation_by_id(message["conversation_id"])
+                if not conversation:
+                    raise NotFoundError("Conversation not found.")
+                if not db.update_conversation(
                     message["conversation_id"],
                     {},
-                    conv.get("version", 1),
-                )
-            except (ConflictError, CharactersRAGDBError) as e:
-                logger.warning(
-                    "Non-fatal: failed to bump conversation metadata for {}: {}",
-                    message["conversation_id"],
-                    e,
-                    exc_info=True,
-                )
+                    conversation["version"],
+                    conn=conn,
+                ):
+                    raise InputError("Failed to update conversation metadata")
 
-        # Get character details for placeholders
-        conversation = db.conversation_store.get_conversation_by_id(message['conversation_id'])
-        character_id = conversation.get('character_id') if conversation else None
-        character = db.get_character_card_by_id(character_id) if character_id else None
-        character_name = character.get('name', 'Assistant') if character else 'Assistant'
-        user_name = conversation.get('user_name', 'User') if conversation else 'User'
+            # Build the response before releasing the admitted parent and child locks.
+            conversation = db.conversation_store.get_conversation_by_id(message['conversation_id'])
+            character_id = conversation.get('character_id') if conversation else None
+            character = db.get_character_card_by_id(character_id) if character_id else None
+            character_name = character.get('name', 'Assistant') if character else 'Assistant'
+            user_name = conversation.get('user_name', 'User') if conversation else 'User'
 
-        # Retrieve updated message with placeholder parameters
-        updated_msg = retrieve_message_details(db, message_id, character_name, user_name)
+            updated_msg = db.message_store.get_message_by_id(message_id, strict_images=True)
+            if not updated_msg:
+                raise NotFoundError("Message not found.")
+            if isinstance(updated_msg.get("content"), str):
+                updated_msg["content"] = replace_placeholders(updated_msg["content"], character_name, user_name)
+            response_payload = _convert_db_message_to_response(updated_msg)
 
-        logger.info(f"Updated message {message_id} by user {current_user.id}")
-        response_payload = _convert_db_message_to_response(updated_msg)
-        if metadata_updated:
-            try:
-                metadata = db.get_message_metadata(message_id) or {}
+            if metadata_updated:
+                metadata = db.message_store.get_message_metadata(message_id, conn=conn) or {}
                 extra = metadata.get("extra")
                 if isinstance(extra, dict):
                     response_payload = response_payload.model_copy(
                         update={"metadata_extra": extra}
                     )
-            except _CHARACTER_MESSAGES_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug(
-                    "Non-fatal: failed to include metadata in edit response for message {}: {}",
-                    message_id,
-                    exc,
-                )
+        logger.info(f"Updated message {message_id} by user {current_user.id}")
         return response_payload
 
     except HTTPException:

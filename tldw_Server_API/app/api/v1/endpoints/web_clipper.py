@@ -32,6 +32,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDBError,
     ConflictError,
     InputError,
+    KeywordPublicationBusyError,
 )
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
@@ -47,6 +48,14 @@ _WEB_CLIPPER_ENDPOINT_EXCEPTIONS = (
     TypeError,
     ValueError,
 )
+
+
+def _publication_busy_response() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="Clip updates are busy. Retry shortly.",
+        headers={"Retry-After": "1"},
+    )
 
 
 async def _check_rate_limit(
@@ -109,6 +118,8 @@ async def save_web_clip(
                 detail="Canonical note save failed.",
             )
         return result
+    except KeywordPublicationBusyError as exc:
+        raise _publication_busy_response() from exc
     except (InputError, ConflictError, CharactersRAGDBError) as exc:
         if isinstance(exc, CharactersRAGDBError) and not isinstance(exc, ConflictError):
             logger.error("Web clipper save failed")
@@ -167,6 +178,8 @@ async def persist_web_clip_enrichment(
     service = WebClipperService(db=db, user_id=current_user.id)
     try:
         return await asyncio.to_thread(service.persist_enrichment, clip_id, payload)
+    except KeywordPublicationBusyError as exc:
+        raise _publication_busy_response() from exc
     except ConflictError as exc:
         raise map_db_error_to_http(
             exc,

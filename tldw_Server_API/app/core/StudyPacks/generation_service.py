@@ -13,7 +13,12 @@ from typing import TYPE_CHECKING, Any
 from loguru import logger
 
 from tldw_Server_API.app.core.config_llm_providers import get_default_provider
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError, ConflictError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    CharactersRAGDB,
+    CharactersRAGDBError,
+    ConflictError,
+    KeywordPublicationCommittedCleanupError,
+)
 from tldw_Server_API.app.core.Flashcards.scheduler_sm2 import get_default_scheduler_settings
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
     ensure_app_config,
@@ -509,9 +514,12 @@ class StudyPackGenerationService:
 
         # A deck-name collision rolls back one attempt while a job keeps its receipt claim.
         transaction = self.note_db.savepoint_transaction if inside_job_transaction else self.note_db.transaction
+        tagged = any(card.tags for card in generated.cards)
         for deck_name in self._destination_deck_names(cleaned_base_name):
+            result = None
             try:
-                with transaction():
+                scope = self.note_db._keyword_publication() if tagged else transaction()
+                with scope:
                     deck_id = self.note_db.flashcard_store.add_deck(
                         deck_name,
                         restore_deleted=False,
@@ -558,15 +566,32 @@ class StudyPackGenerationService:
                             expected_version=expected_supersede_version,
                         )
 
-                return StudyPackCreationResult(
-                    pack_id=pack_id,
-                    deck_id=deck_id,
-                    deck_name=deck_name,
-                    card_uuids=card_uuids,
-                    cards=generated.cards,
-                    repair_attempted=generated.repair_attempted,
-                    regenerated_from_pack_id=regenerate_from_pack_id,
-                )
+                    cards = generated.cards
+                    if tagged:
+                        # Aliases and duplicates resolve during publication, not model validation.
+                        stored_tags = {
+                            row["uuid"]: json.loads(row["tags_json"] or "[]")
+                            for row in self.note_db.flashcard_store.get_flashcards_by_uuids(card_uuids)
+                        }
+                        cards = [
+                            replace(card, tags=stored_tags[uid])
+                            for uid, card in zip(card_uuids, cards, strict=True)
+                        ]
+                    result = StudyPackCreationResult(
+                        pack_id=pack_id,
+                        deck_id=deck_id,
+                        deck_name=deck_name,
+                        card_uuids=card_uuids,
+                        cards=cards,
+                        repair_attempted=generated.repair_attempted,
+                        regenerated_from_pack_id=regenerate_from_pack_id,
+                    )
+                return result
+            except KeywordPublicationCommittedCleanupError:
+                if result is None:
+                    raise
+                logger.warning("Study pack committed but keyword publication cleanup failed")
+                return result
             except ConflictError as exc:
                 if exc.entity != "decks":
                     raise

@@ -98,6 +98,9 @@ _CANONICAL_USERS_BOOTSTRAP_CREATE_ARGUMENTS = frozenset(
         "clustered",
     }
 )
+_LEGACY_USERS_BOOTSTRAP_CREATE_ARGUMENTS = (
+    _CANONICAL_USERS_BOOTSTRAP_CREATE_ARGUMENTS - {"refresh", "concurrently", "clustered"}
+) | {"end"}
 _POSTGRES_USERS_BOOTSTRAP_TYPE_SIGNATURES = frozenset(
     {
         frozenset(
@@ -174,11 +177,23 @@ _SQLITE_SCHEMA_CATALOGS = frozenset(
         "sqlite_temp_schema",
     }
 )
+
+
+def _available_expression_types(*names: str) -> tuple[type[exp.Expression], ...]:
+    return tuple(cls for name in names if (cls := getattr(exp, name, None)) is not None)
+
+
+_ALTER_TABLE_TYPES = _available_expression_types("Alter", "AlterTable")
+_ALTER_RENAME_TYPES = _available_expression_types("AlterRename", "RenameTable")
 _SUPPORTED_STATEMENT_ROOTS = (
     exp.Query,
     exp.DML,
     exp.DDL,
-    exp.Alter,
+    # Older SQLGlot versions do not derive these statements from DML.
+    exp.Update,
+    exp.Merge,
+    exp.Copy,
+    *_ALTER_TABLE_TYPES,
     exp.Create,
     exp.Drop,
     exp.TruncateTable,
@@ -188,9 +203,7 @@ _SUPPORTED_STATEMENT_ROOTS = (
     exp.Rollback,
     exp.Set,
     exp.Use,
-    exp.Grant,
-    exp.Revoke,
-    exp.Analyze,
+    *_available_expression_types("Grant", "Revoke", "Analyze"),
 )
 
 
@@ -749,11 +762,11 @@ def _classify_mutation(
                 _MEMBERSHIP_SCOPE_DOMAIN,
             )
 
-    if isinstance(node, exp.Alter):
+    if isinstance(node, _ALTER_TABLE_TYPES):
         actions = tuple(node.args.get("actions") or ())
         source_is_users = _targets_users(node.this)
         renames_to_users = any(
-            isinstance(action, exp.AlterRename) and _targets_users(action.this)
+            isinstance(action, _ALTER_RENAME_TYPES) and _targets_users(action.this)
             for action in actions
         )
         if renames_to_users and not source_is_users:
@@ -864,21 +877,27 @@ def _is_canonical_users_bootstrap(
     *,
     backend: str,
 ) -> bool:
+    create_keys = statement.args.keys()
+    absent_flag = None if create_keys == _LEGACY_USERS_BOOTSTRAP_CREATE_ARGUMENTS else False
     if (
-        set(statement.args) != _CANONICAL_USERS_BOOTSTRAP_CREATE_ARGUMENTS
+        create_keys not in (
+            _CANONICAL_USERS_BOOTSTRAP_CREATE_ARGUMENTS,
+            _LEGACY_USERS_BOOTSTRAP_CREATE_ARGUMENTS,
+        )
         or str(statement.args.get("kind") or "").upper() != "TABLE"
         or statement.args.get("exists") is not True
-        or statement.args.get("replace") is not False
-        or statement.args.get("refresh") is not False
-        or statement.args.get("unique") is not False
+        or statement.args.get("replace") is not absent_flag
+        or statement.args.get("refresh", False) is not False
+        or statement.args.get("unique") is not absent_flag
         or statement.args.get("expression") is not None
         or statement.args.get("properties") is not None
         or statement.args.get("indexes") != []
         or statement.args.get("no_schema_binding") is not None
         or statement.args.get("begin") is not None
         or statement.args.get("clone") is not None
-        or statement.args.get("concurrently") is not False
+        or statement.args.get("concurrently", False) is not False
         or statement.args.get("clustered") is not None
+        or statement.args.get("end") is not None
     ):
         return False
     target = statement.this

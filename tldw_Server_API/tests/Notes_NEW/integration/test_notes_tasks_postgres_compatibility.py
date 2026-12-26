@@ -6,6 +6,8 @@ import importlib
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
+from datetime import datetime, timezone
+from queue import Queue
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
@@ -16,12 +18,16 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_rate_limiter_dep
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
-from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseConfig
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseConfig, LockWaitTimeoutError
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
-from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import (
+    ChaChaOperationMiddleware,
+    chacha_operation,
+)
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
 from tldw_Server_API.app.core.MCP_unified.modules.base import ModuleConfig
 from tldw_Server_API.app.core.MCP_unified.modules.implementations.notes_module import NotesModule
+from tldw_Server_API.app.core.Notes_Graph.suggestion_content import content_fingerprint
 from tldw_Server_API.app.core.Notes_Tasks import service as notes_task_service_module
 from tldw_Server_API.app.core.Notes_Tasks.models import TaskActor
 from tldw_Server_API.app.core.Notes_Tasks.service import (
@@ -211,6 +217,160 @@ def test_postgres_service_updates_bound_task_without_recreating_sentinel_rows(
         backend.get_pool().close_all()
 
 
+@pytest.mark.parametrize("first", ["note", "binder"])
+@pytest.mark.parametrize("commit_first", [True, False], ids=["commit", "rollback"])
+def test_postgres_note_update_and_actual_binder_lock_authority_before_notes(
+    pg_database_config: DatabaseConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    first: str,
+    commit_first: bool,
+) -> None:
+    class RollBackFirst(Exception):
+        pass
+
+    owner = "960010"
+    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    db = CharactersRAGDB(":memory:", client_id=owner, backend=backend)
+    note_id = str(uuid4())
+    target = f"dataset-{uuid4()}"
+    before = "- [ ] Keep this task\n"
+    after = before + "\nUpdated note text\n"
+    release = threading.Event()
+    paused = threading.Event()
+    invalidated = threading.Event()
+    correct_order = threading.Event()
+    pids: Queue[int] = Queue()
+    original_invalidate = db.note_graph_suggestion_store.invalidate_for_note_change
+
+    def pause_note_invalidation(**kwargs: Any) -> None:
+        if first == "note":
+            paused.set()
+            assert release.wait(10)
+            # On a wrong lock order, abort before doing the real authority read.
+            if not correct_order.is_set():
+                raise RollBackFirst
+        original_invalidate(**kwargs)
+        invalidated.set()
+        if first == "note" and not commit_first:
+            raise RollBackFirst
+
+    def run(operation: str) -> bool:
+        try:
+            with chacha_operation(independent=True):
+                pids.put(db.get_connection()._connection.info.backend_pid)
+                if operation == "note":
+                    assert db.update_note(note_id, {"title": "Revised", "content": after}, 1)
+                else:
+                    with db.transaction() as conn:
+                        counts = db.bind_local_task_graph_to_dataset(
+                            owner_user_id=owner, target_dataset_id=target, conn=conn
+                        )
+                        assert counts["note_tasks"] == 1
+                        if first == "binder":
+                            paused.set()
+                            assert release.wait(10)
+                            if not commit_first:
+                                raise RollBackFirst
+        except RollBackFirst:
+            return False
+        return True
+
+    try:
+        db.add_note("Original", before, note_id=note_id)
+        NotesTaskService().reconcile_note_current(
+            db=db, note_id=note_id, owner_user_id=owner,
+            actor=TaskActor(actor_type="user", actor_id=owner),
+        )
+        [task] = db.list_tasks(owner_user_id=owner, dataset_id=LOCAL_UNBOUND, note_id=note_id)
+        legacy_scope = f"legacy:{owner}"
+        pending_run = db.note_graph_suggestion_store.admit_run(
+            dataset_id=legacy_scope, source_note_id=note_id,
+            source_fingerprint=content_fingerprint("Original", before),
+            provider="openai", model="fixture-model",
+            capability_revision="fixture", prompt_contract_version="fixture",
+            idempotency_key=str(uuid4()), now=datetime.now(timezone.utc),
+        ).run
+        monkeypatch.setattr(
+            db.note_graph_suggestion_store, "invalidate_for_note_change", pause_note_invalidation
+        )
+        observer = backend.connect()
+        try:
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                try:
+                    first_result = executor.submit(run, first)
+                    first_pid = pids.get(timeout=10)
+                    assert paused.wait(10), "first operation did not reach its hold point"
+                    second_result = executor.submit(run, "binder" if first == "note" else "note")
+                    second_pid = pids.get(timeout=10)
+                    for _ in range(150):
+                        waiting = observer.execute(
+                            "SELECT relation::regclass::text AS relation, mode FROM pg_locks "
+                            "WHERE pid = %s AND locktype = 'relation' AND NOT granted "
+                            "AND %s = ANY(pg_blocking_pids(pid))",
+                            (second_pid, first_pid),
+                        ).fetchall()
+                        if waiting:
+                            break
+                        release.wait(0.02)
+                    assert waiting == [{
+                        "relation": "note_task_scope_authority",
+                        "mode": "AccessExclusiveLock" if first == "note" else "ShareLock",
+                    }]
+                    if first == "binder":
+                        assert observer.execute(
+                            "SELECT 1 FROM pg_locks WHERE pid = %s "
+                            "AND relation = to_regclass('notes') AND granted",
+                            (second_pid,),
+                        ).fetchone() is None
+                    correct_order.set()
+                finally:
+                    release.set()
+                assert first_result.result(timeout=10) is commit_first
+                assert second_result.result(timeout=10)
+        finally:
+            observer.rollback()
+            observer.close()
+
+        assert invalidated.is_set()
+        with chacha_operation(independent=True):
+            note = db.get_note_by_id(note_id)
+            note_committed = first != "note" or commit_first
+            assert (note["title"], note["content"], note["version"]) == (
+                ("Revised", after, 2) if note_committed else ("Original", before, 1)
+            )
+            with db.transaction() as conn:
+                # Observe persisted legacy state even after binding closes legacy admission.
+                conn.execute("SELECT set_config('app.current_dataset_id', ?, true)", (legacy_scope,))
+                run = conn.execute(
+                    "SELECT state, revision, error_code FROM note_graph_suggestion_runs "
+                    "WHERE owner_user_id = ? AND dataset_id = ? AND id = ?",
+                    (owner, legacy_scope, pending_run.id),
+                ).fetchone()
+            assert (run["state"], run["revision"], run["error_code"]) == (
+                ("stale", pending_run.revision + 1, "notes_graph_source_changed")
+                if note_committed else ("admitting", pending_run.revision, None)
+            )
+            bound = first != "binder" or commit_first
+            expected_scope = target if bound else LOCAL_UNBOUND
+            assert resolve_task_compatibility_scope(
+                db, authenticated_owner_user_id=owner
+            ).dataset_id == expected_scope
+            if bound:
+                _assert_only_target_task(db, owner=owner, target=target, task_id=str(task["id"]))
+            else:
+                [retained] = db.list_tasks(owner_user_id=owner, dataset_id=expected_scope, note_id=note_id)
+                assert retained["id"] == task["id"]
+                assert db.list_tasks(owner_user_id=owner, dataset_id=target, note_id=note_id) == []
+            for table, _ordering in db.task_store._BIND_TABLE_ORDER:
+                assert db.execute_query(
+                    "SELECT relforcerowsecurity FROM pg_catalog.pg_class WHERE oid = to_regclass(?)",
+                    (table,), read_only=True,
+                ).fetchone()["relforcerowsecurity"], table
+    finally:
+        db.close_all_connections()
+        backend.get_pool().close_all()
+
+
 def test_postgres_projected_update_serializes_before_same_target_bind(
     pg_database_config: DatabaseConfig,
     monkeypatch: pytest.MonkeyPatch,
@@ -263,6 +423,58 @@ def test_postgres_projected_update_serializes_before_same_target_bind(
         allow_write.set()
         bind_db.close_all_connections()
         bind_backend.get_pool().close_all()
+        db.close_all_connections()
+        backend.get_pool().close_all()
+
+
+def test_postgres_reconciliation_keeps_validated_note_locked_until_task_writes_finish(
+    pg_database_config: DatabaseConfig,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = "960011"
+    backend, db, service, note_id, _task, _target = _bound_task_graph(
+        pg_database_config,
+        owner=owner,
+    )
+    snapshot_taken = threading.Event()
+    authority_locked = threading.Event()
+    release = threading.Event()
+    original_snapshot = db.task_store.get_note_reconciliation_snapshot
+
+    def pause_after_snapshot(**kwargs):
+        if kwargs["conn"].execute(
+            "SELECT 1 FROM pg_catalog.pg_locks WHERE pid = pg_backend_pid() "
+            "AND locktype = 'relation' AND relation = to_regclass('note_task_scope_authority') "
+            "AND mode = 'ShareLock' AND granted"
+        ).fetchone() is not None:
+            authority_locked.set()
+        snapshot = original_snapshot(**kwargs)
+        snapshot_taken.set()
+        assert release.wait(10), "reconciliation was not released"
+        return snapshot
+
+    def reconcile():
+        with chacha_operation(independent=True):
+            return service.reconcile_note_current(
+                db=db, note_id=note_id, actor=TaskActor(actor_type="user", actor_id=owner),
+            )
+
+    monkeypatch.setattr(db.task_store, "get_note_reconciliation_snapshot", pause_after_snapshot)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            result = executor.submit(reconcile)
+            try:
+                assert snapshot_taken.wait(10), "reconciliation did not reach its note snapshot"
+                assert authority_locked.is_set(), "task authority was not locked before the note read"
+                with pytest.raises(LockWaitTimeoutError), chacha_operation(independent=True), db.transaction() as conn:
+                    conn.execute(
+                        "SELECT id FROM notes WHERE id = ? AND client_id = ? FOR UPDATE NOWAIT",
+                        (note_id, owner),
+                    ).fetchone()
+            finally:
+                release.set()
+            assert result.result(timeout=10).note_version == 1
+    finally:
         db.close_all_connections()
         backend.get_pool().close_all()
 
@@ -498,6 +710,7 @@ def test_postgres_compatibility_resolver_performs_no_graph_lock_or_ddl(
         assert "LOCK TABLE" not in rendered
         assert "ALTER TABLE" not in rendered
         assert "SELECT DISTINCT" not in rendered
+        assert not db.get_connection().in_transaction
     finally:
         db.close_all_connections()
         backend.get_pool().close_all()

@@ -2290,6 +2290,7 @@ export type ApiPath =
   | "/api/v1/workspaces/{workspace_id}/artifacts/{artifact_id}/studio-history/{number}/restore"
   | "/api/v1/workspaces/{workspace_id}/capabilities"
   | "/api/v1/workspaces/{workspace_id}/context"
+  | "/api/v1/workspaces/{workspace_id}/deletion-status"
   | "/api/v1/workspaces/{workspace_id}/file-inventory/items"
   | "/api/v1/workspaces/{workspace_id}/file-inventory/scan"
   | "/api/v1/workspaces/{workspace_id}/file-inventory/status"

@@ -4,10 +4,17 @@ from dataclasses import replace
 
 import pytest
 
+from tldw_Server_API.app.core.DB_Management.chacha.keyword_publication import require_keyword_publication
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    BackendManagedTransaction,
+    BackendType,
+    CharactersRAGDB,
+    InputError,
+    TransactionContextManager,
+)
 from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
-from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
+from tldw_Server_API.app.core.Sync.v2.errors import SyncMaterializationContractError, SyncStoreError
 from tldw_Server_API.app.core.Sync.v2.factory import default_sync_v2_registry
 from tldw_Server_API.app.core.Sync.v2.materializers.notes import NotesMaterializer
 from tldw_Server_API.app.core.Sync.v2.models import SyncDatasetCreate, SyncDeviceUpsert, SyncEnvelopeCreate
@@ -16,7 +23,11 @@ from tldw_Server_API.app.core.Sync.v2.notes_provenance_contract import (
     retain_notes_provenance,
 )
 from tldw_Server_API.app.core.Sync.v2.security import server_trusted_encryption_status_from_config
-from tldw_Server_API.app.core.Sync.v2.server_origin import canonical_payload_hash, capture_server_origin_mutation
+from tldw_Server_API.app.core.Sync.v2.server_origin import (
+    canonical_payload_hash,
+    capture_applied_server_origin_write,
+    capture_server_origin_mutation,
+)
 from tldw_Server_API.app.core.Sync.v2.server_origin_batch import (
     ServerOriginMutationStep,
     capture_server_origin_mutation_batch,
@@ -119,6 +130,206 @@ def save(env, *, expected=0, core_expected=0, payload=PAYLOAD, content="Body", k
 
 def head(service, domain="notes.provenance"):
     return service.store.get_current_head("personal", domain, "note")
+
+
+@pytest.mark.parametrize("env", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)], indirect=True)
+def test_direct_and_paired_note_projection_use_admitted_product_transactions(env, monkeypatch):
+    service, db = env
+    note_projection = db.note_graph_projection_store
+    provenance = db.note_provenance_store
+    replace_projection = note_projection.replace_projection
+    mark_lifecycle = note_projection.mark_lifecycle
+    apply_provenance = provenance.apply_sync
+    projection_owners = {}
+    tombstones = []
+
+    def observe_projection(*, note_id, conn, **kwargs):
+        require_keyword_publication(db, conn)
+        projection_owners[note_id] = db._connection_state().publication_admission
+        return replace_projection(note_id=note_id, conn=conn, **kwargs)
+
+    def observe_tombstone(*, note_id, conn, **kwargs):
+        require_keyword_publication(db, conn)
+        tombstones.append(note_id)
+        return mark_lifecycle(note_id=note_id, conn=conn, **kwargs)
+
+    def observe_sidecar(note_id, *args, conn, **kwargs):
+        require_keyword_publication(db, conn)
+        assert db._connection_state().publication_admission is projection_owners[note_id]
+        return apply_provenance(note_id, *args, conn=conn, **kwargs)
+
+    monkeypatch.setattr(note_projection, "replace_projection", observe_projection)
+    monkeypatch.setattr(note_projection, "mark_lifecycle", observe_tombstone)
+    monkeypatch.setattr(provenance, "apply_sync", observe_sidecar)
+
+    def capture(operation, payload):
+        return capture_server_origin_mutation(
+            service, user_id="alice", domain="notes.note", operation=operation,
+            object_id="direct-note", payload=payload, source="publication-contract",
+        )
+
+    capture("upsert", NOTE)
+    assert db.get_note_by_id("direct-note")["version"] == 1
+    capture("tombstone", {})
+    assert db.get_note_by_id("direct-note") is None
+    assert tombstones == ["direct-note"]
+    assert save(env).fully_applied
+    assert set(projection_owners) == {"direct-note", "note"}
+    assert db.get_note_by_id("note")["content"] == NOTE["content"]
+    assert db.note_provenance_store.get("note")["payload"] == PAYLOAD
+    assert all(owner.phase == "retired" for owner in projection_owners.values())
+
+
+@pytest.mark.parametrize("env", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)], indirect=True)
+def test_note_projection_refuses_an_ordinary_product_borrow_without_touching_it(env):
+    _, db = env
+    note = db.add_note("Original", "Original body", note_id="borrowed-note")
+    with db.transaction() as conn:
+        conn.execute("UPDATE notes SET title = ? WHERE id = ?", ("Caller work", note))
+        projection = {
+            "note_id": note,
+            "sync_client_id": db.client_id,
+            "object_revision": 2,
+            "object_hash": "unused",
+            "conn": conn,
+        }
+        with pytest.raises(InputError, match="admitted generation"):
+            db.upsert_note_from_sync(
+                title="Not allowed", content="Not allowed", conversation_id=None, message_id=None, **projection
+            )
+        with pytest.raises(InputError, match="admitted generation"):
+            db.tombstone_note_from_sync(**projection)
+        with pytest.raises(InputError, match="admitted generation"):
+            db.tombstone_unsynced_note_from_sync(**projection)
+        row = conn.execute("SELECT title, content, version, deleted FROM notes WHERE id = ?", (note,)).fetchone()
+        assert (row["title"], row["content"], row["version"], bool(row["deleted"])) == (
+            "Caller work", "Original body", 1, False
+        )
+    assert db.get_note_by_id(note)["title"] == "Caller work"
+
+
+@pytest.mark.parametrize(
+    ("env", "capture"),
+    [
+        ("sqlite", "single"),
+        ("sqlite", "batch"),
+        ("sqlite", "accepted"),
+        ("sqlite", "already-written"),
+        pytest.param("postgres", "single", marks=pytest.mark.postgres),
+    ],
+    indirect=["env"],
+)
+def test_sync_cannot_checkpoint_a_borrowed_publication(env, monkeypatch, capture):
+    service, db = env
+    store = service.store
+    existing_note = db.add_note("Original", "Body", note_id="owner-note")
+    step = ServerOriginMutationStep(domain="notes.note", operation="upsert", object_id="note", payload=NOTE)
+    if capture == "accepted":
+        digest, size = canonical_payload_hash(NOTE)
+        accepted = store.insert_envelope(
+            SyncEnvelopeCreate(
+                dataset_id="personal", client_envelope_id="queued", domain="notes.note",
+                operation="upsert", object_id="note", object_revision=1,
+                payload=NOTE, payload_hash=digest, payload_size_bytes=size, status="accepted",
+            )
+        )
+    before = store.list_envelopes_after("personal", 0, limit=10)
+
+    with db._keyword_publication() as conn:
+        conn.execute("UPDATE notes SET title = ? WHERE id = ?", ("Owner's pending edit", existing_note))
+        with pytest.raises(SyncMaterializationContractError):
+            if capture == "single":
+                capture_server_origin_mutation(
+                    service, user_id="alice", domain=step.domain, operation=step.operation,
+                    object_id=step.object_id, payload=NOTE, source="publication-contract",
+                )
+            elif capture == "batch":
+                capture_server_origin_mutation_batch(
+                    service=service, user_id="alice", steps=[step],
+                    source="publication-contract", idempotency_key="borrowed",
+                )
+            elif capture == "already-written":
+                capture_applied_server_origin_write(
+                    service, user_id="alice", source="publication-contract", claims=[(step.domain, step.object_id)],
+                    write=lambda: pytest.fail("The product write must not run in the Sync fence"),
+                    describe=lambda _: (),
+                )
+            else:
+                NotesMaterializer(db).apply(accepted, store=store)
+        if capture == "accepted":
+            def unexpected_sync_fence(*_args, **_kwargs):
+                pytest.fail("The Sync fence must not be entered while product publication is active")
+
+            monkeypatch.setattr(store, "materialization_guard", unexpected_sync_fence)
+            with pytest.raises(SyncMaterializationContractError):
+                service._materialize_envelope(accepted)
+        assert conn.execute("SELECT title FROM notes WHERE id = ?", (existing_note,)).fetchone()["title"] == (
+            "Owner's pending edit"
+        )
+
+    assert store.list_envelopes_after("personal", 0, limit=10) == before
+    assert store.get_object_state("personal", "notes.note", "note") is None
+    assert db.get_note_by_id("note") is None
+    assert db.get_note_by_id(existing_note)["title"] == "Owner's pending edit"
+
+
+@pytest.mark.parametrize(
+    ("env", "projection"),
+    [
+        ("sqlite", "direct"),
+        ("sqlite", "paired"),
+        ("sqlite", "held-tombstone"),
+        ("sqlite", "unheld-tombstone"),
+        pytest.param("postgres", "paired", marks=pytest.mark.postgres),
+    ],
+    indirect=["env"],
+)
+def test_confirmed_note_projection_still_checkpoints_after_checkout_cleanup_failure(env, monkeypatch, projection):
+    service, db = env
+    note_id = "note"
+    tombstone = projection in {"held-tombstone", "unheld-tombstone"}
+    if projection == "unheld-tombstone":
+        db.add_note("Kept outside Sync", "Body", note_id=note_id)
+    elif projection == "held-tombstone":
+        capture_server_origin_mutation(
+            service, user_id="alice", domain="notes.note", operation="upsert",
+            payload=NOTE, object_id=note_id, source="publication-contract",
+        )
+    manager_type = BackendManagedTransaction if db.backend_type == BackendType.POSTGRESQL else TransactionContextManager
+    finish = manager_type._finish_publication
+    discarded = []
+
+    def fail_cleanup(manager, *, discard=False):
+        admission = manager._publication_admission
+        if (
+            admission is not None
+            and admission.state is db._connection_state()
+            and admission.native_outcome == "committed"
+            and not discarded
+        ):
+            discarded.append(admission.connection)
+            return finish(manager, discard=True)
+        return finish(manager, discard=discard)
+
+    monkeypatch.setattr(manager_type, "_finish_publication", fail_cleanup)
+    if projection == "paired":
+        assert save(env).fully_applied
+        assert head(service).apply_status == "applied"
+        assert db.note_provenance_store.get(note_id)["payload"] == PAYLOAD
+    else:
+        capture_server_origin_mutation(
+            service, user_id="alice", domain="notes.note",
+            operation="tombstone" if tombstone else "upsert",
+            payload={} if tombstone else NOTE,
+            object_id=note_id, source="publication-contract",
+        )
+
+    assert len(discarded) == 1
+    stored = head(service, "notes.note")
+    assert stored.apply_status == "applied"
+    state = service.store.get_object_state("personal", "notes.note", note_id)
+    assert state.latest_server_cursor == stored.server_cursor
+    assert bool(db.get_note_by_id(note_id, include_deleted=True)["deleted"]) == tombstone
 
 
 def client(

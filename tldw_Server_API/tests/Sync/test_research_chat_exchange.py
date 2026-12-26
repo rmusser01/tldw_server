@@ -1,5 +1,6 @@
 """Native workspace Chat ownership, optimistic history writes, and message witnesses."""
 
+from contextlib import contextmanager
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import pytest
@@ -10,7 +11,10 @@ from tldw_Server_API.app.core.Collections.reading_bookmark_exchange import (
     BookmarkSelectionError,
 )
 from tldw_Server_API.app.core.DB_Management import owned_workspace_exchange as parents
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    CharactersRAGDB,
+    KeywordPublicationCommittedCleanupError,
+)
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.tests.DB_Management.test_postgres_nonowner_runtime import migrated_runtime  # noqa: F401 -- Register the imported fixture for pytest discovery.
 
@@ -83,6 +87,29 @@ def test_native_chat_schema_and_parent_enrollment(library):
         chat.selection(db, *DEVICE, enable_epoch=str(uuid4()))
     assert chat.selection(db, *DEVICE, enable_epoch=epoch)["selected"]
     assert chat.scan(db, *DEVICE, epoch, None, 10)["items"] == []
+
+
+def test_put_returns_committed_response_on_cleanup_failure(library, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management import research_chat_exchange as chat
+
+    db, epoch, workspace = library
+    chat.selection(db, *DEVICE, enable_epoch=epoch)
+    record = _record(workspace)
+    args = (db, *DEVICE, epoch, _uid(record["id"]), str(uuid4()), None, record)
+    transaction = parents._transaction
+
+    @contextmanager
+    def fail_after_commit(db, *, publication):
+        with transaction(db, publication=publication) as conn:
+            yield conn
+        raise KeywordPublicationCommittedCleanupError("discarded checkout")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(parents, "_transaction", fail_after_commit)
+        result = chat.put(*args)
+        assert chat.put(*args) == result
+    assert result["record"] == record
+    assert chat.put(*args) == result
 
 
 def test_put_preserves_native_ids_edits_tombstones_and_witnesses(library):
