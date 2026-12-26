@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
@@ -15,6 +17,7 @@ from tldw_Server_API.app.core.AuthNZ.repos.provider_scope_result import (
     ProviderScopeStatus,
     _validate_positive_id,
 )
+from tldw_Server_API.app.core.AuthNZ.transaction_bound_pool import TransactionBoundPool
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import (
     canonical_provider_name,
     provider_lookup_names,
@@ -23,6 +26,11 @@ from tldw_Server_API.app.core.Provider_Credentials.user_provider_secrets import 
     ProviderCredentialAliasConflictError,
     fold_provider_credential_rows,
 )
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.AuthNZ.repos.workspace_provider_installations_repo import (
+        WorkspaceProviderInstallationsRepo,
+    )
 
 
 @dataclass
@@ -74,9 +82,7 @@ class AuthnzUserProviderSecretsRepo:
                     "'python -m tldw_Server_API.app.core.AuthNZ.initialize')."
                 )
         except Exception as exc:
-            logger.bind(error_type=type(exc).__name__).error(
-                "AuthnzUserProviderSecretsRepo.ensure_tables failed"
-            )
+            logger.bind(error_type=type(exc).__name__).error("AuthnzUserProviderSecretsRepo.ensure_tables failed")
             raise
 
     @staticmethod
@@ -91,22 +97,44 @@ class AuthnzUserProviderSecretsRepo:
         canonical: str,
     ) -> dict[str, Any] | None:
         """Choose the authoritative stored row without rewriting its spelling."""
-        canonical_rows = [
-            row
-            for row in rows
-            if str(row.get("provider") or "").strip().lower() == canonical
-        ]
+        canonical_rows = [row for row in rows if str(row.get("provider") or "").strip().lower() == canonical]
         if len(canonical_rows) > 1:
-            raise ProviderCredentialAliasConflictError(
-                "conflicting canonical provider credentials"
-            )
+            raise ProviderCredentialAliasConflictError("conflicting canonical provider credentials")
         if canonical_rows:
             return canonical_rows[0]
         if len(rows) > 1:
-            raise ProviderCredentialAliasConflictError(
-                "conflicting legacy provider credentials"
-            )
+            raise ProviderCredentialAliasConflictError("conflicting legacy provider credentials")
         return rows[0] if rows else None
+
+    @staticmethod
+    async def _lock_postgres_identity(conn: Any, user_id: int, provider_norm: str) -> None:
+        """Serialize writers even when no credential row exists yet."""
+        await conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))",
+            "user_provider_secrets",
+            f"{int(user_id)}:{provider_norm}",
+        )
+
+    @asynccontextmanager
+    async def installation_transaction(
+        self,
+        registry: WorkspaceProviderInstallationsRepo,
+        *,
+        user_id: int,
+        provider: str,
+    ) -> AsyncIterator[tuple[AuthnzUserProviderSecretsRepo, WorkspaceProviderInstallationsRepo]]:
+        """Lock the whole encrypted map before reading and commit both stores together."""
+        if registry.db_pool is not self.db_pool:
+            raise ValueError("Installation repositories require one AuthNZ pool")
+        async with self.db_pool.transaction() as conn:
+            postgres = self.db_pool.pool is not None
+            if postgres:
+                # The read after waiting must see the preceding writer's commit.
+                await conn.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+                await self._lock_postgres_identity(conn, user_id, canonical_provider_name(provider))
+            # SQLite write transactions already hold BEGIN IMMEDIATE.
+            bound: Any = TransactionBoundPool(conn, postgres=postgres)
+            yield replace(self, db_pool=bound), replace(registry, db_pool=bound)
 
     async def _canonicalize_provider_identity(
         self,
@@ -121,11 +149,7 @@ class AuthnzUserProviderSecretsRepo:
         lookup_names = provider_lookup_names(provider_norm)
 
         if postgres:
-            await conn.execute(
-                "SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))",
-                "user_provider_secrets",
-                f"{int(user_id)}:{provider_norm}",
-            )
+            await self._lock_postgres_identity(conn, user_id, provider_norm)
             rows = await conn.fetch(
                 """
                 SELECT provider, revoked_at
@@ -152,9 +176,7 @@ class AuthnzUserProviderSecretsRepo:
 
         materialized_rows = [self._row_to_dict(row) for row in rows]
         fold_provider_credential_rows(materialized_rows, include_revoked=True)
-        stored_names = {
-            str(row.get("provider") or "") for row in materialized_rows
-        }
+        stored_names = {str(row.get("provider") or "") for row in materialized_rows}
 
         if provider_norm in stored_names:
             legacy_names = tuple(name for name in lookup_names if name != provider_norm)
@@ -300,14 +322,10 @@ class AuthnzUserProviderSecretsRepo:
         except TransactionError as exc:
             if isinstance(exc.__cause__, ProviderCredentialAliasConflictError):
                 raise exc.__cause__ from None
-            logger.bind(error_type=type(exc).__name__).error(
-                "AuthnzUserProviderSecretsRepo.upsert_secret failed"
-            )
+            logger.bind(error_type=type(exc).__name__).error("AuthnzUserProviderSecretsRepo.upsert_secret failed")
             raise
         except Exception as exc:
-            logger.bind(error_type=type(exc).__name__).error(
-                "AuthnzUserProviderSecretsRepo.upsert_secret failed"
-            )
+            logger.bind(error_type=type(exc).__name__).error("AuthnzUserProviderSecretsRepo.upsert_secret failed")
             raise
 
     async def resolve_authorized_secret(
@@ -645,14 +663,10 @@ class AuthnzUserProviderSecretsRepo:
         except TransactionError as exc:
             if isinstance(exc.__cause__, ProviderCredentialAliasConflictError):
                 raise exc.__cause__ from None
-            logger.bind(error_type=type(exc).__name__).error(
-                "AuthnzUserProviderSecretsRepo.delete_secret failed"
-            )
+            logger.bind(error_type=type(exc).__name__).error("AuthnzUserProviderSecretsRepo.delete_secret failed")
             raise
         except Exception as exc:
-            logger.bind(error_type=type(exc).__name__).error(
-                "AuthnzUserProviderSecretsRepo.delete_secret failed"
-            )
+            logger.bind(error_type=type(exc).__name__).error("AuthnzUserProviderSecretsRepo.delete_secret failed")
             raise
 
     async def touch_last_used(
@@ -691,7 +705,5 @@ class AuthnzUserProviderSecretsRepo:
                 (used_at.isoformat(), user_id, provider, expected_blob),
             )
         except Exception as exc:
-            logger.bind(error_type=type(exc).__name__).error(
-                "AuthnzUserProviderSecretsRepo.touch_last_used failed"
-            )
+            logger.bind(error_type=type(exc).__name__).error("AuthnzUserProviderSecretsRepo.touch_last_used failed")
             raise
