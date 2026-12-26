@@ -567,7 +567,7 @@ class TestChatbookService:
                 "timestamp": now,
             }
         ]
-        mock_db.get_message_rag_context.return_value = {
+        rag_context = {
             "retrieved_documents": [
                 {
                     "id": "doc-1",
@@ -585,6 +585,7 @@ class TestChatbookService:
             "generated_answer": {"id": "answer-1"},
             "search_query": "example query",
         }
+        mock_db.get_message_metadata_map.return_value = {msg_id: {"extra": {"rag_context": rag_context}}}
 
         manifest = ChatbookManifest(
             version=ChatbookVersion.V1,

@@ -1973,10 +1973,9 @@ async def _message_metadata_map(chat_db: Any, message_ids: list[Any]) -> dict[st
         return {}
     if hasattr(chat_db, "get_message_metadata_map"):
         return await asyncio.to_thread(chat_db.get_message_metadata_map, message_ids)
-    return {
-        message_id: await asyncio.to_thread(chat_db.get_message_metadata, message_id)
-        for message_id in message_ids
-    }
+    return await asyncio.to_thread(
+        lambda: {message_id: chat_db.get_message_metadata(message_id) for message_id in message_ids}
+    )
 
 
 def _estimate_tokens_from_messages(messages: list[dict[str, Any]]) -> int:

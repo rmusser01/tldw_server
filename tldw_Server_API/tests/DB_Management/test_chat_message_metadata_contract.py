@@ -118,6 +118,10 @@ def test_metadata_corruption_is_distinct_from_a_missing_row(conversation):
     with pytest.raises(CharactersRAGDBError):
         db.get_message_metadata(mid)
     assert db.get_message_metadata(mid, strict=False) is None
+    with pytest.raises(CharactersRAGDBError):
+        db.get_message_metadata_map([mid], required_ids={mid})
+    optional = db.get_message_metadata_map([mid], required_ids=set())[mid]
+    assert optional["tool_calls"] == [] and optional["extra"] is None
 
 
 def test_batch_read_works_with_a_small_sqlite_parameter_limit(tmp_path):
@@ -146,3 +150,89 @@ def test_settings_and_metadata_reads_join_the_callers_transaction(conversation):
             raise RuntimeError("discard transaction")
     assert db.get_conversation_settings(cid)["settings"] == {"display": "committed"}
     assert db.get_message_metadata(mid)["extra"] == {"stage": "committed"}
+
+
+def test_message_page_read_counts_and_order(conversation, monkeypatch):
+    """Empty, text-only and mixed pages retain their shape on both backends."""
+    db, cid, root = conversation
+    statements = []
+    execute = db.execute_query
+
+    def trace(query, *args, **kwargs):
+        statements.append(" ".join(query.lower().split()))
+        return execute(query, *args, **kwargs)
+
+    monkeypatch.setattr(db, "execute_query", trace)
+
+    def read(limit, offset, rag, expected):
+        statements.clear()
+        rows = db.get_messages_with_rag_context(cid, limit, offset, include_rag_context=rag)
+        assert [row["id"] for row in rows] == expected
+        assert sum(" from message_images " in sql for sql in statements) == int(bool(expected))
+        assert sum(" from message_metadata " in sql for sql in statements) == int(bool(expected) and rag)
+        return rows
+
+    read(2, 1, True, [])
+    assert read(1, 0, True, [root])[0]["images"] == []
+    primary = db.add_message(
+        {
+            "conversation_id": cid,
+            "sender": "user",
+            "image_data": b"primary",
+            "image_mime_type": "image/png",
+            "parent_message_id": root,
+        }
+    )
+    mixed = db.add_message(
+        {
+            "conversation_id": cid,
+            "sender": "assistant",
+            "parent_message_id": primary,
+            "images": [(b"first", "image/png"), (b"next", "image/jpeg")],
+        }
+    )
+    db.add_message({"conversation_id": cid, "sender": "user", "content": "another branch", "parent_message_id": root})
+    db.set_message_rag_context(mixed, {"search_query": "sample"})
+    page = read(2, 1, True, [primary, mixed])
+    assert page[0]["images"] == [] and "rag_context" not in page[0]
+    assert page[0]["image_data"] == b"primary" and isinstance(page[0]["image_data"], bytes)
+    assert [(image["position"], image["image_data"]) for image in page[1]["images"]] == [(0, b"first"), (1, b"next")]
+    assert all(isinstance(image["image_data"], bytes) for image in page[1]["images"])
+    assert page[1].pop("rag_context") == {"search_query": "sample"}
+    assert read(2, 1, False, [primary, mixed]) == page
+    statements.clear()
+    ancestors = db.message_store.get_message_ancestry(cid, mixed, 2)
+    assert ancestors == list(reversed(page))
+    assert sum(" from message_images " in sql for sql in statements) == 1
+
+    # Cross the 500-ID attachment boundary and repeat the same ID in both chunks.
+    ids = [mixed, *(f"missing-{idx}" for idx in range(500)), mixed]
+    statements.clear()
+    assert db.message_store.get_message_images_map(ids)[mixed] == page[1]["images"]
+    assert set(db.get_message_metadata_map(ids)) == {mixed}
+    assert sum(" from message_images " in sql for sql in statements) == 2
+    assert sum(" from message_metadata " in sql for sql in statements) == 1
+
+
+def test_ancestry_stops_at_deleted_parents_and_rejects_invalid_chains(conversation):
+    """Never include a foreign parent or return a repeated message from a cycle."""
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import ConflictError
+
+    db, cid, root = conversation
+    tip = db.add_message({"conversation_id": cid, "sender": "user", "content": "reply", "parent_message_id": root})
+    other = db.add_conversation({"character_id": 1, "title": "Other"})
+    foreign = db.add_message({"conversation_id": other, "sender": "user", "content": "outside"})
+    read = db.message_store.get_message_ancestry
+    assert read(cid, foreign, 20) == []
+    with db.transaction() as conn:
+        conn.execute("UPDATE messages SET parent_message_id = ? WHERE id = ?", (tip, root))
+    assert [row["id"] for row in read(cid, tip, 2)] == [tip, root]
+    with pytest.raises(ConflictError, match="cycle"):
+        read(cid, tip, 20)
+    with db.transaction() as conn:
+        conn.execute("UPDATE messages SET parent_message_id = ? WHERE id = ?", (foreign, root))
+    with pytest.raises(ConflictError, match="boundary"):
+        read(cid, tip, 20)
+    with db.transaction() as conn:
+        conn.execute("UPDATE messages SET deleted = TRUE WHERE id = ?", (root,))
+    assert [row["id"] for row in read(cid, tip, 20)] == [tip]
