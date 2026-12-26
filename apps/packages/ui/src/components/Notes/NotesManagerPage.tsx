@@ -137,7 +137,6 @@ import {
   continueEditableChecklist,
   syncEditableCheckboxes,
   revealTextareaOffset,
-  extractMarkdownHeadings,
   LARGE_NOTES_PAGINATION_THRESHOLD,
   TRASH_LOOKUP_PAGE_SIZE,
   TRASH_LOOKUP_MAX_PAGES,
@@ -2749,14 +2748,15 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
     ed.setWysiwygSessionDirty(false)
   }, [ed])
 
-  // ADR-031: a Rich edit would rewrite a note the bridge can't round-trip (tables, code fences),
-  // so such a note stays in Markdown, whether Rich was chosen for it or was on when it loaded.
+  // ADR-031: a Rich edit would rewrite a note the bridge can't round-trip (indented code, list
+  // continuation lines), so such a note stays in Markdown, whether Rich was chosen for it or was
+  // on when it loaded.
   React.useEffect(() => {
     if (ed.editorInputMode !== 'wysiwyg' || ed.wysiwygSessionDirty) return
     if (richEditKeepsMarkdown(ed.content)) return
     exitWysiwygMode()
     message.info(t('option:notesSearch.richEditWouldRewrite', {
-      defaultValue: 'This note stays in Markdown: Rich editing would change its tables, code blocks or line breaks.'
+      defaultValue: 'This note stays in Markdown: Rich editing would change some of its formatting, such as indented code.'
     }))
   }, [ed.content, ed.editorInputMode, ed.wysiwygSessionDirty, exitWysiwygMode, message, t])
 
@@ -2831,8 +2831,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         if (ed.editorInputMode === 'wysiwyg') {
           const richEditor = ed.richEditorRef.current
           if (!richEditor) return
-          const headingIndex = extractMarkdownHeadings(ed.content).findIndex((heading) => heading.id === entry.id)
-          const headingMatch = richEditor.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')[headingIndex]
+          const headingMatch = richEditor.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')[entry.headingIndex]
           if (headingMatch) {
             richEditor.focus({ preventScroll: true })
             richEditor.scrollTop += headingMatch.getBoundingClientRect().top - richEditor.getBoundingClientRect().top - richEditor.clientHeight / 2
