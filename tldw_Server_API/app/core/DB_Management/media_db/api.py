@@ -39,6 +39,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_lookup_r
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_search_repository import (
     MediaSearchRepository,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.chunk_template_ops import lock_template_name
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.defaults import (
     build_media_runtime_config,
 )
@@ -1292,10 +1293,12 @@ def seed_builtin_templates(
 
     count = 0
     for template in templates:
-        existing = db_instance.get_chunking_template(
-            name=template["name"],
-            include_deleted=True,
-        )
+        # A private tombstone with this name must never be restored as a catalog entry.
+        existing = db_instance.execute_query(
+            "SELECT id, deleted FROM ChunkingTemplates WHERE name = ? AND (deleted = ? OR is_builtin = ?) "
+            "ORDER BY deleted, id LIMIT 1",
+            (template["name"], False, True),
+        ).fetchone()
 
         if not existing:
             try:
@@ -1317,7 +1320,8 @@ def seed_builtin_templates(
 
         current_time = db_instance._get_current_utc_timestamp_str()
         with db_instance.transaction() as conn:
-            db_instance._execute_with_connection(
+            lock_template_name(db_instance, conn, template["name"])
+            result = db_instance._execute_with_connection(
                 conn,
                 """
                 UPDATE ChunkingTemplates
@@ -1329,7 +1333,8 @@ def seed_builtin_templates(
                     last_modified = ?,
                     version = version + 1,
                     client_id = ?
-                WHERE id = ?
+                WHERE id = ? AND is_builtin = ? AND deleted = ?
+                  AND NOT EXISTS (SELECT 1 FROM ChunkingTemplates WHERE name = ? AND deleted = ?)
                 """,
                 (
                     False,
@@ -1340,8 +1345,14 @@ def seed_builtin_templates(
                     current_time,
                     db_instance.client_id,
                     existing["id"],
+                    True,
+                    True,
+                    template["name"],
+                    False,
                 ),
             )
+            if not result.rowcount:
+                continue
         count += 1
         logger.info(f"Restored built-in template: {template['name']}")
 

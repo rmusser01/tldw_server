@@ -969,8 +969,6 @@ class MediaDatabase:
     CREATE INDEX IF NOT EXISTS idx_sync_log_team_id ON sync_log(team_id);
 
     -- Chunking Templates Indices --
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_unique_template_name
-        ON ChunkingTemplates(name) WHERE deleted = 0;
     CREATE INDEX IF NOT EXISTS idx_template_is_builtin ON ChunkingTemplates(is_builtin);
     CREATE INDEX IF NOT EXISTS idx_template_deleted ON ChunkingTemplates(deleted);
     CREATE INDEX IF NOT EXISTS idx_template_tags ON ChunkingTemplates(tags);
