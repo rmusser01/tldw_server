@@ -682,7 +682,7 @@ def test_watchlist_request_for_another_user_whose_collections_cannot_open(client
 @pytest.fixture
 def failing_evaluations(app, monkeypatch, error):
     store = _DeadPool(error)
-    service = SimpleNamespace(db=store, webhook_manager=store)
+    service = SimpleNamespace(db=store, webhook_manager=store, normalize_definition=lambda *definition: definition)
     app.dependency_overrides[evaluations_auth.verify_api_key] = lambda: "user_1"
     app.dependency_overrides[evaluations_auth.get_eval_request_user] = lambda: User(
         id=1, username="o", is_active=True, is_admin=True, roles=["admin"], permissions=["*", "evals.manage"]

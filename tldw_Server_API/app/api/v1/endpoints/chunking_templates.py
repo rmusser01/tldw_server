@@ -461,7 +461,7 @@ async def apply_template(
             }
         )
 
-    except HTTPException:
+    except (HTTPException, ConnectionUnavailableError):
         raise
     except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS as e:
         logger.error("Error applying template")
