@@ -3921,6 +3921,9 @@ def _ensure_workspace_subresource_schema_postgres(ctx, conn: Any) -> None:
                 PRIMARY KEY (workspace_id, artifact_version_id)
             )
             """,
+        "ALTER TABLE workspace_artifact_versions ADD COLUMN IF NOT EXISTS content_type TEXT",
+        "ALTER TABLE workspace_artifact_versions ADD COLUMN IF NOT EXISTS schema_version INTEGER",
+        *schema_sql.workspace_artifact_receipt_schema(postgres=True),
         "CREATE INDEX IF NOT EXISTS idx_ws_artifact_versions_artifact ON workspace_artifact_versions(workspace_id, artifact_id, version)",
         """
             CREATE TABLE IF NOT EXISTS workspace_notes (

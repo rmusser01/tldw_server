@@ -659,28 +659,11 @@ def _workspace_artifact_version_for_export(
     artifact_version_id: str | None,
 ) -> dict:
     """Fetch the current artifact or a version snapshot for export."""
-    artifact = db.workspace_store.get_workspace_artifact(workspace_id, artifact_id)
+    artifact = db.workspace_store.get_workspace_artifact_for_export(workspace_id, artifact_id, artifact_version_id)
     if artifact is None:
-        raise HTTPException(status_code=404, detail="Workspace artifact not found")
-    if artifact_version_id is None:
-        return artifact
-
-    version = db.workspace_store.get_workspace_artifact_version(workspace_id, artifact_id, artifact_version_id)
-    if version is None:
-        raise HTTPException(status_code=404, detail="Workspace artifact version not found")
-    merged = {**artifact, **version}
-    merged["id"] = artifact_id
-    merged["workspace_id"] = workspace_id
-    merged["artifact_type"] = artifact.get("artifact_type")
-    merged["content_type"] = artifact.get("content_type") or "text/markdown"
-    merged["status"] = artifact.get("status")
-    merged["owner_scope"] = artifact.get("owner_scope")
-    merged["owner_id"] = artifact.get("owner_id")
-    merged["project_id"] = artifact.get("project_id")
-    merged["task_id"] = artifact.get("task_id")
-    merged["source_collection_id"] = artifact.get("source_collection_id")
-    merged["schema_version"] = artifact.get("schema_version") or 1
-    return merged
+        detail = "Workspace artifact version not found" if artifact_version_id is not None else "Workspace artifact not found"
+        raise HTTPException(status_code=404, detail=detail)
+    return artifact
 
 
 def _note_to_response(note: dict) -> WorkspaceNoteResponse:

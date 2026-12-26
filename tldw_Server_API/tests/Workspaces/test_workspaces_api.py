@@ -2095,6 +2095,23 @@ def test_workspace_artifact_export_accepted_version_preserves_identity_and_refs(
             assert export_refs[0]["format"] == "legacy"
             assert [ref["format"] for ref in export_refs[-3:]] == ["md", "html", "json"]
             assert {ref["artifact_version_id"] for ref in export_refs[-3:]} == {"brief-1:v1"}
+
+            db.workspace_store.update_workspace_artifact(
+                "ws-export-api",
+                "brief-1",
+                {"title": "Second", "content": "New body", "schema_version": 7, "content_type": "text/plain"},
+                expected_version=1,
+            )
+            url = "/api/v1/workspaces/ws-export-api/artifacts/brief-1/exports"
+            historical = client.post(url, json={"format": "json", "artifact_version_id": "brief-1:v1"})
+            latest = client.post(url, json={"format": "json"})
+            assert historical.status_code == latest.status_code == 200
+            assert json.loads(historical.json()["content"])["artifact"] == exported_json["artifact"]
+            assert json.loads(historical.json()["content"])["content"] == exported_json["content"]
+            current = json.loads(latest.json()["content"])
+            assert current["artifact"]["content_type"] == "text/plain"
+            assert current["artifact"]["schema_version"] == 7
+            assert current["content"] == "New body"
     finally:
         workspace_fastapi_app.dependency_overrides.pop(get_request_user, None)
         workspace_fastapi_app.dependency_overrides.pop(get_chacha_db_for_user, None)
