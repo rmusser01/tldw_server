@@ -232,6 +232,22 @@ async def test_shutdown_all_audit_services_returns_summary_and_can_raise(monkeyp
 
 
 @pytest.mark.asyncio
+async def test_shutdown_all_audit_services_stops_each_cached_service_once(monkeypatch):
+    """Taking a service out of the cache must not schedule a second stop behind the first one."""
+    loop = asyncio.get_running_loop()
+    service = _StoppingService(loop)
+    scheduled = []
+    monkeypatch.setattr(deps, "_schedule_service_stop", lambda *args: scheduled.append(args))
+    cache = deps._build_cache()
+    cache[1] = service
+    monkeypatch.setattr(deps, "_all_loop_states", lambda: [deps._LoopState(cache=cache, loop=loop)])
+
+    summary = await deps.shutdown_all_audit_services(raise_on_error=False)
+
+    assert (summary.stopped, service.stopped, scheduled) == (1, True, [])
+
+
+@pytest.mark.asyncio
 async def test_shutdown_all_audit_services_logs_sanitized_stop_failure(monkeypatch):
     loop = asyncio.get_running_loop()
     service = _SensitiveFailingStopService(loop)

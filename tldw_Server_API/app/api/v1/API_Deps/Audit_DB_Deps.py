@@ -484,7 +484,10 @@ if _HAS_CACHETOOLS:
         def pop_no_callback(self, key, default=None):
             """Pop without triggering eviction callback (for manual shutdown)."""
             if key in self:
-                return Cache.pop(self, key)
+                value = self[key]
+                # Not Cache.pop: it deletes through __delitem__ above, which fires the callback.
+                super().__delitem__(key)
+                return value
             return default
 
 

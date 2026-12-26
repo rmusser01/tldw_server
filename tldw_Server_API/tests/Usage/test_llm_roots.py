@@ -1,6 +1,7 @@
 """Background roots get a user, and an executor hand-off keeps it (LLM usage accounting spec §1)."""
 
 import asyncio
+import threading
 
 import pytest
 
@@ -15,7 +16,9 @@ from tldw_Server_API.app.core.Usage.llm_roots import (
     LLMStateThreadPoolExecutor,
     ensure_llm_state_executor,
     llm_call_root,
+    set_aside_llm_state_executor,
 )
+from tldw_Server_API.app.core.Utils import executor_registry
 
 pytestmark = pytest.mark.unit
 
@@ -110,6 +113,39 @@ def test_on_uvloop_the_executor_is_installed_once_and_carries_the_user(monkeypat
     finally:
         loop.close()
     assert len(created) == 1
+
+
+async def test_shutdown_steps_get_a_thread_while_every_worker_waits_for_a_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Saving audit events needs a thread, and the calls that hold them all still finish and are waited for."""
+    monkeypatch.setattr(executor_registry, "_executors", {})
+    loop = asyncio.get_running_loop()
+    busy = LLMStateThreadPoolExecutor(max_workers=1)
+    loop.set_default_executor(busy)
+    monkeypatch.setitem(llm_roots._INSTALLED, loop, busy)
+    started, reply = threading.Event(), threading.Event()
+
+    def _provider_call() -> str:
+        started.set()
+        assert reply.wait(30)
+        return "answered"
+
+    call = asyncio.create_task(asyncio.to_thread(_provider_call))
+    try:
+        while not started.is_set():
+            await asyncio.sleep(0.01)
+        set_aside_llm_state_executor()
+        with llm_call_context(user_id=4):
+            assert await asyncio.wait_for(asyncio.to_thread(_probe), 10) == (4, "llm_call")
+        waiting = asyncio.create_task(executor_registry.shutdown_all_registered_executors())
+        await asyncio.sleep(0.1)
+        assert not waiting.done()
+        reply.set()
+        await asyncio.wait_for(waiting, 10)
+        assert await call == "answered"
+    finally:
+        reply.set()
 
 
 def test_with_no_running_loop_nothing_is_installed() -> None:

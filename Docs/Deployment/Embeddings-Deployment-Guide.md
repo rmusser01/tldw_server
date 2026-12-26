@@ -147,7 +147,8 @@ Group=tldw
 WorkingDirectory=/opt/tldw_server
 Environment="AUTH_MODE=single_user"
 Environment="PYTHONPATH=/opt/tldw_server"
-ExecStart=/usr/bin/python3 -m uvicorn tldw_Server_API.app.main:app --host 0.0.0.0 --port 8000
+ExecStart=/usr/bin/python3 -m uvicorn tldw_Server_API.app.main:app --host 0.0.0.0 --port 8000 --timeout-graceful-shutdown 30
+TimeoutStopSec=120
 Restart=on-failure
 RestartSec=10
 

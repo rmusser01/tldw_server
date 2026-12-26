@@ -877,6 +877,9 @@ class TestUnifiedAuditService:
         assert service.event_buffer == []
         assert service._db_pool is None
         assert service.owner_loop is None
+        # Nothing would save an event accepted from here on.
+        with pytest.raises(RuntimeError):
+            await service.log_event(AuditEventType.DATA_WRITE, context=AuditContext(user_id="late"))
         monkeypatch.setattr(service, "_update_daily_stats", original_update_daily_stats)
 
     @pytest.mark.asyncio

@@ -2212,6 +2212,8 @@ class UnifiedAuditService:
                                     if event.event_id not in spilled_ids
                                 ]
 
+                # Refuse events from here on: nothing would save them.
+                self._accepting_events = False
                 detail = "UnifiedAuditService.stop failed to complete a durable shutdown"
                 if fb_path is not None:
                     detail = f"{detail}; buffered events spilled to {fb_path}"
