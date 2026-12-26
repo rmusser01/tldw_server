@@ -7083,7 +7083,7 @@ async def _allocate_watchlist_output_version_for_request(collections_db: Any, ru
     )
 
     try:
-        return await run_in_threadpool(collections_db.allocate_watchlist_output_version, run_id)
+        return int(await run_in_threadpool(collections_db.allocate_watchlist_output_version, run_id))
     except WatchlistOutputVersionExhaustedError as exc:
         logger.warning("watchlists outputs: output version range exhausted for run_id={}", run_id)
         raise HTTPException(status_code=409, detail="output_version_exhausted") from exc
