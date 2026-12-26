@@ -1130,6 +1130,7 @@ shards:
       - tldw_Server_API/tests/Claims/test_claims_source_authority.py
       - tldw_Server_API/tests/Claims/test_claims_provider_boundaries.py
       - tldw_Server_API/tests/Claims/test_claim_edit_vector_reconciliation.py
+      - tldw_Server_API/tests/Claims/test_claims_adaptive_recovery.py
   product-claims-engine:
     paths:
       - tldw_Server_API/tests/Claims/test_claims_dashboard_analytics.py
