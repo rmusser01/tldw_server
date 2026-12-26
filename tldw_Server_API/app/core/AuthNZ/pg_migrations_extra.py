@@ -925,7 +925,6 @@ _CREATE_MCP_HUB_TABLES = [
         """,
         (),
     ),
-    ("DROP INDEX IF EXISTS uq_mcp_credential_bindings_target_server", ()),
     (
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_mcp_credential_bindings_target_server_slot "
         "ON mcp_credential_bindings(binding_target_type, binding_target_id, external_server_id, slot_name)",
@@ -3625,24 +3624,42 @@ async def ensure_mcp_permission_profile_revisions_pg(conn: asyncpg.Connection, *
 
 
 async def ensure_mcp_hub_tables_pg(pool: DatabasePool | None = None) -> bool:
-    """Ensure MCP Hub management tables exist on PostgreSQL backends."""
+    """Bootstrap atomically as the schema owner or verify the serving role's tables."""
+    from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import MCP_HUB_REQUIRED_TABLES
+
     try:
         db_pool = pool or await get_db_pool()
-        if getattr(db_pool, "pool", None) is None:
-            return False  # not postgres
-        try:
-            await ensure_authnz_core_tables_pg(db_pool)
-        except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug(f"PG ensure authnz core tables before mcp hub tables failed: {exc}")
-        for sql, params in _CREATE_MCP_HUB_TABLES:
-            try:
-                await db_pool.execute(sql, *params)
-            except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug(f"PG ensure mcp hub tables DDL failed: {exc}")
-        logger.info("Ensured PostgreSQL MCP Hub tables (idempotent)")
+        if db_pool.pool is None:
+            return False
+        async with db_pool.transaction() as conn:
+            can_migrate = await conn.fetchval(POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL)
+        if can_migrate and not await ensure_authnz_core_tables_pg(db_pool):
+            return False
+        async with db_pool.transaction() as conn:
+            if can_migrate:
+                for sql, params in _CREATE_MCP_HUB_TABLES:
+                    await conn.execute(sql, *params)
+            # AuthNZ runtime connections cannot drop indexes. A legacy
+            # single-binding index must be retired by the schema owner.
+            if await conn.fetchval("SELECT to_regclass('public.uq_mcp_credential_bindings_target_server') IS NOT NULL"):
+                logger.warning("MCP Hub requires the legacy single-binding index migration")
+                raise RuntimeError("Obsolete MCP Hub credential binding index")
+            rows = await conn.fetch(
+                """
+                SELECT c.relname AS table_name
+                FROM pg_catalog.pg_class AS c
+                WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p')
+                  AND c.relname = ANY($1::text[])
+                  AND pg_catalog.pg_table_is_visible(c.oid)
+                  AND pg_catalog.has_table_privilege(c.oid, 'SELECT')
+                """,
+                list(MCP_HUB_REQUIRED_TABLES),
+            )
+            if MCP_HUB_REQUIRED_TABLES.difference(row["table_name"] for row in rows):
+                raise RuntimeError("PostgreSQL MCP Hub schema incomplete")
         return True
     except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
-        logger.warning(f"Failed to ensure PostgreSQL MCP Hub tables: {exc}")
+        logger.bind(exception_type=type(exc).__name__).warning("PostgreSQL MCP Hub schema is not ready")
         return False
 
 
