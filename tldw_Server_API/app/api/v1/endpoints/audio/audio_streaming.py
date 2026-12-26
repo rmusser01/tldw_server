@@ -140,7 +140,7 @@ from tldw_Server_API.app.core.Resource_Governance import cost_units
 from tldw_Server_API.app.core.Streaming import speech_chat_service
 from tldw_Server_API.app.core.Streaming.phrase_chunker import PhraseChunker
 from tldw_Server_API.app.core.testing import is_truthy
-from tldw_Server_API.app.core.TTS.realtime_session import RealtimeSessionConfig
+from tldw_Server_API.app.core.TTS.realtime_session import AdapterOwnedRealtimeSession, RealtimeSessionConfig
 from tldw_Server_API.app.core.TTS.tts_request_resolution import (
     resolve_tts_request_defaults,
 )
@@ -2958,6 +2958,8 @@ async def websocket_audio_chat_stream(
                             user_id=rt_user_id,
                         )
                         overlap_session = getattr(rt_handle, "session", None)
+                        if isinstance(overlap_session, AdapterOwnedRealtimeSession):
+                            tts_scope_stack.push_async_callback(overlap_session.close)
                         overlap_provider = (
                             getattr(rt_handle, "provider", None)
                             or tts_provider
@@ -4135,6 +4137,8 @@ async def websocket_tts_realtime(
                 if sender_task and not sender_task.done():
                     sender_task.cancel()
                     await _await_child_task(sender_task)
+                if isinstance(session, AdapterOwnedRealtimeSession):
+                    await session.close()
 
                 try:
                     handle = await tts_service.open_realtime_session(
@@ -4225,8 +4229,12 @@ async def websocket_tts_realtime(
                     sender_task.cancel()
                     await _await_child_task(sender_task)
             finally:
-                if credential_scope is not None and credential_scope_entered:
-                    await credential_scope.__aexit__(None, None, None)
+                try:
+                    if isinstance(session, AdapterOwnedRealtimeSession):
+                        await session.close()
+                finally:
+                    if credential_scope is not None and credential_scope_entered:
+                        await credential_scope.__aexit__(None, None, None)
 
         try:
             await _bounded_daemon.await_owned_worker(_close_realtime_tts_resources())

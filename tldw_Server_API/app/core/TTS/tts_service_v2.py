@@ -10,7 +10,7 @@ import os
 import tempfile
 import time
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Optional
@@ -20,6 +20,7 @@ from typing import Any, Optional
 import numpy as np
 from loguru import logger
 
+from tldw_Server_API.app.core.Chat.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.exceptions import raise_detached_error
 from tldw_Server_API.app.core.Logging.log_context import new_request_id
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
@@ -66,10 +67,10 @@ from .circuit_breaker import (
 from .gateway_pricing import configured_price_quote
 from .kokoro_starter_mixes import resolve_mix_voice
 from .realtime_session import (
+    AdapterOwnedRealtimeSession,
     BufferedRealtimeSession,
     RealtimeSessionConfig,
     RealtimeSessionHandle,
-    RealtimeTTSSession,
 )
 from .streaming_audio_writer import AudioNormalizer, StreamingAudioWriter
 from .tts_exceptions import (
@@ -575,27 +576,29 @@ class TTSServiceV2:
             with suppress(_TTS_NONCRITICAL_EXCEPTIONS):
                 await audio_stream.aclose()
 
+    def _owns_request_adapter(self, adapter: TTSAdapter, provider_overrides: Optional[dict[str, Any]]) -> bool:
+        """Explicit overrides and OmniVoice's injected supervisor create private instances."""
+        if not provider_overrides and self._resolve_provider_key(adapter) != "omnivoice":
+            return False
+        registry = getattr(self.factory or self._factory, "registry", None)
+        cached_adapters = getattr(registry, "_adapters", {})
+        return not any(cached is adapter for cached in cached_adapters.values())
+
     async def _close_request_adapter(
         self, adapter: Optional[TTSAdapter], provider_overrides: Optional[dict[str, Any]]
     ) -> None:
-        """Close non-cached adapters selected by `_get_adapter` for this request.
+        """Close only adapters acquired on behalf of this request."""
+        if adapter is not None and self._owns_request_adapter(adapter, provider_overrides):
+            await self._close_owned_adapter(adapter)
 
-        Explicit overrides and OmniVoice's injected supervisor create owned
-        instances. All other adapters remain owned by the registry cache.
-        """
-        if adapter is None:
-            return
-        provider_key = self._resolve_provider_key(adapter)
-        if not provider_overrides and provider_key != "omnivoice":
-            return
-        registry = getattr(self.factory or self._factory, "registry", None)
-        cached_adapters = getattr(registry, "_adapters", {})
-        if any(cached is adapter for cached in cached_adapters.values()):
-            return
+    async def _close_owned_adapter(self, adapter: TTSAdapter) -> None:
+        """Drain cleanup even if the caller is cancelled while closing the adapter."""
         try:
-            await adapter.close()
+            await await_owned_worker(adapter.close())
         except Exception as exc:  # noqa: BLE001 - cleanup must preserve the primary result.
-            logger.warning("Error closing request-owned {} adapter ({})", provider_key, type(exc).__name__)
+            logger.warning(
+                "Error closing request-owned {} adapter ({})", self._resolve_provider_key(adapter), type(exc).__name__
+            )
 
     async def _prepare_generate_speech_request(
         self,
@@ -1754,7 +1757,9 @@ class TTSServiceV2:
         Open a realtime TTS session if supported; otherwise return a buffered fallback session.
 
         Returns a handle containing the session, provider (if known), and optional warning.
+        Finish input and drain audio, or close a private session if abandoning it.
         """
+        provider_overrides = dict(provider_overrides) if provider_overrides is not None else None
         factory = await self._ensure_factory()
         adapter: Optional[TTSAdapter] = None
         warning: Optional[str] = None
@@ -1780,33 +1785,42 @@ class TTSServiceV2:
                 adapter = None
 
         if adapter is not None:
-            provider_used = self._resolve_provider_key(adapter)
-            create_session = getattr(adapter, "create_realtime_session", None)
-            if callable(create_session):
-                try:
-                    maybe_session = create_session(config)
-                    session = await maybe_session if asyncio.iscoroutine(maybe_session) else maybe_session
-                    if isinstance(session, RealtimeTTSSession):
+            # Buffered synthesis acquires its own adapter per commit. Only a
+            # successful native session takes ownership of this probe.
+            async with AsyncExitStack() as cleanup:
+                owned = self._owns_request_adapter(adapter, provider_overrides)
+                if owned:
+                    cleanup.push_async_callback(self._close_owned_adapter, adapter)
+                provider_used = self._resolve_provider_key(adapter)
+                create_session = getattr(adapter, "create_realtime_session", None)
+                if callable(create_session):
+                    try:
+                        maybe_session = create_session(config)
+                        session = await maybe_session if inspect.isawaitable(maybe_session) else maybe_session
+                        if session is None:
+                            raise RuntimeError("Provider did not return a realtime session")
+                        if owned:
+                            session = AdapterOwnedRealtimeSession(
+                                session, cleanup.pop_all().aclose, session_is_adapter=session is adapter
+                            )
                         return RealtimeSessionHandle(session=session, provider=provider_used)
-                    # Duck-typed sessions are allowed; skip strict type checks.
-                    return RealtimeSessionHandle(session=session, provider=provider_used)
-                except _TTS_NONCRITICAL_EXCEPTIONS as exc:
-                    failure = _safe_tts_failure(exc)
-                    logger.warning(
-                        "Realtime session init failed for {}; error_type={} error_code={}",
-                        provider_used,
-                        failure["error_type"],
-                        failure["error_code"],
-                    )
+                    except _TTS_NONCRITICAL_EXCEPTIONS as exc:
+                        failure = _safe_tts_failure(exc)
+                        logger.warning(
+                            "Realtime session init failed for {}; error_type={} error_code={}",
+                            provider_used,
+                            failure["error_type"],
+                            failure["error_code"],
+                        )
+                        warning = (
+                            f"Realtime provider '{provider_used}' failed to initialize; "
+                            "falling back to buffered synthesis."
+                        )
+                else:
                     warning = (
-                        f"Realtime provider '{provider_used}' failed to initialize; "
+                        f"Provider '{provider_used}' does not support realtime sessions; "
                         "falling back to buffered synthesis."
                     )
-            else:
-                warning = (
-                    f"Provider '{provider_used}' does not support realtime sessions; "
-                    "falling back to buffered synthesis."
-                )
 
         if warning is None and hint:
             warning = (
@@ -2081,7 +2095,8 @@ class TTSServiceV2:
         Yields:
             Audio chunks in the requested format
         """
-        # Convert OpenAI request to unified TTSRequest
+        # Keep acquisition and cleanup on the same settings even if the caller reuses its mapping.
+        provider_overrides = dict(provider_overrides) if provider_overrides is not None else None
         tts_request = self._convert_request(request)
         if tts_request.backend is not None:
             if self.gateway_executor is None:
@@ -2347,7 +2362,6 @@ class TTSServiceV2:
                             request_for_provider,
                         )
                         if metadata_only:
-                            await self._close_response_audio_stream(response)
                             with suppress(_TTS_NONCRITICAL_EXCEPTIONS):
                                 self._record_tts_metrics(
                                     provider=provider_key,
@@ -2790,6 +2804,7 @@ class TTSServiceV2:
                     provider="chatterbox",
                 ) from exc
 
+        provider_overrides = dict(provider_overrides) if provider_overrides is not None else None
         adapter = await self._get_adapter("chatterbox", "chatterbox", overrides=provider_overrides)
         if adapter is None:
             raise TTSProviderNotConfiguredError(
@@ -2797,26 +2812,52 @@ class TTSServiceV2:
                 provider="chatterbox",
             )
 
-        convert_voice = getattr(adapter, "convert_voice", None)
-        if convert_voice is None:
-            raise TTSProviderNotConfiguredError(
-                "Chatterbox adapter does not support voice conversion",
-                provider="chatterbox",
-            )
+        async with AsyncExitStack() as cleanup:
+            owned = self._owns_request_adapter(adapter, provider_overrides)
+            if owned:
+                cleanup.push_async_callback(self._close_owned_adapter, adapter)
+            convert_voice = getattr(adapter, "convert_voice", None)
+            if convert_voice is None:
+                raise TTSProviderNotConfiguredError(
+                    "Chatterbox adapter does not support voice conversion",
+                    provider="chatterbox",
+                )
 
-        provider_key = "chatterbox"
-        await self._increment_active_requests(provider_key)
+            provider_key = "chatterbox"
+            await self._increment_active_requests(provider_key)
+            try:
+                async with self._semaphore:
+                    async with self._provider_concurrency_guard(provider_key):
+                        response: TTSResponse = await convert_voice(
+                            source_audio_path=source_audio_path,
+                            target_voice_path=target_voice_path,
+                            format=audio_format,
+                            stream=stream,
+                        )
+                    if owned and response.audio_stream is not None:
+                        cleanup.push_async_callback(self._close_response_audio_stream, response)
+            finally:
+                await self._decrement_active_requests(provider_key)
+
+            if owned and response.audio_stream is not None:
+                stream_result = self._owned_conversion_audio(response.audio_stream, cleanup.pop_all())
+                # Enter the cleanup scope before returning. Closing an unstarted
+                # async generator would otherwise skip its finally block.
+                await stream_result.__anext__()
+                return replace(response, audio_stream=stream_result)
+            return response
+
+    @staticmethod
+    async def _owned_conversion_audio(
+        source: AsyncGenerator[bytes, None], cleanup: AsyncExitStack
+    ) -> AsyncGenerator[bytes, None]:
+        """Close the conversion source before its private adapter on every exit."""
         try:
-            async with self._semaphore:
-                async with self._provider_concurrency_guard(provider_key):
-                    return await convert_voice(
-                        source_audio_path=source_audio_path,
-                        target_voice_path=target_voice_path,
-                        format=audio_format,
-                        stream=stream,
-                    )
+            yield b""  # Consumed internally without requesting provider audio.
+            async for frame in source:
+                yield frame
         finally:
-            await self._decrement_active_requests(provider_key)
+            await await_owned_worker(cleanup.aclose())
 
     def _convert_request(self, request: OpenAISpeechRequest) -> TTSRequest:
         """Convert OpenAI request to unified TTS request"""
