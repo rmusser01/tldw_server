@@ -2,6 +2,8 @@
 
 import asyncio
 import codecs
+import hashlib
+import socket
 import ssl
 import time
 from dataclasses import dataclass
@@ -65,6 +67,89 @@ async def _preview(response: httpx.Response, limit: int) -> str:
     return "".join(parts)[:limit]
 
 
+def _is_tls_certificate_error(exc: BaseException) -> bool:
+    """Walk exception chains to classify direct or wrapped TLS/SSL verification failures."""
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, ssl.SSLError):
+            return True
+        if "CERTIFICATE_VERIFY_FAILED" in str(cur).upper():
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
+
+
+def _verify_webhook_cert_pins(
+    url: str,
+    addresses: tuple[str, ...],
+    pins_map: dict[str, set[str]],
+    *,
+    deadline: float,
+) -> None:
+    """Verify configured TLS cert pins directly against pre-validated webhook addresses without re-resolving DNS."""
+    parsed = urlsplit(url)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme.lower() != "https" or not host:
+        return
+    pins = http_client._pins_for_host(pins_map, host)
+    if not pins:
+        return
+    port = parsed.port or 443
+
+    def pin_timeout() -> float:
+        remaining = min(http_client.DEFAULT_CONNECT_TIMEOUT, deadline - time.monotonic())
+        if remaining <= 0:
+            raise NetworkError("TimeoutError")
+        return remaining
+
+    ctx = ssl.create_default_context(purpose=ssl.Purpose.SERVER_AUTH)
+    try:
+        ctx.minimum_version = http_client._tls_min_version_from_str(http_client.TLS_MIN_VERSION)
+    except (ValueError, AttributeError, TypeError):
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+
+    connect_deadline = time.monotonic() + pin_timeout()
+    try:
+        sock = http_client._first_connected(
+            [(address,) for address in addresses[: http_client._PINNED_ADDRESS_ATTEMPTS]],
+            lambda address, *, final: socket.create_connection(
+                (address, port), timeout=max(connect_deadline - time.monotonic(), 0.001)
+            ),
+            failures=(OSError,),
+        )
+        with sock:
+            sock.settimeout(pin_timeout())
+            with ctx.wrap_socket(sock, server_hostname=host) as ssock:
+                der = ssock.getpeercert(binary_form=True)
+    except (EgressPolicyError, NetworkError):
+        raise
+    except ssl.SSLError:
+        raise
+    except (OSError, RuntimeError, ValueError) as exc:
+        if time.monotonic() >= deadline:
+            raise NetworkError("TimeoutError") from None
+        raise EgressPolicyError(
+            f"TLS pinning verification failed: {exc}",
+            reason_code="tls_pin_error",
+        ) from exc
+
+    if time.monotonic() >= deadline:
+        raise NetworkError("TimeoutError")
+    if not der:
+        raise EgressPolicyError(
+            "TLS pinning: no certificate presented",
+            reason_code="tls_pin_missing",
+        )
+    fp = hashlib.sha256(der).hexdigest().lower()
+    if fp not in pins:
+        raise EgressPolicyError(
+            "TLS pinning mismatch for host",
+            reason_code="tls_pin_mismatch",
+        )
+
+
 async def send_webhook_request(
     target: WebhookTarget,
     *,
@@ -84,13 +169,11 @@ async def send_webhook_request(
             async with http_client.create_async_client(timeout=timeout, trust_env=False) as client:
                 pins = http_client._get_client_cert_pins(client)
                 if pins:
-                    host = http_client._normalize_dns_pin_host(urlsplit(target.url).hostname or "")
                     await asyncio.to_thread(
-                        http_client._check_cert_pins_for_url,
+                        _verify_webhook_cert_pins,
                         target.url,
+                        target.addresses,
                         pins,
-                        dns_pin_cache={host: target.addresses},
-                        sensitive_observability=True,
                         deadline=deadline,
                     )
                 async with http_client._httpx_stream_io(
@@ -109,7 +192,7 @@ async def send_webhook_request(
                     result = WebhookResponse(status, "", location)
                     result = WebhookResponse(status, await _preview(response, preview_limit), location)
                     return result
-    except (httpx.HTTPError, OSError, RuntimeError, EgressPolicyError, NetworkError) as exc:
+    except (httpx.HTTPError, httpx.InvalidURL, OSError, RuntimeError, EgressPolicyError, NetworkError) as exc:
         if result is not None:
             logger.warning("Webhook response received but preview or cleanup failed")
             return result
@@ -118,7 +201,7 @@ async def send_webhook_request(
         if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
             raise TimeoutError("Webhook request timed out") from exc
         if isinstance(exc, (httpx.ConnectError, ssl.SSLError)):
-            if isinstance(exc, ssl.SSLError) or "CERTIFICATE_VERIFY_FAILED" in str(exc).upper():
+            if _is_tls_certificate_error(exc):
                 raise WebhookCertificateError("Webhook TLS certificate verification failed") from exc
             raise ConnectionError("Webhook connection failed") from exc
         raise ConnectionError("Webhook request failed") from exc

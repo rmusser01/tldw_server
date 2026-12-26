@@ -236,15 +236,21 @@ class ChromaDBAdapter(VectorStoreAdapter):
             raise
 
     async def delete_by_filter(self, collection_name: str, filter: dict[str, Any]) -> int:
-        """Delete vectors by metadata filter (best-effort) in ChromaDB.
+        """Delete vectors by metadata filter (best-effort) in ChromaDB without provisioning missing storage.
 
-        Returns 0 when count is not available.
+        Returns 0 when count is not available or collection/index does not exist.
         """
         if not self._initialized:
+            chroma_root = DatabasePaths.resolve_user_chroma_directory(self.config.user_id)
+            if not (chroma_root / "chroma.sqlite3").is_file():
+                return 0
             await self.initialize()
         try:
             manager = self._require_manager()
-            collection = manager.get_or_create_collection(collection_name)
+            try:
+                collection = manager.client.get_collection(name=collection_name)
+            except Exception:  # noqa: BLE001 -- missing collection is a no-op during delete
+                return 0
             delete = getattr(collection, 'delete', None)
             if callable(delete):
                 delete(where=filter)
@@ -561,7 +567,15 @@ class ChromaDBAdapter(VectorStoreAdapter):
         return int(value)
 
     async def close(self) -> None:
-        """Close ChromaDB connection."""
-        # ChromaDB manager handles cleanup internally
+        """Close ChromaDB connection and release underlying manager resources."""
+        manager = self.manager
+        self.manager = None
         self._initialized = False
+        if manager is not None:
+            close_fn = getattr(manager, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:  # noqa: BLE001 -- manager teardown is best-effort on close
+                    logger.debug("ChromaDB adapter manager.close() raised during close")
         logger.info("ChromaDB adapter closed")

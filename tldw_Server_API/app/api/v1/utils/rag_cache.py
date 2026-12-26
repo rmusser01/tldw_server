@@ -23,6 +23,46 @@ _RAG_CACHE_NONCRITICAL_EXCEPTIONS = (
 )
 
 
+def _delete_chroma_media_vectors_fenced(
+    adapter: object,
+    user_id: str,
+    media_id: int,
+) -> bool:
+    """Fence native Chroma media deletion through ADR-123 media_vector_publication when an index exists."""
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.core.DB_Management.media_vector_publication import (
+        journal_path,
+        replace_media_vectors,
+        reserve_media_generation,
+    )
+    from tldw_Server_API.app.core.RAG.rag_service.vector_stores.chromadb_adapter import ChromaDBAdapter
+
+    if not isinstance(adapter, ChromaDBAdapter):
+        return False
+
+    chroma_dir = DatabasePaths.resolve_user_chroma_directory(user_id)
+    has_chroma_db = (chroma_dir / "chroma.sqlite3").is_file()
+    has_journal = journal_path(chroma_dir).is_file()
+    if not has_chroma_db and not has_journal:
+        return True
+
+    cfg = {"USER_DB_BASE_DIR": str(DatabasePaths.get_user_db_base_dir())}
+    generation = reserve_media_generation(user_id, cfg)
+    manager = getattr(adapter, "manager", None)
+    if manager is None or not hasattr(manager, "media_publication_database"):
+        return False
+    replace_media_vectors(
+        manager,
+        media_id,
+        generation,
+        texts=[],
+        embeddings=[],
+        metadatas=[],
+        model="",
+    )
+    return True
+
+
 async def delete_media_vectors(
     current_user: User | None,
     *,
@@ -67,13 +107,30 @@ async def delete_media_vectors(
             if adapter is None:
                 continue
             try:
-                if not getattr(adapter, "_initialized", False):
+                from tldw_Server_API.app.core.RAG.rag_service.vector_stores.chromadb_adapter import (
+                    ChromaDBAdapter,
+                )
+
+                if isinstance(adapter, ChromaDBAdapter):
+                    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+                    from tldw_Server_API.app.core.DB_Management.media_vector_publication import (
+                        journal_path,
+                    )
+
+                    chroma_dir = DatabasePaths.resolve_user_chroma_directory(user_id)
+                    if not (chroma_dir / "chroma.sqlite3").is_file() and not journal_path(chroma_dir).is_file():
+                        continue
+                    if not getattr(adapter, "_initialized", False):
+                        await adapter.initialize()
+                    if _delete_chroma_media_vectors_fenced(adapter, user_id, media_id):
+                        continue
+                elif not getattr(adapter, "_initialized", False):
                     await adapter.initialize()
                 collection_name = f"user_{user_id}_media_embeddings"
                 await adapter.delete_by_filter(collection_name, {"media_id": str(media_id)})
             finally:
                 await adapter.close()
-        except _RAG_CACHE_NONCRITICAL_EXCEPTIONS as exc:
+        except Exception as exc:  # noqa: BLE001 -- post-commit best-effort vector cleanup must not fail media delete/trash with 500
             logger.debug(
                 "Vector cleanup skipped for user {} media {}: {}",
                 user_id,

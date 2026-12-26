@@ -396,6 +396,11 @@ def _build_document_stream_cleanup(
     return cleanup
 
 
+def get_provider_credential_runtime_cls() -> type[ProviderCredentialRuntime]:
+    """Dependency returning ProviderCredentialRuntime for request-scoped credential resolution."""
+    return ProviderCredentialRuntime
+
+
 @router.post(
     "/documents/generate",
     response_model=Union[GenerateDocumentResponse, AsyncGenerationResponse],
@@ -425,6 +430,7 @@ async def generate_document(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     service_cls: type[DocumentGeneratorService] = Depends(get_document_generator_service),
     principal: AuthPrincipal = Depends(get_auth_principal),
+    credential_runtime_cls: type[ProviderCredentialRuntime] = Depends(get_provider_credential_runtime_cls),
 ) -> GenerateDocumentResponse | AsyncGenerationResponse | StreamingResponse:
     """Generate a document from a conversation."""
     credential_runtime: ProviderCredentialRuntime | None = None
@@ -454,7 +460,7 @@ async def generate_document(
         )
         # Usage quotas (§4a), before the job branch and any generation; an own-key provider is let through unmarked.
         await enforce_llm_quota(user_id_int, provider=provider_key)
-        credential_runtime = ProviderCredentialRuntime(
+        credential_runtime = credential_runtime_cls(
             user_id=user_id_int,
             team_ids=team_ids,
             org_ids=org_ids,
