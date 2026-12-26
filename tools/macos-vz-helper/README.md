@@ -14,6 +14,12 @@ The helper is intentionally narrow:
 - owns VM create, exec, status, list, and terminate operations
 - stores per-VM ownership metadata supplied by the Python sandbox control plane
 
+For each new VSock connection the helper acknowledges a `handshake` or
+`reconnect` before accepting `ready`. A replacement connection starts with
+no guest metadata. Replacement fails any outstanding request on the old
+connection. The caller receives the result already delivered if a response
+arrived first. The helper never retries a command automatically.
+
 ## Non-Goals
 
 The first helper slice is not a generic macOS sandbox backend:
