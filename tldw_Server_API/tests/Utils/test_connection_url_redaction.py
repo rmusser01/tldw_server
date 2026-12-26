@@ -357,6 +357,9 @@ MISREAD_PG_URLS = [
     # The rest of the password can look like a socket directory or an abstract socket.
     "postgresql://app:FAKEone@%2FFAKEtwo@127.0.0.1:1/app",
     "postgresql://app:FAKEone@FAKEtwo,@127.0.0.1:1/app",
+    # urlparse ends a URL at "#", libpq does not.
+    "postgresql://app:FAKEone@FAKEtwo#x@127.0.0.1:1/app",
+    "postgresql://app:123/FAKEtwo#x@127.0.0.1:1/app",
 ]
 VALID_PG_DSNS = [
     "postgresql://app:FAKEone@one.example,two.example/app",
@@ -492,6 +495,21 @@ def test_jobs_connect_error_hides_password_without_schema_init(url, monkeypatch)
     assert_traceback_hidden(error, "malformed")
 
 
+@pytest.mark.parametrize("url", MISREAD_PG_URLS)
+def test_jobs_schema_setup_refuses_a_misread_url(url):
+    pytest.importorskip("psycopg")
+    with pytest.raises(RuntimeError) as error:
+        ensure_jobs_tables_pg(url)
+    assert_traceback_hidden(error, "malformed")
+
+
+def test_jobs_url_keeps_a_password_with_a_hash():
+    conninfo = pytest.importorskip("psycopg.conninfo")
+    url = pg_util.normalize_pg_dsn("postgresql://app:FAKE#x@db.example/app?application_name=a#b")
+    info = conninfo.conninfo_to_dict(url)
+    assert (info["password"], info["host"], info["application_name"]) == ("FAKE#x", "db.example", "a#b")
+
+
 def test_jobs_connect_error_still_names_the_cause(monkeypatch):
     psycopg = pytest.importorskip("psycopg")
     monkeypatch.setenv("JOBS_PG_SKIP_SCHEMA_INIT", "1")
@@ -533,6 +551,7 @@ MISREAD_REDIS_URLS = [
     "redis://:1?FAKEone=FAKEtwo@127.0.0.1:1/0",
     "unix://:FAKEone/FAKEtwo@/tmp/missing.sock",
     "unix://:FAKEone@/FAKEtwo@/tmp/missing.sock",
+    "unix://:FAKEone@/FAKEtwo@localhost/tmp/missing.sock",
 ]
 
 

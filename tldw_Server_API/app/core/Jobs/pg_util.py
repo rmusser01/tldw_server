@@ -29,7 +29,7 @@ def normalize_pg_dsn(
     """
     if not dsn or not dsn.strip().lower().startswith("postgres"):
         return dsn
-    p = urlparse(dsn)
+    p = urlparse(dsn.replace("#", "%23"))  # libpq has no fragments
     q = dict(parse_qsl(p.query, keep_blank_values=True))
 
     if "connect_timeout" not in q:

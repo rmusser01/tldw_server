@@ -32,9 +32,11 @@ The Jobs probe in negotiate_pg_dsn also sent the misread part to the DNS resolve
 
 An Opus review found that any percent escape after the misread part defeated the first version of the database name check. The check now works on the raw URL, split the way libpq splits it. The same review led to refusing two more host shapes, accepting ports with spaces or a sign, and accepting unix://localhost/... for Redis.
 
+A second pass found that normalize_pg_dsn split a Jobs URL at "#", which libpq does not do. That hid a misread password from the check, and it also replaced a valid password that contains "#" with a wrong one. Both are fixed.
+
 Accepted limits, where a URL reads the same either way:
 - "user:one@two/three@host" and "user:12/three@host", without a port or a database name, are accepted, because a database can be named "three@host".
-- An unescaped "@" in a socket directory in the host part, a second abstract socket after a comma, and a database named "a@b:c" or "a@b/c" are now refused. They work when percent-encoded or given in the query.
+- An unescaped "@" in a socket directory in the host part, an abstract socket after a comma, and a database named "a@b:c" or "a@b/c" are now refused. They work when percent-encoded or given in the query. Jobs URLs without a host part still fail in schema setup, valid or not; that is the separate Unix-socket task.
 - For Redis, unix://:password@/dir@/redis.sock is refused; the directory works as "dir%40".
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 

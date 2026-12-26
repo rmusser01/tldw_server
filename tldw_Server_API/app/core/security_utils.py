@@ -65,8 +65,8 @@ def check_pg_conninfo(dsn: str) -> None:
     Some URLs read the same either way:
     - Without a port or a database name, "user:one@two/three@host" and "user:12/three@host" are accepted, because
       a database can be named "three@host".
-    - A database name such as "a@b:c" or "a@b/c", an "@" in a socket directory and a second abstract socket are
-      refused unless they are percent-encoded or given in the query.
+    - A database name such as "a@b:c" or "a@b/c", an "@" in a socket directory and an abstract socket after a comma
+      are refused unless they are percent-encoded or given in the query.
     """
     import psycopg
     from psycopg.conninfo import conninfo_to_dict
