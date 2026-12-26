@@ -50,7 +50,11 @@ from tldw_Server_API.app.core.External_Sources.policy import (
     get_default_policy_from_env,
 )
 from tldw_Server_API.app.core.config import settings
-from tldw_Server_API.app.core.exceptions import DailyJobQuotaCheckError, DailyJobQuotaExceeded
+from tldw_Server_API.app.core.exceptions import (
+    ConnectorServiceError,
+    DailyJobQuotaCheckError,
+    DailyJobQuotaExceeded,
+)
 from tldw_Server_API.app.core.http_client import RetryPolicy as _RetryPolicy
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id, ensure_traceparent, get_ps_logger
 from tldw_Server_API.app.core.testing import env_flag_enabled
@@ -984,6 +988,42 @@ async def trigger_source_sync(
     )
 
 
+async def _submit_webhooks(
+    db: Any,
+    provider: str,
+    groups: dict[tuple[int, int], list[tuple[str, str | None]]],
+    ignored_notifications: int = 0,
+) -> JSONResponse:
+    """Acknowledge only verified submissions, so providers can retry a partial batch."""
+    queued_source_ids: list[int] = []
+    queued_jobs = duplicate_notifications = 0
+    admission_error: ConnectorServiceError | None = None
+    for (user_id, source_id), receipts in groups.items():
+        try:
+            accepted, duplicates = await _connectors_service.submit_webhook_receipts(
+                db, provider=provider, user_id=user_id, source_id=source_id, receipts=receipts
+            )
+        except ConnectorServiceError as exc:
+            # A busy source must not block independent subscriptions in the same batch.
+            admission_error = exc
+            continue
+        queued_jobs += accepted
+        duplicate_notifications += duplicates
+        if accepted:
+            queued_source_ids.append(source_id)
+    if admission_error is not None:
+        raise HTTPException(status_code=503, detail="Connector sync admission unavailable") from admission_error
+    status = "queued" if queued_jobs else ("duplicate" if duplicate_notifications else "ignored")
+    return _webhook_response(
+        provider=provider,
+        status=status,
+        queued_jobs=queued_jobs,
+        duplicate_notifications=duplicate_notifications,
+        ignored_notifications=ignored_notifications,
+        source_ids=queued_source_ids,
+    )
+
+
 _WEBHOOK_ROUTE = {
     "path": "/providers/{provider}/webhook",
     "response_model": ConnectorWebhookCallbackResponse,
@@ -1005,13 +1045,12 @@ async def provider_webhook_callback(
     validation_token: str | None = Query(None, alias="validationToken"),
     # pattern 1: the connectors service commits its own writes; no transaction across provider calls or create_import_job
     db=Depends(get_login_db_connection),
-) -> ConnectorWebhookCallbackResponse | PlainTextResponse:
+) -> JSONResponse | PlainTextResponse:
     provider = _ensure_connector_provider_enabled(provider)
     if validation_token is not None:
         return PlainTextResponse(validation_token)
 
     if provider == "drive":
-        request_id = ensure_request_id(request)
         channel_id, receipt_key, payload_hash = _drive_webhook_receipt_key(request)
         if not channel_id or not receipt_key:
             return _webhook_response(provider=provider, status="ignored", ignored_notifications=1)
@@ -1033,33 +1072,8 @@ async def provider_webhook_callback(
             )
             return _webhook_response(provider=provider, status="ignored", ignored_notifications=1)
 
-        source_id = int(source.get("id"))
-        is_new = await _connectors_service.record_webhook_receipt(
-            db,
-            provider=provider,
-            receipt_key=receipt_key,
-            source_id=source_id,
-            payload_hash=payload_hash,
-        )
-        if not is_new:
-            return _webhook_response(
-                provider=provider,
-                status="duplicate",
-                duplicate_notifications=1,
-            )
-
-        await _connectors_service.create_import_job(
-            int(source.get("user_id")),
-            source_id,
-            request_id=request_id,
-            job_type="incremental_sync",
-        )
-        return _webhook_response(
-            provider=provider,
-            status="queued",
-            queued_jobs=1,
-            source_ids=[source_id],
-        )
+        source_key = (int(source["user_id"]), int(source["id"]))
+        return await _submit_webhooks(db, provider, {source_key: [(receipt_key, payload_hash)]})
 
     if provider != "onedrive":
         raise HTTPException(status_code=404, detail="Webhook callback not supported for this provider")
@@ -1072,13 +1086,9 @@ async def provider_webhook_callback(
     if not isinstance(notifications, list):
         notifications = []
 
-    request_id = ensure_request_id(request)
-    queued_source_ids: list[int] = []
-    queued_jobs = 0
-    duplicate_notifications = 0
+    groups: dict[tuple[int, int], list[tuple[str, str | None]]] = {}
     ignored_notifications = 0
-    seen_source_ids: set[int] = set()
-
+    subscriptions: dict[str, dict[str, Any] | None] = {}
     for notification in notifications:
         if not isinstance(notification, dict):
             ignored_notifications += 1
@@ -1088,11 +1098,11 @@ async def provider_webhook_callback(
         if not receipt_key or not subscription_id:
             ignored_notifications += 1
             continue
-        source = await _connectors_service.get_source_by_webhook_subscription(
-            db,
-            provider=provider,
-            subscription_id=subscription_id,
-        )
+        if subscription_id not in subscriptions:
+            subscriptions[subscription_id] = await _connectors_service.get_source_by_webhook_subscription(
+                db, provider=provider, subscription_id=subscription_id
+            )
+        source = subscriptions[subscription_id]
         if not source:
             ignored_notifications += 1
             continue
@@ -1106,38 +1116,10 @@ async def provider_webhook_callback(
             )
             ignored_notifications += 1
             continue
-        source_id = int(source.get("id"))
-        is_new = await _connectors_service.record_webhook_receipt(
-            db,
-            provider=provider,
-            receipt_key=receipt_key,
-            source_id=source_id,
-            payload_hash=payload_hash,
-        )
-        if not is_new:
-            duplicate_notifications += 1
-            continue
-        if source_id in seen_source_ids:
-            continue
-        seen_source_ids.add(source_id)
-        await _connectors_service.create_import_job(
-            int(source.get("user_id")),
-            source_id,
-            request_id=request_id,
-            job_type="incremental_sync",
-        )
-        queued_source_ids.append(source_id)
-        queued_jobs += 1
+        source_key = (int(source["user_id"]), int(source["id"]))
+        groups.setdefault(source_key, []).append((receipt_key, payload_hash))
 
-    status = "queued" if queued_jobs else ("duplicate" if duplicate_notifications else "ignored")
-    return _webhook_response(
-        provider=provider,
-        status=status,
-        queued_jobs=queued_jobs,
-        duplicate_notifications=duplicate_notifications,
-        ignored_notifications=ignored_notifications,
-        source_ids=queued_source_ids,
-    )
+    return await _submit_webhooks(db, provider, groups, ignored_notifications)
 
 
 @router.get("/jobs/{job_id}")

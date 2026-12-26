@@ -6,6 +6,7 @@ import json
 import os
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from uuid import uuid4
 
 from loguru import logger
 
@@ -13,9 +14,12 @@ from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.repos.datetime_utils import _strip_tzinfo
 from tldw_Server_API.app.core.config_sections.auth import load_auth_config
 from tldw_Server_API.app.core.DB_Management.Connectors_DB import (
+    acknowledge_webhook_delivery,
     ensure_connectors_tables,
     execute_binding_upsert,
     fetch_owner_source_health,
+    reserve_webhook_receipts,
+    retry_superseded_delivery,
 )
 from tldw_Server_API.app.core.exceptions import ConnectorServiceError, TransactionPassthroughError
 from tldw_Server_API.app.core.External_Sources.gmail import GmailConnector
@@ -959,6 +963,92 @@ async def get_source_by_webhook_subscription(
     return data
 
 
+def _job_key(source_id: int, job_type: str, request_id: str) -> str:
+    return f"connectors-source:{source_id}:job:{job_type}:request:{request_id}"
+
+
+def _webhook_job(user_id: int, source_id: int, delivery_key: str) -> dict[str, Any] | None:
+    """Recover only this receipt's incremental sync, including after a lost Jobs reply."""
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+
+    try:
+        row = JobManager().get_job_or_archived_by_idempotency_key(
+            domain="connectors",
+            queue="default",
+            job_type="incremental_sync",
+            owner_user_id=str(user_id),
+            idempotency_key=_job_key(source_id, "incremental_sync", delivery_key),
+        )
+    except ConnectorServiceError:
+        raise
+    except Exception as exc:
+        logger.warning(f"Connectors: failed to query webhook job for source {source_id}: {exc}")
+        raise ConnectorServiceError("Failed to query webhook job") from exc
+    if not row:
+        return None
+    payload = row.get("payload") or {}
+    if payload.get("source_id") != source_id or payload.get("user_id") != user_id:
+        raise ConnectorServiceError("Webhook job identity changed")
+    return row
+
+
+async def _confirm_webhook_job(db: Any, user_id: int, source_id: int, key: str, *, replay: bool) -> str:
+    """Confirm admission through both Jobs and the connector source reservation."""
+    job = await asyncio.to_thread(_webhook_job, user_id, source_id, key) if replay else None
+    admitted = None
+    # A retry may see an active job before the original caller has secured
+    # the source. Complete that reservation with the same Jobs key.
+    if job is None or job.get("status") in {"queued", "processing"}:
+        admitted = await create_import_job(user_id, source_id, request_id=key, job_type="incremental_sync")
+        job = await asyncio.to_thread(_webhook_job, user_id, source_id, key)
+    if job is None:
+        raise ConnectorServiceError("Webhook job admission not confirmed")
+    if job.get("status") == "cancelled" and job.get("cancellation_reason") == "superseded_by_active_source_job":
+        # This Jobs key now names a terminal admission loser. A new attempt
+        # needs its own persisted key, even if the callback is interrupted.
+        await retry_superseded_delivery(
+            db,
+            source_id=source_id,
+            delivery_key=key,
+            retry_key=f"webhook:{user_id}:{uuid4().hex}",
+            postgres=_is_postgres_connection(db),
+        )
+        raise ConnectorServiceError("Webhook job lost source reservation")
+    if admitted is not None and str(admitted["id"]) != str(job["id"]):
+        raise ConnectorServiceError("Webhook source is busy")
+    return str(job["id"])
+
+
+async def submit_webhook_receipts(
+    db: Any, *, provider: str, user_id: int, source_id: int, receipts: list[tuple[str, str | None]]
+) -> tuple[int, int]:
+    """Return durable acceptances and duplicates for one authenticated source."""
+    await _ensure_tables(db)
+    postgres = _is_postgres_connection(db)
+    prefix = f"webhook:{user_id}:"
+    batch_key = prefix + uuid4().hex
+    pending = await reserve_webhook_receipts(
+        db,
+        provider=provider,
+        source_id=source_id,
+        receipts=dict(receipts),
+        delivery_key=batch_key,
+        postgres=postgres,
+    )
+    duplicates = len(receipts)
+    accepted = 0
+    for key, count in pending.items():
+        if not key.startswith(prefix):
+            continue
+        job_id = await _confirm_webhook_job(db, user_id, source_id, key, replay=key != batch_key)
+        if await acknowledge_webhook_delivery(
+            db, source_id=source_id, delivery_key=key, job_id=job_id, postgres=postgres
+        ):
+            accepted += 1
+            duplicates -= count
+    return accepted, duplicates
+
+
 async def record_webhook_receipt(
     db,
     *,
@@ -967,6 +1057,7 @@ async def record_webhook_receipt(
     source_id: int | None = None,
     payload_hash: str | None = None,
 ) -> bool:
+    """Store a completed legacy receipt. New callbacks use submit_webhook_receipts."""
     await _ensure_tables(db)
     is_pg = _is_postgres_connection(db)
     if is_pg:
@@ -1019,7 +1110,7 @@ async def prune_webhook_receipts(
         rows = await db.fetch(
             """
             DELETE FROM external_webhook_receipts
-            WHERE received_at < $1
+            WHERE (delivery_key IS NULL OR submitted_job_id IS NOT NULL) AND received_at < $1
             RETURNING id
             """,
             cutoff,
@@ -1029,7 +1120,7 @@ async def prune_webhook_receipts(
     cur = await db.execute(
         """
         DELETE FROM external_webhook_receipts
-        WHERE (
+        WHERE (delivery_key IS NULL OR submitted_job_id IS NOT NULL) AND (
             datetime(substr(received_at, 1, 19) || ltrim(substr(received_at, 20), '.0123456789')),
             CASE WHEN substr(received_at, 20, 1) = '.' THEN CAST(substr(received_at, 20) AS REAL) ELSE 0 END
         ) < (?, ?)
@@ -2334,11 +2425,7 @@ async def create_import_job(
         }
         if request_id:
             payload["request_id"] = request_id
-        idempotency_key = (
-            f"connectors-source:{source_id}:job:{job_type}:request:{request_id}"
-            if request_id
-            else None
-        )
+        idempotency_key = _job_key(source_id, job_type, request_id) if request_id else None
         job = await asyncio.to_thread(
             jm.create_job,
             submits_per_day_quota=max_jobs_per_day,
