@@ -9,6 +9,7 @@ from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDat
 from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
 from tldw_Server_API.app.core.Personalization.companion_derivations import refresh_companion_knowledge_cards
 from tldw_Server_API.app.core.Personalization.companion_user_ids import (
+    open_companion_database,
     resolve_existing_companion_storage_user_id,
 )
 
@@ -43,8 +44,7 @@ def _resolve_personalization_db(
     """Return the provided personalization DB or open the default DB for the user."""
     if personalization_db is not None:
         return personalization_db
-    storage_user_id = resolve_existing_companion_storage_user_id(user_id)
-    return PersonalizationDB.for_user(storage_user_id)
+    return open_companion_database(user_id)
 
 
 def _resolve_collections_db(

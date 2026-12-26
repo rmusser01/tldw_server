@@ -10,19 +10,25 @@ from fastapi import Depends, Request
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.Personalization_DB import (
     PersonalizationDB,
     UsageEvent,
 )
 from tldw_Server_API.app.core.Personalization.companion_user_ids import (
+    open_companion_database,
     resolve_existing_companion_storage_user_id,
 )
 
 
 def get_personalization_db_for_user(user: User = Depends(get_request_user)) -> PersonalizationDB:
     """Return a PersonalizationDB instance bound to the current user's DB path."""
-    uid = resolve_existing_companion_storage_user_id(user.id)
-    return PersonalizationDB.for_user(uid)
+    return open_companion_database(user.id)
+
+
+def get_companion_collections_db_for_user(user: User = Depends(get_request_user)) -> CollectionsDatabase:
+    """Return a CollectionsDatabase resolved through companion storage user ID rules."""
+    return CollectionsDatabase.for_user(user_id=resolve_existing_companion_storage_user_id(user.id))
 
 
 @dataclass

@@ -33,9 +33,25 @@ from tldw_Server_API.app.core.DB_Management.sql_utils import STRIP_CHARS, split_
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import configure_sqlite_connection
 from tldw_Server_API.app.core.exceptions import InvalidStoragePathError
 
-_SCHEMA_REVISION = 1
+_SCHEMA_REVISION = 2
+
+_OWNER_TABLES = (
+    "usage_events",
+    "semantic_memories",
+    "episodic_memories",
+    "topic_profiles",
+    "companion_activity_events",
+    "companion_knowledge_cards",
+    "companion_goals",
+)
 
 _SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS personalization_legacy_imports (
+    user_id TEXT NOT NULL,
+    storage_id TEXT NOT NULL,
+    PRIMARY KEY (user_id, storage_id)
+);
+
 CREATE TABLE IF NOT EXISTS profiles (
     user_id TEXT PRIMARY KEY,
     enabled INTEGER NOT NULL DEFAULT 0,
@@ -477,7 +493,7 @@ class PersonalizationDB:
         self._ensure_schema()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, timeout=10, isolation_level=None)
+        conn = sqlite3.connect(self.db_path, timeout=10, isolation_level=None, uri=True)
         conn.row_factory = sqlite3.Row
         try:
             configure_sqlite_connection(conn)
@@ -510,6 +526,11 @@ class PersonalizationDB:
                 for statement in split_sql_statements(_SCHEMA_SQL):
                     conn.execute(statement)
                 self._migrate_schema(conn)
+                # Preserve a pre-upgrade purge even after opt-in clears profiles.purged_at.
+                conn.execute(
+                    "INSERT INTO personalization_legacy_imports (user_id, storage_id) "
+                    "SELECT user_id, '*' FROM profiles WHERE purged_at IS NOT NULL ON CONFLICT DO NOTHING"
+                )
                 conn.execute("CREATE TABLE IF NOT EXISTS personalization_schema_migrations (revision INTEGER PRIMARY KEY)")
                 conn.execute("INSERT INTO personalization_schema_migrations (revision) VALUES (?)", (_SCHEMA_REVISION,))
                 conn.commit()
@@ -652,6 +673,65 @@ class PersonalizationDB:
         for table, column, col_def in migrations:
             if column not in existing[table]:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_def}")
+
+    def recover_legacy_owner(self, user_id: str, storage_id: str) -> None:
+        """Import one owner's historical rows once, retaining current preferences and deletions."""
+        # A migrated owner can be read without taking SQLite's writer lock.
+        with closing(self._connect()) as conn:
+            if conn.execute(
+                "SELECT 1 FROM personalization_legacy_imports WHERE user_id = ? AND storage_id IN (?, '*')",
+                (user_id, storage_id),
+            ).fetchone():
+                return
+        source = DatabasePaths.resolve_user_base_directory(storage_id) / DatabasePaths.PERSONALIZATION_DB_NAME
+        source = require_trusted_database_parent_exists(source, label="legacy personalization database")
+        with self.transaction(immediate=True) as conn:
+            claimed = conn.execute(
+                "INSERT INTO personalization_legacy_imports (user_id, storage_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
+                (user_id, storage_id),
+            )
+            if not claimed.rowcount:
+                return
+            # Keep this receipt across purges and re-enablement. Otherwise a later
+            # open would resurrect deleted rows from the read-only source.
+            profile = conn.execute("SELECT purged_at FROM profiles WHERE user_id = ?", (user_id,)).fetchone()
+            # A concurrent purge can commit after the read-only check above.
+            if (profile and profile["purged_at"]) or conn.execute(
+                "SELECT 1 FROM personalization_legacy_imports WHERE user_id = ? AND storage_id = '*'",
+                (user_id,),
+            ).fetchone():
+                return
+            conn.execute("ATTACH DATABASE ? AS historical", (source.as_uri() + "?mode=ro",))
+            if not conn.execute("SELECT 1 FROM historical.profiles WHERE user_id = ?", (user_id,)).fetchone():
+                return
+            # Carry the owner's receipts forward too. A legacy store may
+            # already have absorbed another file before this store existed.
+            for table in ("profiles", "personalization_legacy_imports", *_OWNER_TABLES):
+                # Old files may lack entire tables or newer columns, and column
+                # order differs between fresh schemas and ALTER TABLE upgrades.
+                old = {row["name"] for row in conn.execute(f"PRAGMA historical.table_info({table})")}
+                if not old:
+                    continue
+                columns = ", ".join(
+                    name
+                    for row in conn.execute(f"PRAGMA main.table_info({table})")
+                    if (name := row["name"]) in old and name.isidentifier()
+                )
+                # Identifiers come from the fixed table list and local schema.
+                statement = (
+                    "INSERT INTO main.{table} ({columns}) SELECT {columns} FROM historical.{table} "
+                    "WHERE user_id = ? ON CONFLICT DO NOTHING"
+                )
+                conn.execute(statement.format(table=table, columns=columns), (user_id,))
+
+            # A read-only source may predate import receipts. Preserve the purge
+            # of the winning profile before a later opt-in clears purged_at.
+            conn.execute(
+                "INSERT INTO personalization_legacy_imports (user_id, storage_id) "
+                "SELECT user_id, '*' FROM profiles WHERE user_id = ? AND purged_at IS NOT NULL "
+                "ON CONFLICT DO NOTHING",
+                (user_id,),
+            )
 
     # Profiles
     def list_profile_user_ids(self) -> list[str]:
@@ -1729,19 +1809,17 @@ class PersonalizationDB:
     def purge_user(self, user_id: str) -> dict[str, int]:
         with self.transaction(immediate=True) as conn:
             counts: dict[str, int] = {}
-            for table in (
-                "usage_events",
-                "semantic_memories",
-                "episodic_memories",
-                "topic_profiles",
-                "companion_activity_events",
-                "companion_knowledge_cards",
-                "companion_goals",
-            ):
+            for table in _OWNER_TABLES:
                 delete_table_sql_template = "DELETE FROM {table} WHERE user_id = ?"
                 delete_table_sql = delete_table_sql_template.format_map(locals())  # nosec B608
                 cur = conn.execute(delete_table_sql, (str(user_id),))
                 counts[table] = cur.rowcount or 0
+            # Storage IDs are decimal. Reserve '*' for all historical stores,
+            # including ones that were unavailable when the owner purged.
+            conn.execute(
+                "INSERT INTO personalization_legacy_imports (user_id, storage_id) VALUES (?, '*') ON CONFLICT DO NOTHING",
+                (str(user_id),),
+            )
             # Reset profile to disabled and stamp purged_at
             now = _utcnow_iso()
             conn.execute(

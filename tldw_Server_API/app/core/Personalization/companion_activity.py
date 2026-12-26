@@ -16,7 +16,7 @@ from loguru import logger
 from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
 from tldw_Server_API.app.core.feature_flags import is_personalization_enabled
 from tldw_Server_API.app.core.Personalization.companion_user_ids import (
-    resolve_existing_companion_storage_user_id,
+    open_companion_database,
 )
 
 _COMPANION_ACTIVITY_LOG_REF_KEY_ENV = "COMPANION_ACTIVITY_LOG_REF_KEY"
@@ -53,8 +53,7 @@ def _open_db_for_user(user_id: str | int) -> tuple[PersonalizationDB, str]:
     normalized_user_id = str(user_id or "").strip()
     if not normalized_user_id:
         raise ValueError("user_id is required")
-    storage_user_id = resolve_existing_companion_storage_user_id(normalized_user_id)
-    return PersonalizationDB.for_user(storage_user_id), normalized_user_id
+    return open_companion_database(normalized_user_id), normalized_user_id
 
 
 def _profile_opted_in(db: PersonalizationDB, user_id: str) -> bool:
