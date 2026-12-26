@@ -408,7 +408,7 @@ describe("ResearchWorkspace desktop layout guardrails", () => {
     )
   })
 
-  it("keeps the shared WebUI and extension route wrappers height-bounded", () => {
+  it("keeps the shared WebUI and extension route wrappers height-bounded and full-width", () => {
     const sharedRoute = readFileSync(
       resolve(testDirname, "../../../../routes/option-research-workspace.tsx"),
       "utf8"
@@ -425,10 +425,10 @@ describe("ResearchWorkspace desktop layout guardrails", () => {
       getResearchWorkspaceGateWrapperClassName(extensionRoute)
 
     expect(sharedWrapperClassName?.split(/\s+/)).toEqual(
-      expect.arrayContaining(["h-full", "min-h-0", "flex-1", "overflow-hidden"])
+      expect.arrayContaining(["h-full", "min-h-0", "w-full", "flex-1", "flex-col", "overflow-hidden"])
     )
     expect(extensionWrapperClassName?.split(/\s+/)).toEqual(
-      expect.arrayContaining(["h-full", "min-h-0", "flex-1", "overflow-hidden"])
+      expect.arrayContaining(["h-full", "min-h-0", "w-full", "flex-1", "flex-col", "overflow-hidden"])
     )
   })
 })
