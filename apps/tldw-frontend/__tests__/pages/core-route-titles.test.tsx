@@ -16,7 +16,7 @@ import Home from "@web/pages/index"
 import Setup from "@web/pages/setup"
 import Media from "@web/pages/media"
 import MediaTrash from "@web/pages/media-trash"
-import MediaMultiRedirect from "@web/pages/media-multi"
+import MediaCompareRedirect from "@web/pages/media-multi"
 import Knowledge from "@web/pages/knowledge"
 import Flashcards from "@web/pages/flashcards"
 import ServerSettings from "@web/pages/settings/tldw"
@@ -32,8 +32,8 @@ afterEach(() => {
 })
 
 describe("core route title ownership", () => {
-  it("sends the legacy multi-item route to the compare view", () => {
-    const { getByRole } = render(<MediaMultiRedirect />)
+  it("redirects the legacy comparison route to the Media comparison view", () => {
+    const { getByRole } = render(<MediaCompareRedirect />)
     expect(getByRole("main").getAttribute("data-redirect-to")).toBe("/media?view=compare")
   })
 
@@ -42,7 +42,7 @@ describe("core route title ownership", () => {
     [Setup, "Setup | tldw"],
     [Media, "Media | tldw"],
     [MediaTrash, "Trash | tldw"],
-    [MediaMultiRedirect, "Media | tldw"],
+    [MediaCompareRedirect, "Compare & Batch Review | tldw"],
     [Knowledge, "Knowledge | tldw"],
     [Flashcards, "Flashcards | tldw"],
     [ServerSettings, "Server Settings | tldw"],
