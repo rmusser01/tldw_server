@@ -7,6 +7,7 @@ import axe from "axe-core"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import NotesManagerPage from "../NotesManagerPage"
 
+import { openFilterSortPanel } from "./notes-filter-sort-helpers"
 const {
   mockBgRequest,
   mockMessageSuccess,
@@ -332,6 +333,8 @@ describe("NotesManagerPage stage 22 accessibility regression", () => {
 
   it("has no core aria/name violations in the keyword picker modal state", async () => {
     renderPage()
+
+    await openFilterSortPanel()
 
     fireEvent.click(screen.getByRole("button", { name: "Browse tags" }))
     const modalBody = await screen.findByTestId("notes-keyword-picker-modal")

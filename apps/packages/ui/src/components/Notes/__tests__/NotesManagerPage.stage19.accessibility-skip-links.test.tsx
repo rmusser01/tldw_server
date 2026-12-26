@@ -4,6 +4,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import NotesManagerPage from "../NotesManagerPage"
 
+import { openFilterSortPanel } from "./notes-filter-sort-helpers"
 const notesConnectionConfig = {
   serverUrl: "https://notes.example.test",
   authMode: "multi-user" as const,
@@ -193,6 +194,12 @@ describe("NotesManagerPage stage 19 accessibility skip links and labels", () => 
     expect(screen.getByRole("heading", { level, name })).toBeInTheDocument()
   })
 
+  it("renders the note title as a borderless heading field (RN-VIS-01)", () => {
+    renderPage()
+
+    expect(screen.getByLabelText("Note title")).toHaveClass("ant-input-borderless")
+  })
+
   it("renders skip links and focuses list/editor regions when activated", async () => {
     renderPage()
 
@@ -229,7 +236,7 @@ describe("NotesManagerPage stage 19 accessibility skip links and labels", () => 
     expect(splitTextarea.tagName).toBe("TEXTAREA")
   })
 
-  it("labels the primary note fields and sidebar search controls", () => {
+  it("labels the primary note fields and sidebar search controls", async () => {
     renderPage()
 
     expect(screen.getByLabelText("Note title")).toHaveAttribute("placeholder", "Title")
@@ -238,6 +245,7 @@ describe("NotesManagerPage stage 19 accessibility skip links and labels", () => 
       "placeholder",
       "Search notes... (use quotes for exact match)"
     )
+    await openFilterSortPanel()
     expect(screen.getByRole("combobox", { name: "Filter by tag" })).toBeInTheDocument()
   })
 

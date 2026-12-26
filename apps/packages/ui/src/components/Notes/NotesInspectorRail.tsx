@@ -3,7 +3,7 @@ import { Button, Typography } from 'antd'
 import { PanelRightClose } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-export type NotesInspectorTab = 'all' | 'outline' | 'links' | 'tasks' | 'sources' | 'files'
+export type NotesInspectorTab = 'all' | 'outline' | 'links' | 'tasks' | 'sources' | 'files' | 'ask'
 
 export interface NotesInspectorRailProps {
   open: boolean
@@ -15,11 +15,13 @@ export interface NotesInspectorRailProps {
   hasTasks: boolean
   hasSources: boolean
   hasFiles: boolean
+  hasAsk?: boolean
   outlineContent?: React.ReactNode
   linksContent?: React.ReactNode
   tasksContent?: React.ReactNode
   sourcesContent?: React.ReactNode
   filesContent?: React.ReactNode
+  askContent?: React.ReactNode
 }
 
 export const NotesInspectorRail: React.FC<NotesInspectorRailProps> = ({
@@ -32,11 +34,13 @@ export const NotesInspectorRail: React.FC<NotesInspectorRailProps> = ({
   hasTasks,
   hasSources,
   hasFiles,
+  hasAsk = false,
   outlineContent,
   linksContent,
   tasksContent,
   sourcesContent,
   filesContent,
+  askContent,
 }) => {
   const { t } = useTranslation(['option'])
 
@@ -49,6 +53,7 @@ export const NotesInspectorRail: React.FC<NotesInspectorRailProps> = ({
     { id: 'tasks', label: t('option:notesSearch.inspectorTabTasks', { defaultValue: 'Tasks' }), visible: hasTasks },
     { id: 'sources', label: t('option:notesSearch.inspectorTabSources', { defaultValue: 'Sources' }), visible: hasSources },
     { id: 'files', label: t('option:notesSearch.inspectorTabFiles', { defaultValue: 'Files' }), visible: hasFiles },
+    { id: 'ask', label: t('option:notesSearch.inspectorTabAsk', { defaultValue: 'Ask' }), visible: hasAsk },
   ]
   const tabs = allTabs.filter((tab) => tab.visible)
   const effectiveTab: NotesInspectorTab = tabs.some((tab) => tab.id === activeTab)
@@ -61,7 +66,9 @@ export const NotesInspectorRail: React.FC<NotesInspectorRailProps> = ({
   return (
     <aside
       aria-label={t('option:notesSearch.inspectorAria', { defaultValue: 'Note inspector' })}
-      className="flex min-h-0 max-h-[min(14rem,35%)] shrink-0 flex-col gap-3 overflow-auto overscroll-contain border-t border-border pt-3 xl:max-h-none xl:w-80 xl:border-l xl:border-t-0 xl:pl-4 xl:pt-0"
+      // Below xl the rail is capped under the editor. Ask gets a larger cap, still
+      // bounded, so the rail scrolls its answer and the editor keeps some height.
+      className={`flex min-h-0 ${effectiveTab === 'ask' ? 'max-h-[60%]' : 'max-h-[min(14rem,35%)]'} shrink-0 flex-col gap-3 overflow-auto overscroll-contain border-t border-border pt-3 xl:max-h-none xl:w-80 xl:border-l xl:border-t-0 xl:pl-4 xl:pt-0`}
       data-testid="notes-inspector-rail"
     >
       <div className="flex items-center justify-between gap-2">
@@ -111,6 +118,9 @@ export const NotesInspectorRail: React.FC<NotesInspectorRailProps> = ({
         {hasTasks && showSection('tasks') && tasksContent}
         {hasFiles && showSection('files') && filesContent}
         {hasSources && showSection('sources') && sourcesContent}
+        {/* Ask is a conversation, not a summary: only its own tab shows it. It stays
+            mounted under the other tabs, so their use keeps the question and answer. */}
+        {hasAsk && <div hidden={effectiveTab !== 'ask'}>{askContent}</div>}
       </div>
     </aside>
   )

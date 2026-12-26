@@ -948,6 +948,8 @@ export async function listFlashcards(params: {
   suspended_reason?: "manual" | "leech" | null
   include_deleted?: boolean
   only_deleted?: boolean
+  source_ref_type?: "media" | "message" | "note" | "manual"
+  source_ref_id?: string
   q?: string | null
   workspace_id?: string | null
   include_workspace_items?: boolean | null
@@ -963,6 +965,8 @@ export async function listFlashcards(params: {
     suspended_reason: params.suspended_reason,
     ...(params.include_deleted ? { include_deleted: true } : {}),
     ...(params.only_deleted ? { only_deleted: true } : {}),
+    source_ref_type: params.source_ref_type,
+    source_ref_id: params.source_ref_id,
     q: params.q,
     workspace_id: params.workspace_id,
     include_workspace_items: params.include_workspace_items ?? false,

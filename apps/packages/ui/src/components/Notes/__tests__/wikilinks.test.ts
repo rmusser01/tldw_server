@@ -127,6 +127,20 @@ describe("notes wikilink utilities", () => {
     expect(rendered).toBe(`See [&#91;&#91;Target Note&#93;&#93;](#note:${TARGET_ID}).`)
   })
 
+  // RN-TSK-01: Preview task toggles map rendered lines back to editor lines.
+  it("keeps an id link's label on one line when the note title has line breaks", () => {
+    const resolutions = parseWikilinkResolutions({
+      titles: [],
+      ids: [{ id: TARGET_ID, note_id: TARGET_ID, note_title: "Target\r\nNote" }]
+    })
+
+    const rendered = renderContentWithResolvedWikilinks(`See [[id:${TARGET_ID}]].\n- [ ] t`, new Map(), {
+      resolutions
+    })
+
+    expect(rendered).toBe(`See [&#91;&#91;Target Note&#93;&#93;](#note:${TARGET_ID}).\n- [ ] t`)
+  })
+
   it("links an id before the server answers, and leaves a confirmed-missing id plain", () => {
     const content = `See [[id:${OTHER_ID}]].`
 
@@ -183,6 +197,12 @@ describe("notes wikilink utilities", () => {
     const inserted = insertWikilinkAtCursor(content, query!, "Alpha Note")
     expect(inserted.content).toBe("Research [[Alpha Note]]")
     expect(inserted.cursor).toBe(23)
+  })
+
+  it("treats a [[ as active only once the caret is past it", () => {
+    expect(getActiveWikilinkQuery("/[[Note]]", 1)).toBeNull()
+    expect(getActiveWikilinkQuery("[[Note]]", 0)).toBeNull()
+    expect(getActiveWikilinkQuery("[[", 2)).toEqual({ start: 0, end: 2, query: "" })
   })
 
   it("inserts an id link when the picked title is ambiguous", () => {

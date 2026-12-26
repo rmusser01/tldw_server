@@ -2587,6 +2587,36 @@ def test_openapi_flashcard_response_includes_source_fields():
     assert "message_id" in properties
 
 
+def test_list_flashcards_filters_by_source_ref(client_with_flashcards_db: TestClient):
+    client = client_with_flashcards_db
+    for front, ref_type, ref_id in (
+        ("From note", "note", "n-1"),
+        ("Other note", "note", "n-2"),
+        ("Manual", None, None),
+    ):
+        body = {"front": front, "back": "A"}
+        if ref_type:
+            body.update(source_ref_type=ref_type, source_ref_id=ref_id)
+        assert client.post("/api/v1/flashcards", json=body, headers=AUTH_HEADERS).status_code == 200
+
+    resp = client.get(
+        "/api/v1/flashcards",
+        params={"source_ref_type": "note", "source_ref_id": "n-1"},
+        headers=AUTH_HEADERS,
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert [c["source_ref_id"] for c in body["items"]] == ["n-1"]
+    assert body["total"] == 1
+
+
+def test_list_flashcards_rejects_unknown_source_ref_type(client_with_flashcards_db: TestClient):
+    resp = client_with_flashcards_db.get(
+        "/api/v1/flashcards", params={"source_ref_type": "video"}, headers=AUTH_HEADERS
+    )
+    assert resp.status_code == 422
+
+
 def test_create_flashcard_normalizes_model_fields(client_with_flashcards_db: TestClient):
     r = client_with_flashcards_db.post("/api/v1/flashcards/decks", json={"name": "NormalizeDeck"}, headers=AUTH_HEADERS)
     deck_id = r.json()["id"]

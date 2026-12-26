@@ -3,6 +3,7 @@ import { render, screen, within } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import NotesSidebar from "../NotesSidebar"
 import { buildNotesSidebarProps } from "./notes-sidebar-test-props"
+import { openFilterSortPanel } from "./notes-filter-sort-helpers"
 import { openNotesViewSelect } from "./notes-view-select-test-utils"
 
 vi.mock("react-i18next", () => ({
@@ -81,17 +82,9 @@ describe("NotesSidebar toggle and help-button accessibility", () => {
     ])
   })
 
-  // XP-15 (#3124): the hint rendered at 14px in the body colour.
-  it("renders the paging hint as small muted text, not antd Typography", () => {
-    render(<NotesSidebar {...baseProps} showLargeListPaginationHint />)
-
-    const hint = screen.getByTestId("notes-large-list-pagination-hint")
-    expect(hint).toHaveClass("text-[11px]", "text-text-muted")
-    expect(hint.className).not.toMatch(/ant-typography/)
-  })
-
-  it("gives section help icons a 24px target and a focus ring", () => {
+  it("gives section help icons a 24px target and a focus ring", async () => {
     render(<NotesSidebar {...baseProps} />)
+    await openFilterSortPanel()
 
     const help = screen.getByRole("button", { name: "Saved filters help" })
     expect(help).toHaveClass("min-h-6", "min-w-6")
@@ -99,17 +92,26 @@ describe("NotesSidebar toggle and help-button accessibility", () => {
   })
 
   // AX-14 (#3123): screen-reader users move through the sidebar by heading.
-  it("names its collapsible sections with headings that hold their toggles", () => {
-    render(<NotesSidebar {...baseProps} />)
-
-    const views = screen.getByRole("heading", { level: 2, name: "Views" })
-    expect(within(views).getByRole("button", { name: "Views" })).toHaveAttribute(
-      "aria-expanded",
-      "true"
+  it("names its collapsible sections with headings that hold their toggles", async () => {
+    render(
+      <NotesSidebar
+        {...baseProps}
+        recentNotes={[{ id: "n1", title: "Alpha note" }]}
+      />
     )
-    // Saved filters sit inside Views, named for what they hold (R2-ORG-02).
-    expect(screen.getByRole("heading", { level: 3, name: "Saved filters" })).toBeInTheDocument()
-    expect(screen.getByRole("heading", { level: 2, name: "Filters" })).toBeInTheDocument()
+    await openFilterSortPanel()
+
+    // The Views and Filters headings are gone: views sit on one row and the filters live in the panel (RN-NAV-01).
+    const saved = screen.getByRole("heading", { level: 2, name: "Saved filters" })
+    expect(within(saved).getByRole("button", { name: "Saved filters" })).toHaveAttribute(
+      "aria-expanded",
+      "false"
+    )
+    const recent = screen.getByRole("heading", { level: 2, name: "Recent notes" })
+    expect(within(recent).getByRole("button", { name: "Recent notes" })).toHaveAttribute(
+      "aria-expanded",
+      "false"
+    )
   })
 
   it("puts the timeline's date groups under a Results heading", () => {

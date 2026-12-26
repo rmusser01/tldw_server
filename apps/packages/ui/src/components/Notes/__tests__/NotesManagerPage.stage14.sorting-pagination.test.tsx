@@ -4,6 +4,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import NotesManagerPage from "../NotesManagerPage"
 
+import { openFilterSortPanel } from "./notes-filter-sort-helpers"
 const notesConnectionConfig = {
   serverUrl: "https://notes.example.test",
   authMode: "multi-user" as const,
@@ -285,6 +286,8 @@ describe("NotesManagerPage stage 14 sorting and pagination", () => {
 
     // Helper to change an Ant Design Select value by option label
     const selectOption = async (testId: string, optionLabel: string) => {
+      // The sort select lives in the closed Filter & sort panel.
+      await openFilterSortPanel()
       const container = screen.getByTestId(testId)
       // Open the dropdown by clicking the content area
       const content = container.querySelector('.ant-select-content') || container

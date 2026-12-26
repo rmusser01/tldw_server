@@ -136,11 +136,7 @@ vi.mock("@/services/tldw/TldwAuth", () => ({
 }))
 
 vi.mock("@/components/Notes/NotesListPanel", () => ({
-  default: ({ onExportAllMd }: any) => (
-    <button data-testid="trigger-export-md" onClick={() => onExportAllMd()}>
-      Export MD
-    </button>
-  )
+  default: () => null
 }))
 
 const renderPage = () => {
@@ -216,8 +212,12 @@ describe("NotesManagerPage stage 35 export preflight", () => {
     })
 
     renderPage()
-    await screen.findByTestId("notes-large-list-pagination-hint")
-    fireEvent.click(screen.getByTestId("trigger-export-md"))
+    await screen.findByRole("button", { name: "Notes actions" })
+    fireEvent.click(screen.getByRole("button", { name: "Notes actions" }))
+    const exportItem = await screen.findByRole("menuitem", { name: "Export matching notes as Markdown (.md)" })
+    // Export stays disabled until the notes have loaded.
+    await waitFor(() => expect(exportItem).not.toHaveAttribute("aria-disabled", "true"))
+    fireEvent.click(exportItem)
 
     await waitFor(() => {
       expect(mockConfirmDanger).toHaveBeenCalledWith(
@@ -231,7 +231,7 @@ describe("NotesManagerPage stage 35 export preflight", () => {
 
     expect(
       mockBgRequest.mock.calls.some(([request]) =>
-        String(request?.path || "").includes("limit=100")
+        /^\/api\/v1\/notes\/\?.*limit=100/.test(String(request?.path || ""))
       )
     ).toBe(false)
     expect(mockMessageSuccess).not.toHaveBeenCalled()
@@ -270,8 +270,12 @@ describe("NotesManagerPage stage 35 export preflight", () => {
     })
 
     renderPage()
-    await screen.findByTestId("notes-large-list-pagination-hint")
-    fireEvent.click(screen.getByTestId("trigger-export-md"))
+    await screen.findByRole("button", { name: "Notes actions" })
+    fireEvent.click(screen.getByRole("button", { name: "Notes actions" }))
+    const exportItem = await screen.findByRole("menuitem", { name: "Export matching notes as Markdown (.md)" })
+    // Export stays disabled until the notes have loaded.
+    await waitFor(() => expect(exportItem).not.toHaveAttribute("aria-disabled", "true"))
+    fireEvent.click(exportItem)
 
     await waitFor(() => {
       expect(mockConfirmDanger).toHaveBeenCalled()
@@ -279,7 +283,7 @@ describe("NotesManagerPage stage 35 export preflight", () => {
     await waitFor(() => {
       expect(
         mockBgRequest.mock.calls.some(([request]) =>
-          String(request?.path || "").includes("limit=100")
+          /^\/api\/v1\/notes\/\?.*limit=100/.test(String(request?.path || ""))
         )
       ).toBe(true)
     })

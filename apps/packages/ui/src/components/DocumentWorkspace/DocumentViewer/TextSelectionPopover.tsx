@@ -27,6 +27,9 @@ import { DocumentNarrationConsumer } from "./DocumentNarration"
 import { useMediaQuery, useMobile } from "@/hooks/useMediaQuery"
 import type { AnnotationColor, AnnotationRect } from "../types"
 import { HIGHLIGHT_COLORS, TARGET_LANGUAGES } from "../config"
+import { buildDocumentWorkspacePath } from "@/routes/route-paths"
+import { buildExcerptMarkdown } from "./excerpt-markdown"
+import { AddToNoteModal } from "./AddToNoteModal"
 
 interface TextSelectionPopoverProps {
   documentId: number
@@ -75,6 +78,8 @@ const SelectionActions = ({
   const [noteColor, setNoteColor] = useState<AnnotationColor>("yellow")
   const [noteDraft, setNoteDraft] = useState("")
   const [savingNote, setSavingNote] = useState(false)
+  const [addToNoteOpen, setAddToNoteOpen] = useState(false)
+  const [excerptMarkdown, setExcerptMarkdown] = useState("")
   const [translatedText, setTranslatedText] = useState<string | null>(null)
   const [translationFailed, setTranslationFailed] = useState(false)
   const [targetLanguage, setTargetLanguage] = useState("English")
@@ -104,13 +109,13 @@ const SelectionActions = ({
 
   useEffect(() => {
     const handlePointerDown = (event: PointerEvent) => {
-      if (translateModalOpen || noteModalOpen || (event.target instanceof Element &&
+      if (translateModalOpen || noteModalOpen || addToNoteOpen || (event.target instanceof Element &&
           event.target.closest(`[data-selection-popover], .${selectionMenuClass}`))) return
       onClose()
     }
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented || translateModalOpen || noteModalOpen) return
+      if (e.key !== "Escape" || e.defaultPrevented || translateModalOpen || noteModalOpen || addToNoteOpen) return
       if (openMenu) {
         setOpenMenu(null)
         popoverRef.current?.querySelector<HTMLButtonElement>('button[aria-expanded="true"]')?.focus()
@@ -127,7 +132,7 @@ const SelectionActions = ({
       document.removeEventListener("pointerdown", handlePointerDown)
       document.removeEventListener("keydown", handleKeyDown)
     }
-  }, [onClose, openMenu, translateModalOpen, noteModalOpen])
+  }, [onClose, openMenu, translateModalOpen, noteModalOpen, addToNoteOpen])
 
   // Adjust position to keep popover in viewport
   useLayoutEffect(() => {
@@ -215,23 +220,34 @@ const SelectionActions = ({
     [documentId, epubCfi, pdfPage, rects, quotePrefix, quoteSuffix, text, addAnnotation, isCurrentDocument, onClose, t]
   )
 
+  // One builder for both "Save excerpt to Notes" and "Add excerpt to existing note".
+  const buildExcerpt = useCallback(() => {
+    const live = useDocumentWorkspaceStore.getState()
+    const doc = live.openDocuments.find((d) => d.id === documentId)
+    const docTitle = doc?.title || `Document #${documentId}`
+    const locLabel = epubCfi
+      ? live.currentChapterTitle || "EPUB excerpt"
+      : `Page ${pdfPage ?? live.currentPage}`
+    const href = buildDocumentWorkspacePath({
+      mediaId: documentId,
+      page: epubCfi ? null : pdfPage ?? live.currentPage,
+      cfi: epubCfi
+    })
+    return {
+      title: `${docTitle} — ${locLabel}`,
+      body: buildExcerptMarkdown({ text, docTitle, locLabel, href })
+    }
+  }, [documentId, epubCfi, pdfPage, text])
+
   const handleSaveToNotes = useCallback(async () => {
     if (!isCurrentDocument() || savingNote) return
     setSavingNote(true)
     try {
-      const live = useDocumentWorkspaceStore.getState()
-      const doc = live.openDocuments.find((d) => d.id === documentId)
-      const docTitle = doc?.title || `Document #${documentId}`
-      const locLabel = epubCfi
-        ? live.currentChapterTitle || "EPUB excerpt"
-        : `Page ${pdfPage ?? live.currentPage}`
-      await tldwClient.createNote(
-        `> ${text}\n\n— *${docTitle}* (${locLabel})`,
-        {
-          title: `${docTitle} — ${locLabel}`,
-          keywords: ["document-excerpt", `media:${documentId}`]
-        }
-      )
+      const { title, body } = buildExcerpt()
+      await tldwClient.createNote(body, {
+        title,
+        keywords: ["document-excerpt", `media:${documentId}`]
+      })
       message.success(
         t("option:documentWorkspace.savedToNotes", "Saved excerpt to Notes")
       )
@@ -243,7 +259,7 @@ const SelectionActions = ({
     } finally {
       setSavingNote(false)
     }
-  }, [documentId, epubCfi, isCurrentDocument, onClose, pdfPage, savingNote, t, text])
+  }, [buildExcerpt, documentId, isCurrentDocument, onClose, savingNote, t])
 
   // Ask AI - prefill chat with a prompt template about selected text
   const handleAskAI = useCallback((promptTemplate: string) => {
@@ -356,6 +372,20 @@ const SelectionActions = ({
         </span>
       ),
       onClick: () => { void handleSaveToNotes() }
+    },
+    {
+      key: "add-to-note",
+      label: (
+        <span className="flex items-center gap-1.5">
+          <FileText className="h-3.5 w-3.5" />
+          {t("option:documentWorkspace.addToNote", { defaultValue: "Add excerpt to existing note…" })}
+        </span>
+      ),
+      onClick: () => {
+        if (!isCurrentDocument()) return
+        setExcerptMarkdown(buildExcerpt().body)
+        setAddToNoteOpen(true)
+      }
     }
   ]
 
@@ -672,6 +702,24 @@ const SelectionActions = ({
           />
         </div>
       </Modal>
+
+      {addToNoteOpen && (
+        <AddToNoteModal
+          open
+          markdown={excerptMarkdown}
+          onClose={() => setAddToNoteOpen(false)}
+          onAdded={(note) => {
+            message.success(
+              t("option:documentWorkspace.addedToNote", {
+                defaultValue: "Added to {{title}}",
+                title: note.title || t("option:documentWorkspace.addedToUntitledNote", { defaultValue: "Untitled note" })
+              })
+            )
+            setAddToNoteOpen(false)
+            onClose()
+          }}
+        />
+      )}
     </>
   )
 }

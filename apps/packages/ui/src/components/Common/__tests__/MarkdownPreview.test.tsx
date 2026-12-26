@@ -132,6 +132,85 @@ describe("MarkdownPreview typography", () => {
   )
 })
 
+describe("MarkdownPreview task toggles (RN-TSK-01)", () => {
+  it("keeps task checkboxes disabled without onTaskToggle", async () => {
+    render(<MarkdownPreview content={"- [ ] a"} />)
+    expect(await screen.findByRole("checkbox")).toBeDisabled()
+  })
+
+  it("reports the source line when onTaskToggle is given", async () => {
+    const onTaskToggle = vi.fn()
+    render(<MarkdownPreview content={"x\n\n- [ ] a\n- [x] b"} onTaskToggle={onTaskToggle} />)
+    fireEvent.click((await screen.findAllByRole("checkbox"))[1])
+    expect(onTaskToggle).toHaveBeenCalledWith(4, false)
+  })
+
+  // A loose list puts the checkbox inside a <p>; a nested item has its own line.
+  it("reports the line of loose and nested task items", async () => {
+    const onTaskToggle = vi.fn()
+    render(
+      <MarkdownPreview
+        content={"- [ ] a\n\n- [ ] b\n  - [x] c"}
+        onTaskToggle={onTaskToggle}
+      />
+    )
+    const boxes = await screen.findAllByRole("checkbox")
+    boxes.forEach((box) => fireEvent.click(box))
+    expect(onTaskToggle.mock.calls).toEqual([
+      [1, true],
+      [3, true],
+      [4, false]
+    ])
+  })
+
+  // The checklist list's label format, from the item's own text only.
+  it("names each task box from its own text, leaving out nested items", async () => {
+    render(
+      <MarkdownPreview
+        content={"- [ ] a\n  - [x] b\n- [ ] ![](https://example.com/x.png)"}
+        onTaskToggle={vi.fn()}
+      />
+    )
+    expect(await screen.findByRole("checkbox", { name: "Task: a" })).toBeEnabled()
+    expect(screen.getByRole("checkbox", { name: "Task: b" })).toBeChecked()
+    expect(screen.getByRole("checkbox", { name: "Task on line 3" })).toBeEnabled()
+  })
+
+  it("names task boxes with the caller's translated label", async () => {
+    render(
+      <MarkdownPreview
+        content={"- [ ] a\n- [ ] ![](https://example.com/x.png)"}
+        onTaskToggle={vi.fn()}
+        taskLabel={(text, line) => (text ? `Tâche : ${text}` : `Tâche ligne ${line}`)}
+      />
+    )
+    expect(await screen.findByRole("checkbox", { name: "Tâche : a" })).toBeEnabled()
+    expect(screen.getByRole("checkbox", { name: "Tâche ligne 2" })).toBeEnabled()
+  })
+
+  it("disables a box the caller says a click cannot change", async () => {
+    render(
+      <MarkdownPreview
+        content={"- [ ] a\n- [ ] b"}
+        onTaskToggle={vi.fn()}
+        isTaskToggleEnabled={(sourceLine) => sourceLine === 1}
+      />
+    )
+    expect(await screen.findByRole("checkbox", { name: "Task: a" })).toBeEnabled()
+    expect(screen.getByRole("checkbox", { name: "Task: b" })).toBeDisabled()
+  })
+
+  // A literal LaTeX placeholder makes preprocessLaTeX add lines, and remark
+  // counts a lone "\r" as a line: either would report the wrong line.
+  it.each([
+    ["a placeholder clash", "<<LATEX_0>>\n\n$$\na\n$$\n\n- [ ] a"],
+    ["a lone carriage return", "x\r- [ ] a"]
+  ])("keeps task checkboxes disabled after %s", async (_case, content) => {
+    render(<MarkdownPreview content={content} onTaskToggle={vi.fn()} />)
+    expect(await screen.findByRole("checkbox")).toBeDisabled()
+  })
+})
+
 it("does not offer artifacts in a hostless MarkdownPreview", async () => {
   render(<MarkdownPreview content={"```python\npreview_code = 1\n```"} />)
   await screen.findByText("preview_code")

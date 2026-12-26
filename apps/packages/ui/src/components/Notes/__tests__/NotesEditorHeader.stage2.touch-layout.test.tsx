@@ -1,8 +1,18 @@
 import React from "react"
 import { StyleProvider } from "@ant-design/cssinjs"
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render as rtlRender, screen, waitFor } from "@testing-library/react"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import NotesEditorHeader from "../NotesEditorHeader"
+
+const render = (ui: React.ReactElement) =>
+  rtlRender(ui, {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        {children}
+      </QueryClientProvider>
+    )
+  })
 
 const responsiveState = vi.hoisted(() => ({
   isMobile: false
@@ -231,26 +241,39 @@ describe("NotesEditorHeader stage 2 touch layout", () => {
     expect(trigger).toHaveAttribute("aria-expanded", "false")
   })
 
-  it("disables desktop Save & new while a save is in progress", () => {
+  it("disables the Save & new menu item while a save is in progress at desktop width", async () => {
     responsiveState.isMobile = false
     renderHeader({
       isSaving: true,
       onSaveAndNew: () => undefined
     })
 
-    expect(screen.getByTestId("notes-save-and-new-button")).toBeDisabled()
-  })
-
-  it("moves desktop Save & new into More actions below 1440 px so the header fits one row (R2-WRI-02, R2-WRI-03)", async () => {
-    responsiveState.isMobile = false
-    renderHeader({ onSaveAndNew: () => undefined })
-
-    expect(screen.getByTestId("notes-save-and-new-button")).toHaveClass("max-[1439px]:!hidden")
     fireEvent.click(screen.getByTestId("notes-overflow-menu-button"))
-    expect(await screen.findByRole("menuitem", { name: "Save & new" })).toHaveClass("min-[1440px]:!hidden")
+    expect(await screen.findByRole("menuitem", { name: "Save & new" })).toHaveAttribute("aria-disabled", "true")
   })
 
-  it("disables mobile Save & new overflow item while a save is in progress", async () => {
+  it("offers Save & new only in the ⋯ menu", async () => {
+    responsiveState.isMobile = false
+    renderHeader({ selectedId: "n1", isDirty: false, onSaveAndNew: () => undefined })
+
+    expect(screen.queryByTestId("notes-save-and-new-button")).toBeNull()
+    fireEvent.click(screen.getByTestId("notes-overflow-menu-button"))
+    expect(await screen.findByRole("menuitem", { name: "Save & new" })).not.toHaveClass("min-[1440px]:!hidden")
+  })
+
+  it("keeps Save visible and clickable on a clean saved note", () => {
+    responsiveState.isMobile = false
+    const onSave = vi.fn()
+    renderHeader({ selectedId: "n1", isDirty: false, canSave: true, onSave })
+
+    const save = screen.getByRole("button", { name: "Save note" })
+    expect(save).toBeEnabled()
+    expect(save.className).not.toMatch(/(^|\s)(max-|min-)[^\s]*:!?hidden/)
+    fireEvent.click(save)
+    expect(onSave).toHaveBeenCalled()
+  })
+
+  it("disables the Save & new menu item while a save is in progress at mobile width", async () => {
     responsiveState.isMobile = true
     renderHeader({
       isSaving: true,

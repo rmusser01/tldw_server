@@ -57,9 +57,6 @@ const renderList = (
       onOpenSettings={vi.fn()}
       onOpenHealth={vi.fn()}
       onRestoreNote={vi.fn()}
-      onExportAllMd={vi.fn()}
-      onExportAllCsv={vi.fn()}
-      onExportAllJson={vi.fn()}
       {...props}
     />
   )
@@ -186,5 +183,28 @@ describe("NotesListPanel NL-04 rows", () => {
   it("shows no 'From chat' link when the list cannot open chats", () => {
     renderList([baseNote({ conversation_id: "conv-7" })])
     expect(screen.queryByTestId("notes-from-chat-n1")).not.toBeInTheDocument()
+  })
+})
+
+// F1 / RN-NAV-01 (Ruling 32): at least 12 rows fit at 1440×900, so desktop rows
+// and the chrome around them are compact; touch keeps the roomy padding.
+describe("NotesListPanel desktop density (RN-NAV-01)", () => {
+  const DESKTOP = "[@media(min-width:768px)_and_(hover:hover)]"
+
+  it("tightens rows only for a desktop pointer, and keeps the preview line", () => {
+    renderList([baseNote({ content: "Body line" })])
+    const row = screen.getAllByRole("listitem")[0]
+    expect(row).toHaveClass("py-2", `${DESKTOP}:py-1`)
+    // An inline-block button left a 6 px strut gap under every two-line row.
+    expect(screen.getByTestId("notes-open-button-n1")).toHaveClass("block")
+    expect(screen.getByText("Body line")).toHaveClass("md:mt-0")
+  })
+
+  it("shows the range in the results bar, leaving the footer to the pages", () => {
+    renderList([baseNote()], { total: 45 })
+    const range = screen.getByText("Showing 1-20 of 45")
+    const scroll = screen.getByTestId("notes-results-scroll")
+    expect(range.compareDocumentPosition(scroll) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(scroll).toHaveClass("p-4", "md:py-1")
   })
 })

@@ -11,6 +11,11 @@ import { getFlashcardSourceMeta } from "@/components/Flashcards/utils/source-ref
 import { Modal } from "antd"
 import { tldwAuth } from "@/services/tldw/TldwAuth"
 
+const expectSaveAndNewDisabled = async () => {
+  fireEvent.click(screen.getByTestId("notes-overflow-menu-button"))
+  expect(await screen.findByRole("menuitem", { name: "Save & new" })).toHaveAttribute("aria-disabled", "true")
+}
+
 const {
   mockBgRequest,
   mockMessageSuccess,
@@ -373,10 +378,9 @@ describe("Notes pending saves through actual canonical storage hydration", () =>
 
     expect(content).not.toHaveAttribute("readonly")
     expect(screen.getByTestId("notes-save-button")).toBeDisabled()
-    expect(screen.getByTestId("notes-save-and-new-button")).toBeDisabled()
+    await expectSaveAndNewDisabled()
     expect(createCalls()).toHaveLength(0)
     expect(screen.getByTestId("notes-save-button")).toHaveAccessibleDescription("Saving is unavailable until your account is verified")
-    expect(screen.getByTestId("notes-save-and-new-button")).toHaveAccessibleDescription("Saving is unavailable until your account is verified")
 
     await act(async () => {
       owner.resolve({ id: 7, is_active: true } as Awaited<ReturnType<typeof tldwAuth.getCurrentUser>>)
@@ -402,7 +406,7 @@ describe("Notes pending saves through actual canonical storage hydration", () =>
     fireEvent.change(content, { target: { value: "Keep this unowned draft" } })
 
     expect(screen.getByTestId("notes-save-button")).toBeDisabled()
-    expect(screen.getByTestId("notes-save-and-new-button")).toBeDisabled()
+    await expectSaveAndNewDisabled()
     expect(content).toHaveValue("Keep this unowned draft")
     expect(createCalls()).toHaveLength(0)
   })

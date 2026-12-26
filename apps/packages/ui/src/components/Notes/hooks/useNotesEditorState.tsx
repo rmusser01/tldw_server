@@ -2651,6 +2651,10 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       setTitle(suggested)
       setIsDirty(true)
       setMonitoringNotice(null)
+      // Generate title unmounts once the title is set: keep focus on the title.
+      setTimeout(() => {
+        titleInputRef.current?.focus()
+      }, 0)
     } catch (error) {
       message.error(formatServerRequestErrorToast(error, t('option:notesSearch.requestErrors.suggestTitle', {
         defaultValue: 'Could not suggest a title.'

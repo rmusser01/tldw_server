@@ -181,7 +181,6 @@ vi.mock("@/components/Notes/NotesListPanel", () => ({
     pageSize,
     exportProgress,
     onChangePage,
-    onExportAllJson,
     onToggleBulkSelection
   }: {
     notes?: Array<{ id: string | number; title?: string }>
@@ -189,7 +188,6 @@ vi.mock("@/components/Notes/NotesListPanel", () => ({
     pageSize: number
     exportProgress?: unknown
     onChangePage: (page: number, nextPageSize: number) => void
-    onExportAllJson?: () => void
     onToggleBulkSelection?: (id: string | number, checked: boolean, shiftKey: boolean) => void
   }) => (
     <div data-testid="notes-list-panel">
@@ -203,13 +201,6 @@ vi.mock("@/components/Notes/NotesListPanel", () => ({
         onClick={() => onChangePage(2, pageSize)}
       >
         Page 2
-      </button>
-      <button
-        type="button"
-        data-testid="notes-export-json"
-        onClick={() => onExportAllJson?.()}
-      >
-        Export JSON
       </button>
       {(notes || []).map((note) => (
         <button
@@ -442,7 +433,8 @@ describe("NotesManagerPage UX contract reproductions (#3103)", { timeout: 60_000
     await waitForFirstPage()
     const requestsBeforeExport = listRequestPaths().length
 
-    fireEvent.click(screen.getByTestId("notes-export-json"))
+    fireEvent.click(screen.getByRole("button", { name: "Notes actions" }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Export matching notes as JSON" }))
     await waitFor(() => {
       expect(capturedBlobs).toHaveLength(1)
     })

@@ -1,8 +1,9 @@
 import React from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import NotesManagerPage from "../NotesManagerPage"
+import type { MarkdownPreviewProps } from "@/components/Common/MarkdownPreview"
 import type { NoteTaskStatusUpdate } from "@/services/notes-tasks"
 
 const notesConnectionConfig = {
@@ -58,6 +59,13 @@ const {
   }
 })
 
+// Set per test: Preview task box tests render the real MarkdownPreview, and
+// one renders the editor disabled by turning off the notes capability.
+const { realPreview, notesCapabilities } = vi.hoisted(() => ({
+  realPreview: { Component: null as React.ComponentType<MarkdownPreviewProps> | null },
+  notesCapabilities: { hasNotes: true }
+}))
+
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (
@@ -100,7 +108,7 @@ vi.mock("@/context/demo-mode", () => ({
 
 vi.mock("@/hooks/useServerCapabilities", () => ({
   useServerCapabilities: () => ({
-    capabilities: { hasNotes: true },
+    capabilities: { hasNotes: notesCapabilities.hasNotes },
     loading: false
   })
 }))
@@ -157,9 +165,12 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
 }))
 
 vi.mock("@/components/Common/MarkdownPreview", () => ({
-  MarkdownPreview: ({ content }: { content: string }) => (
-    <div data-testid="markdown-preview-content">{content}</div>
-  )
+  MarkdownPreview: (props: MarkdownPreviewProps) =>
+    realPreview.Component ? (
+      <realPreview.Component {...props} />
+    ) : (
+      <div data-testid="markdown-preview-content">{props.content}</div>
+    )
 }))
 
 vi.mock("@/components/Notes/NotesListPanel", () => ({
@@ -187,10 +198,13 @@ const renderPage = async () => {
   return view
 }
 
-const setupTaskBackedNoteMock = (options: { conflictOnSave?: boolean } = {}) => {
+const setupTaskBackedNoteMock = (
+  options: { conflictOnSave?: boolean; taskStatus?: "open" | "done"; projected?: boolean } = {}
+) => {
   let noteContent = "- [ ] Draft PRD"
   let noteVersion = 2
-  let taskStatus: "open" | "done" = "open"
+  let taskStatus: "open" | "done" = options.taskStatus ?? "open"
+  const projected = options.projected ?? true
   let taskVersion = 5
   let activityDismissed = false
 
@@ -243,18 +257,20 @@ const setupTaskBackedNoteMock = (options: { conflictOnSave?: boolean } = {}) => 
             text: "Draft PRD",
             status: taskStatus,
             metadata: {},
-            projection_status: "live",
+            projection_status: projected ? "live" : "unlinked",
             version: taskVersion,
-            projection: {
-              note_id: "note-1",
-              note_version: noteVersion,
-              line_number: 1,
-              start_offset: 0,
-              end_offset: noteContent.length,
-              raw_line: noteContent,
-              has_child_content: false,
-              projection_status: "live"
-            }
+            projection: projected
+              ? {
+                  note_id: "note-1",
+                  note_version: noteVersion,
+                  line_number: 1,
+                  start_offset: 0,
+                  end_offset: noteContent.length,
+                  raw_line: noteContent,
+                  has_child_content: false,
+                  projection_status: "live"
+                }
+              : null
           }
         ],
         reconciliation: { status: "clean", note_id: "note-1", note_version: noteVersion }
@@ -326,9 +342,27 @@ const openTaskList = async () => {
   if (chip.getAttribute("aria-expanded") !== "true") fireEvent.click(chip)
 }
 
+const enableRealPreview = async () => {
+  realPreview.Component = (
+    await vi.importActual<typeof import("@/components/Common/MarkdownPreview")>(
+      "@/components/Common/MarkdownPreview"
+    )
+  ).MarkdownPreview
+  await import("@/components/Common/Markdown")
+}
+
+// Without onTaskToggle (editor disabled) the box keeps remark-gfm's unnamed form.
+const findPreviewTaskBox = async (name?: string) => {
+  fireEvent.click(screen.getByRole("button", { name: "Preview" }))
+  const surface = await screen.findByTestId("notes-preview-surface")
+  return within(surface).findByRole("checkbox", name ? { name } : {}, { timeout: 15_000 })
+}
+
 describe("NotesManagerPage task-backed todos", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    realPreview.Component = null
+    notesCapabilities.hasNotes = true
     mockConfirmDanger.mockResolvedValue(true)
     mockClearSetting.mockResolvedValue(undefined)
   })
@@ -446,4 +480,75 @@ describe("NotesManagerPage task-backed todos", () => {
       ).not.toBeInTheDocument()
     })
   }, 30_000)
+
+  // RN-TSK-01: a Preview task box follows the checklist list's rule.
+  it("disables the Preview box of a clean note whose task has no projection", async () => {
+    await enableRealPreview()
+    setupTaskBackedNoteMock({ projected: false })
+    await renderPage()
+    await screen.findByDisplayValue("- [ ] Draft PRD")
+
+    expect(await findPreviewTaskBox("Task: Draft PRD")).toBeDisabled()
+  }, 60_000)
+
+  it("sends no status when a Preview tick asks for the state the task already has", async () => {
+    await enableRealPreview()
+    // Done on the server while the Markdown still says "[ ]" until reconcile.
+    setupTaskBackedNoteMock({ taskStatus: "done" })
+    await renderPage()
+    await screen.findByDisplayValue("- [ ] Draft PRD")
+
+    const box = await findPreviewTaskBox("Task: Draft PRD")
+    expect(box).toBeEnabled()
+    fireEvent.click(box)
+    // The status toggle only awaits mocks, so one timer turn lets it finish.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+
+    expect(mockBgRequest).not.toHaveBeenCalledWith(
+      expect.objectContaining({ path: "/api/v1/notes/tasks/status" })
+    )
+  }, 60_000)
+
+  it("keeps Preview task boxes disabled while the editor is disabled", async () => {
+    await enableRealPreview()
+    notesCapabilities.hasNotes = false
+    setupTaskBackedNoteMock()
+    await renderPage()
+    await screen.findByDisplayValue("- [ ] Draft PRD")
+
+    expect(await findPreviewTaskBox()).toBeDisabled()
+  }, 60_000)
+
+  // A dirty note's box follows its unsaved Markdown, not the saved task status.
+  // A failed autosave (409) keeps the draft dirty, whatever the test's timing.
+  it.each([
+    ["open", "- [ ]", "- [x]"],
+    ["done", "- [x]", "- [ ]"]
+  ] as const)(
+    "ticks and unticks a %s task in Preview on a dirty note, line by line",
+    async (taskStatus, start, flipped) => {
+      await enableRealPreview()
+      setupTaskBackedNoteMock({ conflictOnSave: true, taskStatus })
+      await renderPage()
+      const rest = "\n- [x] Ship it\n\nlocal note"
+      fireEvent.change(await screen.findByDisplayValue("- [ ] Draft PRD"), {
+        target: { value: `${start} Draft PRD${rest}` }
+      })
+      fireEvent.click(screen.getByRole("button", { name: "Split" }))
+      const surface = await screen.findByTestId("notes-split-preview-surface")
+      const box = () =>
+        within(surface).findByRole("checkbox", { name: "Task: Draft PRD" }, { timeout: 15_000 })
+
+      fireEvent.click(await box())
+      expect(screen.getByLabelText("Note content")).toHaveValue(`${flipped} Draft PRD${rest}`)
+      fireEvent.click(await box())
+      expect(screen.getByLabelText("Note content")).toHaveValue(`${start} Draft PRD${rest}`)
+      expect(mockBgRequest).not.toHaveBeenCalledWith(
+        expect.objectContaining({ path: "/api/v1/notes/tasks/status" })
+      )
+    },
+    60_000
+  )
 })

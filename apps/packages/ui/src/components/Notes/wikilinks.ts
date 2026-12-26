@@ -286,10 +286,12 @@ const resolveRenderTarget = (
     if (answer) {
       // The server confirmed there is no live note with this id.
       if (!answer.noteId) return { kind: "plain" }
+      // One line, so the preview keeps the note's line numbers (RN-TSK-01).
+      const title = collapseWikilinkTitle(answer.noteTitle ?? "")
       return {
         kind: "note",
         noteId: answer.noteId,
-        label: answer.noteTitle ? `[[${answer.noteTitle}]]` : token.raw
+        label: title ? `[[${title}]]` : token.raw
       }
     }
     return { kind: "note", noteId: token.noteId, label: token.raw }
@@ -347,7 +349,8 @@ export const getActiveWikilinkQuery = (
 ): ActiveWikilinkQuery | null => {
   const input = String(content || "")
   const safeCursor = Math.max(0, Math.min(cursorIndex, input.length))
-  const start = input.lastIndexOf("[[", safeCursor)
+  // The "[[" must end at or before the caret, so one starting at the caret is not active yet.
+  const start = safeCursor < 2 ? -1 : input.lastIndexOf("[[", safeCursor - 2)
   if (start < 0) return null
 
   const closeBeforeCursor = input.indexOf("]]", start + 2)

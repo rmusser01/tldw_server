@@ -241,7 +241,7 @@ describe("NotesManagerPage stage 20 accessibility shortcut discovery", () => {
     const toolbar = screen.getByRole("toolbar", { name: "Note formatting and AI assist" })
     expect(toolbar).toHaveClass("flex-wrap")
     expect(toolbar).not.toHaveClass("overflow-x-auto")
-    expect(screen.getByRole("button", { name: "Keyboard shortcuts" })).toHaveClass("[@media(pointer:coarse)]:!hidden")
+    expect(screen.getByRole("button", { name: "Keyboard shortcuts" })).toHaveClass("[@media(pointer:coarse)]:!hidden", "max-sm:!hidden")
   })
 
   // AX-03 took the row checkbox and pin out of the Tab order; their keys must
