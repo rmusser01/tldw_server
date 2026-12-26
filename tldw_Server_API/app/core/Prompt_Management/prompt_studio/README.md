@@ -660,7 +660,12 @@ from loguru import logger
 logger.add("prompt_studio_debug.log", level="DEBUG")
 ```
 
-Check metrics:
+The metrics endpoint includes `prompt_studio_*` series from this process.
+Per-type queue snapshots use `prompt_studio_jobs_queued`, `prompt_studio_jobs_processing`
+and `prompt_studio_jobs_backlog`. The `prompt_studio_jobs_in_flight` gauge counts
+local tracked operations independently of the last database snapshot.
+
+Check metrics
 ```python
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from prompt_studio.monitoring import PromptStudioHealthCheck
