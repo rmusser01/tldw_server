@@ -12,9 +12,9 @@ import os
 import re
 import shutil
 import tempfile
-import time
+from collections.abc import Iterator
 from configparser import ConfigParser
-from datetime import datetime
+from datetime import datetime, timezone
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Callable
@@ -23,6 +23,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.config_paths import resolve_config_file, resolve_config_root
 from tldw_Server_API.app.core.exceptions import SetupLockTimeoutError
+from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock
 from tldw_Server_API.app.core.testing import env_flag_enabled
 from tldw_Server_API.app.core.Utils.Utils import get_project_root
 
@@ -68,7 +69,6 @@ _provider_catalog_update_fields: set[tuple[str, str]] | None = None
 
 _remote_access_hook: Callable[[bool], None] | None = None
 _CONFIG_LOCK_TIMEOUT_SECONDS = 10.0
-_CONFIG_LOCK_STALE_SECONDS = 300.0
 
 
 def register_remote_access_hook(callback: Callable[[bool], None]) -> None:
@@ -278,9 +278,9 @@ def get_config_file_path() -> Path:
     return resolve_config_file(CONFIG_FILENAME)
 
 
-def _load_config_parser() -> ConfigParser:
+def _load_config_parser(config_path: Path | None = None) -> ConfigParser:
     """Load the configuration file into a ``ConfigParser`` instance."""
-    config_path = get_config_file_path()
+    config_path = config_path or get_config_file_path()
     parser = ConfigParser()
     parser.optionxform = str  # preserve key case
 
@@ -569,12 +569,19 @@ def get_config_snapshot() -> dict[str, Any]:
     }
 
 
-def update_config(updates: dict[str, dict[str, Any]], *, create_backup: bool = True) -> Path | None:
+def update_config(
+    updates: dict[str, dict[str, Any]],
+    *,
+    create_backup: bool = True,
+    preserve_runtime_overrides: bool = False,
+) -> Path | None:
     """Apply updates to the configuration file.
 
     Args:
         updates: Mapping of section -> key/value pairs to persist.
         create_backup: When True, write a timestamped ``.bak`` file alongside the config.
+        preserve_runtime_overrides: Refresh only file caches when the caller
+            publishes its own settings under a separate lock.
 
     Returns:
         The backup path if created, otherwise ``None``.
@@ -582,209 +589,201 @@ def update_config(updates: dict[str, dict[str, Any]], *, create_backup: bool = T
     if not updates:
         raise ValueError("No updates provided for configuration")
 
-    config_path = get_config_file_path()
-    remote_access_value: bool | None = None
-
-    with _config_file_lock(config_path):
-        parser = _load_config_parser()
-
-        # Validate sections/keys and types against existing config
+    with locked_config_path(get_config_file_path()) as config_path:
+        parser = _load_config_parser(config_path)
         _validate_updates(parser, updates)
-
-        # Stage updates into the in-memory parser so that downstream hooks can read booleans
-        for section, items in updates.items():
+        changes = {
+            section: {key: _coerce_to_string(value) for key, value in items.items()}
+            for section, items in updates.items()
+        }
+        for section, items in changes.items():
             if not parser.has_section(section):
                 parser.add_section(section)
             for key, value in items.items():
-                parser.set(section, key, _coerce_to_string(value))
+                parser.set(section, key, value)
 
-        backup_path = None
-        if create_backup:
-            timestamp = datetime.utcnow().strftime("%Y%m%d%H%M%S")
-            backup_path = config_path.with_suffix(config_path.suffix + f".pre-setup-{timestamp}.bak")
-            shutil.copy2(config_path, backup_path)
-            logger.info(f"Created backup of config.txt at {backup_path}")
-
-        # Write changes back while preserving comments and unrelated formatting
-        _write_config_preserving_comments(config_path, updates)
-
-        if (
-            _remote_access_hook
-            and SETUP_SECTION in updates
-            and REMOTE_ACCESS_FIELD in updates[SETUP_SECTION]
-        ):
-            remote_access_value = parser.getboolean(SETUP_SECTION, REMOTE_ACCESS_FIELD, fallback=False)
+        remote_access = None
+        if REMOTE_ACCESS_FIELD in changes.get(SETUP_SECTION, {}):
+            remote_access = parser.getboolean(SETUP_SECTION, REMOTE_ACCESS_FIELD)
+        output = render_config_changes(config_path, changes)
+        backup_path = _backup_config(config_path) if create_backup else None
+        commit_config(
+            config_path,
+            output,
+            remote_access=remote_access,
+            preserve_runtime_overrides=preserve_runtime_overrides,
+        )
 
     logger.info("Configuration file updated via setup manager (comments preserved)")
-
-    if remote_access_value is not None:
-        try:
-            _remote_access_hook(remote_access_value)
-        except Exception:  # noqa: BLE001
-            logger.exception("Failed to propagate remote setup access change")
-
     return backup_path
 
 
 @contextlib.contextmanager
-def _config_file_lock(config_path: Path):
-    lock_path = config_path.with_name(f"{config_path.name}.lock")
-    deadline = time.monotonic() + _CONFIG_LOCK_TIMEOUT_SECONDS
-    fd: int | None = None
-    while fd is None:
-        try:
-            lock_path.parent.mkdir(parents=True, exist_ok=True)
-            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            os.write(fd, str(os.getpid()).encode("ascii", errors="ignore"))
-        except FileExistsError:
-            with contextlib.suppress(FileNotFoundError):
-                if time.time() - lock_path.stat().st_mtime > _CONFIG_LOCK_STALE_SECONDS:
-                    lock_path.unlink()
-                    continue
-            if time.monotonic() >= deadline:
-                raise SetupLockTimeoutError(f"Timed out waiting for setup config lock: {lock_path}")
-            time.sleep(0.05)
+def locked_config_path(path: Path) -> Iterator[Path]:
+    """Serialize editors on a stable sibling of the resolved file across replacements."""
+    target = path.resolve(strict=True)
+    lock = FileLock(target.with_name(f"{target.name}.lock"), timeout=_CONFIG_LOCK_TIMEOUT_SECONDS)
+    if not lock.acquire():
+        raise SetupLockTimeoutError("Timed out waiting for setup config lock")
     try:
-        yield
+        yield target
     finally:
-        if fd is not None:
-            with contextlib.suppress(OSError):
-                os.close(fd)
-        with contextlib.suppress(FileNotFoundError):
-            lock_path.unlink()
+        lock.release()
+
+
+def _backup_config(path: Path) -> Path:
+    """Exclusively create a private, complete snapshot before changing the live INI."""
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+    backup = tempfile.NamedTemporaryFile(
+        dir=path.parent,
+        prefix=f"{path.name}.pre-setup-{stamp}-",
+        suffix=".bak",
+        delete=False,
+    )
+    backup_path = Path(backup.name)
+    try:
+        with backup, path.open("rb") as source:
+            shutil.copyfileobj(source, backup)
+            backup.flush()
+            os.fsync(backup.fileno())
+    except OSError:
+        backup_path.unlink(missing_ok=True)
+        raise
+    return backup_path
 
 
 def _write_text_atomically(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path: str | None = None
-    existing_mode: int | None = None
-    with contextlib.suppress(FileNotFoundError):
-        existing_mode = path.stat().st_mode
+    """Publish a fully synced replacement or discard the incomplete staging file."""
+    mode = path.stat().st_mode & 0o7777
+    handle = tempfile.NamedTemporaryFile(
+        "w",
+        encoding="utf-8",
+        newline="",
+        dir=path.parent,
+        prefix=f"{path.name}.",
+        suffix=".tmp",
+        delete=False,
+    )
+    temporary = Path(handle.name)
     try:
-        with tempfile.NamedTemporaryFile(
-            "w",
-            encoding="utf-8",
-            newline="",
-            dir=path.parent,
-            prefix=f"{path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as handle:
-            handle.write(text)
+        with handle:
+            if handle.write(text) != len(text):
+                raise OSError("Incomplete configuration write")
             handle.flush()
+            os.chmod(temporary, mode)
             os.fsync(handle.fileno())
-            tmp_path = handle.name
-        if existing_mode is not None:
-            os.chmod(tmp_path, existing_mode & 0o7777)
-        os.replace(tmp_path, path)
-    except Exception:
-        if tmp_path:
-            with contextlib.suppress(FileNotFoundError):
-                Path(tmp_path).unlink()
-        raise
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
-def _write_config_preserving_comments(config_path: Path, updates: dict[str, dict[str, Any]]) -> None:
-    """Write updated key-values while preserving comments and unrelated formatting.
+def commit_config(
+    path: Path,
+    text: str,
+    *,
+    remote_access: bool | None = None,
+    preserve_runtime_overrides: bool = False,
+    publisher: Callable[[Path, str], None] | None = None,
+) -> None:
+    """Publish under locked_config_path and notify local readers in commit order."""
+    from tldw_Server_API.app.core import config
 
-    Strategy:
-      - Read original lines as text.
-      - Track current section.
-      - Match updated keys case-insensitively, as the runtime config parser does.
-      - For each matching line in the active section, replace the value portion
-        before any inline comment marker ('#' or ';').
-      - Leave comments and spacing outside the key/value token intact where reasonable.
-    """
+    (publisher or _write_text_atomically)(path, text)
     try:
-        with config_path.open("r", encoding="utf-8", newline="") as handle:
-            original_lines = handle.read().splitlines(keepends=True)
-    except FileNotFoundError:
-        raise
-    default_line_ending = "\r\n" if any(line.endswith("\r\n") for line in original_lines) else "\n"
+        if preserve_runtime_overrides:
+            config.refresh_config_cache()
+        else:
+            config.clear_config_cache()
+    except Exception as exc:  # noqa: BLE001 - a completed save cannot be retried as a failed write
+        logger.warning("Configuration saved but cache invalidation failed ({})", type(exc).__name__)
 
-    # Prepare a mutable copy of updates: section -> key -> str(value)
-    pending: dict[str, dict[str, str]] = {
-        section: {k: validate_config_value_single_line(section, k, v) for k, v in items.items()}
-        for section, items in updates.items()
+    if remote_access is not None and _remote_access_hook:
+        try:
+            _remote_access_hook(remote_access)
+        except Exception:  # noqa: BLE001
+            logger.exception("Failed to propagate remote setup access change")
+
+
+def render_config_changes(path: Path, changes: dict[str, dict[str, str]]) -> str:
+    """Patch explicit INI options without rewriting unrelated lines or continuations."""
+    with path.open(encoding="utf-8", newline="") as stream:
+        lines = stream.readlines()
+    newline = "\r\n" if any(line.endswith("\r\n") for line in lines) else "\n"
+    pending = {
+        section: {key.lower(): (key, value) for key, value in items.items()} for section, items in changes.items()
     }
+    changed_keys = {name: set(items) for name, items in pending.items()}
+    out: list[str] = []
+    section: str | None = None
+    option_indent: int | None = None
+    replacing = False
+    seen: set[str] = set()
 
-    update_keys = {section: {key.lower(): key for key in items} for section, items in updates.items()}
-    current_section: str | None = None
-    out_lines: list[str] = []
+    def _format_value(raw_value: str, indent_prefix: str = "") -> str:
+        normalized = raw_value.replace("\r\n", "\n")
+        if "\r" in normalized:
+            raise ValueError("Invalid carriage return in INI value")
+        return normalized.replace("\n", newline + indent_prefix + "\t")
 
-    def _append_pending_items_for_section(section: str | None) -> None:
-        if not section:
+    def append_missing(name: str | None) -> None:
+        if name is None or name not in pending:
             return
-        items = pending.get(section, {})
-        if not items:
-            return
-        for key, value in list(items.items()):
-            out_lines.append(f"{key} = {value}\n")
-            items.pop(key)
+        for key, value in pending[name].values():
+            if out and not out[-1].endswith(("\r", "\n")):
+                out.append(newline)
+            out.append(f"{key} = " + _format_value(value) + newline)
 
-    for raw in original_lines:
-        line = raw
+    for line in lines:
         stripped = line.strip()
-
-        # Section header detection: [Section]
-        if stripped.startswith("[") and stripped.endswith("]") and len(stripped) >= 2:
-            _append_pending_items_for_section(current_section)
-            current_section = stripped[1:-1].strip()
-            out_lines.append(line)
+        if not stripped or stripped.startswith(("#", ";")):
+            out.append(line)
+            continue
+        indent = len(line) - len(line.lstrip())
+        if option_indent is not None and indent > option_indent:
+            if not replacing:
+                out.append(line)
+            continue
+        match = ConfigParser.SECTCRE.match(stripped)
+        if match:
+            append_missing(section)
+            section = match.group("header")
+            seen.add(section)
+            option_indent = None
+            out.append(line)
             continue
 
-        # If in a section that has updates, try to match a key line
-        items = pending.get(current_section or "", {})
-        section_keys = update_keys.get(current_section or "", {})
-        if section_keys and "=" in line:
-            # Separate inline comment if present (# or ;) taking the earliest marker
-            hash_idx = line.find("#") if "#" in line else len(line) + 1
-            semi_idx = line.find(";") if ";" in line else len(line) + 1
-            cut_idx = min(hash_idx, semi_idx)
+        option_indent = indent
+        replacing = False
+        option = re.match(r"([^=:]+)[=:][ \t]*", line)
+        if section is None or section not in changes or not option:
+            out.append(line)
+            continue
 
-            code_part = line[:cut_idx]
-            comment_part = line[cut_idx:] if cut_idx < len(line) else ""
+        key = option.group(1).strip().lower()
+        if key not in changed_keys[section]:
+            out.append(line)
+            continue
+        replacing = True
+        ending = line[len(line.rstrip("\r\n")) :]
+        # ConfigParser reads inline comments as part of a value. Keep the
+        # annotation on its own line so it cannot change the new setting.
+        comment = re.search(r"\s([#;].*)", line[option.end() :].rstrip("\r\n"))
+        if comment:
+            out.append(line[:indent] + comment.group(1) + newline)
+        entry = pending[section].pop(key, None)
+        if entry is not None:  # Collapse duplicate case aliases of this key.
+            value = _format_value(entry[1], line[:indent])
+            out.append(option.group() + value + ending)
 
-            if "=" in code_part:
-                left, right = code_part.split("=", 1)
-                key = left.strip()
-                update_key = section_keys.get(key.lower())
-                if update_key is not None:
-                    # Preserve leading indentation from the original 'left'
-                    leading_ws_len = len(left) - len(left.lstrip(" \t"))
-                    leading_ws = left[:leading_ws_len]
-                    line_ending = "\r\n" if line.endswith("\r\n") else "\n" if line.endswith("\n") else ""
-                    if update_key not in items:
-                        # Remove only updated aliases that would break the strict runtime parser.
-                        out_lines.append(leading_ws + comment_part if comment_part else line_ending)
-                        continue
-                    new_value = items.pop(update_key)
-                    # Build normalized key/value token; keep one space around '='
-                    new_code = f"{leading_ws}{key} = {new_value}"
-                    # Ensure a space before inline comment if it exists and doesn't already start with whitespace
-                    if comment_part and not comment_part.startswith((" ", "\t")):
-                        comment_part = " " + comment_part
-                    out_lines.append(new_code + comment_part + ("" if comment_part else line_ending))
-                    continue
-
-        out_lines.append(line)
-
-    _append_pending_items_for_section(current_section)
-
-    # Sanity: Ensure all keys were applied; if not, create missing sections at EOF.
-    leftovers = sum(len(items) for items in pending.values())
-    if leftovers:
-        logger.warning("Some config updates targeted missing sections; appending {} keys at EOF.", leftovers)
-        for section, items in pending.items():
-            if not items:
-                continue
-            if out_lines and out_lines[-1].strip():
-                out_lines.append(default_line_ending)
-            out_lines.append(f"[{section}]{default_line_ending}")
-            for key, value in items.items():
-                out_lines.append(f"{key} = {value}{default_line_ending}")
-
-    _write_text_atomically(config_path, "".join(out_lines))
+    append_missing(section)
+    for name in pending:
+        if name in seen:
+            continue
+        if out and not out[-1].endswith(("\r", "\n")):
+            out.append(newline)
+        out.append(f"[{name}]{newline}")
+        append_missing(name)
+    return "".join(out)
 
 
 def _validate_updates(parser: ConfigParser, updates: dict[str, dict[str, Any]]) -> None:
