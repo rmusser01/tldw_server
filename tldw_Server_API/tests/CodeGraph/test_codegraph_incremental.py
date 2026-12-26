@@ -16,6 +16,7 @@ from tldw_Server_API.app.core.CodeGraph.config import CodeGraphSettings
 from tldw_Server_API.app.core.CodeGraph.indexer import CodeGraphIndexer
 from tldw_Server_API.app.core.CodeGraph.language_registry import CodeGraphLanguageRegistry
 from tldw_Server_API.app.core.CodeGraph.resolver import CodeGraphReferenceResolver
+from tldw_Server_API.app.core.CodeGraph.extractors.tree_sitter_loader import load_parser
 from tldw_Server_API.app.core.DB_Management.codegraph.repository import CodeGraphRepository
 
 
@@ -90,7 +91,7 @@ def test_warm_sync_retries_truncated_resolution_without_reparsing(tmp_path, monk
 
 def test_only_the_upgraded_extractor_rebuilds_previously_successful_files(tmp_path, monkeypatch):
     indexer = make_indexer()
-    if "javascript" not in indexer._extractors:
+    if not load_parser("javascript").available:
         pytest.skip("JavaScript grammar unavailable")
     root = tmp_path / "source"
     root.mkdir()
@@ -268,7 +269,7 @@ def test_new_module_shadows_existing_symbol_for_an_unchanged_python_importer(tmp
 
 def test_js_importer_reacts_to_alias_and_new_preferred_target(tmp_path, monkeypatch):
     indexer = make_indexer()
-    if "typescript" not in indexer._extractors:
+    if not load_parser("typescript").available:
         pytest.skip("TypeScript grammar unavailable")
     root = tmp_path / "source"
     root.mkdir()

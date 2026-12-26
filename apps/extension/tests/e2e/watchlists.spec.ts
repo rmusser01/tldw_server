@@ -903,6 +903,10 @@ test.describe('Watchlists playground smoke', () => {
     await expect(page.getByText('Running')).toBeVisible()
 
     await page.getByTestId('watchlists-run-cancel-101').click()
+    const confirmation = page.getByRole('tooltip').filter({ hasText: 'Stop this active run now?' })
+    await expect(confirmation).toBeVisible()
+    await expect(page.getByText('Running')).toBeVisible()
+    await confirmation.getByRole('button', { name: 'Cancel run', exact: true }).click()
 
     await expect(page.getByText('Cancelled', { exact: true }).first()).toBeVisible()
 

@@ -9,6 +9,7 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+from tldw_Server_API.app.core.AuthNZ.password_service import replace_password_and_revoke_sessions
 from tldw_Server_API.app.core.AuthNZ.profile_user_write_guard import (
     _profile_user_backend,
 )
@@ -321,8 +322,10 @@ async def apply_password_reset(
     token_record_id: int,
     now_utc: datetime,
 ) -> bool:
-    """Spend the token (compare-and-set on `used_at`), then set the password; False, with nothing written, when the
-    token was already spent."""
+    """Spend the token, replace the password and sign out sessions on the caller's transaction.
+
+    Return False without writing if a concurrent reset already spent this token.
+    """
     try:
         backend = _versioned_user_gateway(db).backend
         now_utc = _normalize_datetime_for_backend(now_utc, backend=backend)
@@ -333,16 +336,13 @@ async def apply_password_reset(
         )
         if _extract_update_count(claimed) != 1:
             return False
-        await db.execute(
-            "UPDATE users SET password_hash = $1, updated_at = $2 WHERE id = $3",
-            new_password_hash,
-            now_utc,
-            user_id,
+        await replace_password_and_revoke_sessions(
+            db, user_id=user_id, new_password_hash=new_password_hash, now_utc=now_utc,
         )
         await _maybe_commit(db)
         return True
     except Exception as exc:
-        logger.error(f"auth_service.apply_password_reset failed for user {user_id}: {exc}")
+        logger.bind(error_type=type(exc).__name__).error("auth_service.apply_password_reset failed")
         raise
 
 

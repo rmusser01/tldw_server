@@ -558,7 +558,7 @@ class CitationGenerator:
         source_groups = self._group_by_source(documents)
 
         # Generate academic citations for unique source documents
-        academic_citations = []
+        academic_citations: list[str] = []
         citation_map = {}
 
         for source_id, doc_list in source_groups.items():

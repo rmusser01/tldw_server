@@ -3098,6 +3098,14 @@ def test_resumable_blob_upload_endpoints_accept_raw_chunks_and_complete(
         content=payload[:6],
         headers={"content-type": "application/octet-stream"},
     )
+    conflict = client.put(
+        f"/api/v1/sync/blob-uploads/{upload_id}/chunks/0",
+        params={"dataset_id": "dataset-1", "offset_bytes": 0, "chunk_hash": _sha256(b"other!")},
+        content=b"other!",
+        headers={"content-type": "application/octet-stream"},
+    )
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"]["error_code"] == "sync_idempotency_conflict"
     second_response = client.put(
         f"/api/v1/sync/blob-uploads/{upload_id}/chunks/1",
         params={

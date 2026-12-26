@@ -78,12 +78,19 @@ async def test_authnz_sessions_repo_validation_and_refresh_postgres(
     missing = await repo.fetch_session_for_validation_by_id(session_id + 1)
     assert missing is None
 
+    primary = "normalized-" + by_hash["token_hash"]
+    assert await repo.normalize_session_token_hash(
+        session_id=session_id,
+        expected_token_hash=by_hash["token_hash"],
+        new_token_hash=primary,
+    )
+
     # Refresh helpers: find by refresh hash candidates and update tokens
     found = await repo.find_active_session_by_refresh_hash_candidates(["does-not-exist", "hash-refresh"])
     assert found is not None
     assert found["id"] == session_id
     assert found["user_id"] == user_id
-    assert found["token_hash"] == "hash-access"
+    assert found["token_hash"] == primary
     assert found["refresh_token_hash"] == "hash-refresh"
 
     new_expires = now + timedelta(hours=2)
@@ -101,6 +108,14 @@ async def test_authnz_sessions_repo_validation_and_refresh_postgres(
         encrypted_refresh_token="enc-refresh-new",
     )
     assert updated is True
+
+    # A validator that saw the pre-refresh row cannot overwrite the winner.
+    normalized = await repo.normalize_session_token_hash(
+        session_id=session_id,
+        expected_token_hash=found["token_hash"],
+        new_token_hash=by_hash["token_hash"],
+    )
+    assert normalized is False
 
     row = await pool.fetchrow(
         """

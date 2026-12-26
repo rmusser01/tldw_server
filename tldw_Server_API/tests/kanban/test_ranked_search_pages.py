@@ -30,7 +30,13 @@ def ranked_board(kanban_db, tmp_path, monkeypatch):
         },
     )
     native = chromadb.PersistentClient(path=str(tmp_path / "native")).create_collection("ranked-cards")
-    monkeypatch.setattr(vector._manager, "get_or_create_collection", lambda *_args, **_kwargs: native)
+
+    def existing_collection(name: str):
+        assert name == vector._collection_name
+        return native
+
+    monkeypatch.setattr(vector._manager, "get_or_create_collection", existing_collection)
+    monkeypatch.setattr(vector._manager, "get_existing_collection_strict", existing_collection)
     monkeypatch.setattr(cdl, "create_embedding", lambda **_kwargs: [0.0, 0.0])
     monkeypatch.setattr(db, "get_vector_search", lambda: vector)
     rows = []

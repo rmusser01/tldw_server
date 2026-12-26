@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -222,6 +223,97 @@ def test_scope_key_for_tool_call_includes_allowlist_context() -> None:
     assert first.startswith("tool:files.read|args:")
     assert second.startswith("tool:files.read|args:")
     assert first != second
+
+
+def _prefix_only(items):
+    """Fail if a preview requests an entry beyond its eight-item window."""
+    for index, item in enumerate(items):
+        assert index < 8
+        yield item
+
+
+class _LargeMapping(dict):
+    def items(self):
+        return _prefix_only(super().items())
+
+    def keys(self):
+        return _prefix_only(super().keys())
+
+    def __iter__(self):
+        return self.keys()
+
+
+class _LargeList(list):
+    def __iter__(self):
+        return _prefix_only(super().__iter__())
+
+
+@pytest.mark.parametrize("kind", ["top", "list", "mapping", "env"])
+def test_preview_stops_at_the_allowed_prefix(kind: str) -> None:
+    from tldw_Server_API.app.services.mcp_hub_approval_service import _arguments_summary
+
+    keys = [f"key-{i}" for i in range(8)]
+    mapping = _LargeMapping((f"key-{i}", i) for i in range(10_000))
+    if kind == "top":
+        assert list(_arguments_summary(mapping).items()) == list(zip(keys, range(8)))
+    elif kind == "list":
+        assert _arguments_summary({"values": _LargeList(range(1, 10_001))}) == {
+            "values": [str(i) for i in range(1, 9)]
+        }
+    elif kind == "mapping":
+        assert _arguments_summary({"data": mapping}) == {"data": {"keys": keys}}
+    else:
+        assert _arguments_summary({"env": mapping}) == {"env": {"redacted": True, "keys": keys}}
+
+
+def test_scope_and_preview_preserve_different_blank_entry_rules() -> None:
+    from tldw_Server_API.app.services.mcp_hub_approval_service import (
+        _arguments_summary,
+        _scope_fingerprint_payload,
+    )
+
+    paths = [" "] + [f" p{i} " for i in range(9)]
+    names = [f"p{i}" for i in range(8)]
+    args = {"paths": tuple(paths), "files": [{"path": path} for path in paths]}
+    assert _scope_fingerprint_payload(args) == {"paths": names, "files": names}
+    assert _arguments_summary(args)["files"] == [{"path": name} for name in names[:7]]
+
+
+def test_scope_sorts_slot_names_before_applying_the_limit() -> None:
+    from tldw_Server_API.app.services.mcp_hub_approval_service import _scope_fingerprint_payload
+
+    slots = [f"slot-{i}" for i in range(9)]
+    scope = _scope_fingerprint_payload({}, scope_payload={"requested_slots": slots[::-1]})
+    assert scope["scope_context"]["requested_slots"] == slots[:8]
+
+
+@pytest.mark.asyncio
+async def test_approval_record_retains_only_capped_file_metadata() -> None:
+    from tldw_Server_API.app.services.mcp_hub_approval_service import McpHubApprovalService
+
+    service = McpHubApprovalService(repo=_FakeApprovalRepo())
+    files = _LargeList({"path": str(i), "content": "payload-body"} for i in range(10_000))
+    result = await service.evaluate_tool_call(
+        effective_policy={"enabled": True, "allowed_tools": ["notes.search"], "approval_policy_id": 1},
+        tool_name="files.write",
+        tool_args={
+            "files": files,
+            "options": {"first": "payload-body", "second": "payload-body"},
+            "env": {"  ": "", "MODE": "payload-body"},
+            "content_b64": "payload-body",
+        },
+        context=SimpleNamespace(user_id="7", session_id="session", metadata={}),
+        tool_def={"name": "files.write", "metadata": {"category": "management"}},
+        is_write=True,
+        within_effective_policy=False,
+    )
+    assert result["status"] == "approval_required"
+    assert result["approval"]["arguments_summary"] == {
+        "files": [{"path": str(i)} for i in range(8)],
+        "options": {"keys": ["first", "second"]},
+        "env": {"redacted": True, "keys": ["MODE"]},
+    }
+    assert "payload-body" not in json.dumps(result)
 
 
 def test_arguments_summary_redacts_sensitive_tool_args() -> None:

@@ -10,7 +10,7 @@ other module imports no DB code, which is what a contract is. Entries are keyed 
 Known limit: a target whose DB import is only inside a function is not followed, though the
 layering pairs still count that import. TASK-13950.67 empties this baseline.
 
-sync_contract_problems pins core.Sync_Contracts, the contracts DB_Management shares with core.Sync:
+sync_contract_problems pins core.Sync_Contracts and core.Utils.sync_wire, the contracts DB_Management shares with core.Sync:
 it imports no core.Sync or core.DB_Management code at any level and loads no DB code.
 
     python -m tldw_Server_API.tests.lint.test_db_management_logic_imports --tighten
@@ -118,18 +118,24 @@ def measure(root: Path = APP_ROOT) -> dict[Pair, Counter[str]]:
     return dict(measured)
 
 
+def _sync_contract(module: str) -> bool:
+    return package_of(module) == SYNC_CONTRACTS or module == "core.Utils.sync_wire" or module.startswith(
+        "core.Utils.sync_wire."
+    )
+
+
 def sync_contract_problems(root: Path = APP_ROOT) -> list[str]:
-    """core.Sync_Contracts imports no core.Sync or core.DB_Management code, at any level, and loads no DB code."""
+    """Neither the public contracts nor their wire implementations may import Sync or persistence."""
     root = root.resolve()
     problems = [
         f"{record.module} imports {record.target}: Sync contracts must not import core.Sync or core.DB_Management"
         for record in scan(root)
-        if package_of(record.module) == SYNC_CONTRACTS and record.target in {"core.Sync", PERSISTENCE}
+        if _sync_contract(record.module) and record.target in {"core.Sync", PERSISTENCE}
     ]
     problems += [
         f"{module} imports DB code when it is imported"
         for module in db_loading(root)
-        if package_of(module) == SYNC_CONTRACTS
+        if _sync_contract(module)
     ]
     return sorted(problems)
 
@@ -227,6 +233,8 @@ def test_a_sync_contract_that_imports_sync_or_db_code_fails(tmp_path: Path) -> N
     root = _seed(tmp_path / "app", {
         "core/Sync_Contracts/models.py": f"def f():\n    from {APP}.core.Sync.v2 import store\n",
         "core/Sync_Contracts/errors.py": f"from {APP}.core.DB_Management import Sync_DB\n",
+        "core/Utils/sync_wire/codec.py": f"def f():\n    from {APP}.core.Sync.v2 import store\n",
+        "core/Utils/sync_wire/storage.py": f"from {APP}.core.DB_Management import Sync_DB\n",
         "core/Sync/v2/store.py": "",
         "core/DB_Management/Sync_DB.py": "",
     })
@@ -234,6 +242,9 @@ def test_a_sync_contract_that_imports_sync_or_db_code_fails(tmp_path: Path) -> N
         "core.Sync_Contracts.errors imports DB code when it is imported",
         "core.Sync_Contracts.errors imports core.DB_Management: Sync contracts must not import core.Sync or core.DB_Management",
         "core.Sync_Contracts.models imports core.Sync: Sync contracts must not import core.Sync or core.DB_Management",
+        "core.Utils.sync_wire.codec imports core.Sync: Sync contracts must not import core.Sync or core.DB_Management",
+        "core.Utils.sync_wire.storage imports DB code when it is imported",
+        "core.Utils.sync_wire.storage imports core.DB_Management: Sync contracts must not import core.Sync or core.DB_Management",
     ]
 
 

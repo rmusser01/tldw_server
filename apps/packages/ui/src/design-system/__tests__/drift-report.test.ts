@@ -101,6 +101,16 @@ describe("advisory drift report", () => {
     expect(summary).toContain("Runtime styles are not analyzed")
   })
 
+  it("escapes backslashes, Markdown separators and HTML without changing JSON", () => {
+    const input = options()
+    const raw = "a\\|b\r\n<c>&lt;\u0060"
+    input.analyses[0].findings[0].value = raw
+    const report = assembleDriftReport(input)
+    const summary = formatDriftSummary(report, { limit: 1, reportPath: "/tmp/report.json" })
+    expect(summary).toContain("a&#92;&#124;b  &lt;c&gt;&amp;lt;&#96;")
+    expect(report.findings[0].value).toBe(raw)
+  })
+
   it("exposes dirty and untracked source provenance", () => {
     const input = options()
     input.provenance.dirtySource = true

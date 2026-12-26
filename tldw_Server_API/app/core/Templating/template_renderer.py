@@ -255,7 +255,7 @@ class _RandomFacade:
 # -----------------------------
 
 
-_DISALLOWED_NODE_TYPES = {
+_DISALLOWED_NODE_TYPES = (
     nodes.For,
     nodes.If,
     nodes.Macro,
@@ -272,7 +272,7 @@ _DISALLOWED_NODE_TYPES = {
     nodes.ScopedEvalContextModifier,
     nodes.Mul,
     nodes.Pow,
-}
+)
 
 _ALLOWED_CALL_NAMES = {
     "choice",
@@ -296,23 +296,29 @@ _COMPILED_TEMPLATE_CACHE_LOCK = threading.Lock()
 _MAX_CACHED_TEMPLATE_SOURCE_CHARS = 8192
 
 
+def _touch_template(template_src: str, max_entries: int) -> None:
+    """Update recency and enforce the current limit while holding the cache lock."""
+    _COMPILED_TEMPLATE_CACHE.move_to_end(template_src)
+    while len(_COMPILED_TEMPLATE_CACHE) > max_entries:
+        _COMPILED_TEMPLATE_CACHE.popitem(last=False)
+
+
 def _get_compiled_template(template_src: str, max_entries: int) -> Any:
-    """Return a compiled template using a bounded LRU cache keyed by source text."""
-    if max_entries <= 0 or len(template_src) > _MAX_CACHED_TEMPLATE_SOURCE_CHARS:
-        return _ENV.from_string(template_src)
+    """Cache only validated programs. Helpers and variables belong to each render."""
+    cacheable = max_entries > 0 and len(template_src) <= _MAX_CACHED_TEMPLATE_SOURCE_CHARS
+    if cacheable:
+        with _COMPILED_TEMPLATE_CACHE_LOCK:
+            cached = _COMPILED_TEMPLATE_CACHE.get(template_src)
+            if cached is not None:
+                _touch_template(template_src, max_entries)
+                return cached
 
-    with _COMPILED_TEMPLATE_CACHE_LOCK:
-        cached = _COMPILED_TEMPLATE_CACHE.get(template_src)
-        if cached is not None:
-            _COMPILED_TEMPLATE_CACHE.move_to_end(template_src)
-            return cached
-
-    compiled = _ENV.from_string(template_src)
-    with _COMPILED_TEMPLATE_CACHE_LOCK:
-        _COMPILED_TEMPLATE_CACHE[template_src] = compiled
-        _COMPILED_TEMPLATE_CACHE.move_to_end(template_src)
-        while len(_COMPILED_TEMPLATE_CACHE) > max_entries:
-            _COMPILED_TEMPLATE_CACHE.popitem(last=False)
+    # Compile the exact tree we checked, outside the cache lock.
+    compiled = _ENV.from_string(_validate_expression_only(template_src))
+    if cacheable:
+        with _COMPILED_TEMPLATE_CACHE_LOCK:
+            _COMPILED_TEMPLATE_CACHE[template_src] = compiled
+            _touch_template(template_src, max_entries)
     return compiled
 
 
@@ -322,7 +328,7 @@ def _clear_template_cache() -> None:
         _COMPILED_TEMPLATE_CACHE.clear()
 
 
-def _validate_expression_only(template_src: str) -> None:
+def _validate_expression_only(template_src: str) -> nodes.Template:
     """Reject unsupported Jinja constructs before compiling the template."""
     # Block statements/tags are intentionally unsupported for this feature.
     if "{%" in template_src:
@@ -340,7 +346,7 @@ def _validate_expression_only(template_src: str) -> None:
         return None
 
     def _walk(n: nodes.Node) -> None:
-        if isinstance(n, tuple(_DISALLOWED_NODE_TYPES)):
+        if isinstance(n, _DISALLOWED_NODE_TYPES):
             raise ValueError(f"Forbidden construct in template: {type(n).__name__}")
         if isinstance(n, nodes.Call):
             target = n.node
@@ -358,6 +364,7 @@ def _validate_expression_only(template_src: str) -> None:
             _walk(child)
 
     _walk(ast)
+    return ast
 
 
 # -----------------------------
@@ -382,9 +389,9 @@ def render(text: str, ctx: TemplateContext, options: TemplateOptions | None = No
     except _TEMPLATE_NONCRITICAL_EXCEPTIONS:
         metrics_source = "unknown"
 
-    # Validate expression-only template
+    start = time.monotonic()
     try:
-        _validate_expression_only(text)
+        tmpl = _get_compiled_template(text, int(opts.cache_max_entries))
     except _TEMPLATE_NONCRITICAL_EXCEPTIONS as e:
         logger.debug(f"template_parse_error/expression_only: {e}")
         with contextlib.suppress(_TEMPLATE_NONCRITICAL_EXCEPTIONS):
@@ -466,9 +473,7 @@ def render(text: str, ctx: TemplateContext, options: TemplateOptions | None = No
                 render_vars[k] = v
 
     # Perform render with guardrails
-    start = time.monotonic()
     try:
-        tmpl = _get_compiled_template(text, int(opts.cache_max_entries))
         output = tmpl.render(render_vars)
     except ArithmeticError as e:
         logger.debug(f"template_render_arithmetic_failure: {e}")

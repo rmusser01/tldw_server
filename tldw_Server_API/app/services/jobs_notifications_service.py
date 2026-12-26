@@ -4,7 +4,7 @@ import asyncio
 import json
 import os
 from time import monotonic
-from typing import Any
+from typing import Any, TypedDict
 from uuid import uuid4
 
 from loguru import logger
@@ -68,6 +68,12 @@ def _parse_owner_user_id(owner_value: Any) -> int | None:
         return int(raw)
     except (TypeError, ValueError):
         return None
+
+
+class _BridgeLease(TypedDict):
+    consumer_name: str
+    lease_owner_id: str
+    lease_seconds: int
 
 
 class JobsNotificationsService:
@@ -171,7 +177,7 @@ class JobsNotificationsService:
     async def _poll(self) -> dict[str, int | bool]:
         self._lease_generation += 1
         token = f"{self.lease_owner_id}:{self._lease_generation}"
-        lease = {
+        lease: _BridgeLease = {
             "consumer_name": self.consumer_name,
             "lease_owner_id": token,
             "lease_seconds": self.lease_seconds,
