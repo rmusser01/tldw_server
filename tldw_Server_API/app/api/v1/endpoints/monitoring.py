@@ -504,7 +504,7 @@ def _public_notification_settings(settings: dict[str, object]) -> NotificationSe
     """Report webhook presence without disclosing a credential-bearing destination."""
     if settings.get("webhook_url"):
         settings = {**settings, "webhook_url": _WEBHOOK_MASK}
-    return NotificationSettings.model_validate(settings)
+    return NotificationSettings(**settings)
 
 
 @router.get(

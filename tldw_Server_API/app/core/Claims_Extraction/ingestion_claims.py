@@ -623,7 +623,7 @@ def store_claims(
             "chunk_hash": chunk_hashes[hash_key],
             "uuid": claim_uuid,
         })
-    inserted = 0
+    inserted: int = 0
     try:
         rows = apply_review_rules(db=db, claims=rows)
         for row in rows:

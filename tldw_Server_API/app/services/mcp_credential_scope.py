@@ -48,8 +48,8 @@ async def binding_allowed(repo: McpHubRepo, binding: dict[str, Any]) -> bool:
     if binding.get("binding_mode") != "grant":
         return False
     kind = binding.get("binding_target_type")
-    target_id = binding.get("binding_target_id")
-    if not str(target_id).isdecimal():
+    target_id = str(binding.get("binding_target_id"))
+    if not target_id.isdecimal():
         return False
     if kind == "profile":
         target = await repo.get_permission_profile(int(target_id))

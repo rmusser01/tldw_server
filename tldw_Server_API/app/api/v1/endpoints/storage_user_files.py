@@ -305,7 +305,7 @@ async def update_file(
         raise HTTPException(status_code=409, detail="File is pending permanent deletion")
     updated = await files_repo.update_file(
         file_id,
-        user_id=user.id,
+        user_id=file_record["user_id"],
         folder_tag=update.folder_tag,
         tags=update.tags,
         retention_policy=update.retention_policy,

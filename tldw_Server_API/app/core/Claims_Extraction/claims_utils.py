@@ -43,7 +43,9 @@ _CLAIMS_DB_EXCEPTIONS = (
     TypeError,
     ValueError,
 )
-_CLAIMS_SAVE_EXCEPTIONS = (*_CLAIMS_STORE_EXCEPTIONS, *_CLAIMS_PROCESSING_EXCEPTIONS, DatabaseError, BackendDatabaseError)
+_CLAIMS_SAVE_EXCEPTIONS: tuple[type[BaseException], ...] = (
+    *_CLAIMS_STORE_EXCEPTIONS, *_CLAIMS_PROCESSING_EXCEPTIONS, DatabaseError, BackendDatabaseError,
+)
 
 
 def claims_extraction_enabled(form_data: Any) -> bool:

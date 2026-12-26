@@ -681,7 +681,7 @@ async def update_owned_tokens(
         args,
     )
     await db.commit()
-    return cursor.rowcount == 1
+    return bool(cursor.rowcount == 1)
 
 
 async def insert_owned_source(

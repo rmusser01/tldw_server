@@ -354,7 +354,7 @@ async def llm_quota_refusal(user_id: Any, requested_tokens: int = 1) -> LLMQuota
     if refusal is None:
         calls = await check_usage(uid, LLM_CALLS_PER_DAY_KEY, 1, lambda: ledger_used_today(str(uid), LLM_CALLS_CATEGORY))
         if not calls.allowed:
-            refusal = _daily_call_refusal(int(calls.used), int(calls.limit))
+            refusal = _daily_call_refusal(int(calls.used), int(calls.limit or 0))
     if refusal is not None:
         _count_refusal(refusal.category)
     return refusal

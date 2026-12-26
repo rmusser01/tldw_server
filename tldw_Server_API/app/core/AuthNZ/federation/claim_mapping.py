@@ -104,7 +104,7 @@ def preview_claim_mapping(
             claim_values.get("email_verified") is True
             and isinstance(claim_values.get("email"), str)
             and bool(email)
-            and claim_values["email"].strip().lower() == email.lower()
+            and claim_values["email"].strip().lower() == (email or "").lower()
         ),
         "username": username,
         "groups": sorted(dict.fromkeys(groups)),

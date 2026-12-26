@@ -3782,12 +3782,12 @@ class EvaluationsDatabase:
     @staticmethod
     def _mark_legacy_ephemeral_deleted(conn: Any, name: str, user_id: str) -> bool:
         """Only retire a legacy shared row when its run proves the owning identity."""
-        return conn.execute("""
+        return bool(conn.execute("""
             UPDATE ephemeral_collections SET deleted_at=CURRENT_TIMESTAMP
             WHERE collection_name=? AND deleted_at IS NULL AND collection_name IN (
                 SELECT collection_name FROM verified_legacy_ephemeral_collections WHERE user_id=?
             )
-        """, (name, user_id)).rowcount > 0
+        """, (name, user_id)).rowcount > 0)
 
     def mark_ephemeral_deleted(self, collection_name: str, *, user_id: Optional[str] = None) -> bool:
         """Record a successful deletion without affecting another owner's entry."""
