@@ -81,13 +81,13 @@ def check_pg_conninfo(dsn: str) -> None:
             "@" in url[2][1:]  # a leading "@" is an abstract socket
             or re.search(r"@.*[:/]", url[3], re.DOTALL)  # "three@host:5432/app"
             # "user:12/three@host" has no user for libpq, only the host "user" and port 12. "[::1]" is no port.
-            or (not url[1] and "@" in url[3] and ":" in re.sub(r"\[.*?\]", "", url[2]))
+            or (not url[1] and "user" not in info and "@" in url[3] and ":" in re.sub(r"\[.*?\]", "", url[2]))
             # libpq allows spaces and a sign. Several hosts without a port give a port of ",".
             or re.search(r"[^\d,\s+-]", str(info.get("port") or ""))
         ):
             raise ValueError
     except (psycopg.ProgrammingError, ValueError):
-        if not re.match(r"[\w+.-]+://", dsn):
+        if not re.match(r"\s*[\w+.-]+:", dsn):  # "postgresql:/app" is a mistyped URL
             raise ValueError(
                 "the database connection string is malformed; put values that contain spaces in single quotes"
             ) from None

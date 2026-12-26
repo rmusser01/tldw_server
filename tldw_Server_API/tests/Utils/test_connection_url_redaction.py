@@ -378,6 +378,7 @@ VALID_PG_DSNS = [
     "postgresql://db.example?application_name=a/b@c:d",
     "postgresql://app:FAKEone@db.example/my@db",
     "postgresql://app@db.example:5432/my@db",
+    "postgresql://db.example:5432/my@db?user=app",
     "postgresql://db.example/my@db",
     "postgresql://[::1]/my@db",
     "postgresql:///my@db",
@@ -435,7 +436,15 @@ def test_separate_password_setting_with_a_space_needs_quotes():
     assert conninfo.conninfo_to_dict(config.postgres_connection_string())["password"] == "FAKEone FAKEtwo"
 
 
-@pytest.mark.parametrize(("dsn", "advice"), [("password=FAKEone FAKEtwo", "single quotes"), (URL, "percent-encode")])
+@pytest.mark.parametrize(
+    ("dsn", "advice"),
+    [
+        ("password=FAKEone FAKEtwo", "single quotes"),
+        (URL, "percent-encode"),
+        ("postgresql:/app:FAKEone@db.example/app", "percent-encode"),
+        (" postgresql://app:FAKEone@db.example/app", "percent-encode"),
+    ],
+)
 def test_refusal_gives_advice_that_fits_the_format(dsn, advice):
     pytest.importorskip("psycopg")
     with pytest.raises(ValueError, match=advice):
