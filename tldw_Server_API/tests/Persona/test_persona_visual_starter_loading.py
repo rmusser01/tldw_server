@@ -123,14 +123,23 @@ def test_cold_recipe_lookup_reads_only_requested_starter_and_custom_valid_fixtur
     monkeypatch.setitem(sys.modules, spec.name, recipes_mod)
     spec.loader.exec_module(recipes_mod)
 
-    # Cold lookup via visual_generation_recipes._starter_by_id loads ONLY the requested starter pack.
+    # Cold lookup of a non-first starter pack via _starter_by_id loads ONLY that pack (proves O(1) lookup, not linear scan).
+    last_id = fixtures.DEFAULT_PERSONA_VISUAL_STARTER_PACK_IDS[-1]
+    last_starter = recipes_mod._starter_by_id(
+        last_id,
+        starter_packs=fixtures.DEFAULT_PERSONA_VISUAL_STARTER_PACKS,
+    )
+    assert last_starter.id == last_id
+    assert reads
+    assert all(path.parent.parent.name == last_id and count == 1 for path, count in reads.items())
+
+    # Legacy alias resolves to default starter pack and loads only default pack's files next.
     starter = recipes_mod._starter_by_id(
         fixtures.LEGACY_PERSONA_VISUAL_STARTER_PACK_ID,
         starter_packs=fixtures.DEFAULT_PERSONA_VISUAL_STARTER_PACKS,
     )
     assert starter.id == fixtures.DEFAULT_PERSONA_VISUAL_STARTER_PACK_ID
-    assert reads
-    assert all(path.parent.parent.name == starter.id and count == 1 for path, count in reads.items())
+    assert {path.parent.parent.name for path in reads} == {last_id, starter.id}
 
     # Valid custom fixture with a different title does not pollute default catalog cache and vice versa.
     base_pack = fixtures.DEFAULT_PERSONA_VISUAL_STARTER_PACKS[0]

@@ -541,7 +541,11 @@ class VNPackImporter:
             variant_count = count
         elif isinstance(count, str):
             stripped = count.strip()
-            if not stripped or not (stripped.isdigit() or (stripped.startswith("-") and stripped[1:].isdigit())):
+            if (
+                not stripped
+                or not stripped.isascii()
+                or not (stripped.isdigit() or (stripped.startswith("-") and stripped[1:].isdigit()))
+            ):
                 raise ValueError("slot_variant_count_invalid")
             variant_count = int(stripped)
         else:

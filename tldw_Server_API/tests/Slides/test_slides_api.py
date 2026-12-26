@@ -2387,6 +2387,13 @@ def test_slides_chat_history_empty_and_overflow(slides_client, slides_chat_db, m
         detail = oversized.json()["detail"]
         assert detail["code"] == "input_too_large"
         assert detail.get("max_source_chars") == (None if chunked else 20)
+    # Client max_source_chars cannot exceed configured SLIDES_MAX_SOURCE_CHARS (clamped to 20).
+    clamped = slides_client.post(url, json={**payload, "max_source_chars": 17006})
+    assert clamped.status_code == 413
+    assert clamped.json()["detail"].get("max_source_chars") == 20
+
+    # Once server ceiling permits it, a client override within SLIDES_MAX_SOURCE_CHARS succeeds.
+    monkeypatch.setitem(settings, "SLIDES_MAX_SOURCE_CHARS", 20000)
     larger = slides_client.post(url, json={**payload, "max_source_chars": 17006})
     assert larger.status_code == 200
 

@@ -32,6 +32,7 @@ Remediate 14 live Important code review findings across 8 retroactively reviewed
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Pre-push review (fdebe35b) fixed all 1 Critical + 5 Important + 3 Minor items: updated test_slides_api.py::test_slides_chat_history_empty_and_overflow for clamped server limits, added lock+generation guard and SQLite inode token to VNPolicyProfileStore cache, added ASCII-digit guard in VNPackImporter._create_slot, tested non-index-0 cold starter lookup, added #5365 concurrent publish race + file cleanup test, mutated last_modified between keyset pages in #5323 test, updated RG route_map pattern to /api/v1/vn/vn-capabilities*. 49/49 targeted + existing tests passed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

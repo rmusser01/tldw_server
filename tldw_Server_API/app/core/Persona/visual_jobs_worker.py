@@ -219,7 +219,7 @@ class PersonaVisualGenerationWorker:
             if job_id:
                 with contextlib.suppress(Exception):
                     winner = self._db.persona_state_store.get_generated_candidate_for_job(**scope)
-            if asset and (not winner or asset["id"] not in winner["generated_asset_ids"]):
+            if asset and (not winner or asset["id"] not in (winner.get("generated_asset_ids") or ())):
                 storage_path = asset.get("storage_path")
                 if storage_path:
                     with contextlib.suppress(OSError):
@@ -591,7 +591,7 @@ class PersonaVisualPortabilityWorker:
                     except (TypeError, ValueError):
                         progress_payload = {}
                     legacy_id = progress_payload.get("pack_id") if isinstance(progress_payload, dict) else None
-                    if legacy_id and self._db.persona_state_store.get_persona_visual_pack(
+                    if isinstance(legacy_id, str) and legacy_id and self._db.persona_state_store.get_persona_visual_pack(
                         user_id=user_id,
                         persona_id=target_persona_id,
                         pack_id=legacy_id,

@@ -199,6 +199,120 @@ def test_portability_worker_legacy_recovery_handles_stage_completed_preview_comp
     assert job_row["status"] == "completed"
 
 
+def test_portability_worker_concurrent_publish_race_cleans_losing_files_and_returns_winner(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    losing_file = tmp_path / "loser_asset.png"
+    losing_file.write_bytes(b"loser")
+    winning_receipt = {
+        "status": "imported",
+        "preview_id": "prev-race",
+        "pack_id": "winner-pack",
+        "target_mode": "replace_draft",
+        "replaced_pack_id": "old-draft",
+        "id_maps": {"packs": {}, "assets": {}},
+        "created_records": {"pack_id": "winner-pack", "asset_ids": [], "replaced_pack_id": "old-draft"},
+    }
+    job_row: dict[str, Any] = {
+        "id": "pj-race",
+        "job_id": "job-race",
+        "owner_user_id": "u1",
+        "operation": "import_commit",
+        "preview_id": "prev-race",
+        "persona_id": "p1",
+        "status": "processing",
+        "stage": "revalidating_preview",
+        "pack_id": None,
+        "progress_json": "{}",
+    }
+    preview_row: dict[str, Any] = {"id": "prev-race", "status": "completed", "stage": "completed"}
+    cleaned_packs: list[str] = []
+
+    class _RaceRepo:
+        def get_import_preview(self, *_a: Any, **_kw: Any) -> dict[str, Any]:
+            return dict(preview_row)
+
+        def get_portability_job(self, *_a: Any, **_kw: Any) -> dict[str, Any]:
+            return dict(job_row)
+
+        def get_portability_job_by_job_id(self, *_a: Any, **_kw: Any) -> dict[str, Any]:
+            return dict(job_row)
+
+        def update_portability_job(self, _jid: str, fields: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+            job_row.update(fields)
+            return dict(job_row)
+
+        def update_import_preview(self, _pid: str, fields: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+            preview_row.update(fields)
+            return dict(preview_row)
+
+    class _RaceStateStore:
+        def get_persona_visual_pack(self, *, pack_id: str, **_kw: Any) -> dict[str, Any] | None:
+            return {"id": pack_id, "status": "draft"} if pack_id == "winner-pack" else None
+
+    class _RaceDB:
+        persona_state_store = _RaceStateStore()
+
+        @contextlib.contextmanager
+        def transaction(self) -> Any:
+            yield self
+
+        def soft_delete_persona_visual_pack_with_assets(self, *, pack_id: str, **_kw: Any) -> bool:
+            cleaned_packs.append(pack_id)
+            return True
+
+    class _RacingImporter:
+        def __init__(self, *, db: Any, repo: Any, user_id: str, record_result: Any) -> None:
+            self.db = db
+            self.user_id = user_id
+            self._record_result = record_result
+
+        def import_preview(self, **_kw: Any) -> dict[str, Any]:
+            # Simulate concurrent winner committing into job_row right before our record_result runs.
+            job_row["pack_id"] = "winner-pack"
+            job_row["stage"] = "imported"
+            job_row["progress_json"] = json.dumps({"_import_receipt": winning_receipt})
+            try:
+                self._record_result(
+                    {
+                        "pack_id": "loser-pack",
+                        "created_records": {"asset_ids": ["a-lose"]},
+                    }
+                )
+            except ValueError:
+                PersonaVisualPackImporter._cleanup_created_pack(
+                    cast(Any, self),
+                    pack_id="loser-pack",
+                    target_persona_id="p1",
+                    imported_assets=[{"id": "a-lose", "storage_path": str(losing_file)}],
+                )
+                raise
+            return {}
+
+    worker = visual_jobs_worker.PersonaVisualPortabilityWorker.__new__(
+        visual_jobs_worker.PersonaVisualPortabilityWorker
+    )
+    worker._db = cast(Any, _RaceDB())
+    worker._repo = cast(Any, _RaceRepo())
+    monkeypatch.setattr(visual_jobs_worker, "PersonaVisualPackImporter", _RacingImporter)
+
+    out = worker._commit_import(
+        {
+            "user_id": "u1",
+            "preview_id": "prev-race",
+            "portability_job_id": "pj-race",
+            "target_persona_id": "p1",
+            "target_mode": "replace_draft",
+            "target_pack_id": "old-draft",
+        },
+        {"id": "job-race"},
+    )
+    assert out["pack_id"] == "winner-pack"
+    assert cleaned_packs == ["loser-pack"]
+    assert not losing_file.exists()
+
+
 # --- #5341: VNPolicyProfileStore cached summaries avoid DB fan-out & RG route_map covers vn-capabilities ---
 
 
@@ -246,7 +360,7 @@ def test_resource_governor_policies_include_vn_capabilities_route_map() -> None:
     data = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
     route_map = data["route_map"]
     assert route_map["by_tag"].get("vn-capabilities") == "core.default"
-    assert route_map["by_path"].get("/api/v1/vn/vn-capabilities") == "core.default"
+    assert route_map["by_path"].get("/api/v1/vn/vn-capabilities*") == "core.default"
 
 
 # --- #5323: iter_target_packs uses keyset id-ASC pagination immune to concurrent last_modified shifts ---
@@ -268,7 +382,7 @@ def test_iter_target_packs_uses_keyset_pagination_without_skipping_under_concurr
             )
             created_ids.add(str(pack["id"]))
 
-        # Verify keyset pagination walks all packs strictly by id ASC with page_size=2.
+        # Verify keyset pagination walks all packs strictly by id ASC even when last_modified mutates between pages.
         seen: list[str] = []
         after_id: str | None = None
         while True:
@@ -279,6 +393,12 @@ def test_iter_target_packs_uses_keyset_pagination_without_skipping_under_concurr
                 break
             seen.extend(str(r["id"]) for r in page)
             after_id = str(page[-1]["id"])
+            # Mutate last_modified on an already-visited pack; OFFSET over last_modified DESC would shift/skip rows.
+            with db.transaction() as conn:
+                conn.execute(
+                    "UPDATE persona_visual_packs SET last_modified = '2099-01-01T00:00:00Z' WHERE id = ?",
+                    (seen[0],),
+                )
         assert set(seen) == created_ids
         assert seen == sorted(created_ids)
 
@@ -409,7 +529,7 @@ def test_vn_asset_slot_rejects_bool_float_and_negative_count_without_item_limit(
     importer = VNPackImporter.__new__(VNPackImporter)
     importer.repo = cast(Any, SimpleNamespace(create_slot=lambda **_kw: {"id": 1}))
 
-    for bad_count in (True, False, 1.5, "1.5", "abc"):
+    for bad_count in (True, False, 1.5, "1.5", "abc", "²", "٢"):
         with pytest.raises(ValueError, match="slot_variant_count_invalid"):
             importer._create_slot(
                 pack_id=1,

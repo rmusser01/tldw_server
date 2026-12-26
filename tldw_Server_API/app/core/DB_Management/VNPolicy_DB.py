@@ -460,6 +460,8 @@ class VNPolicyProfileStore:
         self.db_pool = db_pool
         self._ready_database: object | None = None
         self._initialize_lock = asyncio.Lock()
+        self._visible_summaries_lock = asyncio.Lock()
+        self._visible_summaries_cache_generation = 0
         self._visible_summaries_cache: (
             tuple[float, object | None, tuple[tuple[str, str], ...], tuple[tuple[str, str], ...]] | None
         ) = None
@@ -481,9 +483,17 @@ class VNPolicyProfileStore:
             return None
         if self.db_pool.pool is not None:
             return ("pg", self.db_pool.pool)
-        return ("sqlite", self.db_pool._sqlite_fs_path or self.db_pool.db_path)
+        path = self.db_pool._sqlite_fs_path
+        if path and path != ":memory:":
+            try:
+                info = os.stat(path)
+            except FileNotFoundError:
+                return None
+            return ("sqlite", path, info.st_dev, info.st_ino)
+        return ("sqlite", self.db_pool.db_path)
 
     def _invalidate_visible_summaries_cache(self) -> None:
+        self._visible_summaries_cache_generation += 1
         self._visible_summaries_cache = None
 
     @staticmethod
@@ -559,19 +569,38 @@ class VNPolicyProfileStore:
         token = self._pool_token()
         if (
             cached is not None
+            and token is not None
             and ttl_seconds > 0
             and cached[1] == token
             and (time.monotonic() - cached[0]) < ttl_seconds
         ):
             return list(cached[2]), list(cached[3])
-        policy, generation = await self.list_visible_profile_summaries()
-        self._visible_summaries_cache = (
-            time.monotonic(),
-            self._pool_token(),
-            tuple(policy),
-            tuple(generation),
-        )
-        return policy, generation
+        async with self._visible_summaries_lock:
+            cached = self._visible_summaries_cache
+            token = self._pool_token()
+            if (
+                cached is not None
+                and token is not None
+                and ttl_seconds > 0
+                and cached[1] == token
+                and (time.monotonic() - cached[0]) < ttl_seconds
+            ):
+                return list(cached[2]), list(cached[3])
+            await self.initialize()
+            generation = self._visible_summaries_cache_generation
+            policy, generation_profiles = await self.list_visible_profile_summaries()
+            post_token = self._pool_token()
+            if (
+                post_token is not None
+                and self._visible_summaries_cache_generation == generation
+            ):
+                self._visible_summaries_cache = (
+                    time.monotonic(),
+                    post_token,
+                    tuple(policy),
+                    tuple(generation_profiles),
+                )
+            return policy, generation_profiles
 
     async def list_visible_profile_summaries(self) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
         """Read all enabled policy and generation IDs and names in one snapshot, without definitions."""
