@@ -301,9 +301,11 @@ export const OverviewTab: React.FC = () => {
       return
     }
     if (!latest || latest.job_id !== operation.jobId) return
+    const latestActive =
+      isWatchlistRunActive(latest.artifact_status) || latest.delivery_status === "delivering"
     if (
       (operation.runId != null && latest.run_id > operation.runId) ||
-      (operation.runId === latest.run_id && !isWatchlistRunActive(latest.run_status))
+      (operation.runId === latest.run_id && !latestActive)
     ) {
       setOperation(undefined)
     }
