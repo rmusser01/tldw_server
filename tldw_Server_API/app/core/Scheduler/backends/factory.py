@@ -76,7 +76,7 @@ def create_backend(config: Optional[SchedulerConfig] = None) -> QueueBackend:
     else:
         # Unknown backend type
         raise BackendError(
-            f"Unknown backend type from URL: {config.database_url}. "
+            f"Unknown backend type from URL: {config._safe_database_url()}. "
             f"Supported: postgresql://, sqlite://, memory://"
         )
 

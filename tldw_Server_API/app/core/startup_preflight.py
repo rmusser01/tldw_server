@@ -184,7 +184,7 @@ def check_database_connectivity() -> dict[str, Any]:
             "message": f"Cannot reach Postgres at {host}:{port}: {exc}",
         }
     except Exception as exc:  # noqa: BLE001
-        return {"name": name, "status": "warn", "message": f"Could not parse DATABASE_URL: {exc}"}
+        return {"name": name, "status": "warn", "message": f"Could not parse DATABASE_URL ({type(exc).__name__})"}
 
 
 # ---------------------------------------------------------------------------

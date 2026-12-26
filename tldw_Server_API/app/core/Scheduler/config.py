@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Any, Optional
 
 from loguru import logger
+
+from tldw_Server_API.app.core.security_utils import redact_connection_url
 from tldw_Server_API.app.core.testing import is_test_mode
 
 # Prefer using the central project config when available so we place
@@ -381,17 +383,7 @@ class SchedulerConfig:
 
     def _safe_database_url(self) -> str:
         """Return database URL with password masked"""
-        url = self.database_url
-        if '@' in url and '://' in url:
-            # Mask password in connection string
-            parts = url.split('@')
-            if len(parts) == 2:
-                prefix = parts[0]
-                if ':' in prefix:
-                    # Has password
-                    scheme_user = prefix.rsplit(':', 1)[0]
-                    return f"{scheme_user}:****@{parts[1]}"
-        return url
+        return redact_connection_url(self.database_url)
 
     def to_dict(self) -> dict[str, Any]:
         """Convert configuration to dictionary"""

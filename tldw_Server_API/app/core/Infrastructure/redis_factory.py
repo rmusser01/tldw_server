@@ -10,11 +10,12 @@ import threading
 import time
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
 from loguru import logger
 
 from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.security_utils import redact_connection_url
 
 try:  # pragma: no cover - import guard
     import redis  # type: ignore
@@ -50,6 +51,8 @@ except ImportError:  # pragma: no cover - metrics optional during early startup
     _get_metrics_registry = None  # type: ignore[assignment]
 
 DEFAULT_REDIS_URL = "redis://127.0.0.1:6379"
+# Replaces the text of a ValueError from the redis client, which can quote part of the password.
+_INVALID_URL = "Invalid Redis URL"
 
 
 def _settings_lookup(*keys: str) -> str | None:
@@ -82,32 +85,12 @@ def _resolve_url(preferred: str | None = None) -> str:
 
 
 def _redact_redis_url(url: str) -> str:
-    """Return *url* with any username/password userinfo redacted."""
-    text = str(url or "")
+    """Return *url* with credentials redacted."""
     try:
-        parsed = urlsplit(text)
-        password = parsed.password
-        username = parsed.username
-        if password is None and username is None:
-            return text
-
-        host = parsed.hostname or ""
-        port = parsed.port
-        if ":" in host and not host.startswith("["):
-            host = f"[{host}]"
-        if port is not None:
-            host = f"{host}:{port}"
-
-        if password is not None:
-            redacted_username = "" if username is None else "***"
-            userinfo = f"{redacted_username}:***"
-        else:
-            userinfo = "***" if username is not None else ""
-
-        netloc = f"{userinfo}@{host}" if userinfo or password is not None else host
-        return urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
+        _ = urlsplit(str(url or "")).port
     except ValueError:
         return "<invalid-redis-url>"
+    return redact_connection_url(url)
 
 
 def _metrics_registry():
@@ -245,12 +228,14 @@ async def create_async_redis_client(
                 start_time=start_time,
                 error=exc,
             )
+            if isinstance(exc, ValueError):
+                raise ValueError(_INVALID_URL) from None
             raise
         logger.warning(
             "Redis unavailable at {url} for {context}; using in-memory stub. Error: {err}",
             url=_redact_redis_url(url),
             context=context_label,
-            err=exc,
+            err=_INVALID_URL if isinstance(exc, ValueError) else exc,
         )
         cache_key = f"{url}::{context_label}::{decode_option}"
         fake_client = _ASYNC_STUB_CACHE.get(cache_key)
@@ -338,12 +323,14 @@ def create_sync_redis_client(
                 start_time=start_time,
                 error=exc,
             )
+            if isinstance(exc, ValueError):
+                raise ValueError(_INVALID_URL) from None
             raise
         logger.warning(
             "Redis unavailable at {url} for {context}; using in-memory stub. Error: {err}",
             url=_redact_redis_url(url),
             context=context_label,
-            err=exc,
+            err=_INVALID_URL if isinstance(exc, ValueError) else exc,
         )
         fake_client = InMemorySyncRedis(
             decode_responses=options.get("decode_responses", True)

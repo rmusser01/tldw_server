@@ -1622,8 +1622,21 @@ def ensure_jobs_tables_pg(db_url: str) -> str:
         import psycopg
     except _JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as e:  # pragma: no cover - environment dependent
         raise RuntimeError("psycopg is required for PostgreSQL Jobs backend. Install extras 'db_postgres'.") from e
+    from psycopg.conninfo import conninfo_to_dict
 
-    from .pg_util import negotiate_pg_dsn
+    from .pg_util import negotiate_pg_dsn, normalize_pg_dsn
+
+    try:
+        info = conninfo_to_dict(normalize_pg_dsn(db_url))
+        # An unescaped "/" or "@" moves part of the password into the port or the host.
+        # A leading "@" is an abstract socket name.
+        if not str(info.get("port") or 0).replace(",", "").isdigit() or "@" in str(info.get("host") or "")[1:]:
+            raise ValueError
+    except (psycopg.ProgrammingError, ValueError):
+        # libpq quotes the part it cannot read, which can be the password.
+        raise RuntimeError(
+            "Failed to ensure Jobs schema in Postgres: the database URL is malformed or not supported"
+        ) from None
     _dsn = negotiate_pg_dsn(db_url)
     try:
         _install_jobs_schema_pg(_dsn)

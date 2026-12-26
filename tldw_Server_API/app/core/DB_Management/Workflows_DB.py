@@ -23,6 +23,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.config_sections.database import workflow_artifact_retention_days
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.security_utils import redact_connection_url
 from tldw_Server_API.app.core.Utils.backoff import capped_exponential_delay
 from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
@@ -605,7 +606,7 @@ class WorkflowsDatabase:
             else:
                 logger.warning(
                     'DATABASE_URL_WORKFLOWS={} is not a supported SQLite URI; falling back to default path',
-                    url,
+                    redact_connection_url(url),
                 )
 
         self.db_path = str(db_path or DEFAULT_DB_PATH)

@@ -173,6 +173,7 @@ from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_his
 from tldw_Server_API.app.core.Resource_Governance.governor import MemoryResourceGovernor, RGRequest
 from tldw_Server_API.app.core.Resource_Governance.policy_loader import default_policy_loader
 from tldw_Server_API.app.core.Resource_Governance.tenant import hash_entity
+from tldw_Server_API.app.core.security_utils import redact_connection_url
 from tldw_Server_API.app.core.testing import (
     env_flag_enabled as _env_flag_enabled,
 )
@@ -1293,7 +1294,7 @@ async def _ensure_mfa_cache_available(session_manager: SessionManager, settings:
         # If initialization fails, we'll fall through to the redis_client check below.
         logger.debug(
             "MFA cache init: session_manager.initialize() failed (redis_url={}); continuing to redis_client check.",
-            settings.REDIS_URL,
+            redact_connection_url(settings.REDIS_URL),
             exc_info=True,
         )
     if getattr(session_manager, "redis_client", None) is None:
