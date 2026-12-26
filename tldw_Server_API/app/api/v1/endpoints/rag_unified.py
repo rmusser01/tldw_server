@@ -11,7 +11,7 @@ import os
 import time
 from collections.abc import Mapping
 from contextlib import ExitStack
-from typing import Any, Optional, TypeVar
+from typing import Any, Optional, TypeVar, cast
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
@@ -267,11 +267,8 @@ def _copy_rag_request_with_updates(
     request: _RAGRequestT,
     updates: dict[str, Any],
 ) -> _RAGRequestT:
-    """Return a copy of a RAG request using the active Pydantic compatibility API."""
-    model_copy = getattr(request, "model_copy", None)
-    if callable(model_copy):
-        return model_copy(update=updates)
-    return request.copy(update=updates)
+    """Return a copy of a RAG request with ``updates`` applied."""
+    return cast(_RAGRequestT, request.model_copy(update=updates))
 
 
 def _sanitize_rag_stream_value(value: Any, *, diagnostic: bool = False) -> Any:
