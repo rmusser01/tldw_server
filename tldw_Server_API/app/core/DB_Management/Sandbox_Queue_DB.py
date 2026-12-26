@@ -10,14 +10,22 @@ Two concrete implementations:
 * :class:`SQLiteRunQueueDB` -- for the SQLite sandbox store.
 * :class:`PostgresRunQueueDB` -- for the PostgreSQL sandbox store.
 """
+
 from __future__ import annotations
 
 import sqlite3
 import threading
-from contextlib import contextmanager
-from typing import Any, Generator
+from datetime import datetime, timedelta, timezone
+from typing import Any
 
-from loguru import logger
+
+def _queue_entry(row: Any) -> dict[str, Any]:
+    """Decode before acknowledging, including psycopg dict_row and sqlite3.Row."""
+    if isinstance(row, (sqlite3.Row, dict)):
+        run_id, user_id, priority, timestamp = (row[k] for k in ("run_id", "user_id", "priority", "enqueued_at"))
+    else:
+        run_id, user_id, priority, timestamp = row[:4]
+    return {"run_id": run_id, "user_id": user_id, "priority": int(priority), "enqueued_at": str(timestamp)}
 
 
 # ---------------------------------------------------------------------------
@@ -49,40 +57,71 @@ class SQLiteRunQueueDB:
         """Create the ``run_queue`` table if it does not exist."""
         con.executescript(self._INIT_SQL)
 
+    def enqueue_in_transaction(self, con: sqlite3.Connection, run_id: str, user_id: str, priority: int = 0) -> None:
+        """Persist the queue timestamp in the same transaction as the run."""
+        con.execute(
+            "INSERT INTO run_queue(run_id, user_id, priority, enqueued_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT (run_id) DO UPDATE SET user_id=excluded.user_id, priority=excluded.priority, "
+            "enqueued_at=excluded.enqueued_at",
+            (str(run_id), str(user_id), int(priority), datetime.now(timezone.utc).isoformat(sep=" ")),
+        )
+
     def enqueue(self, run_id: str, user_id: str, priority: int = 0) -> None:
         """Insert or replace a run in the queue."""
         with self._lock, self._conn() as con:
-            con.execute(
-                "INSERT OR REPLACE INTO run_queue"
-                "(run_id, user_id, priority, enqueued_at) "
-                "VALUES (?, ?, ?, datetime('now'))",
-                (str(run_id), str(user_id), int(priority)),
-            )
+            self.enqueue_in_transaction(con, run_id, user_id, priority)
 
     def dequeue(self, worker_id: str) -> dict[str, Any] | None:
-        """Atomically remove and return the highest-priority queued run.
-
-        Returns ``None`` when the queue is empty.
-        """
+        """Lease a queued run, or pop a legacy metadata-only entry after decoding."""
+        if not worker_id.strip():
+            return None
         with self._lock, self._conn() as con:
-            cur = con.execute(
-                "SELECT run_id, user_id, priority, enqueued_at "
-                "FROM run_queue "
-                "ORDER BY priority DESC, enqueued_at ASC "
-                "LIMIT 1",
-            )
-            row = cur.fetchone()
-            if not row:
+            # Reserve the write lock before selecting across independent store instances.
+            con.execute("BEGIN IMMEDIATE")
+            now = datetime.now(timezone.utc)
+            row = con.execute(
+                """
+                SELECT q.run_id, q.user_id, q.priority, q.enqueued_at, r.id AS status_id
+                FROM run_queue q LEFT JOIN sandbox_runs r ON r.id = q.run_id
+                WHERE r.id IS NULL OR (r.phase='queued' AND
+                    (r.claim_owner IS NULL OR r.claim_expires_at IS NULL OR r.claim_expires_at <= ?))
+                ORDER BY q.priority DESC, q.enqueued_at, q.rowid LIMIT 1
+                """,
+                (now.isoformat(),),
+            ).fetchone()
+            if row is None:
                 return None
-            run_id = row["run_id"] if isinstance(row, sqlite3.Row) else row[0]
-            result = {
-                "run_id": row["run_id"] if isinstance(row, sqlite3.Row) else row[0],
-                "user_id": row["user_id"] if isinstance(row, sqlite3.Row) else row[1],
-                "priority": int(row["priority"] if isinstance(row, sqlite3.Row) else row[2]),
-                "enqueued_at": row["enqueued_at"] if isinstance(row, sqlite3.Row) else row[3],
-            }
-            con.execute("DELETE FROM run_queue WHERE run_id = ?", (run_id,))
-            return result
+            entry = _queue_entry(row)
+            if row[4] is None:
+                con.execute("DELETE FROM run_queue WHERE run_id=?", (entry["run_id"],))
+            else:
+                con.execute(
+                    "UPDATE sandbox_runs SET claim_owner=?, claim_expires_at=? WHERE id=?",
+                    (worker_id.strip(), (now + timedelta(seconds=30)).isoformat(), entry["run_id"]),
+                )
+            return entry
+
+    def expire(self, cutoff: datetime, now: datetime) -> list[tuple[str, str | None]]:
+        """Atomically fail expired, unclaimed queued work and release its queue slot."""
+        with self._lock, self._conn() as con:
+            rows = con.execute(
+                """
+                UPDATE sandbox_runs SET phase='failed', message='queue_ttl_expired',
+                    finished_at=?, claim_owner=NULL, claim_expires_at=NULL
+                WHERE phase='queued' AND (claim_owner IS NULL OR claim_expires_at IS NULL OR claim_expires_at <= ?)
+                    AND id IN (SELECT run_id FROM run_queue WHERE julianday(enqueued_at) < julianday(?))
+                RETURNING id, runtime
+                """,
+                (now.replace(tzinfo=None).isoformat(), now.isoformat(), cutoff.isoformat()),
+            ).fetchall()
+            con.execute(
+                """
+                DELETE FROM run_queue WHERE julianday(enqueued_at) < julianday(?)
+                AND NOT EXISTS (SELECT 1 FROM sandbox_runs WHERE id=run_queue.run_id AND phase='queued')
+                """,
+                (cutoff.isoformat(),),
+            )
+            return [(row[0], row[1]) for row in rows]
 
     def remove(self, run_id: str) -> bool:
         """Remove a specific run from the queue. Returns ``True`` if found."""
@@ -111,6 +150,7 @@ class PostgresRunQueueDB:
         run_id      TEXT PRIMARY KEY,
         user_id     TEXT NOT NULL,
         priority    INTEGER DEFAULT 0,
+        enqueue_order BIGSERIAL,
         enqueued_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
     );
     """
@@ -123,38 +163,88 @@ class PostgresRunQueueDB:
         """Create the ``run_queue`` table if it does not exist."""
         cur.execute(self._INIT_SQL)
 
+    def enqueue_in_transaction(self, cur: Any, run_id: str, user_id: str, priority: int = 0) -> None:
+        """Persist the queue timestamp in the same transaction as the run."""
+        cur.execute(
+            "INSERT INTO run_queue(run_id, user_id, priority, enqueued_at) VALUES (%s, %s, %s, clock_timestamp()) "
+            "ON CONFLICT (run_id) DO UPDATE SET user_id=EXCLUDED.user_id, priority=EXCLUDED.priority, "
+            "enqueued_at=EXCLUDED.enqueued_at, enqueue_order=EXCLUDED.enqueue_order",
+            (str(run_id), str(user_id), int(priority)),
+        )
+
     def enqueue(self, run_id: str, user_id: str, priority: int = 0) -> None:
         """Insert or update a run in the queue."""
         with self._lock, self._conn() as con, con.cursor() as cur:
-            cur.execute(
-                "INSERT INTO run_queue(run_id, user_id, priority, enqueued_at) "
-                "VALUES (%s, %s, %s, NOW()) "
-                "ON CONFLICT (run_id) DO UPDATE SET priority = EXCLUDED.priority, "
-                "enqueued_at = NOW()",
-                (str(run_id), str(user_id), int(priority)),
-            )
+            self.enqueue_in_transaction(cur, run_id, user_id, priority)
 
     def dequeue(self, worker_id: str) -> dict[str, Any] | None:
-        """Atomically dequeue the highest-priority run using FOR UPDATE SKIP LOCKED."""
-        with self._lock, self._conn() as con, con.cursor() as cur:
+        """Lease a queued run, or pop a legacy metadata-only entry after decoding."""
+        if not worker_id.strip():
+            return None
+        with self._lock, self._conn() as con, con.transaction(), con.cursor() as cur:
+            now = datetime.now(timezone.utc)
             cur.execute(
-                "DELETE FROM run_queue "
-                "WHERE run_id = ("
-                "  SELECT run_id FROM run_queue "
-                "  ORDER BY priority DESC, enqueued_at ASC "
-                "  LIMIT 1 "
-                "  FOR UPDATE SKIP LOCKED"
-                ") RETURNING run_id, user_id, priority, enqueued_at",
+                """
+                SELECT q.run_id, q.user_id, q.priority, q.enqueued_at, r.id AS status_id
+                FROM run_queue q LEFT JOIN sandbox_runs r ON r.id = q.run_id
+                WHERE r.id IS NULL OR (r.phase='queued' AND
+                    (r.claim_owner IS NULL OR r.claim_expires_at IS NULL OR r.claim_expires_at::timestamptz <= %s))
+                ORDER BY q.priority DESC, q.enqueued_at, q.enqueue_order LIMIT 1 FOR UPDATE OF q SKIP LOCKED
+                """,
+                (now,),
             )
             row = cur.fetchone()
-            if not row:
+            if row is None:
                 return None
-            return {
-                "run_id": row[0],
-                "user_id": row[1],
-                "priority": int(row[2]),
-                "enqueued_at": str(row[3]),
-            }
+            entry = _queue_entry(row)
+            status_id = row["status_id"] if isinstance(row, dict) else row[4]
+            if status_id is None:
+                cur.execute("DELETE FROM run_queue WHERE run_id=%s", (entry["run_id"],))
+            else:
+                # The request path can independently claim or admit this run by id.
+                cur.execute(
+                    """
+                    UPDATE sandbox_runs SET claim_owner=%s, claim_expires_at=%s
+                    WHERE id=%s AND phase='queued' AND
+                        (claim_owner IS NULL OR claim_expires_at IS NULL OR claim_expires_at::timestamptz <= %s)
+                    """,
+                    (worker_id.strip(), (now + timedelta(seconds=30)).isoformat(), status_id, now),
+                )
+                if cur.rowcount != 1:
+                    return None
+            return entry
+
+    def expire(self, cutoff: datetime, now: datetime) -> list[tuple[str, str | None]]:
+        """Lock queue entries before status rows, in the same order as dequeue."""
+        with self._lock, self._conn() as con, con.transaction(), con.cursor() as cur:
+            cur.execute(
+                """
+                WITH candidates AS (
+                    SELECT run_id FROM run_queue WHERE enqueued_at < %s FOR UPDATE SKIP LOCKED
+                )
+                UPDATE sandbox_runs SET phase='failed', message='queue_ttl_expired',
+                    finished_at=%s, claim_owner=NULL, claim_expires_at=NULL
+                WHERE phase='queued' AND
+                    (claim_owner IS NULL OR claim_expires_at IS NULL OR claim_expires_at::timestamptz <= %s)
+                    AND id IN (SELECT run_id FROM candidates)
+                RETURNING id, runtime
+                """,
+                (cutoff, now.replace(tzinfo=None).isoformat(), now),
+            )
+            rows = cur.fetchall()
+            cur.execute(
+                """
+                DELETE FROM run_queue
+                WHERE run_id IN (
+                    SELECT run_id FROM run_queue
+                    WHERE enqueued_at < %s
+                    AND NOT EXISTS (SELECT 1 FROM sandbox_runs WHERE id=run_queue.run_id AND phase='queued')
+                    FOR UPDATE SKIP LOCKED
+                )
+                """,
+                (cutoff,),
+            )
+            return [(row["id"], row["runtime"]) if isinstance(row, dict) else (row[0], row[1]) for row in rows]
 
     def remove(self, run_id: str) -> bool:
         """Remove a specific run from the queue. Returns ``True`` if found."""
