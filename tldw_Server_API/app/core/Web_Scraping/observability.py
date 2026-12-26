@@ -77,6 +77,21 @@ def sanitized_host(url: str) -> str:
     return canonical_host if _is_valid_dns_name(canonical_host) else "unknown"
 
 
+def scrape_url_for_log(value: object) -> str:
+    """Show a bounded HTTP target, omitting unparseable authorities entirely."""
+    if not isinstance(value, str):
+        return "[invalid-url]"
+    host = sanitized_host(value)
+    if host == "unknown":
+        return "[invalid-url]"
+    parsed = urlsplit(value)
+    if ":" in host:
+        host = f"[{host}]"
+    port = f":{parsed.port}" if parsed.port is not None else ""
+    path = parsed.path if len(parsed.path) <= 96 else parsed.path[:95] + "…"
+    return f"{parsed.scheme}://{host}{port}{path}"
+
+
 def bounded_stage(value: object) -> str:
     """Return an approved extraction stage label."""
 
