@@ -10,7 +10,7 @@ import threading
 import time
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from loguru import logger
 
@@ -91,6 +91,20 @@ def _redact_redis_url(url: str) -> str:
     except ValueError:
         return "<invalid-redis-url>"
     return redact_connection_url(url)
+
+
+def _check_redis_url(url: str) -> None:
+    """Raise a ConnectionError when an unescaped "/", "?" or "#" ends the password early.
+
+    The client would take part of the password for the host, the port or the socket path, and quote it in its own
+    ConnectionError. The type is the same, so callers handle both alike.
+    """
+    parts = urlsplit(url)
+    # A socket path can contain an "@", but nothing stands between the userinfo and the path.
+    is_socket = parts.scheme == "unix" and not parts.netloc.rpartition("@")[2]
+    misread = parts.fragment if is_socket else parts.path + parts.fragment
+    if "@" in misread or any("@" in name for name in parse_qs(parts.query, keep_blank_values=True)):
+        raise redis.ConnectionError(_INVALID_URL)
 
 
 def _metrics_registry():
@@ -201,6 +215,7 @@ async def create_async_redis_client(
     client = None
     try:
         candidate = aioredis.from_url(url, **options)
+        _check_redis_url(url)  # from_url does not connect yet
         if inspect.isawaitable(candidate):  # redis<5 compatibility
             candidate = await candidate
         client = candidate
@@ -228,7 +243,8 @@ async def create_async_redis_client(
                 start_time=start_time,
                 error=exc,
             )
-            if isinstance(exc, ValueError):
+            # A TypeError names an unknown option, which can be the part of a password after a "?".
+            if isinstance(exc, ValueError) or (isinstance(exc, TypeError) and "?" in url):
                 raise ValueError(_INVALID_URL) from None
             raise
         logger.warning(
@@ -310,6 +326,7 @@ def create_sync_redis_client(
 
     try:
         client = redis.from_url(url, **options)
+        _check_redis_url(url)  # from_url does not connect yet
         client.ping()
     except _REDIS_NONCRITICAL_EXCEPTIONS as exc:
         if client is not None:
@@ -323,7 +340,8 @@ def create_sync_redis_client(
                 start_time=start_time,
                 error=exc,
             )
-            if isinstance(exc, ValueError):
+            # A TypeError names an unknown option, which can be the part of a password after a "?".
+            if isinstance(exc, ValueError) or (isinstance(exc, TypeError) and "?" in url):
                 raise ValueError(_INVALID_URL) from None
             raise
         logger.warning(

@@ -16,6 +16,7 @@ from loguru import logger
 from prometheus_client import Counter, Histogram
 
 from tldw_Server_API.app.core.exceptions import InvalidMetadataOrderKeyError
+from tldw_Server_API.app.core.security_utils import check_pg_conninfo
 
 from .base import VectorSearchResult, VectorStoreAdapter, VectorStoreConfig
 
@@ -101,6 +102,13 @@ class PGVectorAdapter(VectorStoreAdapter):
             return
         try:
             dsn = self._build_dsn(self.config.connection_params)
+            try:
+                check_pg_conninfo(dsn)
+            except ImportError:  # psycopg2 is used below, and its error text is not logged
+                pass
+            except ValueError as exc:
+                logger.error("PGVector adapter: {}", exc)
+                raise
             # Prefer psycopg v3 with pooling
             try:
                 import psycopg

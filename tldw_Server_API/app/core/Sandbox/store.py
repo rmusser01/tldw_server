@@ -19,6 +19,7 @@ from tldw_Server_API.app.core.config import settings as app_settings
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
     configure_sqlite_connection,
 )
+from tldw_Server_API.app.core.security_utils import check_pg_conninfo
 
 from .models import RunPhase, RunStatus, RuntimeType, WorkspaceVolume, WorkspaceVolumeState
 from .utils import coerce_optional_nonempty_string
@@ -2885,6 +2886,7 @@ class PostgresStore(SandboxStore):
             from psycopg.rows import dict_row  # noqa: F401
         except _SANDBOX_STORE_NONCRITICAL_EXCEPTIONS as e:  # pragma: no cover
             raise RuntimeError("psycopg is required for PostgresStore") from e
+        check_pg_conninfo(dsn)
         self._init_db()
 
         # Delegate run queue SQL to DB_Management abstraction

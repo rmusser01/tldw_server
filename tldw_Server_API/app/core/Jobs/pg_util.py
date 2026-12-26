@@ -7,6 +7,8 @@ from urllib.parse import parse_qsl, quote, urlencode, urlparse, urlunparse
 
 from cachetools import LRUCache  # type: ignore[import-untyped]  # CI has no cachetools stubs.
 
+from tldw_Server_API.app.core.security_utils import check_pg_conninfo
+
 # Only remember which candidate succeeded, never the DSN, password or caller options.
 _NEGOTIATED_OPTIONS_CACHE: MutableMapping[bytes, int] = LRUCache(maxsize=256)
 _OPTIONS_CACHE_LOCK = threading.Lock()
@@ -88,6 +90,7 @@ def negotiate_pg_dsn(
         4) no options
     - Cache the successful candidate for each normalized connection request.
     - If psycopg is unavailable, return the normalized DSN.
+    - Raise a ValueError when libpq would misread the password in the DSN.
     """
     if not dsn or not dsn.strip().lower().startswith("postgres"):
         return dsn
@@ -112,6 +115,9 @@ def negotiate_pg_dsn(
         import psycopg  # type: ignore
     except Exception:
         return base
+
+    # The probe below would look up part of a misread password as a host name.
+    check_pg_conninfo(base)
 
     def _try_connect(test_dsn: str) -> tuple[bool, str]:
         try:

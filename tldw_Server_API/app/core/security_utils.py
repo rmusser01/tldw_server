@@ -53,3 +53,35 @@ def redact_connection_url(url: str | None) -> str:
     credentials = "***:***@" if ":" in userinfo else "***@"
     masked = re.sub(r"([?#]).*" if is_sqlite else r"([?#&;]).*", r"\1***", location, flags=re.DOTALL)
     return f"{scheme}://{credentials if at else ''}{masked}"
+
+
+def check_pg_conninfo(dsn: str) -> None:
+    """Raise a ValueError, without any part of the DSN, when libpq cannot read it or misreads the password.
+
+    An unescaped "@" or "/" ends the password early. libpq then takes the rest for the host, the port or the
+    database name, and quotes it in its error text. Call this before connecting, so that errors about a valid DSN
+    can keep their text.
+
+    One shape cannot be told apart and is accepted: "user:one@two/three@host", without a port or a database name,
+    reads the same as a valid URL for a database named "three@host".
+    """
+    import psycopg
+    from psycopg.conninfo import conninfo_to_dict
+
+    try:
+        info = conninfo_to_dict(dsn)
+        hosts = str(info.get("host") or "").split(",")
+        dbname = str(info.get("dbname") or "")
+        if (
+            # Several hosts without a port give a port of ",".
+            re.search(r"[^\d,]", str(info.get("port") or ""))
+            # A leading "@" is an abstract socket name, and a socket directory can contain one.
+            or any("@" in host[1:] and not host.startswith("/") for host in hosts)
+            # "two@host:5432/app" in the path of a URL. An escaped or separately given name does not match.
+            or (re.search(r"@.*[:/]", dbname) and f"/{dbname}" in dsn)
+        ):
+            raise ValueError
+    except (psycopg.ProgrammingError, ValueError):
+        raise ValueError(
+            "the database URL is malformed or not supported; percent-encode special characters in the password"
+        ) from None

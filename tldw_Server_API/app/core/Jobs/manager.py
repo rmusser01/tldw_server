@@ -47,6 +47,7 @@ from tldw_Server_API.app.core.Security.crypto import (
     encrypt_json_blob_with_key,
     rotation_changes_key,
 )
+from tldw_Server_API.app.core.security_utils import check_pg_conninfo
 from tldw_Server_API.app.core.testing import (
     is_test_mode as _is_test_mode,
 )
@@ -789,6 +790,7 @@ class JobManager:
         if self.backend == "postgres":
             import psycopg
 
+            check_pg_conninfo(str(self.db_url))
             conn = psycopg.connect(self.db_url)
             return conn
         conn = sqlite3.connect(self.db_path, check_same_thread=check_same_thread)

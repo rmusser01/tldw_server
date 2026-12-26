@@ -1,7 +1,7 @@
 ---
 id: TASK-18264
 title: Keep malformed database URLs out of driver error text in the log
-status: To Do
+status: In Progress
 labels:
 - security
 - logging
@@ -24,6 +24,13 @@ Follow-up to TASK-18040. When a database or Redis password holds an unescaped sp
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+ADR required: no. This moves the Jobs URL check into one shared helper and calls it at the other connection points.
+
+check_pg_conninfo() in core/security_utils.py parses the connection string with libpq's own parser and refuses it when the host, the port or the database name holds a leftover part of the password. It runs before the content database pool and direct connection, the pgvector adapter, JobManager._connect, negotiate_pg_dsn and PostgresStore connect. Errors about a valid URL keep their text. The Redis factory checks its URL the same way and keeps raising redis.ConnectionError.
+
+The Jobs probe in negotiate_pg_dsn also sent the misread part to the DNS resolver before any check ran. The ACP rollback endpoint is unchanged: PostgresStore now refuses the URL, so every user of SandboxService is covered.
+
+Accepted limit: "user:one@two/three@host" with no port and no database name reads the same as a valid URL for a database named "three@host", so it still connects to "two" and that name can be logged.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

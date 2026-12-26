@@ -6,12 +6,12 @@ Provisions and forward-migrates the PostgreSQL Jobs schema used by JobManager.
 
 import contextlib
 import os
-import re
 from collections.abc import Iterator
 from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.jobs_failed_requeue import ensure_retry_admission_index
 from tldw_Server_API.app.core.DB_Management.jobs_transaction_helpers import pg_migration_lock
+from tldw_Server_API.app.core.security_utils import check_pg_conninfo
 from tldw_Server_API.app.core.testing import is_truthy as _is_truthy
 
 from .migrations import (
@@ -1623,22 +1623,12 @@ def ensure_jobs_tables_pg(db_url: str) -> str:
         import psycopg
     except _JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as e:  # pragma: no cover - environment dependent
         raise RuntimeError("psycopg is required for PostgreSQL Jobs backend. Install extras 'db_postgres'.") from e
-    from psycopg.conninfo import conninfo_to_dict
 
     from .pg_util import negotiate_pg_dsn, normalize_pg_dsn
 
     try:
-        info = conninfo_to_dict(normalize_pg_dsn(db_url))
-        # An unescaped "/" or "@" moves part of the password into the port or the host.
-        # A leading "@" is an abstract socket name, and a socket directory can contain one.
-        # Several hosts without a port give a port of ",".
-        hosts = str(info.get("host") or "").split(",")
-        if re.search(r"[^\d,]", str(info.get("port") or "")) or any(
-            "@" in host[1:] and not host.startswith("/") for host in hosts
-        ):
-            raise ValueError
-    except (psycopg.ProgrammingError, ValueError):
-        # libpq quotes the part it cannot read, which can be the password.
+        check_pg_conninfo(normalize_pg_dsn(db_url))
+    except ValueError:
         raise RuntimeError(
             "Failed to ensure Jobs schema in Postgres: the database URL is malformed or not supported"
         ) from None

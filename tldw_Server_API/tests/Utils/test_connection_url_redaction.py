@@ -1,25 +1,36 @@
 """Database and Redis passwords stay out of the log. Every password here is made up."""
 
+import time
 import traceback
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.db_config import AuthDatabaseConfig
 from tldw_Server_API.app.core.AuthNZ.session_manager import SessionManager
 from tldw_Server_API.app.core.AuthNZ.settings import Settings
 from tldw_Server_API.app.core.AuthNZ.token_blacklist import TokenBlacklist
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig, DatabaseError
+from tldw_Server_API.app.core.DB_Management.backends.postgresql_backend import (
+    PostgreSQLBackend,
+    PostgreSQLConnectionPool,
+)
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
 from tldw_Server_API.app.core.Infrastructure import redis_factory
 from tldw_Server_API.app.core.Jobs import pg_migrations, pg_util
+from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.pg_migrations import ensure_jobs_tables_pg
+from tldw_Server_API.app.core.RAG.rag_service.vector_stores.base import VectorStoreConfig, VectorStoreType
+from tldw_Server_API.app.core.RAG.rag_service.vector_stores.pgvector_adapter import PGVectorAdapter
 from tldw_Server_API.app.core.Resource_Governance import governor_factory, governor_redis
+from tldw_Server_API.app.core.Sandbox import store as sandbox_store
 from tldw_Server_API.app.core.Scheduler.config import SchedulerConfig
 from tldw_Server_API.app.core.Scheduler.migrations import migrate
-from tldw_Server_API.app.core.security_utils import redact_connection_url
+from tldw_Server_API.app.core.security_utils import check_pg_conninfo, redact_connection_url
 from tldw_Server_API.app.core.startup_preflight import check_database_connectivity
-from tldw_Server_API.app.services import startup_core_initialization
+from tldw_Server_API.app.services import startup_core_initialization, startup_resource_governor
 
 pytestmark = pytest.mark.unit
 
@@ -331,3 +342,228 @@ def test_preflight_message_hides_password_taken_for_the_host(reachable, monkeypa
 def test_preflight_message_hides_password(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "postgresql://app:FAKEone/FAKEtwo@db.example:5432/app")
     assert_hidden(check_database_connectivity()["message"], "Could not parse DATABASE_URL")
+
+
+# TASK-18264: a driver quotes what it takes for the host name, so a misread URL must not reach the driver.
+MISREAD_PG_URLS = [
+    f"postgresql://app:{password}@127.0.0.1:1/app"
+    for password in ["FAKEone@FAKEtwo", "FAKEone/FAKEtwo", "FAKEone%zzFAKEtwo", "123/FAKEtwo", "FAKEone@/FAKEtwo"]
+]
+VALID_PG_DSNS = [
+    "postgresql://app:FAKEone@one.example,two.example/app",
+    "postgresql://app:FAKEone@one.example:5432,two.example/app",
+    "postgresql://app:FAKEone@[::1]:5432/app",
+    "postgresql://app:FAKEone@%2Ftmp%2Fme%40home/app",
+    "postgresql:///app?host=/tmp/me@home",
+    "postgresql:///app?host=@abstract",
+    "postgresql://app:FAKEone%40%2F%25FAKEtwo@db.example/app",
+    "postgresql://app:FAKEone?#FAKEtwo@db.example/app",
+    "postgresql://db.example/app?password=FAKEone@FAKEtwo:/",
+    "postgresql://db.example?application_name=a/b@c:d",
+    "postgresql://app:FAKEone@db.example/my@db",
+    "postgresql://app:FAKEone@db.example/my%40db%2Fold",
+    "postgresql://",
+    "host=db.example port=5432 dbname=app user=app password=FAKEone@/%zzFAKEtwo",
+    "host=/tmp/me@home dbname='a@b/c'",
+]
+REFUSED = "postgresql://app:FAKEone@127.0.0.1:1/app?connect_timeout=2"
+
+
+@pytest.fixture
+def pool_log(caplog):
+    """psycopg_pool logs through the standard library, not Loguru."""
+    pytest.importorskip("psycopg_pool")
+    caplog.set_level("DEBUG", logger="psycopg.pool")
+    return caplog
+
+
+def wait_for_pool_warning(pool_log):
+    deadline = time.monotonic() + 10
+    while "error connecting" not in pool_log.text and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return pool_log.text
+
+
+@pytest.mark.parametrize("url", MISREAD_PG_URLS + ["postgresql+psycopg://app:FAKEone@db/app", "password=FAKEone FAKEtwo"])
+def test_misread_database_url_is_refused(url):
+    pytest.importorskip("psycopg")
+    with pytest.raises(ValueError) as error:
+        check_pg_conninfo(url)
+    assert_traceback_hidden(error, "malformed")
+
+
+@pytest.mark.parametrize("dsn", VALID_PG_DSNS)
+def test_valid_database_url_is_accepted(dsn):
+    pytest.importorskip("psycopg")
+    check_pg_conninfo(dsn)
+
+
+@pytest.mark.parametrize("url", MISREAD_PG_URLS)
+def test_content_backend_does_not_log_password(url, pool_log):
+    config = DatabaseConfig(backend_type=BackendType.POSTGRESQL, connection_string=url, pool_timeout=0.2)
+    errors = []
+    try:
+        pool = PostgreSQLConnectionPool(config)
+        wait_for_pool_warning(pool_log)
+        pool.close_all()
+    except DatabaseError as error:
+        errors.append("".join(traceback.format_exception(error)))
+    try:
+        PostgreSQLBackend(config).connect()
+    except Exception as error:  # noqa: BLE001 - any driver error may quote the password
+        errors.append("".join(traceback.format_exception(error)))
+    assert_hidden(pool_log.text)
+    assert_hidden("".join(errors), "malformed")
+
+
+def test_content_backend_still_logs_why_a_valid_url_failed(pool_log):
+    config = DatabaseConfig(backend_type=BackendType.POSTGRESQL, connection_string=REFUSED, pool_timeout=0.2)
+    pool = PostgreSQLConnectionPool(config)
+    try:
+        assert_hidden(wait_for_pool_warning(pool_log), "refused")
+    finally:
+        pool.close_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("url", MISREAD_PG_URLS)
+async def test_pgvector_does_not_log_password(url, pool_log, log, monkeypatch):
+    pools = track_pools(monkeypatch)
+    adapter = PGVectorAdapter(vector_config(url))
+    await adapter.initialize()
+    if pools:
+        wait_for_pool_warning(pool_log)
+        pools[0].close()
+    assert_hidden(pool_log.text)
+    assert_hidden("".join(log), "malformed")
+
+
+@pytest.mark.asyncio
+async def test_pgvector_still_logs_why_a_valid_url_failed(pool_log, monkeypatch):
+    pools = track_pools(monkeypatch)
+    adapter = PGVectorAdapter(vector_config(REFUSED))
+    await adapter.initialize()
+    try:
+        assert_hidden(wait_for_pool_warning(pool_log), "refused")
+    finally:
+        pools[0].close()
+
+
+def vector_config(dsn):
+    return VectorStoreConfig(
+        store_type=VectorStoreType.PGVECTOR, connection_params={"dsn": dsn}, embedding_dim=3, user_id="1"
+    )
+
+
+def track_pools(monkeypatch):
+    """Let the adapter open its real pool, but do not wait 30 seconds for a connection."""
+    import psycopg_pool
+
+    pools = []
+
+    class Pool(psycopg_pool.ConnectionPool):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs, timeout=0.2)
+            pools.append(self)
+
+    monkeypatch.setattr(psycopg_pool, "ConnectionPool", Pool)
+    return pools
+
+
+@pytest.mark.parametrize("url", MISREAD_PG_URLS)
+def test_jobs_connect_error_hides_password_without_schema_init(url, monkeypatch):
+    pytest.importorskip("psycopg")
+    monkeypatch.setenv("JOBS_PG_SKIP_SCHEMA_INIT", "1")
+    with pytest.raises(Exception) as error:  # noqa: B017 - any driver error may quote the password
+        JobManager(backend="postgres", db_url=url)._connect()
+    assert_traceback_hidden(error, "malformed")
+
+
+def test_jobs_connect_error_still_names_the_cause(monkeypatch):
+    psycopg = pytest.importorskip("psycopg")
+    monkeypatch.setenv("JOBS_PG_SKIP_SCHEMA_INIT", "1")
+    with pytest.raises(psycopg.OperationalError) as error:
+        JobManager(backend="postgres", db_url=REFUSED)._connect()
+    assert_hidden(str(error.value), "refused")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("url", "expected"), [*((url, "malformed") for url in MISREAD_PG_URLS), (REFUSED, "refused")]
+)
+async def test_acp_rollback_log_hides_password_but_names_the_cause(url, expected, monkeypatch, log):
+    pytest.importorskip("psycopg")
+    from tldw_Server_API.app.api.v1.endpoints import agent_client_protocol as acp
+
+    async def authorized(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(acp, "_acp_enforce_control_rate_limit", lambda **_kwargs: None)
+    monkeypatch.setattr(acp, "_authorized_runner", authorized)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Sandbox.service.SandboxService", lambda: sandbox_store.PostgresStore(url)
+    )
+    with pytest.raises(HTTPException):
+        await acp.acp_session_rollback(
+            "session", SimpleNamespace(to_sequence=None, to_snapshot_id="snapshot"), SimpleNamespace(id=1)
+        )
+    line = next(line for line in log if "Rollback failed for session" in line)
+    assert_hidden(line, expected)
+
+
+MISREAD_REDIS_URLS = [
+    "redis://:123/FAKEtwo@127.0.0.1:1/0",
+    "redis://FAKEone/FAKEtwo@127.0.0.1:1/0",
+    "redis://FAKEone?FAKEtwo@127.0.0.1:1/0",
+    "redis://FAKEone#FAKEtwo@127.0.0.1:1/0",
+    "redis://:x@FAKEone/FAKEtwo@127.0.0.1:1/0",
+    "redis://:1?FAKEone=FAKEtwo@127.0.0.1:1/0",
+    "unix://:FAKEone/FAKEtwo@/tmp/missing.sock",
+]
+
+
+async def redis_errors(url):
+    """The error that each factory raises without a fallback."""
+    with pytest.raises(Exception) as async_error:  # noqa: B017 - any driver error may quote the password
+        await redis_factory.create_async_redis_client(preferred_url=url, fallback_to_fake=False)
+    with pytest.raises(Exception) as sync_error:  # noqa: B017
+        redis_factory.create_sync_redis_client(preferred_url=url, fallback_to_fake=False)
+    return async_error, sync_error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("url", MISREAD_REDIS_URLS)
+async def test_redis_error_hides_password_of_a_misread_url(url):
+    for error in await redis_errors(url):
+        assert_traceback_hidden(error, "Invalid Redis URL")
+        assert "123" not in str(error.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("redis://:FAKEone@FAKEtwo@127.0.0.1:1/0", "127.0.0.1:1"),
+        ("redis://:FAKEone%zz@127.0.0.1:1/0", "127.0.0.1:1"),
+        ("redis://127.0.0.1:1/0?password=FAKEone@FAKEtwo", "127.0.0.1:1"),
+        ("redis://127.0.0.1:1/0?client_name=me@home", "127.0.0.1:1"),
+        ("unix:///tmp/me@home/missing.sock", "/tmp/me@home/missing.sock"),
+        ("unix://app:FAKEone@/tmp/me@home/missing.sock?db=1", "/tmp/me@home/missing.sock"),
+    ],
+)
+async def test_redis_error_still_names_the_cause_for_a_valid_url(url, expected):
+    for error in await redis_errors(url):
+        assert isinstance(error.value, redis_factory.redis.ConnectionError)
+        assert_hidden(str(error.value), expected)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("url", MISREAD_REDIS_URLS)
+async def test_resource_governor_boot_check_hides_redis_password(url, monkeypatch, log):
+    monkeypatch.setattr("tldw_Server_API.app.core.config.rg_redis_fail_mode", lambda: "fail_closed")
+    monkeypatch.setattr(redis_factory, "_resolve_url", lambda _preferred=None: url)
+    # The error stops the startup, so its traceback is logged too.
+    with pytest.raises((RuntimeError, redis_factory.redis.ConnectionError)) as error:
+        await startup_resource_governor._ensure_redis_boot_health_if_required()
+    assert_traceback_hidden(error, "Invalid Redis URL")
+    assert_hidden("".join(log))
