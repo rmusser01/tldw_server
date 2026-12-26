@@ -52,6 +52,14 @@ DEFAULT_SUBPROCESS_TIMEOUT_SECONDS = 900.0
 SUBPROCESS_OUTPUT_SNIPPET_CHARS = 16_384
 _REDACTED = "[redacted]"
 _SECRET_OPTION_NAMES = {"--index-url", "--extra-index-url"}
+_SECRET_INDEX_ENV_VARS = (
+    "PIP_INDEX_URL",
+    "PIP_EXTRA_INDEX_URL",
+    "UV_INDEX_URL",
+    "UV_DEFAULT_INDEX",
+    "UV_EXTRA_INDEX_URL",
+    "UV_INDEX",
+)
 _MOVING_VCS_REFS = {"", "head", "main", "master", "develop", "development", "dev", "trunk"}
 _VCS_COMMIT_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$", re.IGNORECASE)
 
@@ -251,11 +259,12 @@ def _ensure_requirement(requirement: PipRequirement) -> None:
         except Exception:
             return False
 
+    pip_index_url = os.getenv('TLDW_SETUP_PIP_INDEX_URL')
+
     def _pip_cmd(pkg: str) -> list[str]:
         cmd = [sys.executable, '-m', 'pip', 'install', '--upgrade', '--no-input', pkg]
-        idx = os.getenv('TLDW_SETUP_PIP_INDEX_URL')
-        if idx:
-            cmd.extend(['--index-url', idx])
+        if pip_index_url:
+            cmd.extend(['--index-url', pip_index_url])
         return cmd
 
     def _uv_pip_cmd(pkg: str) -> list[str] | None:
@@ -263,9 +272,8 @@ def _ensure_requirement(requirement: PipRequirement) -> None:
         if not uv:
             return None
         cmd = [uv, 'pip', 'install', '--upgrade', pkg]
-        idx = os.getenv('TLDW_SETUP_PIP_INDEX_URL')
-        if idx:
-            cmd.extend(['--index-url', idx])
+        if pip_index_url:
+            cmd.extend(['--index-url', pip_index_url])
         return cmd
 
     tried_commands: list[list[str]] = []
@@ -1634,7 +1642,9 @@ def _run_subprocess(command: list[str], *, timeout_seconds: float | None = None)
     timeout = _subprocess_timeout_seconds() if timeout_seconds is None else timeout_seconds
     summary = ' '.join(_redact_command(command))
     logger.info('Running command: {}', summary)
-    private_index = any(arg.partition('=')[0] in _SECRET_OPTION_NAMES for arg in command)
+    private_index = any(arg.partition('=')[0] in _SECRET_OPTION_NAMES for arg in command) or any(
+        bool((os.getenv(var) or '').strip()) for var in _SECRET_INDEX_ENV_VARS
+    )
     try:
         with tempfile.TemporaryFile('w+b') as stdout_handle, tempfile.TemporaryFile('w+b') as stderr_handle:
             result = subprocess.run(  # nosec B603 - command argv is assembled from trusted setup requirement mappings

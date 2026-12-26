@@ -246,8 +246,11 @@ class FirstRunStateStore:
             quarantine = self.path.with_name(f"{self.path.name}.corrupt-{digest}")
             # Keep the original visible until its quarantine is written and the blocked
             # state can replace it. A retry addresses the same quarantine.
-            self._atomic_write(quarantine, exc.content)
-            state = self._save_unlocked(_blocked_recovery_state(reason=exc.reason))
+            try:
+                self._atomic_write(quarantine, exc.content)
+                state = self._save_unlocked(_blocked_recovery_state(reason=exc.reason))
+            except OSError as write_exc:
+                raise FirstRunStateReadError("first_run_state_unavailable") from write_exc
             logger.warning("Invalid first-run state preserved in quarantine")
             return state
 
@@ -284,7 +287,11 @@ class FirstRunStateStore:
         # and disappears on process exit. The removable marker also fences older writers.
         guard = FileLock(self.path.with_name(f"{self.path.name}.guard"), timeout=self.lock_timeout_seconds)
         deadline = time.monotonic() + self.lock_timeout_seconds
-        if not guard.acquire():
+        try:
+            acquired = guard.acquire()
+        except OSError as exc:
+            raise FirstRunStateReadError("first_run_state_unavailable") from exc
+        if not acquired:
             raise TimeoutError("first_run_state_lock_timeout")
         try:
             with self._writer_marker(deadline):
@@ -310,6 +317,8 @@ class FirstRunStateStore:
                 if remaining <= 0:
                     raise TimeoutError("first_run_state_lock_timeout") from exc
                 time.sleep(min(remaining, 0.05))
+            except OSError as exc:
+                raise FirstRunStateReadError("first_run_state_unavailable") from exc
 
         token = uuid4().hex
         identity = os.fstat(fd)
