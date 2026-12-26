@@ -238,14 +238,14 @@ def test_step_types_include_deep_research_load_bundle(client_with_wf: TestClient
     assert "save_artifact" in properties
 
 
-def test_on_failure_routing_to_log(client_with_wf: TestClient):
+def test_on_failure_routing_to_log(client_with_wf: TestClient, failing_prompt_adapter):
     client = client_with_wf
     # First step intentionally fails; on_failure routes to log step
     definition = {
         "name": "fail-then-log",
         "version": 1,
         "steps": [
-            {"id": "p1", "type": "prompt", "config": {"template": "bad", "force_error": True}, "on_failure": "l1"},
+            {"id": "p1", "type": "prompt", "config": {"template": "ordinary"}, "on_failure": "l1"},
             {"id": "l1", "type": "log", "config": {"message": "Fallback for {{ inputs.name }}", "level": "info"}},
         ],
     }
@@ -253,6 +253,7 @@ def test_on_failure_routing_to_log(client_with_wf: TestClient):
     run_id = client.post(f"/api/v1/workflows/{wid}/run", json={"inputs": {"name": "Zoe"}}).json()["run_id"]
     data = _wait_for_terminal(client, run_id)
     assert data["status"] == "succeeded"
+    failing_prompt_adapter.assert_awaited_once()
     out = data.get("outputs") or {}
     assert out.get("logged") is True
     assert "Zoe" in out.get("message", "")

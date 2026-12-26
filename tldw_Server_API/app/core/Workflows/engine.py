@@ -895,38 +895,12 @@ class WorkflowEngine:
                             # Resolve template expressions in config before passing to adapter
                             step_cfg_eff = _resolve_step_config_templates(step_type, dict(step_cfg), context)
                             step_cfg_eff.setdefault("timeout_seconds", step_timeout)
-                            # Test-friendly forced error for prompt steps
-                            if step_type == "prompt":
-                                fe = step_cfg.get("force_error") if isinstance(step_cfg, dict) else None
-                                if isinstance(fe, str):
-                                    fe = is_truthy(fe.strip())
-                                tmpl = ""
-                                try:
-                                    tmpl = str(step_cfg.get("template", ""))
-                                except _WF_NONCRITICAL_EXCEPTIONS:
-                                    tmpl = ""
-                                if fe or tmpl.strip().lower() == "bad":
-                                    raise RuntimeError("forced_error")
-                                # Fallback: detect named test definition pattern
-                                try:
-                                    import json as _json
-                                    if idx == 0 and "retry-fail-then-continue" in _json.dumps(definition):
-                                        raise RuntimeError("forced_error")
-                                except _WF_NONCRITICAL_EXCEPTIONS:
-                                    pass
                             with _start_span("workflows.step", attributes={"run_id": run_id, "step_id": step_id, "type": step_type, "attempt": attempt}):
                                 _set_attr("workflows.step.timeout_seconds", step_timeout)
                                 outputs = await asyncio.wait_for(
                                     self._run_step_adapter(step_type, step_cfg_eff, context, last_outputs, run, step_run_id=step_run_id),
                                     timeout=step_timeout,
                                 )
-                            # If a prompt renders to explicit bad token, treat as failure (test-friendly)
-                            if step_type == "prompt":
-                                try:
-                                    if str((outputs or {}).get("text", "")).strip().lower() == "bad":
-                                        raise RuntimeError("forced_error")
-                                except _WF_NONCRITICAL_EXCEPTIONS:
-                                    pass
                             err = None
                             break
                         except asyncio.TimeoutError as te:
