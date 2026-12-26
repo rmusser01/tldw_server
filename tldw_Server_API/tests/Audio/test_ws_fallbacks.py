@@ -2,50 +2,58 @@ import asyncio
 import base64
 import importlib.machinery
 import json
-from configparser import ConfigParser
 import sys
 import types
-import numpy as np
+from configparser import ConfigParser
+
 import pytest
 
-# Stub heavyweight audio deps before importing unified streaming modules.
-if "torch" not in sys.modules:
-    _fake_torch = types.ModuleType("torch")
-    _fake_torch.__spec__ = importlib.machinery.ModuleSpec("torch", loader=None)
-    _fake_torch.Tensor = object
-    _fake_torch.nn = types.SimpleNamespace(Module=object)
-    _fake_torch.cuda = types.SimpleNamespace(is_available=lambda: False)
-    sys.modules["torch"] = _fake_torch
 
-if "faster_whisper" not in sys.modules:
-    _fake_fw = types.ModuleType("faster_whisper")
-    _fake_fw.__spec__ = importlib.machinery.ModuleSpec("faster_whisper", loader=None)
+@pytest.fixture(autouse=True)
+def _local_audio_dependencies(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep optional model substitutes local to each test, including during joint collection."""
+    if "torch" not in sys.modules:
+        _fake_torch = types.ModuleType("torch")
+        _fake_torch.__spec__ = importlib.machinery.ModuleSpec("torch", loader=None)
+        _fake_torch.Tensor = object
+        _fake_torch.nn = types.SimpleNamespace(Module=object)
+        _fake_torch.cuda = types.SimpleNamespace(is_available=lambda: False)
+        monkeypatch.setitem(sys.modules, "torch", _fake_torch)
 
-    class _StubWhisperModel:
-        def __init__(self, *args, **kwargs):
-            pass
+    if "faster_whisper" not in sys.modules:
+        _fake_fw = types.ModuleType("faster_whisper")
+        _fake_fw.__spec__ = importlib.machinery.ModuleSpec("faster_whisper", loader=None)
 
-    _fake_fw.WhisperModel = _StubWhisperModel
-    _fake_fw.BatchedInferencePipeline = _StubWhisperModel
-    sys.modules["faster_whisper"] = _fake_fw
+        class _StubWhisperModel:
+            def __init__(self, *args, **kwargs):
+                pass
 
-if "transformers" not in sys.modules:
-    _fake_tf = types.ModuleType("transformers")
-    _fake_tf.__spec__ = importlib.machinery.ModuleSpec("transformers", loader=None)
+        _fake_fw.WhisperModel = _StubWhisperModel
+        _fake_fw.BatchedInferencePipeline = _StubWhisperModel
+        monkeypatch.setitem(sys.modules, "faster_whisper", _fake_fw)
 
-    class _StubProcessor:
-        @classmethod
-        def from_pretrained(cls, *args, **kwargs):
-            return cls()
+    if "transformers" not in sys.modules:
+        _fake_tf = types.ModuleType("transformers")
+        _fake_tf.__spec__ = importlib.machinery.ModuleSpec("transformers", loader=None)
 
-    class _StubModel:
-        @classmethod
-        def from_pretrained(cls, *args, **kwargs):
-            return cls()
+        class _StubProcessor:
+            @classmethod
+            def from_pretrained(cls, *args, **kwargs):
+                return cls()
 
-    _fake_tf.AutoProcessor = _StubProcessor
-    _fake_tf.Qwen2AudioForConditionalGeneration = _StubModel
-    sys.modules["transformers"] = _fake_tf
+        class _StubModel:
+            @classmethod
+            def from_pretrained(cls, *args, **kwargs):
+                return cls()
+
+        _fake_tf.AutoProcessor = _StubProcessor
+        _fake_tf.Qwen2AudioForConditionalGeneration = _StubModel
+        monkeypatch.setitem(sys.modules, "transformers", _fake_tf)
+
+    # Fallback tests must stay offline even when another suite already imported torch.
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import VAD_Lib
+
+    monkeypatch.setattr(VAD_Lib, "_lazy_import_silero_vad", lambda: (None, None))
 
 
 class _DummyWebSocket:
@@ -253,7 +261,8 @@ async def test_model_unavailable_triggers_fallback_warning(monkeypatch):
 
     # Run handler
     from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified import (
-        handle_unified_websocket, UnifiedStreamingConfig
+        UnifiedStreamingConfig,
+        handle_unified_websocket,
     )
 
     await handle_unified_websocket(ws, UnifiedStreamingConfig())
@@ -285,7 +294,8 @@ async def test_model_unavailable_without_fallback_emits_error(monkeypatch):
     ws = _DummyWebSocket([cfg, stop])
 
     from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified import (
-        handle_unified_websocket, UnifiedStreamingConfig
+        UnifiedStreamingConfig,
+        handle_unified_websocket,
     )
 
     await handle_unified_websocket(ws, UnifiedStreamingConfig())

@@ -126,9 +126,10 @@ class PersonaTurnTranscriber(BaseStreamingTranscriber):
         if self._closed:
             super().cleanup()
 
-    async def _decode(self, audio: Any, generation: int, duration: float) -> None:
+    async def _decode(
+        self, audio: Any, generation: int, duration: float, cleanup_claimed: threading.Event
+    ) -> None:
         released = threading.Event()
-        cleanup_claimed = threading.Event()
 
         def recognize() -> str:
             try:
@@ -170,7 +171,10 @@ class PersonaTurnTranscriber(BaseStreamingTranscriber):
             if generation == self._generation and not self._closed:
                 self._error = exc
         finally:
+            # Publish completion in the same loop turn as the result. A poll
+            # can run before the task's done callback and advance the clock.
             if not cleanup_claimed.is_set():
+                cleanup_claimed.set()
                 self._finish_decode()
 
     async def process_audio_chunk(self, audio_data: bytes) -> dict[str, Any] | None:
@@ -213,10 +217,19 @@ class PersonaTurnTranscriber(BaseStreamingTranscriber):
             and samples > self._decoded_samples
             and monotonic() >= self._next_decode_at
         ):
+            cleanup_claimed = threading.Event()
+
+            def finish_unclaimed(_task: asyncio.Future[Any]) -> None:
+                # A task cancelled before its first step never runs a coroutine
+                # finally block. Abandoned native work still owns its own cleanup.
+                if not cleanup_claimed.is_set():
+                    self._finish_decode()
+
             self._decode_task = create_bounded_stream_task(
-                self._decode(self.buffer.get_audio()[:samples], self._generation, duration)
+                self._decode(self.buffer.get_audio()[:samples], self._generation, duration, cleanup_claimed)
             )
             self._decode_pending = True
+            self._decode_task.add_done_callback(finish_unclaimed)
             self._decoded_samples = samples
         result, self._result = self._result, None
         return result

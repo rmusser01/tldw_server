@@ -312,3 +312,25 @@ async def test_abandoned_decode_keeps_cleanup_owned(
     finally:
         release.set()
         await settled(transcriber)
+
+
+@pytest.mark.asyncio
+async def test_published_revision_is_idle_before_task_callbacks(recognition: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The audio loop can collect a revision before asyncio runs the task's done callbacks."""
+    transcriber, _, _, _ = recognition
+    loop = asyncio.get_running_loop()
+    observed = loop.create_future()
+    prepare = transcriber._prepare_partial_metadata
+
+    def check_pending() -> None:
+        observed.set_result(transcriber.recognition_pending)
+
+    def publish(duration: float) -> dict[str, Any]:
+        metadata = prepare(duration)
+        loop.call_soon(check_pending)
+        return metadata
+
+    monkeypatch.setattr(transcriber, "_prepare_partial_metadata", publish)
+    await transcriber.process_audio_chunk(np.zeros(80000, dtype=np.float32).tobytes())
+    assert await asyncio.wait_for(observed, timeout=2) is False
+    assert (await transcriber.process_audio_chunk(b""))["text"] == "Reply with"
