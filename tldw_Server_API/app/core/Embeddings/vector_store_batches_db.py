@@ -52,7 +52,7 @@ def _ensure_initialized(user_id: Optional[str]) -> None:
 
 
 def init_db(user_id: Optional[str]) -> None:
-    with _connect(user_id) as conn:
+    with contextlib.closing(_connect(user_id)) as conn, conn:
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS vector_store_batches (
@@ -75,7 +75,7 @@ def create_batch(batch_id: str, store_id: str, user_id: Optional[str], status: s
                  upserted: int = 0, error: Optional[str] = None, meta: Optional[dict[str, Any]] = None) -> None:
     ts = int(time.time())
     _ensure_initialized(user_id)
-    with _connect(user_id) as conn:
+    with contextlib.closing(_connect(user_id)) as conn, conn:
         conn.execute(
             """
             INSERT OR REPLACE INTO vector_store_batches
@@ -115,7 +115,7 @@ def update_batch(batch_id: str, user_id: Optional[str], status: Optional[str] = 
     if not fields:
         return
 
-    with _connect(user_id) as conn:
+    with contextlib.closing(_connect(user_id)) as conn, conn:
         set_clause = ", ".join(fields)
         update_batch_sql_template = "UPDATE vector_store_batches SET {set_clause} WHERE id = ?"
         update_batch_sql = update_batch_sql_template.format_map(locals())  # nosec B608
@@ -125,7 +125,7 @@ def update_batch(batch_id: str, user_id: Optional[str], status: Optional[str] = 
 
 def get_batch(batch_id: str, user_id: Optional[str]) -> Optional[dict[str, Any]]:
     _ensure_initialized(user_id)
-    with _connect(user_id) as conn:
+    with contextlib.closing(_connect(user_id)) as conn, conn:
         cur = conn.execute(
             "SELECT id, store_id, user_id, status, upserted, error, meta_json, created_at, updated_at\n             FROM vector_store_batches WHERE id = ?",
             (batch_id,)
@@ -148,7 +148,7 @@ def get_batch(batch_id: str, user_id: Optional[str]) -> Optional[dict[str, Any]]
 
 def count_batches(user_id: Optional[str]) -> int:
     _ensure_initialized(user_id)
-    with _connect(user_id) as conn:
+    with contextlib.closing(_connect(user_id)) as conn, conn:
         row = conn.execute("SELECT COUNT(1) FROM vector_store_batches").fetchone()
         return int(row[0]) if row and row[0] is not None else 0
 
@@ -162,7 +162,7 @@ def list_batches(user_id: Optional[str], status: Optional[str] = None, limit: in
         params.append(status)
     query += " ORDER BY created_at DESC LIMIT ? OFFSET ?"
     params.extend([limit, offset])
-    with _connect(user_id) as conn:
+    with contextlib.closing(_connect(user_id)) as conn, conn:
         cur = conn.execute(query, params)
         rows = cur.fetchall()
         return [

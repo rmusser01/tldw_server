@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import pathlib
 import re
+import sqlite3
 import time
 import uuid
 from functools import partial
@@ -54,6 +55,7 @@ from tldw_Server_API.app.core.Embeddings.vector_store_meta_db import (
     rename_store as meta_rename_store,
 )
 from tldw_Server_API.app.core.exceptions import InvalidMetadataOrderKeyError
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.RAG.rag_service.vector_stores.base import VectorStoreAdapter
 from tldw_Server_API.app.core.testing import env_flag_enabled
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
@@ -1380,105 +1382,119 @@ async def query_vectors(
     }
 
 # ==============================================
-# Minimal batch semantics (in-memory status)
+# Durable batch status
 # ==============================================
 
-_BATCH_STATUS: dict[str, dict[str, Any]] = {}
+_BATCH_DB_ERRORS = (sqlite3.Error, OSError, RuntimeError, ValueError)
+
+
+async def _finish_vector_batch(
+    batch_id: str, uid: str, *, error: str | None = None, upserted: int | None = None,
+) -> None:
+    """Finish the ledger write even if the caller disconnects after the provider returns."""
+    update = partial(
+        _vector_store_batches_db.update_batch,
+        batch_id,
+        user_id=uid,
+        status="failed" if error is not None else "completed",
+        error=error,
+        upserted=upserted,
+    )
+    with anyio.CancelScope(shield=True):
+        await await_owned_worker(anyio.to_thread.run_sync(update))
+
+
+async def _read_store_batch(batch_id: str, store_id: str, uid: str) -> dict[str, Any] | None:
+    """Return the persisted API projection only for this owner and parent store."""
+    record: dict[str, Any] | None = await anyio.to_thread.run_sync(
+        _vector_store_batches_db.get_batch, batch_id, uid,
+    )
+    if record and record["store_id"] == store_id and record["user_id"] == uid:
+        return record
+    return None
 
 
 @router.post("/vector_stores/{store_id}/vectors/batches")
 async def upsert_vectors_batch(
     store_id: str = Path(...),
     payload: UpsertVectorsRequest = Body(...),
-    current_user: User = Depends(get_request_user)
+    current_user: User = Depends(get_request_user),
 ):
+    """Create the durable batch before writing vectors and confirm completion from disk."""
     batch_id = f"vsb_{uuid.uuid4().hex[:20]}"
-    # Stamp the owner: _BATCH_STATUS is a process-global dict keyed by batch id
-    # alone, and the status endpoint reads it before falling back to the
-    # owner-scoped database record.
-    _batch_owner = _auth_deps.resolve_user_id_for_request(
+    uid = str(_auth_deps.resolve_user_id_for_request(
         current_user,
-        allow_none=True,
         error_status=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
+    ))
+
+    async def mark_failed(error: str = "Vector batch upsert cancelled") -> None:
+        try:
+            await _finish_vector_batch(batch_id, uid, error=error)
+        except _BATCH_DB_ERRORS:
+            logger.warning("Could not record failure for vector batch {}", batch_id)
+
+    create = partial(
+        _vector_store_batches_db.create_batch,
+        batch_id=batch_id,
+        store_id=store_id,
+        user_id=uid,
+        meta={"records": len(payload.records)},
     )
-    _BATCH_STATUS[batch_id] = {
-        "id": batch_id,
-        "status": "processing",
-        "upserted": 0,
-        "error": None,
-        "user_id": None if _batch_owner is None else str(_batch_owner),
-    }
-    # Persist creation
+    await anyio.lowlevel.checkpoint_if_cancelled()
     try:
-        uid = _batch_owner
-        _vector_store_batches_db.init_db(uid)
-        _vector_store_batches_db.create_batch(
-            batch_id=batch_id,
-            store_id=store_id,
-            user_id=uid,
-            status='processing', upserted=0, error=None,
-            meta={"records": len(payload.records) if payload and payload.records else 0}
-        )
-    except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as _e:
-        logger.warning(f"Failed to persist batch creation: {_e}")
+        # A cancelled SQLite insert can still commit in the worker. Wait for
+        # that outcome before recording failure so the insert cannot win later.
+        with anyio.CancelScope(shield=True):
+            await await_owned_worker(anyio.to_thread.run_sync(create), on_cancel_success=mark_failed)
+    except _BATCH_DB_ERRORS as exc:
+        logger.error("Could not create vector batch {}", batch_id)
+        raise HTTPException(503, detail="Batch storage unavailable") from exc
+
     try:
+        await anyio.lowlevel.checkpoint_if_cancelled()
         res = await upsert_vectors(store_id=store_id, payload=payload, current_user=current_user)
-        upserted = res.get("upserted", 0)
-        _BATCH_STATUS[batch_id].update({"status": "completed", "upserted": upserted})
-        try:
-            _vector_store_batches_db.update_batch(batch_id, user_id=uid, status='completed', upserted=upserted)
-        except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as _e:
-            logger.warning(f"Failed to persist batch completion: {_e}")
-    except HTTPException as e:
-        _BATCH_STATUS[batch_id].update({"status": "failed", "error": e.detail})
-        try:
-            _vector_store_batches_db.update_batch(batch_id, user_id=uid, status='failed', error=str(e.detail))
-        except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as _e:
-            logger.warning(f"Failed to persist batch failure: {_e}")
+    except asyncio.CancelledError:
+        await mark_failed()
         raise
-    except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as e:
-        logger.error("Vector batch upsert failed for batch {}", batch_id)
-        safe_error = "Vector batch upsert failed"
-        _BATCH_STATUS[batch_id].update({"status": "failed", "error": safe_error})
-        try:
-            _vector_store_batches_db.update_batch(batch_id, user_id=uid, status='failed', error=safe_error)
-        except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as _e:
-            logger.warning(f"Failed to persist batch failure: {_e}")
+    except Exception as exc:  # noqa: BLE001 - record the adapter failure and propagate it unchanged
+        if isinstance(exc, HTTPException):
+            await mark_failed(str(exc.detail))
+        else:
+            logger.error("Vector batch upsert failed for batch {}", batch_id)
+            await mark_failed("Vector batch upsert failed")
         raise
-    return _BATCH_STATUS[batch_id]
+
+    # The vector write has already succeeded. A status failure must not be
+    # reported as a failed vector write or as a confirmed completed batch.
+    try:
+        await _finish_vector_batch(batch_id, uid, upserted=res.get("upserted", 0))
+        record = await _read_store_batch(batch_id, store_id, uid)
+    except _BATCH_DB_ERRORS:
+        logger.error("Could not confirm completion for vector batch {}", batch_id)
+        record = None
+    if not record or record["status"] != "completed":
+        raise HTTPException(500, detail=f"Vectors upserted, completion unconfirmed for batch {batch_id}")
+    return record
 
 
 @router.get("/vector_stores/{store_id}/vectors/batches/{batch_id}")
 async def get_batch_status(
     store_id: str = Path(...),
     batch_id: str = Path(...),
-    current_user: User = Depends(get_request_user)
+    current_user: User = Depends(get_request_user),
 ):
-    caller = _auth_deps.resolve_user_id_for_request(
+    """Poll the same owner-scoped history from any worker."""
+    uid = str(_auth_deps.resolve_user_id_for_request(
         current_user,
         error_status=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
-    )
-    cached = _BATCH_STATUS.get(batch_id)
-    if cached is not None and str(cached.get("user_id") or "") == str(caller):
-        # Only the owner may read the in-memory entry. This previously returned
-        # for any caller who knew a batch id, short-circuiting the owner-scoped
-        # database lookup immediately below it.
-        return cached
-    # Fallback to persisted status
-    rec = _vector_store_batches_db.get_batch(batch_id, user_id=caller)
-    if not rec:
+    ))
+    try:
+        record = await _read_store_batch(batch_id, store_id, uid)
+    except _BATCH_DB_ERRORS as exc:
+        raise HTTPException(503, detail="Batch storage unavailable") from exc
+    if record is None:
         raise HTTPException(404, detail="Batch not found")
-    return {
-        'id': rec['id'],
-        'status': rec['status'],
-        'upserted': rec['upserted'],
-        'error': rec['error'],
-        'store_id': rec['store_id'],
-        'user_id': rec['user_id'],
-        'created_at': rec['created_at'],
-        'updated_at': rec['updated_at'],
-        'meta': rec.get('meta', {})
-    }
+    return record
 
 
 @router.get("/vector_stores/batches")
