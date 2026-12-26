@@ -7,7 +7,8 @@ from types import SimpleNamespace
 import pytest
 from loguru import logger
 
-from tldw_Server_API.app.core.AuthNZ import database
+from tldw_Server_API.app.core.AuthNZ import database, startup_integrity
+from tldw_Server_API.app.core.AuthNZ import settings as authnz_settings
 from tldw_Server_API.app.core.AuthNZ.db_config import AuthDatabaseConfig
 from tldw_Server_API.app.core.AuthNZ.session_manager import SessionManager
 from tldw_Server_API.app.core.AuthNZ.settings import Settings
@@ -318,6 +319,34 @@ def test_workflows_scheduler_directory_error_hides_password(tmp_path, monkeypatc
     with pytest.raises(OSError):
         WorkflowsSchedulerDB(user_id=1)
     assert_hidden("".join(log), "failed to create directory ***")
+
+
+@pytest.mark.parametrize("from_config_file", [True, False])
+def test_refused_start_hides_password_when_tracebacks_show_values(from_config_file, monkeypatch):
+    """The server's own log sink prints the value of each variable in a traceback."""
+    monkeypatch.setenv("AUTH_MODE", "multi_user")
+    monkeypatch.setenv("JWT_SECRET_KEY", "FAKEtwo" * 6)
+    monkeypatch.setenv("DATABASE_URL", MANGLED_URLS[0])
+    overrides = {"DATABASE_URL": MANGLED_URLS[0]} if from_config_file else {}
+    monkeypatch.setattr(authnz_settings, "_load_overrides_from_config", lambda: dict(overrides))
+    monkeypatch.setattr(authnz_settings, "_settings", None)
+    lines = []
+    sink = logger.add(lines.append, format="{message}\n{exception}", backtrace=False, diagnose=True)
+    try:
+        authnz_settings.get_settings()
+        pytest.fail("the URL was accepted")
+    except ValueError:
+        logger.exception("startup failed")
+    finally:
+        logger.remove(sink)
+    assert_hidden("".join(lines), "DATABASE_URL is malformed")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("url", ["postgresql://app:FAKEone@db.example/app", "postgres://app:FAKEone@db.example/app"])
+async def test_startup_integrity_check_skips_postgresql(url, log):
+    await startup_integrity.verify_authnz_sqlite_startup_integrity(database_url=url, auth_mode="multi_user")
+    assert_hidden("".join(log), "skipped (non-SQLite or in-memory)")
 
 
 def test_settings_refusal_survives_a_url_too_long_for_a_file_name():

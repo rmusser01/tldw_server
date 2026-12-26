@@ -1615,7 +1615,11 @@ def get_settings() -> Settings:
                 )
         except _SETTINGS_IMPORT_EXCEPTIONS:
             pass
-        _settings = Settings(**overrides)
+        try:
+            _settings = Settings(**overrides)
+        except ValueError as exc:
+            # Without the inner frames: a log that prints a traceback's variables would show the URL and the keys.
+            raise exc.with_traceback(None) from None
         if os.getenv("DEFAULT_STORAGE_QUOTA_MB") is not None:
             logger.warning(
                 "DEFAULT_STORAGE_QUOTA_MB is deprecated and no longer sets any user's storage quota; "

@@ -10,6 +10,7 @@ from tldw_Server_API.app.core.AuthNZ.database import (
     DatabasePool,
     _apply_single_user_fallback,
 )
+from tldw_Server_API.app.core.AuthNZ.settings import _database_url_is_postgres
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
     configure_sqlite_connection,
 )
@@ -30,6 +31,8 @@ def _resolve_authnz_sqlite_path(*, database_url: str, auth_mode: str) -> Path | 
         return None
 
     resolved_url = _apply_single_user_fallback(raw_url, auth_mode=auth_mode)
+    if _database_url_is_postgres(resolved_url):
+        return None
     _, _, fs_path = DatabasePool._resolve_sqlite_paths(resolved_url)
     if not fs_path:
         return None
