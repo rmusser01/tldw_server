@@ -21,7 +21,7 @@ import os
 import re
 import threading
 from collections.abc import Callable, Generator, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
@@ -56,6 +56,7 @@ from tldw_Server_API.app.core.DB_Management.presentation_render_removals import 
 )
 from tldw_Server_API.app.core.DB_Management.schema_once import ensure_once
 from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
+from tldw_Server_API.app.core.DB_Management.sqlite_file_identity import sqlite_file_identity
 from tldw_Server_API.app.core.DB_Management.tag_identity import (
     COLLECTION_TAGS,
     ensure_tag_identity,
@@ -1777,6 +1778,24 @@ def _create_collection_content_tables(backend: DatabaseBackend) -> None:
         )
 
 
+@dataclass
+class _TemplateSeedState:
+    """Successful seed inputs for one SQLite file and owner, without template bodies."""
+
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    version: tuple[Any, ...] | None = None
+    revisions_json: str = "{}"
+
+
+_seed_states_lock = threading.Lock()
+
+
+@functools.lru_cache(maxsize=1024)
+def _template_seed_state(identity: tuple[str, int, int], owner: str) -> _TemplateSeedState:
+    """Share the refresh lock across request adapters for this owner only."""
+    return _TemplateSeedState()
+
+
 @_decorate_collections_public_operations
 class CollectionsDatabase:
     """Adapter for Collections tables stored in the per-user Media DB."""
@@ -1800,19 +1819,18 @@ class CollectionsDatabase:
         self._backend = backend
         self._fts_available = False
         self._fts_supports_direct_delete = True
+        self._sqlite_identity = None
         if not _initialize_schema:
             return
         if self._backend.backend_type == BackendType.POSTGRESQL:
             self._bootstrap_current_postgres_catalog(self._backend)
         else:
-            # SQLite replayed the schema on every construction -- roughly 85 DDL
-            # statements, and this class is built per request. It is
-            # de-duplicated on the database's *file identity* rather than the
-            # Postgres target key, which for SQLite is just a path: a database
-            # deleted and recreated at that path must be set up again.
+            # Materialize a new file before schema_once stats it. Otherwise
+            # concurrent first requests can all miss the same schema lock.
+            self._sqlite_identity = sqlite_file_identity(self._backend)
             ensure_once(
                 "collections",
-                getattr(getattr(self._backend, "config", None), "sqlite_path", None),
+                self._sqlite_identity[0] if self._sqlite_identity else None,
                 self._ensure_schema_and_tag_identity,
                 verify=lambda: (
                     self._collections_schema_present() and render_removals_ready(self._backend)
@@ -3746,24 +3764,65 @@ class CollectionsDatabase:
                 metadata_text = f"{metadata_text}\n{tag_text}" if metadata_text else tag_text
         return metadata_text
 
-    def _seed_watchlists_output_templates(self) -> None:
+    def refresh_output_templates(self) -> None:
+        """Re-read the configured Watchlists catalog now, respecting owner edits and locks."""
+        self._seed_watchlists_output_templates(force=True)
+
+    def _seed_watchlists_output_templates(self, *, force: bool = False) -> None:
         seed_setting = settings.get("WATCHLISTS_SEED_OUTPUT_TEMPLATES")
         if seed_setting is None:
             seed_setting = os.getenv("WATCHLISTS_SEED_OUTPUT_TEMPLATES")
         if not self._coerce_bool_setting(seed_setting, True):
             return
 
+        source = template_store.collections_seed_source()
+        if self._sqlite_identity is None:
+            self._apply_template_seeds(source)
+            return
+
+        # lru_cache can compute a miss twice if both calls arrive together.
+        with _seed_states_lock:
+            state = _template_seed_state(self._sqlite_identity, self.user_id)
+        with state.lock:
+            try:
+                # Built-ins are fixed for this process. Only the local catalog
+                # has mutable files, which multi-user requests must never inspect.
+                version = (source, template_store.seed_catalog_version() if source == "watchlists_templates" else None)
+                if not force and version == state.version and self._seed_revisions_match(state.revisions_json):
+                    return
+            except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
+                logger.debug("collections: cannot verify template catalog: {}", type(exc).__name__)
+                version = None
+            state.version = None
+            revisions = self._apply_template_seeds(source)
+            if revisions is not None:
+                state.revisions_json = json.dumps(revisions)
+                state.version = version
+
+    def _seed_revisions_match(self, revisions_json: str) -> bool:
+        """Check only seeded names via the unique owner/name index, including after restore."""
+        if revisions_json == "{}":
+            return True
+        result = self.backend.execute(
+            "SELECT NOT EXISTS (SELECT 1 FROM json_each(?) AS seed "
+            "LEFT JOIN output_templates AS t "
+            "ON t.user_id = ? AND t.name = seed.key AND t.updated_at = seed.value "
+            "WHERE t.id IS NULL) AS matched",
+            (revisions_json, self.user_id),
+        )
+        row = result.first
+        return bool(row and row["matched"])
+
+    def _apply_template_seeds(self, source: str) -> dict[str, str] | None:
+        """Return observed revisions only after all templates have been reconciled."""
         try:
-            source = template_store.collections_seed_source()
             local = source == "watchlists_templates"
             summaries = template_store.list_templates() if local else template_store.published_templates()
         except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug("collections: failed to list watchlists templates: {}", exc)
-            return
+            return None
 
-        if not summaries:
-            return
-
+        revisions: dict[str, str] = {}
         seen: set[str] = set()
         for summary in summaries:
             name = summary.name
@@ -3789,10 +3848,16 @@ class CollectionsDatabase:
                 current = self.get_output_template_by_name(name)
             except KeyError:
                 try:
-                    self.create_output_template(
-                        name=record.name, type_=type_, format_=fmt, body=record.content,
-                        description=record.description, is_default=False, metadata_json=metadata_json,
+                    created = self.create_output_template(
+                        name=record.name,
+                        type_=type_,
+                        format_=fmt,
+                        body=record.content,
+                        description=record.description,
+                        is_default=False,
+                        metadata_json=metadata_json,
                     )
+                    revisions[name] = created.updated_at
                     continue
                 except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
                     # A concurrent seed or owner INSERT may have won the unique name.
@@ -3805,6 +3870,7 @@ class CollectionsDatabase:
                 logger.debug("collections: failed to look up watchlists template {}: {}", name, type(exc).__name__)
                 continue
 
+            revisions[name] = current.updated_at
             current_meta: dict[str, Any] = {}
             if current.metadata_json:
                 try:
@@ -3840,20 +3906,40 @@ class CollectionsDatabase:
             try:
                 # A user may edit or lock a template after we read it. Match
                 # the seed inputs as well as its revision before publishing.
-                self.backend.execute(
+                updated_at = _utcnow_iso()
+                result = self.backend.execute(
                     "UPDATE output_templates SET body = ?, description = ?, format = ?, type = ?, "
                     "metadata_json = ?, updated_at = ? WHERE id = ? AND user_id = ? AND name = ? AND updated_at = ? "
                     "AND body = ? AND format = ? AND type = ? AND metadata_json = ? "
                     "AND COALESCE(description, '') = ? AND (description IS NULL) = ?",
                     (
-                        record.content, record.description, fmt, type_, json.dumps(current_meta, ensure_ascii=False),
-                        _utcnow_iso(), current.id, self.user_id, name, current.updated_at, current.body,
-                        current.format, current.type, current.metadata_json, current.description or "",
+                        record.content,
+                        record.description,
+                        fmt,
+                        type_,
+                        json.dumps(current_meta, ensure_ascii=False),
+                        updated_at,
+                        current.id,
+                        self.user_id,
+                        name,
+                        current.updated_at,
+                        current.body,
+                        current.format,
+                        current.type,
+                        current.metadata_json,
+                        current.description or "",
                         current.description is None,
                     ),
                 )
+                if result.rowcount:
+                    revisions[name] = updated_at
+                else:
+                    revisions.pop(name)
             except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
+                revisions.pop(name)
                 logger.debug("collections: failed to refresh watchlists template {}: {}", name, type(exc).__name__)
+
+        return revisions if len(revisions) == len(seen) else None
 
     # ------------------------
     # Collections Tags helpers
@@ -4316,29 +4402,39 @@ class CollectionsDatabase:
             updated_at=str(row.get("updated_at")),
         )
 
-    def _fetch_media_collection_items(self, collection_id: int, connection: Any = None) -> list[MediaCollectionItemRow]:
+    def _fetch_media_collection_items(
+        self,
+        collection_ids: list[int],
+        connection: Any = None,
+    ) -> dict[int, list[MediaCollectionItemRow]]:
+        """Fetch the ordered membership of a single collection or one page (at most 100)."""
+        grouped: dict[int, list[MediaCollectionItemRow]] = {key: [] for key in collection_ids}
+        if not grouped:
+            return grouped
+        placeholders = ", ".join("?" for _ in collection_ids)
         rows = self.backend.execute(
-            """
+            f"""
             SELECT id, user_id, collection_id, ordinal, source_url, normalized_source_id,
                    source_kind, title, speaker, published_at, track, duplicate_status,
                    status, media_id, content_item_id, latest_job_id, latest_run_id,
                    idempotency_key, retry_count, error_summary, warnings_json,
                    metadata_json, tags_json, created_at, updated_at
             FROM media_collection_items
-            WHERE collection_id = ? AND user_id = ?
-            ORDER BY ordinal ASC, id ASC
-            """,
-            (collection_id, self.user_id),
+            WHERE user_id = ? AND collection_id IN ({placeholders})
+            ORDER BY collection_id, ordinal, id
+            """,  # nosec B608
+            (self.user_id, *collection_ids),
             connection=connection,
         ).rows
-        return [self._row_to_media_collection_item(row) for row in rows]
+        for row in rows:
+            item = self._row_to_media_collection_item(row)
+            grouped[item.collection_id].append(item)
+        return grouped
 
     def _row_to_media_collection(
         self,
         row: dict[str, Any],
-        *,
-        include_items: bool = True,
-        connection: Any = None,
+        items: list[MediaCollectionItemRow],
     ) -> MediaCollectionRow:
         collection_id = int(row.get("id"))
         return MediaCollectionRow(
@@ -4353,7 +4449,7 @@ class CollectionsDatabase:
             deleted=bool(row.get("deleted", 0)),
             created_at=str(row.get("created_at")),
             updated_at=str(row.get("updated_at")),
-            items=self._fetch_media_collection_items(collection_id, connection) if include_items else [],
+            items=items,
         )
 
     def put_quick_ingest_plan(
@@ -4814,7 +4910,9 @@ class CollectionsDatabase:
         ).first
         if not row:
             raise KeyError("media_collection_not_found")
-        return self._row_to_media_collection(row, connection=connection, include_items=include_items)
+        key = int(row["id"])
+        items = self._fetch_media_collection_items([key], connection)[key] if include_items else []
+        return self._row_to_media_collection(row, items)
 
     def list_media_collections(
         self,
@@ -4853,7 +4951,8 @@ class CollectionsDatabase:
             """,  # nosec B608
             (*params, size_value, offset),
         ).rows
-        return [self._row_to_media_collection(row) for row in rows], total
+        items = self._fetch_media_collection_items([int(row["id"]) for row in rows])
+        return [self._row_to_media_collection(row, items[int(row["id"])]) for row in rows], total
 
     def update_media_collection(
         self,
@@ -4867,7 +4966,7 @@ class CollectionsDatabase:
         default_tags: Iterable[str] | None = None,
     ) -> MediaCollectionRow:
         """Update collection-level metadata without changing membership."""
-        self.get_media_collection(collection_id)
+        self.get_media_collection(collection_id, include_items=False)
         fields: list[str] = []
         params: list[Any] = []
 
@@ -4909,7 +5008,7 @@ class CollectionsDatabase:
 
     def delete_media_collection(self, collection_id: int) -> bool:
         """Soft-delete a media collection and hide it from collection lists."""
-        self.get_media_collection(collection_id)
+        self.get_media_collection(collection_id, include_items=False)
         self.backend.execute(
             "UPDATE media_collections SET deleted = ?, updated_at = ? WHERE id = ? AND user_id = ?",
             (

@@ -6,11 +6,13 @@ Raw Markdown/HTML and older sidecars remain readable until their next save.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
 import re
 import tempfile
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -795,6 +797,51 @@ def _record(
     )
 
 
+def _file_stamp(path: Path) -> tuple[int, int, int, int, int]:
+    """Detect replacements and same-size, in-place edits without reading the body."""
+    stat = path.stat()
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+_SEED_CATALOG_EPOCH = 0
+_SEED_CATALOG_EPOCH_LOCK = threading.Lock()
+
+
+def _bump_seed_catalog_epoch() -> None:
+    global _SEED_CATALOG_EPOCH
+    with _SEED_CATALOG_EPOCH_LOCK:
+        _SEED_CATALOG_EPOCH += 1
+
+
+@functools.lru_cache(maxsize=16)
+def _legacy_seed_files(directory: Path, directory_stamp: tuple[int, ...]) -> tuple[Path, ...]:
+    """Discover legacy inputs and indexed .meta.json files only when the directory changes."""
+    files = set()
+    for path in directory.iterdir():
+        if (path.suffix.lower() in _SUPPORTED_SUFFIXES or path.name.endswith(".meta.json")) and path.is_file():
+            files.add(path)
+            if path.suffix.lower() in _SUPPORTED_SUFFIXES:
+                metadata = path.with_suffix(".meta.json")
+                if metadata.is_file():
+                    files.add(metadata)
+    return tuple(sorted(files))
+
+
+def seed_catalog_version() -> tuple[Any, ...]:
+    """Track atomic revision publications and mutable legacy files independently.
+
+    The store publishes immutable bodies by replacing the index, which changes
+    the .meta.json inode (st_ino) and bumps the in-process catalog epoch even
+    within the same filesystem timestamp tick.
+    """
+    _seed_defaults()
+    directory = _resolved_dir().resolve()
+    stamp = _file_stamp(directory)
+    with _SEED_CATALOG_EPOCH_LOCK:
+        epoch = _SEED_CATALOG_EPOCH
+    return directory, stamp, epoch, tuple(_file_stamp(path) for path in _legacy_seed_files(directory, stamp))
+
+
 def list_templates(*, owner_id: int | None = None) -> list[TemplateRecord]:
     _seed_defaults()
     base = _resolved_dir(owner_id)
@@ -936,6 +983,7 @@ def save_template(
         }
         header["body"] = _stage_body(name, content.encode("utf-8"), base)
         _save_metadata(meta_path, metadata)
+        _bump_seed_catalog_epoch()
         return _record(name, metadata, header, sorted({*history, next_version}), content)
 
 
@@ -978,6 +1026,7 @@ def delete_template(name: str, *, owner_id: int | None = None) -> None:
         for legacy in variants:
             legacy.unlink()
         meta_path.unlink(missing_ok=True)
+        _bump_seed_catalog_epoch()
         for path in base.glob(f".{name}.*.rev"):
             _assert_within_base(path, base)
             path.unlink()
