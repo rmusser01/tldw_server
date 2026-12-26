@@ -150,7 +150,7 @@ def build_ready_export_review(
             "project_id": project.project_id,
             "workflow": project.workflow,
             "title": project.title,
-            "settings": _settings(project.settings_json),
+            "settings": settings,
             "omitted_section_ids": sorted(omitted),
             "sections": included_inputs,
         }

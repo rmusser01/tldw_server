@@ -31,6 +31,7 @@ Remediate 10 live Important code review findings across 7 retroactively reviewed
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Pre-push review (2901be8e) addressed all 1 Critical + 3 Important + 4 Minor items: updated test_companion_context.py trace assertion for CROSS JOIN, routed _import_referenced_media through _read_zip_info_with_limit, narrowed Guardian_DB._is_unique_integrity_error to SQLITE_CONSTRAINT_UNIQUE, validated ISO-8601 date_range strings with Mapping annotations in email_query_ops, reused project settings in ready_export, cleaned up _synchronized_competing_writers teardown, and expanded regression tests. Expanded verification: 229 passed, 16 skipped (PG), 0 failed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

@@ -39,15 +39,12 @@ from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
 
 
 def _is_unique_integrity_error(exc: sqlite3.IntegrityError) -> bool:
-    """Return True only for UNIQUE / PRIMARY KEY violations, not FK/CHECK/trigger aborts."""
+    """Return True only for UNIQUE constraint violations, not PK/FK/CHECK/trigger aborts."""
     code = getattr(exc, "sqlite_errorcode", None)
-    if code in {
-        getattr(sqlite3, "SQLITE_CONSTRAINT_UNIQUE", -1),
-        getattr(sqlite3, "SQLITE_CONSTRAINT_PRIMARYKEY", -1),
-    }:
-        return True
-    msg = str(exc).lower()
-    return "unique constraint failed" in msg or "primary key constraint failed" in msg
+    generic_constraint = getattr(sqlite3, "SQLITE_CONSTRAINT", 19)
+    if code is not None and code != generic_constraint:
+        return bool(code == getattr(sqlite3, "SQLITE_CONSTRAINT_UNIQUE", -1))
+    return "unique constraint failed" in str(exc).lower()
 
 
 def _validate_regex_pattern(pattern: str) -> None:

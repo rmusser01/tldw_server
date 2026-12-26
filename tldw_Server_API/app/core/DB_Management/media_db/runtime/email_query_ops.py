@@ -6,6 +6,7 @@ import json
 import re
 import shlex
 import time
+from collections.abc import Mapping
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -203,7 +204,7 @@ def _media_search_predicates(
     db: Any,
     tenant: str,
     include_deleted: bool,
-    date_range: dict[str, datetime] | None,
+    date_range: Mapping[str, datetime | str | None] | None,
     required: list[str] | None,
     excluded: list[str] | None,
 ) -> tuple[list[str], list[Any]]:
@@ -216,7 +217,7 @@ def _media_search_predicates(
         else:
             clauses.extend(("COALESCE(m.deleted, 0) = 0", "COALESCE(m.is_trash, 0) = 0"))
     if date_range:
-        if not isinstance(date_range, dict):
+        if not isinstance(date_range, Mapping):
             raise ValueError("date_range must be a mapping")
         unknown_keys = set(date_range.keys()) - {"start_date", "end_date"}
         if unknown_keys:
@@ -230,7 +231,13 @@ def _media_search_predicates(
             if isinstance(raw_bound, datetime):
                 bound_str = raw_bound.isoformat()
             elif isinstance(raw_bound, str) and raw_bound.strip():
-                bound_str = raw_bound.strip()
+                candidate = raw_bound.strip()
+                iso_candidate = f"{candidate[:-1]}+00:00" if candidate.endswith(("Z", "z")) else candidate
+                try:
+                    datetime.fromisoformat(iso_candidate)
+                except ValueError as exc:
+                    raise ValueError(f"date_range.{key} must be a datetime or ISO-8601 string") from exc
+                bound_str = candidate
             else:
                 raise ValueError(f"date_range.{key} must be a datetime or ISO-8601 string")
             clauses.append(predicate)
@@ -395,7 +402,7 @@ def search_email_messages(
     limit: int = 50,
     offset: int = 0,
     cursor: str | None = None,
-    date_range: dict[str, datetime] | None = None,
+    date_range: Mapping[str, datetime | str | None] | None = None,
     must_have_keywords: list[str] | None = None,
     must_not_have_keywords: list[str] | None = None,
     sort_by: str | None = None,

@@ -463,8 +463,12 @@ def _import_referenced_media(
     asset_ids_by_note: dict[int, dict[str, str]] = {}
     for name, indices in referenced_by.items():
         info = media[name]
-        with zf.open(info) as member:
-            content = member.read(info.file_size)
+        content = _read_zip_info_with_limit(
+            zf,
+            info,
+            max_bytes=max_file_bytes if max_file_bytes is not None else info.file_size,
+            label="media file",
+        )
         mime_type = _guess_media_mime(name, content)
         for index in indices:
             asset_id = asset_importer(content, mime_type, name)

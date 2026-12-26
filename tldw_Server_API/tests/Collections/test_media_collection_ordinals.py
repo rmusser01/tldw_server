@@ -65,7 +65,8 @@ def _synchronized_competing_writers(left, right, paused, resume, competing):
 
     left.backend.execute = hold_insert
     right.backend.execute = observe_write
-    if right.backend.backend_type == BackendType.SQLITE:
+    patched_transaction = right.backend.backend_type == BackendType.SQLITE
+    if patched_transaction:
         # BEGIN IMMEDIATE can block before any statement inside the transaction.
         def observe_transaction(*args, **kwargs):
             competing.set()
@@ -75,9 +76,17 @@ def _synchronized_competing_writers(left, right, paused, resume, competing):
     try:
         yield
     finally:
-        left.backend.execute = orig_left_execute
-        right.backend.execute = orig_right_execute
-        right.backend.transaction = orig_right_transaction
+        patched = [
+            (left.backend, "execute", orig_left_execute),
+            (right.backend, "execute", orig_right_execute),
+        ]
+        if patched_transaction:
+            patched.append((right.backend, "transaction", orig_right_transaction))
+        for obj, attr, orig in patched:
+            if attr in obj.__dict__:
+                delattr(obj, attr)
+            else:
+                setattr(obj, attr, orig)
 
 
 @pytest.fixture(params=["sqlite", "postgres"])

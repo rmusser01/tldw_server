@@ -28,10 +28,14 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.email_query_ops imp
 )
 from tldw_Server_API.app.core.DB_Management.Personalization_DB import (
     _COMPANION_ACTIVITY_BY_IDS,
+    _COMPANION_CARDS_BY_IDS,
+    _COMPANION_GOALS_BY_IDS,
     PersonalizationDB,
 )
 from tldw_Server_API.app.core.Flashcards.apkg_importer import (
     APKGImportError,
+    _extract_zip_member_to_path,
+    _import_referenced_media,
     import_rows_from_apkg_bytes,
 )
 
@@ -73,19 +77,20 @@ def test_personalization_evidence_by_ids_drives_from_json_each_with_pk_lookup(tm
 
     conn = db._connect()
     try:
-        plan = [
-            row["detail"]
-            for row in conn.execute(
-                f"EXPLAIN QUERY PLAN {_COMPANION_ACTIVITY_BY_IDS}",
-                (json.dumps([e1, e2]), "u1"),
-            ).fetchall()
-        ]
+        for sql in (_COMPANION_ACTIVITY_BY_IDS, _COMPANION_CARDS_BY_IDS, _COMPANION_GOALS_BY_IDS):
+            plan = [
+                row["detail"]
+                for row in conn.execute(
+                    f"EXPLAIN QUERY PLAN {sql}",
+                    (json.dumps([e1, e2]), "u1"),
+                ).fetchall()
+            ]
+            assert len(plan) >= 2
+            assert "scan ids virtual table" in plan[0].lower()
+            assert "search t using index" in plan[1].lower()
+            assert "(id=?)" in plan[1].lower()
     finally:
         conn.close()
-    assert len(plan) >= 2
-    assert "scan ids virtual table" in plan[0].lower()
-    assert "search t using index" in plan[1].lower()
-    assert "(id=?)" in plan[1].lower()
 
 
 # --- #5219: quiet_hours rejects invalid format, strips blanks, and supports explicit clearing ---
@@ -118,6 +123,21 @@ def test_personalization_quiet_hours_validation_blank_filtering_and_clearing(tmp
 
     cleared = pers_ep.personalization_preferences(PreferencesUpdate(quiet_hours=None), db=db, log=cast(Any, log))
     assert cleared.quiet_hours is None
+
+    # Re-save and verify clearing via blank strings and empty dict end-to-end.
+    assert pers_ep.personalization_preferences(valid, db=db, log=cast(Any, log)).quiet_hours == {
+        "start": "22:30",
+        "end": "07:00",
+    }
+    assert pers_ep.personalization_preferences(cleared_blank, db=db, log=cast(Any, log)).quiet_hours is None
+    assert pers_ep.personalization_preferences(valid, db=db, log=cast(Any, log)).quiet_hours == {
+        "start": "22:30",
+        "end": "07:00",
+    }
+    assert (
+        pers_ep.personalization_preferences(PreferencesUpdate(quiet_hours={}), db=db, log=cast(Any, log)).quiet_hours
+        is None
+    )
 
 
 # --- #5172: Guardian_DB distinguishes UNIQUE conflicts (ValueError) from FK/CHECK IntegrityErrors ---
@@ -181,9 +201,35 @@ def test_apkg_importer_maps_archive_and_encoding_faults_to_apkg_import_error(
         EOFError("unexpected EOF"),
         OSError("invalid bzip2 data stream"),
     ):
-        monkeypatch.setattr(zipfile.ZipFile, "open", lambda _self, _info, _err=fault: (_ for _ in ()).throw(_err))
+        with monkeypatch.context() as mp:
+            mp.setattr(zipfile.ZipFile, "open", lambda _self, _info, _err=fault: (_ for _ in ()).throw(_err))
+            with pytest.raises(APKGImportError, match="Invalid APKG archive"):
+                import_rows_from_apkg_bytes(raw_zip, max_notes=10, max_field_length=1000)
+
+    # 3. Referenced media member read errors map to APKGImportError, while local disk-write OSError propagates.
+    media_buf = io.BytesIO()
+    with zipfile.ZipFile(media_buf, "w") as zf:
+        zf.writestr("0", b"fake-png-bytes")
+    with zipfile.ZipFile(io.BytesIO(media_buf.getvalue()), "r") as zf:
+        info = zf.getinfo("0")
+        monkeypatch.setattr(
+            zf,
+            "open",
+            lambda _info: (_ for _ in ()).throw(RuntimeError("File '0' is encrypted, password required")),
+        )
         with pytest.raises(APKGImportError, match="Invalid APKG archive"):
-            import_rows_from_apkg_bytes(raw_zip, max_notes=10, max_field_length=1000)
+            _import_referenced_media(
+                [{"front": '<img src="pic.png">', "back": "", "notes": "", "extra": ""}],
+                zf,
+                {"pic.png": info},
+                lambda *_a: "asset-1",
+                1024,
+            )
+
+    with zipfile.ZipFile(io.BytesIO(media_buf.getvalue()), "r") as zf:
+        info = zf.getinfo("0")
+        with pytest.raises(OSError):
+            _extract_zip_member_to_path(zf, info, "/nonexistent-dir-task-17909/out.bin")
 
 
 # --- #5100: Audio Studio ready_export hashes normalized _settings instead of raw storage envelope ---
@@ -293,13 +339,13 @@ def test_media_email_delegation_and_query_ops_hardening(monkeypatch: pytest.Monk
         search_params=req_custom_fields, email_operator_enabled=True
     ) is False
 
-    # email_query_ops._media_search_predicates handles None bounds, validates keys/types without AttributeError.
+    # email_query_ops._media_search_predicates handles None bounds, ISO-8601 strings, and rejects invalid inputs.
     fake_db = SimpleNamespace(backend_type=BackendType.SQLITE)
     clauses, params = _media_search_predicates(
         fake_db,
         "t1",
         False,
-        cast(Any, {"start_date": None, "end_date": datetime(2026, 1, 2, tzinfo=timezone.utc)}),
+        {"start_date": None, "end_date": datetime(2026, 1, 2, tzinfo=timezone.utc)},
         None,
         None,
     )
@@ -307,11 +353,25 @@ def test_media_email_delegation_and_query_ops_hardening(monkeypatch: pytest.Monk
     assert "m.ingestion_date >= ?" not in clauses
     assert "2026-01-02T00:00:00+00:00" in params
 
+    iso_clauses, iso_params = _media_search_predicates(
+        fake_db,
+        "t1",
+        False,
+        {"start_date": "2026-01-01T00:00:00Z"},
+        None,
+        None,
+    )
+    assert "m.ingestion_date >= ?" in iso_clauses
+    assert "2026-01-01T00:00:00Z" in iso_params
+
     with pytest.raises(ValueError, match="Unsupported date_range keys"):
         _media_search_predicates(fake_db, "t1", False, {"unknown": datetime.now(timezone.utc)}, None, None)
 
     with pytest.raises(ValueError, match="datetime or ISO-8601"):
         _media_search_predicates(fake_db, "t1", False, cast(Any, {"start_date": 12345}), None, None)
+
+    with pytest.raises(ValueError, match="datetime or ISO-8601"):
+        _media_search_predicates(fake_db, "t1", False, {"start_date": "not-a-date"}, None, None)
 
     # _media_search_order rejects unknown sort_by values instead of silently ignoring them.
     with pytest.raises(ValueError, match="Unsupported sort_by"):
