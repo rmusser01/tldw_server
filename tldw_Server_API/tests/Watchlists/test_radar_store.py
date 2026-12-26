@@ -285,6 +285,8 @@ def test_activity_reports_only_work_a_sweep_can_do(database, tmp_path):
     assert radar_activity(2, place, at.replace(second=1)) == (False, False)
     database.update_watchlist(wl, {"status": "archived"})
     assert radar_activity(1, place, at.replace(second=1)) == (True, False)
+    database.update_watchlist(wl, {"status": "active"})
+    assert radar_activity(1, place, at.replace(second=1)) == (True, True)
     database.delete_watchlist(wl)
     assert radar_activity(1, place, at.replace(second=1)) == (True, False)
     database.backend.execute(
@@ -292,6 +294,37 @@ def test_activity_reports_only_work_a_sweep_can_do(database, tmp_path):
         " VALUES ('1','b','m',1,1,'2026-12-20','pending','2026-12-20T11:00:00+00:00','{}')"
     )
     assert activity() == (True, True)
+
+
+def test_a_monitor_is_runnable_only_with_an_active_job_and_watchlist(database):
+    store = RadarStore(database)
+    wl = database.create_watchlist(name="Daily").id
+    job = store.create(spec(wl), "confirm")["job_id"]
+
+    def runnable():
+        return bool(store.list_monitors()[0]["runnable"])
+
+    database.update_job(job, {"active": True})
+    assert runnable()
+    database.update_job(job, {"active": False})
+    assert not runnable()
+    database.delete_watchlist(wl)
+    database.update_job(job, {"active": True})
+    assert not runnable()
+
+
+def test_only_one_worker_can_skip_the_same_downtime(database):
+    from datetime import datetime, timezone
+
+    store = RadarStore(database)
+    row = store.create(spec(database.create_watchlist(name="Daily").id), "confirm")
+    database.set_job_schedule_id(row["job_id"], "g1")
+    row = store.activate(row["id"], 1, "g1", "2026-12-14T07:30:00+00:00")
+    skip = (row, ["2026-12-14"], datetime(2026, 12, 15, 12, tzinfo=timezone.utc), "2026-12-15T07:30:00+00:00")
+    assert [store.skip_to(*skip), store.skip_to(*skip)] == [True, False]
+    moved = store.get(row["id"])
+    assert moved["next_run_at"] == "2026-12-15T07:30:00+00:00"
+    assert moved["health"]["missed"] == {"slot": "2026-12-14", "reason": "downtime"}
 
 
 def test_monitors_carry_their_watchlist_name(database):

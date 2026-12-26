@@ -125,7 +125,7 @@ export function AcademicHealthSummary({ monitor }: { monitor: RadarMonitor }) {
         seed: spec.citation.openalex_id, limit: spec.limits.works_per_run
       })}</p>}
       {active && health.overdue && <p role="alert" className="font-medium">{t("watchlists:radar.overdue", "Overdue since {{date}}. Catch-up is pending.", { date: health.overdue.slot })}</p>}
-      {active && health.missed && <p role="alert" className="font-medium">{t("watchlists:radar.missed", "Missed check on {{date}}. Check now to recover.", { date: health.missed.slot })}</p>}
+      {active && health.missed && !health.overdue && <p role="alert" className="font-medium">{t("watchlists:radar.missed", "Missed check on {{date}}. Check now to recover.", { date: health.missed.slot })}</p>}
       <p className="m-0">
         {active && monitor.next_run_at && <>{t("watchlists:radar.next", "Next check")} · {new Date(monitor.next_run_at).toLocaleString()} · </>}
         {t("watchlists:sources.health.lastSuccess", "Last successful check")} · {health.last_success

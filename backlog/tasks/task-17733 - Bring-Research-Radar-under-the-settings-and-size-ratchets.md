@@ -30,6 +30,7 @@ ADR required: no. This follows the existing config_sections pattern.
 Sizes: iter_content_router_specs 854 of 860, add_media_orchestrate 798 of 800, process_document_like_item 761 of 762 lines and 16 of 18 parameters, run_watchlist_job 1153 of 1156 lines and 6 of 6 parameters.
 Radar runs through run_radar_job instead of a branch in the feed pipeline. process_document_like_item takes DocumentDownloadOptions whole. A new test covers its visual-analysis opt-out, which had none.
 The ratchet files still fail for entries that come from dev, none of them Radar's.
+Every Radar switch now reads the same values: 1, true, yes, y, on and enabled, in any case and with spaces around them. The citation, ranking and trends switches used to accept fewer. RESEARCH_RADAR_CARDS_PER_DAY also allows spaces around the number. This ships in the same PR as Radar itself, so no installed server changes.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

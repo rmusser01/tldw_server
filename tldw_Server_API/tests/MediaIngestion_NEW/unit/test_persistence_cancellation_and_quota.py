@@ -327,3 +327,20 @@ async def test_a_rejected_ingest_gives_its_slot_back(monkeypatch: pytest.MonkeyP
         with pytest.raises(HTTPException) as exc_info:
             await _orchestrate()
         assert exc_info.value.status_code == 413
+
+
+@pytest.mark.asyncio
+async def test_add_media_hands_the_download_limits_to_every_document(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Losing them would lift a Radar paper's size and type limits and its visual-analysis opt-out."""
+    monkeypatch.setenv("USAGE_QUOTAS_ENABLED", "0")
+    seen: list[Any] = []
+
+    async def fake_process_doc_item(*, item_input_ref: str, download_options: Any, **_kwargs: Any) -> dict[str, Any]:
+        seen.append(download_options)
+        return {"status": "Error", "input_ref": item_input_ref, "error": "stop here"}
+
+    _patch_upload(monkeypatch, None)
+    monkeypatch.setattr(persistence, "process_document_like_item", fake_process_doc_item)
+    options = persistence.DocumentDownloadOptions(max_bytes=10, allow_visual_analysis=False)
+    await _orchestrate(download_options=options)
+    assert seen == [options]

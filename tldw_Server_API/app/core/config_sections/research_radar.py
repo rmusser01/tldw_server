@@ -59,9 +59,12 @@ def ranking_model(env: Env = None) -> str:
 
 
 def grace_minutes(env: Env = None) -> int:
-    """Return how long a due check may stay unstarted before recovery begins, from 0 to 1440 minutes."""
+    """Return how long a due check may stay unstarted before recovery begins, from 0 to 1320 minutes.
+
+    Recovery has to finish before the next daily check, which can be 23 hours away when clocks go forward.
+    """
     try:
-        return max(0, min(1440, int(_text("RESEARCH_RADAR_GRACE_MINUTES", env, "30"))))
+        return max(0, min(1320, int(_text("RESEARCH_RADAR_GRACE_MINUTES", env, "30"))))
     except ValueError:
         return 30
 

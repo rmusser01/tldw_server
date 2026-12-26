@@ -26,7 +26,7 @@ def test_radar_is_on_until_an_operator_turns_it_off(value, on):
 def test_extras_need_an_explicit_yes(name):
     read = EXTRAS[name]
     assert [read(env) for env in ({}, {name: ""}, {name: "0"}, {name: "maybe"})] == [False] * 4
-    assert read({name: "true"})
+    assert all(read({name: value}) for value in ("true", "enabled", " on "))
 
 
 def test_settings_follow_the_live_environment(monkeypatch):
@@ -55,9 +55,10 @@ def test_a_blank_firecrawl_key_is_a_choice_not_a_missing_value():
 
 
 @pytest.mark.parametrize(
-    ("value", "minutes"), [(None, 30), ("0", 0), ("45", 45), ("-5", 0), ("9999", 1440), ("soon", 30), ("", 30)]
+    ("value", "minutes"), [(None, 30), ("0", 0), ("45", 45), ("-5", 0), ("9999", 1320), ("soon", 30), ("", 30)]
 )
 def test_grace_is_bounded(value, minutes):
+    """The bound stays below the 23 hours between two slots when clocks go forward."""
     assert settings.grace_minutes({} if value is None else {"RESEARCH_RADAR_GRACE_MINUTES": value}) == minutes
 
 
@@ -69,6 +70,7 @@ def test_card_settings_reject_unsafe_labels_and_disable_spend_on_a_bad_limit():
         "RESEARCH_RADAR_CARDS_PER_DAY": "500",
     }
     assert settings.card_settings(env) == {"provider": "openai", "model": "gpt/x:1", "cards_per_day": 100}
+    assert settings.card_settings({"RESEARCH_RADAR_CARDS_PER_DAY": " 5 "})["cards_per_day"] == 5
     for limit in ("-1", "many", ""):
         assert settings.card_settings({"RESEARCH_RADAR_CARDS_PER_DAY": limit})["cards_per_day"] == 0
     assert settings.card_settings({"RESEARCH_RADAR_CARD_MODEL": "http://host/x"})["model"] == ""

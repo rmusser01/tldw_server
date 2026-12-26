@@ -9,6 +9,7 @@ import pytest
 from tldw_Server_API.app.core.Watchlists import academic_monitor as radar
 from tldw_Server_API.app.services import research_radar_health
 from tldw_Server_API.tests.Watchlists.test_radar_runs import scenario as scenario
+from tldw_Server_API.tests.Watchlists.test_radar_store import spec
 
 _radar_queue = research_radar_health._radar_queue
 
@@ -306,3 +307,58 @@ async def test_an_archived_watchlist_is_left_alone_until_it_is_restored(scenario
     db.update_watchlist(row["watchlist_id"], {"status": "active"})
     await research_radar_health.check_health(db)
     queue.core.submit.assert_awaited_once()
+
+
+async def test_the_longest_grace_still_recovers_before_the_next_slot(scenario, monkeypatch, queue):
+    """Waiting a whole day would skip each missed slot just as it became recoverable, and stop collection."""
+    from datetime import timedelta
+
+    db, _, row, _ = scenario
+    monkeypatch.setenv("RESEARCH_RADAR_GRACE_MINUTES", "1440")
+    monkeypatch.setattr(radar, "publish_selection", AsyncMock())
+    first = datetime.fromisoformat(row["next_run_at"])
+    collected = []
+
+    async def run(occurrence):
+        await radar.execute(db, row["job_id"], occurrence)
+        collected.append(occurrence["slot"])
+
+    for hour in range(1, 73):
+        at = first + timedelta(hours=hour)
+        monkeypatch.setattr(radar, "now", lambda at=at: at)
+        if hour % 24 == 0:
+            await run(radar.freeze_occurrence(db.get_job(row["job_id"]), at.date().isoformat(), "scheduled"))
+        await research_radar_health.check_health(db)
+        if queue.core.submit.await_args:
+            await run(queue.core.submit.await_args.kwargs["payload"]["radar_occurrence"])
+            queue.core.submit.reset_mock()
+            queue.core.submit.await_args = None
+    assert collected == ["2026-10-03", "2026-10-04", "2026-10-05", "2026-10-06"]
+
+
+async def test_a_skip_without_a_free_worker_leaves_the_latest_slot_due(scenario, monkeypatch, queue):
+    from tldw_Server_API.app.core.Scheduler.base.exceptions import SchedulerError
+
+    db, store, row, _ = scenario
+    monkeypatch.setattr(radar, "now", lambda: datetime(2026, 10, 9, 12, tzinfo=timezone.utc))
+    queue.ready.side_effect = SchedulerError("No worker capacity")
+    await research_radar_health.check_health(db)
+    queue.core.submit.assert_not_awaited()
+    assert store.get(row["id"])["next_run_at"] == "2026-10-09T07:30:00+00:00"
+    queue.ready.side_effect = None
+    await research_radar_health.check_health(db)
+    assert queue.core.submit.await_args.kwargs["payload"]["radar_occurrence"]["slot"] == "2026-10-09"
+
+
+async def test_the_limit_per_pass_delays_checks_but_not_the_skipping(scenario, monkeypatch, queue):
+    db, store, row, _ = scenario
+    for n in range(2, 12):
+        extra = store.create(spec(db.create_watchlist(name=f"Topic {n}").id), f"key{n}")
+        db.set_job_schedule_id(extra["job_id"], f"g{n}")
+        store.activate(extra["id"], 1, f"g{n}", row["next_run_at"])
+    monkeypatch.setattr(radar, "now", lambda: datetime(2026, 10, 9, 12, tzinfo=timezone.utc))
+    await research_radar_health.check_health(db)
+    assert queue.core.submit.await_count == 10
+    assert [m["next_run_at"] for m in store.list_monitors()] == ["2026-10-09T07:30:00+00:00"] * 11
+    await research_radar_health.check_health(db)
+    assert queue.core.submit.await_count == 11

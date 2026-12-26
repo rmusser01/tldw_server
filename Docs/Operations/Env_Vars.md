@@ -931,7 +931,7 @@ Notes:
 ### Research Radar (daily academic Watchlists)
 - `RESEARCH_RADAR_ENABLED`: On by default. Set `0` on every process to turn Radar off, for example while upgrading a fleet.
 - `RESEARCH_RADAR_CONTINUATION_KEY`: Optional Fernet key that seals search positions and previews. Unset, the key is derived from the server's auth secret. An invalid value turns Radar off.
-- `RESEARCH_RADAR_GRACE_MINUTES`: Minutes before a missed daily check is recovered (0–1440, default `30`).
+- `RESEARCH_RADAR_GRACE_MINUTES`: Minutes before a missed daily check is recovered (0–1320, default `30`).
 - `RESEARCH_RADAR_CARD_PROVIDER`, `RESEARCH_RADAR_CARD_MODEL`: Model for abstract analysis. Off until both are set, and each user must still agree.
 - `RESEARCH_RADAR_CARDS_PER_DAY`: Analysis attempts per user and UTC day (default `20`, maximum `100`, `0` disables spending).
 - `OPENALEX_API_KEY`: Optional OpenAlex key, sent with OpenAlex searches. Store it as a secret.

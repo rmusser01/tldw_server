@@ -30,6 +30,7 @@ Health checks record every due slot but the latest as missed in one fenced write
 A gap longer than one window, or a topic that reaches its record limit, needs further daily checks.
 Monitors in an archived or deleted Watchlist, or with an inactive job, are left out of the sweep until restored.
 PRD acceptance A3 now asks for one catch-up for the whole gap instead of one per day.
+The user moved this into PR 5965 on 2026-12-26. A review of the merge found that a 24-hour grace skipped each missed slot just as it became recoverable, so collection stopped. The grace is now capped at 1320 minutes (22 hours), below the 23 hours between two slots when clocks go forward. The missed notice no longer asks for a manual check while a catch-up is pending.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
