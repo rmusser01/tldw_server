@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import threading
 from collections.abc import Callable, Generator, Iterable
 from dataclasses import dataclass
@@ -10431,11 +10432,12 @@ class CollectionsDatabase:
             return None
         try:
             parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-        except (TypeError, ValueError):
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed.astimezone(timezone.utc)
+        except (TypeError, ValueError, OverflowError):
+            # An offset can push a legacy year 1 or 9999 outside the UTC range.
             return None
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
-        return parsed.astimezone(timezone.utc)
 
     def prune_user_notifications(
         self,
@@ -10456,14 +10458,79 @@ class CollectionsDatabase:
         retention = dict(retention_days_by_kind or {})
         accel_days = max(0, int(read_dismissed_grace_days))
         grace_days = max(0, int(archive_grace_days))
-        archived_cutoff_dt = now_dt - timedelta(days=grace_days)
 
-        rows = self.backend.execute(
-            "SELECT id, kind, created_at, read_at, dismissed_at, retention_until, archived_at "
-            "FROM user_notifications WHERE user_id = ?",
-            (self.user_id,),
-        ).rows
+        # Keep parsing mixed legacy timestamps in UTC. A fixed upper ID prevents
+        # concurrent deliveries from extending this sweep indefinitely.
+        last_id = self.get_user_notifications_latest_id(include_archived=True)
+        after_id = None
+        page_size = 250
+        archived = deleted = 0
+        while after_id is None or after_id < last_id:
+            query = (
+                "SELECT id, kind, created_at, read_at, dismissed_at, retention_until, archived_at "
+                "FROM user_notifications WHERE user_id = ? AND id <= ?"
+            )
+            params: tuple = (self.user_id, last_id)
+            if after_id is not None:
+                query += " AND id > ?"
+                params += (after_id,)
+            # The fixed limit leaves room for the owner and both ID bounds
+            # even when SQLite permits only three parameters per statement.
+            query += f" ORDER BY id LIMIT {page_size}"
+            rows = self.backend.execute(query, params).rows
+            if not rows:
+                break
+            archive_ids, delete_ids = self._notification_prune_ids(rows, retention, accel_days, now_dt, grace_days)
+            if archive_ids or delete_ids:
+                # Commit both effects of this page together. Do not take a
+                # SQLite writer lock for pages containing only active rows.
+                with self.transaction() as conn:
+                    batch_size = page_size
+                    if isinstance(conn, sqlite3.Connection):
+                        # A purge can free the highest SQLite rowid for a new delivery.
+                        # Under BEGIN IMMEDIATE, defer any changed rows to the next sweep.
+                        current = self.backend.execute(query, params, connection=conn).rows
+                        if current != rows:
+                            scanned = {row["id"]: row for row in rows}
+                            unchanged = {row["id"] for row in current if scanned.get(row["id"]) == row}
+                            archive_ids = [i for i in archive_ids if i in unchanged]
+                            delete_ids = [i for i in delete_ids if i in unchanged]
+                        # Reserve bindings for the owner and archive timestamp.
+                        batch_size = min(page_size, conn.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) - 2)
+                    for start in range(0, len(archive_ids), batch_size):
+                        batch = archive_ids[start : start + batch_size]
+                        placeholders = ",".join("?" for _ in batch)
+                        result = self.backend.execute(
+                            "UPDATE user_notifications SET archived_at = ? "  # nosec B608 - placeholders only
+                            f"WHERE user_id = ? AND archived_at IS NULL AND id IN ({placeholders})",
+                            (now_effective_iso, self.user_id, *batch),
+                            connection=conn,
+                        )
+                        archived += int(result.rowcount or 0)
+                    for start in range(0, len(delete_ids), batch_size):
+                        batch = delete_ids[start : start + batch_size]
+                        placeholders = ",".join("?" for _ in batch)
+                        result = self.backend.execute(
+                            "DELETE FROM user_notifications "  # nosec B608 - placeholders only
+                            f"WHERE user_id = ? AND archived_at IS NOT NULL AND id IN ({placeholders})",
+                            (self.user_id, *batch),
+                            connection=conn,
+                        )
+                        deleted += int(result.rowcount or 0)
+            after_id = int(rows[-1]["id"] if isinstance(rows[-1], dict) else rows[-1][0])
+            if len(rows) < page_size:
+                break
+        return archived, deleted
 
+    def _notification_prune_ids(
+        self,
+        rows: Iterable[Any],
+        retention: dict[str, int],
+        accel_days: int,
+        now_dt: datetime,
+        grace_days: int,
+    ) -> tuple[list[int], list[int]]:
+        """Classify one page by archive grace or the earliest applicable expiry."""
         archive_ids: list[int] = []
         delete_ids: list[int] = []
         for row in rows:
@@ -10485,47 +10552,27 @@ class CollectionsDatabase:
                 archived_at = self._parse_iso_utc(row[6])
 
             if archived_at is not None:
-                if archived_at <= archived_cutoff_dt:
+                if (now_dt - archived_at).days >= grace_days:
                     delete_ids.append(row_id)
                 continue
 
-            expire_candidates: list[datetime] = []
-            if retention_until is not None:
-                expire_candidates.append(retention_until)
-
+            # Compare elapsed whole UTC days instead of constructing future
+            # dates that can overflow and strand the rest of the inbox.
             default_days = retention.get(kind)
-            if default_days is not None and default_days > 0 and created_at is not None:
-                expire_candidates.append(created_at + timedelta(days=int(default_days)))
-
-            if accel_days > 0:
-                if read_at is not None:
-                    expire_candidates.append(read_at + timedelta(days=accel_days))
-                if dismissed_at is not None:
-                    expire_candidates.append(dismissed_at + timedelta(days=accel_days))
-
-            if expire_candidates and min(expire_candidates) <= now_dt:
+            if (
+                (retention_until is not None and retention_until <= now_dt)
+                or (
+                    default_days is not None
+                    and default_days > 0
+                    and created_at is not None
+                    and (now_dt - created_at).days >= int(default_days)
+                )
+                or (accel_days > 0 and read_at is not None and (now_dt - read_at).days >= accel_days)
+                or (accel_days > 0 and dismissed_at is not None and (now_dt - dismissed_at).days >= accel_days)
+            ):
                 archive_ids.append(row_id)
 
-        archived = 0
-        if archive_ids:
-            placeholders = ",".join(["?"] * len(archive_ids))
-            q = (
-                f"UPDATE user_notifications SET archived_at = ? "  # nosec B608
-                f"WHERE user_id = ? AND archived_at IS NULL AND id IN ({placeholders})"
-            )
-            params: list[Any] = [now_effective_iso, self.user_id, *archive_ids]
-            res = self.backend.execute(q, tuple(params))
-            archived = int(res.rowcount or 0)
-
-        deleted = 0
-        if delete_ids:
-            placeholders = ",".join(["?"] * len(delete_ids))
-            q = f"DELETE FROM user_notifications WHERE user_id = ? AND id IN ({placeholders})"  # nosec B608
-            delete_params = (self.user_id, *delete_ids)
-            res = self.backend.execute(q, delete_params)
-            deleted = int(res.rowcount or 0)
-
-        return archived, deleted
+        return archive_ids, delete_ids
 
     def _notification_preferences_row_from_db(self, row: dict[str, Any]) -> NotificationPreferencesRow:
         return NotificationPreferencesRow(
@@ -10559,26 +10606,38 @@ class CollectionsDatabase:
         job_completed_enabled: bool | None = None,
         job_failed_enabled: bool | None = None,
     ) -> NotificationPreferencesRow:
-        current = self.get_notification_preferences()
-        reminder = current.reminder_enabled if reminder_enabled is None else bool(reminder_enabled)
-        completed = current.job_completed_enabled if job_completed_enabled is None else bool(job_completed_enabled)
-        failed = current.job_failed_enabled if job_failed_enabled is None else bool(job_failed_enabled)
-        now = _utcnow_iso()
+        """Apply only the supplied flags and use the schema defaults on first insert."""
+        postgres = self.backend.backend_type == BackendType.POSTGRESQL
+        columns = ["user_id", "updated_at"]
+        values: list[Any] = [self.user_id, _utcnow_iso()]
+        for column, value in (
+            ("reminder_enabled", reminder_enabled),
+            ("job_completed_enabled", job_completed_enabled),
+            ("job_failed_enabled", job_failed_enabled),
+        ):
+            if value is not None:
+                columns.append(column)
+                values.append(self._coerce_bool_flag(value, postgres=postgres))
 
-        reminder_flag = self._coerce_bool_flag(reminder, postgres=self.backend.backend_type == BackendType.POSTGRESQL)
-        completed_flag = self._coerce_bool_flag(completed, postgres=self.backend.backend_type == BackendType.POSTGRESQL)
-        failed_flag = self._coerce_bool_flag(failed, postgres=self.backend.backend_type == BackendType.POSTGRESQL)
-        q = (
-            "INSERT INTO notification_preferences (user_id, reminder_enabled, job_completed_enabled, job_failed_enabled, updated_at) "
-            "VALUES (?, ?, ?, ?, ?) "
-            "ON CONFLICT(user_id) DO UPDATE SET "
-            "reminder_enabled = excluded.reminder_enabled, "
-            "job_completed_enabled = excluded.job_completed_enabled, "
-            "job_failed_enabled = excluded.job_failed_enabled, "
-            "updated_at = excluded.updated_at"
+        # The conflict branch must not overwrite a concurrent edit to another flag.
+        # The UTC timestamp is sampled before the write lock. A delayed patch
+        # may update its own flags, but must not move the row timestamp back.
+        assignments = ", ".join(
+            [
+                "updated_at = CASE WHEN notification_preferences.updated_at > excluded.updated_at "
+                "THEN notification_preferences.updated_at ELSE excluded.updated_at END",
+                *(f"{column} = excluded.{column}" for column in columns[2:]),
+            ]
         )
-        self.backend.execute(q, (self.user_id, reminder_flag, completed_flag, failed_flag, now))
-        return self.get_notification_preferences()
+        placeholders = ", ".join("?" for _ in columns)
+        row = self.backend.execute(
+            f"INSERT INTO notification_preferences ({', '.join(columns)}) VALUES ({placeholders}) "  # nosec B608 - fixed columns
+            f"ON CONFLICT(user_id) DO UPDATE SET {assignments} RETURNING *",
+            tuple(values),
+        ).first
+        if not row:
+            raise DatabaseError("Failed to update notification preferences")
+        return self._notification_preferences_row_from_db(row)
 
     def _notification_bridge_state_row_from_db(self, row: dict[str, Any]) -> NotificationBridgeStateRow:
         return NotificationBridgeStateRow(
