@@ -15,7 +15,7 @@ from fastapi import FastAPI, Request
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, ConnectionUnavailableError
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.services.app_lifecycle import get_or_create_lifecycle_state
 
@@ -165,6 +165,8 @@ async def collect_readiness_snapshot(app: FastAPI) -> ReadinessSnapshot:
             expected_version = workflow_health["expected_version"]
             if workflow_backend_is_pg and (type(schema_version) is not int or type(expected_version) is not int):
                 return ReadinessSnapshot(False, "workflows_schema_not_ready", {})
+        except ConnectionUnavailableError:
+            return ReadinessSnapshot(False, "workflows_database_unavailable", {})
         except (WorkflowsSchemaError, BackendDatabaseError):
             return ReadinessSnapshot(False, "workflows_schema_not_ready", {})
         except _READINESS_GUARD_EXCEPTIONS:

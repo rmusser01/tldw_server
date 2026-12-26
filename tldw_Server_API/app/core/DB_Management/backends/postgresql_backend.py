@@ -31,6 +31,7 @@ from .base import (
     BackendFeatures,
     BackendType,
     ConnectionPool,
+    ConnectionUnavailableError,
     ConstraintViolationError,
     DatabaseBackend,
     DatabaseConfig,
@@ -229,14 +230,16 @@ class PostgreSQLConnectionPool(ConnectionPool):
 
     def get_connection(self, *, timeout: float | None = None) -> Any:
         if self._closed:
-            raise DatabaseError("Connection pool is closed")
-        if timeout is None:
-            conn = self._pool.getconn()
-        else:
-            try:
-                conn = self._pool.getconn(timeout=timeout)
-            except _PSYCOPG_DRIVER_EXCEPTIONS:
-                raise DatabaseError("PostgreSQL checkout unavailable") from None
+            raise ConnectionUnavailableError("Connection pool is closed")
+        try:
+            conn = self._pool.getconn() if timeout is None else self._pool.getconn(timeout=timeout)
+        except _PSYCOPG_DRIVER_EXCEPTIONS as exc:
+            # The driver type tells an exhausted pool from a closed one. Callers that set a
+            # timeout expect it to run out, so only the pool's own limit is worth a warning.
+            logger.log(
+                "WARNING" if timeout is None else "DEBUG", "PostgreSQL checkout failed ({})", type(exc).__name__
+            )
+            raise ConnectionUnavailableError("PostgreSQL checkout unavailable") from None
         if hasattr(conn, 'row_factory'):
             conn.row_factory = dict_row
         try:
