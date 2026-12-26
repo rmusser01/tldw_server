@@ -37,7 +37,7 @@ HIDDEN = {k for ks in HIDDEN_KEYS.values() for k in ks}
 PARAMS = {n: p for n, p in inspect.signature(unified_rag_pipeline).parameters.items() if n != "kwargs"}
 FIELDS = {f.name: f for _, cls in run_config._GROUPS for f in dataclasses.fields(cls)}
 
-# The request schema and the config overlap on 194 names; these are the rest, frozen so a new field on either
+# The request schema and the config overlap on 195 names; these are the rest, frozen so a new field on either
 # side is a conscious decision.
 REQUEST_ONLY = frozenset(
     {"collection_id", "corpus", "enable_analytics", "explain_only", "strategy", "use_connection_pool", "use_embedding_cache"}
