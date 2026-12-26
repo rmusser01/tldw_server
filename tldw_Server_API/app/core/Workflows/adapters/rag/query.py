@@ -45,7 +45,15 @@ _QUERY_STRATEGY_EXCEPTIONS = (
     TypeError,
     ValueError,
 )
-_QUERY_ADAPTER_EXCEPTIONS = (
+_ChromaError: type[BaseException] | None = None
+try:
+    from chromadb.errors import ChromaError as _ImportedChromaError
+except ImportError:
+    pass
+else:
+    _ChromaError = _ImportedChromaError
+
+_QUERY_ADAPTER_EXCEPTIONS: tuple[type[BaseException], ...] = (
     AttributeError,
     ConnectionError,
     ImportError,
@@ -56,6 +64,7 @@ _QUERY_ADAPTER_EXCEPTIONS = (
     TimeoutError,
     TypeError,
     ValueError,
+    *((_ChromaError,) if _ChromaError is not None else ()),
 )
 _QUERY_JSON_PARSE_EXCEPTIONS = (TypeError, ValueError, json.JSONDecodeError)
 
@@ -70,12 +79,23 @@ def _get_workflow_chroma_manager(user_id: str):
     return workflow_chroma_manager(user_id)
 
 
+def _close_chroma_manager(manager: Any) -> None:
+    close = getattr(manager, "close", None)
+    if callable(close):
+        with contextlib.suppress(*_QUERY_ADAPTER_EXCEPTIONS):
+            close()
+
+
 def _get_semantic_cache_collection(collection_name: str, user_id: str) -> tuple[Any, Any]:
     """Resolve semantic-cache collection and return (manager, collection)."""
     manager = _get_workflow_chroma_manager(user_id)
     if not manager:
         return None, None
-    collection = manager.get_or_create_collection(collection_name=collection_name)
+    try:
+        collection = manager.get_or_create_collection(collection_name=collection_name)
+    except BaseException:
+        _close_chroma_manager(manager)
+        raise
     return manager, collection
 
 
@@ -446,10 +466,16 @@ async def run_semantic_cache_check_adapter(config: dict[str, Any], context: dict
     if owner is None:
         return {"cache_hit": False, "query": query, "error": "missing_user_id"}
 
-    cache_collection = config.get("cache_collection", "semantic_cache")
+    raw_collection = config.get("cache_collection")
+    cache_collection = (
+        raw_collection.strip()
+        if isinstance(raw_collection, str) and raw_collection.strip()
+        else "semantic_cache"
+    )
     similarity_threshold = float(config.get("similarity_threshold", 0.9))
     max_age_seconds = int(config.get("max_age_seconds", 3600))
 
+    manager: Any = None
     try:
         import time
 
@@ -512,6 +538,11 @@ async def run_semantic_cache_check_adapter(config: dict[str, Any], context: dict
     except _QUERY_ADAPTER_EXCEPTIONS:
         logger.exception("Semantic cache check error")
         return {"cache_hit": False, "query": query, "error": "semantic_cache_error"}
+    finally:
+        close = getattr(manager, "close", None)
+        if callable(close):
+            with contextlib.suppress(*_QUERY_ADAPTER_EXCEPTIONS):
+                close()
 
 
 @registry.register(

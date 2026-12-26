@@ -30,7 +30,15 @@ from tldw_Server_API.app.core.Workflows.adapters.control._config import (
     RetryConfig,
 )
 
-_STATE_ADAPTER_EXCEPTIONS = (
+_ChromaError: type[BaseException] | None = None
+try:
+    from chromadb.errors import ChromaError as _ImportedChromaError
+except ImportError:
+    pass
+else:
+    _ChromaError = _ImportedChromaError
+
+_STATE_ADAPTER_EXCEPTIONS: tuple[type[BaseException], ...] = (
     AttributeError,
     ConnectionError,
     KeyError,
@@ -40,22 +48,34 @@ _STATE_ADAPTER_EXCEPTIONS = (
     TimeoutError,
     TypeError,
     ValueError,
+    *((_ChromaError,) if _ChromaError is not None else ()),
 )
 _STATE_JSON_EXCEPTIONS = (TypeError, ValueError, json.JSONDecodeError)
 
 
-def _get_workflow_cache_collection(collection_name: str, user_id: str) -> Collection | None:
-    """Resolve the Chroma collection holding one account's workflow cache.
+def _close_chroma_manager(manager: Any) -> None:
+    """Deterministically release a ChromaDBManager handle after cache operations complete."""
+    close = getattr(manager, "close", None)
+    if callable(close):
+        with contextlib.suppress(*_STATE_ADAPTER_EXCEPTIONS):
+            close()
 
-    Chroma isolates by directory, so the manager must be built for the account
-    running the step. Resolving it from a process-global default put every
-    account's entries in one collection keyed by a caller-supplied string,
-    which let one workflow read another's cached step output by guessing a key.
+
+def _get_workflow_cache_collection(collection_name: str, user_id: str) -> tuple[Any, Collection | None]:
+    """Resolve the Chroma manager and collection holding one account's workflow cache.
+
+    Returning ``(manager, collection)`` keeps ``ChromaDBManager`` (and its
+    ``GuardedClient`` reference count) alive across the caller's operations.
     """
     manager = workflow_chroma_manager(user_id)
     if not manager:
-        return None
-    return manager.get_or_create_collection(collection_name=collection_name)
+        return None, None
+    try:
+        collection = manager.get_or_create_collection(collection_name=collection_name)
+    except BaseException:
+        _close_chroma_manager(manager)
+        raise
+    return manager, collection
 
 
 @registry.register(
@@ -117,12 +137,14 @@ async def run_cache_result_adapter(config: dict[str, Any], context: dict[str, An
     if callable(context.get("is_cancelled")) and context["is_cancelled"]():
         return {"__status__": "cancelled"}
 
+    action = config.get("action", "get_or_set")  # get, set, get_or_set, invalidate
     cache_key = config.get("key")
     if not cache_key:
+        if action == "invalidate":
+            return {"invalidated": False, "key": cache_key, "error": "missing_cache_key"}
         return {"error": "missing_cache_key", "cached": False}
 
     ttl_seconds = int(config.get("ttl_seconds", 3600))
-    action = config.get("action", "get_or_set")  # get, set, get_or_set, invalidate
 
     # Get data to cache (for set operations)
     data = config.get("data")
@@ -130,28 +152,37 @@ async def run_cache_result_adapter(config: dict[str, Any], context: dict[str, An
         prev = context.get("prev") or context.get("last") or {}
         data = prev
 
+    def _error_response(error_code: str) -> dict[str, Any]:
+        if action == "invalidate":
+            return {"invalidated": False, "key": cache_key, "error": error_code}
+        return {"cached": False, "data": data, "error": error_code}
+
     owner = resolve_workflow_cache_owner(context)
     if owner is None:
-        return {"cached": False, "data": data, "error": "missing_user_id"}
+        return _error_response("missing_user_id")
 
+    manager: Any = None
     try:
         # Only the former process-wide store needs a cold start. Do not read,
         # overwrite or delete its ambiguous entries, even in single-user mode.
         cache_collection_name = "workflow_cache_v2" if owner.legacy_store else "workflow_cache"
         try:
-            collection = _get_workflow_cache_collection(cache_collection_name, owner.user_id)
+            resolved = _get_workflow_cache_collection(cache_collection_name, owner.user_id)
+            if isinstance(resolved, tuple) and len(resolved) == 2:
+                manager, collection = resolved
+            else:
+                collection = resolved
         except _STATE_ADAPTER_EXCEPTIONS:
-            return {"cached": False, "data": data, "error": "cache_collection_error"}
+            return _error_response("cache_collection_error")
         if not collection:
-            return {"cached": False, "data": data, "error": "cache_unavailable"}
+            return _error_response("cache_unavailable")
 
         if action == "invalidate":
-            from chromadb.errors import ChromaError
-
             try:
                 # Chroma treats a missing ID as a successful no-op.
                 collection.delete(ids=[cache_key])
-            except (ChromaError, *_STATE_ADAPTER_EXCEPTIONS):
+            except _STATE_ADAPTER_EXCEPTIONS:
+                logger.exception("Workflow cache invalidate failed key={}", cache_key)
                 return {"invalidated": False, "key": cache_key, "error": "cache_invalidate_error"}
             return {"invalidated": True, "key": cache_key}
 
@@ -186,7 +217,10 @@ async def run_cache_result_adapter(config: dict[str, Any], context: dict[str, An
 
     except _STATE_ADAPTER_EXCEPTIONS:
         logger.exception("Cache result error")
-        return {"cached": False, "data": data, "error": "cache_result_error"}
+        return _error_response("cache_result_error")
+    finally:
+        if manager is not None:
+            _close_chroma_manager(manager)
 
 
 @registry.register(
