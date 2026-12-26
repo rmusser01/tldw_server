@@ -6,7 +6,7 @@ import hashlib
 import hmac
 import threading
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Optional, TypeGuard
 from uuid import uuid4
 
 #
@@ -40,7 +40,7 @@ _JWT_SERVICE_NONCRITICAL_EXCEPTIONS = (
 
 #
 # Local imports
-from tldw_Server_API.app.core.AuthNZ.settings import Settings, get_settings
+from tldw_Server_API.app.core.AuthNZ.settings import Settings, get_settings, get_settings_generation
 from tldw_Server_API.app.core.Utils.app_services import app_services
 
 #######################################################################################################################
@@ -49,6 +49,8 @@ from tldw_Server_API.app.core.Utils.app_services import app_services
 
 class JWTService:
     """Service for creating and verifying JWT tokens with persistent secret management"""
+
+    _settings_generation: int
 
     # Valid token types - reject any token with an unknown type
     VALID_TOKEN_TYPES = frozenset({
@@ -1181,16 +1183,22 @@ _jwt_service_lock = threading.Lock()
 def get_jwt_service() -> JWTService:
     """Get the JWT service from the app-service container (thread-safe)."""
     services = app_services()
-    # Fast path - no lock if already initialized
-    if services.jwt_service is not None:
-        return services.jwt_service
+    generation = get_settings_generation()
 
-    # Slow path - acquire lock for initialization
+    def current(service: JWTService | None) -> TypeGuard[JWTService]:
+        # Explicitly injected services are owned by their caller.
+        return service is not None and getattr(service, "_settings_generation", generation) == generation
+
+    service = services.jwt_service
+    if current(service):
+        return service
     with _jwt_service_lock:
-        # Double-check after acquiring lock
-        if services.jwt_service is None:
-            services.jwt_service = JWTService()
-        return services.jwt_service
+        service = services.jwt_service
+        if not current(service):
+            service = JWTService()
+            service._settings_generation = generation
+            services.jwt_service = service
+        return service
 
 
 def create_access_token(user_id: int, username: str, role: str) -> str:

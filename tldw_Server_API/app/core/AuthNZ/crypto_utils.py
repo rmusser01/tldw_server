@@ -9,10 +9,12 @@ between JWTService, APIKeyManager, CSRF, and SessionManager.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import os
 import threading
 from collections import OrderedDict
+from concurrent.futures import Future
 
 from loguru import logger
 
@@ -68,6 +70,7 @@ _HMAC_KEY_CACHE_MAXSIZE = 64
 
 _HMAC_KEY_CACHE: OrderedDict[tuple[bytes, bool], bytes] = OrderedDict()
 _HMAC_KEY_CACHE_LOCK = threading.Lock()
+_HMAC_KEY_PENDING: dict[tuple[bytes, bool], Future[bytes]] = {}
 
 
 def _derive_hmac_key_from_source(source: bytes, *, legacy: bool = False) -> bytes:
@@ -82,26 +85,71 @@ def _derive_hmac_key_from_source(source: bytes, *, legacy: bool = False) -> byte
         The 32-byte derived key.
     """
     cache_key = (hashlib.sha256(source).digest(), legacy)
+    work, _ = _reserve_hmac_key(cache_key)
+    if isinstance(work, bytes):
+        return work
+    return _derive_reserved_key(source, cache_key, work)
+
+
+def _reserve_hmac_key(cache_key: tuple[bytes, bool]) -> tuple[bytes | Future[bytes], bool]:
+    """Return a warm key or the shared result and whether this caller must produce it."""
     with _HMAC_KEY_CACHE_LOCK:
         cached = _HMAC_KEY_CACHE.get(cache_key)
         if cached is not None:
             _HMAC_KEY_CACHE.move_to_end(cache_key)
-            return cached
+            return cached, False
+        pending = _HMAC_KEY_PENDING.get(cache_key)
+        if pending is not None:
+            return pending, False
+        pending = Future()
+        _HMAC_KEY_PENDING[cache_key] = pending
+        return pending, True
 
-    derived = hashlib.pbkdf2_hmac(
-        "sha256",
-        source,
-        _HMAC_KDF_SALT_LEGACY if legacy else _derive_hmac_kdf_salt(source),
-        _HMAC_KDF_ITERATIONS,
-        dklen=_HMAC_KDF_DKLEN,
-    )
+
+def _claim_derivation(pending: Future[bytes]) -> bool:
+    """Allow a synchronous worker to perform queued work instead of blocking the last pool slot."""
+    with _HMAC_KEY_CACHE_LOCK:
+        if pending.running() or pending.done():
+            return False
+        return pending.set_running_or_notify_cancel()
+
+
+def _derive_reserved_key(source: bytes, cache_key: tuple[bytes, bool], pending: Future[bytes]) -> bytes:
+    """Derive once for all callers of the same source and salt."""
+    if not _claim_derivation(pending):
+        return pending.result()
+    _, legacy = cache_key
+    # Never hold the cache lock during PBKDF2 or while waking other threads.
+    try:
+        derived = hashlib.pbkdf2_hmac(
+            "sha256",
+            source,
+            _HMAC_KDF_SALT_LEGACY if legacy else _derive_hmac_kdf_salt(source),
+            _HMAC_KDF_ITERATIONS,
+            dklen=_HMAC_KDF_DKLEN,
+        )
+    except BaseException as exc:
+        _fail_reservation(cache_key, pending, exc)
+        raise
 
     with _HMAC_KEY_CACHE_LOCK:
-        _HMAC_KEY_CACHE[cache_key] = derived
-        _HMAC_KEY_CACHE.move_to_end(cache_key)
-        while len(_HMAC_KEY_CACHE) > _HMAC_KEY_CACHE_MAXSIZE:
-            _HMAC_KEY_CACHE.popitem(last=False)
+        # A reset detaches earlier work. Those waiters may finish but can
+        # neither repopulate the cache nor remove a newer reservation.
+        if _HMAC_KEY_PENDING.get(cache_key) is pending:
+            del _HMAC_KEY_PENDING[cache_key]
+            _HMAC_KEY_CACHE[cache_key] = derived
+            while len(_HMAC_KEY_CACHE) > _HMAC_KEY_CACHE_MAXSIZE:
+                _HMAC_KEY_CACHE.popitem(last=False)
+    pending.set_result(derived)
     return derived
+
+
+def _fail_reservation(cache_key: tuple[bytes, bool], pending: Future[bytes], exc: BaseException) -> None:
+    """Release failed submissions and derivations so future requests can retry."""
+    with _HMAC_KEY_CACHE_LOCK:
+        if _HMAC_KEY_PENDING.get(cache_key) is pending:
+            del _HMAC_KEY_PENDING[cache_key]
+    pending.set_exception(exc)
 
 
 def reset_hmac_key_cache() -> None:
@@ -115,6 +163,7 @@ def reset_hmac_key_cache() -> None:
     """
     with _HMAC_KEY_CACHE_LOCK:
         _HMAC_KEY_CACHE.clear()
+        _HMAC_KEY_PENDING.clear()
 
 
 def derive_hmac_key_from_source(raw: str | bytes, *, legacy: bool = False) -> bytes:
@@ -157,6 +206,11 @@ def derive_hmac_key_candidates(settings: Settings | None = None) -> list[bytes]:
     Legacy fixed-salt derivations are retained as secondary candidates to
     preserve verification of stored hashes created before the per-secret salt.
     """
+    return _derive_candidates(_hmac_sources(settings))
+
+
+def _hmac_sources(settings: Settings | None) -> list[bytes]:
+    """Re-evaluate effective sources and fallback policy even on a warm cache."""
     s = settings or get_settings()
     auth_mode = getattr(s, "AUTH_MODE", "single_user")
 
@@ -227,6 +281,48 @@ def derive_hmac_key_candidates(settings: Settings | None = None) -> list[bytes]:
         )
         digest_sources.append(b"tldw_default_api_key_hmac")
 
+    return digest_sources
+
+
+async def prepare_hmac_keys(*settings: Settings) -> None:
+    """Warm only missing server material before synchronous consumers on async paths."""
+    sources = dict.fromkeys(source for config in settings for source in _hmac_sources(config))
+    for source in sources:
+        fingerprint = hashlib.sha256(source).digest()
+        for legacy in (False, True):
+            cache_key = (fingerprint, legacy)
+            work, owner = _reserve_hmac_key(cache_key)
+            if isinstance(work, bytes):
+                continue
+            if owner:
+                # Submit before yielding. A synchronous reader must never wait
+                # on a worker whose submission still needs this event loop.
+                try:
+                    worker = asyncio.get_running_loop().run_in_executor(
+                        None, _derive_reserved_key, source, cache_key, work
+                    )
+                except BaseException as exc:
+                    if _claim_derivation(work):
+                        _fail_reservation(cache_key, work, exc)
+                    raise
+                await asyncio.shield(worker)
+            else:
+                # Followers wait on their own loop without occupying executor slots.
+                await asyncio.shield(asyncio.wrap_future(work))
+
+
+async def prepare_current_hmac_keys() -> Settings:
+    """If settings were replaced during cold work, also warm their replacement."""
+    current = get_settings()
+    while True:
+        await prepare_hmac_keys(current)
+        latest = get_settings()
+        if latest is current:
+            return current
+        current = latest
+
+
+def _derive_candidates(digest_sources: list[bytes]) -> list[bytes]:
     # Derive uniform 32-byte HMAC keys from each material using PBKDF2-HMAC-SHA256.
     # This is intentionally computationally expensive to harden low-entropy secrets
     # (for example, human-chosen API keys) against brute-force attacks.
@@ -245,5 +341,7 @@ __all__ = [
     "derive_hmac_key",
     "derive_hmac_key_candidates",
     "derive_hmac_key_from_source",
+    "prepare_current_hmac_keys",
+    "prepare_hmac_keys",
     "reset_hmac_key_cache",
 ]
