@@ -103,7 +103,7 @@ def _check_redis_url(url: str) -> None:
     parts = urlsplit(url)
     if parts.scheme == "unix" and parts.netloc.rpartition("@")[2] in ("", "localhost"):
         # A socket path can contain an "@". After a userinfo, "@/" is more likely where the password really ends.
-        misread = "@" in parts.netloc and re.search("@(localhost)?/", parts.path)
+        misread = "@" in parts.netloc and bool(re.search("@(localhost)?/", parts.path))
     else:
         misread = "@" in parts.path
     if misread or "@" in parts.fragment or any("@" in name for name in parse_qs(parts.query, keep_blank_values=True)):
