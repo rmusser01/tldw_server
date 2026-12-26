@@ -63,6 +63,71 @@ def test_stale_retriage_cannot_overwrite_dispatch(tmp_path, monkeypatch):
         assert owner.get_task(task.id).status == TaskStatus.IN_PROGRESS  # nosec B101
 
 
+def test_review_history_preserves_unlinked_votes_on_upgrade(tmp_path):
+    with closing(sqlite3.connect(tmp_path / "orchestration.db")) as conn, conn:
+        conn.executescript(Orchestration_DB._SCHEMA_V1_SQL)
+        conn.execute("INSERT INTO projects(name,user_id,created_at) VALUES ('project',1,'then')")
+        conn.execute("INSERT INTO tasks(project_id,title,user_id,created_at) VALUES (1,'task',1,'then')")
+        conn.execute(
+            "INSERT INTO reviews(task_id,approved,feedback,reviewer,created_at) VALUES (1,0,'old','codex','then')"
+        )
+        conn.execute("PRAGMA user_version=1")
+
+    with closing(OrchestrationDB(1, tmp_path)) as store:
+        reviews, by_run = store.review_history(1)
+        assert reviews == [
+            {"id": 1, "task_id": 1, "approved": False, "feedback": "old", "reviewer": "codex", "created_at": "then"}
+        ]
+        assert by_run == {}
+
+
+def test_review_history_indexes_multiple_reviewers_in_one_read(db):
+    project = db.create_project("Project")
+    task = db.create_task(project.id, "Task", max_review_attempts=12)
+    db.transition_task(task.id, TaskStatus.IN_PROGRESS)
+    ids = []
+    for attempt in range(12):
+        reviewer = f"agent-{attempt % 3}"
+        db.transition_task(task.id, TaskStatus.REVIEW)
+        run = db.begin_review(task.id, review_count=attempt, agent_type=reviewer)
+        db.complete_run(run.id)
+        db.submit_review(task.id, attempt == 11, str(attempt), reviewer, run_id=run.id)
+        ids.append(run.id)
+
+    statements = []
+    conn = db._get_conn()
+    conn.set_trace_callback(statements.append)
+    try:
+        reviews, by_run = db.review_history(task.id)
+    finally:
+        conn.set_trace_callback(None)
+    assert len([sql for sql in statements if "FROM reviews" in sql]) == 1
+    assert [by_run[i] for i in ids] == reviews
+    assert [review["feedback"] for review in reviews] == list(map(str, range(12)))
+
+
+def test_review_link_conflicts_roll_back_task_transition(db):
+    project = db.create_project("Project")
+    task = db.create_task(project.id, "Task")
+    other = db.create_task(project.id, "Other")
+    db.transition_task(task.id, TaskStatus.IN_PROGRESS)
+    db.transition_task(task.id, TaskStatus.REVIEW)
+    wrong = db.create_run(other.id, agent_type="codex")
+    db.complete_run(wrong.id)
+    run = db.begin_review(task.id, review_count=0, agent_type="codex")
+    db.complete_run(run.id)
+    for invalid_id, reviewer in [(wrong.id, "codex"), (run.id, "other")]:
+        with pytest.raises(Orchestration_DB.OrchestrationConflictError):
+            db.submit_review(task.id, True, reviewer=reviewer, run_id=invalid_id)
+    db.submit_review(task.id, False, reviewer="codex", run_id=run.id)
+    db.transition_task(task.id, TaskStatus.REVIEW)
+    with pytest.raises(Orchestration_DB.OrchestrationConflictError):
+        db.submit_review(task.id, True, reviewer="codex", run_id=run.id)
+    assert db.get_task(task.id).status == TaskStatus.REVIEW
+    assert db.get_task(task.id).review_count == 1
+    assert len(db.list_reviews(task.id)) == 1
+
+
 def test_review_rollback_keeps_task_eligible_for_another_vote(db):
     project = db.create_project("Project")
     task = db.create_task(project.id, "Task")
@@ -395,3 +460,40 @@ class TestUserScoping:
             finally:
                 db1.close()
                 db2.close()
+
+
+def test_refusal_releases_only_the_current_owned_unbound_claim(db):
+    project = db.create_project("Project")
+    original = db.create_task(project.id, "Task")
+    task, claim = db.begin_dispatch(original.id)
+    with closing(OrchestrationDB(2, db._db_dir)) as stranger:
+        stranger.release_dispatch_claim(claim.id, original)
+    assert db.has_running_run(task.id)
+
+    db.release_dispatch_claim(claim.id, original)
+    assert db.get_task(task.id).status == original.status
+    assert not db.list_runs(task.id)
+    _, retry = db.begin_dispatch(original.id)
+    db.release_dispatch_claim(claim.id, original)
+    db.update_run_session_id(retry.id, "admitted")
+    db.release_dispatch_claim(retry.id, original)
+    assert db.has_running_run(task.id)
+    assert db.get_task(task.id).status == TaskStatus.IN_PROGRESS
+
+
+def test_dispatch_refusal_preserves_revision_and_nonmatching_task_state(db):
+    task = db.create_task(db.create_project("Project").id, "Task", reviewer_agent_type="reviewer")
+    _, producer = db.begin_dispatch(task.id)
+    db.finish_dispatch(producer.id, result_summary="First revision")
+    with pytest.raises(InvalidTransitionError, match="changed during dispatch preflight"):
+        db.begin_dispatch(task.id, expected_task=task)
+    revision = db.submit_review(task.id, False, feedback="Revise")
+    _, claim = db.begin_dispatch(task.id, expected_task=revision)
+    db.release_dispatch_claim(claim.id, revision)
+    assert [run.id for run in db.list_runs(task.id)] == [producer.id]
+    assert db.get_task(task.id).status == TaskStatus.IN_PROGRESS
+    _, retry = db.begin_dispatch(task.id)
+    db.transition_task(task.id, TaskStatus.TRIAGE)
+    db.release_dispatch_claim(retry.id, revision)
+    assert db.get_task(task.id).status == TaskStatus.TRIAGE
+    assert not db.has_running_run(task.id)

@@ -11,6 +11,9 @@ from urllib.robotparser import RobotFileParser
 from loguru import logger
 
 from tldw_Server_API.app.core.exceptions import EgressPolicyError
+from tldw_Server_API.app.core.Web_Scraping.url_utils import url_path_extension, without_default_port
+
+from .policy.async_egress import evaluate_egress
 
 try:
     # Local HTTP client used across the project; enforces egress policy internally
@@ -67,7 +70,8 @@ class DomainFilter(URLFilter):
 
     def _host(self, url: str) -> str:
         try:
-            return urlparse(url).netloc.lower()
+            parsed = urlparse(url)
+            return without_default_port(parsed.scheme, parsed.netloc.lower())
         except (TypeError, ValueError):
             return ""
 
@@ -114,28 +118,8 @@ class ContentTypeFilter(URLFilter):
     # Extensions commonly used for HTML-like dynamic pages that we allow
     _ALLOW_EXT = {"", "html", "htm", "xhtml", "php", "asp", "aspx", "phtml"}
 
-    @staticmethod
-    def _ext(url: str) -> str:
-        try:
-            path = urlparse(url).path
-            if not path:
-                return ""
-            dot = path.rfind(".")
-            if dot == -1:
-                return ""
-            # stop at non-alnum chars
-            end = len(path)
-            for i in range(dot + 1, len(path)):
-                c = path[i]
-                if not c.isalnum():
-                    end = i
-                    break
-            return path[dot + 1:end].lower()
-        except (TypeError, ValueError):
-            return ""
-
     def apply(self, url: str) -> bool:
-        ext = self._ext(url)
+        ext = url_path_extension(url)
         if ext in self._REJECT_EXT:
             return False
         # Allow empty/no extension and known HTML-like extensions
@@ -284,8 +268,8 @@ class RobotsFilter:
         self.timeout = float(timeout)
         self.credential_free = credential_free
         self._fetch_robots = fetch_robots
-        # host -> (RobotFileParser|None, fetched_at_epoch_seconds)
-        self._cache: dict[str, tuple[RobotFileParser | None, float]] = {}
+        # Replace the host's previous document when its admitted addresses change.
+        self._cache: dict[str, tuple[RobotFileParser | None, float, tuple[str, ...]]] = {}
         # Lock to avoid stampede on first fetch per host
         self._locks: dict[str, asyncio.Lock] = {}
 
@@ -299,36 +283,24 @@ class RobotsFilter:
         except (TypeError, ValueError):
             return ""
 
-    async def _fetch_parser(self, url: str) -> _RobotsFetchResult:
+    async def _fetch_parser(self, url: str, resolved_ips: tuple[str, ...]) -> _RobotsFetchResult:
         host = self._host(url)
         if not host:
             return _RobotsFetchResult(parser=None, status="unreachable")
 
-        # TTL-based cache
-        now = time.time()
-        cached = self._cache.get(host)
-        if cached is not None:
-            parser, ts = cached
-            if (now - ts) < self.ttl_seconds:
-                cached_status: Literal["ok", "unreachable"] = "ok" if parser is not None else "unreachable"
-                return _RobotsFetchResult(parser=parser, status=cached_status)
-
-        # Ensure only one fetch in-flight per host
         lock = self._locks.setdefault(host, asyncio.Lock())
         async with lock:
-            # Re-check after acquiring the lock
             cached = self._cache.get(host)
             if cached is not None:
-                parser, ts = cached
-                if (time.time() - ts) < self.ttl_seconds:
-                    cached_status = "ok" if parser is not None else "unreachable"
-                    return _RobotsFetchResult(parser=parser, status=cached_status)
+                parser, ts, addresses = cached
+                if addresses == resolved_ips and (time.time() - ts) < self.ttl_seconds:
+                    return _RobotsFetchResult(parser=parser, status="ok" if parser is not None else "unreachable")
 
             robots_url = self._robots_url_for(url)
             try:
                 if http_fetch is None:
                     logger.debug("http_fetch not available; allowing by default (no robots fetch)")
-                    self._cache[host] = (None, time.time())
+                    self._cache[host] = (None, time.time(), resolved_ips)
                     return _RobotsFetchResult(parser=None, status="unreachable")
 
                 # Use thread offload to keep interface consistent with other code paths
@@ -364,15 +336,15 @@ class RobotsFilter:
                 if not text or (isinstance(http_status, int) and http_status >= 400):
                     # Treat missing/unreadable robots as unreachable and let the caller
                     # decide whether to fail open or closed.
-                    self._cache[host] = (None, time.time())
+                    self._cache[host] = (None, time.time(), resolved_ips)
                     return _RobotsFetchResult(parser=None, status="unreachable")
                 rp = RobotFileParser()
                 rp.parse(text.splitlines())
-                self._cache[host] = (rp, time.time())
+                self._cache[host] = (rp, time.time(), resolved_ips)
                 return _RobotsFetchResult(parser=rp, status="ok")
             except (EgressPolicyError, *_WEB_FILTER_NONCRITICAL_EXCEPTIONS) as e:  # network/parse errors
                 logger.debug(f"Robots fetch failed for host={host}: {e}")
-                self._cache[host] = (None, time.time())
+                self._cache[host] = (None, time.time(), resolved_ips)
                 return _RobotsFetchResult(parser=None, status="unreachable")
 
     async def check(
@@ -381,6 +353,7 @@ class RobotsFilter:
         *,
         skip_egress_check: bool = False,
         fail_open: bool = True,
+        resolved_ips: tuple[str, ...] = (),
     ) -> RobotsCheckResult:
         """Return a structured robots.txt decision for the target URL.
 
@@ -388,6 +361,8 @@ class RobotsFilter:
         ----------
         skip_egress_check:
             Reuse a prior egress decision instead of evaluating policy again.
+        resolved_ips:
+            Admitted addresses used only to match the cached robots document.
         fail_open:
             When `True`, unreachable or unreadable robots.txt is treated as allowed.
             When `False`, the same condition is treated as blocked.
@@ -403,14 +378,15 @@ class RobotsFilter:
                 eval_fn = evaluate_url_policy
             try:
                 if eval_fn is not None:
-                    pol = eval_fn(url)
+                    pol = await evaluate_egress(eval_fn, url)
+                    resolved_ips = tuple(getattr(pol, "resolved_ips", ()) or ())
                     if not getattr(pol, "allowed", False):
                         return RobotsCheckResult(allowed=False, status="egress_denied")
             except _WEB_FILTER_NONCRITICAL_EXCEPTIONS:
                 # On egress evaluation error, fail closed and preserve that distinction for observability.
                 return RobotsCheckResult(allowed=False, status="egress_error")
 
-        fetch_result = await self._fetch_parser(url)
+        fetch_result = await self._fetch_parser(url, resolved_ips)
         if fetch_result.status != "ok" or fetch_result.parser is None:
             return RobotsCheckResult(allowed=fail_open, status="unreachable")
 

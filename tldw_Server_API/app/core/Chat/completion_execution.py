@@ -266,15 +266,18 @@ def _client_asked_for_stream_usage(request_data: Any) -> bool:
 
 async def execute_chat_completion(state: ChatCompletionCall, deps: Any, *, llm_surface: str) -> Response:
     """Run the call: choose the provider, build the LLM call and its hooks, then stream or answer in full."""
-    await _select_chat_provider_and_queue(state, deps)
-    _build_chat_llm_call(state, llm_surface)
+    test_mode = _testing.is_test_mode()
+    await _select_chat_provider_and_queue(state, deps, queue_requires_opt_in=test_mode)
+    _build_chat_llm_call(state, llm_surface, allow_mock_provider=test_mode)
     _build_chat_stream_hooks(state)
     if state.request_data.stream:
         return await _run_chat_stream_branch(state, deps, llm_surface)
     return await _run_chat_non_stream_branch(state, deps, llm_surface)
 
 
-async def _select_chat_provider_and_queue(state: ChatCompletionCall, deps: Any) -> None:
+async def _select_chat_provider_and_queue(
+    state: ChatCompletionCall, deps: Any, *, queue_requires_opt_in: bool
+) -> None:
     """Pick the provider by health, rebuild the call parameters for a fallback, and pass the request queue's admission."""
     rebuild_call_params_for_provider = state.rebuild_call_params_for_provider
 
@@ -350,7 +353,6 @@ async def _select_chat_provider_and_queue(state: ChatCompletionCall, deps: Any) 
 
     # Request Queue Integration (Admission control / backpressure)
     # ------------------------------------------------------------------------
-    is_test_mode_flag = _testing.is_test_mode()
     try:
         queue_candidate = _request_queue.get_request_queue()
     except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
@@ -358,7 +360,7 @@ async def _select_chat_provider_and_queue(state: ChatCompletionCall, deps: Any) 
 
     queue = None
     if queue_candidate is not None:
-        if is_test_mode_flag:
+        if queue_requires_opt_in:
             allow_queue_env = _shared_is_truthy(os.getenv("FORCE_CHAT_QUEUE_IN_TESTS", ""))
             queue_module = getattr(queue_candidate.__class__, "__module__", "")
             allow_queue_override = getattr(queue_candidate, "allow_in_test_mode", False)
@@ -370,11 +372,12 @@ async def _select_chat_provider_and_queue(state: ChatCompletionCall, deps: Any) 
             )
             try:
                 from tldw_Server_API.app.core.Chat.request_queue import (
-                    RequestQueue as _RequestQueue,  # type: ignore
+                    RequestQueue as _RequestQueue,
                 )
             except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:  # pragma: no cover
-                _RequestQueue = None
-            is_real_queue = bool(_RequestQueue) and isinstance(queue_candidate, _RequestQueue)
+                is_real_queue = False
+            else:
+                is_real_queue = isinstance(queue_candidate, _RequestQueue)
             if allow_queue_env or allow_queue_override or allow_queue_stub or not is_real_queue:
                 queue = queue_candidate
         else:
@@ -428,7 +431,7 @@ async def _select_chat_provider_and_queue(state: ChatCompletionCall, deps: Any) 
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Service busy. Please retry.") from e
 
 
-def _build_chat_llm_call(state: ChatCompletionCall, llm_surface: str) -> None:
+def _build_chat_llm_call(state: ChatCompletionCall, llm_surface: str, *, allow_mock_provider: bool) -> None:
     """Store the LLM call (the test-mode mock or the provider call, with the OpenAI OAuth retry) on the state."""
     rebuild_call_params_for_provider = state.rebuild_call_params_for_provider
 
@@ -436,7 +439,7 @@ def _build_chat_llm_call(state: ChatCompletionCall, llm_surface: str) -> None:
     _force_mock = _shared_is_truthy(os.getenv("CHAT_FORCE_MOCK", ""))
     use_mock_provider = (
         (
-            state._test_mode_flag and (
+            allow_mock_provider and (
                 (state.provider_api_key and state.provider_api_key in mock_friendly_keys)
                 or _force_mock
                 or (state.target_api_provider in {"openai", "groq", "mistral"})
@@ -695,7 +698,7 @@ def _prepare_chat_stream_branch(state: ChatCompletionCall, deps: Any) -> None:
                 tools=[*(state.cleaned_args.get("tools") or []), tool],
                 system_message=tool_prompt(
                     state.cleaned_args.get("system_message") or "", state.final_system_message or "",
-                    state.character_card_for_context,
+                    state.character_card_for_context or {},
                 ),
             )
         return await with_llm_call_context(deps.execute_streaming_call(
@@ -768,11 +771,11 @@ def _prepare_chat_stream_branch(state: ChatCompletionCall, deps: Any) -> None:
         ), records_itself=True)
     state._execute_stream_response = _execute_stream_response
 
-    state.attempted_providers: list[str] = []
+    state.attempted_providers = []
     state.stream_attempt_index = 0
     state.trusted_terminal_local_response = False
     stream_execution_started_at = _stream_response._provider_stream_monotonic()
-    state.stream_error_state: dict[str, Any] = {
+    state.stream_error_state = {
         "prime_started_at": stream_execution_started_at,
         "prime_deadline": (
             stream_execution_started_at
@@ -1169,17 +1172,6 @@ async def _run_chat_non_stream_branch(state: ChatCompletionCall, deps: Any, llm_
             conversation_id=state.final_conversation_id,
             assistant_text=assistant_reply_text,
         )
-    # Track response size and return
-    if isinstance(encoded_payload, dict):
-        response_size = len(json.dumps(encoded_payload))
-        state.metrics.metrics.response_size_bytes.record(
-            response_size,
-            {
-                "provider": state.provider,
-                "model": state.model,
-                "streaming": "false",
-            },
-        )
     # Resource Governor: commit actual tokens if reserved
     try:
         gov = getattr(state.request.app.state, "rg_governor", None) if state.request is not None else None
@@ -1212,14 +1204,25 @@ async def _run_chat_non_stream_branch(state: ChatCompletionCall, deps: Any, llm_
         encoded_payload[_MEDIA_SOURCE_FIELD] = state.analyzed_source_sha256
     elif state.selected_durable:
         result = state.continuation_runtime.get("tldw_history_result_v1")
-        if not result or not isinstance(encoded_payload, dict) or not state.history_admission:
+        if not result or not isinstance(encoded_payload, dict) or not state.history_admission or state.final_conversation_id is None:
             raise HTTPException(409, detail={"code": "unverified_history_result"})
         encoded_payload = _selected_durable_response_payload(
             encoded_payload, state.final_conversation_id, state.history_admission, state.continuation_runtime
         )
     elif state.history_admission is not None:
         encoded_payload["tldw_history_admission_v1"] = state.history_admission
-    return JSONResponse(content=encoded_payload, headers=alias_headers or None)
+    # Measure the actual UTF-8 response, including the final metadata, without another JSON pass.
+    response = await asyncio.to_thread(JSONResponse, content=encoded_payload, headers=alias_headers or None)
+    if isinstance(encoded_payload, dict):
+        state.metrics.metrics.response_size_bytes.record(
+            len(response.body),
+            {
+                "provider": state.provider,
+                "model": state.model,
+                "streaming": "false",
+            },
+        )
+    return response
 
 
 async def _with_history_admission(body, *, admission: dict[str, Any]):
@@ -1320,6 +1323,8 @@ async def _run_chat_stream_branch(state: ChatCompletionCall, deps: Any, llm_surf
         decorate_body = partial(_with_media_source, source_sha256=state.analyzed_source_sha256)
     elif state.history_admission is not None:
         if state.selected_durable:
+            if state.final_conversation_id is None:
+                raise HTTPException(409, detail={"code": "unverified_history_result"})
             decorate_body = partial(
                 _with_selected_durable_receipts, cid=state.final_conversation_id,
                 admission=state.history_admission, runtime=state.continuation_runtime,

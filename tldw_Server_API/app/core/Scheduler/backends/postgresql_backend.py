@@ -94,8 +94,8 @@ class PostgreSQLBackend(QueueBackend):
             raise
         except Exception as e:
             await self.disconnect()
-            logger.error(f"Failed to connect to PostgreSQL: {e}")
-            raise BackendError(f"Connection failed: {e}") from e
+            logger.bind(exception_type=type(e).__name__).error("Failed to connect to PostgreSQL")
+            raise BackendError("PostgreSQL connection failed") from None
 
     async def disconnect(self) -> None:
         """
@@ -298,7 +298,10 @@ class PostgreSQLBackend(QueueBackend):
         if not tasks:
             return []
 
-        values = []
+        values: list[tuple[
+            str, str, str | None, str | None, str, int, str, datetime | None, list[str],
+            str | None, int, int, int, str | None,
+        ]] = []
         external = {}
         keyed = [task for task in tasks if task.idempotency_key is not None]
         # Concurrent batches must acquire overlapping unique keys in the same order.

@@ -12,6 +12,7 @@ from tldw_Server_API.app.core.AuthNZ.migrations import (
     migration_077_create_sharing_tables,
     migration_087_expand_share_tokens_resource_type_for_prototypes,
     migration_111_create_share_library_links,
+    migration_114_sharing_keys,
 )
 
 
@@ -44,6 +45,8 @@ class _FakePool:
         with self._conn:
             self._conn.execute("BEGIN IMMEDIATE")
             yield Connection()
+
+    acquire_statement_autocommit = transaction
 
     async def execute(self, sql: str, params: tuple = ()) -> None:
         self._conn.execute(sql, params)
@@ -97,6 +100,8 @@ def sharing_db():
     migration_077_create_sharing_tables(conn)
     migration_087_expand_share_tokens_resource_type_for_prototypes(conn)
     migration_111_create_share_library_links(conn)
+    migration_114_sharing_keys(conn)
+    conn.commit()
     yield conn
     conn.close()
 

@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from tldw_Server_API.app.core.DB_Management.VNAssetPacks_DB import VNAssetPacksRepository
 from tldw_Server_API.app.core.exceptions import VNAssetGenerationError
+from tldw_Server_API.app.core.VN_Assets.cast import slot_actor
 from tldw_Server_API.app.core.VN_Assets.prompts import build_prompt_preview
 
 RECIPE_VERSION = 1
@@ -165,13 +166,17 @@ def build_authored_recipe(
         ValueError: The character or a configured world book is unavailable.
         VNAssetGenerationError: Configured context could not be read safely.
     """
-    character = repo.get_character(int(pack["primary_character_id"]))
-    if character is None:
-        raise ValueError("primary_character_not_found")
+    characters: dict[int, Any] = {}
     world_book_entries = _world_book_entries(repo, pack)
     dimensions = _json_object(pack.get("default_dimensions_json"))
     recipes: list[dict[str, Any]] = []
     for slot in slots:
+        member, character_id = slot_actor(pack, slot)
+        if character_id not in characters:
+            characters[character_id] = repo.get_character(character_id)
+        character = characters[character_id]
+        if character is None:
+            raise ValueError("cast_character_not_found" if member else "primary_character_not_found")
         labels = _json_object(slot.get("labels_json"))
         negative_prompt = _join(pack.get("negative_prompt"), slot.get("negative_prompt_template"))
         preview = build_prompt_preview(
@@ -194,6 +199,7 @@ def build_authored_recipe(
                 extra_params[key] = dimensions[key]
         width, height = requested_generation_dimensions(dimensions, width=slot.get("width"), height=slot.get("height"))
         recipes.append({
+            **({"member_key": member, "character_id": character_id} if member else {}),
             "slot_id": int(slot["id"]),
             "slot_key": slot["slot_key"],
             "asset_type": slot["asset_type"],

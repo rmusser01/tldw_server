@@ -168,14 +168,10 @@ class _ResolverRepo:
     async def list_policy_assignment_workspaces(self, assignment_id: int) -> list[dict]:  # noqa: ARG002
         return []
 
-    async def find_active_capability_mapping(
-        self,
-        *,
-        owner_scope_type: str,  # noqa: ARG002
-        owner_scope_id: int | None,  # noqa: ARG002
-        capability_name: str,  # noqa: ARG002
-    ) -> dict | None:
-        return None
+    async def find_active_capability_mappings(
+        self, *, capability_names: list[str], scopes: list[tuple[str, int | None]]
+    ) -> dict[str, dict]:
+        return {}
 
 
 @pytest.mark.asyncio

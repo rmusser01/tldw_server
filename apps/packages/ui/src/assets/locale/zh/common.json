@@ -1006,5 +1006,12 @@
     "failed": "无法确认继续生成的回复。您原来的对话内容和草稿均已保留。请先重新加载此聊天并检查已保存的回复，然后再重试。"
   },
   "saveToNotesUnavailable": "此服务器上无法使用笔记。",
-  "openNote": "打开笔记"
+  "openNote": "打开笔记",
+  "active": "Active",
+  "all": "All",
+  "archived": "Archived",
+  "filter": "Filter",
+  "paused": "Paused",
+  "remove": "Remove",
+  "resume": "Resume"
 }

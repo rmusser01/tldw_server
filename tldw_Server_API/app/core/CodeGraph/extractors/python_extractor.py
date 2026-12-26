@@ -31,7 +31,7 @@ class PythonAstExtractor:
     """Extract conservative Python symbols and same-file calls with stdlib ast."""
 
     language_id = "python"
-    extraction_version = 2  # Graphs built with unconditional UTF-8 decoding need re-extraction.
+    extraction_version = 3  # Refresh import and export metadata in existing workspaces.
 
     def extract(self, *, workspace_key: str, file_path: str, source: bytes) -> ExtractionResult:
         """Parse one Python file and return symbols, calls, unresolved refs, and errors."""
@@ -89,18 +89,18 @@ class _PythonGraphBuilder(ast.NodeVisitor):
             self.nodes.append(
                 self._make_node(
                     kind="import",
-                    name=alias.asname or alias.name.split(".")[-1],
+                    name=alias.asname or alias.name.partition(".")[0],
                     qualified_name=alias.name,
                     node=node,
-                    metadata={"imported": alias.name, "alias": alias.asname},
+                    metadata={"imported": alias.name, "alias": alias.asname, "form": "import"},
                 )
             )
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:  # noqa: N802
         """Record from-import statements as graph nodes without following them."""
-        module = "." * int(node.level) + (node.module or "")
+        prefix = "." * node.level + (f"{node.module}." if node.module else "")
         for alias in node.names:
-            imported = f"{module}.{alias.name}" if module else alias.name
+            imported = prefix + alias.name
             self.nodes.append(
                 self._make_node(
                     kind="import",

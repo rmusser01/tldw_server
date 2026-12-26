@@ -10,6 +10,7 @@ External file-hosting sync does not use the `/api/v1/media/ingest/jobs` endpoint
 Google Drive and Microsoft OneDrive source sync runs are queued through the connectors API and the core Jobs domain `connectors`.
 
 - Connector endpoints:
+  - `POST /api/v1/connectors/sources/{source_id}/import` - queue an import
   - `GET /api/v1/connectors/sources/{source_id}/sync` - source-level sync status, cursor state, webhook status, and active job summary
   - `POST /api/v1/connectors/sources/{source_id}/sync` - queue a manual `incremental_sync` job
   - `POST /api/v1/connectors/providers/{provider}/webhook` - webhook callback that validates, dedupes, and queues `incremental_sync`
@@ -19,6 +20,10 @@ Google Drive and Microsoft OneDrive source sync runs are queued through the conn
   - `subscription_renewal` - webhook renewal before expiry
   - `repair_rescan` - scheduled replay/full-rescan recovery when a source is marked `needs_full_rescan`
 - Sync job result payloads include `processed`, `skipped`, `failed`, and, for file-hosting sync, `degraded` counts.
+
+When a role has a positive `max_jobs_per_day`, manual imports and syncs share the owner's limit across all connector sources and job types. Jobs counts new connector jobs by UTC creation day. At the limit, a new request returns HTTP 429. Reusing an active source job or retrying the same source and job type with the original `X-Request-ID` returns the existing job without consuming another slot.
+
+Checkpoint writes preserve webhook state and the active job reservation. Subscription renewals preserve the cursor. Omitting a field keeps its current value, while an explicit null clears a nullable field.
 
 ## Resuming a Quick Ingest collection
 
@@ -96,5 +101,6 @@ When conversion fails or returns no saved item, the job records a failure. A tem
 
 ## Staging
 
-- Uploads are staged into a per-file temp directory.
+- The API stages each file separately and removes the temporary directory for any rejected upload. If a later file hits the per-user job limit, the API returns HTTP 429 and workers can still process the files already accepted.
+- If admission ends without an acknowledgement, the API checks the server-issued job UUID for that owner. A matching job keeps the file. If Jobs confirms there is no row, the API removes the directory. If Jobs cannot confirm ownership, the API retains the directory, logs the job UUID and reports an unconfirmed upload. An operator may need to remove the directory after verifying that no job uses it.
 - The worker retains the staged upload across automatic retries and releases it after acknowledged completion, terminal failure, or cancellation.

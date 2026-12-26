@@ -472,7 +472,7 @@ Send a JSON body with a `reason` of 8–500 characters. Multi-user and enterpris
 also require the acting administrator's `admin_password` or a valid `admin_reauth_token`.
 
 ### POST /admin/keys/shared/test
-Test a shared provider key.
+Test a shared provider key. Successful validation updates only `last_used_at` on the tested credential. If it was rotated or revoked during the request, the replacement retains its own usage and modification timestamps.
 
 **Body:** `{ scope_type: string, scope_id: number, provider: string, model?: string }`
 

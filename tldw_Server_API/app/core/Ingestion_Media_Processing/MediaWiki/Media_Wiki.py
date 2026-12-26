@@ -28,7 +28,9 @@ from fastapi import HTTPException
 # 3rd-Party Imports
 from loguru import logger as _base_logger
 
+from tldw_Server_API.app.core.Chunking.strategies.fixed_size import FixedSizeChunkingStrategy
 from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_repository, managed_media_database
 
 #
@@ -45,7 +47,7 @@ try:  # Optional embeddings dependencies
     )
 except (ImportError, AttributeError):  # pragma: no cover - embeddings optional
     ChromaDBManager = None  # type: ignore
-    create_embeddings_batch_blocking = None  # type: ignore
+    create_embeddings_batch_blocking = None  # type: ignore[assignment]  # Embeddings are an optional dependency.
 #
 #######################################################################################################################
 #
@@ -461,6 +463,7 @@ def parse_mediawiki_dump(
                 item = {
                     "title": page.title,
                     "content": plain_text,
+                    "_sections": _section_bodies(wikicode, plain_text),
                     "namespace": page.namespace,
                     "page_id": page.id,
                     "revision_id": revision.id,
@@ -472,70 +475,36 @@ def parse_mediawiki_dump(
             logging.debug(f"Yielded page: {page.title}")
 
 
-def optimized_chunking(text: str, chunk_options: dict[str, Any]) -> list[dict[str, Any]]:
-    # Using simple newline splitting for sections as an example.
-    # Your original implementation used re.split(r'\n==\s*(.*?)\s*==\n', text)
-    # which is good for MediaWiki section syntax.
-    # This function should produce a list of dictionaries, e.g.,
-    # [{"text": "chunk text 1", "metadata": {"section_title": "Introduction", ...}}, ...]
+def _section_bodies(wikicode: mwparserfromhell.wikicode.Wikicode, plain_text: str) -> list[tuple[str, str]]:
+    """Pair each top-level heading node with its own body, excluding nested sections."""
+    headings = wikicode.filter_headings(recursive=False)
+    if not headings:
+        return [("Introduction", plain_text)]
 
-    cfg = get_mediawiki_import_config()
-    max_size = chunk_options.get('max_size', cfg.get('chunking', {}).get('default_size', 1000))
-    # Fallback to simple splitting if no section-based logic is defined or needed
-    # For this example, we'll just split by paragraphs if no section logic from original needed.
-    # Your original `optimized_chunking` was section-aware. Let's keep that spirit.
-    # If `text` is None or empty, handle gracefully
+    labels = ["Introduction", *(heading.title.strip_code().strip() for heading in headings)]
+    bodies = wikicode.get_sections(flat=True, include_lead=True, include_headings=False)
+    return [(label, body.strip_code()) for label, body in zip(labels, bodies, strict=True)]
+
+
+def optimized_chunking(
+    text: str | list[tuple[str, str]], chunk_options: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Split parsed sections or legacy wikitext into non-overlapping windows of at most max_size characters."""
     if not text:
         return []
+    cfg = get_mediawiki_import_config()
+    max_size = chunk_options.get("max_size", cfg.get("chunking", {}).get("default_size", 1000))
+    if max_size <= 0:
+        raise ValueError("MediaWiki chunk size must be positive")
 
-    sections = re.split(r'(\n==\s*[^=]+?\s*==\n)', text)  # Keep delimiters
-    chunks = []
-    current_chunk_text = ""
-    current_section_title = "Introduction"  # Default for content before first heading
-
-    # If the text doesn't start with a section, the first part is 'Introduction'
-    if sections and not sections[0].startswith("\n=="):
-        first_content = sections.pop(0).strip()
-        if first_content:
-            # If current_chunk_text + first_content is too large, start a new chunk
-            if len(current_chunk_text) + len(first_content) > max_size and current_chunk_text:
-                chunks.append({"text": current_chunk_text.strip(), "metadata": {"section": current_section_title}})
-                current_chunk_text = first_content
-            else:
-                current_chunk_text += ("\n" if current_chunk_text else "") + first_content
-    else:  # Text might start with a delimiter or be empty
-        if sections and sections[0].strip() == "":  # Handle empty first element from split
-            sections.pop(0)
-
-    for i in range(0, len(sections), 2):
-        header_part = sections[i].strip() if i < len(sections) else ""
-        content_part = sections[i + 1].strip() if i + 1 < len(sections) else ""
-
-        if header_part.startswith("==") and header_part.endswith("=="):
-            new_section_title = header_part.strip("= \n")
-            if current_chunk_text.strip():  # If there's content for the previous section, store it
-                chunks.append({"text": current_chunk_text.strip(), "metadata": {"section": current_section_title}})
-            current_chunk_text = ""  # Reset for new section
-            current_section_title = new_section_title
-
-        if content_part:  # Add content to current section's chunk
-            # Further split content_part if it alone exceeds max_size (simplified here)
-            if len(current_chunk_text) + len(content_part) > max_size and current_chunk_text.strip():
-                chunks.append({"text": current_chunk_text.strip(), "metadata": {"section": current_section_title}})
-                current_chunk_text = content_part
-            else:
-                current_chunk_text += ("\n" if current_chunk_text else "") + content_part
-
-    # Add any remaining text
-    if current_chunk_text.strip():
-        chunks.append({"text": current_chunk_text.strip(), "metadata": {"section": current_section_title}})
-
-    # If no chunks were created (e.g. empty input text), return empty list
-    if not chunks and text.strip():  # If text was not empty but no chunks (edge case)
-        chunks.append({"text": text.strip(), "metadata": {"section": "Full Text"}})
-
-    logging.debug(f"optimized_chunking: Created {len(chunks)} chunks.")
-    return chunks
+    sections = _section_bodies(mwparserfromhell.parse(text), text) if isinstance(text, str) else text
+    splitter = FixedSizeChunkingStrategy()
+    # Trim only the section edges. Spaces at internal window boundaries belong to the body.
+    return [
+        {"text": window, "metadata": {"section": label}}
+        for label, body in sections
+        for window in splitter.chunk(body.strip(), max_size=max_size)
+    ]
 
 
 def _normalize_embedding_provider(provider: str) -> str:
@@ -651,6 +620,7 @@ def _store_mediawiki_chunks_in_vector_db(
     api_key_vector_db: Optional[str],
     vector_user_id: Optional[str] = None,
     chroma_manager: Any | None = None,
+    vector_root: Path | None = None,
 ) -> tuple[bool, str]:
     indexed_chunks = [
         (idx, ch)
@@ -670,29 +640,24 @@ def _store_mediawiki_chunks_in_vector_db(
     if not embedding_config:
         return False, "Embeddings configuration missing or invalid."
 
-    user_db_base_dir = settings.get("USER_DB_BASE_DIR")
-    if not user_db_base_dir:
-        return False, "USER_DB_BASE_DIR is not configured."
-
-    user_embedding_config: dict[str, Any] = {
-        "USER_DB_BASE_DIR": user_db_base_dir,
-        "embedding_config": embedding_config,
-    }
-
-    resolved_vector_user_id = _mediawiki_vector_user_id(vector_user_id)
     owns_manager = chroma_manager is None
     manager = chroma_manager
     if manager is None:
         try:
             manager = ChromaDBManager(
-                user_id=resolved_vector_user_id,
-                user_embedding_config=user_embedding_config,
+                user_id=_mediawiki_vector_user_id(vector_user_id),
+                user_embedding_config={
+                    "USER_DB_BASE_DIR": vector_root or DatabasePaths.resolve_user_db_base_dir(),
+                    "embedding_config": embedding_config,
+                },
             )
         except MEDIAWIKI_EMBEDDING_EXCEPTIONS as exc:
             return False, f"Vector store init failed: {exc}"
     try:
         texts = [str(ch.get("text")) for _, ch in indexed_chunks]
         model_id = embedding_config.get("default_model_id")
+        if not isinstance(model_id, str):
+            return False, "Missing default embedding model ID."
         model_cfg = embedding_config["models"][model_id]
         provider = model_id.split(":", 1)[0]
         try:
@@ -773,6 +738,7 @@ def process_single_item(
         vector_user_id: Optional[str] = None,
         chroma_manager: Any | None = None,
         stop_requested: Callable[[], bool] | None = None,
+        vector_root: Path | None = None,
 ) -> dict[str, Any]:
     try:
         logging.debug(
@@ -803,7 +769,7 @@ def process_single_item(
             "status": "Pending"
         }
 
-        chunks = optimized_chunking(content, chunk_options)
+        chunks = optimized_chunking(item.get("_sections", content), chunk_options)
         processed_data["chunks"] = chunks
 
         if stop_requested and stop_requested():
@@ -873,7 +839,7 @@ def process_single_item(
                 for ch in chunks
             )
             if not has_vector_text:
-                processed_data["message"] += " No chunk text available for embeddings; skipped vector storage."
+                processed_data["message"] = f"{processed_data['message']} No chunk text available for embeddings; skipped vector storage."
             else:
                 success, message = _store_mediawiki_chunks_in_vector_db(
                     chunks=chunks,
@@ -886,9 +852,10 @@ def process_single_item(
                     api_key_vector_db=api_key_vector_db,
                     vector_user_id=vector_user_id,
                     chroma_manager=chroma_manager,
+                    vector_root=vector_root,
                 )
                 if success:
-                    processed_data["message"] += f" {message}"
+                    processed_data["message"] = f"{processed_data['message']} {message}"
                 else:
                     vector_store_error = message
                     logging.warning(
@@ -896,18 +863,18 @@ def process_single_item(
                         title,
                         message,
                     )
-                    processed_data["message"] += f" Skipped vector storage ({message})."
+                    processed_data["message"] = f"{processed_data['message']} Skipped vector storage ({message})."
         elif store_to_vector_db and not media_id:
             logging.warning(
                 f"Cannot store to vector DB for '{title}': media_id is missing (store_to_db may be False or failed).")
-            processed_data["message"] += " Skipped vector storage (media_id missing)."
+            processed_data["message"] = f"{processed_data['message']} Skipped vector storage (media_id missing)."
 
         if media_id or not store_to_db:
             processed_data["status"] = "Warning" if vector_store_error else "Success"
         else:
             processed_data["status"] = "Error"
         if media_id is None and store_to_db:  # If we intended to store but failed
-            processed_data["message"] = processed_data.get("message", "") + " Failed to store media item to primary DB."
+            processed_data["message"] = f"{processed_data['message']} Failed to store media item to primary DB."
 
         logging.info(f"Successfully processed item '{title}' (Status: {processed_data['status']})")
         return processed_data
@@ -1079,6 +1046,8 @@ def import_mediawiki_dump(
         with contextlib.ExitStack() as stack:
             checkpoint_file = None
             completed_revisions = 0
+            # Pin the same destination for resume, the shared manager and any per-item retries.
+            vector_root = DatabasePaths.resolve_user_db_base_dir() if store_to_db and store_to_vector_db else None
             shared_media_writer = media_writer
             checkpoint_scope = None
             if store_to_db:
@@ -1101,6 +1070,7 @@ def import_mediawiki_dump(
                     model = (embedding_config or {}).get("models", {}).get(model_id, {})
                     vector_target = {
                         "user": _mediawiki_vector_user_id(vector_user_id),
+                        "root": str(vector_root),
                         "collection": _mediawiki_collection_name(wiki_name),
                         "model": model_id,
                         "api_url": model.get("api_url"),
@@ -1135,11 +1105,10 @@ def import_mediawiki_dump(
                     api_name_vector_db=api_name_vector_db,
                     api_key_vector_db=api_key_vector_db,
                 )
-                user_db_base_dir = settings.get("USER_DB_BASE_DIR")
-                if embedding_config and user_db_base_dir:
+                if embedding_config and vector_root is not None:
                     resolved_vector_user_id = _mediawiki_vector_user_id(vector_user_id)
                     user_embedding_config: dict[str, Any] = {
-                        "USER_DB_BASE_DIR": user_db_base_dir,
+                        "USER_DB_BASE_DIR": vector_root,
                         "embedding_config": embedding_config,
                     }
                     try:
@@ -1213,6 +1182,7 @@ def import_mediawiki_dump(
                     media_writer=shared_media_writer,
                     vector_user_id=vector_user_id,
                     chroma_manager=shared_chroma_manager,
+                    vector_root=vector_root,
                     stop_requested=stop_requested,
                 )
                 if stop_requested and stop_requested():

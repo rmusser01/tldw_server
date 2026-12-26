@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from collections.abc import Callable, Iterable
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -12,6 +13,7 @@ from uuid import uuid4
 from mcp_unified.federation.tool_discovery import IncompleteToolCatalog
 from mcp_unified.storage.models import AuditEvent, ExternalServerDefinition
 
+from . import grant_policy
 from .models import (
     ExternalToolCallResult,
     FederatedToolResult,
@@ -146,13 +148,14 @@ class ExternalFederationManager:
     async def list_servers(self) -> list[dict[str, Any]]:
         """Return summarized health for loaded external server definitions."""
         async with self._lock:
+            tool_counts = Counter(tool.server_id for tool in self._virtual_tools.values())
             snapshots = [
                 (
                     server_id,
                     server.model_copy(deep=True),
                     self._transports.get(server_id),
                     self._last_errors.get(server_id),
-                    self._count_tools_for_server(server_id),
+                    tool_counts[server_id],
                 )
                 for server_id, server in sorted(self._servers.items())
             ]
@@ -329,7 +332,7 @@ class ExternalFederationManager:
                 description=tool.description,
                 input_schema=deepcopy(tool.input_schema),
                 metadata=metadata,
-                is_write=self._is_write_tool(tool.name, metadata),
+                is_write=grant_policy.is_write_tool(tool.name, metadata),
             )
         self._last_errors[server_id] = None
         await self._audit(
@@ -350,119 +353,24 @@ class ExternalFederationManager:
         virtual_tool: VirtualExternalTool,
         effective_policy: Any,
     ) -> str | None:
-        if self._tool_matches_any(
+        if grant_policy.tool_matches_any(
             virtual_tool,
             self._policy_list(effective_policy, "denied_tools"),
         ):
             return "tool_denied"
-        if not self._has_server_grant(effective_policy, virtual_tool):
+        if not grant_policy.has_server_grant(
+            self._policy_dicts(effective_policy, "external_server_grants"), virtual_tool
+        ):
             return "external_server_not_granted"
         allowed_tools = self._policy_list(effective_policy, "allowed_tools")
-        if allowed_tools and not self._tool_matches_any(virtual_tool, allowed_tools):
+        if allowed_tools and not grant_policy.tool_matches_any(virtual_tool, allowed_tools):
             return "tool_not_allowed"
-        if self._missing_credential_slots(server, effective_policy):
+        if grant_policy.missing_credential_slots(
+            server=server,
+            grants=self._policy_dicts(effective_policy, "credential_grants"),
+        ):
             return "required_credential_grant_missing"
         return None
-
-    def _has_server_grant(
-        self,
-        effective_policy: Any,
-        virtual_tool: VirtualExternalTool,
-    ) -> bool:
-        for grant in self._policy_dicts(effective_policy, "external_server_grants"):
-            if not self._grant_matches_server(grant, virtual_tool.server_id):
-                continue
-            tool_patterns = self._grant_tool_patterns(grant)
-            if tool_patterns and not self._tool_matches_any(virtual_tool, tool_patterns):
-                continue
-            return True
-        return False
-
-    def _missing_credential_slots(
-        self,
-        server: ExternalServerDefinition,
-        effective_policy: Any,
-    ) -> list[str]:
-        required_slots = {
-            str(slot).strip()
-            for slot in server.credential_slots
-            if str(slot).strip()
-        }
-        if not required_slots:
-            return []
-        granted_slots: set[str] = set()
-        for grant in self._policy_dicts(effective_policy, "credential_grants"):
-            if not self._grant_matches_server(grant, server.id):
-                continue
-            granted_slots.update(self._credential_slots_for_grant(grant))
-        return sorted(required_slots - granted_slots)
-
-    @staticmethod
-    def _credential_slots_for_grant(grant: dict[str, Any]) -> set[str]:
-        slots: set[str] = set()
-        for key in ("credential_slot", "slot"):
-            value = str(grant.get(key) or "").strip()
-            if value:
-                slots.add(value)
-        for key in ("credential_slots", "slots"):
-            raw = grant.get(key)
-            if isinstance(raw, str):
-                values: Iterable[Any] = [raw]
-            elif isinstance(raw, Iterable) and not isinstance(raw, (bytes, dict)):
-                values = raw
-            else:
-                values = []
-            slots.update(str(value).strip() for value in values if str(value).strip())
-        return slots
-
-    @staticmethod
-    def _grant_matches_server(grant: dict[str, Any], server_id: str) -> bool:
-        if grant.get("enabled") is False:
-            return False
-        raw_server_id = (
-            grant.get("server_id")
-            or grant.get("external_server_id")
-            or grant.get("id")
-        )
-        return str(raw_server_id or "").strip() == server_id
-
-    @staticmethod
-    def _grant_tool_patterns(grant: dict[str, Any]) -> list[str]:
-        patterns: list[str] = []
-        for key in ("tools", "tool_names", "allowed_tools"):
-            raw = grant.get(key)
-            if isinstance(raw, str):
-                patterns.append(raw)
-            elif isinstance(raw, Iterable) and not isinstance(raw, (bytes, dict)):
-                patterns.extend(str(item) for item in raw)
-        return [pattern for pattern in patterns if pattern.strip()]
-
-    @classmethod
-    def _tool_matches_any(
-        cls,
-        virtual_tool: VirtualExternalTool,
-        patterns: list[str],
-    ) -> bool:
-        return any(cls._tool_matches_pattern(virtual_tool, pattern) for pattern in patterns)
-
-    @staticmethod
-    def _tool_matches_pattern(
-        virtual_tool: VirtualExternalTool,
-        pattern: str,
-    ) -> bool:
-        candidate = str(pattern or "").strip()
-        if candidate in {"*", "ext.*"}:
-            return True
-        if candidate.endswith("*"):
-            prefix = candidate[:-1]
-            return (
-                virtual_tool.virtual_name.startswith(prefix)
-                or virtual_tool.upstream_tool_name.startswith(prefix)
-            )
-        return candidate in {
-            virtual_tool.virtual_name,
-            virtual_tool.upstream_tool_name,
-        }
 
     @staticmethod
     def _policy_list(effective_policy: Any, field_name: str) -> list[str]:
@@ -610,9 +518,6 @@ class ExternalFederationManager:
             if tool.server_id != server_id
         }
 
-    def _count_tools_for_server(self, server_id: str) -> int:
-        return sum(1 for tool in self._virtual_tools.values() if tool.server_id == server_id)
-
     @staticmethod
     def _federated_result(
         virtual_tool: VirtualExternalTool,
@@ -625,19 +530,4 @@ class ExternalFederationManager:
             server_id=virtual_tool.server_id,
             upstream_tool_name=virtual_tool.upstream_tool_name,
             virtual_tool_name=virtual_tool.virtual_name,
-        )
-
-    @staticmethod
-    def _is_write_tool(tool_name: str, metadata: dict[str, Any]) -> bool:
-        annotations = metadata.get("annotations")
-        if isinstance(annotations, dict) and isinstance(annotations.get("readOnlyHint"), bool):
-            return not annotations["readOnlyHint"]
-        for key in ("read_only", "readOnly", "is_read_only"):
-            value = metadata.get(key)
-            if isinstance(value, bool):
-                return not value
-        lowered = tool_name.lower()
-        return any(
-            token in lowered
-            for token in ("create", "update", "delete", "write", "patch", "import")
         )

@@ -8,9 +8,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-from tldw_Server_API.app.api.v1.endpoints import paper_search
+from tldw_Server_API.app.core import http_client
 from tldw_Server_API.app.core.DB_Management.media_db.media_database import MediaDatabase
 from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF import PDF_Processing_Lib
+from tldw_Server_API.app.core.Third_Party import Unpaywall
 
 
 @pytest.fixture
@@ -19,8 +20,16 @@ def ingest(tmp_path, monkeypatch, paper_search_app):
     db = MediaDatabase(db_path=str(path), client_id="paper-test")
     paper_search_app.dependency_overrides[get_media_db_for_user] = lambda: db
     pdf_url = "https://example.org/paper.pdf"
-    monkeypatch.setattr(paper_search.Unpaywall, "resolve_oa_pdf", lambda doi: (pdf_url, None))
-    monkeypatch.setattr(paper_search, "_download_pdf_bytes", AsyncMock(return_value=b"%PDF"))
+    monkeypatch.setattr(Unpaywall, "resolve_oa_pdf", lambda doi: (pdf_url, None))
+    response = AsyncMock()
+    response.headers = {"content-type": "application/pdf"}
+
+    async def download(*, url, dest, **kwargs):
+        assert url == pdf_url
+        dest.write_bytes(b"%PDF")
+
+    monkeypatch.setattr(http_client, "afetch", AsyncMock(return_value=response))
+    monkeypatch.setattr(http_client, "adownload", download)
     processor = AsyncMock()
     monkeypatch.setattr(PDF_Processing_Lib, "process_pdf_task", processor)
     try:
