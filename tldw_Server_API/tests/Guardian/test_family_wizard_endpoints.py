@@ -1,28 +1,47 @@
 from __future__ import annotations
 
+import secrets
+from collections.abc import Iterator
+from pathlib import Path
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_registration_service_dep
 from tldw_Server_API.app.api.v1.API_Deps.guardian_deps import get_guardian_db_for_user
-from tldw_Server_API.app.api.v1.endpoints import family_wizard as family_wizard_module
 from tldw_Server_API.app.api.v1.endpoints.family_wizard import router as family_wizard_router
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.core.config import settings as app_settings
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.Guardian_DB import GuardianDB
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
+def client(tmp_path: Path) -> Iterator[TestClient]:
+    """Preserve the household owner used by the relationship and tracker suites."""
+    yield from _wizard_client(tmp_path / "family_wizard_endpoints.db", "guardian-1")
+
+
+@pytest.fixture
+def invite_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+    """Use the same numeric owner for real invitation lookups and authenticated calls."""
+    base = tmp_path / "user_databases"
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(base))
+    monkeypatch.setitem(app_settings, "USER_DB_BASE_DIR", str(base))
+    yield from _wizard_client(DatabasePaths.get_guardian_db_path(42), "42")
+
+
+def _wizard_client(db_path: Path, owner: str) -> Iterator[TestClient]:
+    """Mount the family wizard with an isolated database and a fixed owner."""
     app = FastAPI()
     app.include_router(family_wizard_router, prefix="/api/v1/guardian")
-    db = GuardianDB(str(tmp_path / "family_wizard_endpoints.db"))
+    db = GuardianDB(str(db_path))
     app.state.guardian_db = db
-    monkeypatch.setattr(family_wizard_module, "_guardian_db_for_invite_token", lambda _token: db)
 
     async def override_user() -> User:
         return User(
-            id="guardian-1",
+            id=owner,
             username="guardian",
             email="guardian@example.com",
             is_active=True,
@@ -425,15 +444,90 @@ def test_reissue_invite_endpoint_rotates_token_and_revokes_old_invite(
     assert payload["invite_token"] != original_invite["invite_token"]
 
 
-def test_preview_household_invite_endpoint_returns_invite_context(client: TestClient) -> None:
-    draft_res = client.post(
+def _registration_body(token: str) -> dict[str, str]:
+    return {
+        "token": token,
+        "username": "alexchild",
+        "email": "alex@example.com",
+        "password": secrets.token_urlsafe(16),
+    }
+
+
+@pytest.mark.parametrize("action", ["preview", "accept/register", "accept/claim"])
+def test_unavailable_invites_do_not_initialize_owner_storage(
+    invite_client: TestClient,
+    action: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = invite_client.app.state.guardian_db
+    draft_id = db.create_household_draft("42", "family", "Home")
+    member_id = db.add_household_member_draft(draft_id, "dependent", "Alex")
+    invite_id = db.create_household_member_invite(draft_id, member_id, "email")
+    invite = db.get_household_member_invite(invite_id)
+    token = invite["invite_token"]
+    unknown = token[:-1] + ("0" if token[-1] != "0" else "1")
+    missing = DatabasePaths.resolve_guardian_db_path(43)
+    unavailable = DatabasePaths.get_guardian_db_path(44)
+    unavailable.write_bytes(b"unavailable")
+    uninitialized = DatabasePaths.get_guardian_db_path(45)
+    uninitialized.touch()
+
+    def unexpected_init(*args, **kwargs):
+        raise AssertionError("Missing invites must not initialize or migrate owner storage")
+
+    monkeypatch.setattr(GuardianDB, "__init__", unexpected_init)
+    invite_client.app.dependency_overrides[get_registration_service_dep] = lambda: object()
+    suffix = token.partition(".")[2]
+    for candidate in (
+        unknown,
+        "bad",
+        f"broken.{suffix}",
+        f"0.{suffix}",
+        f"{'9' * 100}.{suffix}",
+        f"43.{suffix}",
+        f"44.{suffix}",
+        f"45.{suffix}",
+    ):
+        path = f"/api/v1/guardian/wizard/invites/{action}"
+        if action == "preview":
+            response = invite_client.get(path, params={"token": candidate})
+        elif action == "accept/register":
+            response = invite_client.post(path, json=_registration_body(candidate))
+        else:
+            response = invite_client.post(path, json={"token": candidate})
+        assert response.status_code == 404, response.text
+        assert response.json() == {"detail": "Invite not found"}
+    assert not missing.parent.exists()
+    assert unavailable.read_bytes() == b"unavailable"
+    assert uninitialized.read_bytes() == b""
+    assert db.get_household_member_invite(invite_id) == invite
+
+
+def test_preview_preserves_previously_issued_numeric_owner_link(invite_client: TestClient) -> None:
+    db = invite_client.app.state.guardian_db
+    draft_id = db.create_household_draft("00042", "family", "Existing Home")
+    member_id = db.add_household_member_draft(draft_id, "dependent", "Alex")
+    invite_id = db.create_household_member_invite(draft_id, member_id, "email")
+    token = db.get_household_member_invite(invite_id)["invite_token"]
+    assert token.startswith(f"00042.{invite_id}.")
+    preview = invite_client.get("/api/v1/guardian/wizard/invites/preview", params={"token": token})
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["household_name"] == "Existing Home"
+    db.reissue_household_member_invite(invite_id)
+    claim = invite_client.post("/api/v1/guardian/wizard/invites/accept/claim", json={"token": token})
+    assert claim.status_code == 410
+    assert db.get_household_draft(draft_id)["owner_user_id"] == "00042"
+
+
+def test_preview_household_invite_endpoint_returns_invite_context(invite_client: TestClient) -> None:
+    draft_res = invite_client.post(
         "/api/v1/guardian/wizard/drafts",
         json={"name": "Preview Home", "mode": "family"},
     )
     assert draft_res.status_code == 201, draft_res.text
     draft_id = draft_res.json()["id"]
 
-    dependent_member = client.post(
+    dependent_member = invite_client.post(
         f"/api/v1/guardian/wizard/drafts/{draft_id}/members",
         json={
             "role": "dependent",
@@ -447,13 +541,13 @@ def test_preview_household_invite_endpoint_returns_invite_context(client: TestCl
     assert dependent_member.status_code == 201, dependent_member.text
     member_id = dependent_member.json()["id"]
 
-    provision_res = client.post(
+    provision_res = invite_client.post(
         f"/api/v1/guardian/wizard/drafts/{draft_id}/members/{member_id}/invite/provision",
     )
     assert provision_res.status_code == 201, provision_res.text
     invite_token = provision_res.json()["invite_token"]
 
-    preview_res = client.get(f"/api/v1/guardian/wizard/invites/preview?token={invite_token}")
+    preview_res = invite_client.get(f"/api/v1/guardian/wizard/invites/preview?token={invite_token}")
     assert preview_res.status_code == 200, preview_res.text
     payload = preview_res.json()
 
@@ -464,20 +558,20 @@ def test_preview_household_invite_endpoint_returns_invite_context(client: TestCl
 
 
 def test_accept_household_invite_registers_new_user_and_materializes_plan(
-    client: TestClient,
+    invite_client: TestClient,
 ) -> None:
-    draft_res = client.post(
+    draft_res = invite_client.post(
         "/api/v1/guardian/wizard/drafts",
         json={"name": "Register Accept Home", "mode": "family"},
     )
     assert draft_res.status_code == 201, draft_res.text
     draft_id = draft_res.json()["id"]
 
-    guardian_member = client.post(
+    guardian_member = invite_client.post(
         f"/api/v1/guardian/wizard/drafts/{draft_id}/members",
-        json={"role": "guardian", "display_name": "Parent", "user_id": "guardian-1"},
+        json={"role": "guardian", "display_name": "Parent", "user_id": "42"},
     )
-    dependent_member = client.post(
+    dependent_member = invite_client.post(
         f"/api/v1/guardian/wizard/drafts/{draft_id}/members",
         json={
             "role": "dependent",
@@ -492,7 +586,7 @@ def test_accept_household_invite_registers_new_user_and_materializes_plan(
     assert dependent_member.status_code == 201, dependent_member.text
     member_id = dependent_member.json()["id"]
 
-    relationship_res = client.post(
+    relationship_res = invite_client.post(
         f"/api/v1/guardian/wizard/drafts/{draft_id}/relationships",
         json={
             "guardian_member_draft_id": guardian_member.json()["id"],
@@ -504,7 +598,7 @@ def test_accept_household_invite_registers_new_user_and_materializes_plan(
     assert relationship_res.status_code == 201, relationship_res.text
     relationship_draft_id = relationship_res.json()["id"]
 
-    plan_res = client.post(
+    plan_res = invite_client.post(
         f"/api/v1/guardian/wizard/drafts/{draft_id}/plans",
         json={
             "dependent_member_draft_id": member_id,
@@ -516,7 +610,7 @@ def test_accept_household_invite_registers_new_user_and_materializes_plan(
     assert plan_res.status_code == 201, plan_res.text
     plan_id = plan_res.json()["id"]
 
-    provision_res = client.post(
+    provision_res = invite_client.post(
         f"/api/v1/guardian/wizard/drafts/{draft_id}/members/{member_id}/invite/provision",
     )
     assert provision_res.status_code == 201, provision_res.text
@@ -539,23 +633,18 @@ def test_accept_household_invite_registers_new_user_and_materializes_plan(
     async def override_registration_service():
         return StubRegistrationService()
 
-    client.app.dependency_overrides[get_registration_service_dep] = override_registration_service
+    invite_client.app.dependency_overrides[get_registration_service_dep] = override_registration_service
     try:
-        accept_res = client.post(
+        accept_res = invite_client.post(
             "/api/v1/guardian/wizard/invites/accept/register",
-            json={
-                "token": invite_token,
-                "username": "alexchild",
-                "email": "alex@example.com",
-                "password": "StrongPass123!",
-            },
+            json=_registration_body(invite_token),
         )
     finally:
-        client.app.dependency_overrides.pop(get_registration_service_dep, None)
+        invite_client.app.dependency_overrides.pop(get_registration_service_dep, None)
 
     assert accept_res.status_code == 200, accept_res.text
     payload = accept_res.json()
-    db = client.app.state.guardian_db
+    db = invite_client.app.state.guardian_db
     updated_member = db.get_household_member_draft(member_id)
     updated_plan = db.get_guardrail_plan_draft(plan_id)
     accepted_invite = db.get_household_member_invite(invite_id)
@@ -571,20 +660,20 @@ def test_accept_household_invite_registers_new_user_and_materializes_plan(
 
 
 def test_accept_household_invite_claims_existing_user_and_materializes_plan(
-    client: TestClient,
+    invite_client: TestClient,
 ) -> None:
-    draft_res = client.post(
+    draft_res = invite_client.post(
         "/api/v1/guardian/wizard/drafts",
         json={"name": "Claim Accept Home", "mode": "family"},
     )
     assert draft_res.status_code == 201, draft_res.text
     draft_id = draft_res.json()["id"]
 
-    guardian_member = client.post(
+    guardian_member = invite_client.post(
         f"/api/v1/guardian/wizard/drafts/{draft_id}/members",
-        json={"role": "guardian", "display_name": "Parent", "user_id": "guardian-1"},
+        json={"role": "guardian", "display_name": "Parent", "user_id": "42"},
     )
-    dependent_member = client.post(
+    dependent_member = invite_client.post(
         f"/api/v1/guardian/wizard/drafts/{draft_id}/members",
         json={
             "role": "dependent",
@@ -599,7 +688,7 @@ def test_accept_household_invite_claims_existing_user_and_materializes_plan(
     assert dependent_member.status_code == 201, dependent_member.text
     member_id = dependent_member.json()["id"]
 
-    relationship_res = client.post(
+    relationship_res = invite_client.post(
         f"/api/v1/guardian/wizard/drafts/{draft_id}/relationships",
         json={
             "guardian_member_draft_id": guardian_member.json()["id"],
@@ -611,7 +700,7 @@ def test_accept_household_invite_claims_existing_user_and_materializes_plan(
     assert relationship_res.status_code == 201, relationship_res.text
     relationship_draft_id = relationship_res.json()["id"]
 
-    plan_res = client.post(
+    plan_res = invite_client.post(
         f"/api/v1/guardian/wizard/drafts/{draft_id}/plans",
         json={
             "dependent_member_draft_id": member_id,
@@ -622,7 +711,7 @@ def test_accept_household_invite_claims_existing_user_and_materializes_plan(
     )
     assert plan_res.status_code == 201, plan_res.text
 
-    provision_res = client.post(
+    provision_res = invite_client.post(
         f"/api/v1/guardian/wizard/drafts/{draft_id}/members/{member_id}/invite/provision",
     )
     assert provision_res.status_code == 201, provision_res.text
@@ -637,15 +726,15 @@ def test_accept_household_invite_claims_existing_user_and_materializes_plan(
             is_admin=False,
         )
 
-    original_user_override = client.app.dependency_overrides[get_request_user]
-    client.app.dependency_overrides[get_request_user] = override_child_user
+    original_user_override = invite_client.app.dependency_overrides[get_request_user]
+    invite_client.app.dependency_overrides[get_request_user] = override_child_user
     try:
-        accept_res = client.post(
+        accept_res = invite_client.post(
             "/api/v1/guardian/wizard/invites/accept/claim",
             json={"token": invite_token},
         )
     finally:
-        client.app.dependency_overrides[get_request_user] = original_user_override
+        invite_client.app.dependency_overrides[get_request_user] = original_user_override
 
     assert accept_res.status_code == 200, accept_res.text
     payload = accept_res.json()

@@ -9,10 +9,7 @@ from contextlib import contextmanager
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_registration_service_dep, get_request_user
-from tldw_Server_API.app.api.v1.API_Deps.guardian_deps import (
-    get_guardian_db_for_user,
-    get_guardian_db_for_user_id,
-)
+from tldw_Server_API.app.api.v1.API_Deps.guardian_deps import get_guardian_db_for_user
 from tldw_Server_API.app.api.v1.schemas.family_wizard_schemas import (
     ActivationSummaryItem,
     ActivationSummaryResponse,
@@ -44,6 +41,7 @@ from tldw_Server_API.app.core.DB_Management.Guardian_DB import (
     InviteRegistration,
     InviteUnavailable,
 )
+from tldw_Server_API.app.core.DB_Management.guardian_db_resolver import resolve_household_invite
 from tldw_Server_API.app.core.Moderation.family_wizard_materializer import (
     materialize_pending_plans_for_relationship,
 )
@@ -210,11 +208,11 @@ def _invite_errors() -> Iterator[None]:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-def _guardian_db_for_invite_token(token: str) -> GuardianDB:
-    owner_user_id, separator, _ = token.partition(".")
-    if not owner_user_id or not separator:
+def _require_household_invite(token: str) -> tuple[GuardianDB, dict]:
+    resolved = resolve_household_invite(token)
+    if resolved is None:
         raise HTTPException(status_code=404, detail="Invite not found")
-    return get_guardian_db_for_user_id(owner_user_id)
+    return resolved
 
 
 def _complete_household_invite_acceptance(
@@ -359,10 +357,7 @@ def preview_household_invite(
     token: str,
 ):
     """Return public preview data for a household invite token."""
-    db = _guardian_db_for_invite_token(token)
-    invite = db.get_household_member_invite_by_token(token)
-    if not invite:
-        raise HTTPException(status_code=404, detail="Invite not found")
+    db, invite = _require_household_invite(token)
     member = db.get_household_member_draft(invite["member_draft_id"])
     household = db.get_household_draft(invite["household_draft_id"])
     if not member or not household:
@@ -388,10 +383,7 @@ async def accept_household_invite_register(
     registration_service=Depends(get_registration_service_dep),
 ):
     """Create a new dependent account from an invite token and materialize queued plans."""
-    db = _guardian_db_for_invite_token(body.token)
-    invite = db.get_household_member_invite_by_token(body.token)
-    if not invite:
-        raise HTTPException(status_code=404, detail="Invite not found")
+    db, invite = _require_household_invite(body.token)
     identity = {"username": body.username, "email": str(body.email).lower(), "password": body.password}
     with _invite_errors():
         registration = db.reserve_invite_registration(invite["id"], body.username, identity["email"])
@@ -434,10 +426,7 @@ def accept_household_invite_claim(
     user: User = Depends(get_request_user),
 ):
     """Claim a household invite using the currently authenticated account."""
-    db = _guardian_db_for_invite_token(body.token)
-    invite = db.get_household_member_invite_by_token(body.token)
-    if not invite:
-        raise HTTPException(status_code=404, detail="Invite not found")
+    db, invite = _require_household_invite(body.token)
     if invite["status"] not in ("ready", "sent"):
         raise HTTPException(status_code=410, detail="Invite is no longer redeemable")
     return _complete_household_invite_acceptance(

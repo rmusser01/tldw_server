@@ -73,7 +73,6 @@
   "api/v1/endpoints/evaluations/evaluations_unified.py": {"monkeypatch": 18, "other": 6, "reason": null},
   "api/v1/endpoints/evaluations/evaluations_webhooks.py": {"monkeypatch": 5, "other": 0, "reason": null},
   "api/v1/endpoints/explainer.py": {"monkeypatch": 1, "other": 0, "reason": null},
-  "api/v1/endpoints/family_wizard.py": {"monkeypatch": 1, "other": 0, "reason": null},
   "api/v1/endpoints/feedback.py": {"monkeypatch": 12, "other": 0, "reason": null},
   "api/v1/endpoints/files.py": {"monkeypatch": 18, "other": 0, "reason": null},
   "api/v1/endpoints/flashcards.py": {"monkeypatch": 2, "other": 0, "reason": null},
