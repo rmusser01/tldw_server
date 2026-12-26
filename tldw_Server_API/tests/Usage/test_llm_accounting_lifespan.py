@@ -71,7 +71,12 @@ def bare_lifespan(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """The app lifespan with its startup and shutdown sequences replaced, outside the pytest special cases."""
     from tldw_Server_API.app import main
     from tldw_Server_API.app.core.Utils import app_services
-    from tldw_Server_API.app.services import lifespan_shutdown_sequence, lifespan_startup_sequence, startup_auth
+    from tldw_Server_API.app.services import (
+        lifespan_shutdown_sequence,
+        lifespan_startup_sequence,
+        shutdown_auth_db_pool,
+        startup_auth,
+    )
 
     events: list[str] = []
     pool = SimpleNamespace(close=AsyncMock(side_effect=lambda: events.append("pool closed")))
@@ -83,7 +88,7 @@ def bare_lifespan(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(lifespan_shutdown_sequence, "run_lifespan_shutdown_sequence", shutdown)
     monkeypatch.setattr(startup_auth, "refresh_provider_override_snapshot", AsyncMock())
     monkeypatch.setattr(main, "_run_startup_config_validation", lambda: None)
-    monkeypatch.setattr(main, "_shared_is_explicit_pytest_runtime", lambda: False)
+    monkeypatch.setattr(shutdown_auth_db_pool, "is_explicit_pytest_runtime", lambda: False)
 
     async def write() -> None:
         """Take a few loop turns, then report."""
