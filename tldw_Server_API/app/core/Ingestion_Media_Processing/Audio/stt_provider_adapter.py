@@ -2604,10 +2604,18 @@ class ExternalAdapter(SttProviderAdapter):
             if requested.startswith("external:")
             else "default"
         )
-        config = external.load_external_provider_config(provider_name)
+        try:
+            config = external.load_external_provider_config(provider_name)
+        except ValueError as exc:
+            raise STTExecutionUnsupportedError(str(exc)) from exc
         if config is None:
             raise STTExecutionUnsupportedError(
                 "External STT provider is not configured"
+            )
+        is_valid, validation_error = external.validate_external_provider_config(config)
+        if not is_valid:
+            raise STTExecutionUnsupportedError(
+                validation_error or "External STT provider configuration is invalid"
             )
         actual_model_id = str(config.model).strip()
         actual_model_label = _safe_requested_model_label(
