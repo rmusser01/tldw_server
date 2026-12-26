@@ -212,12 +212,33 @@ def _record_orchestration_audit_event(
         logger.warning("Failed to record ACP orchestration audit event {}", action)
 
 
+def _failed_turn_usage(result: Any) -> dict[str, int]:
+    """Keep counters from invalid replies without copying free text into redacted history."""
+    usage = result.get("usage") if isinstance(result, dict) else None
+    if not isinstance(usage, dict):
+        return {}
+    # Counter names are also supplied by the runner. Keep ACP aliases and reported
+    # cache/thought details verbatim without adding them to the reported total.
+    counters = (
+        "prompt_tokens", "input_tokens", "inputTokens",
+        "completion_tokens", "output_tokens", "outputTokens",
+        "total_tokens", "totalTokens", "thoughtTokens",
+        "cachedReadTokens", "cachedWriteTokens", "cache_read_tokens", "cache_write_tokens",
+        "cached_input_tokens", "cached_tokens",
+    )
+    return {key: value for key in counters if type(value := usage.get(key)) is int and value >= 0}
+
+
 async def _finish_failed_dispatch(
     db: OrchestrationDB, user: User, run_id: int, session_id: str | None, reason: str,
-    *, completion_signal_reason: str | None = None,
+    *, completion_signal_reason: str | None = None, token_usage: dict[str, Any] | None = None,
 ) -> None:
     """Settle a failed production attempt before reporting its task state."""
-    task = await _run_sync(lambda: db.finish_dispatch(run_id, error=reason, discard_unbound=session_id is None))
+    task = await _run_sync(
+        lambda: db.finish_dispatch(
+            run_id, error=reason, discard_unbound=session_id is None, token_usage=token_usage
+        )
+    )
     details = {"reason_code": reason}
     if completion_signal_reason is not None:
         details["completion_signal_reason"] = completion_signal_reason
@@ -2052,7 +2073,8 @@ async def dispatch_run(
     except CompletionSignalValidationError as exc:
         logger.warning("ACP completion signal invalid for task {} run {}: {}", task_id, run.id, exc)
         await _finish_failed_dispatch(
-            db, user, run.id, session_id, COMPLETION_SIGNAL_INVALID, completion_signal_reason=exc.reason
+            db, user, run.id, session_id, COMPLETION_SIGNAL_INVALID,
+            completion_signal_reason=exc.reason, token_usage=_failed_turn_usage(result),
         )
         await _close_acp_session_safely(client, session_id)
         raise HTTPException(
@@ -2084,6 +2106,7 @@ async def dispatch_run(
     if task.reviewer_agent_type:
         review_session_id: str | None = None
         review_run = None
+        review_result = None
         reviewer = task.reviewer_agent_type
         review_admission = asyncio.create_task(
             _run_sync(lambda: db.begin_review(task_id, review_count=task.review_count, agent_type=reviewer))
@@ -2138,7 +2161,9 @@ async def dispatch_run(
                 raise
             review_error = REVIEW_DECISION_INVALID
             logger.warning("ACP review decision invalid for task {}: {}", task_id, exc)
-            await _run_sync(lambda: db.fail_run(review_run.id, error=review_error))
+            await _run_sync(
+                lambda: db.fail_run(review_run.id, error=review_error, token_usage=_failed_turn_usage(review_result))
+            )
             task = await _apply_review_attempt(db, task, False, review_error, task.reviewer_agent_type)
             _record_orchestration_audit_event(
                 action="orchestration_review_decision",
