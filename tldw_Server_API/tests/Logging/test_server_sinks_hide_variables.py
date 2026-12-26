@@ -1,8 +1,12 @@
 """Tracebacks in server logs must not print variable values: they can hold a database password."""
 import ast
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+
+from tldw_Server_API.tests.AuthNZ.integration.test_database_runtime_selection import _runtime_env
 
 pytestmark = pytest.mark.unit
 APP = Path(__file__).resolve().parents[2] / "app"
@@ -12,6 +16,7 @@ APP = Path(__file__).resolve().parents[2] / "app"
     "source",
     [
         "main.py",
+        "core/AuthNZ/initialize.py",
         "core/MCP_unified/config.py",
         "core/Ingestion_Media_Processing/MediaWiki/Media_Wiki.py",
     ],
@@ -30,3 +35,17 @@ def test_every_server_log_sink_turns_variable_values_off(source):
         for call in sinks
         if not any(kw.arg == "diagnose" and ast.unparse(kw.value) == "False" for kw in call.keywords)
     ] == []
+
+
+def test_a_failed_owner_command_does_not_print_the_database_password(tmp_path):
+    env = _runtime_env(tmp_path, "postgresql://u:hidden-pw@127.0.0.1:9/x", backend="postgres", mode="multi_user")
+    result = subprocess.run(
+        [sys.executable, "-m", "tldw_Server_API.app.core.AuthNZ.initialize", "--non-interactive"],
+        cwd=tmp_path, env=env, capture_output=True, text=True, encoding="utf-8", timeout=120, check=False,
+    )
+    output = result.stdout + result.stderr
+
+    assert result.returncode == 1
+    assert "Database setup failed" in output
+    assert "Traceback" in output  # The reason stays in the log, without the variable values.
+    assert output.count("hidden-pw") == 0

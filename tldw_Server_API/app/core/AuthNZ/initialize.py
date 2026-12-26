@@ -22,6 +22,7 @@ from typing import Any, Optional
 from urllib.parse import urlsplit
 
 import asyncpg
+import psycopg
 from dotenv import dotenv_values, load_dotenv
 from loguru import logger
 
@@ -60,6 +61,7 @@ from tldw_Server_API.app.core.config_sections.auth import (
     single_user_api_key_env,
 )
 from tldw_Server_API.app.core.config_sections.database import database_url_env
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.connection_diagnostics import database_url_backend_label
 from tldw_Server_API.app.core.DB_Management.Users_DB import ensure_user_directories, get_users_db
@@ -666,7 +668,9 @@ async def setup_database():
 
             # Only this store creates registration_code_usage and auth_audit_log, which a
             # serving role without the CREATE right requires at startup.
-            await asyncio.to_thread(get_configured_user_database)
+            user_store = await asyncio.to_thread(get_configured_user_database)
+            if user_store.backend.backend_type != BackendType.POSTGRESQL:
+                raise RuntimeError("TLDW_USER_DB_BACKEND selects another database than DATABASE_URL")
 
             print(
                 "✅ Basic schema ensured for Postgres (users, api keys, sessions, "
@@ -677,6 +681,7 @@ async def setup_database():
             AuthNZDatabaseError,
             BackendDatabaseError,
             asyncpg.PostgresError,
+            psycopg.Error,
         ) as e:
             print(f"❌ Failed to bootstrap Postgres schema: {e}")
             logger.exception("Postgres schema bootstrap error")
@@ -1561,6 +1566,9 @@ async def main(*, non_interactive: bool = False, test_setup: bool = False):
     print()
 
 if __name__ == "__main__":
+    # Loguru's default output prints variable values in tracebacks, which can hold the database password.
+    logger.remove()
+    logger.add(sys.stderr, diagnose=False)
     parser = argparse.ArgumentParser(description="Initialize AuthNZ module")
     parser.add_argument(
         "--non-interactive",
