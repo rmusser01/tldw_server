@@ -210,6 +210,33 @@ async def test_persona_prompt_budget_error_is_stable_and_never_reaches_llm(monke
     llm.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_unset_model_reaches_the_provider_as_unset_so_its_default_applies():
+    """An empty model is refused, while None selects the provider's configured default."""
+    from tldw_Server_API.app.core.Workflows.adapters.content.audio_briefing import run_audio_briefing_compose_adapter
+
+    with patch(
+        "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call_async",
+        new_callable=AsyncMock,
+        return_value={"choices": [{"message": {"content": "[HOST]: Script."}}]},
+    ) as llm:
+        await run_audio_briefing_compose_adapter(
+            {
+                "items": [{"id": 1, "title": "Item", "summary": "Fact"}],
+                "provider": "custom-openai-api",
+                "model": "",
+                "persona_summarize": True,
+                "persona_provider": "",
+                "persona_model": "",
+                "persona_id": "",
+            },
+            {"user_id": "1"},
+        )
+
+    calls = [(call.kwargs["api_provider"], call.kwargs["model"]) for call in llm.await_args_list]
+    assert calls == [("custom-openai-api", None)] * 2
+
+
 @pytest.mark.parametrize("item_count", [100, 1000])
 @pytest.mark.asyncio
 async def test_compose_user_prompt_reports_exact_selection_count_and_stays_bounded(item_count: int):

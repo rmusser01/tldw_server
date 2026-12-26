@@ -27,6 +27,8 @@ ADR required: no. Audio follows the rule the shared helper already has.
 trigger_audio_briefing now calls ensure_schedule_queue_worker, and its own copy of the check is gone. A full pool still reports workflows_queue_has_no_workers. Other errors while adding a worker still report workflows_queue_scale_failed.
 Review fixes: a stopped Scheduler again reports workflows_queue_scale_failed, because the shared helper now raises WorkerOverloadError only for a full pool and SchedulerError when stopped. Both cases are logged. The helper's docstring lists the queues an external worker must serve. The new test checks the stored task instead of a mocked submit.
 Found in the live check: unset audio settings reached the workflow as the text "None", so the script opened with "This is None." They are now sent as empty text.
+An unset AI provider or model reaches the provider call as null, so the configured default model applies.
+The engine still renders null as "None" for other workflows: TASK-18275.
 Left for the owner: TASK-18274, the payload filter that rejects ordinary article text.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 

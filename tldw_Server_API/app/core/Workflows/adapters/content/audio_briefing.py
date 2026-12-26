@@ -971,8 +971,8 @@ async def run_audio_briefing_compose_adapter(config: dict[str, Any], context: di
         return result
 
     persona_summarize = bool(config.get("persona_summarize", False))
-    persona_provider_cfg = config.get("persona_provider") or config.get("provider")
-    persona_model_cfg = config.get("persona_model") or config.get("model")
+    persona_provider_cfg = config.get("persona_provider") or config.get("provider") or None
+    persona_model_cfg = config.get("persona_model") or config.get("model") or None
     persona_id_cfg = config.get("persona_id")
     items = normalized_items
     if (
@@ -1046,8 +1046,8 @@ Write the complete script now."""
         response = await perform_chat_api_call_async(
             llm_surface="workflows.step",
             messages=messages,
-            api_provider=config.get("provider"),
-            model=config.get("model"),
+            api_provider=config.get("provider") or None,
+            model=config.get("model") or None,
             system_message=system_prompt,
             max_tokens=max_tokens,
             temperature=config.get("temperature", 0.5),
