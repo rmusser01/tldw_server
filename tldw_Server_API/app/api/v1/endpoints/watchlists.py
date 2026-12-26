@@ -1727,22 +1727,23 @@ async def _row_to_output(row, *, user_id: int | None = None, content_override: s
     )
 
 
-def _items_to_markdown_lines(items: list[ScrapedItem]) -> list[str]:
+def _items_to_markdown_lines(items: list[ScrapedItem], summaries: dict[int, str]) -> list[str]:
     lines: list[str] = []
     for idx, itm in enumerate(items, 1):
         entry_title = itm.title or f"Item {idx}"
         line = f"{idx}. [{entry_title}]({itm.url})" if itm.url else f"{idx}. {entry_title}"
-        if itm.summary:
-            line += f" - {itm.summary}"
+        summary = summaries.get(itm.id) or itm.summary
+        if summary:
+            line += f" - {summary}"
         lines.append(line)
     return lines
 
 
-def _items_to_html_entries(items: list[ScrapedItem]) -> list[str]:
+def _items_to_html_entries(items: list[ScrapedItem], summaries: dict[int, str]) -> list[str]:
     entries: list[str] = []
     for idx, itm in enumerate(items, 1):
         title_text = escape(itm.title or f"Item {idx}")
-        summary_text = escape(itm.summary or "")
+        summary_text = escape(summaries.get(itm.id) or itm.summary or "")
         url = itm.url
         entry = f'<li><a href="{escape(url)}">{title_text}</a>' if url else f"<li>{title_text}"
         if summary_text:
@@ -1750,19 +1751,6 @@ def _items_to_html_entries(items: list[ScrapedItem]) -> list[str]:
         entry += "</li>"
         entries.append(entry)
     return entries
-
-
-def _render_default_markdown(title: str, items: list[ScrapedItem]) -> str:
-    lines = [f"# {title}", ""]
-    lines.extend(_items_to_markdown_lines(items))
-    return "\n".join(lines)
-
-
-def _render_default_html(title: str, items: list[ScrapedItem]) -> str:
-    body_parts = [f"<h1>{escape(title)}</h1>", "<ol>"]
-    body_parts.extend(_items_to_html_entries(items))
-    body_parts.append("</ol>")
-    return "\n".join(body_parts)
 
 
 def _job_payload(job_row: Any) -> dict[str, Any]:
@@ -1839,9 +1827,11 @@ def _build_output_context(
     *,
     groups: list[dict[str, Any]] | None = None,
     briefing_summary: str | None = None,
+    llm_summaries: dict[int, str] | None = None,
 ) -> dict[str, Any]:
-    markdown_lines = _items_to_markdown_lines(items)
-    html_entries = _items_to_html_entries(items)
+    summaries = llm_summaries or {}
+    markdown_lines = _items_to_markdown_lines(items, summaries)
+    html_entries = _items_to_html_entries(items, summaries)
     items_payload: list[dict[str, Any]] = []
     for idx, itm in enumerate(items, 1):
         if hasattr(itm, "model_dump"):
@@ -7383,10 +7373,8 @@ async def create_output(
         own_key = await enforce_llm_quota_on_own_key(current_user.id, llm_provider, model=payload.llm_model)
         items_for_summary = [
             {
-                "id": getattr(it, "id", None),
-                "title": getattr(it, "title", None),
-                "summary": getattr(it, "summary", None),
-                "content": getattr(it, "content", None),
+                field: getattr(it, field, None)
+                for field in ("id", "title", "summary", "content")
             }
             for it in items
         ]
@@ -7395,6 +7383,8 @@ async def create_output(
                 items_for_summary, api_name=llm_provider, provider_credentials=own_key,
                 model_override=payload.llm_model,
                 custom_prompt=payload.summarize_prompt,
+                db=db,
+                template_revision=_outputs_service.summary_template_revision(output_template or template_record),
             )
             for entry in items_for_summary:
                 item_id = entry.get("id")
@@ -7423,7 +7413,7 @@ async def create_output(
     job_name = getattr(job, "name", None) or f"Job-{job.id}"
     default_title = f"Combined report {version}" if combined else f"{job_name}-Output-{version}"
     title = payload.title or default_title
-    context = _build_output_context(title, job, run, item_models, groups=output_groups)
+    context = _build_output_context(title, job, run, item_models, groups=output_groups, llm_summaries=llm_summaries)
     context["report"] = {
         "preset": effective_report_preset,
         "readiness": report_snapshot.get("readiness", {}),
@@ -7459,11 +7449,10 @@ async def create_output(
             content = _render_template_with_context(template_record.content, context)
         except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as exc:
             raise HTTPException(status_code=400, detail="template_render_failed") from exc
+    elif output_format == "html":
+        content = "\n".join([f"<h1>{escape(title)}</h1>", "<ol>", *context["items_html"], "</ol>"])
     else:
-        if output_format == "html":
-            content = _render_default_html(title, item_models)
-        else:
-            content = _render_default_markdown(title, item_models)
+        content = "\n".join([f"# {title}", "", *context["items_markdown"]])
 
     metadata: dict[str, Any] = {}
     if payload.metadata:
