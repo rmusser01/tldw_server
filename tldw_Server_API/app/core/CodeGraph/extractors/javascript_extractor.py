@@ -13,8 +13,8 @@ from tldw_Server_API.app.core.CodeGraph.models import (
     CodeGraphNode,
     CodeGraphUnresolvedRef,
     ExtractionResult,
+    allocate_node_identity,
     make_edge_id,
-    make_node_id,
 )
 
 
@@ -32,7 +32,7 @@ class JavaScriptTreeSitterExtractor:
     """Extract conservative JavaScript and JSX symbols with Tree-sitter."""
 
     language_id = "javascript"
-    extraction_version = 3  # Refresh import and export metadata in existing workspaces.
+    extraction_version = 4  # Refresh top-level default exports and same-line identities.
 
     def __init__(self, *, workspace_root: Path | None = None) -> None:
         self.workspace_root = workspace_root
@@ -101,6 +101,7 @@ class JavaScriptGraphBuilder:
         self._default_exports: list[str] = []
         self._module_callables: dict[str, str | None] = {}
         self._callable_by_name: dict[str, CodeGraphNode | None] = {}
+        self._seen_identities: set[str] = set()
 
     def build(self, root_node: Any) -> ExtractionResult:
         """Visit a parsed JS-family program and resolve same-file call references."""
@@ -121,7 +122,7 @@ class JavaScriptGraphBuilder:
         self.nodes.append(module_node)
         self._scope_stack.append(module_node)
         for child in root_node.named_children:
-            self._visit(child)
+            self._visit(child, top_level=True)
         self._scope_stack.pop()
         # Resolve after walking the module so a later declaration can be exported by name.
         if len(self._default_exports) == 1:
@@ -135,25 +136,25 @@ class JavaScriptGraphBuilder:
             unresolved_refs=tuple(self.unresolved_refs),
         )
 
-    def _visit(self, node: Any, *, exported: bool = False) -> None:
+    def _visit(self, node: Any, *, exported: bool = False, top_level: bool = False) -> None:
         if node.type == "import_statement":
             self._visit_import_statement(node)
             return
         if node.type == "export_statement":
-            self._visit_export_statement(node)
+            self._visit_export_statement(node, top_level=top_level)
             return
         if node.type in {"function_declaration", "generator_function_declaration"}:
-            self._visit_function_declaration(node, exported=exported)
+            self._visit_function_declaration(node, exported=exported, top_level=top_level)
             return
         if node.type in {"lexical_declaration", "variable_declaration"}:
             for child in node.named_children:
-                self._visit(child, exported=exported)
+                self._visit(child, exported=exported, top_level=top_level)
             return
         if node.type == "variable_declarator":
-            self._visit_variable_declarator(node, exported=exported)
+            self._visit_variable_declarator(node, exported=exported, top_level=top_level)
             return
         if node.type == "class_declaration":
-            self._visit_class_declaration(node, exported=exported)
+            self._visit_class_declaration(node, exported=exported, top_level=top_level)
             return
         if node.type == "method_definition":
             self._visit_method_definition(node)
@@ -165,23 +166,24 @@ class JavaScriptGraphBuilder:
         for child in node.named_children:
             self._visit(child, exported=exported)
 
-    def _visit_export_statement(self, node: Any) -> None:
+    def _visit_export_statement(self, node: Any, *, top_level: bool = False) -> None:
         declaration = node.child_by_field_name("declaration")
-        if any(child.type == "default" for child in node.children):
+        if top_level and any(child.type == "default" for child in node.children):
             if declaration is not None:
-                self._default_exports.append(node_text(self.source, declaration.child_by_field_name("name")))
+                if declaration.type != "function_signature":
+                    self._default_exports.append(node_text(self.source, declaration.child_by_field_name("name")))
             else:
                 value = node.child_by_field_name("value")
                 if value is not None and value.type == "identifier":
                     self._default_exports.append(node_text(self.source, value))
         if declaration is not None:
-            self._visit(declaration, exported=True)
+            self._visit(declaration, exported=True, top_level=top_level)
             return
 
         source_node = node.child_by_field_name("source")
         source_specifier = _string_literal_value(self.source, source_node)
         export_clause = first_named_child_of_type(node, "export_clause")
-        if not source_specifier and export_clause is not None:
+        if top_level and not source_specifier and export_clause is not None:
             for specifier in _named_descendants_of_type(export_clause, "export_specifier"):
                 if node_text(self.source, specifier.child_by_field_name("alias")) == "default":
                     self._default_exports.append(node_text(self.source, specifier.child_by_field_name("name")))
@@ -252,7 +254,7 @@ class JavaScriptGraphBuilder:
                     is_re_export=False,
                 )
 
-    def _visit_function_declaration(self, node: Any, *, exported: bool = False) -> None:
+    def _visit_function_declaration(self, node: Any, *, exported: bool = False, top_level: bool = False) -> None:
         name_node = node.child_by_field_name("name") or first_named_child_of_type(node, "identifier")
         name = node_text(self.source, name_node)
         if not name:
@@ -266,7 +268,7 @@ class JavaScriptGraphBuilder:
             flags=("exported",) if exported else (),
         )
         self.nodes.append(function_node)
-        self._remember_callable(function_node)
+        self._remember_callable(function_node, top_level=top_level)
 
         self._scope_stack.append(function_node)
         body = node.child_by_field_name("body")
@@ -274,7 +276,7 @@ class JavaScriptGraphBuilder:
             self._visit(body)
         self._scope_stack.pop()
 
-    def _visit_variable_declarator(self, node: Any, *, exported: bool = False) -> None:
+    def _visit_variable_declarator(self, node: Any, *, exported: bool = False, top_level: bool = False) -> None:
         name_node = node.child_by_field_name("name")
         value_node = node.child_by_field_name("value")
         if value_node is None or value_node.type not in {"arrow_function", "function_expression"}:
@@ -294,13 +296,13 @@ class JavaScriptGraphBuilder:
             flags=("exported", "arrow") if exported else ("arrow",),
         )
         self.nodes.append(function_node)
-        self._remember_callable(function_node)
+        self._remember_callable(function_node, top_level=top_level)
 
         self._scope_stack.append(function_node)
         self._visit(value_node)
         self._scope_stack.pop()
 
-    def _visit_class_declaration(self, node: Any, *, exported: bool = False) -> None:
+    def _visit_class_declaration(self, node: Any, *, exported: bool = False, top_level: bool = False) -> None:
         name_node = node.child_by_field_name("name") or first_named_child_of_type(node, "identifier")
         name = node_text(self.source, name_node)
         if not name:
@@ -313,7 +315,7 @@ class JavaScriptGraphBuilder:
             flags=("exported",) if exported else (),
         )
         self.nodes.append(class_node)
-        self._remember_callable(class_node)
+        self._remember_callable(class_node, top_level=top_level)
 
         self._scope_stack.append(class_node)
         self._class_stack.append(name)
@@ -458,11 +460,19 @@ class JavaScriptGraphBuilder:
         metadata: dict[str, Any] | None = None,
     ) -> CodeGraphNode:
         resolved_start = start_line or _line(node)
-        identity_key = (
-            f"{self.workspace_key}:{self.language_id}:{self.file_path}:{kind}:{qualified_name}:{resolved_start}"
+        start_column = _column(node)
+        node_id, identity_key = allocate_node_identity(
+            self._seen_identities,
+            self.workspace_key,
+            self.language_id,
+            self.file_path,
+            kind,
+            qualified_name,
+            resolved_start,
+            start_column,
         )
         return CodeGraphNode(
-            id=make_node_id(self.workspace_key, self.language_id, self.file_path, kind, qualified_name, resolved_start),
+            id=node_id,
             identity_key=identity_key,
             kind=kind,
             name=name,
@@ -471,14 +481,14 @@ class JavaScriptGraphBuilder:
             language=self.language_id,
             start_line=resolved_start,
             end_line=end_line or _end_line(node),
-            start_column=_column(node),
+            start_column=start_column,
             end_column=_end_column(node),
             flags=flags,
             metadata=dict(metadata or {}),
         )
 
-    def _remember_callable(self, node: CodeGraphNode) -> None:
-        if len(self._scope_stack) == 1:
+    def _remember_callable(self, node: CodeGraphNode, *, top_level: bool = False) -> None:
+        if top_level:
             self._module_callables[node.name] = None if node.name in self._module_callables else node.id
         for key in {node.name, node.qualified_name}:
             existing = self._callable_by_name.get(key)

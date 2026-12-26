@@ -67,11 +67,21 @@ class CodeGraphReferenceResolver:
             file_paths=source_file_paths,
             limit=_limit_plus_one(max_import_nodes),
         )
+        # Only cache immutable node lookups during this pass. Each site still gets its own edge.
+        lookup_member = cache(self._resolve_target_in_file)
+        lookup_module = cache(self._find_module_node)
+        lookup_module_for_file = cache(self._repository.find_module_node_for_file)
+        lookup_node = cache(self._repository.get_node)
+
         selected = import_nodes if max_import_nodes is None else import_nodes[: max(1, int(max_import_nodes))]
         bindings, import_edges, evaluated = self._build_import_bindings(
             selected,
             deadline_monotonic=deadline_monotonic,
             monotonic=clock,
+            lookup_member=lookup_member,
+            lookup_module=lookup_module,
+            lookup_module_for_file=lookup_module_for_file,
+            lookup_node=lookup_node,
         )
         truncated = evaluated < len(import_nodes)
         # A later import in the same file can shadow an earlier alias. Only resolve
@@ -88,8 +98,6 @@ class CodeGraphReferenceResolver:
             references = references[:max_refs]
 
         resolved_references: list[tuple[int, CodeGraphEdge, str]] = []
-        # Only cache immutable node lookups during this pass. Each site still gets its own edge.
-        lookup_member = cache(self._resolve_target_in_file)
         for reference in references:
             if _deadline_expired(deadline_monotonic, clock):
                 truncated = True
@@ -126,30 +134,60 @@ class CodeGraphReferenceResolver:
             references_scanned=len(references),
         )
 
+    def _find_module_node(self, qualified_name: str, language: str | None) -> CodeGraphNode | None:
+        return self._repository.find_module_node(qualified_name, language=language)
+
     def _build_import_bindings(
         self,
         import_nodes: list[CodeGraphNode],
         *,
         deadline_monotonic: float | None,
         monotonic: Callable[[], float],
+        lookup_member: Callable[[str, str], CodeGraphNode | None],
+        lookup_module: Callable[[str, str | None], CodeGraphNode | None],
+        lookup_module_for_file: Callable[[str], CodeGraphNode | None],
+        lookup_node: Callable[[str], CodeGraphNode | None],
     ) -> tuple[_BindingIndex, list[CodeGraphEdge], int]:
         """Build bindings and edges for the same fully evaluated prefix of import nodes."""
         by_local_name: _BindingIndex = {}
+        plain_python_heads: dict[str, set[str]] = {}
         edges: list[CodeGraphEdge] = []
         evaluated = 0
         for import_node in import_nodes:
             if _deadline_expired(deadline_monotonic, monotonic):
                 break
-            binding = self._binding_for_import_node(import_node)
+            binding = self._binding_for_import_node(
+                import_node,
+                lookup_member=lookup_member,
+                lookup_module=lookup_module,
+                lookup_module_for_file=lookup_module_for_file,
+                lookup_node=lookup_node,
+            )
             evaluated += 1
             if binding is None:
                 continue
+            file_bindings = by_local_name.setdefault(import_node.file_path, {})
             # Python binds the head of "import pkg.tools", but a call must match
             # the whole imported path. Multiple modules can share the same head.
-            key = binding.local_name
-            if import_node.metadata.get("form") == "import" and not import_node.metadata.get("alias"):
-                key = import_node.qualified_name
-            by_local_name.setdefault(import_node.file_path, {})[key] = binding
+            is_unaliased_python_import = (
+                import_node.language == "python"
+                and import_node.metadata.get("form") == "import"
+                and not import_node.metadata.get("alias")
+            )
+            key = import_node.qualified_name if is_unaliased_python_import else binding.local_name
+            if import_node.language == "python":
+                file_heads = plain_python_heads.setdefault(import_node.file_path, set())
+                head = binding.local_name
+                if is_unaliased_python_import:
+                    if "." in key and head not in file_heads:
+                        file_bindings.pop(head, None)
+                    file_heads.add(head)
+                else:
+                    dotted_prefix = f"{head}."
+                    for stale_key in [k for k in file_bindings if k.startswith(dotted_prefix)]:
+                        file_bindings.pop(stale_key, None)
+                    file_heads.discard(head)
+            file_bindings[key] = binding
             target = binding.target_node
             if target is not None:
                 edges.append(
@@ -174,15 +212,41 @@ class CodeGraphReferenceResolver:
                 )
         return by_local_name, edges, evaluated
 
-    def _binding_for_import_node(self, import_node: CodeGraphNode) -> _ImportBinding | None:
+    def _binding_for_import_node(
+        self,
+        import_node: CodeGraphNode,
+        *,
+        lookup_member: Callable[[str, str], CodeGraphNode | None],
+        lookup_module: Callable[[str, str | None], CodeGraphNode | None],
+        lookup_module_for_file: Callable[[str], CodeGraphNode | None],
+        lookup_node: Callable[[str], CodeGraphNode | None],
+    ) -> _ImportBinding | None:
         metadata = dict(import_node.metadata)
         if import_node.language == "python":
-            return self._python_binding(import_node, metadata)
+            return self._python_binding(
+                import_node,
+                metadata,
+                lookup_member=lookup_member,
+                lookup_module=lookup_module,
+            )
         if import_node.language in {"javascript", "typescript"}:
-            return self._js_ts_binding(import_node, metadata)
+            return self._js_ts_binding(
+                import_node,
+                metadata,
+                lookup_member=lookup_member,
+                lookup_module_for_file=lookup_module_for_file,
+                lookup_node=lookup_node,
+            )
         return None
 
-    def _python_binding(self, import_node: CodeGraphNode, metadata: dict[str, Any]) -> _ImportBinding | None:
+    def _python_binding(
+        self,
+        import_node: CodeGraphNode,
+        metadata: dict[str, Any],
+        *,
+        lookup_member: Callable[[str, str], CodeGraphNode | None],
+        lookup_module: Callable[[str, str | None], CodeGraphNode | None],
+    ) -> _ImportBinding | None:
         imported = str(metadata.get("imported") or import_node.qualified_name or "").strip()
         if not imported:
             return None
@@ -195,13 +259,26 @@ class CodeGraphReferenceResolver:
         local_name = str(metadata.get("alias") or import_node.name).strip()
         if not local_name:
             return None
-        target = self._resolve_python_import(imported, module_only=metadata.get("form") == "import")
+        target = self._resolve_python_import(
+            imported,
+            module_only=metadata.get("form") == "import",
+            lookup_member=lookup_member,
+            lookup_module=lookup_module,
+        )
         return _ImportBinding(
             local_name=local_name,
             target_node=target,
         )
 
-    def _js_ts_binding(self, import_node: CodeGraphNode, metadata: dict[str, Any]) -> _ImportBinding | None:
+    def _js_ts_binding(
+        self,
+        import_node: CodeGraphNode,
+        metadata: dict[str, Any],
+        *,
+        lookup_member: Callable[[str, str], CodeGraphNode | None],
+        lookup_module_for_file: Callable[[str], CodeGraphNode | None],
+        lookup_node: Callable[[str], CodeGraphNode | None],
+    ) -> _ImportBinding | None:
         resolved_path = metadata.get("resolved_path")
         if not isinstance(resolved_path, str) or not resolved_path:
             return None
@@ -210,41 +287,46 @@ class CodeGraphReferenceResolver:
         if not imported or not local_name:
             return None
         if imported in {"namespace", "side_effect", "default"}:
-            target = self._repository.find_module_node_for_file(resolved_path)
+            target = lookup_module_for_file(resolved_path)
             if imported == "default":
                 default_id = target.metadata.get("default_export_id") if target else None
-                target = self._repository.get_node(default_id) if default_id else None
+                target = lookup_node(default_id) if default_id else None
         else:
-            target = self._resolve_target_in_file(resolved_path, imported)
+            target = lookup_member(resolved_path, imported)
         return _ImportBinding(
             local_name=local_name,
             target_node=target,
         )
 
-    def _resolve_python_import(self, imported: str, *, module_only: bool) -> CodeGraphNode | None:
-        module = self._repository.find_module_node(imported, language="python")
+    def _resolve_python_import(
+        self,
+        imported: str,
+        *,
+        module_only: bool,
+        lookup_member: Callable[[str, str], CodeGraphNode | None],
+        lookup_module: Callable[[str, str | None], CodeGraphNode | None],
+    ) -> CodeGraphNode | None:
+        module = lookup_module(imported, "python")
         if module is not None:
             return module
 
         module_name, _, symbol_name = imported.rpartition(".")
         if module_only or not module_name:
             return None
-        module = self._repository.find_module_node(module_name, language="python")
+        module = lookup_module(module_name, "python")
         if module is None:
             return None
-        target = self._resolve_target_in_file(module.file_path, symbol_name)
-        # A missing sibling in __init__.py can match the import record itself.
-        return target if target and target.kind not in {"import", "module"} else None
+        return lookup_member(module.file_path, symbol_name)
 
     def _resolve_target_in_file(self, file_path: str, imported: str) -> CodeGraphNode | None:
         candidates = self._repository.find_nodes_by_file_and_name(file_path=file_path, name=imported)
         for node in candidates:
-            if node.kind != "import" and "exported" in node.flags:
+            if node.kind not in {"import", "module"} and "exported" in node.flags:
                 return node
         for node in candidates:
             if node.kind not in {"import", "module"}:
                 return node
-        return candidates[0] if candidates else None
+        return None
 
     @staticmethod
     def _resolve_call_reference(

@@ -183,5 +183,127 @@ def test_namespace_negative_lookup_expires_on_the_next_resolution_pass(graph):
 def test_missing_relative_import_does_not_resolve_to_its_own_alias(graph):
     repo, index = graph
     counts = index({"pkg/__init__.py": "from . import missing\ndef run(): missing()"})
-    assert _calls(repo, "pkg/__init__.py") == []  # nosec B101
-    assert counts["cross_file_imports_resolved"] == 0  # nosec B101
+    assert _calls(repo, "pkg/__init__.py") == []
+    assert counts["cross_file_imports_resolved"] == 0
+
+
+def test_default_export_ignores_object_methods_callbacks_and_preserves_top_level_function(graph):
+    pytest.importorskip("tree_sitter_javascript")
+    repo, index = graph
+    index(
+        {
+            "obj_hijack.js": "const api = { fetch() {} };\nconst fetch = createFetcher();\nexport default fetch;\n",
+            "cb_hijack.js": (
+                "const Page = forwardRef((p, r) => { const inner = () => {}; return inner; });\n"
+                "export default inner;\n"
+            ),
+            "top_ok.js": "const handlers = { run() {} };\nfunction run() {}\nexport default run;\n",
+            "app.js": (
+                'import doFetch from "./obj_hijack";\n'
+                'import innerFn from "./cb_hijack";\n'
+                'import topRun from "./top_ok";\n'
+                "function run() { doFetch(); innerFn(); topRun(); }\n"
+            ),
+        }
+    )
+    assert _calls(repo, "app.js") == [(4, "top_ok.js", "run")]
+
+
+def test_typescript_overloaded_default_export_resolves_to_implementation(graph):
+    pytest.importorskip("tree_sitter_typescript")
+    repo, index = graph
+    index(
+        {
+            "worker.ts": (
+                "export default function work(x: string): void;\n"
+                "export default function work(x: any) { return x; }\n"
+            ),
+            "app.ts": 'import work from "./worker";\nfunction run() { work("ok"); }\n',
+        }
+    )
+    assert _calls(repo, "app.ts") == [(2, "worker.ts", "work")]
+
+
+def test_namespace_and_js_named_imports_never_resolve_to_import_or_module_nodes(graph):
+    pytest.importorskip("tree_sitter_javascript")
+    repo, index = graph
+    index(
+        {
+            "pkg/__init__.py": "from . import missing\n",
+            "tools.py": "def act(): pass\n",
+            "app.py": "import pkg\nimport tools\ndef run():\n    pkg.missing()\n    tools.tools()\n",
+            "util.js": 'import { secret } from "ext";\nexport function ok() {}\n',
+            "app.js": (
+                'import { secret } from "./util";\n'
+                'import * as util from "./util";\n'
+                "function run() { secret(); util.secret(); util.util(); util.ok(); }\n"
+            ),
+        }
+    )
+    assert _calls(repo, "app.py") == []
+    assert _calls(repo, "app.js") == [(3, "util.js", "ok")]
+
+
+def test_python_dotted_import_shadowing_evicts_stale_bindings_in_both_directions(graph):
+    repo, index = graph
+    index(
+        {
+            "pkg/__init__.py": "def pkg_fn(): pass\n",
+            "pkg/a.py": "def act(): pass\n",
+            "other.py": "def helper(): pass\n",
+            "shadow_dotted.py": (
+                "import pkg.a\n"
+                "import other as pkg\n"
+                "def run():\n"
+                "    pkg.a.act()\n"
+                "    pkg.helper()\n"
+            ),
+            "shadow_alias.py": (
+                "import other as pkg\n"
+                "import pkg.a\n"
+                "def run():\n"
+                "    pkg.helper()\n"
+                "    pkg.a.act()\n"
+            ),
+        }
+    )
+    assert _calls(repo, "shadow_dotted.py") == [(5, "other.py", "helper")]
+    assert _calls(repo, "shadow_alias.py") == [(5, "pkg/a.py", "act")]
+
+
+def test_typescript_ambient_declare_module_default_export_does_not_hijack_file_default(graph):
+    pytest.importorskip("tree_sitter_typescript")
+    repo, index = graph
+    index(
+        {
+            "ambient.ts": (
+                "function run() {}\n"
+                'declare module "ext" { export default run; }\n'
+            ),
+            "main.ts": (
+                "export default function main() {}\n"
+                'declare module "ext" { export default main; }\n'
+            ),
+            "app.ts": (
+                'import a from "./ambient";\n'
+                'import m from "./main";\n'
+                "function run() { a(); m(); }\n"
+            ),
+        }
+    )
+    assert _calls(repo, "app.ts") == [(3, "main.ts", "main")]
+
+
+def test_coexisting_python_package_and_submodule_imports_preserve_both_bindings(graph):
+    repo, index = graph
+    index(
+        {
+            "pkg/__init__.py": "def pkg_fn(): pass\n",
+            "pkg/a.py": "def act(): pass\n",
+            "pkg/b.py": "def work(): pass\n",
+            "both_a.py": "import pkg\nimport pkg.a\ndef run():\n    pkg.pkg_fn()\n    pkg.a.act()\n",
+            "both_b.py": "import pkg.a\nimport pkg\ndef run():\n    pkg.pkg_fn()\n    pkg.a.act()\n",
+        }
+    )
+    assert _calls(repo, "both_a.py") == [(4, "pkg/__init__.py", "pkg_fn"), (5, "pkg/a.py", "act")]
+    assert _calls(repo, "both_b.py") == [(4, "pkg/__init__.py", "pkg_fn"), (5, "pkg/a.py", "act")]

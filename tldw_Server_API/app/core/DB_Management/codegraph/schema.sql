@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS nodes (
 
 CREATE INDEX IF NOT EXISTS idx_nodes_file_path ON nodes(file_path);
 CREATE INDEX IF NOT EXISTS idx_nodes_name ON nodes(name);
+CREATE INDEX IF NOT EXISTS idx_nodes_kind_qualified_name ON nodes(kind, qualified_name, language);
 
 CREATE TABLE IF NOT EXISTS edges (
     id TEXT PRIMARY KEY,
