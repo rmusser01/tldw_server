@@ -1000,6 +1000,7 @@ class CharactersRAGDB:
         list_persona_visual_assets = _store_signature(PersonaStateStore.list_persona_visual_assets)
         list_persona_visual_candidates = _store_signature(PersonaStateStore.list_persona_visual_candidates)
         list_persona_visual_pack_current_reviews = _store_signature(PersonaStateStore.list_persona_visual_pack_current_reviews)
+        list_persona_visual_pack_summaries_keyset = _store_signature(PersonaStateStore.list_persona_visual_pack_summaries_keyset)
         list_persona_visual_packs = _store_signature(PersonaStateStore.list_persona_visual_packs)
         patch_persona_buddy_overlay_preferences = _store_signature(PersonaStateStore.patch_persona_buddy_overlay_preferences)
         record_persona_setup_event = _store_signature(PersonaStateStore.record_persona_setup_event)
@@ -12555,6 +12556,7 @@ for _persona_state_store_method in (
     "get_persona_visual_pack_for_user",
     "get_persona_visual_pack",
     "list_persona_visual_packs",
+    "list_persona_visual_pack_summaries_keyset",
     "get_active_persona_visual_pack",
     "create_persona_visual_pack_review",
     "get_persona_visual_pack_current_review",

@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Iterator
+from pathlib import Path
+
 import pytest
 from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
@@ -9,13 +13,34 @@ from tldw_Server_API.app.api.v1.endpoints.vn_capabilities import router as vn_ca
 from tldw_Server_API.app.api.v1.endpoints.vn_play import router as vn_play_router
 from tldw_Server_API.app.api.v1.endpoints.vn_policy import router as vn_policy_router
 from tldw_Server_API.app.api.v1.endpoints.vn_scripts import router as vn_scripts_router
+from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
+from tldw_Server_API.app.core.AuthNZ.settings import Settings
 
 pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
-def client() -> TestClient:
+def isolated_vn_pool(tmp_path: Path) -> Iterator[DatabasePool]:
+    db_file = tmp_path / "vn_capabilities_authnz.db"
+    settings = Settings(AUTH_MODE="single_user", DATABASE_URL=f"sqlite:///{db_file}")
+    pool = DatabasePool(settings)
+    try:
+        yield pool
+    finally:
+        asyncio.run(pool.close())
+
+
+def _bind_isolated_pool(app: FastAPI, pool: DatabasePool) -> None:
+    async def _override_pool() -> DatabasePool:
+        return pool
+
+    app.dependency_overrides[get_db_pool] = _override_pool
+
+
+@pytest.fixture
+def client(isolated_vn_pool: DatabasePool) -> TestClient:
     app = FastAPI()
+    _bind_isolated_pool(app, isolated_vn_pool)
     app.include_router(vn_capabilities_router, prefix="/api/v1/vn")
     app.include_router(vn_assets_router, prefix="/api/v1/vn")
     app.include_router(vn_scripts_router, prefix="/api/v1/vn")
@@ -75,8 +100,11 @@ def test_vn_capabilities_returns_canonical_paths(client: TestClient) -> None:
     assert "audio/mpeg" in body["supported_media_types"]["audio"]
 
 
-def test_vn_capabilities_disable_scripted_generation_details_without_scripts() -> None:
+def test_vn_capabilities_disable_scripted_generation_details_without_scripts(
+    isolated_vn_pool: DatabasePool,
+) -> None:
     app = FastAPI()
+    _bind_isolated_pool(app, isolated_vn_pool)
     app.include_router(vn_capabilities_router, prefix="/api/v1/vn")
     app.include_router(vn_play_router, prefix="/api/v1/vn")
     response = TestClient(app).get("/api/v1/vn/vn-capabilities")
@@ -95,7 +123,9 @@ def test_vn_capabilities_disable_scripted_generation_details_without_scripts() -
     assert body["scripted_generation"]["moderation_blocked_raw_reveal_supported"] is False
 
 
-def test_vn_capabilities_require_graph_routes_for_script_authoring_graph() -> None:
+def test_vn_capabilities_require_graph_routes_for_script_authoring_graph(
+    isolated_vn_pool: DatabasePool,
+) -> None:
     partial_scripts_router = APIRouter(prefix="/vn-scripts")
 
     @partial_scripts_router.get("/vn-authoring-catalog")
@@ -103,6 +133,7 @@ def test_vn_capabilities_require_graph_routes_for_script_authoring_graph() -> No
         return {"schema_version": "vn_script_authoring_catalog.v1"}
 
     app = FastAPI()
+    _bind_isolated_pool(app, isolated_vn_pool)
     app.include_router(vn_capabilities_router, prefix="/api/v1/vn")
     app.include_router(partial_scripts_router, prefix="/api/v1/vn")
     response = TestClient(app).get("/api/v1/vn/vn-capabilities")
@@ -115,7 +146,9 @@ def test_vn_capabilities_require_graph_routes_for_script_authoring_graph() -> No
     assert body["features"]["script_playtest"] is False
 
 
-def test_vn_capabilities_require_graph_route_methods_for_script_authoring_graph() -> None:
+def test_vn_capabilities_require_graph_route_methods_for_script_authoring_graph(
+    isolated_vn_pool: DatabasePool,
+) -> None:
     partial_scripts_router = APIRouter(prefix="/vn-scripts")
 
     @partial_scripts_router.get("/scripts/{script_id}/draft/graph")
@@ -131,6 +164,7 @@ def test_vn_capabilities_require_graph_route_methods_for_script_authoring_graph(
         return {"script_id": script_id, "version_id": version_id}
 
     app = FastAPI()
+    _bind_isolated_pool(app, isolated_vn_pool)
     app.include_router(vn_capabilities_router, prefix="/api/v1/vn")
     app.include_router(partial_scripts_router, prefix="/api/v1/vn")
     response = TestClient(app).get("/api/v1/vn/vn-capabilities")

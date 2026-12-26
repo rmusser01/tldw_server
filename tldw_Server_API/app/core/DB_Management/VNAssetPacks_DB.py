@@ -1598,6 +1598,8 @@ class VNAssetPacksRepository:
         item_limit: int | None = DEFAULT_VN_ASSET_PACK_ITEM_LIMIT,
     ) -> dict[str, Any]:
         self._ensure_schema_initialized()
+        if type(variant_count) is not int or not 0 <= variant_count <= DEFAULT_VN_ASSET_SLOT_VARIANT_LIMIT:
+            raise ValueError(ERROR_SLOT_VARIANT_LIMIT_EXCEEDED)
         with self.db.transaction() as conn:
             if item_limit is not None:
                 _check_planned_outputs(conn, pack_id, (variant_count,), item_limit)

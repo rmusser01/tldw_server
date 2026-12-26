@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 from collections.abc import Mapping
 from typing import Any
 
@@ -459,17 +460,41 @@ class VNPolicyProfileStore:
         self.db_pool = db_pool
         self._ready_database: object | None = None
         self._initialize_lock = asyncio.Lock()
+        self._visible_summaries_lock = asyncio.Lock()
+        self._visible_summaries_cache_generation = 0
+        self._visible_summaries_cache: (
+            tuple[float, object | None, tuple[tuple[str, str], ...], tuple[tuple[str, str], ...]] | None
+        ) = None
 
     @classmethod
-    async def for_pool(cls, db_pool: DatabasePool) -> VNPolicyProfileStore:
-        """Return the initialized store owned by this AuthNZ pool."""
+    async def for_pool(cls, db_pool: DatabasePool, *, initialize: bool = True) -> VNPolicyProfileStore:
+        """Return the store owned by this AuthNZ pool, initializing on demand."""
         attribute = "_vn_policy_profile_store"
         store = getattr(db_pool, attribute, None)
         if store is None:
             store = cls(db_pool)
             setattr(db_pool, attribute, store)
-        await store.initialize()
+        if initialize:
+            await store.initialize()
         return store
+
+    def _pool_token(self) -> object | None:
+        if self.db_pool is None:
+            return None
+        if self.db_pool.pool is not None:
+            return ("pg", self.db_pool.pool)
+        path = self.db_pool._sqlite_fs_path
+        if path and path != ":memory:":
+            try:
+                info = os.stat(path)
+            except FileNotFoundError:
+                return None
+            return ("sqlite", path, info.st_dev, info.st_ino)
+        return ("sqlite", self.db_pool.db_path)
+
+    def _invalidate_visible_summaries_cache(self) -> None:
+        self._visible_summaries_cache_generation += 1
+        self._visible_summaries_cache = None
 
     @staticmethod
     async def _database_identity(pool: DatabasePool, conn: Any = None) -> object | None:
@@ -532,6 +557,50 @@ class VNPolicyProfileStore:
                 # Capture the post-DDL generation while the initialization transaction still owns it.
                 database = await self._database_identity(self.db_pool, conn)
             self._ready_database = database
+            self._invalidate_visible_summaries_cache()
+
+    async def get_visible_profile_summaries_cached(
+        self,
+        *,
+        ttl_seconds: float = 5.0,
+    ) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+        """Return enabled profile summaries with short-lived per-pool caching."""
+        cached = self._visible_summaries_cache
+        token = self._pool_token()
+        if (
+            cached is not None
+            and token is not None
+            and ttl_seconds > 0
+            and cached[1] == token
+            and (time.monotonic() - cached[0]) < ttl_seconds
+        ):
+            return list(cached[2]), list(cached[3])
+        async with self._visible_summaries_lock:
+            cached = self._visible_summaries_cache
+            token = self._pool_token()
+            if (
+                cached is not None
+                and token is not None
+                and ttl_seconds > 0
+                and cached[1] == token
+                and (time.monotonic() - cached[0]) < ttl_seconds
+            ):
+                return list(cached[2]), list(cached[3])
+            await self.initialize()
+            generation = self._visible_summaries_cache_generation
+            policy, generation_profiles = await self.list_visible_profile_summaries()
+            post_token = self._pool_token()
+            if (
+                post_token is not None
+                and self._visible_summaries_cache_generation == generation
+            ):
+                self._visible_summaries_cache = (
+                    time.monotonic(),
+                    post_token,
+                    tuple(policy),
+                    tuple(generation_profiles),
+                )
+            return policy, generation_profiles
 
     async def list_visible_profile_summaries(self) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
         """Read all enabled policy and generation IDs and names in one snapshot, without definitions."""
@@ -810,6 +879,7 @@ class VNPolicyProfileStore:
             )
         if not inserted:
             raise ValueError("profile_already_exists")
+        self._invalidate_visible_summaries_cache()
         row = await self._get_profile(table_name=table_name, profile_id=profile_id, include_disabled=True)
         if row is None:
             raise RuntimeError("created_profile_not_found")
@@ -922,6 +992,7 @@ class VNPolicyProfileStore:
                 definition=new_definition,
                 created_by_user_id=updated_by_user_id,
             )
+        self._invalidate_visible_summaries_cache()
         row = await self._get_profile(table_name=table_name, profile_id=profile_id, include_disabled=True)
         if row is None:
             raise RuntimeError("updated_profile_not_found")
@@ -954,6 +1025,7 @@ class VNPolicyProfileStore:
         )
         if _affected_rows(result) == 0:
             raise ValueError("profile_not_found")
+        self._invalidate_visible_summaries_cache()
 
     async def _list_profile_versions(self, version_table_name: str, profile_id: str) -> list[dict[str, Any]]:
         await self.initialize()
