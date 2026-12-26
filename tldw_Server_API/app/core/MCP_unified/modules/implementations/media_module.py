@@ -144,8 +144,6 @@ class MediaModule(BaseModule):
                 ttl=float(self.config.settings.get("cache_ttl", 300)),
                 timer=time.monotonic,
             )
-            self._ingestion_jobs: dict[str, dict[str, Any]] = {}
-            self._ingestion_jobs_lock = asyncio.Lock()
             self._user_db_cache: OrderedDict[tuple[str, str], tuple[MediaDbLike, float]] = OrderedDict()
             self._user_db_cache_lock = threading.Lock()
             # Per-user DB cache bounds (TTL + LRU)
@@ -357,7 +355,7 @@ class MediaModule(BaseModule):
 
             create_tool_definition(
                 name="ingest_media",
-                description="Ingest a new media item from URL or file",
+                description="Queue a video URL for transcription and return a media ingest job ID",
                 parameters={
                     "properties": {
                         "url": {
@@ -371,9 +369,9 @@ class MediaModule(BaseModule):
                         },
                         "process_type": {
                             "type": "string",
-                            "enum": ["transcribe", "summarize", "both", "none"],
+                            "enum": ["transcribe", "both"],
                             "default": "transcribe",
-                            "description": "Type of processing to perform"
+                            "description": "Use both to also summarize with the configured default provider"
                         },
                         "tags": {
                             "type": "array",
@@ -468,7 +466,7 @@ class MediaModule(BaseModule):
                 return await self._get_media_metadata(context=context, **arguments)
 
             elif tool_name == "ingest_media":
-                return await self._ingest_media(**arguments)
+                return await self._ingest_media(context=context, **arguments)
 
             elif tool_name == "update_media":
                 return await self._update_media(context=context, **arguments)
@@ -1699,56 +1697,46 @@ class MediaModule(BaseModule):
         process_type: str = "transcribe",
         tags: Optional[list[str]] = None,
         priority: str = "normal",
-        **kwargs
+        *,
+        context: Any,
     ) -> dict[str, Any]:
-        """Ingest new media with processing options"""
-        try:
-            # Validate URL
-            if not self._validate_url(url):
-                raise ValueError("Invalid or unsupported URL")
+        """Submit a validated video URL to Jobs as the authenticated caller."""
+        user_id = getattr(context, "user_id", None)
+        owner = str(user_id)
+        if not isinstance(user_id, (str, int)) or not owner.isascii() or not owner.isdecimal() or int(owner) <= 0:
+            raise PermissionError("Media ingestion requires an authenticated user")
 
-            # Create ingestion job
-            job_id = await self._create_ingestion_job(
-                url=url,
-                title=title or url,
-                process_type=process_type,
-                tags=tags or [],
-                priority=priority
-            )
+        backend = (
+            self.config.settings.get("ingestion_queue")
+            or self.config.settings.get("queue_backend")
+            or self.config.settings.get("queue_provider")
+            or "jobs"
+        )
+        if str(backend).strip().lower() != "jobs":
+            raise UnsupportedMediaQueueBackendError("Media ingestion requires the Jobs backend")
 
-            # Start processing based on priority
-            queued = False
-            if priority == "high":
-                # Process immediately
-                await self._process_media_job(job_id)
-            else:
-                # Queue for background processing when configured, otherwise fallback to immediate
-                queue_backend = (
-                    self.config.settings.get("ingestion_queue")
-                    or self.config.settings.get("queue_backend")
-                    or self.config.settings.get("queue_provider")
-                )
-                if queue_backend:
-                    try:
-                        await self._queue_media_job(job_id)
-                        queued = True
-                    except UnsupportedMediaQueueBackendError as exc:
-                        logger.warning("Falling back to inline ingestion for {}: {}", queue_backend, exc)
-                        await self._process_media_job(job_id)
-                else:
-                    await self._process_media_job(job_id)
+        options: dict[str, Any] = {
+            "title": title,
+            "keywords": ",".join(tags or []),
+            "perform_analysis": process_type == "both",
+        }
+        if process_type == "both":
+            from ....config import settings
 
-            return {
-                "job_id": job_id,
-                "status": "queued" if queued else "processing",
-                "url": url,
-                "title": title,
-                "process_type": process_type
-            }
+            provider = str(settings.get("default_api") or "").strip()
+            if not provider or provider.lower() == "none":
+                raise ValueError("Summarization requires a configured default provider")
+            options["api_name"] = provider
 
-        except _MEDIA_MODULE_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Failed to ingest media: {e}")
-            raise
+        receipt = await asyncio.to_thread(
+            self._queue_media_job,
+            owner=str(int(owner)),
+            url=url,
+            options=options,
+            priority={"high": 1, "normal": 5, "low": 9}[priority],
+            request_id=getattr(context, "request_id", None),
+        )
+        return {**receipt, "url": url, "title": title, "process_type": process_type}
 
     async def _update_media(
         self,
@@ -2197,19 +2185,23 @@ class MediaModule(BaseModule):
                 if sw < 0:
                     raise ValueError("sibling_window must be >= 0")
         elif tool_name == "ingest_media":
+            if arguments.keys() - {"url", "title", "tags", "process_type", "priority"}:
+                raise ValueError("Unexpected ingestion argument")
             url = arguments.get("url")
-            if not isinstance(url, str) or not self._validate_url(url) or len(url) > 2048:
+            if not isinstance(url, str) or len(url) > 2048 or not self._validate_url(url):
                 raise ValueError("url must be a valid http(s) URL <= 2048 chars")
             title = arguments.get("title")
-            if title is not None and (not isinstance(title, str) or len(title) > 512):
-                raise ValueError("title must be a string <= 512 chars")
+            if title is not None and (not isinstance(title, str) or len(title) > 500):
+                raise ValueError("title must be a string <= 500 chars")
             tags = arguments.get("tags")
             if tags is not None:
                 if not isinstance(tags, list) or any(not isinstance(t, str) or len(t) > 64 for t in tags):
                     raise ValueError("tags must be list[str] with each tag <= 64 chars")
+                if len(",".join(tags)) > 1000:
+                    raise ValueError("Combined tags must be <= 1000 chars")
             process_type = arguments.get("process_type", "transcribe")
-            if process_type not in {"transcribe", "summarize", "both", "none"}:
-                raise ValueError("process_type invalid")
+            if process_type not in ("transcribe", "both"):
+                raise ValueError("Unsupported process_type: video ingestion requires transcription")
             priority = arguments.get("priority", "normal")
             if priority not in {"low", "normal", "high"}:
                 raise ValueError("priority invalid")
@@ -2241,69 +2233,56 @@ class MediaModule(BaseModule):
             if "permanent" in arguments and not isinstance(arguments.get("permanent"), bool):
                 raise ValueError("permanent must be a boolean")
 
-    async def _create_ingestion_job(self, **kwargs) -> str:
-        """Create media ingestion job"""
-        # Generate job ID
-        job_id = str(uuid.uuid4())
-        try:
-            job_payload = dict(kwargs)
-            job_payload["created_at"] = datetime.utcnow()
-            lock = getattr(self, "_ingestion_jobs_lock", None)
-            if lock:
-                async with lock:
-                    self._ingestion_jobs[job_id] = job_payload
-            else:
-                self._ingestion_jobs[job_id] = job_payload
-        except _MEDIA_MODULE_NONCRITICAL_EXCEPTIONS:
-            pass
-        # Store job details (in production, use job queue)
-        # For now, return job ID
-        return job_id
+    @staticmethod
+    def _queue_media_job(
+        *, owner: str, url: str, options: dict[str, Any], priority: int, request_id: str | None
+    ) -> dict[str, Any]:
+        """Use the primary media worker for stable, owner-scoped idempotency across retries."""
+        from ....Jobs.manager import JobManager
 
-    async def _process_media_job(self, job_id: str):
-        """Process media ingestion job"""
-        job = None
-        try:
-            lock = getattr(self, "_ingestion_jobs_lock", None)
-            if lock:
-                async with lock:
-                    job = self._ingestion_jobs.get(job_id)
-            else:
-                job = self._ingestion_jobs.get(job_id)
-        except _MEDIA_MODULE_NONCRITICAL_EXCEPTIONS:
-            job = None
-
-        if not job:
-            raise ValueError(f"Ingestion job not found: {job_id}")
-
-        url = job.get("url")
-        if not isinstance(url, str) or not self._validate_url(url):
-            raise ValueError("URL failed validation before processing")
-
-        try:
-            # Placeholder for actual processing
-            await asyncio.sleep(0.1)
-        finally:
-            try:
-                lock = getattr(self, "_ingestion_jobs_lock", None)
-                if lock:
-                    async with lock:
-                        self._ingestion_jobs.pop(job_id, None)
-                else:
-                    self._ingestion_jobs.pop(job_id, None)
-            except _MEDIA_MODULE_NONCRITICAL_EXCEPTIONS:
-                pass
-
-    async def _queue_media_job(self, job_id: str):
-        """Queue media job for background processing"""
-        queue_backend = (
-            self.config.settings.get("ingestion_queue")
-            or self.config.settings.get("queue_backend")
-            or self.config.settings.get("queue_provider")
+        identity = json.dumps([owner, url, options, priority], sort_keys=True).encode()
+        key = "mcp-media:" + hashlib.sha256(identity).hexdigest()
+        batch_id = str(uuid.uuid4())
+        queue = (
+            (os.getenv("MEDIA_INGEST_JOBS_QUEUE") or "").strip()
+            or (os.getenv("MEDIA_INGEST_JOBS_DEFAULT_QUEUE") or "").strip()
+            or "default"
         )
-        if not queue_backend:
-            raise RuntimeError("Ingestion queue not configured; set ingestion_queue to enable background jobs")
-        raise UnsupportedMediaQueueBackendError(f"Ingestion queue backend '{queue_backend}' not implemented")
+        payload = {
+            "batch_id": batch_id,
+            "media_type": "video",
+            "source": url,
+            "source_kind": "url",
+            "input_ref": url,
+            "options": options,
+            "idempotency_key": key,
+        }
+        try:
+            with JobManager.scoped_rls_context(is_admin=False, domain_allowlist="media_ingest", owner_user_id=owner):
+                admission = JobManager().admit_job(
+                    domain="media_ingest",
+                    queue=queue,
+                    job_type="media_ingest_item",
+                    owner_user_id=owner,
+                    batch_group=batch_id,
+                    payload=payload,
+                    priority=priority,
+                    idempotency_key=key,
+                    request_id=request_id,
+                )
+        except Exception as exc:  # noqa: BLE001 - driver errors may contain sensitive connection or source details.
+            logger.error("Media ingestion admission failed ({})", type(exc).__name__)
+            raise RuntimeError("Media ingestion queue unavailable") from None
+
+        row = admission.row
+        if not row or str(row.get("owner_user_id")) != owner:
+            raise RuntimeError("Media ingestion queue did not accept this request")
+        return {
+            "job_id": int(row["id"]),
+            "job_uuid": str(row["uuid"]),
+            "status": row["status"],
+            "duplicate": not admission.inserted,
+        }
 
     async def _get_media_stats(self, media_id: int) -> dict[str, Any]:
         """Get media statistics"""

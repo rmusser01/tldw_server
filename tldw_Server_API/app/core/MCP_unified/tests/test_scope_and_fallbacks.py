@@ -189,21 +189,33 @@ class DummyMediaModule(MediaModule):
     def _validate_url(self, url: str) -> bool:
         return True
 
-    async def _create_ingestion_job(self, **kwargs) -> str:
-        return "job-1"
+    def _queue_media_job(self, **kwargs):
+        return {"job_id": 18, "status": "queued", "owner": kwargs["owner"]}
 
     async def _process_media_job(self, job_id: str):
         self.processed = True
 
 
 @pytest.mark.asyncio
-async def test_ingest_media_falls_back_to_immediate_processing():
+async def test_ingest_media_without_queue_config_enqueues_for_owner_instead_of_immediate_processing():
     mod = DummyMediaModule(ModuleConfig(name="dummy_media"))
     mod.processed = False
 
-    result = await mod._ingest_media(url="http://example.com", priority="normal")
-    assert mod.processed is True
-    assert result["status"] == "processing"
+    result = await mod._ingest_media(
+        url="http://example.com", priority="normal", context=RequestContext(request_id="r", user_id="47")
+    )
+    assert mod.processed is False  # nosec B101
+    assert result["status"] == "queued" and result["owner"] == "47"  # nosec B101
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owner", [None, "0", "guest", True])
+async def test_ingest_media_requires_worker_compatible_owner(monkeypatch, owner):
+    mod = MediaModule(ModuleConfig(name="media"))
+    monkeypatch.setattr(mod, "_validate_url", lambda _url: True)
+    context = RequestContext(request_id="media", user_id=owner)
+    with pytest.raises(PermissionError):
+        await mod.execute_tool("ingest_media", {"url": "https://example.com/video"}, context=context)
 
 
 def test_sandbox_sanitizer_allows_cli_tokens():
