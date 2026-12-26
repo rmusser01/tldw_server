@@ -494,6 +494,7 @@ shards:
       - tldw_Server_API/tests/ChaChaNotesDB/test_writing_playground_db.py
       - tldw_Server_API/tests/Workspaces/test_workspace_upsert_owner_boundary.py
       - tldw_Server_API/tests/Workspaces/test_workspace_migration_creation.py
+      - tldw_Server_API/tests/Workspaces/test_workspace_probe_concurrency.py
   # Cold ChaCha bootstraps stay in chacha-core-stores; split remaining database cases.
   db-management-a-c:
     paths:
