@@ -17,7 +17,7 @@ import {
 } from "@tanstack/react-query"
 import * as React from "react"
 
-import { NOTES_GRAPH_LIBRARY_REQUEST } from "../notes-graph-view"
+import { NOTES_GRAPH_LIBRARY_REQUEST, type NotesGraphLayout } from "../notes-graph-view"
 import { normalizeGraphNoteId } from "../notes-manager-utils"
 import { useNotesSemanticIndex } from "./useNotesSemanticIndex"
 
@@ -39,7 +39,7 @@ const boundSemanticTopK = (value: number, maxTopK: number): number =>
 
 export const notesGraphWorkspaceQueryKey = ["notes-graph-workspace"] as const
 
-export type NotesGraphLayout = "dagre" | "circle" | "grid" | "concentric"
+export type { NotesGraphLayout } from "../notes-graph-view"
 
 /** The Updated filter's windows, in days back from when one is picked (#3558). */
 export const NOTES_GRAPH_RECENCY_DAYS = {

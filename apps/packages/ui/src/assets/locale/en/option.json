@@ -1745,7 +1745,8 @@
       "dagre": "Tree",
       "circle": "Circle",
       "grid": "Grid",
-      "concentric": "Rings"
+      "concentric": "Rings",
+      "tags": "By tag"
     },
     "graphScope": "Graph scope",
     "graphScopeFocused": "Focused",
