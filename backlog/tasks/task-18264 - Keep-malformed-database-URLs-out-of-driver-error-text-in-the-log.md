@@ -30,7 +30,12 @@ check_pg_conninfo() in core/security_utils.py parses the connection string with 
 
 The Jobs probe in negotiate_pg_dsn also sent the misread part to the DNS resolver before any check ran. The ACP rollback endpoint is unchanged: PostgresStore now refuses the URL, so every user of SandboxService is covered.
 
-Accepted limit: "user:one@two/three@host" with no port and no database name reads the same as a valid URL for a database named "three@host", so it still connects to "two" and that name can be logged.
+An Opus review found that any percent escape after the misread part defeated the first version of the database name check. The check now works on the raw URL, split the way libpq splits it. The same review led to refusing two more host shapes, accepting ports with spaces or a sign, and accepting unix://localhost/... for Redis.
+
+Accepted limits, where a URL reads the same either way:
+- "user:one@two/three@host" and "user:12/three@host", without a port or a database name, are accepted, because a database can be named "three@host".
+- An unescaped "@" in a socket directory in the host part, a second abstract socket after a comma, and a database named "a@b:c" or "a@b/c" are now refused. They work when percent-encoded or given in the query.
+- For Redis, unix://:password@/dir@/redis.sock is refused; the directory works as "dir%40".
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

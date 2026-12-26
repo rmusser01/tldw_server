@@ -62,23 +62,25 @@ def check_pg_conninfo(dsn: str) -> None:
     database name, and quotes it in its error text. Call this before connecting, so that errors about a valid DSN
     can keep their text.
 
-    One shape cannot be told apart and is accepted: "user:one@two/three@host", without a port or a database name,
-    reads the same as a valid URL for a database named "three@host".
+    Some URLs read the same either way:
+    - Without a port or a database name, "user:one@two/three@host" and "user:12/three@host" are accepted, because
+      a database can be named "three@host".
+    - A database name such as "a@b:c" or "a@b/c", an "@" in a socket directory and a second abstract socket are
+      refused unless they are percent-encoded or given in the query.
     """
     import psycopg
     from psycopg.conninfo import conninfo_to_dict
 
     try:
         info = conninfo_to_dict(dsn)
-        hosts = str(info.get("host") or "").split(",")
-        dbname = str(info.get("dbname") or "")
-        if (
-            # Several hosts without a port give a port of ",".
-            re.search(r"[^\d,]", str(info.get("port") or ""))
-            # A leading "@" is an abstract socket name, and a socket directory can contain one.
-            or any("@" in host[1:] and not host.startswith("/") for host in hosts)
-            # "two@host:5432/app" in the path of a URL. An escaped or separately given name does not match.
-            or (re.search(r"@.*[:/]", dbname) and f"/{dbname}" in dsn)
+        # Split the raw text where libpq does. A decoded value could not be told from a misread one. In a
+        # "key=value" DSN every value is already separate.
+        url = re.match(r"postgres(?:ql)?://(?:[^@/]*@)?([^/?]*)/?([^?]*)", dsn)
+        if url and (
+            "@" in url[1][1:]  # a leading "@" is an abstract socket
+            or re.search(r"@.*[:/]", url[2], re.DOTALL)  # "three@host:5432/app"
+            # libpq allows spaces and a sign. Several hosts without a port give a port of ",".
+            or re.search(r"[^\d,\s+-]", str(info.get("port") or ""))
         ):
             raise ValueError
     except (psycopg.ProgrammingError, ValueError):

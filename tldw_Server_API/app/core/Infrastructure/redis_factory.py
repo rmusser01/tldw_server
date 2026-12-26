@@ -52,7 +52,7 @@ except ImportError:  # pragma: no cover - metrics optional during early startup
 
 DEFAULT_REDIS_URL = "redis://127.0.0.1:6379"
 # Replaces the text of a ValueError from the redis client, which can quote part of the password.
-_INVALID_URL = "Invalid Redis URL"
+_INVALID_URL = "Invalid Redis URL, or an unknown option in its query"
 
 
 def _settings_lookup(*keys: str) -> str | None:
@@ -100,10 +100,12 @@ def _check_redis_url(url: str) -> None:
     ConnectionError. The type is the same, so callers handle both alike.
     """
     parts = urlsplit(url)
-    # A socket path can contain an "@", but nothing stands between the userinfo and the path.
-    is_socket = parts.scheme == "unix" and not parts.netloc.rpartition("@")[2]
-    misread = parts.fragment if is_socket else parts.path + parts.fragment
-    if "@" in misread or any("@" in name for name in parse_qs(parts.query, keep_blank_values=True)):
+    if parts.scheme == "unix" and parts.netloc.rpartition("@")[2] in ("", "localhost"):
+        # A socket path can contain an "@". After a userinfo, "@/" is more likely where the password really ends.
+        misread = "@" in parts.netloc and "@/" in parts.path
+    else:
+        misread = "@" in parts.path
+    if misread or "@" in parts.fragment or any("@" in name for name in parse_qs(parts.query, keep_blank_values=True)):
         raise redis.ConnectionError(_INVALID_URL)
 
 

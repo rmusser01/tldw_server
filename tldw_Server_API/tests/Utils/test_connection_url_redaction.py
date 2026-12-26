@@ -348,6 +348,15 @@ def test_preflight_message_hides_password(monkeypatch):
 MISREAD_PG_URLS = [
     f"postgresql://app:{password}@127.0.0.1:1/app"
     for password in ["FAKEone@FAKEtwo", "FAKEone/FAKEtwo", "FAKEone%zzFAKEtwo", "123/FAKEtwo", "FAKEone@/FAKEtwo"]
+] + [
+    # An escape further on must not hide the misread part.
+    "postgresql://app:FAKEone@FAKEtwo/x@%2Ftmp%2Fnone/app",
+    "postgresql://app:FAKEone@FAKEtwo/x@127.0.0.1:1/my%20db",
+    "postgresql://app:FAKEone@FAKEtwo/x%21y@127.0.0.1:1/app",
+    "postgresql://app:123/FAKEtwo%21@127.0.0.1:1/app",
+    # The rest of the password can look like a socket directory or an abstract socket.
+    "postgresql://app:FAKEone@%2FFAKEtwo@127.0.0.1:1/app",
+    "postgresql://app:FAKEone@FAKEtwo,@127.0.0.1:1/app",
 ]
 VALID_PG_DSNS = [
     "postgresql://app:FAKEone@one.example,two.example/app",
@@ -363,6 +372,10 @@ VALID_PG_DSNS = [
     "postgresql://app:FAKEone@db.example/my@db",
     "postgresql://app:FAKEone@db.example/my%40db%2Fold",
     "postgresql://",
+    "postgresql://app:FAKEone@@abstract/app",
+    "postgresql://db.example:%205432/app",
+    "host=db.example port=' 5432 ' password=FAKEone",
+    "host=db.example port=+5432 password=FAKEone",
     "host=db.example port=5432 dbname=app user=app password=FAKEone@/%zzFAKEtwo",
     "host=/tmp/me@home dbname='a@b/c'",
 ]
@@ -519,6 +532,7 @@ MISREAD_REDIS_URLS = [
     "redis://:x@FAKEone/FAKEtwo@127.0.0.1:1/0",
     "redis://:1?FAKEone=FAKEtwo@127.0.0.1:1/0",
     "unix://:FAKEone/FAKEtwo@/tmp/missing.sock",
+    "unix://:FAKEone@/FAKEtwo@/tmp/missing.sock",
 ]
 
 
@@ -548,6 +562,8 @@ async def test_redis_error_hides_password_of_a_misread_url(url):
         ("redis://127.0.0.1:1/0?password=FAKEone@FAKEtwo", "127.0.0.1:1"),
         ("redis://127.0.0.1:1/0?client_name=me@home", "127.0.0.1:1"),
         ("unix:///tmp/me@home/missing.sock", "/tmp/me@home/missing.sock"),
+        ("unix:///tmp/me@/missing.sock", "/tmp/me@/missing.sock"),
+        ("unix://localhost/tmp/me@home/missing.sock", "/tmp/me@home/missing.sock"),
         ("unix://app:FAKEone@/tmp/me@home/missing.sock?db=1", "/tmp/me@home/missing.sock"),
     ],
 )
@@ -555,6 +571,12 @@ async def test_redis_error_still_names_the_cause_for_a_valid_url(url, expected):
     for error in await redis_errors(url):
         assert isinstance(error.value, redis_factory.redis.ConnectionError)
         assert_hidden(str(error.value), expected)
+
+
+@pytest.mark.asyncio
+async def test_redis_error_hints_at_an_unknown_option():
+    for error in await redis_errors("redis://127.0.0.1:1/0?FAKEone=1"):
+        assert_traceback_hidden(error, "unknown option")
 
 
 @pytest.mark.asyncio
