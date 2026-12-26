@@ -399,3 +399,131 @@ def test_character_image_reads_leave_event_loop_and_release_operation(
                 "The pool never put the request's checkout back into service"
             )
         assert [status for item, status in republished if item is raw] == ["IDLE"]
+
+
+def test_character_completion_history_windows(
+    monkeypatch: pytest.MonkeyPatch,
+    test_client: TestClient,
+    auth_headers: dict[str, str],
+    character_db: CharactersRAGDB,
+) -> None:
+    """Omitting the offset selects the latest live turns, explicit pages remain oldest-first."""
+    chat_id = create_character_chat(test_client, auth_headers)
+    with character_db.transaction() as conn:
+        for number in range(1, 102):
+            character_db.add_message(
+                {"conversation_id": chat_id, "sender": "user", "content": f"turn {number}"},
+                conn=conn,
+            )
+    captured = []
+
+    def provider(**kwargs: Any) -> dict[str, Any]:
+        captured.extend(m["content"] for m in kwargs["messages_payload"] if m["role"] == "user")
+        return {"choices": [{"message": {"content": "Seen"}}]}
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", provider)
+    for controls, expected in [
+        ({"limit": 3, "offset": 0}, range(1, 4)),
+        ({"limit": 3, "offset": 5}, range(6, 9)),
+        ({"limit": 3}, range(99, 102)),
+        ({}, range(2, 102)),
+    ]:
+        captured.clear()
+        response = test_client.post(
+            f"/api/v1/chats/{chat_id}/complete-v2",
+            headers=auth_headers,
+            json={"provider": "llama", "model": "fixture", "save_to_db": False, **controls},
+        )
+        assert response.status_code == 200, response.text
+        assert captured == [f"turn {number}" for number in expected]
+
+
+def test_character_recent_speaker_and_bounded_image_reads(
+    monkeypatch: pytest.MonkeyPatch,
+    test_client: TestClient,
+    auth_headers: dict[str, str],
+    character_db: CharactersRAGDB,
+) -> None:
+    """Speaker and greeting checks look beyond the prompt without loading more images."""
+    chat_id = create_character_chat(test_client, auth_headers)
+    secondary = character_db.add_character_card({"name": "Next Speaker", "first_message": "Old greeting"})
+    assert character_db.upsert_conversation_settings(
+        chat_id,
+        {
+            "turnTakingMode": "round_robin",
+            "participantCharacterIds": [secondary],
+            "greetingScope": "character",
+        },
+    )
+    with character_db.transaction() as conn:
+        for number in range(1, 1005):
+            sender = {1: "Next_Speaker", 1001: "assistant", 1004: "Next_Speaker"}.get(number, "user")
+            last_id = character_db.add_message(
+                {"conversation_id": chat_id, "sender": sender, "content": f"turn {number}"},
+                conn=conn,
+            )
+    assert last_id and character_db.soft_delete_message(last_id, expected_version=1)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+        lambda **kwargs: {"choices": [{"message": {"content": "Seen"}}]},
+    )
+    image_reads = []
+    execute_query = character_db.execute_query
+
+    def trace(query: str, params: Any = None, **kwargs: Any) -> Any:
+        if "image_data" in query.lower() or "message_images" in query.lower():
+            image_reads.append(params)
+        return execute_query(query, params, **kwargs)
+
+    monkeypatch.setattr(character_db, "execute_query", trace)
+    for endpoint in ("complete-v2", "completions", "prompt-preview", "context"):
+        image_reads.clear()
+        path = f"/api/v1/chats/{chat_id}/{endpoint}"
+        body = {"limit": 2}
+        if endpoint == "complete-v2":
+            body.update(provider="llama", model="fixture", save_to_db=False)
+        response = (
+            test_client.get(path, headers=auth_headers)
+            if endpoint == "context"
+            else test_client.post(path, headers=auth_headers, json=body)
+        )
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert data.get("speaker_character_name", data.get("character_name")) == "Next Speaker"
+        if endpoint == "prompt-preview":
+            assert not image_reads
+            assert next(s["content"] for s in data["sections"] if s["name"] == "greeting") == ""
+        else:
+            assert [params[1] for params in image_reads] == [1000 if endpoint == "context" else 2]
+        if endpoint in {"completions", "context"}:
+            assert [m["content"] for m in data["messages"][-2:]] == ["turn 1002", "turn 1003"]
+
+    image_reads.clear()
+    response = test_client.post(
+        f"/api/v1/chats/{chat_id}/completions/persist",
+        headers=auth_headers,
+        json={"assistant_content": "Streamed response"},
+    )
+    assert response.status_code == 200, response.text
+    assert not image_reads
+    saved = character_db.get_message_by_id(response.json()["assistant_message_id"])
+    assert saved["sender"] == "Next Speaker"
+
+
+def test_prompt_preview_omits_greeting_without_stored_settings_when_assistant_replied(
+    test_client: TestClient,
+    auth_headers: dict[str, str],
+    character_db: CharactersRAGDB,
+) -> None:
+    """Empty-settings chats with an existing assistant reply must not preview a greeting."""
+    chat_id = create_character_chat(test_client, auth_headers)
+    character_db.add_message({"conversation_id": chat_id, "sender": "user", "content": "Hello"})
+    character_db.add_message({"conversation_id": chat_id, "sender": "assistant", "content": "Already replied"})
+    response = test_client.post(
+        f"/api/v1/chats/{chat_id}/prompt-preview",
+        headers=auth_headers,
+        json={"limit": 5},
+    )
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert next(s["content"] for s in data["sections"] if s["name"] == "greeting") == ""
