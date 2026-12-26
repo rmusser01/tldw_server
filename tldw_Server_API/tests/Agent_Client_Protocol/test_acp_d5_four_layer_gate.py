@@ -316,6 +316,7 @@ async def test_d5_four_layer_real_go_binary_concurrency_0ws_parking_rest_exact_g
             await endpoints.acp_session_prompt(
                 payload=ACPSessionPromptRequest(session_id=sess_a, prompt=[{"type": "text", "text": "BUSY"}]),
                 user=SimpleNamespace(id=1, username="tester"),
+                runner_factory=acp_runner_mod.get_runner_client,
             )
         assert busy_exc.value.status_code == 409
         assert busy_exc.value.detail["code"] == "prompt_busy"
@@ -329,6 +330,7 @@ async def test_d5_four_layer_real_go_binary_concurrency_0ws_parking_rest_exact_g
                     approved=True, scope="session_exact", attempt_id="att-a-1", generation=99
                 ),
                 user=SimpleNamespace(id=1, username="tester"),
+                runner_factory=acp_runner_mod.get_runner_client,
             )
         assert stale_exc.value.status_code == 409
         assert stale_exc.value.detail["code"] == "attempt_stale"
@@ -345,6 +347,7 @@ async def test_d5_four_layer_real_go_binary_concurrency_0ws_parking_rest_exact_g
                 approved=True, scope="session_exact", attempt_id="att-a-1", generation=1
             ),
             user=SimpleNamespace(id=1, username="tester"),
+            runner_factory=acp_runner_mod.get_runner_client,
         )
         assert decision_resp.resolved is True
         res_a = await asyncio.wait_for(prompt_a_task, timeout=5.0)
@@ -378,6 +381,7 @@ async def test_d5_four_layer_real_go_binary_concurrency_0ws_parking_rest_exact_g
         revoked = await endpoints.acp_session_permission_revoke(
             session_id=sess_a,
             user=SimpleNamespace(id=1, username="tester"),
+            runner_factory=acp_runner_mod.get_runner_client,
         )
         assert revoked["revoked_exact_grants"] >= 1
     finally:

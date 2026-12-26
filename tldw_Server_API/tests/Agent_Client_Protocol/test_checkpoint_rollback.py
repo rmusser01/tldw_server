@@ -277,7 +277,6 @@ async def test_acp_session_rollback_sanitizes_restore_errors(monkeypatch):
             return SimpleNamespace(SandboxService=FailingSandboxService)
         return original_import(name, globals, locals, fromlist, level)
 
-    monkeypatch.setattr(acp_mod, "get_runner_client", fake_runner_client)
     monkeypatch.setattr(acp_mod, "_require_session_access", fake_require_access)
     monkeypatch.setattr(acp_mod, "_acp_enforce_control_rate_limit", lambda **_kwargs: None)
     monkeypatch.setattr(builtins, "__import__", fake_import)
@@ -287,6 +286,7 @@ async def test_acp_session_rollback_sanitizes_restore_errors(monkeypatch):
             "session-redacted",
             acp_mod.ACPRollbackRequest(to_snapshot_id="snapshot-redacted"),
             user=FakeUser(),
+            runner_factory=fake_runner_client,
         )
 
     assert exc_info.value.status_code == 409
