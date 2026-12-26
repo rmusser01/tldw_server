@@ -2293,12 +2293,12 @@ class ACPSessionsDB:
             rows = conn.execute(
                 "SELECT * FROM permission_decisions ORDER BY created_at DESC"
             ).fetchall()
-        now_iso = _utcnow_iso()
+        now = datetime.now(timezone.utc)
         results: list[dict[str, Any]] = []
         for r in rows:
             d = dict(r)
             # Skip expired decisions
-            if d.get("expires_at") and d["expires_at"] < now_iso:
+            if d.get("expires_at") is not None and (parse_iso_utc(d["expires_at"]) or now) <= now:
                 continue
             results.append(d)
         return results
@@ -2315,14 +2315,18 @@ class ACPSessionsDB:
         exists, otherwise ``None``.  Global scope is checked first, then
         session scope (if *session_id* is provided).
         """
-        decisions = self.list_permission_decisions(user_id=user_id)
-        for d in decisions:
-            if not _fnmatch.fnmatch(tool_name, d["tool_pattern"]):
+        rows = self._get_conn().execute(
+            """SELECT decision, tool_pattern, expires_at FROM permission_decisions
+               WHERE user_id = ? AND (scope = 'global' OR (scope = 'session' AND session_id = ?))
+               ORDER BY scope = 'global' DESC, created_at DESC, rowid DESC""",
+            (user_id, session_id),
+        )
+        now = datetime.now(timezone.utc)
+        for row in rows:
+            if row["expires_at"] is not None and (parse_iso_utc(row["expires_at"]) or now) <= now:
                 continue
-            if d["scope"] == "global":
-                return d["decision"]
-            if d["scope"] == "session" and d.get("session_id") == session_id:
-                return d["decision"]
+            if _fnmatch.fnmatch(tool_name, row["tool_pattern"]):
+                return str(row["decision"])
         return None
 
     def delete_permission_decision(self, decision_id: str) -> bool:

@@ -12,7 +12,7 @@ import uuid
 from collections import OrderedDict, deque
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import (
     APIRouter,
@@ -88,6 +88,7 @@ from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import (
 )
 from tldw_Server_API.app.core.Agent_Client_Protocol.stdio_client import ACPResponseError
 from tldw_Server_API.app.core.AuthNZ.exceptions import InvalidTokenError, TokenExpiredError
+from tldw_Server_API.app.core.AuthNZ.ip_allowlist import resolve_client_ip
 from tldw_Server_API.app.core.AuthNZ.websocket_principal import (
     DEPRECATED_WS_CHANNEL,
     WS_UNAUTHENTICATED,
@@ -106,7 +107,6 @@ from tldw_Server_API.app.services.admin_acp_sessions_service import (
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import ACPInteractiveControlHub
-
 
 router = APIRouter(prefix="/acp", tags=["acp"])
 
@@ -1088,6 +1088,7 @@ async def _execute_acp_prompt(
     prompt: list[dict[str, Any]],
     user_id: int,
     require_access_check: bool = True,
+    client_ip: str | None = None,
     attempt_id: str | None = None,
     command_id: str | None = None,
 ) -> tuple[dict[str, Any], ACPTokenUsage | None]:
@@ -1188,6 +1189,8 @@ async def _execute_acp_prompt(
         native_text: list[str] = []
         prompt_sig = inspect.signature(client.prompt)
         prompt_kwargs: dict[str, Any] = {}
+        if "client_ip" in prompt_sig.parameters:
+            prompt_kwargs["client_ip"] = client_ip
         if "on_native_text" in prompt_sig.parameters:
             prompt_kwargs["on_native_text"] = native_text.append
         if "attempt_id" in prompt_sig.parameters:
@@ -1514,7 +1517,10 @@ async def _serve_acp_session_stream(
 
         async def _run_socket_prompt(data: dict[str, Any]) -> None:
             try:
-                await _handle_client_message(client, session_id, data, outgoing, user_id=int(user_id))
+                await _handle_client_message(
+                    client, session_id, data, outgoing,
+                    user_id=int(user_id), client_ip=resolve_client_ip(websocket),
+                )
             except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
                 logger.exception("Error handling WebSocket prompt for session {}", session_id)
                 await _safe_ws_send_json(outgoing, {
@@ -1783,6 +1789,7 @@ async def _handle_client_message(
     data: dict[str, Any],
     stream: WebSocketStream | SessionWebSocketSender,
     user_id: int | None = None,
+    client_ip: str | None = None,
 ) -> None:
     """Handle a message from the WebSocket client."""
     msg_type = data.get("type")
@@ -1915,6 +1922,7 @@ async def _handle_client_message(
                 prompt=prompt,
                 user_id=int(user_id) if user_id is not None else 0,
                 require_access_check=False,
+                client_ip=client_ip,
                 attempt_id=data.get("attempt_id"),
                 command_id=data.get("command_id"),
             )
@@ -3201,6 +3209,10 @@ async def acp_session_new(
     )
 
 
+def _prompt_client_ip(request: Request) -> str | None:
+    return resolve_client_ip(request)
+
+
 @router.post(
     "/sessions/prompt",
     response_model=ACPSessionPromptResponse,
@@ -3209,6 +3221,7 @@ async def acp_session_new(
 async def acp_session_prompt(
     payload: ACPSessionPromptRequest,
     user: User = Depends(get_request_user),
+    client_ip: Annotated[str | None, Depends(_prompt_client_ip)] = None,
 ) -> ACPSessionPromptResponse:
     await _enforce_acp_prompt_guards(session_id=payload.session_id, user_id=int(user.id))
     resolved_attempt_id = payload.attempt_id or f"att_{uuid.uuid4().hex[:16]}"
@@ -3221,6 +3234,7 @@ async def acp_session_prompt(
             user_id=int(user.id),
             attempt_id=resolved_attempt_id,
             command_id=payload.command_id,
+            client_ip=client_ip,
         )
     except ACPGovernanceDeniedError as exc:
         logger.warning("ACP session/prompt blocked by governance for user {}: {}", user.id, exc)

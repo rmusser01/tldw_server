@@ -544,6 +544,25 @@ Tools are classified into permission tiers based on their risk level:
 | `batch` | Approve multiple at once | `fs.write`, `git.commit`, `git.add` |
 | `individual` | Review each one | `fs.delete`, `exec.run`, `git.push` |
 
+### Stored decisions and policy refresh
+
+Both native and sandbox ACP runners check the current owner's remembered
+decisions for each permission request. Global decisions take precedence over
+session decisions. Newer matches win within each scope. Expired and revoked
+entries no longer apply. A remembered denial blocks the request. A remembered
+approval can replace ordinary heuristic review only when the tool is allowed
+and no explicit approval policy requires review.
+
+Low-risk calls reuse a resolved policy for at most five seconds per worker,
+measured from the start of resolution. A changed or missing session fingerprint,
+a refresh error, or a higher-risk call triggers revalidation. If resolution
+fails the request is refused. No restart is needed after editing a policy.
+
+Scopes use inclusive UTC dates, session labels (including agent type and workspace),
+the prompt connection's server-resolved IP address, and typed delegation ancestry.
+Network restrictions are evaluated per prompt, even when policy content is cached.
+If a grant's context is missing or malformed, the grant cannot authorize a call.
+
 ### Tier Determination Heuristics
 
 The server automatically determines the permission tier based on the tool name using pattern matching:
