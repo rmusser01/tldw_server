@@ -101,6 +101,7 @@ ExecStart=/usr/bin/python -m uvicorn tldw_Server_API.app.main:app \
     --workers 4 \
     --timeout-graceful-shutdown 30 \
     --log-level info
+ExecReload=/bin/kill -HUP $MAINPID
 TimeoutStopSec=120
 Restart=always
 RestartSec=10
@@ -346,18 +347,11 @@ ANALYZE;
 ### 2. Python Optimization
 
 ```bash
-# Use production WSGI server
-pip install gunicorn
-
-# Run with optimized settings
-gunicorn tldw_Server_API.app.main:app \
-  --workers 4 \
-  --worker-class uvicorn.workers.UvicornWorker \
-  --bind 0.0.0.0:8000 \
-  --timeout 120 \
-  --keep-alive 5 \
-  --max-requests 1000 \
-  --max-requests-jitter 50
+# Run with several workers
+uvicorn tldw_Server_API.app.main:app \
+  --host 0.0.0.0 --port 8000 --workers 4 \
+  --timeout-keep-alive 5 \
+  --timeout-graceful-shutdown 30
 ```
 
 ### 3. Resource Limits

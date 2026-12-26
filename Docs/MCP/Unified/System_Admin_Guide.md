@@ -79,6 +79,7 @@ EnvironmentFile=/etc/tldw/config/mcp.env
 ExecStart=/opt/tldw_server/venv/bin/uvicorn tldw_Server_API.app.main:app \
     --host 0.0.0.0 --port 8000 --workers 4 \
     --timeout-graceful-shutdown 30
+ExecReload=/bin/kill -HUP $MAINPID
 TimeoutStopSec=120
 Restart=always
 RestartSec=10

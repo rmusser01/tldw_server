@@ -153,12 +153,9 @@ connection_timeout = 5.0
 For production deployments, use multiple workers:
 
 ```bash
-# Using Gunicorn
-gunicorn -w 4 -k uvicorn.workers.UvicornWorker \
-  --bind 0.0.0.0:8000 \
-  --timeout 120 \
-  --graceful-timeout 30 \
-  tldw_Server_API.app.main:app
+uvicorn tldw_Server_API.app.main:app \
+  --host 0.0.0.0 --port 8000 --workers 4 \
+  --timeout-graceful-shutdown 30
 ```
 
 ## Rate Limiting

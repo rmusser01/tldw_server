@@ -239,6 +239,7 @@ EnvironmentFile=/etc/tldw/environment
 ExecStart=/opt/tldw/venv/bin/uvicorn tldw_Server_API.app.main:app \
     --host 127.0.0.1 --port 8000 --workers 4 \
     --timeout-graceful-shutdown 30
+ExecReload=/bin/kill -HUP $MAINPID
 TimeoutStopSec=120
 Restart=always
 RestartSec=10

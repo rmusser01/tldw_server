@@ -16,7 +16,7 @@ from tldw_Server_API.app.core.AuthNZ.database import get_db_pool, reset_db_pool
 from tldw_Server_API.app.core.AuthNZ.session_manager import get_session_manager
 from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
 from tldw_Server_API.app.core.Utils.app_services import app_services
-from tldw_Server_API.app.services import lifespan_shutdown_sequence, lifespan_startup_sequence, shutdown_auth_db_pool
+from tldw_Server_API.app.services import lifespan_shutdown_sequence, lifespan_startup_sequence
 from tldw_Server_API.tests._plugins.app_services_fixtures import close_app_service, fresh_app_services
 
 pytestmark = pytest.mark.unit
@@ -107,7 +107,10 @@ async def test_close_app_service_closes_a_close_only_object(fresh_services) -> N
 async def test_lifespan_publishes_the_container_and_shuts_down_what_it_holds(monkeypatch, fresh_services) -> None:
     pool = SimpleNamespace(close=AsyncMock())
     manager = object()
-    monkeypatch.setattr(shutdown_auth_db_pool, "is_explicit_pytest_runtime", lambda: False)  # pytest keeps it open
+    # pytest keeps the pool open. By name, because another test file imports this module anew.
+    monkeypatch.setattr(
+        "tldw_Server_API.app.services.shutdown_auth_db_pool.is_explicit_pytest_runtime", lambda: False
+    )
 
     async def _fill_slot(**_kwargs):
         app_services().db_pool = pool  # startup fills the slots; shutdown must see them
