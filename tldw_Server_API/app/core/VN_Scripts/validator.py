@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 import re
 from typing import Any
 
+from tldw_Server_API.app.core.VN_Platform.choices import choice_id_errors
 from tldw_Server_API.app.core.VN_Scripts.models import VNScriptDiagnostic, VNScriptValidationResult
 
 _VISUAL_OPS = {"set_background", "show_sprite", "show_cg"}
@@ -206,8 +207,17 @@ def _validate_choices(
                 {"max_choices": max_choices, "actual": len(choices)},
             )
         )
+    id_errors = choice_id_errors(choices)
     for index, choice in enumerate(choices):
         if isinstance(choice, Mapping):
+            if index in id_errors:
+                errors.append(
+                    _diag(
+                        id_errors[index],
+                        "Each option needs a nonblank string ID unique within this choice.",
+                        f"{path}.choices[{index}].id",
+                    )
+                )
             _validate_target(
                 choice.get("target"),
                 f"{path}.choices[{index}].target",

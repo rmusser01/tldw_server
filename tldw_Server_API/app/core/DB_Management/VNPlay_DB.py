@@ -12,6 +12,7 @@ from typing import Any
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.schema_once import ensure_once
+from tldw_Server_API.app.core.VN_Platform.choices import unique_choice
 
 STORY_BRANCH_LABEL_MAX_LENGTH = 160
 _SESSION_ACTION_LEASE_SECONDS = 300
@@ -925,8 +926,8 @@ class VNPlayRepository:
             if row["event_type"] == "session_restored":
                 break
             payload = _decode_event(row)["event_payload"]
-            if isinstance(payload, Mapping) and _choice_id_is_visible(
-                payload.get("choices", payload.get("visible_choices")), choice_id
+            if isinstance(payload, Mapping) and (
+                unique_choice(payload.get("choices", payload.get("visible_choices")), choice_id) is not None
             ):
                 return int(row["id"])
         return None
@@ -1979,7 +1980,7 @@ class VNPlayRepository:
                 generation_point_key=generation_point_key,
             )
             if existing is None:
-                raise exc
+                raise
             for field_name, expected_value in generation_fields.items():
                 if existing.get(field_name) != expected_value:
                     raise ValueError("generation_point_conflict") from exc
@@ -2835,7 +2836,7 @@ class VNPlayRepository:
                 current_scene_state["visible_choices_json"],
                 [],
             )
-            if not _choice_id_is_visible(visible_choices, choice.get("id")):
+            if unique_choice(visible_choices, choice.get("id")) != choice:
                 raise RuntimeError("choice_not_visible")
             bounded_branch_label = _bounded_branch_label(branch_label)
             bounded_branch_path = _bounded_branch_path(branch_path)
@@ -4266,15 +4267,3 @@ def _parse_datetime_utc(value: Any) -> datetime | None:
     if parsed.tzinfo is None:
         return parsed.replace(tzinfo=timezone.utc)
     return parsed.astimezone(timezone.utc)
-
-
-def _choice_id_is_visible(choices: Any, choice_id: Any) -> bool:
-    if choice_id is None:
-        return False
-    if not isinstance(choices, Sequence) or isinstance(choices, (str, bytes)):
-        return False
-    selected_id = str(choice_id)
-    return any(
-        isinstance(choice, Mapping) and str(choice.get("id")) == selected_id
-        for choice in choices
-    )

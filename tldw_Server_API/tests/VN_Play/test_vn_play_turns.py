@@ -392,6 +392,43 @@ async def test_story_choice_creates_branch_and_choice_selected_before_model(
 
 
 @pytest.mark.asyncio
+async def test_story_scene_updates_cannot_replace_presented_choices(
+    chacha_db: CharactersRAGDB,
+) -> None:
+    choices = [{"id": "left", "text": "Turn left"}, {"id": "right", "text": "Turn right"}]
+
+    class StoryAdapter:
+        async def generate_turn(self, context: VNPlayTurnContext) -> TurnResult:
+            return parse_model_turn(
+                {
+                    "narration": "A fork in the path.",
+                    "choices": choices,
+                    "scene_updates": {
+                        "location_key": "fork",
+                        "visible_choices": [{"id": "left"}, {"id": "left"}],
+                    },
+                },
+                mode="story",
+            ).to_turn_result()
+
+    repo = VNPlayRepository.initialized(chacha_db)
+    service = VNPlayService(repo=repo, owner_user_id=42, adapter=StoryAdapter())
+    session = create_story_session_with_visible_choice(service, repo)
+    await service.submit_turn(
+        session.id, choice_id="open", client_scene_version=1, idempotency_key="open"
+    )
+    state = repo.get_scene_state(session.id, owner_user_id=42)
+    assert state is not None
+    assert state["location_key"] == "fork"
+    assert state["visible_choices"] == choices
+    response = await service.submit_turn(
+        session.id, choice_id="right", client_scene_version=2, idempotency_key="right"
+    )
+    selected = next(event for event in response.events if event["event_type"] == "choice_selected")
+    assert selected["event_payload"]["choice"] == choices[1]
+
+
+@pytest.mark.asyncio
 async def test_branch_navigation_service_returns_active_path(
     chacha_db: CharactersRAGDB,
 ) -> None:
@@ -856,7 +893,13 @@ async def test_story_custom_action_remains_non_branching(
 
 
 @pytest.mark.asyncio
-async def test_story_choice_disappearing_after_validation_fails_before_model(
+@pytest.mark.parametrize(
+    "replacement",
+    [[], [{"id": "open"}, {"id": "open"}], [{"id": "open", "text": "Open a different door"}]],
+    ids=["missing", "ambiguous", "reused-id"],
+)
+async def test_story_choice_changed_after_validation_fails_before_model(
+    replacement: list[dict[str, str]],
     chacha_db: CharactersRAGDB,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -875,7 +918,7 @@ async def test_story_choice_disappearing_after_validation_fails_before_model(
                 session_id=session.id,
                 owner_user_id=42,
                 last_event_id=state["last_event_id"],
-                visible_choices=[],
+                visible_choices=replacement,
                 scene_version=state["scene_version"],
             )
         return acquired
