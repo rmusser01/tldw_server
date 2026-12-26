@@ -168,6 +168,16 @@ class SessionManager:
         self._max_turn_content_chars = max(16, int(max_turn_content_chars))
         self._max_turn_metadata_chars = max(32, int(max_turn_metadata_chars))
 
+    @property
+    def max_sessions_per_user(self) -> int:
+        """Upper bound for the matching connection-local session cache."""
+        return self._max_sessions_per_user
+
+    @property
+    def session_ttl_seconds(self) -> int:
+        """Idle lifetime shared with per-socket state."""
+        return self._session_ttl_seconds
+
     def _bound_expiry_heap_locked(self) -> None:
         """Discard stale checkpoints left by cap eviction, ID reuse or clock rollback."""
         if len(self._expiry_heap) > 2 * len(self._sessions):

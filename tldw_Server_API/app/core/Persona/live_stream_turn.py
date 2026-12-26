@@ -686,8 +686,8 @@ def _start_persona_live_turn(st: PersonaLiveStream, *, msg: dict[str, Any], text
                 )
 
     task = asyncio.create_task(run_owned_turn())
-    st.owned_turn_tasks.add(task)
-    task.add_done_callback(st.owned_turn_tasks.discard)
+    st.owned_turn_tasks[task] = session_id
+    task.add_done_callback(st.owned_turn_tasks.pop)
     task.add_done_callback(lambda completed: live_conversation.persona_live_turn_registry.release(
         user_id=st.authenticated_user_id, session_id=session_id, task=completed,
     ))
