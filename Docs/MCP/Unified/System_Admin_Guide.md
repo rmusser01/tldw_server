@@ -81,9 +81,11 @@ ExecStart=/opt/tldw_server/venv/bin/gunicorn \
     --worker-class uvicorn.workers.UvicornWorker \
     --workers 4 \
     --bind 0.0.0.0:8000 \
+    --graceful-timeout 110 \
     --access-logfile /var/log/tldw/mcp/access.log \
     --error-logfile /var/log/tldw/mcp/error.log \
     --log-level info
+TimeoutStopSec=120
 Restart=always
 RestartSec=10
 

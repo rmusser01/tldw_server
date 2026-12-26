@@ -241,10 +241,11 @@ ExecStart=/opt/tldw/venv/bin/gunicorn \
     -k uvicorn.workers.UvicornWorker \
     --bind 127.0.0.1:8000 \
     --timeout 120 \
-    --graceful-timeout 30 \
+    --graceful-timeout 110 \
     --access-logfile /var/log/tldw/access.log \
     --error-logfile /var/log/tldw/error.log \
     tldw_Server_API.app.main:app
+TimeoutStopSec=120
 Restart=always
 RestartSec=10
 
