@@ -188,7 +188,7 @@ def _claims_rebuild_db_session(
     user_id = int(app_settings.get("SINGLE_USER_FIXED_ID", "1"))
     db_path = str(_get_user_media_db_path(user_id))
     client_id = str(app_settings.get("SERVER_CLIENT_ID", "SERVER_API_V1"))
-    with _managed_media_database(
+    with _claims_rebuild_scope(user_id), _managed_media_database(
         client_id=client_id,
         db_path=db_path,
         initialize=False,
@@ -202,6 +202,14 @@ def _get_claims_rebuild_service() -> Any:
     )
 
     return _get_claims_svc()
+
+
+def _claims_rebuild_scope(user_id: int) -> Any:
+    from tldw_Server_API.app.core.Claims_Extraction.claims_rebuild_service import (
+        claims_rebuild_scope,
+    )
+
+    return claims_rebuild_scope(user_id)
 
 
 def _get_user_media_db_path(user_id: int) -> Any:

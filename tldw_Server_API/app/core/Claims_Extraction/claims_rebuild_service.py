@@ -6,6 +6,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Sequence
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from queue import Empty, Queue
@@ -27,8 +28,11 @@ from tldw_Server_API.app.core.config_sections.rag import claims_monitoring_syste
 from tldw_Server_API.app.core.DB_Management.db_path_utils import get_user_media_db_path
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+from tldw_Server_API.app.core.DB_Management.media_db.runtime import defaults as media_db_runtime_defaults
+from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError
 from tldw_Server_API.app.core.Usage.llm_roots import llm_call_root
+from tldw_Server_API.app.core.Usage.quota_checks import as_quota_user_id
 
 _CLAIMS_REBUILD_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     AssertionError,
@@ -56,7 +60,7 @@ _TIMESTAMP_PARSE_EXCEPTIONS: tuple[type[BaseException], ...] = (
 class ClaimsRebuildTask:
     media_id: int
     db_path: str
-    # The user the rebuild's LLM calls are recorded and quota-checked for (ADR-067).
+    # The user the rebuild reads and writes media as, and whose LLM calls are recorded and quota-checked (ADR-067).
     owner_user_id: int | str | None = None
 
 
@@ -76,6 +80,19 @@ def _format_timestamp(ts: float | None) -> str | None:
         return datetime.fromtimestamp(float(ts), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
     except _TIMESTAMP_PARSE_EXCEPTIONS:
         return None
+
+
+def claims_rebuild_scope(owner_user_id: int | str | None) -> AbstractContextManager[Any]:
+    """Let background rebuild work see its owner's media under PostgreSQL row security.
+
+    SQLite gets no scope: each owner has a separate file, and a scope would hide
+    media saved under a worker's client ID and drop its review notifications.
+    """
+    # ponytail: personal media only; add the owner's team and org ids if shared media needs rebuilds.
+    user_id = as_quota_user_id(owner_user_id)
+    if user_id is None or not media_db_runtime_defaults.postgres_content_mode:
+        return nullcontext()
+    return scoped_context(user_id=user_id, is_admin=False)
 
 
 def rebuild_claims_for_media(*, db_path: str, media_id: int) -> dict[str, Any]:
@@ -347,7 +364,7 @@ class ClaimsRebuildService:
         self._persist_health(force=True)
 
     def _process_task(self, task: ClaimsRebuildTask) -> None:
-        with llm_call_root(task.owner_user_id):
+        with claims_rebuild_scope(task.owner_user_id), llm_call_root(task.owner_user_id):
             rebuild_claims_for_media(db_path=task.db_path, media_id=task.media_id)
 
     def get_stats(self) -> dict[str, int]:
