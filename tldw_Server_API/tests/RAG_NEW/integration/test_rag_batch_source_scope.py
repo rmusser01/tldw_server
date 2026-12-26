@@ -11,10 +11,12 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from tldw_Server_API.app.api.v1.API_Deps import ChaCha_Notes_DB_Deps, DB_Deps, Prompts_DB_Deps, billing_deps
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import check_rate_limit, get_auth_principal
 from tldw_Server_API.app.api.v1.endpoints import rag_unified as rag_ep
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.core.DB_Management import notes_purge_cleanup, notes_purge_exports
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.RAG.rag_service import checkpoint as cp_mod
@@ -32,14 +34,10 @@ def library(media_database, tmp_path, monkeypatch):
     """A client for user 1, whose library holds two matching media items and two matching notes."""
     monkeypatch.setenv("TEST_MODE", "1")
     monkeypatch.setattr(cp_mod.CheckpointManager, "DEFAULT_CHECKPOINT_DIR", str(tmp_path / "checkpoints"))
-    monkeypatch.setattr(rag_ep, "_trusted_credential_runtime_scope", lambda *_a, **_k: (1, [], [], False))
-    monkeypatch.setattr(rag_ep, "_notes_deletion_epoch", lambda _owner: 5)
-
-    async def nothing(*_args, **_kwargs):
-        return None
-
-    monkeypatch.setattr(rag_ep, "enforce_rag_query_quota", nothing)
-    monkeypatch.setattr(rag_ep, "_log_rag_queries_for_org", nothing)
+    # The owner's notes have had a permanent deletion; tests change the epoch to add another.
+    monkeypatch.setattr(notes_purge_exports, "require_owner_notes_reads", lambda _owner: True)
+    monkeypatch.setattr(notes_purge_cleanup, "_product_for", lambda _owner: None)
+    monkeypatch.setattr(notes_purge_exports, "epoch", lambda _product: "first")
 
     media_ids = [
         media_database.add_media_with_keywords(
@@ -70,13 +68,16 @@ def library(media_database, tmp_path, monkeypatch):
         }
     )
     # A resumed batch opens its owner's stores itself.
-    monkeypatch.setattr(rag_ep._DB_Deps, "managed_media_db_for_owner", lambda _owner: nullcontext(media_database))
+    monkeypatch.setattr(DB_Deps, "managed_media_db_for_owner", lambda _owner: nullcontext(media_database))
 
     async def owner_notes(_owner):
         return notes
 
-    monkeypatch.setattr(rag_ep._ChaCha_Notes_DB_Deps, "get_chacha_db_for_owner", owner_notes)
-    monkeypatch.setattr(rag_ep._Prompts_DB_Deps, "get_prompts_db_for_user", nothing)
+    async def owner_prompts(*_args):
+        return None
+
+    monkeypatch.setattr(ChaCha_Notes_DB_Deps, "get_chacha_db_for_owner", owner_notes)
+    monkeypatch.setattr(Prompts_DB_Deps, "get_prompts_db_for_user", owner_prompts)
 
     with TestClient(app) as client:
         yield SimpleNamespace(client=client, media=media_ids, collections=collections, media_db=media_database)
@@ -199,7 +200,7 @@ def test_another_users_collection_is_refused_before_any_query_runs(library, monk
         return check
 
     monkeypatch.setattr(up, "unified_batch_pipeline", record)
-    monkeypatch.setattr(rag_ep._billing_deps, "require_within_limit", admit)
+    monkeypatch.setattr(billing_deps, "require_within_limit", admit)
     collection_id = _collection(library, (library.media[0], "completed"), user_id=2)
 
     response = _post(library, collection_id=collection_id)
@@ -224,5 +225,5 @@ def test_a_resumed_batch_of_named_notes_stops_after_a_permanent_deletion(library
     checkpoint_id = response.json()["checkpoint_id"]
     assert _found(_resume(library, checkpoint_id)) == [{NOTE_NAMED}] * 2
 
-    monkeypatch.setattr(rag_ep, "_notes_deletion_epoch", lambda _owner: 6)
+    monkeypatch.setattr(notes_purge_exports, "epoch", lambda _product: "second")
     assert _resume(library, checkpoint_id).status_code == 409
