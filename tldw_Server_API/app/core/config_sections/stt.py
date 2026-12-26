@@ -77,6 +77,9 @@ def load_external_stt_config(
     verify = setting("verify_ssl", "true").lower()
     if verify not in _TRUE_VALUES and verify not in _FALSE_VALUES:
         raise ValueError("Invalid external STT verify_ssl")
+    response_format = setting("response_format", "json")
+    if response_format not in {"json", "text", "srt", "verbose_json", "vtt"}:
+        raise ValueError("Invalid external STT response_format")
 
     return ExternalProviderConfig(
         base_url=base_url,
@@ -85,7 +88,7 @@ def load_external_stt_config(
         timeout=timeout,
         max_retries=max_retries,
         verify_ssl=verify in _TRUE_VALUES,
-        response_format=setting("response_format", "json"),
+        response_format=response_format,
         temperature=temperature,
         language=setting("language") or None,
         prompt=setting("prompt") or None,
