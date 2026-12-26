@@ -173,6 +173,16 @@ def test_enforce_quota_all_sessions_does_not_evict_valid_or_rmdir_unlocked_hashe
     orphan_stem = "snapshot_id_" + "d" * 32
     (hashed_dir / f"{orphan_stem}.tar.gz").write_bytes(b"orphan-bytes")
 
+    # Also place a valid snapshot pair whose session_id cannot be mapped to this hashed dir
+    # so raw_session_id stays None; unlocked maintenance must evict ONLY the orphan, never the valid pair.
+    valid_id = "snap-valid-unlocked"
+    valid_stem = snapshots.SnapshotManager._safe_storage_component(valid_id, label="snapshot_id")
+    (hashed_dir / f"{valid_stem}.tar.gz").write_bytes(b"valid-bytes")
+    (hashed_dir / f"{valid_stem}.meta.json").write_text(
+        json.dumps({"snapshot_id": valid_id, "session_id": "other-session", "created_at": "2026-01-01T00:00:00Z"}),
+        encoding="utf-8",
+    )
+
     locked_ids: list[str] = []
 
     @contextlib.contextmanager
@@ -183,7 +193,9 @@ def test_enforce_quota_all_sessions_does_not_evict_valid_or_rmdir_unlocked_hashe
     summary = mgr.enforce_quota_all_sessions(max_snapshots=0, max_size_mb=0, lock_session=lock_session)
     assert summary["deleted_snapshots"] == 1
     assert not (hashed_dir / f"{orphan_stem}.tar.gz").exists()
-    # Directory MUST remain in place (never rmdir'd without holding the session lock).
+    # Valid pair and directory MUST remain intact without holding the session lock.
+    assert (hashed_dir / f"{valid_stem}.tar.gz").exists()
+    assert (hashed_dir / f"{valid_stem}.meta.json").exists()
     assert hashed_dir.exists()
     assert locked_ids == []
 
@@ -206,8 +218,21 @@ def test_collect_limited_artifacts_rejects_non_dir_workspace_and_does_not_follow
         max_total_bytes=4096,
     )
     assert res_file.artifacts == {}
-    assert res_file.counters["artifact_skip_nonregular"] == 1
+    assert res_file.counters["artifact_skip_invalid"] == 1
     assert res_file.counters["artifact_files_skipped"] == 1
+
+    if hasattr(os, "mkfifo"):
+        fifo_path = tmp_path / "root.fifo"
+        os.mkfifo(fifo_path)
+        res_fifo = limits.collect_limited_artifacts(
+            fifo_path,
+            capture_patterns=["*.txt"],
+            max_file_bytes=1024,
+            max_total_bytes=4096,
+        )
+        assert res_fifo.artifacts == {}
+        assert res_fifo.counters["artifact_skip_nonregular"] == 1
+        assert res_fifo.counters["artifact_files_skipped"] == 1
 
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -242,6 +267,15 @@ async def test_sandbox_store_health_guards_missing_store_and_coalesces_concurren
     info, _timings = await sandbox_ep._sandbox_store_health()
     assert info == {"mode": "unknown", "healthy": False, "code": "internal_error"}
 
+    monkeypatch.setattr(default_service, "sandbox_service", SimpleNamespace(_orch=SimpleNamespace(_store=None)))
+    info_none, _ = await sandbox_ep._sandbox_store_health()
+    assert info_none == {"mode": "unknown", "healthy": False, "code": "internal_error"}
+
+    # Non-finite TTL must be rejected cleanly.
+    monkeypatch.setenv("SANDBOX_PUBLIC_HEALTH_CACHE_TTL_SEC", "inf")
+    assert sandbox_ep._public_health_cache_ttl_sec() == 0.0
+    monkeypatch.delenv("SANDBOX_PUBLIC_HEALTH_CACHE_TTL_SEC", raising=False)
+
     entered = threading.Event()
     release = threading.Event()
     probe_calls = 0
@@ -252,20 +286,47 @@ async def test_sandbox_store_health_guards_missing_store_and_coalesces_concurren
         entered.set()
         release.wait(timeout=5.0)
 
+    store_stub = SimpleNamespace(mode="cluster", check_health=slow_probe)
     monkeypatch.setattr(
         default_service,
         "sandbox_service",
-        SimpleNamespace(_orch=SimpleNamespace(_store=SimpleNamespace(mode="cluster", check_health=slow_probe))),
+        SimpleNamespace(_orch=SimpleNamespace(_store=store_stub)),
     )
     t1 = asyncio.create_task(sandbox_ep._sandbox_store_health(use_public_cache=True))
     await asyncio.to_thread(entered.wait, 2.0)
     t2 = asyncio.create_task(sandbox_ep._sandbox_store_health(use_public_cache=True))
     t3 = asyncio.create_task(sandbox_ep._sandbox_store_health(use_public_cache=True))
     await asyncio.sleep(0.02)
+    # Cancelling the initiator (t1) must NOT abort coalesced waiters (t2, t3).
+    t1.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await t1
     release.set()
-    results = await asyncio.gather(t1, t2, t3)
+    results = await asyncio.gather(t2, t3)
     assert all(item[0]["healthy"] is True for item in results)
     assert probe_calls == 1
+
+    # Public TTL cache serves subsequent calls within TTL without re-probing, then refreshes after expiry.
+    monkeypatch.setattr(sandbox_ep, "_SANDBOX_HEALTH_PUBLIC_CACHE", None)
+    monkeypatch.setenv("SANDBOX_PUBLIC_HEALTH_CACHE_TTL_SEC", "0.05")
+    fast_calls = 0
+
+    def fast_probe() -> None:
+        nonlocal fast_calls
+        fast_calls += 1
+
+    monkeypatch.setattr(
+        default_service,
+        "sandbox_service",
+        SimpleNamespace(_orch=SimpleNamespace(_store=SimpleNamespace(mode="cluster", check_health=fast_probe))),
+    )
+    first_info, _ = await sandbox_ep._sandbox_store_health(use_public_cache=True)
+    second_info, _ = await sandbox_ep._sandbox_store_health(use_public_cache=True)
+    assert first_info["healthy"] is True and second_info["healthy"] is True
+    assert fast_calls == 1
+    await asyncio.sleep(0.06)
+    await sandbox_ep._sandbox_store_health(use_public_cache=True)
+    assert fast_calls == 2
 
 
 def test_sqlite_store_reinit_does_not_drop_existing_workspace_idempotency_index(
@@ -287,6 +348,24 @@ def test_sqlite_store_reinit_does_not_drop_existing_workspace_idempotency_index(
     monkeypatch.setattr(sqlite3, "connect", tracing_connect)
     store.SQLiteStore(str(db_path))
     assert not any("DROP INDEX" in sql.upper() for sql in ddl_statements)
+
+    # Legacy index missing user_id MUST be dropped and upgraded.
+    monkeypatch.undo()
+    with sqlite3.connect(str(db_path)) as con:
+        con.execute("DROP INDEX idx_workspace_volumes_idempotency")
+        con.execute(
+            "CREATE UNIQUE INDEX idx_workspace_volumes_idempotency ON workspace_volumes(workspace_id, idempotency_key)"
+        )
+    upgrade_ddl: list[str] = []
+
+    def tracing_upgrade(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        con = real_connect(*args, **kwargs)
+        con.set_trace_callback(upgrade_ddl.append)
+        return con
+
+    monkeypatch.setattr(sqlite3, "connect", tracing_upgrade)
+    store.SQLiteStore(str(db_path))
+    assert any("DROP INDEX IF EXISTS IDX_WORKSPACE_VOLUMES_IDEMPOTENCY" in sql.upper() for sql in upgrade_ddl)
 
 
 def test_postgres_store_init_uses_advisory_lock_and_conditional_index_ddl(
@@ -344,3 +423,29 @@ def test_postgres_store_init_uses_advisory_lock_and_conditional_index_ddl(
         for sql in executed
         if "information_schema.columns" in sql
     )
+
+    # Legacy Postgres index missing WHERE clause MUST be dropped and recreated.
+    legacy_executed: list[str] = []
+
+    class _LegacyCursor(_FakeCursor):
+        def execute(self, sql: str, _params: Any = None) -> None:
+            self._last_sql = sql
+            legacy_executed.append(sql)
+
+        def fetchone(self) -> dict[str, Any] | None:
+            if "FROM pg_indexes" in self._last_sql:
+                return {
+                    "indexdef": (
+                        "CREATE UNIQUE INDEX idx_workspace_volumes_idempotency "
+                        "ON public.workspace_volumes USING btree (workspace_id, idempotency_key)"
+                    )
+                }
+            return None
+
+    class _LegacyConn(_FakeConn):
+        def cursor(self) -> _FakeCursor:
+            return _LegacyCursor()
+
+    monkeypatch.setattr(pg, "_conn", lambda: _LegacyConn())
+    pg._init_db()
+    assert any("DROP INDEX IF EXISTS idx_workspace_volumes_idempotency" in sql for sql in legacy_executed)

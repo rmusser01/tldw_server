@@ -25,8 +25,11 @@ class _FakePostgresCursor:
         if "information_schema.columns" in query and params:
             self._last_lookup = params
             return
-        failing_alter = f"ALTER TABLE {self.failing_table} ADD COLUMN {self.failing_column}"
-        if failing_alter in query:
+        failing_alters = (
+            f"ALTER TABLE {self.failing_table} ADD COLUMN {self.failing_column}",
+            f"ALTER TABLE {self.failing_table} ADD COLUMN IF NOT EXISTS {self.failing_column}",
+        )
+        if any(marker in query for marker in failing_alters):
             raise OSError("simulated migration failure")
 
     def fetchone(self):

@@ -1494,9 +1494,10 @@ class SQLiteStore(SandboxStore):
             idx_row = con.execute(
                 "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_workspace_volumes_idempotency'"
             ).fetchone()
-            idx_sql = str(idx_row[0] or "").lower() if idx_row else ""
+            idx_sql = " ".join(str(idx_row[0] or "").lower().split()) if idx_row else ""
             if (
                 "unique" not in idx_sql
+                or "workspace_id" not in idx_sql
                 or "user_id" not in idx_sql
                 or "where" not in idx_sql
                 or "idempotency_key is not null" not in idx_sql
@@ -2919,7 +2920,7 @@ class PostgresStore(SandboxStore):
             finally:
                 try:
                     cur.execute("SELECT pg_advisory_unlock(hashtextextended('tldw_sandbox_store_schema_init_v1', 0))")
-                except _SANDBOX_STORE_NONCRITICAL_EXCEPTIONS:
+                except Exception:  # noqa: BLE001 - best-effort advisory unlock; closing the connection releases session locks
                     logger.debug("Ignoring advisory unlock failure after PostgresStore._init_db")
 
     def _init_db_locked(self, cur) -> None:
@@ -3076,9 +3077,12 @@ class PostgresStore(SandboxStore):
             idx_row = cur.fetchone()
             idx_def = ""
             if idx_row:
-                idx_def = str(idx_row["indexdef"] if isinstance(idx_row, dict) else idx_row[0] or "").lower()
+                idx_def = " ".join(
+                    str(idx_row["indexdef"] if isinstance(idx_row, dict) else idx_row[0] or "").lower().split()
+                )
             if (
                 "unique" not in idx_def
+                or "workspace_id" not in idx_def
                 or "user_id" not in idx_def
                 or "where" not in idx_def
                 or "idempotency_key is not null" not in idx_def

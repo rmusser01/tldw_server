@@ -540,16 +540,16 @@ class SnapshotManager:
             Snapshot metadata dictionary or None if not found.
         """
         for directory in self._snapshot_dirs(session_id):
+            stem = self._snapshot_stem(directory, snapshot_id)
+            archive = self._storage_file(directory, f"{stem}.tar.gz")
+            sidecar = self._storage_file(directory, f"{stem}.meta.json")
             try:
-                stem = self._snapshot_stem(directory, snapshot_id)
-                archive = self._storage_file(directory, f"{stem}.tar.gz")
-                sidecar = self._storage_file(directory, f"{stem}.meta.json")
                 if archive.is_file():
                     metadata = self._read_metadata(sidecar)
                     if metadata.get("snapshot_id") == snapshot_id and metadata.get("session_id", session_id) == session_id:
                         metadata["size_bytes"] = archive.stat().st_size
                         return metadata
-            except _SNAPSHOTS_NONCRITICAL_EXCEPTIONS as exc:
+            except OSError as exc:
                 logger.debug("Unavailable snapshot info for {} in {}: {}", snapshot_id, directory, exc)
                 continue
         return None

@@ -174,7 +174,8 @@ def collect_limited_artifacts(
             _increment_artifact_skip(counters, "artifact_skip_symlink")
             return ArtifactLimitResult(artifacts={}, counters=counters)
         if not stat.S_ISDIR(original.st_mode):
-            _increment_artifact_skip(counters, "artifact_skip_nonregular")
+            reason = "artifact_skip_invalid" if stat.S_ISREG(original.st_mode) else "artifact_skip_nonregular"
+            _increment_artifact_skip(counters, reason)
             return ArtifactLimitResult(artifacts={}, counters=counters)
         workspace_root = workspace_path.resolve(strict=True)
         visited_root = False

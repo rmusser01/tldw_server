@@ -25,6 +25,7 @@ Batch remediation of 11 live Important findings from retroactive Carbon code rev
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Remediated all 11 live Important findings across Sandbox PRs #4764, #4761, #4754, #4750, #4749. Verified 44/44 targeted Sandbox tests, direct ruff, ruff/mypy ratchets, suppression guard, and Bandit 0.
+Addressed all pre-push review findings: preserved ValueError propagation in SnapshotManager.get_snapshot_info(), updated test_store_postgres_migrations.py for ADD COLUMN IF NOT EXISTS, switched single-flight health probe to dedicated asyncio.Task + single-slot identity-checked public cache with finite TTL guard, caught Exception in Postgres advisory unlock finally, normalized whitespace/workspace_id in index checks, distinguished regular-file vs special-node roots in limits.py, and added tests for valid-pair unlocked preservation, initiator cancellation, TTL cache, and legacy index upgrades. Verified 68/68 pytest, ruff/mypy/guard/Bandit 0.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
