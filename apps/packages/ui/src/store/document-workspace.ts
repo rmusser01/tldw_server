@@ -104,6 +104,7 @@ export const useDocumentWorkspaceStore = create<DocumentWorkspaceStore>(
     annotations: [],
     pendingAnnotations: [],
     annotationSyncStatus: "synced",
+    annotationSyncNotice: null,
     annotationsHealth: "unknown",
     progressHealth: "unknown",
 
@@ -573,12 +574,34 @@ export const useDocumentWorkspaceStore = create<DocumentWorkspaceStore>(
             if (!annotations.some(current => current.id === annotation.id)) annotations.push(annotation)
           }
         }
-        return { annotations: [...new Map(annotations.map(annotation => [annotation.id, annotation])).values()], pendingAnnotations, annotationSyncStatus: pendingAnnotations.length ? "pending" : "synced" }
+        return {
+          annotations: [...new Map(annotations.map(annotation => [annotation.id, annotation])).values()],
+          pendingAnnotations,
+          annotationSyncStatus: pendingAnnotations.length ? "pending" : "synced",
+          annotationSyncNotice: null
+        }
+      })
+    },
+
+    dropPendingAnnotations: (submitted: Annotation[], notice: string | null = null) => {
+      set((state) => {
+        const dropSet = new Set(submitted)
+        const pendingAnnotations = state.pendingAnnotations.filter(
+          (annotation) => !dropSet.has(annotation)
+        )
+        return {
+          pendingAnnotations,
+          annotationSyncStatus: pendingAnnotations.length ? "pending" : notice ? "error" : "synced",
+          annotationSyncNotice: notice
+        }
       })
     },
 
     setAnnotationSyncStatus: (status: AnnotationSyncStatus) => {
-      set((state) => ({ annotationSyncStatus: status === "synced" && state.pendingAnnotations.length ? "pending" : status }))
+      set((state) => ({
+        annotationSyncStatus: status === "synced" && state.pendingAnnotations.length ? "pending" : status,
+        ...(status !== "error" ? { annotationSyncNotice: null } : {})
+      }))
     },
     setAnnotationsHealth: (status: WorkspaceHealthStatus) => {
       set({ annotationsHealth: status })
@@ -630,6 +653,7 @@ export const useDocumentWorkspaceStore = create<DocumentWorkspaceStore>(
         annotations: [],
         pendingAnnotations: [],
         annotationSyncStatus: "synced",
+        annotationSyncNotice: null,
         annotationsHealth: "unknown",
         progressHealth: "unknown"
       })

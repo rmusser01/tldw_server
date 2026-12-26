@@ -1,7 +1,7 @@
 ---
 id: TASK-15585
 title: Repair and label Document Workspace text-selection actions
-status: In Progress
+status: Done
 labels:
 - document-workspace
 - annotations
@@ -26,7 +26,7 @@ Investigate failures in the selected-text popover, dialogs, and related highligh
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Reproduce the failing action paths and verify the available text-selection actions on synthetic PDF and EPUB fixtures, including nested Highlight and Ask AI menus and the Translate dialog.
+- [x] #1 Reproduce the failing action paths and verify the available text-selection actions on synthetic PDF and EPUB fixtures, including nested Highlight and Ask AI menus and the Translate dialog.
 - [x] #2 Preserve the selected passage through menus and dialogs. Ask AI opens the active document conversation and puts the chosen prompt in the composer for review.
 - [x] #3 Give icon-only controls concise labels on mouse hover and keyboard focus. Keep essential actions visibly labeled on touch and verify keyboard dismissal and focus behavior.
 <!-- AC:END -->
@@ -41,6 +41,7 @@ Verified 474 focused WebUI tests, including real Ant Design keyboard menu behavi
 The backend gate for [Dev PR #3534](https://github.com/rmusser01/tldw_server/pull/3534) reproduced OpenAPI drift. The optional expected-account header on Translate and Listen accounts for the entire schema change. Regenerated the shared OpenAPI contract under [ADR-069](../../Docs/ADR/069-frontend-api-contract-package.md). The drift gate and all 16 Translate and account-check tests passed locally.
 All eight required GitHub checks passed on the first snapshot repair. When [the commercial model refresh](https://github.com/rmusser01/tldw_server/pull/3535) updated the Dev snapshot, regenerated it from the combined backend. Verified the two account headers are the entire schema difference from current Dev, and 359 focused shared UI and 16 backend tests passed.
 Rebased after the Dev sign-in session changes and regenerated the combined OpenAPI fingerprint. The drift check, shared UI typecheck, 181 Document Workspace tests, eight focused Translate, Listen, and account-check tests, and Bandit on the changed endpoints passed locally. The next queue run passed both end-to-end gates and coverage on the updated 45-minute Dev job.
+Reconciled status to Done: merged to dev via PR #3534 (42e8a3fcf9b); live browser verification of PDF text-selection popover and Highlight/Ask AI actions completed during PR #4409 (TASK-16068) live UAT.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -51,7 +52,7 @@ Repaired and labeled PDF and EPUB selection actions. Ask AI appends to the activ
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
+- [x] #1 Acceptance criteria completed
 - [x] #2 Tests or verification recorded
 - [x] #3 Documentation updated when relevant
 - [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
