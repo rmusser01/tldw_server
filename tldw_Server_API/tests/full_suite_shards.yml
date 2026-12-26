@@ -716,6 +716,7 @@ shards:
       - tldw_Server_API/tests/RAG_NEW/integration/test_research_planner_outcomes.py
   rag-new-integration-batch:
     paths:
+      - tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_activity.py
       - tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_checkpoint_api.py
       - tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_resume_api.py
   rag-new-integration-research:

@@ -19,7 +19,7 @@ from ....core.RAG.rag_service.advanced_cache import RAGCache
 
 # Avoid importing optional quick_wins at module import time to prevent test collection failures
 # get_cost_tracker will be imported lazily inside the cost summary endpoint
-from ....core.RAG.rag_service.batch_processing import BatchProcessor
+from ....core.RAG.rag_service.batch_activity import get_batch_activity as get_batch_processor
 from ....core.RAG.rag_service.metrics_collector import get_metrics_collector
 from ....core.RAG.rag_service.resilience import get_coordinator
 
@@ -28,7 +28,6 @@ router = APIRouter(prefix="/api/v1/rag", tags=["rag-health"])
 
 # Global instances
 _rag_cache: Optional[RAGCache] = None
-_batch_processor: Optional[BatchProcessor] = None
 
 
 def get_rag_cache() -> RAGCache:
@@ -37,14 +36,6 @@ def get_rag_cache() -> RAGCache:
     if _rag_cache is None:
         _rag_cache = RAGCache(enable_multi_level=True)
     return _rag_cache
-
-
-def get_batch_processor() -> BatchProcessor:
-    """Get or create batch processor instance."""
-    global _batch_processor
-    if _batch_processor is None:
-        _batch_processor = BatchProcessor()
-    return _batch_processor
 
 
 @router.get("/health", summary="RAG service health check")
@@ -121,7 +112,9 @@ async def health_check() -> dict[str, Any]:
 
             health_status["components"]["batch_processor"] = {
                 "status": "healthy" if batch_healthy else "degraded",
-                "active_jobs": len(batch.active_jobs),
+                "scope": "process",
+                "worker_id": batch_stats.get("worker_id"),
+                "active_jobs": batch_stats.get("active_jobs", 0),
                 "success_rate": batch_stats.get("job_success_rate", 0)
             }
         except Exception:  # noqa: BLE001 - health checks should not fail on unexpected errors
@@ -395,29 +388,7 @@ async def get_cost_summary() -> dict[str, Any]:
 async def get_batch_jobs() -> dict[str, Any]:
     """Get status of all batch processing jobs."""
     try:
-        processor = get_batch_processor()
-
-        jobs = []
-        for job_id, job in processor.jobs.items():
-            jobs.append({
-                "id": job_id,
-                "status": job.status.value,
-                "progress": job.progress,
-                "total_queries": job.total_queries,
-                "completed_queries": job.completed_queries,
-                "success_rate": job.success_rate,
-                "created_at": job.created_at
-            })
-
-        # Sort by creation time (most recent first)
-        jobs.sort(key=lambda x: x["created_at"], reverse=True)
-
-        return {
-            "active_jobs": list(processor.active_jobs),
-            "total_jobs": len(jobs),
-            "jobs": jobs[:20]  # Last 20 jobs
-        }
-
+        return get_batch_processor().snapshot()
     except Exception as e:  # noqa: BLE001 - surface as HTTP 500 with context
         logger.error("Failed to get batch jobs")
         raise HTTPException(
