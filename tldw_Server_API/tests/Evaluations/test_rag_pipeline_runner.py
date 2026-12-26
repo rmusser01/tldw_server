@@ -108,3 +108,28 @@ async def test_rag_pipeline_runner_basic(monkeypatch, tmp_path):
     assert "leaderboard" in results
     assert len(results["leaderboard"]) >= 2  # two retriever alphas * two rerankers
     assert results["best_config"] is not None
+
+
+def test_rag_pipeline_options_preserve_scope_and_sweep_defaults():
+    """Retried samples use the same scoped options as the original grid entry."""
+    config = {
+        "retriever": {"hybrid_alpha": 0, "top_k": 8, "fts_level": "chunk"},
+        "rag": {"model": ["first", "second"], "max_tokens": [128]},
+    }
+    advanced = {"enable_cache": False, "user_id": "other", "top_k": 999}
+    options = EvaluationRunner._rag_pipeline_options(config, {"advanced": advanced}, "owner")
+
+    assert options["user_id"] == "owner"
+    assert options["hybrid_alpha"] == 0
+    assert options["top_k"] == options["rerank_top_k"] == 8
+    assert options["fts_level"] == "chunk"
+    assert options["generation_model"] == "first"
+    assert options["max_generation_tokens"] == 128
+    assert options["enable_cache"] is False
+
+    defaults = EvaluationRunner._rag_pipeline_options({}, {}, "next")
+    assert defaults["user_id"] == "next"
+    assert defaults["top_k"] == 10
+    assert defaults["max_generation_tokens"] == 500
+    assert "fts_level" not in defaults
+    assert "enable_cache" not in defaults

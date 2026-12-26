@@ -75,6 +75,7 @@ def test_notifications_abtest_worker_specs_use_expected_names() -> None:
     assert [spec.name for spec in startup_workers.provide_notifications_abtest_worker_specs()] == [
         "monitoring_digest_task",
         "jobs_notifications_bridge_task",
+        "evaluation_run_recovery_task",
         "evals_abtest_jobs_task",
     ]
 

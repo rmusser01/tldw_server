@@ -521,39 +521,26 @@ class UnifiedEvaluationService:
                 target_model=target_model,
             )
 
-            # Create run record after mandatory audit persistence succeeds
+            from .run_recovery import dispatch_run, execution_request
+
+            # Commit the dispatch and run after mandatory audit, before any provider or webhook I/O.
             run_id = self.db.create_run(
                 eval_id=eval_id,
                 target_model=target_model,
                 config=config or {},
                 webhook_url=webhook_url,
                 run_id=run_id,
+                dispatch=(created_by, execution_request(dataset_override, webhook_user_id, provider_credentials, config)),
             )
+            task = asyncio.create_task(dispatch_run(self, run_id, provider_credentials, config or {}))
+            if task is not None:
+                self.runner.running_tasks[run_id] = task
 
-            await self.notify_run_started(run_id, eval_id, evaluation, target_model, webhook_url, webhook_user_id, created_by)
+                def unregister(done: asyncio.Task[Any]) -> None:
+                    if self.runner.running_tasks.get(run_id) is done:
+                        self.runner.running_tasks.pop(run_id, None)
 
-            # Prepare evaluation config
-            eval_config = {
-                "eval_type": evaluation["eval_type"],
-                "eval_spec": evaluation["eval_spec"],
-                "dataset_id": evaluation.get("dataset_id"),
-                "dataset_override": dataset_override,
-                "config": config or {},
-                "webhook_url": webhook_url,
-                "created_by": created_by,
-                "provider_credentials": provider_credentials,
-            }
-
-            # Start async evaluation only after the mandatory audit and row persistence succeed
-            asyncio.create_task(
-                self._run_evaluation_async(
-                    run_id=run_id,
-                    eval_id=eval_id,
-                    eval_config=eval_config,
-                    created_by=created_by,
-                    webhook_user_id=webhook_user_id,
-                )
-            )
+                task.add_done_callback(unregister)
 
             # Return run info
             run = self.db.get_run(run_id)
@@ -562,6 +549,12 @@ class UnifiedEvaluationService:
         except _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Failed to create run: {e}")
             raise
+
+    async def recover_pending_runs(self) -> int:
+        """Recover durable dispatches awaiting a live worker."""
+        from .run_recovery import recover_pending_runs
+
+        return await recover_pending_runs(self)
 
     async def _run_evaluation_async(
         self,
@@ -604,6 +597,9 @@ class UnifiedEvaluationService:
                 )
 
         except asyncio.CancelledError:
+            if "_dispatch" in eval_config:
+                # Explicit cancellation persists independently. Shutdown relinquishes work.
+                raise
             # Cancellation path: persist cancelled status and notify listeners
             run = self.db.get_run(run_id, created_by=created_by)
             current_status = normalize_run_status(run.get("status") if run else None)
@@ -651,8 +647,9 @@ class UnifiedEvaluationService:
                     data={"error": error_message}
                 )
         finally:
-            # Ensure the task registry is cleaned up
-            self.runner.running_tasks.pop(run_id, None)
+            # An expired worker must not evict its successor.
+            if self.runner.running_tasks.get(run_id) is current_task:
+                self.runner.running_tasks.pop(run_id, None)
 
     async def get_run(self, run_id: str, *, created_by: Optional[str] = None) -> Optional[dict[str, Any]]:
         """Get run by ID"""
