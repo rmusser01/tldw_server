@@ -4,6 +4,8 @@ import asyncio
 import csv
 import json
 import os
+import stat
+import tempfile
 from collections.abc import Iterator
 from itertools import islice
 from pathlib import Path
@@ -69,17 +71,42 @@ def reading_import_queue() -> str:
     return queue or "default"
 
 
+_READ_CHUNK_BYTES = 64 * 1024
+
+
+def _atomic_write_bytes(target: Path, raw_bytes: bytes | bytearray) -> None:
+    """Write staged bytes atomically via a same-directory temp file so failures never orphan partial files."""
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=target.parent,
+            prefix=".tmp_reading_import_",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(raw_bytes)
+            handle.flush()
+        os.replace(tmp_path, target)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                logger.debug("reading_import: failed to unlink temp staged file")
+
+
 def stage_reading_import_file(
     *,
     user_id: int | str,
     filename: str | None,
-    raw_bytes: bytes,
+    raw_bytes: bytes | bytearray,
     job_uuid: UUID | None = None,
 ) -> Path:
     imports_dir = DatabasePaths.get_user_reading_imports_dir(user_id)
     if job_uuid is not None:
         target = imports_dir / f"reading_job_{job_uuid.hex}"
-        target.write_bytes(raw_bytes)
+        _atomic_write_bytes(target, raw_bytes)
         return target
     imports_dir_resolved = imports_dir.resolve()
     try:
@@ -108,7 +135,7 @@ def stage_reading_import_file(
     except ValueError:
         safe_name = "reading_import"
         target = (imports_dir / f"reading_import_{token}_{safe_name}").resolve()
-    target.write_bytes(raw_bytes)
+    _atomic_write_bytes(target, raw_bytes)
     return target
 
 
@@ -135,9 +162,11 @@ def resolve_reading_import_file(user_id: int | str, file_token: str) -> Path:
     except ValueError as exc:
         raise ReadingImportJobError("reading_import_path_escape", retryable=False) from exc
     try:
-        candidate.stat()
+        st = candidate.stat()
     except FileNotFoundError as exc:
         raise ReadingImportJobError("reading_import_file_not_found", retryable=False) from exc
+    if not stat.S_ISREG(st.st_mode):
+        raise ReadingImportJobError("reading_import_invalid_file_token", retryable=False)
     return candidate
 
 
@@ -171,9 +200,17 @@ def _resolve_user_id(job: dict[str, Any], payload: dict[str, Any]) -> int:
 
 
 def _read_staged_import(path: Path) -> bytes:
-    """Bound the actual read even if a staged file has grown since admission."""
+    """Bound the actual read in chunks without upfront MAX_READING_IMPORT_BYTES allocation."""
+    remaining = MAX_READING_IMPORT_BYTES + 1
+    buf = bytearray()
     with path.open("rb") as stream:
-        return stream.read(MAX_READING_IMPORT_BYTES + 1)
+        while remaining > 0:
+            chunk = stream.read(min(remaining, _READ_CHUNK_BYTES))
+            if not chunk:
+                break
+            buf.extend(chunk)
+            remaining -= len(chunk)
+    return bytes(buf)
 
 
 async def handle_reading_import_job(job: dict[str, Any]) -> dict[str, Any]:

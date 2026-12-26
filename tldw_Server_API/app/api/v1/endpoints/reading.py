@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import html
-import io
 import json
 import os
 import re
@@ -11,9 +10,12 @@ from datetime import datetime, timedelta, timezone
 from functools import partial
 from uuid import uuid4
 
-from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response, StreamingResponse
 from loguru import logger
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.formparsers import MultiPartException
+from starlette.types import Message
 
 try:
     import bleach
@@ -156,6 +158,45 @@ _ARCHIVE_ALLOWED_PROTOCOLS = ["http", "https", "mailto"]
 
 
 from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesPublicationRoute
+
+_READING_IMPORT_MULTIPART_OVERHEAD_BYTES = 256 * 1024
+
+
+class ReadingImportRoute(NotesPublicationRoute):
+    """Bound incoming multipart upload bytes before Starlette spools files to disk (#5186 C1)."""
+
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def bounded_handler(request: Request):
+            max_body_bytes = int(MAX_READING_IMPORT_BYTES) + _READING_IMPORT_MULTIPART_OVERHEAD_BYTES
+            raw_content_length = request.headers.get("content-length")
+            if raw_content_length is not None:
+                try:
+                    if int(raw_content_length) > max_body_bytes:
+                        raise HTTPException(status_code=413, detail="reading_import_too_large")
+                except ValueError:
+                    pass
+            remaining = max_body_bytes
+
+            async def bounded_receive() -> Message:
+                nonlocal remaining
+                message = await request.receive()
+                if message["type"] == "http.request":
+                    remaining -= len(message.get("body", b""))
+                    if remaining < 0:
+                        raise MultiPartException("reading_import_too_large")
+                return message
+
+            try:
+                return await handler(Request(request.scope, receive=bounded_receive))
+            except (HTTPException, StarletteHTTPException, MultiPartException) as exc:
+                if remaining < 0:
+                    raise HTTPException(status_code=413, detail="reading_import_too_large") from exc
+                raise
+
+        return bounded_handler
+
 
 router = APIRouter(prefix="/reading", tags=["reading"], route_class=NotesPublicationRoute)
 
@@ -848,13 +889,6 @@ async def bulk_update_reading_items(
     )
 
 
-@router.post(
-    "/import",
-    response_model=ReadingImportJobResponse,
-    status_code=202,
-    summary="Import Pocket/Instapaper export into reading list",
-    dependencies=[Depends(require_expected_user_if_present), Depends(rbac_rate_limit("reading.import"))],
-)
 async def import_reading_items(
     file: UploadFile = File(...),
     source: str = Form("auto"),
@@ -862,32 +896,33 @@ async def import_reading_items(
     current_user: User = Depends(get_request_user),
     jm: JobManager = Depends(get_job_manager),
 ) -> ReadingImportJobResponse:
+    max_import_bytes = int(MAX_READING_IMPORT_BYTES)
     try:
         # Uploads can return short chunks. Probe one extra byte before staging.
-        remaining = MAX_READING_IMPORT_BYTES + 1
-        with io.BytesIO() as buffer:
-            while remaining > 0:
-                chunk = await file.read(min(remaining, 64 * 1024))
-                if not chunk:
-                    break
-                buffer.write(chunk)
-                remaining -= len(chunk)
-            raw = buffer.getvalue()
+        remaining = max_import_bytes + 1
+        raw_buf = bytearray()
+        while remaining > 0:
+            chunk = await file.read(min(remaining, 64 * 1024))
+            if not chunk:
+                break
+            raw_buf.extend(chunk)
+            remaining -= len(chunk)
     except _READING_NONCRITICAL_EXCEPTIONS as exc:
         logger.error("reading_import_read_failed")
         raise HTTPException(status_code=400, detail="reading_import_failed") from exc
-    if not raw:
+    if not raw_buf:
         raise HTTPException(status_code=400, detail="reading_import_empty")
-    if len(raw) > MAX_READING_IMPORT_BYTES:
+    if len(raw_buf) > max_import_bytes:
         raise HTTPException(status_code=413, detail="reading_import_too_large")
 
     staged_path = None
     job_uuid = uuid4()
     try:
-        staged_path = _reading_import_jobs.stage_reading_import_file(
+        staged_path = await asyncio.to_thread(
+            _reading_import_jobs.stage_reading_import_file,
             user_id=current_user.id,
             filename=file.filename,
-            raw_bytes=raw,
+            raw_bytes=raw_buf,
             job_uuid=job_uuid,
         )
         payload = {
@@ -896,7 +931,8 @@ async def import_reading_items(
             "merge_tags": merge_tags,
             "filename": file.filename,
         }
-        job = jm.create_job(
+        job = await asyncio.to_thread(
+            jm.create_job,
             domain=READING_IMPORT_DOMAIN,
             queue=reading_import_queue(),
             job_type=READING_IMPORT_JOB_TYPE,
@@ -920,7 +956,7 @@ async def import_reading_items(
         if job is None:
             try:
                 # The scoped Jobs lookup confirmed that this upload was never accepted.
-                staged_path.unlink(missing_ok=True)
+                await asyncio.to_thread(staged_path.unlink, missing_ok=True)
             except OSError:
                 logger.debug("reading_import_staged_file_cleanup_failed")
             raise HTTPException(status_code=500, detail="reading_import_failed") from exc
@@ -930,6 +966,18 @@ async def import_reading_items(
         job_uuid=job.get("uuid"),
         status=str(job.get("status") or "queued"),
     )
+
+
+router.add_api_route(
+    "/import",
+    import_reading_items,
+    methods=["POST"],
+    response_model=ReadingImportJobResponse,
+    status_code=202,
+    summary="Import Pocket/Instapaper export into reading list",
+    dependencies=[Depends(require_expected_user_if_present), Depends(rbac_rate_limit("reading.import"))],
+    route_class_override=ReadingImportRoute,
+)
 
 
 @router.get(
