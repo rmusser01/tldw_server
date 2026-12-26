@@ -1368,6 +1368,7 @@ shards:
       - tldw_Server_API/tests/Workflows/test_workflows_truthiness_flags.py
       - tldw_Server_API/tests/Workflows/test_workflows_ws_*.py
       - tldw_Server_API/tests/Workflows/test_llm_provider_policy.py
+      - tldw_Server_API/tests/Workflows/test_worker_progress.py
   product-prompt-studio:
     paths:
       - tldw_Server_API/tests/prompt_studio
