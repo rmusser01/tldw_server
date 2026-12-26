@@ -1,7 +1,7 @@
 ---
 id: TASK-18271
 title: Retry Claims jobs that failed because no PostgreSQL connection was available
-status: In Progress
+status: Done
 labels:
 - claims
 - jobs
@@ -43,19 +43,28 @@ Running each job type again after a partial run:
 After a restart, dead idle connections used to fail one caller each with a plain DatabaseError. PR 6053 fixes that in the pool. This task changes no pool code and only tests that a Claims job survives it.
 
 Known limits: the attempt limit is unchanged, and the Jobs quarantine threshold (two identical failures in a row by default) means an outage that also covers the first retry, about 10 seconds later, still stops the job. A connection lost in the middle of a statement keeps its current handling.
+
+Verification (Python 3.11, private PostgreSQL 18, pytest -p no:randomly):
+- Before the fixes: 14 of the 161 Claims tests in the changed files failed, one PostgreSQL worker test failed (review metrics), and the 7 tests for the review findings failed. The restart test fails on the old pool code and passes on PR 6053's.
+- After, rebased on PR 6053's pushed head 129153d0d1e: the full Claims, related and pool suites with RUN_JOBS=1 pass (974 + 1244 = 2218 passed, 0 failed, 1 skipped).
+- An earlier full run at load 100 to 258 had 11 failures, all missed time limits. Each of those tests passed on rerun and passes in the run above.
+- Pre-commit, Ruff and Bandit pass on the rebased commits. The mypy ratchet passed before the rebase, which left the diff unchanged.
+- Three Opus reviews: all findings fixed, and the last had none. A later commit only names the caught exceptions for the type check.
+- Known skip: the NER test needs a spaCy model that is not installed here.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Claims jobs that find no PostgreSQL connection are now retried with the existing backoff and attempt limit, instead of failing for good. Other database errors keep their handling. Two job types were not safe to run again and now are: an alert that was delivered is no longer sent again because its record could not be written, and a review notification waits for its 15-minute reservation to end instead of using up its attempts. Tests cover an outage and a PostgreSQL restart on a real server. Merges after PRs 6031 and 6053.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
