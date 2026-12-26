@@ -157,6 +157,9 @@ def _can_reuse(destination: Path, kind: AssetKind, source: dict, record: dict | 
     return all(actual.get(name) == size for name, size in expected.items())
 
 
+_STAGE_OWNER = b"tldw-setup-asset-v1"
+
+
 def _preserve_additions(old: Path, staged: Path, managed: dict[str, int]) -> None:
     """Carry operator additions forward when repairing a previously managed directory."""
     for entry in _entries(old):
@@ -165,12 +168,20 @@ def _preserve_additions(old: Path, staged: Path, managed: dict[str, int]) -> Non
             continue
         target = staged / relative
         if entry.is_dir() and not entry.is_symlink():
+            if target.is_symlink() or (target.exists() and not target.is_dir()):
+                raise ValueError(f"Operator asset conflicts with a new source entry: {relative}")
+            if target.parent.is_symlink() or not target.parent.is_dir():
+                raise ValueError(f"Operator asset conflicts with a new source entry: {relative}")
             target.mkdir(exist_ok=True)
         elif target.exists() or target.is_symlink():
             raise ValueError(f"Operator asset conflicts with a new source entry: {relative}")
         elif entry.is_symlink():
+            if target.parent.is_symlink() or not target.parent.is_dir():
+                raise ValueError(f"Operator asset conflicts with a new source entry: {relative}")
             target.symlink_to(os.readlink(entry), target_is_directory=entry.is_dir())
         elif entry.is_file():
+            if target.parent.is_symlink() or not target.parent.is_dir():
+                raise ValueError(f"Operator asset conflicts with a new source entry: {relative}")
             shutil.copy2(entry, target)
         else:
             raise ValueError(f"Cannot preserve special operator asset: {relative}")
@@ -184,8 +195,11 @@ def _exchange_preserving_readers(staged: Path, destination: Path) -> None:
         marker = previous / "setup-owner"
         if previous.is_symlink() or marker.is_symlink():
             continue
-        if marker.is_file() and marker.read_bytes() == owner:
-            shutil.rmtree(previous)
+        try:
+            if marker.is_file() and marker.stat().st_size == len(owner) and marker.read_bytes() == owner:
+                shutil.rmtree(previous)
+        except OSError:
+            continue
 
     # Prepare the exchange outside the temporary stage. Even a process exit immediately
     # after the swap must leave the old directory entries intact for open handles.
@@ -248,8 +262,17 @@ def publish_setup_asset(
         # Only reclaim a stage bearing our ownership marker, under the same native lock.
         for orphan in state.glob("*.stage"):
             marker = orphan / "setup-owner"
-            if not orphan.is_symlink() and marker.is_file() and marker.read_bytes() == b"tldw-setup-asset-v1":
-                shutil.rmtree(orphan)
+            if orphan.is_symlink() or marker.is_symlink():
+                continue
+            try:
+                if (
+                    marker.is_file()
+                    and marker.stat().st_size == len(_STAGE_OWNER)
+                    and marker.read_bytes() == _STAGE_OWNER
+                ):
+                    shutil.rmtree(orphan)
+            except OSError:
+                continue
         try:
             prior = _visible_record(destination, receipt)
         except ValueError:
@@ -266,7 +289,7 @@ def publish_setup_asset(
             raise ValueError("Setup model directory path already exists as a file")
         with tempfile.TemporaryDirectory(dir=state, suffix=".stage") as temp:
             work = Path(temp)
-            (work / "setup-owner").write_bytes(b"tldw-setup-asset-v1")
+            (work / "setup-owner").write_bytes(_STAGE_OWNER)
             staged = work / "asset"
             source_path = download(work)
             expected = _inventory(source_path, kind)

@@ -338,7 +338,7 @@ def _first_run_store() -> FirstRunStateStore:
 async def _run_first_run_store_call(callback: Callable[[FirstRunStateStore], Any]) -> Any:
     try:
         return await asyncio.to_thread(lambda: callback(_first_run_store()))
-    except FirstRunStateReadError as exc:
+    except (FirstRunStateReadError, TimeoutError, OSError) as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail="first_run_state_unavailable") from exc
 
 
