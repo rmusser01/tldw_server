@@ -21,7 +21,10 @@ from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
 )
 from tldw_Server_API.app.core.LLM_Calls.gateway import perform_chat_api_call
 from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
-from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
+from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import (
+    analyze,
+    cap_provider_app_config_timeout,
+)
 from tldw_Server_API.app.core.Utils.Utils import logging
 from tldw_Server_API.app.core.Web_Scraping.orchestration import scrape_article
 from tldw_Server_API.app.core.Web_Scraping.search.dispatch import perform_websearch, process_web_search_results
@@ -221,6 +224,9 @@ def _call_adapter_text(
     if not provider:
         raise ChatConfigurationError(provider=api_endpoint, message="LLM provider is required.")
     system_message, cleaned_messages = split_system_message(messages_payload or [])
+    effective_app_config, effective_timeout = cap_provider_app_config_timeout(
+        provider, app_config or get_loaded_config(), timeout
+    )
     response = perform_chat_api_call(
         api_provider=provider,
         messages=cleaned_messages,
@@ -228,8 +234,8 @@ def _call_adapter_text(
         model=model,
         api_key=api_key,
         temperature=temperature,
-        app_config=app_config or get_loaded_config(),
-        timeout=timeout,
+        app_config=effective_app_config,
+        timeout=effective_timeout,
         **extra_kwargs,
         llm_surface=llm_surface,
     )
@@ -958,7 +964,7 @@ async def _generate_report(
             if cancel_event is not None:
                 tasks.append(asyncio.create_task(cancel_event.wait()))
                 await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-            if cancel_event is None or not cancel_event.is_set():
+            if cancel_event is None or (worker.done() and not worker.cancelled()) or not cancel_event.is_set():
                 return await worker
         except (TimeoutError, bounded_daemon.DaemonCapacityError) as exc:
             logging.warning(f"Returning websearch evidence without a report: {exc}")
@@ -970,7 +976,7 @@ async def _generate_report(
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
-    return await asyncio.to_thread(aggregate_results, relevant_results, question, sub_questions, None)
+    return aggregate_results(relevant_results, question, sub_questions, None)
 
 
 def aggregate_results(
@@ -997,6 +1003,11 @@ def _aggregate_results(
             raise asyncio.CancelledError
         if deadline is not None and time.monotonic() >= deadline:
             raise TimeoutError("Websearch report generation timed out")
+
+    def remaining_timeout() -> float | None:
+        if deadline is None:
+            return None
+        return max(0.1, deadline - time.monotonic())
 
     logging.info("Aggregating and summarizing relevant results")
     if not relevant_results:
@@ -1123,6 +1134,7 @@ def _aggregate_results(
                 temp=0.3,
                 system_message=None,
                 streaming=False,
+                timeout=remaining_timeout(),
             )
             generated = True
         except _WEBSEARCH_NONCRITICAL_EXCEPTIONS as chunk_error:
@@ -1248,6 +1260,7 @@ def _aggregate_results(
             llm_surface="web.search",
             messages_payload=messages_payload,
             temperature=0.7,
+            timeout=remaining_timeout(),
             app_config=get_loaded_config(),
         )
         logging.debug("Returned response from LLM for aggregation: %s", returned_response)

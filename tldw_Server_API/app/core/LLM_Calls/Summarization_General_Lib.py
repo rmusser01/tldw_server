@@ -15,8 +15,10 @@
 ####################
 # Import necessary libraries
 import copy
+import dataclasses
 import inspect
 import json
+import math
 import re
 import threading
 from collections.abc import Generator
@@ -248,6 +250,44 @@ def _resolve_adapter_timeout(provider: str, app_config: dict[str, Any]) -> Optio
     return None
 
 
+def _normalize_positive_timeout(timeout: Any) -> Optional[float]:
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+        return None
+    val = float(timeout)
+    if not math.isfinite(val) or val <= 0:
+        return None
+    return val
+
+
+def cap_provider_app_config_timeout(
+    provider: str,
+    app_config: Optional[dict[str, Any]],
+    timeout: Optional[float],
+) -> tuple[Optional[dict[str, Any]], Optional[float]]:
+    """Return ``(effective_app_config, effective_timeout)`` capped by ``timeout`` without mutating inputs."""
+    configured_timeout = (
+        _normalize_positive_timeout(_resolve_adapter_timeout(provider, app_config))
+        if isinstance(app_config, dict)
+        else None
+    )
+    valid_timeout = _normalize_positive_timeout(timeout)
+    if valid_timeout is None:
+        return app_config, configured_timeout
+    effective_timeout = (
+        min(configured_timeout, valid_timeout) if configured_timeout is not None else valid_timeout
+    )
+    effective_app_config = app_config
+    section = resolve_provider_section(provider)
+    if section and isinstance(effective_app_config, dict):
+        section_cfg = effective_app_config.get(section)
+        if isinstance(section_cfg, dict):
+            effective_app_config = dict(effective_app_config)
+            capped_section = dict(section_cfg)
+            capped_section["api_timeout"] = effective_timeout
+            effective_app_config[section] = capped_section
+    return effective_app_config, effective_timeout
+
+
 def _summarize_via_adapter(
     *,
     api_name: str,
@@ -264,6 +304,7 @@ def _summarize_via_adapter(
     provider_credentials: Optional[ProviderCallCredentials] = None,
     max_tokens: Optional[int] = None,
     llm_surface: str = DEFAULT_SUMMARY_SURFACE,
+    timeout: Optional[float] = None,
 ) -> Union[str, Generator[str, None, None], None]:
     provider = _adapter_provider_name(api_name)
     if not provider:
@@ -393,7 +434,23 @@ def _summarize_via_adapter(
         request["credentials_resolved"] = True
     if provider_credentials is not None:
         request[PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY] = provider_credentials
-    timeout = _resolve_adapter_timeout(provider, effective_app_config)
+    effective_app_config, effective_timeout = cap_provider_app_config_timeout(
+        provider, effective_app_config, timeout
+    )
+    request["app_config"] = effective_app_config
+    if (
+        effective_timeout is not None
+        and provider_credentials is not None
+        and dataclasses.is_dataclass(provider_credentials)
+        and isinstance(getattr(provider_credentials, "app_config", None), dict)
+    ):
+        capped_cred_cfg, _ = cap_provider_app_config_timeout(
+            provider, provider_credentials.app_config, effective_timeout
+        )
+        request[PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY] = dataclasses.replace(
+            provider_credentials, app_config=capped_cred_cfg
+        )
+    timeout = effective_timeout
     # Direct by design (R6: the error taxonomy below depends on the raw adapter errors), so it is moderated
     # explicitly through the gateway's public hook runners; this module never imports Moderation (layering).
     from tldw_Server_API.app.core.LLM_Calls import gateway
@@ -605,6 +662,7 @@ def _dispatch_to_api(
     raise_on_error: bool = False,
     max_tokens: Optional[int] = None,
     llm_surface: str = DEFAULT_SUMMARY_SURFACE,
+    timeout: Optional[float] = None,
 ) -> Union[str, Generator[str, None, None], None]:
     """
     Internal function to call the appropriate API-specific summarization function.
@@ -632,6 +690,7 @@ def _dispatch_to_api(
             provider_credentials=provider_credentials,
             raise_on_error=raise_on_error,
             llm_surface=llm_surface,
+            timeout=timeout,
         )
         if adapter_result is None:
             error_msg = f"Error: LLM adapter unavailable for provider '{api_name}'"
@@ -673,6 +732,7 @@ def analyze(
     max_tokens: Optional[int] = None,
     llm_surface: str = DEFAULT_SUMMARY_SURFACE,
     cancel_event: Optional[threading.Event] = None,
+    timeout: Optional[float] = None,
 ) -> Union[str, Generator[str, None, None]]:
     """
     Performs analysis(summarization by default) using a specified API, with optional chunking strategies. Provide a system prompt to avoid summarization.
@@ -691,6 +751,8 @@ def analyze(
         recursive_summarization: If True, uses a recursive summarization strategy:
                                  Summarize chunk 1 -> Combine summary 1 + chunk 2 -> Summarize -> ...
         cancel_event: Stop before the next recursive provider call when the caller cancels.
+        timeout: Optional per-provider-call timeout ceiling in seconds (caps provider ``api_timeout``).
+                 In recursive or chunked modes, this ceiling applies to each individual provider call.
         chunked_summarization: If True, summarizes each chunk individually and concatenates the results.
                                Mutually exclusive with recursive_summarization.
         chunk_options: Dictionary of options for the chunking process (passed to improved_chunking_process).
@@ -809,6 +871,7 @@ def analyze(
                     provider_credentials=provider_credentials,
                     raise_on_error=raise_on_error,
                     llm_surface=llm_surface,
+                    timeout=timeout,
                 )
                 # consume_generator handles both strings and generators, returning a string
                 processed_result = consume_generator(api_result)
@@ -853,6 +916,7 @@ def analyze(
                     provider_credentials=provider_credentials,
                     raise_on_error=raise_on_error,
                     llm_surface=llm_surface,
+                    timeout=timeout,
                 )
                 # Consume generator immediately
                 processed_chunk_summary = consume_generator(chunk_summary_result)
@@ -882,6 +946,7 @@ def analyze(
                  provider_credentials=provider_credentials,
                  raise_on_error=raise_on_error,
                  llm_surface=llm_surface,
+                 timeout=timeout,
             )
 
         # --- Post-processing and Return ---
