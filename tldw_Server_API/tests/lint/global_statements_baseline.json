@@ -22,7 +22,6 @@
   "core/Agent_Client_Protocol/health_monitor.py": {"globals": 2, "reason": null},
   "core/Agent_Client_Protocol/metrics.py": {"globals": 1, "reason": null},
   "core/Agent_Client_Protocol/runner_client.py": {"globals": 2, "reason": null},
-  "core/Agent_Orchestration/orchestration_service.py": {"globals": 1, "reason": null},
   "core/AuthNZ/User_DB_Handling.py": {"globals": 1, "reason": null},
   "core/AuthNZ/alerting.py": {"globals": 2, "reason": null},
   "core/AuthNZ/api_key_manager.py": {"globals": 2, "reason": null},

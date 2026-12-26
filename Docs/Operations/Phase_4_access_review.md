@@ -30,7 +30,12 @@ The RLS guard went from 293 to 278 baseline names. They include the 252 follow-u
 ## Rollout and verification
 
 1. Back up both database families. Drain old workers and pause traffic before migration. Old code does not set the new credential scope.
-2. Run `python -m tldw_Server_API.app.core.AuthNZ.initialize` with the configured PostgreSQL schema owner. Run the normal owner migration for each shared media database. Verify enabled and forced policies on the five provider and twelve content tables before resuming traffic. Review existing policy expressions and stop on unexpected policy definitions.
+2. Run these steps with the configured PostgreSQL schema owner. Each one covers different tables:
+   - `python -m tldw_Server_API.app.core.AuthNZ.initialize` upgrades accounts and provider credentials.
+   - `python -m Helper_Scripts.DB-Related.pg_apply_rls_policies --apply` upgrades chats, notes and Prompt Studio. `DATABASE_URL` takes precedence over the individual database settings for this command. See the [migration guide](../Deployment/Postgres_Migration_Guide.md#chachanotes-schema-98-with-a-separate-runtime-role) for the grants the serving role needs.
+   - Start the updated server once, wait until it is ready, then stop it. This upgrades shared media and Collections.
+
+   Verify enabled and forced policies on the five provider and twelve content tables before resuming traffic. Review existing policy expressions and stop on unexpected policy definitions.
 3. Start the updated API and workers with a restricted serving role without superuser or RLS bypass privileges. Verify private and shared media with two accounts, OAuth refresh, organization removal and a sandbox retry on staging. Do not put administrative connection strings in the application environment.
 4. Run `python Helper_Scripts/ci/rls_coverage_ratchet.py` and the focused tests recorded in TASK-17965. The focused checks cover provider repositories, restricted PostgreSQL startup, shared media, connector writes, sandbox retries, permission revocation and both review registers. The repository tests use temporary databases. They do not inspect deployment privileges or repair old rows.
 
