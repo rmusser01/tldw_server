@@ -8,8 +8,8 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/tldw/tldw-agent/internal/config"
 	"github.com/tldw/tldw-agent/internal/mcp/tools"
@@ -20,6 +20,8 @@ type TerminalManager struct {
 	config    *config.Config
 	session   *workspace.Session
 	commands  []tools.Command
+	ctx       context.Context
+	cancel    context.CancelFunc
 	mu        sync.Mutex
 	terminals map[string]*terminalProcess
 	nextID    int64
@@ -83,7 +85,10 @@ func NewTerminalManager(cfg *config.Config, session *workspace.Session) *Termina
 	commands := append([]tools.Command{}, tools.DefaultCommands()...)
 	commands = append(commands, cfg.Execution.CustomCommands...)
 
+	ctx, cancel := context.WithCancel(context.Background())
 	return &TerminalManager{
+		ctx:       ctx,
+		cancel:    cancel,
 		config:    cfg,
 		session:   session,
 		commands:  commands,
@@ -133,20 +138,31 @@ func (m *TerminalManager) Create(command string, args []string, cwd string, outp
 		limit = outputLimit
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	// A concurrent Close either prevents the start or joins the registered child.
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.ctx.Err() != nil {
+		return "", fmt.Errorf("terminal manager closed")
+	}
+
+	ctx, cancel := context.WithCancel(m.ctx)
 	cmd := buildShellCommand(ctx, m.config.Execution.Shell, fullCmd)
 	cmd.Dir = absCwd
 	cmd.Env = append(os.Environ(), cmdDef.Env...)
+	configureTerminalProcess(cmd)
 
-	// Let os/exec drain the combined stream before Wait publishes exit status.
+	// os/exec owns the output pipe and joins the copier in Wait. Bound the
+	// drain if a detached descendant holds an inherited descriptor open.
 	buffer := &cappedBuffer{limit: limit}
 	cmd.Stdout, cmd.Stderr = buffer, buffer
+	cmd.WaitDelay = 2 * time.Second
 	if err := cmd.Start(); err != nil {
 		cancel()
 		return "", fmt.Errorf("start command: %w", err)
 	}
 
-	termID := fmt.Sprintf("term_%d", atomic.AddInt64(&m.nextID, 1))
+	m.nextID++
+	termID := fmt.Sprintf("term_%d", m.nextID)
 	proc := &terminalProcess{
 		id:     termID,
 		cmd:    cmd,
@@ -154,26 +170,38 @@ func (m *TerminalManager) Create(command string, args []string, cwd string, outp
 		output: buffer,
 		done:   make(chan struct{}),
 	}
-
-	go func() {
-		err := cmd.Wait()
-		if err != nil {
-			_ = err
-		}
-		code := cmd.ProcessState.ExitCode()
-		proc.exitCode = &code
-		if status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-			s := status.Signal().String()
-			proc.signal = &s
-		}
-		close(proc.done)
-	}()
-
-	m.mu.Lock()
 	m.terminals[termID] = proc
-	m.mu.Unlock()
-
+	go proc.wait()
 	return termID, nil
+}
+
+func (p *terminalProcess) wait() {
+	defer close(p.done)
+	defer p.cancel()
+	// Non-zero exits are normal terminal results, including signal exits.
+	_ = p.cmd.Wait()
+	state := p.cmd.ProcessState
+	if state == nil {
+		return
+	}
+	code := state.ExitCode()
+	p.exitCode = &code
+	if status, ok := state.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+		signal := status.Signal().String()
+		p.signal = &signal
+	}
+}
+
+// Close cancels every terminal in this session and joins all output copying.
+// The child waiters do not acquire m.mu, so concurrent callers join the same teardown.
+func (m *TerminalManager) Close() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cancel()
+	for id, proc := range m.terminals {
+		<-proc.done
+		delete(m.terminals, id)
+	}
 }
 
 func (m *TerminalManager) Output(terminalID string) (string, bool, *TerminalExitStatus, error) {
@@ -189,6 +217,7 @@ func (m *TerminalManager) Output(terminalID string) (string, bool, *TerminalExit
 	default:
 	}
 
+	// A reported exit must always include the final output bytes.
 	data, truncated := proc.output.Snapshot()
 	return data, truncated, exitStatus, nil
 }
@@ -218,23 +247,20 @@ func (m *TerminalManager) Kill(terminalID string) error {
 	}
 
 	proc.cancel()
-	if proc.cmd.Process != nil {
-		return proc.cmd.Process.Kill()
-	}
 	return nil
 }
 
 func (m *TerminalManager) Release(terminalID string) error {
 	proc := m.get(terminalID)
 	if proc == nil {
-		return fmt.Errorf("terminal not found")
+		return nil
 	}
-	_ = m.Kill(terminalID)
+	proc.cancel()
+	<-proc.done
 
 	m.mu.Lock()
 	delete(m.terminals, terminalID)
 	m.mu.Unlock()
-
 	return nil
 }
 
