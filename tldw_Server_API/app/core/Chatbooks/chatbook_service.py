@@ -35,7 +35,7 @@ from graphlib import TopologicalSorter
 from pathlib import Path, PurePosixPath
 from collections import deque
 from collections.abc import Callable, Set
-from typing import Any, TextIO
+from typing import Any, TextIO, TypeVar
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import aiofiles
@@ -321,6 +321,18 @@ def _read_note_markdown(stream: TextIO) -> tuple[str | None, str]:
             header.append(line)
     stream.seek(0)
     return None, stream.read()
+
+
+_UploadResult = TypeVar("_UploadResult")
+
+
+async def run_upload_operation(
+    operation: Callable[..., _UploadResult], /, *args: Any, **kwargs: Any
+) -> _UploadResult:
+    """Let a started reader finish before the request closes its spool or removes the staged file."""
+    from ..LLM_Calls.bounded_daemon import await_owned_worker
+
+    return await await_owned_worker(asyncio.to_thread(operation, *args, **kwargs))
 
 
 class ChatbookService:
@@ -3048,14 +3060,14 @@ class ChatbookService:
             return True, f"Import job started: {job_id}", job_id
         else:
             if source_format_value == "openwebui_json":
-                return await asyncio.to_thread(
+                return await run_upload_operation(
                     self.import_openwebui_json,
                     str(resolved_path),
                     conflict_resolution,
                     prefix_imported,
                 )
             if source_format_value == "openwebui_db":
-                return await asyncio.to_thread(
+                return await run_upload_operation(
                     self.import_openwebui_db,
                     str(resolved_path),
                     selected_user_id=str(selected_openwebui_user_id),
@@ -3064,13 +3076,43 @@ class ChatbookService:
                 )
             # Run synchronously (wrapped in executor for async compatibility)
             # Return (success, message, structured sync import result)
-            sync_result = await asyncio.to_thread(
+            sync_result = await run_upload_operation(
                 self._import_chatbook_sync,
-                str(resolved_path), content_selections,
-                conflict_resolution, prefix_imported,
-                effective_import_media, effective_import_embeddings
+                str(resolved_path),
+                content_selections,
+                conflict_resolution,
+                prefix_imported,
+                effective_import_media,
+                effective_import_embeddings,
             )
             return await self.finalize_account_restore(*sync_result)
+
+    def _extract_validated_chatbook(self, file_path: str, extract_dir: Path) -> tuple[bool, str | None]:
+        """Stage all members privately. The caller owns cleanup on success and failure."""
+        from .chatbook_validators import ChatbookValidator
+
+        def extract(archive: zipfile.ZipFile) -> tuple[bool, str | None]:
+            members = archive.infolist()
+            for member in members:
+                if self._safe_extracted_content_path(extract_dir, member.filename) is None:
+                    return False, "Unsafe path in archive detected"
+
+            extract_dir.mkdir(parents=True, mode=0o700)
+            for member in members:
+                try:
+                    # ZipFile.extract reads each file to EOF, validating the CRC.
+                    # Pass ZipInfo so duplicate names do not redirect the read.
+                    if member.is_dir():
+                        # extract() creates directories without reading their stream.
+                        with archive.open(member) as stream:
+                            while stream.read(64 * 1024):
+                                pass
+                    archive.extract(member, extract_dir)
+                except zipfile.BadZipFile:
+                    return False, f"Corrupted ZIP file: {member.filename}"
+            return True, None
+
+        return ChatbookValidator.validate_zip_file(file_path, extract=extract)
 
     def _import_chatbook_sync(
         self,
@@ -3093,9 +3135,8 @@ class ChatbookService:
                 return False, "Invalid or potentially malicious archive file", None
             file_path = str(resolved_path)
 
-            # Validate file first via centralized validator
-            from .chatbook_validators import ChatbookValidator
-            ok, err = ChatbookValidator.validate_zip_file(file_path)
+            extract_dir = self.temp_dir / f"import_{uuid4().hex}"
+            ok, err = self._extract_validated_chatbook(file_path, extract_dir)
             if not ok:
                 # Surface specific validator detail
                 detail = err or "Invalid or potentially malicious archive file"
@@ -3108,45 +3149,6 @@ class ChatbookService:
                 ):
                     detail = f"Error: {detail}"
                 return False, detail, None
-
-            # Extract chatbook to secure temp location
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            extract_dir = self.temp_dir / f"import_{timestamp}_{uuid4().hex[:8]}"
-            extract_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-
-            # Extract archive with size limits
-            with zipfile.ZipFile(file_path, 'r') as zf:
-                # Check total uncompressed size (honor validator's configured limit)
-                total_size = sum(zinfo.file_size for zinfo in zf.filelist)
-                max_uncompressed = getattr(ChatbookValidator, "MAX_UNCOMPRESSED_SIZE", 500 * 1024 * 1024)
-                if total_size > max_uncompressed:
-                    max_mb = max_uncompressed / (1024 * 1024)
-                    return False, f"Archive too large (> {max_mb:.0f}MB uncompressed)", None
-
-                # Extract with path validation
-                # Resolve extract_dir once (it exists at this point)
-                extract_dir_resolved = str(extract_dir.resolve())
-
-                for member in zf.namelist():
-                    # Validate path using path-component aware check
-                    if self._is_unsafe_archive_path(member):
-                        return False, "Unsafe path in archive detected", None
-
-                    # Additional check: ensure the normalized target stays within extract_dir
-                    os.path.normpath(member)
-                    # Use normpath + commonpath instead of realpath to avoid race conditions
-                    # (realpath would try to resolve symlinks on paths that don't exist yet)
-                    target_path = os.path.normpath(os.path.join(extract_dir_resolved, member))
-                    try:
-                        common = os.path.commonpath([extract_dir_resolved, target_path])
-                        if common != extract_dir_resolved:
-                            return False, "Path traversal attempt detected", None
-                    except ValueError:
-                        # commonpath raises ValueError if paths are on different drives (Windows)
-                        return False, "Path traversal attempt detected", None
-
-                    # Extract individual file safely
-                    zf.extract(member, extract_dir)
 
             # Load manifest
             manifest_path = extract_dir / "manifest.json"
@@ -3584,7 +3586,7 @@ class ChatbookService:
             self._save_import_job(job)
 
             # Import chatbook synchronously using thread pool
-            success, message, result = await asyncio.to_thread(
+            success, message, result = await run_upload_operation(
                 self._import_chatbook_sync,
                 file_path, content_selections,
                 conflict_resolution, prefix_imported,
@@ -4925,41 +4927,10 @@ class ChatbookService:
                 return None, "Invalid or potentially malicious archive file", None
             file_path = str(resolved_path)
 
-            # Defense-in-depth: validate the archive before extraction.
-            # Any unexpected validator fault should surface as a server error.
-            from .chatbook_validators import ChatbookValidator
-            ok, err = ChatbookValidator.validate_zip_file(file_path)
+            extract_dir = self.temp_dir / f"preview_{uuid4().hex}"
+            ok, err = self._extract_validated_chatbook(file_path, extract_dir)
             if not ok:
                 return None, err or "Invalid archive", None
-            # Extract to temporary directory with UUID to prevent collisions
-            extract_dir = self.temp_dir / f"preview_{uuid4().hex}"
-
-            # Extract archive with path validation
-            with zipfile.ZipFile(file_path, 'r') as zf:
-                # Ensure extract_dir exists for path validation
-                extract_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-                extract_dir_resolved = str(extract_dir.resolve())
-
-                # Validate all paths before extraction to prevent path traversal
-                for member in zf.namelist():
-                    # Validate path using path-component aware check
-                    if self._is_unsafe_archive_path(member):
-                        return None, "Unsafe path in archive detected", None
-
-                    # Additional check: ensure the normalized target stays within extract_dir
-                    os.path.normpath(member)
-                    # Use normpath + commonpath instead of realpath to avoid race conditions
-                    target_path = os.path.normpath(os.path.join(extract_dir_resolved, member))
-                    try:
-                        common = os.path.commonpath([extract_dir_resolved, target_path])
-                        if common != extract_dir_resolved:
-                            return None, "Path traversal attempt detected", None
-                    except ValueError:
-                        # commonpath raises ValueError if paths are on different drives (Windows)
-                        return None, "Path traversal attempt detected", None
-
-                # Safe to extract after validation
-                zf.extractall(extract_dir)
 
             # Load manifest
             manifest_path = extract_dir / "manifest.json"

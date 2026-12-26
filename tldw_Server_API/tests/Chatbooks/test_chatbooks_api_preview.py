@@ -102,10 +102,10 @@ def test_preview_returns_500_for_internal_extract_failure(client, monkeypatch):
     data = _make_chatbook_bytes("1.0.0")
     files = {"file": ("test.chatbook", data, "application/zip")}
 
-    def _boom(self, path, members=None, pwd=None):
+    def _boom(self, member, path=None, pwd=None):
         raise OSError("disk full")
 
-    monkeypatch.setattr(zipfile.ZipFile, "extractall", _boom)
+    monkeypatch.setattr(zipfile.ZipFile, "extract", _boom)
 
     resp = client.post("/api/v1/chatbooks/preview", files=files)
 
@@ -116,16 +116,10 @@ def test_preview_returns_500_for_internal_extract_failure(client, monkeypatch):
 def test_preview_returns_500_for_internal_validator_failure(client, monkeypatch):
     data = _make_chatbook_bytes("1.0.0")
     files = {"file": ("test.chatbook", data, "application/zip")}
-    original_testzip = zipfile.ZipFile.testzip
-    validator_calls = {"count": 0}
-
-    def _testzip_then_blow_up(self):
-        validator_calls["count"] += 1
-        if validator_calls["count"] == 1:
-            return original_testzip(self)
+    def _broken_validation(path, **kwargs):
         raise OSError("validator exploded")
 
-    monkeypatch.setattr(zipfile.ZipFile, "testzip", _testzip_then_blow_up)
+    monkeypatch.setattr(chatbooks_endpoints.ChatbookValidator, "validate_zip_file", _broken_validation)
 
     resp = client.post("/api/v1/chatbooks/preview", files=files)
 

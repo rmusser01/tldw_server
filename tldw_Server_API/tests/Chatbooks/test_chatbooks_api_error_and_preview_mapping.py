@@ -19,7 +19,9 @@ from tldw_Server_API.app.core.Chatbooks.chatbook_models import (
     ImportJob,
     ImportStatus,
 )
+from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
 from tldw_Server_API.app.core.Chatbooks.exceptions import JobError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
 pytestmark = pytest.mark.unit
 
@@ -592,8 +594,13 @@ def test_invalid_archive_only_counts_failed_removal(route, fail_first, monkeypat
     monkeypatch.setattr(Path, "unlink", unlink)
     monkeypatch.setattr("tldw_Server_API.app.core.Metrics.metrics_manager.increment_counter", record)
     files = {"file": ("invalid.chatbook", b"not a zip", "application/zip")}
-    with TestClient(_make_app(_MissingJobService())) as client:
-        response = client.post(f"/api/v1/chatbooks/{route}", files=files)
+    db = CharactersRAGDB(tmp_path / "chatbook.db", client_id="1", owner_user_id="1")
+    try:
+        service = ChatbookService(user_id="1", user_id_int=1, db=db)
+        with TestClient(_make_app(service)) as client:
+            response = client.post(f"/api/v1/chatbooks/{route}", files=files)
+    finally:
+        db.close_all_connections()
 
     assert response.status_code == 400
     assert attempts and not attempts[0].exists()
