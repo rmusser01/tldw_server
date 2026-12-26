@@ -13,6 +13,7 @@ def test_init_with_patched_subprocess_is_isolated_from_host_nvidia_smi(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/nvidia-smi" if name == "nvidia-smi" else None)
     env_path = tmp_path / "custom.env"
     env_path.write_text(

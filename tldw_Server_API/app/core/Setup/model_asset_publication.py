@@ -167,21 +167,17 @@ def _preserve_additions(old: Path, staged: Path, managed: dict[str, int]) -> Non
         if relative.as_posix() in managed:
             continue
         target = staged / relative
+        if target.parent.is_symlink() or not target.parent.is_dir():
+            raise ValueError(f"Operator asset conflicts with a new source entry: {relative}")
         if entry.is_dir() and not entry.is_symlink():
             if target.is_symlink() or (target.exists() and not target.is_dir()):
-                raise ValueError(f"Operator asset conflicts with a new source entry: {relative}")
-            if target.parent.is_symlink() or not target.parent.is_dir():
                 raise ValueError(f"Operator asset conflicts with a new source entry: {relative}")
             target.mkdir(exist_ok=True)
         elif target.exists() or target.is_symlink():
             raise ValueError(f"Operator asset conflicts with a new source entry: {relative}")
         elif entry.is_symlink():
-            if target.parent.is_symlink() or not target.parent.is_dir():
-                raise ValueError(f"Operator asset conflicts with a new source entry: {relative}")
             target.symlink_to(os.readlink(entry), target_is_directory=entry.is_dir())
         elif entry.is_file():
-            if target.parent.is_symlink() or not target.parent.is_dir():
-                raise ValueError(f"Operator asset conflicts with a new source entry: {relative}")
             shutil.copy2(entry, target)
         else:
             raise ValueError(f"Cannot preserve special operator asset: {relative}")
@@ -193,9 +189,9 @@ def _exchange_preserving_readers(staged: Path, destination: Path) -> None:
     owner = b"tldw-setup-previous-v1"
     for previous in state.glob("*.previous"):
         marker = previous / "setup-owner"
-        if previous.is_symlink() or marker.is_symlink():
-            continue
         try:
+            if previous.is_symlink() or marker.is_symlink():
+                continue
             if marker.is_file() and marker.stat().st_size == len(owner) and marker.read_bytes() == owner:
                 shutil.rmtree(previous)
         except OSError:
@@ -262,9 +258,9 @@ def publish_setup_asset(
         # Only reclaim a stage bearing our ownership marker, under the same native lock.
         for orphan in state.glob("*.stage"):
             marker = orphan / "setup-owner"
-            if orphan.is_symlink() or marker.is_symlink():
-                continue
             try:
+                if orphan.is_symlink() or marker.is_symlink():
+                    continue
                 if (
                     marker.is_file()
                     and marker.stat().st_size == len(_STAGE_OWNER)

@@ -165,20 +165,36 @@ def test_file_lock_fails_fast_on_permanent_open_oserror(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "exc",
-    [
-        TimeoutError("first_run_state_lock_timeout"),
-        PermissionError(errno.EACCES, "cannot write quarantine"),
-        OSError(errno.EROFS, "read-only filesystem"),
-    ],
-)
-async def test_run_first_run_store_call_maps_timeout_and_oserror_to_503(exc: Exception) -> None:
-    def failing_cb(_store):
-        raise exc
-
+async def test_run_first_run_store_call_maps_timeout_lock_and_recovery_oserror_to_503(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1. TimeoutError maps to 503.
     with pytest.raises(HTTPException) as exc_info:
-        await setup_ep._run_first_run_store_call(failing_cb)
+        await setup_ep._run_first_run_store_call(lambda _store: (_ for _ in ()).throw(TimeoutError("lock timeout")))
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.detail == "first_run_state_unavailable"
 
+    # 2. Recovery quarantine write OSError inside FirstRunStateStore.load() maps to 503.
+    state_path = tmp_path / "first_run_state.json"
+    state_path.write_text("{corrupt-json", encoding="utf-8")
+    monkeypatch.setattr(setup_ep, "FIRST_RUN_STATE_PATH", state_path)
+
+    def failing_atomic_write(*_args, **_kwargs):
+        raise PermissionError(errno.EACCES, "cannot write quarantine")
+
+    monkeypatch.setattr(setup_ep.FirstRunStateStore, "_atomic_write", staticmethod(failing_atomic_write))
+    with pytest.raises(HTTPException) as exc_info:
+        await setup_ep._run_first_run_store_call(lambda store: store.load())
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.detail == "first_run_state_unavailable"
+
+    # 3. Lock open OSError inside FirstRunStateStore.load() maps to 503.
+    def failing_acquire(self):
+        raise OSError(errno.EROFS, "read-only filesystem")
+
+    monkeypatch.setattr(FileLock, "acquire", failing_acquire)
+    with pytest.raises(HTTPException) as exc_info:
+        await setup_ep._run_first_run_store_call(lambda store: store.load())
     assert exc_info.value.status_code == 503
     assert exc_info.value.detail == "first_run_state_unavailable"

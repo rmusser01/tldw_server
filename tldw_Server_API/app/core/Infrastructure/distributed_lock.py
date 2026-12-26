@@ -132,7 +132,6 @@ class FileLock:
 
         while True:
             attempt += 1
-            fd: Optional[int] = None
             try:
                 fd = os.open(
                     str(self.path),

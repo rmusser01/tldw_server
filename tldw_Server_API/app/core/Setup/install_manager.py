@@ -259,11 +259,12 @@ def _ensure_requirement(requirement: PipRequirement) -> None:
         except Exception:
             return False
 
+    pip_index_url = os.getenv('TLDW_SETUP_PIP_INDEX_URL')
+
     def _pip_cmd(pkg: str) -> list[str]:
         cmd = [sys.executable, '-m', 'pip', 'install', '--upgrade', '--no-input', pkg]
-        idx = os.getenv('TLDW_SETUP_PIP_INDEX_URL')
-        if idx:
-            cmd.extend(['--index-url', idx])
+        if pip_index_url:
+            cmd.extend(['--index-url', pip_index_url])
         return cmd
 
     def _uv_pip_cmd(pkg: str) -> list[str] | None:
@@ -271,9 +272,8 @@ def _ensure_requirement(requirement: PipRequirement) -> None:
         if not uv:
             return None
         cmd = [uv, 'pip', 'install', '--upgrade', pkg]
-        idx = os.getenv('TLDW_SETUP_PIP_INDEX_URL')
-        if idx:
-            cmd.extend(['--index-url', idx])
+        if pip_index_url:
+            cmd.extend(['--index-url', pip_index_url])
         return cmd
 
     tried_commands: list[list[str]] = []
