@@ -3,19 +3,23 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sqlite3
 from collections import defaultdict
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from typing import Any
 
+import asyncpg
 from loguru import logger
 
 from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
+from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
 from tldw_Server_API.app.core.AuthNZ.privilege_catalog import PrivilegeCatalog, ScopeEntry, load_catalog
 from tldw_Server_API.app.core.AuthNZ.settings import is_single_user_mode, is_single_user_profile_mode
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_single_user_instance
+from tldw_Server_API.app.core.DB_Management import privilege_reports
 from tldw_Server_API.app.core.PrivilegeMaps.cache import get_privilege_cache
 from tldw_Server_API.app.core.PrivilegeMaps.introspection import (
     RouteMetadata,
@@ -49,6 +53,18 @@ _PRIVILEGE_MAP_NONCRITICAL_EXCEPTIONS = (
     TypeError,
     ValueError,
 )
+
+
+_PRIVILEGE_READ_EXCEPTIONS = _PRIVILEGE_MAP_NONCRITICAL_EXCEPTIONS + (
+    DatabaseError,
+    sqlite3.Error,
+    asyncpg.PostgresError,
+    asyncpg.InterfaceError,
+)
+
+
+class PrivilegeDataUnavailable(RuntimeError):
+    """A required account, grant or membership read failed."""
 
 
 class PrivilegeMapService:
@@ -138,14 +154,15 @@ class PrivilegeMapService:
         org_id: str | None,
         users_signature: str,
     ) -> str:
-        team_component = str(team_id or "__none__")
-        org_component = str(org_id or "__none__")
-        return "::".join(
+        # Version out cached reports that may contain foreign teams. JSON keeps
+        # absent filters distinct from explicit IDs including old sentinel values.
+        return json.dumps(
             [
+                "v2",
                 scope,
                 group_by,
-                team_component,
-                org_component,
+                team_id,
+                org_id,
                 users_signature,
                 self._route_signature,
                 self.catalog.version,
@@ -184,9 +201,19 @@ class PrivilegeMapService:
         org_id: str | None = None,
     ) -> dict[str, Any]:
         users = await self._fetch_users()
+        org_id = org_id or None
         if org_id:
             users = await self._filter_users_for_org(users, org_id=org_id)
         users_signature = self._compute_user_signature(users)
+        memberships = []
+        if group_by == "team":
+            memberships = await self._fetch_team_memberships(org_id=org_id)
+            # Team assignments and names can change without a user grant change.
+            signature = sorted(
+                (str(m["team_id"]), str(m["user_id"]), str(m.get("org_id")), str(m.get("team_name")))
+                for m in memberships
+            )
+            users_signature += hashlib.sha256(json.dumps(signature).encode()).hexdigest()
         cache_key = self._summary_cache_key(
             scope="org",
             group_by=group_by,
@@ -202,7 +229,7 @@ class PrivilegeMapService:
             if group_by == "resource":
                 buckets = self._group_by_resource(users)
             elif group_by == "team":
-                buckets = await self._group_by_team(users)
+                buckets = self._group_by_team(users, memberships)
             else:
                 buckets = self._group_by_role(users)
             base_payload = {
@@ -534,66 +561,66 @@ class PrivilegeMapService:
     async def _fetch_users(self) -> list[dict[str, Any]]:
         try:
             pool: DatabasePool = await get_db_pool()
-            rows = await pool.fetchall(
-                "SELECT id, username, role, is_active FROM users ORDER BY id"
-            )
-            if not rows:
-                raise ValueError("No users returned")
+            rows = await privilege_reports.fetch_accounts(pool)
+        except _PRIVILEGE_READ_EXCEPTIONS as exc:
+            if is_single_user_mode():
+                return self._single_user_dataset()
+            raise PrivilegeDataUnavailable("authnz database unavailable") from exc
 
-            base_users: dict[str, dict[str, Any]] = {}
-            for row in rows:
-                record = self._row_to_dict(row)
-                if not record or not self._truthy(
-                    record.get("is_active", 1),
-                    default=False,
-                ):
-                    continue
-                user_id = str(record.get("id"))
-                base_users[user_id] = {
-                    "id": record.get("id"),
-                    "username": record.get("username", ""),
-                    "primary_role": (record.get("role") or "user"),
-                    "roles": [],
-                    "permissions": set(),
-                }
+        base_users: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            record = self._row_to_dict(row)
+            if not record or not self._truthy(
+                record.get("is_active", 1),
+                default=False,
+            ):
+                continue
+            user_id = str(record.get("id"))
+            base_users[user_id] = {
+                "id": record.get("id"),
+                "username": record.get("username", ""),
+                "primary_role": (record.get("role") or "user"),
+                "roles": [],
+                "permissions": set(),
+            }
 
-            if not base_users:
-                raise ValueError("No active users found")
+        if not base_users:
+            return self._single_user_dataset() if is_single_user_mode() else []
 
+        try:
             await self._hydrate_roles_and_permissions(pool, base_users)
-            users: list[dict[str, Any]] = []
-            for payload in base_users.values():
-                roles = payload.get("roles") or [payload.get("primary_role")]
-                roles = sorted({role for role in roles if role})
-                permissions = {perm for perm in payload.get("permissions", set()) if perm}
-                denied_permissions = {perm for perm in payload.get("denied_permissions", set()) if perm}
-                feature_flags = self._feature_flags_for_user(roles, permissions)
-                allowed_scopes = self._resolve_scopes_for_user(
-                    roles,
-                    permissions,
-                    denied_permissions=denied_permissions,
-                )
-                primary_role = roles[0] if roles else payload.get("primary_role", "user")
-                users.append(
-                    {
-                        "id": payload["id"],
-                        "username": payload["username"],
-                        "primary_role": primary_role,
-                        "roles": roles,
-                        "permissions": sorted(permissions),
-                        "feature_flags": feature_flags,
-                        "allowed_scopes": allowed_scopes,
-                        "denied_permissions": sorted(denied_permissions),
-                    }
-                )
-            return users
-        except _PRIVILEGE_MAP_NONCRITICAL_EXCEPTIONS as exc:
-            if not is_single_user_mode():
-                logger.warning("Unable to load multi-user privilege dataset: {}", exc)
-                raise
-            logger.debug("Falling back to single-user privilege dataset: {}", exc)
+        except _PRIVILEGE_READ_EXCEPTIONS as exc:
+            raise PrivilegeDataUnavailable("authnz database unavailable") from exc
 
-        # Fallback: single-user-style profile or empty DB
+        users: list[dict[str, Any]] = []
+        for payload in base_users.values():
+            roles = payload.get("roles") or [payload.get("primary_role")]
+            roles = sorted({role for role in roles if role})
+            permissions = {perm for perm in payload.get("permissions", set()) if perm}
+            denied_permissions = {perm for perm in payload.get("denied_permissions", set()) if perm}
+            feature_flags = self._feature_flags_for_user(roles, permissions)
+            allowed_scopes = self._resolve_scopes_for_user(
+                roles,
+                permissions,
+                denied_permissions=denied_permissions,
+            )
+            primary_role = roles[0] if roles else payload.get("primary_role", "user")
+            users.append(
+                {
+                    "id": payload["id"],
+                    "username": payload["username"],
+                    "primary_role": primary_role,
+                    "roles": roles,
+                    "permissions": sorted(permissions),
+                    "feature_flags": feature_flags,
+                    "allowed_scopes": allowed_scopes,
+                    "denied_permissions": sorted(denied_permissions),
+                }
+            )
+        return users
+
+    def _single_user_dataset(self) -> list[dict[str, Any]]:
+        """Use the local identity only when configured for single-user mode."""
         single_user = get_single_user_instance()
         default_role = (
             "admin"
@@ -616,18 +643,10 @@ class PrivilegeMapService:
             }
         ]
 
-    async def _fetch_team_memberships(self) -> list[dict[str, Any]]:
+    async def _fetch_team_memberships(self, *, org_id: str | None = None) -> list[dict[str, Any]]:
         try:
-            pool: DatabasePool = await get_db_pool()
-            rows = await pool.fetchall(
-                """
-                SELECT tm.team_id, tm.user_id, tm.role AS membership_role,
-                       tm.status AS membership_status,
-                       t.name AS team_name, t.org_id, t.is_active AS team_is_active
-                FROM team_members tm
-                JOIN teams t ON tm.team_id = t.id
-                """
-            )
+            pool = await get_db_pool()
+            rows = await privilege_reports.fetch_team_memberships(pool, org_id=org_id)
             memberships: list[dict[str, Any]] = []
             for row in rows:
                 record = self._row_to_dict(row)
@@ -638,22 +657,13 @@ class PrivilegeMapService:
                 ):
                     memberships.append(record)
             return memberships
-        except _PRIVILEGE_MAP_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug("Unable to load team memberships: {}", exc)
-            return []
+        except _PRIVILEGE_READ_EXCEPTIONS as exc:
+            raise PrivilegeDataUnavailable("authnz database unavailable") from exc
 
     async def _fetch_org_memberships(self) -> list[dict[str, Any]]:
         try:
             pool: DatabasePool = await get_db_pool()
-            rows = await pool.fetchall(
-                """
-                SELECT om.org_id, om.user_id, om.role AS membership_role,
-                       om.status AS membership_status,
-                       o.is_active AS org_is_active
-                FROM org_members om
-                JOIN organizations o ON om.org_id = o.id
-                """
-            )
+            rows = await privilege_reports.fetch_org_memberships(pool)
             memberships: list[dict[str, Any]] = []
             for row in rows:
                 record = self._row_to_dict(row)
@@ -664,9 +674,8 @@ class PrivilegeMapService:
                 ):
                     memberships.append(record)
             return memberships
-        except _PRIVILEGE_MAP_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug("Unable to load org memberships: {}", exc)
-            return []
+        except _PRIVILEGE_READ_EXCEPTIONS as exc:
+            raise PrivilegeDataUnavailable("authnz database unavailable") from exc
 
     async def _filter_users_for_team(
         self,
@@ -706,76 +715,48 @@ class PrivilegeMapService:
         base_users: dict[str, dict[str, Any]],
     ) -> None:
         role_assignments: dict[str, set[str]] = defaultdict(set)
-        try:
-            rows = await pool.fetchall(
-                """
-                SELECT ur.user_id, r.name AS role_name, ur.expires_at
-                FROM user_roles ur
-                JOIN roles r ON ur.role_id = r.id
-                """
-            )
-            for row in rows:
-                record = self._row_to_dict(row)
-                if not record:
-                    continue
-                user_id = str(record.get("user_id"))
-                role_name = record.get("role_name")
-                if (
-                    user_id in base_users
-                    and role_name
-                    and self._not_expired(record.get("expires_at"))
-                ):
-                    role_assignments[user_id].add(role_name)
-        except _PRIVILEGE_MAP_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug("Unable to load role assignments: {}", exc)
+        rows = await privilege_reports.fetch_role_assignments(pool)
+        for row in rows:
+            record = self._row_to_dict(row)
+            if not record:
+                continue
+            user_id = str(record.get("user_id"))
+            role_name = record.get("role_name")
+            if (
+                user_id in base_users
+                and role_name
+                and self._not_expired(record.get("expires_at"))
+            ):
+                role_assignments[user_id].add(role_name)
 
         role_permissions: dict[str, set[str]] = defaultdict(set)
-        try:
-            rows = await pool.fetchall(
-                """
-                SELECT r.name AS role_name, p.name AS permission_name
-                FROM role_permissions rp
-                JOIN roles r ON rp.role_id = r.id
-                JOIN permissions p ON rp.permission_id = p.id
-                """
-            )
-            for row in rows:
-                record = self._row_to_dict(row)
-                if not record:
-                    continue
-                role_name = record.get("role_name")
-                permission_name = record.get("permission_name")
-                if role_name and permission_name:
-                    role_permissions[role_name].add(permission_name)
-        except _PRIVILEGE_MAP_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug("Unable to load role permissions: {}", exc)
+        rows = await privilege_reports.fetch_role_permissions(pool)
+        for row in rows:
+            record = self._row_to_dict(row)
+            if not record:
+                continue
+            role_name = record.get("role_name")
+            permission_name = record.get("permission_name")
+            if role_name and permission_name:
+                role_permissions[role_name].add(permission_name)
 
         user_permissions_allow: dict[str, set[str]] = defaultdict(set)
         user_permissions_deny: dict[str, set[str]] = defaultdict(set)
-        try:
-            rows = await pool.fetchall(
-                """
-                SELECT up.user_id, p.name AS permission_name, up.granted, up.expires_at
-                FROM user_permissions up
-                JOIN permissions p ON up.permission_id = p.id
-                """
-            )
-            for row in rows:
-                record = self._row_to_dict(row)
-                if not record:
-                    continue
-                user_id = str(record.get("user_id"))
-                permission_name = record.get("permission_name")
-                if user_id not in base_users or not permission_name:
-                    continue
-                if not self._not_expired(record.get("expires_at")):
-                    continue
-                if self._truthy(record.get("granted"), default=True):
-                    user_permissions_allow[user_id].add(permission_name)
-                else:
-                    user_permissions_deny[user_id].add(permission_name)
-        except _PRIVILEGE_MAP_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug("Unable to load direct user permissions: {}", exc)
+        rows = await privilege_reports.fetch_user_permissions(pool)
+        for row in rows:
+            record = self._row_to_dict(row)
+            if not record:
+                continue
+            user_id = str(record.get("user_id"))
+            permission_name = record.get("permission_name")
+            if user_id not in base_users or not permission_name:
+                continue
+            if not self._not_expired(record.get("expires_at")):
+                continue
+            if self._truthy(record.get("granted"), default=True):
+                user_permissions_allow[user_id].add(permission_name)
+            else:
+                user_permissions_deny[user_id].add(permission_name)
 
         for user_id, payload in base_users.items():
             roles = sorted(role_assignments.get(user_id, set())) or [payload.get("primary_role")]
@@ -905,10 +886,16 @@ class PrivilegeMapService:
             )
         return results
 
-    async def _group_by_team(self, users: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        memberships = await self._fetch_team_memberships()
+    def _group_by_team(
+        self, users: list[dict[str, Any]], memberships: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        users_by_id = {str(user["id"]): user for user in users}
         by_team: dict[str, dict[str, Any]] = {}
         for entry in memberships:
+            user_id = str(entry["user_id"])
+            user = users_by_id.get(user_id)
+            if user is None:
+                continue
             team_id = str(entry.get("team_id"))
             team = by_team.setdefault(
                 team_id,
@@ -921,21 +908,17 @@ class PrivilegeMapService:
                     "endpoints": set(),
                 },
             )
-            team["users"].add(str(entry.get("user_id")))
-            user = next((u for u in users if str(u["id"]) == str(entry.get("user_id"))), None)
-            if user:
-                team_scopes = set(user.get("allowed_scopes", set()))
-                team["scopes"].update(team_scopes)
-                for scope_id in team_scopes:
-                    scope_entry = self._scope_lookup.get(scope_id)
-                    if not scope_entry:
-                        continue
-                    for route_meta in self._routes_for_scope(scope_entry):
-                        for method in route_meta.methods_or_any:
-                            team["endpoints"].add((route_meta.path, method))
+            team["users"].add(user_id)
+            team["scopes"].update(user.get("allowed_scopes", ()))
 
         buckets: list[dict[str, Any]] = []
         for team in by_team.values():
+            for scope_id in team["scopes"]:
+                scope_entry = self._scope_lookup.get(scope_id)
+                if scope_entry:
+                    for route_meta in self._routes_for_scope(scope_entry):
+                        for method in route_meta.methods_or_any:
+                            team["endpoints"].add((route_meta.path, method))
             endpoint_count = len(team["endpoints"]) if team["endpoints"] else len(team["scopes"])
             buckets.append(
                 {
