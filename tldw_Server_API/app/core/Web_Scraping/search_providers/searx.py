@@ -103,6 +103,12 @@ def search_web_searx(
             **({"configured_endpoint": configured_endpoint} if configured_endpoint is not None else {}),
         )
         try:
+            status_code = getattr(response, "status_code", None)
+            if status_code is not None:
+                code = int(status_code)
+                if code < 200 or code >= 300:
+                    logging.error(f"Searx search returned HTTP {code}")
+                    return {"error": f"Searx search returned HTTP {code}."}
             # Check if the response is JSON
             content_type = response.headers.get('Content-Type', '')
             if 'application/json' in content_type:

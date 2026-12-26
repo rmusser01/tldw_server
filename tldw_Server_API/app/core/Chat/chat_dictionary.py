@@ -27,6 +27,7 @@ from tldw_Server_API.app.core.Templating.template_renderer import (
 from tldw_Server_API.app.core.Templating.template_renderer import (
     render as render_template,
 )
+from tldw_Server_API.app.core.Utils.tokenizer import estimate_segment_tokens
 from tldw_Server_API.app.core.Utils.Utils import logging
 
 _CHAT_DICT_NONCRITICAL_EXCEPTIONS = (
@@ -316,7 +317,7 @@ def calculate_token_usage(entries: list[ChatDictionary]) -> int:
     """Estimate total token usage for the provided entries."""
     total_tokens = 0
     for entry in entries:
-        total_tokens += len(entry.content.split())
+        total_tokens += estimate_segment_tokens(entry.content)
     logging.debug(f"Calculated token usage: {total_tokens}")
     return total_tokens
 
@@ -334,7 +335,7 @@ def enforce_token_budget(entries: list[ChatDictionary], max_tokens: int) -> list
     current_tokens = 0
 
     for entry in entries:
-        entry_tokens = len(entry.content.split())
+        entry_tokens = estimate_segment_tokens(entry.content)
         if current_tokens + entry_tokens <= max_tokens:
             filtered_entries.append(entry)
             current_tokens += entry_tokens

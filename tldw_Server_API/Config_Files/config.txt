@@ -228,7 +228,8 @@ enforce_base64_image_limit = false
 max_text_length_per_message = 400000
 max_messages_per_request = 1000
 max_images_per_request = 10
-max_request_size_bytes = 1000000
+# Maximum chat request payload size in characters (legacy alias: max_request_size_bytes).
+max_request_size_chars = 1000000
 streaming_idle_timeout_seconds = 300
 streaming_heartbeat_interval_seconds = 0
 streaming_max_response_size_mb = 10
@@ -1081,8 +1082,8 @@ custom_openai_api_top_p = 0.9
 custom_openai_api_min_p = 0.05
 custom_openai_api_max_tokens = 4096
 custom_openai_api_timeout = 90
-custom_openai_api_api_retry = 3
-custom_openai_api_api_retry_delay = 1
+custom_openai_api_retry = 3
+custom_openai_api_retry_delay = 1
 custom_openai2_api_ip = https://api.openai.com/v1
 custom_openai2_api_model = gpt-4.1-2025-04-14
 custom_openai2_api_streaming = True
@@ -1091,8 +1092,8 @@ custom_openai2_api_top_p = 0.9
 custom_openai2_api_min_p = 0.05
 custom_openai2_api_max_tokens = 4096
 custom_openai2_api_timeout = 90
-custom_openai2_api_api_retry = 3
-custom_openai2_api_api_retry_delay = 1
+custom_openai2_api_retry = 3
+custom_openai2_api_retry_delay = 1
 default_api = openai
 default_api_for_tasks = anthropic
 
@@ -1503,6 +1504,8 @@ TTS_VOICE_STRICT_DURATION = false
 
 [API-Routes]
 # When true, disables a curated set of in-development (experimental) routes unless explicitly enabled.
+# Note: opt-in routes with default_stable=False (for example `audiobooks`, `connectors`) remain disabled
+# even when `stable_only = false` and must be listed explicitly in `enable` or `ROUTES_ENABLE`.
 stable_only = false
 
 # Comma-separated list of route keys to disable regardless of stability

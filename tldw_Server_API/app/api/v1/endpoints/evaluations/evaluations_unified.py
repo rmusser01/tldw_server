@@ -7,6 +7,7 @@ This module provides a single, cohesive API for all evaluation functionality.
 
 import asyncio
 import json
+import math
 import os
 import sqlite3
 import time
@@ -1636,6 +1637,56 @@ async def evaluate_propositions_endpoint(
 
 # ============= Batch Evaluation Endpoint =============
 
+
+def _compute_batch_aggregate_metrics(
+    results: list[dict[str, Any]],
+    *,
+    total_items: int,
+    successful: int,
+) -> dict[str, float]:
+    """Compute flat numeric aggregate metrics across completed batch items."""
+    agg: dict[str, float] = {}
+    if total_items > 0:
+        agg["success_rate"] = round(successful / total_items, 6)
+
+    samples: dict[str, list[float]] = {}
+
+    def _record(metric_key: str, raw_value: Any) -> None:
+        if isinstance(raw_value, bool) or not isinstance(raw_value, (int, float)):
+            return
+        numeric = float(raw_value)
+        if not math.isfinite(numeric):
+            return
+        samples.setdefault(metric_key, []).append(numeric)
+
+    for item in results:
+        if not isinstance(item, dict) or item.get("status") != "completed":
+            continue
+        item_results = item.get("results")
+        if not isinstance(item_results, dict):
+            continue
+        metrics_map = item_results.get("metrics")
+        if isinstance(metrics_map, dict):
+            for m_name, m_val in metrics_map.items():
+                if isinstance(m_val, dict):
+                    _record(str(m_name), m_val.get("score"))
+                else:
+                    _record(str(m_name), m_val)
+        for key, val in item_results.items():
+            if key == "metrics":
+                continue
+            _record(str(key), val)
+
+    for metric_key, values in sorted(samples.items()):
+        if not values:
+            continue
+        agg[f"{metric_key}_mean"] = round(fmean(values), 6)
+        agg[f"{metric_key}_min"] = round(min(values), 6)
+        agg[f"{metric_key}_max"] = round(max(values), 6)
+
+    return agg
+
+
 @router.post("/batch", response_model=BatchEvaluationResponse, dependencies=[Depends(check_evaluation_rate_limit)])
 async def batch_evaluate(
     request: BatchEvaluationRequest,
@@ -2141,13 +2192,18 @@ async def batch_evaluate(
                         break
 
         processing_time = time.time() - start_time
+        successful_count = len(results) - failed_count
 
         resp_payload = BatchEvaluationResponse(
             total_items=len(request.items),
-            successful=len(results) - failed_count,
+            successful=successful_count,
             failed=failed_count,
             results=results,
-            aggregate_metrics={},  # TODO: Calculate aggregate metrics
+            aggregate_metrics=_compute_batch_aggregate_metrics(
+                results,
+                total_items=len(request.items),
+                successful=successful_count,
+            ),
             processing_time=processing_time
         )
         try:

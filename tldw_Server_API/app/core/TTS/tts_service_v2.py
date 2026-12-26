@@ -2039,10 +2039,10 @@ class TTSServiceV2:
             MetricDefinition(
                 name="tts_ttfb_seconds",
                 type=MetricType.HISTOGRAM,
-                description="Time to first byte for TTS responses",
+                description="TTS time-to-first-byte (seconds)",
                 unit="s",
                 labels=["provider", "voice", "format"],
-                buckets=[0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10],
+                buckets=[0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10],
             )
         )
 
@@ -2050,10 +2050,10 @@ class TTSServiceV2:
             MetricDefinition(
                 name="voice_to_voice_seconds",
                 type=MetricType.HISTOGRAM,
-                description="Voice-to-voice latency from end-of-speech to first synthesized audio",
+                description="Voice end-of-speech to first audio byte (seconds)",
                 unit="s",
                 labels=["provider", "route"],
-                buckets=[0.1, 0.25, 0.5, 1, 2, 5, 10, 20],
+                buckets=[0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20],
             )
         )
 

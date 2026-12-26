@@ -1797,13 +1797,30 @@ def push_sync_v2_envelopes(
     user: User = Depends(get_request_user),
     service: SyncV2Service = Depends(get_sync_v2_service),
 ):
+    effective_base_server_cursor = request.base_server_cursor
+    if effective_base_server_cursor is None and request.last_known_cursor is not None:
+        raw_cursor = request.last_known_cursor.strip()
+        if raw_cursor:
+            try:
+                parsed_cursor = int(raw_cursor)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="last_known_cursor must be a non-negative integer cursor",
+                ) from exc
+            if parsed_cursor < 0:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="last_known_cursor must be a non-negative integer cursor",
+                )
+            effective_base_server_cursor = parsed_cursor
     try:
         result = service.push(
             user_id=_sync_user_id(user),
             dataset_id=request.dataset_id,
             device_id=request.device_id,
             envelopes=[_core_envelope_from_api(envelope) for envelope in request.envelopes],
-            base_server_cursor=request.base_server_cursor,
+            base_server_cursor=effective_base_server_cursor,
             stop_on_conflict=request.options.stop_on_conflict,
             personal_context_exchange=request.personal_context_exchange,
         )

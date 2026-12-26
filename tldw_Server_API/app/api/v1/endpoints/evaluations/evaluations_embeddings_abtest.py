@@ -99,101 +99,15 @@ def _abtest_status_response(test_id: str, row: dict[str, object] | None) -> Embe
     )
 
 
-@abtest_router.post(
-    "/embeddings/abtest",
-    response_model=EmbeddingsABTestCreateResponse,
-    dependencies=[Depends(TokenScopeGuard("workflows", require_if_present=True, endpoint_id="evals.embeddings_abtest.create"))],
-)
-async def create_embeddings_abtest(
-    payload: EmbeddingsABTestCreateRequest,
-    user_ctx: str = Depends(verify_api_key),
-    _: None = Depends(check_evaluation_rate_limit),
-    current_user: User = Depends(get_eval_request_user),  # noqa: B008
-    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
-    response: Response = None,
-):
-    identity = get_evaluation_identity(current_user)
-    svc = _unified_evaluation_service.get_unified_evaluation_service_for_user(identity.user_scope)
-    db = svc.db
-    try:
-        test_id, replay = db.create_or_get_abtest(
-            name=payload.name, config=payload.config, created_by=identity.created_by, idempotency_key=idempotency_key,
-            validate_new=lambda cfg: _embeddings_abtest_service.validate_abtest_policy(cfg, user=current_user),
-        )
-    except EmbeddingsABTestPolicyError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-    except ABTestDefinitionConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    if replay:
-        if response is not None and idempotency_key:
-            response.headers["X-Idempotent-Replay"] = "true"
-            response.headers["Idempotency-Key"] = idempotency_key
-        return EmbeddingsABTestCreateResponse(test_id=test_id, status="created")
-    logger.info(f"A/B test created: {test_id} by {identity.created_by}")
-    await _audit_adapter.log_evaluation_created_async(
-        user_id=identity.user_scope,
-        eval_id=test_id,
-        name=payload.name,
-        eval_type="embeddings_abtest",
-    )
-    return EmbeddingsABTestCreateResponse(test_id=test_id, status='created')
-
-
-@abtest_router.post(
-    "/embeddings/abtest/{test_id}/run",
-    response_model=EmbeddingsABTestStatusResponse,
-)
-async def run_embeddings_abtest(
+async def _start_embeddings_abtest_run(
+    *,
     test_id: str,
-    payload: EmbeddingsABTestRunRequest,
-    user_ctx: str = Depends(verify_api_key),
-    _: None = Depends(check_evaluation_rate_limit),
-    __: None = Depends(TokenScopeGuard("workflows", require_if_present=True, require_schedule_match=False, allow_admin_bypass=True, endpoint_id="evals.embeddings_abtest.run", count_as="run")),
-    media_db = Depends(get_media_db_for_user),
-    principal: AuthPrincipal = Depends(get_auth_principal),  # noqa: B008
-    current_user: User = Depends(get_eval_request_user),  # noqa: B008
-    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
-    response: Response = None,
-):
-    enforce_heavy_evaluations_admin(principal)
-    identity = get_evaluation_identity(current_user)
-    svc = _unified_evaluation_service.get_unified_evaluation_service_for_user(identity.user_scope)
-    db = svc.db
-    row = db.get_abtest(test_id, created_by=identity.created_by)
-    if not row:
-        raise HTTPException(status_code=404, detail="abtest not found")
-    try:
-        cfg = db.resolve_abtest_run_config(row, payload.config)
-    except ABTestDefinitionConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    if idempotency_key:
-        try:
-            prior = db.lookup_idempotency("emb_abtest_run", idempotency_key, identity.created_by)
-            if prior and prior != test_id:
-                raise HTTPException(status_code=409, detail="Run key already belongs to another A/B definition")
-            if prior:
-                logger.info(f"A/B test run idempotent hit: {test_id}")
-                if response is not None:
-                    try:
-                        response.headers["X-Idempotent-Replay"] = "true"
-                        response.headers["Idempotency-Key"] = idempotency_key
-                    except _EMB_ABTEST_NONCRITICAL_EXCEPTIONS:
-                        pass
-                return _abtest_status_response(test_id, row)
-        except _EMB_ABTEST_NONCRITICAL_EXCEPTIONS:
-            pass
-    try:
-        _embeddings_abtest_service.validate_abtest_policy(cfg, user=current_user)
-    except EmbeddingsABTestPolicyError as exc:
-        with contextlib.suppress(_EMB_ABTEST_NONCRITICAL_EXCEPTIONS):
-            db.set_abtest_status(
-                test_id,
-                'failed',
-                stats_json={"error": str(exc), "policy": exc.details, "status_code": exc.status_code},
-                created_by=identity.created_by,
-            )
-        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-
+    cfg: Any,
+    db: Any,
+    identity: Any,
+    media_db: Any,
+    idempotency_key: Optional[str] = None,
+) -> EmbeddingsABTestStatusResponse:
     # In testing mode, execute synchronously to make polling deterministic
     testing = False
     try:
@@ -289,6 +203,125 @@ async def run_embeddings_abtest(
     except _EMB_ABTEST_NONCRITICAL_EXCEPTIONS:
         pass
     return EmbeddingsABTestStatusResponse(test_id=test_id, status='running', progress={"phase": 0.05})
+
+
+@abtest_router.post(
+    "/embeddings/abtest",
+    response_model=EmbeddingsABTestCreateResponse,
+    dependencies=[Depends(TokenScopeGuard("workflows", require_if_present=True, endpoint_id="evals.embeddings_abtest.create"))],
+)
+async def create_embeddings_abtest(
+    payload: EmbeddingsABTestCreateRequest,
+    user_ctx: str = Depends(verify_api_key),
+    _: None = Depends(check_evaluation_rate_limit),
+    current_user: User = Depends(get_eval_request_user),  # noqa: B008 -- FastAPI dependency injection default
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+    response: Response = None,
+    media_db: Any = Depends(get_media_db_for_user),
+    principal: Optional[AuthPrincipal] = Depends(get_auth_principal),  # noqa: B008 -- FastAPI dependency injection default
+):
+    identity = get_evaluation_identity(current_user)
+    svc = _unified_evaluation_service.get_unified_evaluation_service_for_user(identity.user_scope)
+    db = svc.db
+    try:
+        test_id, replay = db.create_or_get_abtest(
+            name=payload.name, config=payload.config, created_by=identity.created_by, idempotency_key=idempotency_key,
+            validate_new=lambda cfg: _embeddings_abtest_service.validate_abtest_policy(cfg, user=current_user),
+        )
+    except EmbeddingsABTestPolicyError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    except ABTestDefinitionConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if replay:
+        if response is not None and idempotency_key:
+            response.headers["X-Idempotent-Replay"] = "true"
+            response.headers["Idempotency-Key"] = idempotency_key
+        return EmbeddingsABTestCreateResponse(test_id=test_id, status="created")
+    logger.info(f"A/B test created: {test_id} by {identity.created_by}")
+    await _audit_adapter.log_evaluation_created_async(
+        user_id=identity.user_scope,
+        eval_id=test_id,
+        name=payload.name,
+        eval_type="embeddings_abtest",
+    )
+    if payload.run_immediately:
+        resolved_principal = principal if isinstance(principal, AuthPrincipal) else None
+        enforce_heavy_evaluations_admin(resolved_principal)
+        run_status = await _start_embeddings_abtest_run(
+            test_id=test_id,
+            cfg=payload.config,
+            db=db,
+            identity=identity,
+            media_db=None if getattr(media_db, "dependency", None) is not None else media_db,
+            idempotency_key=f"{idempotency_key}:run" if idempotency_key else None,
+        )
+        return EmbeddingsABTestCreateResponse(test_id=test_id, status=run_status.status)
+    return EmbeddingsABTestCreateResponse(test_id=test_id, status='created')
+
+
+@abtest_router.post(
+    "/embeddings/abtest/{test_id}/run",
+    response_model=EmbeddingsABTestStatusResponse,
+)
+async def run_embeddings_abtest(
+    test_id: str,
+    payload: EmbeddingsABTestRunRequest,
+    user_ctx: str = Depends(verify_api_key),
+    _: None = Depends(check_evaluation_rate_limit),
+    __: None = Depends(TokenScopeGuard("workflows", require_if_present=True, require_schedule_match=False, allow_admin_bypass=True, endpoint_id="evals.embeddings_abtest.run", count_as="run")),
+    media_db = Depends(get_media_db_for_user),
+    principal: AuthPrincipal = Depends(get_auth_principal),  # noqa: B008 -- FastAPI dependency injection default
+    current_user: User = Depends(get_eval_request_user),  # noqa: B008 -- FastAPI dependency injection default
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+    response: Response = None,
+):
+    enforce_heavy_evaluations_admin(principal)
+    identity = get_evaluation_identity(current_user)
+    svc = _unified_evaluation_service.get_unified_evaluation_service_for_user(identity.user_scope)
+    db = svc.db
+    row = db.get_abtest(test_id, created_by=identity.created_by)
+    if not row:
+        raise HTTPException(status_code=404, detail="abtest not found")
+    try:
+        cfg = db.resolve_abtest_run_config(row, payload.config)
+    except ABTestDefinitionConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if idempotency_key:
+        try:
+            prior = db.lookup_idempotency("emb_abtest_run", idempotency_key, identity.created_by)
+            if prior and prior != test_id:
+                raise HTTPException(status_code=409, detail="Run key already belongs to another A/B definition")
+            if prior:
+                logger.info(f"A/B test run idempotent hit: {test_id}")
+                if response is not None:
+                    try:
+                        response.headers["X-Idempotent-Replay"] = "true"
+                        response.headers["Idempotency-Key"] = idempotency_key
+                    except _EMB_ABTEST_NONCRITICAL_EXCEPTIONS:
+                        pass
+                return _abtest_status_response(test_id, row)
+        except _EMB_ABTEST_NONCRITICAL_EXCEPTIONS:
+            pass
+    try:
+        _embeddings_abtest_service.validate_abtest_policy(cfg, user=current_user)
+    except EmbeddingsABTestPolicyError as exc:
+        with contextlib.suppress(_EMB_ABTEST_NONCRITICAL_EXCEPTIONS):
+            db.set_abtest_status(
+                test_id,
+                'failed',
+                stats_json={"error": str(exc), "policy": exc.details, "status_code": exc.status_code},
+                created_by=identity.created_by,
+            )
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    return await _start_embeddings_abtest_run(
+        test_id=test_id,
+        cfg=cfg,
+        db=db,
+        identity=identity,
+        media_db=media_db,
+        idempotency_key=idempotency_key,
+    )
 
 
 @abtest_router.get("/embeddings/abtest/{test_id}", response_model=EmbeddingsABTestResultSummary)

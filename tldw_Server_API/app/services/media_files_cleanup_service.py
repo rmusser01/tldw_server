@@ -284,12 +284,21 @@ async def cleanup_orphaned_files(*, dry_run: bool = False) -> dict:
     return stats
 
 
-async def _cleanup_loop():
-    """Background loop that runs cleanup periodically."""
-    # Initial delay to let the app fully start
-    await asyncio.sleep(60)
+async def run_media_files_cleanup_loop(stop_event: asyncio.Event | None = None) -> None:
+    """Run periodic orphan media file cleanup until stop_event is set or cancelled."""
+    if stop_event is not None:
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=60)
+            return
+        except asyncio.TimeoutError:
+            pass
+    else:
+        await asyncio.sleep(60)
 
     while True:
+        if stop_event is not None and stop_event.is_set():
+            logger.info("media_files_cleanup: stopping loop on shutdown signal")
+            return
         try:
             result = await cleanup_orphaned_files()
             logger.debug(
@@ -311,7 +320,19 @@ async def _cleanup_loop():
                     labels={"status": "error"}
                 )
 
-        await asyncio.sleep(CLEANUP_INTERVAL_SEC)
+        if stop_event is not None:
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=CLEANUP_INTERVAL_SEC)
+                return
+            except asyncio.TimeoutError:
+                continue
+        else:
+            await asyncio.sleep(CLEANUP_INTERVAL_SEC)
+
+
+async def _cleanup_loop():
+    """Background loop that runs cleanup periodically."""
+    await run_media_files_cleanup_loop(None)
 
 
 def start_cleanup_scheduler() -> asyncio.Task | None:
@@ -357,6 +378,7 @@ def is_cleanup_running() -> bool:
 
 __all__ = [
     "cleanup_orphaned_files",
+    "run_media_files_cleanup_loop",
     "start_cleanup_scheduler",
     "stop_cleanup_scheduler",
     "is_cleanup_running",

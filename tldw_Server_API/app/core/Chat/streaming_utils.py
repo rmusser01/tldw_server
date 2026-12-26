@@ -686,13 +686,47 @@ HEARTBEAT_INTERVAL = _parse_int(
     min_value=0,
 )
 
+def _resolve_max_response_size_bytes(
+    chat_config: Mapping[str, Any],
+    env: Optional[Mapping[str, str]] = None,
+) -> int:
+    """Resolve streaming max response size in bytes.
+
+    Precedence:
+      1. ``STREAMING_MAX_RESPONSE_SIZE_BYTES`` env var
+      2. ``STREAMING_MAX_RESPONSE_SIZE_MB`` env var (converted to bytes)
+      3. ``[Chat-Module] streaming_max_response_size_bytes``
+      4. ``[Chat-Module] streaming_max_response_size_mb`` (converted to bytes)
+      5. Default 10 MiB
+    """
+    source_env = os.environ if env is None else env
+    default_bytes = 10 * 1024 * 1024
+
+    for raw_bytes in (
+        source_env.get("STREAMING_MAX_RESPONSE_SIZE_BYTES"),
+    ):
+        if raw_bytes is not None and str(raw_bytes).strip() != "":
+            return _parse_int(raw_bytes, default_bytes, min_value=1)
+
+    raw_env_mb = source_env.get("STREAMING_MAX_RESPONSE_SIZE_MB")
+    if raw_env_mb is not None and str(raw_env_mb).strip() != "":
+        mb_val = _parse_int(raw_env_mb, 10, min_value=1)
+        return mb_val * 1024 * 1024
+
+    cfg_bytes = chat_config.get("streaming_max_response_size_bytes")
+    if cfg_bytes is not None and str(cfg_bytes).strip() != "":
+        return _parse_int(cfg_bytes, default_bytes, min_value=1)
+
+    cfg_mb = chat_config.get("streaming_max_response_size_mb")
+    if cfg_mb is not None and str(cfg_mb).strip() != "":
+        mb_val = _parse_int(cfg_mb, 10, min_value=1)
+        return mb_val * 1024 * 1024
+
+    return default_bytes
+
+
 # Maximum response size in bytes (default 10MB) - configurable via env or config
-MAX_RESPONSE_SIZE_BYTES = _parse_int(
-    os.getenv('STREAMING_MAX_RESPONSE_SIZE_BYTES') or
-    _chat_config.get('streaming_max_response_size_bytes', 10 * 1024 * 1024),
-    10 * 1024 * 1024,
-    min_value=1,
-)
+MAX_RESPONSE_SIZE_BYTES = _resolve_max_response_size_bytes(_chat_config)
 
 # Tool call accumulator max index to prevent memory exhaustion - configurable
 MAX_TOOL_CALL_INDEX = _parse_int(

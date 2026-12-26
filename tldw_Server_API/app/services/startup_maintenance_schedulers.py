@@ -45,6 +45,8 @@ class MaintenanceSchedulerHandles:
     outputs_purge_task: Any | None = None
     kanban_activity_cleanup_task: Any | None = None
     ingestion_sources_cleanup_task: Any | None = None
+    ingestion_sources_scheduler_task: Any | None = None
+    media_files_cleanup_task: Any | None = None
     kanban_purge_task: Any | None = None
     files_export_gc_task: Any | None = None
     notifications_prune_task: Any | None = None
@@ -83,6 +85,23 @@ def provide_maintenance_scheduler_worker_specs(
             phase=ShutdownPhase.BACKGROUND_WORKER_SHUTDOWN,
             enabled=_env_enabled_predicate("INGESTION_SOURCES_CLEANUP_ENABLED"),
             factory=lambda _context, stop_event: _run_ingestion_sources_cleanup_loop(
+                stop_event
+            ),
+        ),
+        _maintenance_scheduler_spec(
+            name="ingestion_sources_scheduler",
+            task_name="ingestion_sources_scheduler_task",
+            env_key="INGESTION_SOURCES_SCHEDULER_ENABLED",
+            starter=_start_ingestion_sources_scheduler_service,
+            stopper=_stop_ingestion_sources_scheduler_service,
+        ),
+        WorkerSpec(
+            name="media_files_cleanup",
+            task_name="media_files_cleanup_task",
+            category="maintenance",
+            phase=ShutdownPhase.BACKGROUND_WORKER_SHUTDOWN,
+            enabled=_env_enabled_predicate("MEDIA_FILES_CLEANUP_ENABLED"),
+            factory=lambda _context, stop_event: _run_media_files_cleanup_loop(
                 stop_event
             ),
         ),
@@ -168,6 +187,12 @@ async def start_maintenance_schedulers(
         ingestion_sources_cleanup_task=await _start_ingestion_sources_cleanup_scheduler(
             worker_inventory=worker_inventory,
         ),
+        ingestion_sources_scheduler_task=await _start_ingestion_sources_scheduler(
+            worker_inventory=worker_inventory,
+        ),
+        media_files_cleanup_task=await _start_media_files_cleanup_scheduler(
+            worker_inventory=worker_inventory,
+        ),
         kanban_purge_task=await _start_kanban_purge_scheduler(
             worker_inventory=worker_inventory,
         ),
@@ -249,6 +274,42 @@ async def _start_ingestion_sources_cleanup_scheduler(
         ),
         started_message="Ingestion source archive cleanup scheduler started",
         failure_message="Failed to start ingestion source archive cleanup scheduler: {exc}",
+        starter=_start_service,
+    )
+
+
+async def _start_ingestion_sources_scheduler(
+    *,
+    worker_inventory: WorkerInventory | None = None,
+) -> Any | None:
+    return await _start_env_gated_task(
+        env_key="INGESTION_SOURCES_SCHEDULER_ENABLED",
+        disabled_message=(
+            "Ingestion sources scheduler disabled "
+            "(INGESTION_SOURCES_SCHEDULER_ENABLED != true)"
+        ),
+        started_message="Ingestion sources scheduler started",
+        failure_message="Failed to start ingestion sources scheduler: {exc}",
+        starter=_start_ingestion_sources_scheduler_service,
+        worker_inventory=worker_inventory,
+        worker_name="ingestion_sources_scheduler",
+    )
+
+
+async def _start_media_files_cleanup_scheduler(
+    *,
+    worker_inventory: WorkerInventory | None = None,
+) -> Any | None:
+    async def _start_service() -> Any | None:
+        if worker_inventory is None:
+            return await _start_media_files_cleanup_scheduler_service()
+        return await _start_media_files_cleanup_registered(worker_inventory)
+
+    return await _start_env_gated_task(
+        env_key="MEDIA_FILES_CLEANUP_ENABLED",
+        disabled_message="Media files cleanup scheduler disabled (MEDIA_FILES_CLEANUP_ENABLED != true)",
+        started_message="Media files cleanup scheduler started",
+        failure_message="Failed to start media files cleanup scheduler: {exc}",
         starter=_start_service,
     )
 
@@ -438,6 +499,52 @@ async def _run_ingestion_sources_cleanup_loop(stop_event: asyncio.Event) -> None
     )
 
     await run_ingestion_sources_cleanup_loop(stop_event)
+
+
+async def _start_ingestion_sources_scheduler_service() -> Any | None:
+    from tldw_Server_API.app.services.ingestion_sources_scheduler import (
+        start_ingestion_sources_scheduler,
+    )
+
+    return await start_ingestion_sources_scheduler()
+
+
+async def _stop_ingestion_sources_scheduler_service(task: Any | None) -> None:
+    from tldw_Server_API.app.services.ingestion_sources_scheduler import (
+        stop_ingestion_sources_scheduler,
+    )
+
+    await stop_ingestion_sources_scheduler(task)
+
+
+async def _start_media_files_cleanup_scheduler_service() -> Any | None:
+    from tldw_Server_API.app.services.media_files_cleanup_service import (
+        start_cleanup_scheduler,
+    )
+
+    return start_cleanup_scheduler()
+
+
+async def _start_media_files_cleanup_registered(
+    worker_inventory: WorkerInventory,
+) -> Any | None:
+    task, _stop_event = await start_stop_event_worker(
+        worker_inventory,
+        name="media_files_cleanup",
+        task_name="media_files_cleanup_task",
+        coroutine_factory=_run_media_files_cleanup_loop,
+        category="maintenance",
+        shutdown_phase=ShutdownPhase.BACKGROUND_WORKER_SHUTDOWN,
+    )
+    return task
+
+
+async def _run_media_files_cleanup_loop(stop_event: asyncio.Event) -> None:
+    from tldw_Server_API.app.services.media_files_cleanup_service import (
+        run_media_files_cleanup_loop,
+    )
+
+    await run_media_files_cleanup_loop(stop_event)
 
 
 async def _start_kanban_purge_scheduler_service() -> Any | None:

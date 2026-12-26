@@ -100,7 +100,7 @@ Good fit for:
 
 For user-facing workflows across setup, the WebUI, browser extension, local models, APIs, and administration, start with the [User Wiki](Docs/Wiki/User_Wiki.md). Contributors should start with the [Developer Wiki](Docs/Wiki/Developer_Wiki.md).
 
-After cloning, you can run the optional Makefile helper checks with `make quickstart-prereqs`, or verify Python 3.11+, ffmpeg, and Docker manually for your chosen profile. On a fresh checkout, the setup targets are still the source of truth because they create the lightweight setup environment they need.
+After cloning, you can run the optional Makefile helper checks with `make quickstart-prereqs`, or verify Python 3.12+, ffmpeg, and Docker manually for your chosen profile. On a fresh checkout, the setup targets are still the source of truth because they create the lightweight setup environment they need.
 
 2. **Follow your profile guide** end-to-end. It covers prepare, start, verify, first value, audio path, troubleshoot, and optional add-ons.
 
@@ -383,7 +383,7 @@ This helper checks your host Python and optional media tooling. If it reports mi
 
 If `make` is unavailable (common on Windows), run equivalent host checks manually:
 ```powershell
-py -3.12 --version  # or py -3.13 / -3.11
+py -3.12 --version  # or py -3.13 (Python 3.12+ required)
 ffmpeg -version
 docker --version    # only if using Docker paths
 ```
@@ -431,8 +431,8 @@ make verify-local-single
 # make quickstart-docker-webui  # same as make quickstart
 # make quickstart-docker        # Docker single-user API only
 # make quickstart-install       # local install only; does not start the server
-# If `python3` is older than 3.11 on your machine:
-# make install-local PYTHON=python3.13  # or python3.12 / python3.11
+# If `python3` is older than 3.12 on your machine:
+# make install-local PYTHON=python3.13  # or python3.12
 
 # Force a full image rebuild when needed:
 # make start-docker-single DOCKER_BUILD=true
@@ -475,8 +475,8 @@ Want a more advanced deployment?
 make install-local
 make setup-local-single
 make start-local-single
-# If `python3` is older than 3.11 on your machine:
-# make install-local PYTHON=python3.13  # or python3.12 / python3.11
+# If `python3` is older than 3.12 on your machine:
+# make install-local PYTHON=python3.13  # or python3.12
 ```
 
 These targets:
@@ -515,7 +515,8 @@ Docker single-user + WebUI:
 ```powershell
 # from repo root
 if (!(Test-Path "tldw_Server_API/Config_Files/.env")) { Copy-Item "tldw_Server_API/Config_Files/.env.example" "tldw_Server_API/Config_Files/.env" }
-# For non-localhost browser access, uncomment both advanced/custom-host overrides:
+# For non-localhost browser access, uncomment both advanced/custom-host overrides
+# (note: default compose binds ports to 127.0.0.1; override port binding or place behind a reverse proxy for LAN access):
 # $env:NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE="advanced"
 # $env:NEXT_PUBLIC_API_URL="http://YOUR_HOST_OR_DOMAIN:8000"
 docker compose --env-file tldw_Server_API/Config_Files/.env -f Dockerfiles/docker-compose.single-user.yml -f Dockerfiles/docker-compose.webui.yml up -d --build
@@ -756,7 +757,8 @@ Quickest full-stack path (containerized API + WebUI):
 make quickstart-docker-webui
 # API:   http://localhost:8000
 # WebUI: http://localhost:8080
-# Optional advanced/custom-host path for LAN, reverse-proxy, or custom-domain browser access:
+# Optional advanced/custom-host path for LAN, reverse-proxy, or custom-domain browser access
+# (default Docker compose binds to 127.0.0.1; expose via a reverse proxy or explicit host binding for LAN access):
 # make quickstart-docker-webui NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE=advanced NEXT_PUBLIC_API_URL=http://YOUR_HOST_OR_DOMAIN:8000
 # Optional (force image rebuild instead of cached layers):
 # make quickstart-docker-webui DOCKER_BUILD=true
@@ -767,7 +769,7 @@ Default quickstart behavior keeps same-origin browser API requests through the W
 
 For the Docker single-user WebUI quickstart, the WebUI container reads `AUTH_MODE` and `SINGLE_USER_API_KEY` at runtime and exposes the key to the browser only through the local runtime bootstrap path. You do not need to rebuild the WebUI image when the single-user key changes.
 
-`NEXT_PUBLIC_X_API_KEY` remains available for advanced/static WebUI builds where the operator deliberately wants to bake a public browser credential into the client bundle. Do not use it for the normal Docker quickstart path.
+`NEXT_PUBLIC_X_API_KEY` is forbidden in production Next.js builds (enforced by `validate-networking-config.mjs`) and is only for local development or explicit static-export WebUI builds. Do not use it for the normal Docker quickstart or production deployments.
 
 Local WebUI development (API should already be running, for example via `make quickstart`):
 
@@ -872,7 +874,7 @@ docker compose -f Dockerfiles/docker-compose.multi-user-postgres.yml up -d --bui
 docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.dev.yml up -d --build
 
 # WebUI overlay with single-user profile (Next.js container on :8080)
-# PowerShell advanced/custom-host browser access:
+# PowerShell advanced/custom-host browser access (note: default compose binds to 127.0.0.1; use a reverse proxy or explicit host binding for LAN access):
 # $env:NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE="advanced"
 # $env:NEXT_PUBLIC_API_URL="http://YOUR_HOST_OR_DOMAIN:8000"
 docker compose -f Dockerfiles/docker-compose.single-user.yml -f Dockerfiles/docker-compose.webui.yml up -d --build
@@ -894,7 +896,7 @@ Notes
 - Run compose commands from the repository root. The public profile compose files are `Dockerfiles/docker-compose.single-user.yml` and `Dockerfiles/docker-compose.multi-user-postgres.yml`.
 - For `Dockerfiles/docker-compose.webui.yml`, the default quickstart leaves `NEXT_PUBLIC_API_URL` empty so browsers stay on same-origin browser API requests through the WebUI proxy. Set `NEXT_PUBLIC_API_URL` only for the advanced/custom-host path for LAN, reverse-proxy, or custom-domain browser access.
 - Single-user WebUI auth is runtime-configured in the default Docker quickstart. The `webui` service receives `AUTH_MODE`, `SINGLE_USER_API_KEY`, and the explicit local-quickstart `TLDW_WEBUI_EXPOSE_RUNTIME_AUTH=1` opt-in written by setup; browsers do not require `NEXT_PUBLIC_X_API_KEY`. The shared WebUI compose overlay defaults runtime-auth exposure to disabled when this opt-in is absent.
-- `NEXT_PUBLIC_API_VERSION` and `NEXT_PUBLIC_X_API_KEY` are build-time public values in the client bundle for advanced/static WebUI builds only.
+- `NEXT_PUBLIC_API_VERSION` is a build-time public value; `NEXT_PUBLIC_X_API_KEY` is forbidden in production Next.js builds (`validate-networking-config.mjs`) and applies only to local development or explicit static-export WebUI builds.
 - The primary UI is the Next.js WebUI in `apps/tldw-frontend/`.
   - Run it separately for development, or use `Dockerfiles/docker-compose.webui.yml` for a containerized WebUI.
   - For unified streaming validation in non-prod, prefer the dev overlay above. You can also export `STREAMS_UNIFIED=1` directly in your environment.
@@ -950,7 +952,7 @@ Ports
 - Grafana: 3000
 
 Prometheus config
-- Create `Config_Files/prometheus.yml` to define scrape targets. Minimal self-scrape example:
+- Create `tldw_Server_API/Config_Files/prometheus.yml` to define scrape targets. Minimal self-scrape example:
 ```yaml
 global:
   scrape_interval: 15s
@@ -1040,13 +1042,13 @@ curl -s -X POST http://127.0.0.1:8000/api/v1/audio/transcriptions \
 - Audio TTS: `POST /api/v1/audio/speech` - text-to-speech (streaming and non-streaming) ([docs](Docs/API-related/TTS_API.md))
 - TTS Voices: `GET /api/v1/audio/voices/catalog` - voice catalog across providers ([docs](Docs/API-related/TTS_API.md))
 - Voice Assistant: `POST /api/v1/voice/command` (REST) and `WS /api/v1/voice/assistant` (real-time) ([docs](Docs/API/Voice_Assistant.md))
-- Audiobooks Parse: `POST /api/v1/audiobooks/parse` - parse + chapter preview ([docs](Docs/Product/Completed/Audiobook_Creation_PRD.md))
-- Audiobooks Jobs: `POST /api/v1/audiobooks/jobs` - create audiobook job; `GET /api/v1/audiobooks/jobs/{job_id}` - status ([docs](Docs/Product/Completed/Audiobook_Creation_PRD.md))
-- Audiobooks Subtitles: `POST /api/v1/audiobooks/subtitles` - render subtitle export ([docs](Docs/Product/Completed/Audiobook_Creation_PRD.md))
+- Audiobooks Parse *(opt-in route; enable `audiobooks` in `[API-Routes] enable` or `ROUTES_ENABLE`)*: `POST /api/v1/audiobooks/parse` - parse + chapter preview ([docs](Docs/Product/Completed/Audiobook_Creation_PRD.md))
+- Audiobooks Jobs *(opt-in route)*: `POST /api/v1/audiobooks/jobs` - create audiobook job; `GET /api/v1/audiobooks/jobs/{job_id}` - status ([docs](Docs/Product/Completed/Audiobook_Creation_PRD.md))
+- Audiobooks Subtitles *(opt-in route)*: `POST /api/v1/audiobooks/subtitles` - render subtitle export ([docs](Docs/Product/Completed/Audiobook_Creation_PRD.md))
 - Vector Stores: `POST /api/v1/vector_stores` - create; `POST /api/v1/vector_stores/{id}/query` - query ([docs](Docs/API-related/Vector_Stores_Admin_and_Query.md))
 - OCR Backends: `GET /api/v1/ocr/backends` - available OCR providers ([docs](Docs/API-related/OCR_API_Documentation.md))
 - VLM Backends: `GET /api/v1/vlm/backends` - available VLM providers ([docs](Docs/Code_Documentation/VLM_Backends.md))
-- Connectors: `GET /api/v1/connectors/providers` - Drive/Notion providers ([docs](Docs/Product/External_Connectors_PRD.md))
+- Connectors *(opt-in route; enable `connectors` in `[API-Routes] enable` or `ROUTES_ENABLE`)*: `GET /api/v1/connectors/providers` - Drive/Notion providers ([docs](Docs/Product/External_Connectors_PRD.md))
 - Outputs: `POST /api/v1/outputs` - generate output artifact (md/html/mp3) ([docs](Docs/Product/Completed/Content_Collections_PRD.md))
 - Tasks: `POST /api/v1/tasks` + `GET /api/v1/tasks` - reminder task create/list ([docs](Docs/API-related/Reminder_Notifications_API.md))
 - Notifications: `GET /api/v1/notifications` + `GET /api/v1/notifications/stream` - inbox list + realtime SSE ([docs](Docs/API-related/Reminder_Notifications_API.md))
@@ -1677,7 +1679,7 @@ Some self-hosted OpenAI-compatible servers reject unknown fields (like `top_k`).
 - Dockerfiles and compose templates live under `Dockerfiles/` (see `Dockerfiles/README.md`).
 - Reverse proxy samples: `Helper_Scripts/Samples/Nginx/`, `Helper_Scripts/Samples/Caddy/`.
 - Monitoring: `Docs/Deployment/Monitoring/` and `Helper_Scripts/Samples/Grafana/`.
-- Prometheus metrics exposed at `/metrics` and `/api/v1/metrics`.
+- Prometheus metrics exposed at `/metrics` and `/api/v1/metrics/text`.
 - Production hardening: `Docs/Published/User_Guides/Server/Production_Hardening_Checklist.md`.
 </details>
 

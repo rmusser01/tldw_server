@@ -21,7 +21,16 @@ import time
 from collections.abc import Iterator
 from contextlib import asynccontextmanager, contextmanager, suppress
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.services.shutdown_coordinator import (
+        ShutdownComponent,
+        ShutdownCoordinator,
+    )
+    from tldw_Server_API.app.services.shutdown_legacy_adapters import (
+        LegacyShutdownContext,
+    )
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.exception_handlers import request_validation_exception_handler

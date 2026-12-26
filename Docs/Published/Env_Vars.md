@@ -20,8 +20,8 @@ Note: Secrets should be set via environment or `.env`. `config.txt` is supported
 - `CORS_ALLOW_CREDENTIALS`: Enable credentialed CORS responses (`true|false`). Default `false`.
 - `TLDW_CONFIG_PATH`: Absolute path to the primary `config.txt`. When set, the parent directory is treated as the config root for auxiliary assets (e.g., `Synonyms/`).
 - `TLDW_CONFIG_DIR`: Explicit directory containing `config.txt` and related config assets. Checked after `TLDW_CONFIG_PATH`.
-- `ENABLE_SECURITY_HEADERS`: Enable security headers middleware (defaults to true in production).
-- `UVICORN_WORKERS`: Uvicorn worker count (default 4 in Docker).
+- `ENABLE_SECURITY_HEADERS`: Enable security headers middleware (defaults to `true` in all environments).
+- `UVICORN_WORKERS`: Uvicorn worker count (default `2` in primary Docker compose files).
 - `LOG_LEVEL`: Application log level (`DEBUG|INFO|WARNING|ERROR`).
 - `MAGIC_FILE_PATH`: Path to `magic.mgc` for `python-magic` if needed.
 
@@ -138,9 +138,7 @@ Config file overrides (`Config_Files/config.txt`)
 - `RAG_FLASHRANK_CACHE_DIR`: Cache directory for FlashRank model bundles. Default resolves to repo-local `models/flashrank`.
 - `RAG_FLASHRANK_MODEL_NAME`: FlashRank model directory name. Default `ms-marco-TinyBERT-L-2-v2`.
 - `RAG_REWRITE_CACHE_PATH`: Optional override for query→rewrite cache JSONL. When unset, cache is per-user under `<USER_DB_BASE_DIR>/<user_id>/Rewrite_Cache/rewrite_cache.jsonl` (deprecated alias: `USER_DB_BASE`).
-- `RAG_PRECOMPUTED_SPANS_MAX_VECTORS_PER_CORPUS`: Cap on stored span vectors per corpus (default `200000`). Config key: `[RAG] precomputed_spans_max_vectors_per_corpus`.
-- `RAG_PRECOMPUTED_SPANS_MAX_MB_PER_CORPUS`: Cap on precomputed span storage per corpus in MB (default `512`). Config key: `[RAG] precomputed_spans_max_mb_per_corpus`.
-- `RAG_PRECOMPUTED_SPANS_RETENTION_DAYS`: Retention window for precomputed spans before GC (default `30`). Config key: `[RAG] precomputed_spans_retention_days`.
+- *(Note: `RAG_PRECOMPUTED_SPANS_MAX_VECTORS_PER_CORPUS`, `RAG_PRECOMPUTED_SPANS_MAX_MB_PER_CORPUS`, and `RAG_PRECOMPUTED_SPANS_RETENTION_DAYS` are not read by the current runtime.)*
 - `RAG_INCLUDE_PARENT_DOCUMENT`: Default for `include_parent_document` when a RAG request leaves it unset (`true` enables; default `false`). Config key: `[RAG] include_parent_document`. An explicit request value or a `rag_profile` still wins.
 - `RAG_PARENT_MAX_TOKENS`: Default for `parent_max_tokens` when a RAG request leaves it unset (default `1200`). Config key: `[RAG] parent_max_tokens`.
 - `RAG_INCLUDE_SIBLING_CHUNKS`: Default for `include_sibling_chunks` on `/rag/search` requests that leave it unset (`true` enables; default `false`). Config key: `[RAG] include_sibling_chunks`.
@@ -202,8 +200,7 @@ Notes:
 
 ### Chunking (regex safety and templates)
 - `CHUNKING_REGEX_TIMEOUT`: Float seconds to cap regex execution for chapter/section detection and template boundaries. Default: `2`. Values <= 0 disable. On timeout, strategies fall back to safe paths.
-- `CHUNKING_DISABLE_MP`: Disable process-based isolation for regex (default: disabled, i.e., no MP). Set `0|false|no` to enable optional MP fallback; note platform constraints.
-- `CHUNKING_REGEX_SIMPLE_ONLY`: When `1|true|yes`, only a safe regex subset is allowed for custom boundary patterns. Unsafe constructs are rejected during validation.
+- *(Note: legacy `CHUNKING_DISABLE_MP` and `CHUNKING_REGEX_SIMPLE_ONLY` variables are not read by the current runtime.)*
 - `CHUNKING_TEMPLATES_FALLBACK_ENABLED`: When `0|false|no`, disallow the in-process fallback store for chunking templates. Endpoints will return `500` with a hint if DB methods are missing. Default: enabled for dev/test.
 
 ### Security Health (Audit Thresholds)
@@ -502,10 +499,8 @@ The following env vars are retained as **deprecated compatibility knobs** during
 - `REDIS_ENABLED`: Boolean hint used in logs/metrics reporting.
 
 ## Billing
-- `BILLING_ALLOWED_REDIRECT_HOSTS`: Comma-separated exact or wildcard host allowlist for checkout success, cancel, and billing portal return URLs.
-- `BILLING_REDIRECT_ALLOWLIST_REQUIRED`: Require `BILLING_ALLOWED_REDIRECT_HOSTS` to be set before billing redirects are accepted (`true|false`).
-- `BILLING_REDIRECT_REQUIRE_HTTPS`: Reject non-HTTPS billing redirect URLs when enabled (`true|false`).
-- Hosted SaaS profile: set `BILLING_REDIRECT_ALLOWLIST_REQUIRED=true`, `BILLING_REDIRECT_REQUIRE_HTTPS=true`, and include the `PUBLIC_WEB_BASE_URL` host in `BILLING_ALLOWED_REDIRECT_HOSTS`.
+- `PUBLIC_WEB_BASE_URL`: Active origin/base URL control used to validate and construct checkout success, cancel, and billing portal return URLs.
+- *(Note: legacy `BILLING_ALLOWED_REDIRECT_HOSTS`, `BILLING_REDIRECT_ALLOWLIST_REQUIRED`, and `BILLING_REDIRECT_REQUIRE_HTTPS` variables are not read by the current runtime; configure `PUBLIC_WEB_BASE_URL` instead.)*
 
 Config file support (optional):
 - Section `[AuthNZ]` in `Config_Files/config.txt` can define: `auth_mode`, `database_url`, `jwt_secret_key`, `single_user_api_key`, `enable_registration`, `require_registration_code`, `rate_limit_enabled`, `rate_limit_per_minute`, `rate_limit_burst`, `access_token_expire_minutes`, `refresh_token_expire_days`, `public_web_base_url`, `public_password_reset_path`, `public_email_verification_path`, `public_magic_link_path`, `redis_url`, plus security alert keys (`security_alerts_enabled`, `security_alert_min_severity`, `security_alert_file_path`, `security_alert_webhook_url`, `security_alert_webhook_headers`, `security_alert_email_to`, `security_alert_email_from`, `security_alert_email_subject_prefix`, `security_alert_smtp_host`, `security_alert_smtp_port`, `security_alert_smtp_starttls`, `security_alert_smtp_username`, `security_alert_smtp_password`, `security_alert_smtp_timeout`, `security_alert_file_min_severity`, `security_alert_webhook_min_severity`, `security_alert_email_min_severity`).
@@ -586,7 +581,7 @@ Runtime overrides (non-persistent) are available via API:
   the primary reference).
 
 ## Embeddings
-- `EMBEDDINGS_DEDUPE_TTL_SECONDS`: Dedupe window for worker replay suppression. Defaults to `3600` seconds. Workers compute a stage-specific dedupe key (or use `dedupe_key`/`idempotency_key` if provided) and suppress processing if the same key was seen within this TTL.
+- *(Note: legacy `EMBEDDINGS_DEDUPE_TTL_SECONDS` is not read by the current runtime; use `EMBEDDINGS_REDIS_IDEMPOTENCY_TTL` for Redis stream idempotency.)*
 - `TRUSTED_HF_REMOTE_CODE_MODELS`: Comma-separated allowlist patterns for models that require `trust_remote_code=True` (e.g., `NovaSearch/stella_en_400M_v5,BAAI/*bge*`). This allowlist is also consulted by the Transformers reranker; `mxbai-rerank*` models are auto-enabled for reranking without extra config.
 - `ALLOW_ZERO_EMBEDDINGS_MEDIA_TYPES`: Comma-separated media types that may legitimately yield zero embeddings (e.g., `audio,video`). When set, media-embeddings jobs for these types complete successfully even if no vectors are stored.
 - `EMBEDDINGS_SYNC_BRIDGE_TIMEOUT_SECONDS`: Deadline in seconds for one synchronous embeddings call run on the shared embeddings loop thread, counted from submit (default `300`; `[Embeddings] sync_bridge_timeout_seconds`). On expiry the call is cancelled and fails with a retryable timeout. Whole seconds: a value that is not an integer is ignored and the default applies, and values below 1 are raised to 1; there is no unlimited setting.
@@ -614,8 +609,7 @@ Runtime overrides (non-persistent) are available via API:
 - `EMBEDDINGS_REDIS_ALLOW_STUB`: Allow in-memory stub Redis client for local runs/tests (`true|false`, default `false`).
 
 ### Priority Queues
-- `EMBEDDINGS_PRIORITY_ENABLED`: Enable per-stage priority sub-queues with weighted fair consumption (`true|false`). Default: `false`.
-- `EMBEDDINGS_PRIORITY_WEIGHTS`: Comma-separated weights for `high`, `normal`, `low` priority buckets used by workers when `EMBEDDINGS_PRIORITY_ENABLED=true`. Example: `high:5,normal:3,low:1` (default).
+- `EMBEDDINGS_PRIORITY_ENABLED`: Enable per-stage priority sub-queues (`true|false`). Default: `false`. *(Note: legacy `EMBEDDINGS_PRIORITY_WEIGHTS` is not read by the current runtime.)*
 
 ### Vector Store: pgvector
 - `RAG.vector_store_type`: Set to `pgvector` to activate the pgvector adapter (default `chromadb`).
@@ -632,7 +626,7 @@ Runtime overrides (non-persistent) are available via API:
   - `PGVECTOR_HNSW_EF_SEARCH`: Optional session `ef_search` for HNSW queries (default `64`).
 
 Quick start (local dev):
-- `docker-compose -f docker-compose.pg.yml up -d` to start Postgres with pgvector.
+- `docker compose -f Dockerfiles/docker-compose.pg.yml up -d` to start Postgres with pgvector.
 - Set `RAG.vector_store_type=pgvector` and either `PGVECTOR_DSN` or the discrete `PGVECTOR_*` vars.
 - Vector Store API (`/api/v1/vector_stores`) and the embeddings storage worker will use pgvector when configured.
 

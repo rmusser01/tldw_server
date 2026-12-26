@@ -279,7 +279,7 @@ def max_request_size_chars(
     """Chat request size limit in characters, read at call time.
 
     ``CHAT_REQUEST_MAX_SIZE`` when set and an integer, else ``[Chat-Module] max_request_size_chars``
-    when an integer, else the default; each clamped to at least 1.
+    (or legacy alias ``max_request_size_bytes``) when an integer, else the default; each clamped to at least 1.
     """
     try:
         return max(1, int(resolve(("CHAT_REQUEST_MAX_SIZE",), env=env, blank_env=True).value or ""))
@@ -287,7 +287,10 @@ def max_request_size_chars(
         pass
     try:
         raw = resolve(
-            (), (("Chat-Module", "max_request_size_chars"),), config_parser=config_parser, blank_config=True
+            (),
+            (("Chat-Module", "max_request_size_chars"), ("Chat-Module", "max_request_size_bytes")),
+            config_parser=config_parser,
+            blank_config=True,
         ).value
         return max(1, int(raw or ""))
     except (TypeError, ValueError, configparser.Error):

@@ -13,7 +13,7 @@ When this variable is present, the connectors service will:
 - Store that envelope (as JSON) in `external_accounts.access_token` and omit a separate `refresh_token` when possible.
 - On read, use `decrypt_json_blob` to recover the token fields at runtime.
 
-If the variable is not set, tokens are stored as plaintext in `access_token` and `refresh_token` columns.
+If the variable is not set, persistence fails closed in `multi_user` and production deployments (token storage is refused rather than silently written in plaintext). Plaintext fallback is permitted only for non-production single-user development contexts.
 
 ## Rotation Guidance
 
