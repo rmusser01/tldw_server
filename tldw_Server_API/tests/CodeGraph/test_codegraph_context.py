@@ -276,7 +276,7 @@ def test_context_builder_can_exclude_source_text(tmp_path: Path) -> None:
             "errors": [],
         }
     ]
-    assert result["truncation"]["used_chars"] == 0
+    assert result["truncation"]["used_chars"] == 2 * (len("helper") + len("pkg/sample.py"))
 
 
 def _node(
