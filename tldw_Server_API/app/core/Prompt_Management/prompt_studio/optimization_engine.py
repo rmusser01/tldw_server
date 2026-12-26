@@ -53,19 +53,6 @@ class OptimizationStrategy(str, Enum):
     RANDOM_SEARCH = "random_search"  # Random search
 
 
-def _next_variant_version(cursor, project_id: int, variant_name: str, base_version: Any) -> int:
-    cursor.execute(
-        """
-            SELECT COALESCE(MAX(version_number), 0)
-            FROM prompt_studio_prompts
-            WHERE project_id = ? AND name = ?
-        """,
-        (project_id, variant_name),
-    )
-    row = cursor.fetchone()
-    existing_max = int(row[0] or 0) if row else 0
-    return max(existing_max, int(base_version or 0)) + 1
-
 ########################################################################################################################
 # MIPRO Optimizer
 
@@ -459,29 +446,7 @@ Follow these examples for consistency."""
     async def _create_prompt_variant(self, base_prompt_id: int,
                                     new_instruction: str) -> int:
         """Create a new prompt variant with updated instruction."""
-        # Get base prompt
-        prompt = self._get_prompt(base_prompt_id)
-
-        # Create new prompt variant: update system_prompt (instructions), preserve user_prompt
-        with self.db.transaction() as conn:
-            cursor = conn.cursor()
-            variant_name = f"{prompt['name']} (Optimized)"
-            version_number = _next_variant_version(
-                cursor,
-                int(prompt["project_id"]),
-                variant_name,
-                prompt.get("version_number"),
-            )
-
-            candidate = self.db.create_prompt(
-                prompt["project_id"],
-                variant_name,
-                signature_id=prompt.get("signature_id"),
-                system_prompt=new_instruction,
-                user_prompt=prompt.get("user_prompt"),
-                version_number=version_number,
-                parent_version_id=base_prompt_id,
-            )
+        candidate = self.db.create_optimizer_variant(base_prompt_id, "Optimized", system_prompt=new_instruction)
         return candidate["id"]
 
     async def _check_convergence(self, history: list[dict[str, Any]]) -> bool:
@@ -716,14 +681,9 @@ class BootstrapOptimizer:
     async def _create_prompt_with_examples(self, base_prompt_id: int,
                                           examples: list[dict[str, Any]]) -> int:
         """Create new prompt with few-shot examples."""
-        with self.db.transaction() as conn:
-            cursor = conn.cursor()
-
-            # Get base prompt
-            cursor.execute("SELECT * FROM prompt_studio_prompts WHERE id = ?", (base_prompt_id,))
-            row = cursor.fetchone()
-            prompt = self.db._row_to_dict(cursor, row)
-
+        prompt = self.db.get_prompt_version_snapshot(base_prompt_id)
+        new_user_prompt = prompt.get("user_prompt") or ""
+        if examples:
             # Build examples text
             examples_text = "Here are some examples:\n\n"
             for i, example in enumerate(examples, 1):
@@ -732,26 +692,9 @@ class BootstrapOptimizer:
                 examples_text += f"Output: {json.dumps(example.get('actual_output', {}), indent=2)}\n\n"
 
             # Add examples to user prompt (preserve system_prompt)
-            base_user_prompt = prompt.get("user_prompt") or ""
-            new_user_prompt = f"{examples_text}{base_user_prompt}"
+            new_user_prompt = f"{examples_text}{new_user_prompt}"
 
-            # Create new prompt
-            variant_name = f"{prompt['name']} (Bootstrap)"
-            version_number = _next_variant_version(
-                cursor,
-                int(prompt["project_id"]),
-                variant_name,
-                prompt.get("version_number"),
-            )
-            candidate = self.db.create_prompt(
-                prompt["project_id"],
-                variant_name,
-                signature_id=prompt.get("signature_id"),
-                system_prompt=prompt.get("system_prompt"),
-                user_prompt=new_user_prompt,
-                version_number=version_number,
-                parent_version_id=base_prompt_id,
-            )
+        candidate = self.db.create_optimizer_variant(base_prompt_id, "Bootstrap", user_prompt=new_user_prompt)
         return candidate["id"]
 
 ########################################################################################################################

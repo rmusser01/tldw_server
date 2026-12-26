@@ -1807,6 +1807,23 @@ class PromptStudioDatabase:
         """Return the live source row for detached editing."""
         return PromptVersionsRepository(self._impl).source_snapshot(prompt_id)
 
+    def create_optimizer_variant(
+        self,
+        prompt_id: int,
+        label: str,
+        *,
+        system_prompt: str | None = None,
+        user_prompt: str | None = None,
+    ) -> dict[str, Any]:
+        """Derive a named sibling from the evaluated source, preserving its execution settings."""
+        return PromptVersionsRepository(self._impl).create(
+            prompt_id,
+            change_description=f"{label} optimizer candidate",
+            optimizer_label=label,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+        )
+
     def create_prompt_version(
         self,
         prompt_id: int,
