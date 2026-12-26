@@ -219,6 +219,7 @@ shards:
       - tldw_Server_API/tests/Admin/test_postgresql_bundle_permissions.py
       - tldw_Server_API/tests/Admin/test_postgresql_database_bundle.py
       - tldw_Server_API/tests/Admin/test_bundle_publication.py
+      - tldw_Server_API/tests/Admin/test_bundle_import_admission.py
   admin-byok-core:
     paths:
       - tldw_Server_API/tests/Admin/test_admin_byok_service_sanitizers.py
