@@ -23,11 +23,11 @@ import sqlite3
 import threading
 import time
 import warnings
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from functools import partial
-from collections.abc import Callable
 from typing import Any, Optional
 
 from loguru import logger
@@ -479,14 +479,8 @@ class UserRateLimiter:
             ),
         )
 
-    async def _get_user_config(self, user_id: str) -> RateLimitConfig:
+    async def _get_user_config(self, user_id: str, *, provision: bool = True) -> RateLimitConfig:
         """Read the persisted entitlement and keep its cache lifetime within the grant."""
-        # An upgrade detaches this slot, including any reads still in flight.
-        slot = self._cache.setdefault(str(user_id), {})
-        cached = slot.get("entitlement")
-        if cached is not None and time.time() < cached[1]:
-            return cached[0]
-
         def read_active(conn: sqlite3.Connection) -> tuple[RateLimitConfig, float | None] | None:
             row = conn.execute(
                 """
@@ -510,6 +504,17 @@ class UserRateLimiter:
             if expires_at is not None and expires_at <= time.time():
                 return None
             return RateLimitConfig(UserTier(row[0]), *row[1:6]), expires_at
+
+        if not provision:
+            # Inspection must neither enroll the owner nor cache a default that skips later provisioning.
+            active = await self._run_db(read_active)
+            return active[0] if active is not None else RateLimitConfig.for_tier(UserTier.FREE)
+
+        # An upgrade detaches this slot, including any reads still in flight.
+        slot = self._cache.setdefault(str(user_id), {})
+        cached = slot.get("entitlement")
+        if cached is not None and time.time() < cached[1]:
+            return cached[0]
 
         def load(conn: sqlite3.Connection) -> tuple[RateLimitConfig, float | None]:
             active = read_active(conn)
@@ -828,17 +833,18 @@ class UserRateLimiter:
             logger.error(f"Failed to upgrade user tier: {e}")
             return False
 
-    async def get_usage_summary(self, user_id: str) -> dict[str, Any]:
+    async def get_usage_summary(self, user_id: str, *, provision: bool = True) -> dict[str, Any]:
         """
         Get usage summary for a user.
 
         Args:
             user_id: User identifier
+            provision: Persist the free tier for missing or expired grants. Disable for CLI inspection.
 
         Returns:
             Usage summary with current limits and consumption
         """
-        config = await self._get_user_config(user_id)
+        config = await self._get_user_config(user_id, provision=provision)
         today = datetime.now(timezone.utc).date()
 
         def _summary(conn: sqlite3.Connection):
