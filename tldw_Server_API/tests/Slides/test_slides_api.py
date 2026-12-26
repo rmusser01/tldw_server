@@ -597,6 +597,42 @@ def test_slides_create_rejects_invalid_image(slides_client):
     assert resp.json()["detail"] == "image_data_b64_invalid"
 
 
+def test_export_limits_growing_image_without_materializing_it(slides_client, monkeypatch, tmp_path):
+    """Even if the output grows after stat, read at most the configured cap plus one."""
+    from pathlib import Path
+
+    from tldw_Server_API.app.services import outputs_service
+
+    source = tmp_path / "cover.png"
+    source.write_bytes(b"tiny")
+    monkeypatch.setattr(outputs_service, "_resolve_output_path_for_user", lambda *_: source)
+    monkeypatch.setattr(FakeCollectionsDB, "get_output_artifact", lambda *_: SimpleNamespace(storage_path=source.name))
+    monkeypatch.setattr(slides_ep, "MAX_RESOLVED_SLIDE_ASSET_BYTES", 4)
+    reads = []
+
+    class GrowingFile(io.BytesIO):
+        def read(self, size=-1):
+            reads.append(size)
+            return super().read(size)
+
+    original = Path.open
+
+    def open_source(path, *args, **kwargs):
+        return GrowingFile(b"x" * 50) if path == source else original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_source)
+    response = slides_client.post("/api/v1/slides/presentations", json={
+        "title": "Deck", "theme": "black",
+        "slides": [{"order": 0, "layout": "content", "title": "Grove", "content": "elm",
+                    "metadata": {"images": [{"asset_ref": "output:123"}]}}],
+    })
+    assert response.status_code == 201
+    exported = slides_client.get(f"/api/v1/slides/presentations/{response.json()['id']}/export?format=markdown")
+    assert exported.status_code == 422
+    assert exported.json()["detail"] == "slide_asset_too_large"
+    assert reads == [5]
+
+
 def test_slides_create_and_export_markdown_with_image_asset_ref(slides_client, monkeypatch):
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Slides.slides_assets.resolve_slide_asset",

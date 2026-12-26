@@ -910,3 +910,38 @@ def test_pdf_acquisition_failure_retires_acquired_resources(tmp_path, pdf_render
     else:
         browser.close.assert_awaited_once()
     context.stop.assert_awaited_once()
+
+
+def test_print_uses_the_same_allowed_styles_as_the_bundle(tmp_path, pdf_renderer):
+    from pathlib import Path
+    from urllib.parse import unquote, urlsplit
+
+    from tldw_Server_API.app.core.Slides import slides_export
+
+    style = resolve_builtin_visual_style("notebooklm-blueprint")
+    options = {
+        "title": "Deck",
+        "slides": [{"title": "Grove", "content": "Elm"}],
+        "theme": "black",
+        "settings": None,
+        "visual_style_snapshot": style.snapshot,
+        "custom_css": ".grove { color: red; ignored-property: 4; }",
+        "assets_dir": _build_assets(tmp_path),
+    }
+    with zipfile.ZipFile(io.BytesIO(export_presentation_bundle(**options))) as bundle:
+        css = bundle.read("assets/custom.css").decode()
+    assert ".grove" in css and "color: red;" in css
+    assert "--surface: #0f172a;" in css
+    assert "ignored-property" not in css
+
+    page, _, _ = pdf_renderer
+    captured = []
+
+    async def load(url, **kwargs):
+        index = Path(unquote(urlsplit(url).path))
+        assert "assets/custom.css" in index.read_text()
+        captured.append((index.parent / "assets/custom.css").read_text())
+
+    page.goto.side_effect = load
+    slides_export.export_presentation_pdf(**options)
+    assert captured == [css]

@@ -67,14 +67,14 @@ def _guess_mime_type(*, path: Path, format_hint: Any, metadata: dict[str, Any]) 
     return "application/octet-stream"
 
 
-def resolve_slide_asset(
+def resolve_slide_asset_source(
     asset_ref: str,
     *,
     collections_db: Any | None = None,
     user_id: int | None = None,
     max_bytes: int | None = MAX_RESOLVED_SLIDE_ASSET_BYTES,
-) -> dict[str, Any]:
-    """Resolve a slide asset reference into file-backed bytes and metadata."""
+) -> tuple[Path, dict[str, Any]]:
+    """Resolve the owner-local source and metadata before opening a slide asset."""
     from tldw_Server_API.app.services.outputs_service import _resolve_output_path_for_user
 
     asset_kind, asset_id = parse_slide_asset_ref(asset_ref)
@@ -104,13 +104,9 @@ def resolve_slide_asset(
         format_hint=getattr(row, "format", None),
         metadata=metadata,
     )
-    raw_bytes = file_path.read_bytes()
-    if isinstance(max_bytes, int) and max_bytes > 0 and len(raw_bytes) > max_bytes:
-        raise SlidesAssetError("slide_asset_too_large")
-    return {
+    return file_path, {
         "asset_ref": asset_ref,
         "mime": mime,
-        "data_b64": base64.b64encode(raw_bytes).decode("ascii"),
         "title": getattr(row, "title", None),
         "type": getattr(row, "type", None),
         "format": getattr(row, "format", None),
@@ -118,3 +114,24 @@ def resolve_slide_asset(
         "filename": file_path.name,
         "download_path": f"/api/v1/outputs/{asset_id}/download",
     }
+
+
+def resolve_slide_asset(
+    asset_ref: str,
+    *,
+    collections_db: Any | None = None,
+    user_id: int | None = None,
+    max_bytes: int | None = MAX_RESOLVED_SLIDE_ASSET_BYTES,
+) -> dict[str, Any]:
+    """Resolve an export asset, enforcing its size even if it grows after stat."""
+    file_path, metadata = resolve_slide_asset_source(
+        asset_ref, collections_db=collections_db, user_id=user_id, max_bytes=max_bytes,
+    )
+    if isinstance(max_bytes, int) and max_bytes > 0:
+        with file_path.open("rb") as source:
+            raw_bytes = source.read(max_bytes + 1)
+        if len(raw_bytes) > max_bytes:
+            raise SlidesAssetError("slide_asset_too_large")
+    else:
+        raw_bytes = file_path.read_bytes()
+    return {**metadata, "data_b64": base64.b64encode(raw_bytes).decode("ascii")}
