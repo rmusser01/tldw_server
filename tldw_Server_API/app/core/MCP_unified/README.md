@@ -904,6 +904,13 @@ MCP Unified now uses the project's AuthNZ RBAC (roles, permissions, overrides). 
 - Per-tool permission: `tools.execute:<tool_name>`
 - Wildcard permission: `tools.execute:*`
 
+For `tools/list`, the default AuthNZ adapter resolves permissions once for the
+listing. It reads the admin role first, then direct overrides and role grants
+for non-admins. The catalog still applies module and tool scopes, aliases and
+API key write restrictions. The next listing reads current permissions.
+An independent `tools/call` checks live permissions even if it starts while
+a module is loading its catalog.
+
 Admin endpoints for managing tool permissions:
 
 - List: `GET /api/v1/admin/permissions/tools`
