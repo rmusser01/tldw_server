@@ -26,6 +26,21 @@ This document describes vector store administration endpoints and advanced query
   - Body: `{ "index_type": "hnsw"|"ivfflat"|"drop", "metric": "cosine"|"euclidean"|"ip", "m": 16, "ef_construction": 200, "lists": 100 }`
   - Drops existing embedding index and creates requested type (or drops only).
 
+## Direct vector write limits
+
+Set positive integer environment variables to control store creation and direct upserts. Missing, invalid or non-positive vector limits use the defaults below. A request at the limit is allowed.
+
+| Variable | Default | Applies to |
+| --- | ---: | --- |
+| `VECTOR_STORE_MAX_RECORDS` | 2048 | Records per direct or batch upsert |
+| `VECTOR_STORE_MAX_DIMENSIONS` | 8192 | Declared store width and each vector width |
+| `VECTOR_STORE_MAX_VALUES` | 2097152 | Record count times vector width, including generated rows |
+| `VECTOR_STORE_MAX_TEXT_CHARS` | 2097152 | Total Unicode characters in all record content, including documents supplied alongside vectors |
+
+Both `POST /api/v1/vector_stores/{store_id}/vectors` and its `/batches` variant return HTTP 413 when a ceiling is exceeded. If the width is available only from storage, the server checks it after reading collection metadata. For example, 1,000 records of width 1,536 fit the default value budget. Split larger writes into smaller requests.
+
+Text rows use the existing `EMBEDDINGS_MAX_BATCH_SIZE` runtime setting (default 100). The server validates all texts against model token limits before embedding and submits provider batches sequentially. It sends one ordered write to storage after every batch succeeds. A non-positive provider batch size returns HTTP 503 for text embedding requests.
+
 ## Import existing media embeddings
 
 Send a POST request to `/api/v1/vector_stores/create_from_media` with `use_existing_embeddings` set to `true`. Select media with `media_ids` or `keywords`. The import copies the owner’s stored chunks, including their IDs, vectors, documents and metadata, to a new store or to `update_existing_store_id`. It recognizes both current string and historical numeric media identifiers. A selection with no matching vectors completes with `upserted` equal to zero.
