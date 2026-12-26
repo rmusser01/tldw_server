@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="requires POSIX process groups and signals")
+SCRIPT_PATH = Path(__file__).resolve().parents[3] / "start-sidecars.sh"
 
 
 @contextmanager
@@ -34,15 +35,21 @@ if [ "$1" = "-" ]; then exec "$TEST_PYTHON" "$@"; fi
 exec "$TEST_PYTHON" "$TEST_DIR/child.py" "$2"
 """)
     command.chmod(0o700)
-    (tmp / "child.py").write_text("""import os, signal, sys
+    (tmp / "child.py").write_text("""import os, signal, sys, time
 from pathlib import Path
 name = sys.argv[1]
 root = Path(os.environ["TEST_DIR"])
 if os.environ.get("IGNORE_TERM") == name:
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 print(name, flush=True)
-(root / name).write_text(str(os.getpid()))
+tmp_marker = root / f".{name}.tmp"
+tmp_marker.write_text(str(os.getpid()))
+os.replace(tmp_marker, root / name)
 if os.environ.get("EXIT_CHILD") == name:
+    if os.environ.get("EXIT_AFTER_PROBE") == "1":
+        deadline = time.monotonic() + 3
+        while not (root / "probes").exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
     sys.exit(int(os.environ["EXIT_STATUS"]))
 signal.pause()
 """)
@@ -68,7 +75,7 @@ exit "$CURL_STATUS"
     with (
         output.open("w") as stream,
         subprocess.Popen(  # nosec B603 - fixed script with temporary fixture commands
-            [shutil.which("bash") or "/bin/bash", "start-sidecars.sh"],
+            [shutil.which("bash") or "/bin/bash", str(SCRIPT_PATH)],
             env=env,
             text=True,
             stdout=stream,
@@ -84,14 +91,20 @@ exit "$CURL_STATUS"
                     with pytest.raises(ProcessLookupError):
                         os.kill(int(marker.read_text()), 0)
         finally:
-            if process.poll() is None:
+            try:
                 os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
 
 def wait_for(path: Path, text: str = "") -> None:
     """Wait for a process milestone without relying on startup timing."""
     deadline = time.monotonic() + 5
-    while not path.exists() or text not in path.read_text():
+    while True:
+        if path.exists():
+            content = path.read_text()
+            if text in content if text else bool(content.strip()):
+                return
         if time.monotonic() > deadline:
             pytest.fail(f"Missing {text!r} in {path.name}")
         time.sleep(0.02)
@@ -108,9 +121,15 @@ def test_unexpected_worker_exit_stops_siblings(tmp_path: Path, status: str) -> N
 
 def test_api_exit_interrupts_long_retry_delay(tmp_path: Path) -> None:
     with stack(
-        tmp_path, EXIT_CHILD="uvicorn", EXIT_STATUS="23", CURL_STATUS="1", TLDW_SERVER_HEALTH_INTERVAL="15"
+        tmp_path,
+        EXIT_CHILD="uvicorn",
+        EXIT_AFTER_PROBE="1",
+        EXIT_STATUS="23",
+        CURL_STATUS="1",
+        TLDW_SERVER_HEALTH_INTERVAL="15",
     ) as process:
         assert process.wait(timeout=4) != 0
+        assert (tmp_path / "probes").exists()
         assert "server exited" in (tmp_path / "output").read_text()
         assert not (tmp_path / "logs/audio-worker.log").exists()
 
@@ -152,7 +171,7 @@ def test_stubborn_worker_cannot_block_shutdown(tmp_path: Path) -> None:
         assert not (tmp_path / "probes").exists()
         process.terminate()
         assert process.wait(timeout=9) == 0
-        assert "audio-worker" in (tmp_path / "output").read_text()
+        assert "audio-worker did not stop after TERM, sending KILL" in (tmp_path / "output").read_text()
 
 
 @pytest.mark.parametrize("stop", [signal.SIGINT, signal.SIGTERM])

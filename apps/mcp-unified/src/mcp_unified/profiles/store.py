@@ -109,6 +109,7 @@ class InMemoryProfileAssignmentStore:
         self,
         assignments: Iterable[ProfileAssignment | Mapping[str, Any]] | None = None,
     ) -> None:
+        self._lock = Lock()
         self._assignments: dict[str, ProfileAssignment] = {}
         for assignment in assignments or ():
             validated = self._validate_assignment(assignment)
@@ -118,14 +119,17 @@ class InMemoryProfileAssignmentStore:
 
     async def get_gateway_default_assignment(self) -> ProfileAssignment | None:
         """Return a caller-owned copy of the current global default."""
-        if self._gateway_default is None:
+        with self._lock:
+            current = self._gateway_default
+        if current is None:
             return None
-        assignment: ProfileAssignment = self._gateway_default.model_copy(deep=True)
+        assignment: ProfileAssignment = current.model_copy(deep=True)
         return assignment
 
     async def get_assignment(self, assignment_id: str) -> ProfileAssignment | None:
         """Return a copy of a stored assignment by id, or None when absent."""
-        assignment = self._assignments.get(assignment_id)
+        with self._lock:
+            assignment = self._assignments.get(assignment_id)
         if assignment is None:
             return None
         return assignment.model_copy(deep=True)
@@ -138,13 +142,14 @@ class InMemoryProfileAssignmentStore:
         workspace_id: str | None = None,
     ) -> list[ProfileAssignment]:
         """Return copy-isolated assignments matching optional filters."""
-        assignments = [
-            assignment
-            for assignment in self._assignments.values()
-            if (profile_id is None or assignment.profile_id == profile_id)
-            and (principal_id is None or assignment.principal_id == principal_id)
-            and (workspace_id is None or assignment.workspace_id == workspace_id)
-        ]
+        with self._lock:
+            assignments = [
+                assignment
+                for assignment in self._assignments.values()
+                if (profile_id is None or assignment.profile_id == profile_id)
+                and (principal_id is None or assignment.principal_id == principal_id)
+                and (workspace_id is None or assignment.workspace_id == workspace_id)
+            ]
         return [assignment.model_copy(deep=True) for assignment in sorted(assignments, key=lambda item: item.id)]
 
     async def upsert_assignment(
@@ -153,14 +158,16 @@ class InMemoryProfileAssignmentStore:
     ) -> ProfileAssignment:
         """Store an assignment document and return a copy-isolated value."""
         validated = self._validate_assignment(assignment)
-        self._assignments[validated.id] = validated
-        self._update_gateway_default(validated.id, validated)
+        with self._lock:
+            self._assignments[validated.id] = validated
+            self._update_gateway_default(validated.id, validated)
         return validated.model_copy(deep=True)
 
     async def delete_assignment(self, assignment_id: str) -> bool:
         """Delete an assignment by id and return whether it existed."""
-        self._update_gateway_default(assignment_id, None)
-        return self._assignments.pop(assignment_id, None) is not None
+        with self._lock:
+            self._update_gateway_default(assignment_id, None)
+            return self._assignments.pop(assignment_id, None) is not None
 
     def _update_gateway_default(self, assignment_id: str, assignment: ProfileAssignment | None) -> None:
         """Reconsider only global candidates when a write changes that set."""

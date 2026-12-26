@@ -674,9 +674,14 @@ class PhaseOneCommandAdapters:
 
         def select_lines() -> str:
             lines = self._iter_stdin_lines(stdin)
-            if command == "head":
-                return "".join(islice(lines, limit))
-            return "".join(deque(lines, maxlen=limit))
+            try:
+                if command == "head":
+                    return "".join(islice(lines, limit))
+                return "".join(deque(lines, maxlen=limit))
+            finally:
+                close = getattr(lines, "close", None)
+                if callable(close):
+                    close()
 
         if isinstance(stdin, CommandSpillReference):
             return CommandStepResult(stdout=await asyncio.to_thread(select_lines))
