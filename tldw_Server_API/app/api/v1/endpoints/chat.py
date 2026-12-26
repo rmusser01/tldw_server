@@ -2602,133 +2602,43 @@ async def get_conversation_tree(
             character_name = card.get("name") if card else None
 
         total_root_threads = db.count_root_messages_for_conversation(conversation_id)
-        root_rows = db.get_root_messages_for_conversation(
-            conversation_id,
-            limit=limit,
-            offset=offset,
-            order_by_timestamp="ASC",
+        message_cap = min(max(TREE_MESSAGE_CAP_DEFAULT, 1), TREE_MESSAGE_CAP_MAX)
+        rows = await await_owned_worker(
+            asyncio.to_thread(
+                db.message_store.get_message_tree_page,
+                conversation_id,
+                limit=limit,
+                offset=offset,
+                max_depth=max_depth,
+                node_limit=message_cap,
+            )
         )
-
         nodes: dict[str, ConversationTreeNode] = {}
         roots: list[ConversationTreeNode] = []
-        node_depths: dict[str, int] = {}
-
-        for msg in root_rows:
-            msg_id = msg.get("id")
-            if not msg_id:
+        for msg in rows:
+            parent_id = msg["parent_message_id"]
+            if parent_id is not None and parent_id not in nodes:
+                # An ancestor was removed between selection and content retrieval.
                 continue
-            created_at = _coerce_datetime(msg.get("timestamp")) or datetime.now(timezone.utc)
             node = ConversationTreeNode(
-                id=msg_id,
+                id=msg["id"],
                 role=map_sender_to_role(msg.get("sender"), character_name),
                 content=msg.get("content") or "",
-                created_at=created_at,
+                created_at=_coerce_datetime(msg.get("timestamp")) or datetime.now(timezone.utc),
                 children=[],
-                truncated=False,
+                truncated=msg["truncated"],
             )
-            nodes[msg_id] = node
-            roots.append(node)
-            node_depths[msg_id] = 1
-
-        # BFS over child messages up to max_depth
-        current_parent_ids = [msg["id"] for msg in root_rows if msg.get("id")]
-        current_depth = 1
-        while current_parent_ids and current_depth < max_depth:
-            children = db.get_messages_for_conversation_by_parent_ids(
-                conversation_id,
-                current_parent_ids,
-                order_by_timestamp="ASC",
-            )
-            if not children:
-                break
-            next_parent_ids: list[str] = []
-            next_depth = current_depth + 1
-            for child in children:
-                child_id = child.get("id")
-                if not child_id or child_id in nodes:
-                    continue
-                created_at = _coerce_datetime(child.get("timestamp")) or datetime.now(timezone.utc)
-                node = ConversationTreeNode(
-                    id=child_id,
-                    role=map_sender_to_role(child.get("sender"), character_name),
-                    content=child.get("content") or "",
-                    created_at=created_at,
-                    children=[],
-                    truncated=False,
-                )
-                nodes[child_id] = node
-                node_depths[child_id] = next_depth
-                parent_id = child.get("parent_message_id")
-                if parent_id and parent_id in nodes:
-                    nodes[parent_id].children.append(node)
-                next_parent_ids.append(child_id)
-            current_parent_ids = next_parent_ids
-            current_depth = next_depth
-
-        # Mark nodes at max_depth as truncated if they have undisplayed children.
-        parents_at_max_depth = [mid for mid, depth in node_depths.items() if depth == max_depth]
-        if parents_at_max_depth:
-            extra_children = db.get_messages_for_conversation_by_parent_ids(
-                conversation_id,
-                parents_at_max_depth,
-                order_by_timestamp="ASC",
-            )
-            parents_with_more = {
-                parent_id
-                for child in extra_children
-                if (parent_id := child.get("parent_message_id"))
-            }
-            for parent_id in parents_with_more:
-                parent_node = nodes.get(parent_id)
-                if parent_node is not None:
-                    parent_node.truncated = True
-
-        root_page = roots
-
-        message_cap = min(max(TREE_MESSAGE_CAP_DEFAULT, 1), TREE_MESSAGE_CAP_MAX)
-        count = 0
-
-        def prune_node(node: ConversationTreeNode, depth: int) -> ConversationTreeNode | None:
-            nonlocal count
-            if count >= message_cap:
-                return None
-            count += 1
-            if depth >= max_depth:
-                if node.children:
-                    node.truncated = True
-                    node.children = []
-                elif node.truncated:
-                    node.children = []
-                return node
-            pruned_children: list[ConversationTreeNode] = []
-            for child in node.children:
-                if count >= message_cap:
-                    node.truncated = True
-                    break
-                pruned = prune_node(child, depth + 1)
-                if pruned:
-                    pruned_children.append(pruned)
-                else:
-                    node.truncated = True
-                    break
-            if len(pruned_children) < len(node.children):
-                node.truncated = True
-            node.children = pruned_children
-            return node
-
-        pruned_roots: list[ConversationTreeNode] = []
-        for root in root_page:
-            if count >= message_cap:
-                break
-            pruned = prune_node(root, 1)
-            if pruned:
-                pruned_roots.append(pruned)
+            nodes[node.id] = node
+            if parent_id is None:
+                roots.append(node)
+            else:
+                nodes[parent_id].children.append(node)
 
         pagination = ConversationTreePagination(
             limit=limit,
             offset=offset,
             total_root_threads=total_root_threads,
-            has_more=(offset + len(pruned_roots)) < total_root_threads,
+            has_more=(offset + len(roots)) < total_root_threads,
         )
 
         metadata = ConversationMetadata(
@@ -2743,7 +2653,7 @@ async def get_conversation_tree(
 
         return ConversationTreeResponse(
             conversation=metadata,
-            root_threads=pruned_roots,
+            root_threads=roots,
             pagination=pagination,
             depth_cap=max_depth,
         )
