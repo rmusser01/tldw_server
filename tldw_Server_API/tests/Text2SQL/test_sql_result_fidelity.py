@@ -18,6 +18,7 @@ from tldw_Server_API.app.core.Text2SQL.executor import SqliteReadOnlyExecutor
 from tldw_Server_API.app.core.Text2SQL.service import Text2SQLCoreService
 from tldw_Server_API.app.core.Text2SQL.sql_guard import SqlGuard
 
+EVENT_YEARS = "SELECT strftime('%Y', [created on]) AS [year made] FROM [event log] ORDER BY [created on]"
 ALL_ROWS = "SELECT id FROM samples ORDER BY id"
 JOINED = "SELECT a.id, b.id, 33 AS id_2 FROM samples a JOIN samples b ON b.id = 22 WHERE a.id = 11"
 
@@ -28,6 +29,8 @@ def sample_db(tmp_path_factory: pytest.TempPathFactory) -> Path:
     with closing(sqlite3.connect(path)) as db, db:
         db.execute("CREATE TABLE samples(id INTEGER PRIMARY KEY)")
         db.executemany("INSERT INTO samples VALUES (?)", ((n,) for n in range(1, 503)))
+        db.execute("CREATE TABLE [event log]([created on] TEXT)")
+        db.execute("INSERT INTO [event log] VALUES ('2020-01-01'), ('2021-01-01'), ('2022-01-01')")
     return path
 
 
@@ -147,3 +150,52 @@ def test_mounted_text2sql_returns_all_join_values_and_measured_budget(client_use
     assert cell["truncated"] is True  # nosec B101
     assert cell["guardrail"]["result_budget"]["rows_truncated"] is False  # nosec B101
     assert cell["guardrail"]["result_budget"]["cells_truncated"] == 1  # nosec B101
+
+
+@pytest.mark.parametrize(
+    ("suffix", "years", "injected", "clamped"),
+    [
+        ("", ["2020", "2021"], True, False),
+        (" LIMIT 1 OFFSET 1", ["2021"], False, False),
+        (" LIMIT 800", ["2020", "2021"], False, True),
+    ],
+)
+@pytest.mark.asyncio
+async def test_sqlite_dialect_survives_guard_and_execution(sample_db, suffix, years, injected, clamped):
+    # Generic SQL emission rewrites SQLite strftime into a non-native function.
+    sql = EVENT_YEARS + suffix
+    service = Text2SQLCoreService(
+        generator=text2sql._PassThroughSqlGenerator(),
+        executor=SqliteReadOnlyExecutor(str(sample_db)),
+        guard=SqlGuard(default_limit=2, max_limit=5),
+    )
+    result = await service.generate_and_execute(query=sql, target_id="media_db")
+    expected = [{"year made": year} for year in years]
+    assert result["rows"] == expected
+    assert result["guardrail"]["limit_injected"] is injected
+    assert result["guardrail"]["limit_clamped"] is clamped
+    docs = await SQLRetriever(str(sample_db)).retrieve(sql, max_rows=2)
+    assert [json.loads(doc.content) for doc in docs] == expected
+
+
+def test_mounted_text2sql_sqlite_dialect_and_policy_errors(client_user_only, monkeypatch, sample_db):
+    user = text2sql.User(id=1, username="example", permissions=["sql.read", "sql.target:media_db"])
+    overrides = client_user_only.app.dependency_overrides
+    monkeypatch.setitem(overrides, text2sql.get_request_user, lambda: user)
+    monkeypatch.setitem(overrides, text2sql.get_media_db_for_user, lambda: SimpleNamespace(db_path=sample_db))
+
+    def post(sql):
+        return client_user_only.post("/api/v1/text2sql/query", json={"query": sql, "target_id": "media_db"})
+
+    response = post("SELECT [created on] FROM [event log] ORDER BY [created on] LIMIT 1")
+    assert response.status_code == 200, response.text
+    assert response.json()["rows"] == [{"created on": "2020-01-01"}]
+    for sql, code in (
+        ("SELECT [unfinished", "sql_policy_violation"),
+        ("SELECT (", "sql_policy_violation"),
+        ("SELECT 1; SELECT 2", "sql_policy_violation"),
+        ("DELETE FROM [event log]", "sql_generation_failed"),
+    ):
+        error = post(sql)
+        assert error.status_code == 422, error.text
+        assert error.json()["detail"]["code"] == code, sql

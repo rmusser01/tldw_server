@@ -8,12 +8,14 @@ import json
 import zipfile
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime, timezone
+from functools import partial
 from inspect import isawaitable
 from pathlib import Path
 from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.vn_asset_constants import DEFAULT_VN_ASSET_PACK_ITEM_LIMIT
 from tldw_Server_API.app.core.DB_Management.VNAssetPacks_DB import VNAssetPacksRepository
 from tldw_Server_API.app.core.VN_Assets.portability.constants import (
     ASSET_BYTES_STATUS_MISSING,
@@ -60,8 +62,10 @@ class VNPackImporter:
         preflight_storage_quota: QuotaPreflight | None = None,
         import_storage: Any = None,
         require_delivery: Callable[[], None] | None = None,
+        item_limit: int = DEFAULT_VN_ASSET_PACK_ITEM_LIMIT,
     ) -> None:
         self.repo = repo
+        self.item_limit = item_limit
         self.owner_user_id = int(owner_user_id)
         self.save_vn_asset_image = save_vn_asset_image
         self.unregister_generated_file = unregister_generated_file
@@ -223,18 +227,19 @@ class VNPackImporter:
     ) -> tuple[int, dict[str, Any], dict[str, Any]]:
         """Commit the journal and hidden local rows before writing asset files."""
         checkpoint = self._resume_checkpoint(journal)
-        plan_args = {
-            "archive_data": archive_data,
-            "accepted_plan": _preview_update_existing_plan(preview),
-            "target_pack_id": target_pack_id,
-            "target_character_id": target_character_id,
-            "conflict_decisions": conflict_decisions,
-        }
+        validate_update = partial(
+            self._validated_update_candidate,
+            archive_data=archive_data,
+            accepted_plan=_preview_update_existing_plan(preview),
+            target_pack_id=target_pack_id,
+            target_character_id=target_character_id,
+            conflict_decisions=conflict_decisions,
+        )
         updating = journal["target_mode"] == "update_existing"
         items = archive_data["items"]
         if checkpoint is None:
             if updating:
-                candidate = self._validated_update_candidate(**plan_args)
+                candidate = validate_update()
                 added = {int(entry["source_item_id"]) for entry in candidate["added_items"]}
                 await self._preflight_quota([item for item in items if int(item["source_item_id"]) in added])
             else:
@@ -250,9 +255,11 @@ class VNPackImporter:
                 if updating:
                     if pack_id != target_pack_id:
                         raise ValueError("import_target_changed")
-                    self._validated_update_candidate(**plan_args)
+                    validate_update()
                 return pack_id, json.loads(current["id_maps_json"]), checkpoint
 
+            # A trusted restore may carry a historical plan larger than the current authoring limit.
+            item_limit = None if current["trust_mode"] == TRUST_MODE_TRUSTED_RESTORE else self.item_limit
             id_maps: dict[str, Any] = {"packs": {}, "slots": {}, "items": {}, "characters": {}}
             created_records: dict[str, Any] = {
                 "checkpoint_version": 1,
@@ -263,13 +270,14 @@ class VNPackImporter:
                 "asset_formats": {},
             }
             if updating:
-                candidate = self._validated_update_candidate(**plan_args)
+                candidate = validate_update()
                 pack_id = int(candidate["target_pack_id"])
                 if pack_id in self.repo.import_staging_ids(pack_id=pack_id)["targets"]:
                     raise ValueError("import_target_busy")
                 slot_by_source_id = self._map_existing_slots(candidate=candidate, id_maps=id_maps)
                 self._create_update_slots(
                     pack_id=pack_id,
+                    item_limit=item_limit,
                     slots=archive_data["slots"],
                     candidate=candidate,
                     slot_by_source_id=slot_by_source_id,
@@ -292,6 +300,7 @@ class VNPackImporter:
                 pack_id = int(self._create_pack(archive_data["pack"], primary_character_id=character_id)["id"])
                 slot_by_source_id = self._create_slots(
                     pack_id=pack_id,
+                    item_limit=item_limit,
                     slots=archive_data["slots"],
                     id_maps=id_maps,
                     created_records=created_records,
@@ -331,6 +340,8 @@ class VNPackImporter:
         pack = self.repo.get_pack(pack_id)
         if pack is None or bool(pack["deleted"]) or int(pack["owner_user_id"]) != self.owner_user_id:
             raise ValueError("target_pack_not_found")
+        if pack.get("cast_json"):
+            raise ValueError("vn_cast_requires_v2_archive")
         return pack
 
     def _require_processing_import(self, import_id: int) -> dict[str, Any]:
@@ -496,6 +507,7 @@ class VNPackImporter:
         self,
         *,
         pack_id: int,
+        item_limit: int | None,
         slots: list[dict[str, Any]],
         id_maps: dict[str, Any],
         created_records: dict[str, Any],
@@ -505,7 +517,9 @@ class VNPackImporter:
         for slot in slots:
             source_parent = slot.get("depends_on_slot_id")
             local_parent = None if source_parent in (None, "") else mapped[int(source_parent)]["id"]
-            created = self._create_slot(pack_id=pack_id, slot=slot, depends_on_slot_id=local_parent)
+            created = self._create_slot(
+                pack_id=pack_id, item_limit=item_limit, slot=slot, depends_on_slot_id=local_parent
+            )
             source_id = int(slot["source_slot_id"])
             mapped[source_id] = created
             id_maps["slots"][str(source_id)] = int(created["id"])
@@ -516,17 +530,20 @@ class VNPackImporter:
         self,
         *,
         pack_id: int,
+        item_limit: int | None,
         slot: Mapping[str, Any],
         depends_on_slot_id: int | None = None,
     ) -> dict[str, Any]:
+        count = slot.get("variant_count")
         return self.repo.create_slot(
+            item_limit=item_limit,
             pack_id=pack_id,
             asset_type=str(slot["asset_type"]),
             slot_key=str(slot["slot_key"]),
             labels=_mapping_or_none(slot.get("labels")) or {},
             prompt_template=slot.get("prompt_template"),
             negative_prompt_template=slot.get("negative_prompt_template"),
-            variant_count=int(slot.get("variant_count") or 1),
+            variant_count=1 if count is None or count == "" else int(count),
             width=_int_or_none(slot.get("width")),
             height=_int_or_none(slot.get("height")),
             backend_override=slot.get("backend_override"),
@@ -699,7 +716,7 @@ class VNPackImporter:
         target_pack_id: int | None,
         target_character_id: int | None,
         conflict_decisions: Mapping[str, Any],
-    ) -> dict[str, Any]:
+    ) -> Mapping[str, Any]:
         if target_pack_id is None:
             raise ValueError("target_pack_required")
         target_pack = self._require_owned_pack(int(target_pack_id))
@@ -767,6 +784,7 @@ class VNPackImporter:
         self,
         *,
         pack_id: int,
+        item_limit: int | None,
         slots: list[dict[str, Any]],
         candidate: Mapping[str, Any],
         slot_by_source_id: dict[int, dict[str, Any]],
@@ -776,6 +794,7 @@ class VNPackImporter:
         added_ids = {int(slot["source_slot_id"]) for slot in candidate["added_slots"]}
         self._create_slots(
             pack_id=pack_id,
+            item_limit=item_limit,
             slots=[slot for slot in slots if int(slot["source_slot_id"]) in added_ids],
             id_maps=id_maps,
             created_records=created_records,

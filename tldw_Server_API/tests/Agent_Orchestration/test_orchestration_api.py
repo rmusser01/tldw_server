@@ -1179,6 +1179,131 @@ async def test_mounted_concurrent_review_returns_one_conflict_and_one_audit_row(
     assert db.submit_review(other.id, True).status == TaskStatus.COMPLETE  # nosec B101
 
 
+@pytest.fixture
+async def dispatch_admission(mounted_orchestration, monkeypatch, tmp_path):
+    """Run HTTP dispatch through real claim and session stores with a controllable runner."""
+    from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
+    from tldw_Server_API.app.services.admin_acp_sessions_service import ACPSessionStore
+
+    class Runner(_WorkspaceSessionCaptureClient):
+        def __init__(self):
+            super().__init__()
+            self.opened = []
+            self.closed = []
+            self.prompted = []
+            self.before_open = None
+
+        async def create_session(self, *args, **kwargs):
+            await super().create_session(*args, **kwargs)
+            if self.before_open is not None:
+                await self.before_open()
+            session_id = f"session-{len(self.opened)}"
+            self.opened.append(session_id)
+            return session_id
+
+        async def close_session(self, session_id):
+            self.closed.append(session_id)
+
+        async def prompt(self, session_id, *args, **kwargs):
+            self.prompted.append(session_id)
+            return await super().prompt(session_id, *args, **kwargs)
+
+    runner = Runner()
+    sessions = ACPSessionsDB(str(tmp_path / "sessions.db"))
+    store = ACPSessionStore(db=sessions)
+    store.configure_quotas(max_concurrent_per_user=1)
+
+    async def get_client():
+        return runner
+
+    async def get_store():
+        return store
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Client_Protocol.runner_client.get_runner_client", get_client)
+    monkeypatch.setattr("tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store", get_store)
+    try:
+        yield *mounted_orchestration, store, runner
+    finally:
+        sessions.close()
+
+
+async def test_dispatch_preflight_preserves_task_and_allows_retry(dispatch_admission, monkeypatch, tmp_path):
+    from tldw_Server_API.app.api.v1.endpoints import agent_orchestration as orch
+
+    db, http, store, runner = dispatch_admission
+    root = tmp_path / "workspace"
+    (root / "src").mkdir(parents=True)
+    monkeypatch.setattr(orch, "_allowed_workspace_roots", lambda: (tmp_path.resolve(),))
+    workspace = db.create_workspace(name="Linked", root_path=str(root))
+    project = db.create_project("Project", workspace_id=workspace.id)
+    task = db.create_task(project.id, "Task", agent_type="codex")
+    blocked = db.create_task(project.id, "Dependent", dependency_id=task.id)
+    await store.register_session("occupied", 1)
+    url = f"/agent-orchestration/tasks/{task.id}/run"
+    dependency = await http.post(f"/agent-orchestration/tasks/{blocked.id}/run", json={})
+    assert dependency.status_code == 409
+    assert db.get_task(blocked.id) == blocked and not db.list_runs(blocked.id)
+    escaped = await http.post(url, json={"cwd": "../outside"})
+    assert escaped.status_code == 403
+    assert db.get_task(task.id) == task and not db.list_runs(task.id)
+    full = await http.post(url, json={"cwd": "src"})
+    assert full.status_code == 429 and full.json()["detail"]["code"] == "quota_exceeded"
+    assert db.get_task(task.id) == task and not db.list_runs(task.id)
+    assert runner.create_session_calls == []
+    await store.close_session("occupied")
+    accepted = await http.post(url, json={"cwd": "src"})
+    assert accepted.status_code == 200
+    assert runner.create_session_calls[0]["args"][0] == str(root / "src")
+    assert len(db.list_runs(task.id)) == 1
+
+
+@pytest.mark.parametrize("status_code", [403, 429])
+async def test_dispatch_restores_unbound_claim_on_late_refusal(dispatch_admission, status_code):
+    db, http, _, runner = dispatch_admission
+    task = db.create_task(db.create_project("Project").id, "Task", agent_type="codex")
+
+    async def reject():
+        raise HTTPException(status_code=status_code, detail="admission rejected")
+
+    runner.before_open = reject
+    url = f"/agent-orchestration/tasks/{task.id}/run"
+    rejected = await http.post(url, json={})
+    assert rejected.status_code == status_code
+    assert db.get_task(task.id).status == task.status and not db.list_runs(task.id)
+    runner.before_open = None
+    assert (await http.post(url, json={})).status_code == 200
+
+
+async def test_dispatch_competes_for_last_session_and_loser_can_retry(dispatch_admission):
+    """Both requests pass the optimistic check before either session can be registered."""
+    db, http, store, runner = dispatch_admission
+    project = db.create_project("Project")
+    tasks = [db.create_task(project.id, name, agent_type="codex") for name in ("One", "Two")]
+    await store.register_session("other-owner", 2)
+    both_opening = asyncio.Event()
+
+    async def synchronize():
+        if len(runner.create_session_calls) == 2:
+            both_opening.set()
+        await asyncio.wait_for(both_opening.wait(), 5)
+
+    runner.before_open = synchronize
+    urls = [f"/agent-orchestration/tasks/{task.id}/run" for task in tasks]
+    responses = await asyncio.gather(*(http.post(url, json={}) for url in urls))
+    assert sorted(response.status_code for response in responses) == [200, 429]
+    lost = next(i for i, response in enumerate(responses) if response.status_code == 429)
+    assert responses[lost].json()["detail"]["code"] == "quota_exceeded"
+    assert db.get_task(tasks[lost].id).status == TaskStatus.TODO
+    assert db.list_runs(tasks[lost].id) == []
+    winner, = db.list_runs(tasks[1 - lost].id)
+    assert runner.prompted == [winner.session_id]
+    assert runner.closed == [sid for sid in runner.opened if sid != winner.session_id]
+    assert (await store.get_session("other-owner")).status == "active"
+    await store.close_session(winner.session_id)
+    assert (await http.post(urls[lost], json={})).status_code == 200
+    assert len(db.list_runs(tasks[lost].id)) == 1
+
+
 async def test_mounted_dispatch_fences_competitor_while_opening_session(mounted_orchestration, monkeypatch):
     db, http = mounted_orchestration
     project = db.create_project("Project")
@@ -1429,11 +1554,19 @@ async def test_review_decision_signal_rejects_oversized_feedback():
     assert exc_info.value.reason == "feedback_too_large"
 
 
+def _capture_endpoint_log(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    """Collect endpoint log calls in an isolated recorder for this test."""
+    from tldw_Server_API.app.api.v1.endpoints import agent_orchestration as orch_mod
+
+    captured = MagicMock()
+    monkeypatch.setattr(orch_mod, "logger", captured)
+    return captured
+
+
 async def test_dispatch_run_sanitizes_create_session_failure(monkeypatch, tmp_path):
     from tldw_Server_API.app.api.v1.endpoints import agent_orchestration as orch_mod
 
     db, task = await _build_dispatch_task(tmp_path)
-    fake_logger = MagicMock()
 
     async def fake_store():
         return _NoopSessionStore()
@@ -1442,7 +1575,7 @@ async def test_dispatch_run_sanitizes_create_session_failure(monkeypatch, tmp_pa
         return _CreateSessionFailingClient()
 
     monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
-    monkeypatch.setattr(orch_mod, "logger", fake_logger)
+    fake_logger = _capture_endpoint_log(monkeypatch)
     monkeypatch.setattr(
         "tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store",
         fake_store,
@@ -1480,7 +1613,6 @@ async def test_dispatch_run_sanitizes_register_session_warning(monkeypatch, tmp_
         description="Dispatch me",
         agent_type="codex",
     )
-    fake_logger = MagicMock()
 
     async def fake_store():
         return _RegisterFailingSessionStore()
@@ -1489,7 +1621,7 @@ async def test_dispatch_run_sanitizes_register_session_warning(monkeypatch, tmp_
         return _SuccessfulClient()
 
     monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
-    monkeypatch.setattr(orch_mod, "logger", fake_logger)
+    fake_logger = _capture_endpoint_log(monkeypatch)
     monkeypatch.setattr(
         "tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store",
         fake_store,
@@ -2137,7 +2269,6 @@ async def test_dispatch_run_sanitizes_prompt_failure(monkeypatch, tmp_path):
     from tldw_Server_API.app.api.v1.endpoints import agent_orchestration as orch_mod
 
     db, task = await _build_dispatch_task(tmp_path)
-    fake_logger = MagicMock()
     client = _PromptFailingClient()
 
     async def fake_store():
@@ -2147,7 +2278,7 @@ async def test_dispatch_run_sanitizes_prompt_failure(monkeypatch, tmp_path):
         return client
 
     monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
-    monkeypatch.setattr(orch_mod, "logger", fake_logger)
+    fake_logger = _capture_endpoint_log(monkeypatch)
     monkeypatch.setattr(
         "tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store",
         fake_store,

@@ -460,3 +460,40 @@ class TestUserScoping:
             finally:
                 db1.close()
                 db2.close()
+
+
+def test_refusal_releases_only_the_current_owned_unbound_claim(db):
+    project = db.create_project("Project")
+    original = db.create_task(project.id, "Task")
+    task, claim = db.begin_dispatch(original.id)
+    with closing(OrchestrationDB(2, db._db_dir)) as stranger:
+        stranger.release_dispatch_claim(claim.id, original)
+    assert db.has_running_run(task.id)
+
+    db.release_dispatch_claim(claim.id, original)
+    assert db.get_task(task.id).status == original.status
+    assert not db.list_runs(task.id)
+    _, retry = db.begin_dispatch(original.id)
+    db.release_dispatch_claim(claim.id, original)
+    db.update_run_session_id(retry.id, "admitted")
+    db.release_dispatch_claim(retry.id, original)
+    assert db.has_running_run(task.id)
+    assert db.get_task(task.id).status == TaskStatus.IN_PROGRESS
+
+
+def test_dispatch_refusal_preserves_revision_and_nonmatching_task_state(db):
+    task = db.create_task(db.create_project("Project").id, "Task", reviewer_agent_type="reviewer")
+    _, producer = db.begin_dispatch(task.id)
+    db.finish_dispatch(producer.id, result_summary="First revision")
+    with pytest.raises(InvalidTransitionError, match="changed during dispatch preflight"):
+        db.begin_dispatch(task.id, expected_task=task)
+    revision = db.submit_review(task.id, False, feedback="Revise")
+    _, claim = db.begin_dispatch(task.id, expected_task=revision)
+    db.release_dispatch_claim(claim.id, revision)
+    assert [run.id for run in db.list_runs(task.id)] == [producer.id]
+    assert db.get_task(task.id).status == TaskStatus.IN_PROGRESS
+    _, retry = db.begin_dispatch(task.id)
+    db.transition_task(task.id, TaskStatus.TRIAGE)
+    db.release_dispatch_claim(retry.id, revision)
+    assert db.get_task(task.id).status == TaskStatus.TRIAGE
+    assert not db.has_running_run(task.id)
