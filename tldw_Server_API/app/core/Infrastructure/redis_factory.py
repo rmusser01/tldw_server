@@ -890,9 +890,11 @@ class InMemoryAsyncRedis:
         with self._lock:
             self._core.zadd(key, mapping)
 
-    async def zrem(self, key: str, member: str) -> int:
+    async def zrem(self, key: str, member: str, *others: str) -> int:
+        """Mirror Redis variadic ZREM and count only members actually removed."""
         with self._lock:
-            return self._core.zrem(key, member)
+            removed = self._core.zrem(key, member)
+            return removed + sum(self._core.zrem(key, item) for item in others)
 
     async def zremrangebyscore(self, key: str, minimum: float, maximum: float) -> int:
         with self._lock:
