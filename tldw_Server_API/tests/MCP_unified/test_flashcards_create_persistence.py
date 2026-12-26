@@ -177,3 +177,43 @@ async def test_destination_retired_after_preflight_is_rejected(tools_and_context
         await create(module, context, [card], bulk)
     with sqlite3.connect(context.db_paths["chacha"]) as conn:
         assert conn.execute("SELECT COUNT(*) FROM flashcards").fetchone()[0] == 0  # nosec B101
+
+
+@pytest.mark.asyncio
+async def test_archived_workspace_flashcards_remain_readable_until_restored(tools_and_context):
+    module, context = tools_and_context
+    context.user_id = "17"
+    context.metadata["workspace_id"] = "study"
+    db = CharactersRAGDB(context.db_paths["chacha"], client_id=context.user_id)
+    try:
+        db.workspace_store.upsert_workspace("study", "Study")
+        deck = await module.execute_tool("flashcards.decks.create", {"name": "Deck"}, context)
+        card = {"deck_id": deck["deck_id"], "front": "Q", "back": "A"}
+        uid = (await create(module, context, [card], False))[0]
+        db.workspace_store.upsert_workspace("study", "Study", archived=True)
+        with pytest.raises(PermissionError, match="workspace_archived"):
+            await module.execute_tool("flashcards.decks.create", {"name": "New"}, context)
+        for metadata in ({"workspace_id": "study"}, {}):
+            context.metadata = metadata
+            for tool, args in (
+                ("create", card),
+                ("create_bulk", {"cards": [card, card]}),
+                ("update", {"card_uuid": uid, "updates": {"front": "Other"}, "expected_version": 1}),
+                ("review", {"card_uuid": uid, "rating": 3}),
+                ("tags.set", {"card_uuid": uid, "tags": ["Other"]}),
+                ("delete", {"card_uuid": uid, "expected_version": 1}),
+            ):
+                with pytest.raises(PermissionError, match="workspace_archived"):
+                    await module.execute_tool("flashcards." + tool, args, context)
+            result = await module.execute_tool("flashcards.get", {"card_uuid": uid}, context)
+            assert result["card"]["version"] == 1
+        personal = (await create(module, context, [{"front": "Personal", "back": "Answer"}], False))[0]
+        move = {"card_uuid": personal, "updates": {"deck_id": deck["deck_id"]}, "expected_version": 1}
+        with pytest.raises(PermissionError, match="workspace_archived"):
+            await module.execute_tool("flashcards.update", move, context)
+        context.metadata = {"workspace_id": "study"}
+        assert (await module.execute_tool("flashcards.list", {}, context))["total"] == 1
+        db.workspace_store.upsert_workspace("study", "Study", archived=False)
+        assert len(await create(module, context, [card], False)) == 1
+    finally:
+        db.close_all_connections()
