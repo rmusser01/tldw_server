@@ -81,7 +81,10 @@ async def authorize_own_email_change(
         raise _refuse(
             user_id, "current_password_rate_limited", "Too many wrong passwords. Try again later.", retry_after=wait
         )
-    if not password_service.verify_password(current_password, password_hash)[0]:
+    verified, _ = await password_service.run_password_work(
+        password_service.verify_password, current_password, password_hash
+    )
+    if not verified:
         # Counted on the request's connection: the caller must answer this refusal with a returned response,
         # because a raise that rolls the request transaction back would lose the count.
         await identity_write_limits.count(db_conn, user_id, identity_write_limits.WRONG_PASSWORD)

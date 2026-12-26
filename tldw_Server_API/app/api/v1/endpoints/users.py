@@ -76,7 +76,7 @@ from tldw_Server_API.app.core.AuthNZ.exceptions import (
 )
 from tldw_Server_API.app.core.AuthNZ.interactive_session import InteractiveSession
 from tldw_Server_API.app.core.AuthNZ.ip_allowlist import resolve_client_ip
-from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService, fetch_password_hash
+from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService, fetch_password_hash, run_password_work
 from tldw_Server_API.app.core.AuthNZ.permissions import NOTIFICATIONS_READ, SYSTEM_LOGS, TASKS_READ
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.profile_version import (
@@ -805,7 +805,9 @@ async def change_password(
             )
 
         # Verify current password
-        is_valid, _ = password_service.verify_password(request.current_password, password_hash)
+        is_valid, _ = await run_password_work(
+            password_service.verify_password, request.current_password, password_hash
+        )
         if not is_valid:
             logger.warning(f"Failed password change attempt for user {username}")
             await _identity_write_limits.count(db, user_id, _identity_write_limits.WRONG_PASSWORD)
@@ -821,7 +823,7 @@ async def change_password(
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
 
         # Hash new password
-        new_hash = password_service.hash_password(request.new_password)
+        new_hash = await run_password_work(password_service.hash_password, request.new_password)
 
         # Update password in database
         await password_service.set_password(user_id, new_hash, db, is_postgres=await _database.is_postgres_backend())

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import sqlite3
+import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
@@ -13,7 +15,11 @@ import aiosqlite
 import pytest
 
 from tldw_Server_API.app.core.AuthNZ.database import _GuardedSQLiteConnection
-from tldw_Server_API.app.core.AuthNZ.exceptions import RegistrationError
+from tldw_Server_API.app.core.AuthNZ.exceptions import (
+    DuplicateUserError,
+    InvalidRegistrationCodeError,
+    RegistrationError,
+)
 from tldw_Server_API.app.core.AuthNZ.membership_writer import (
     AnchorOwnership,
     TrustedMembershipReason,
@@ -347,16 +353,15 @@ async def test_unknown_registration_code_role_rolls_back_user_and_code_use(tmp_p
 @pytest.mark.asyncio
 async def test_registration_hash_keeps_event_loop_responsive(tmp_path, monkeypatch) -> None:
     """The real service must not block loop progress while its hash runs."""
-    import asyncio
-    import threading
-
     service, db_path = _make_service(tmp_path)
     original_hash = service.password_service.hash_password
     loop = asyncio.get_running_loop()
     released = threading.Event()
     release_observed = []
+    writer_checkouts = []
 
     def controlled_hash(value):
+        writer_checkouts.append(len(service.db_pool.transaction_connections))
         loop.call_soon_threadsafe(released.set)
         release_observed.append(released.wait(timeout=1))
         return original_hash(value)
@@ -371,6 +376,7 @@ async def test_registration_hash_keeps_event_loop_responsive(tmp_path, monkeypat
     finally:
         released.set()
     # The controlled hash can observe loop progress only when it runs off-loop.
+    assert writer_checkouts == [0]
     assert release_observed == [True]  # nosec B101
     assert _role_memberships(db_path, "responsive-registration") == ["user"]  # nosec B101 - Loop progress must still complete real registration.
 
@@ -454,7 +460,20 @@ async def test_org_scoped_registration_uses_registration_writer_on_caller_connec
 
 
 @pytest.mark.asyncio
-async def test_invite_resume_verifies_the_reserved_account_and_credentials(tmp_path: Path) -> None:
+async def test_invite_resume_verifies_the_reserved_account_and_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Signup and both resume checks use the same bounded worker pool."""
+    from tldw_Server_API.app.services import registration_service
+
+    operations: list[str] = []
+    run_work = registration_service.run_password_work
+
+    async def record_work(operation: Any, *args: str) -> Any:
+        operations.append(operation.__name__)
+        return await run_work(operation, *args)
+
+    monkeypatch.setattr(registration_service, "run_password_work", record_work)
     service, _ = _make_service(tmp_path)
     identity = {"username": "child", "email": "child@example.com", "password": uuid4().hex}
     reservation = str(uuid4())
@@ -465,3 +484,45 @@ async def test_invite_resume_verifies_the_reserved_account_and_credentials(tmp_p
     for changed in [{"username": "other"}, {"email": "p@example.com"}, {"password": uuid4().hex}]:
         with pytest.raises(RegistrationError):
             await service.registered_user_id(reservation, **(identity | changed))
+    assert operations == ["hash_password", "verify_password", "verify_password"]
+
+
+@pytest.mark.asyncio
+async def test_registration_rechecks_duplicates_after_a_concurrent_signup(tmp_path, monkeypatch):
+    """A later hash may finish first, without occupying two writers or admitting a duplicate."""
+    service, db_path = _make_service(tmp_path)
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+    original = service.password_service.hash_password
+
+    def hash_with_delay(value):
+        if value == "slow":
+            loop.call_soon_threadsafe(entered.set)
+            if not release.wait(timeout=5):
+                raise TimeoutError("concurrent signup did not finish")
+        return original(value)
+
+    monkeypatch.setattr(service.password_service, "hash_password", hash_with_delay)
+    pending = asyncio.create_task(service.register_user("same-name", "first@example.com", "slow"))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        await service.register_user("same-name", "second@example.com", "quick")
+    finally:
+        release.set()
+    with pytest.raises(DuplicateUserError):
+        await pending
+    assert _role_memberships(db_path, "same-name") == ["user"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", [None, "missing-code"])
+async def test_duplicate_still_precedes_required_code_rejection(tmp_path, code):
+    service, db_path = _make_service(tmp_path)
+    await service.register_user("existing", "prior@example.com", "first")
+    service.require_code = True
+    with pytest.raises(DuplicateUserError):
+        await service.register_user("existing", "new@example.com", "second", registration_code=code)
+    with pytest.raises(InvalidRegistrationCodeError):
+        await service.register_user("new", "new@example.com", "third", registration_code=code)
+    assert _role_memberships(db_path, "new") == []
