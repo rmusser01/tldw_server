@@ -1027,14 +1027,6 @@ def test_list_study_pack_jobs_returns_current_user_jobs(client_with_flashcards_d
             self.calls.append(kwargs)
             return [
                 {
-                    "id": 43,
-                    "status": "queued",
-                    "domain": STUDY_PACKS_DOMAIN,
-                    "queue": study_pack_jobs_queue(),
-                    "job_type": STUDY_PACKS_JOB_TYPE,
-                    "owner_user_id": "1",
-                },
-                {
                     "id": 42,
                     "status": "queued",
                     "domain": STUDY_PACKS_DOMAIN,
@@ -1085,7 +1077,8 @@ def test_list_study_pack_jobs_returns_current_user_jobs(client_with_flashcards_d
             "status": "queued",
             "owner_user_id": "1",
             "job_type": STUDY_PACKS_JOB_TYPE,
-            "limit": 2,
+            "limit": 1,
+            "offset": 1,
             "sort_by": "created_at",
             "sort_order": "desc",
         }
