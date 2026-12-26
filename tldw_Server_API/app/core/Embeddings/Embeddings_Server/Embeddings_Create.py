@@ -18,7 +18,7 @@ import warnings
 import weakref
 from functools import partial, wraps
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Self
 
 #
 # Third-party Libraries
@@ -323,24 +323,29 @@ def _is_request_exception(exc: Exception) -> bool:
     return _get_http_status_from_exception(exc) is not None
 
 
-def _model_cache_subdir_name(model_id: str) -> str:
-    """
-    Return a filesystem-safe subdirectory name for caching model artifacts.
+def _model_cache_subdir_name(config: HFModelCfg | ONNXModelCfg) -> str:
+    """Namespace weights and tokenizer by source and revision, independent of the user's alias."""
+    config = config.snapshot()
+    source = config.model_name_or_path
+    identity = (config.provider, source, config.revision, config.trust_remote_code)
+    digest = hashlib.sha256(json.dumps(identity).encode("utf-8")).hexdigest()
+    name = _CACHE_SUBDIR_PATTERN.sub("_", Path(source).name)[:32].strip("._-") or "model"
+    return f"{name}-{digest}"
 
-    The name retains enough of the original identifier for debugging while
-    appending an 8-char hash suffix to avoid collisions. All characters are
-    limited to a portable ASCII set so the path works across platforms
-    (including Windows, where ':' is illegal).
-    """
-    sanitized = _CACHE_SUBDIR_PATTERN.sub("_", model_id).strip("._")
-    if not sanitized:
-        sanitized = "model"
-    if len(sanitized) > 80:
-        sanitized = sanitized[:80].rstrip("._-")
-        if not sanitized:
-            sanitized = "model"
-    digest = hashlib.sha256(model_id.encode("utf-8")).hexdigest()[:8]
-    return f"{sanitized}-{digest}"
+
+def _local_model_identity(config: HFModelCfg | ONNXModelCfg, base_dir: str) -> tuple[str, str, str]:
+    """Return runtime key, validated storage root and shared artifact directory."""
+    if isinstance(config, HFModelCfg):
+        root = _safe_model_storage_subdir(base_dir, config.hf_cache_dir_subpath, "hf_cache_dir_subpath")
+        behavior: bool | list[str] = config.uses_qwen3_format
+    else:
+        root = _safe_model_storage_subdir(base_dir, config.onnx_storage_dir_subpath, "onnx_storage_dir_subpath")
+        behavior = config.onnx_providers
+    directory = _safe_model_storage_subdir(root, _model_cache_subdir_name(config), "model_cache_dir")
+    # Execution options select a resident wrapper, but never require another export.
+    runtime = (directory, config.max_length, config.unload_timeout_seconds, behavior)
+    digest = hashlib.sha256(json.dumps(runtime).encode("utf-8")).hexdigest()
+    return f"{config.provider}:{digest}", root, directory
 
 
 def _synthetic_test_embedding(text: str, dims: int = 384) -> list[float]:
@@ -650,12 +655,34 @@ class BaseModelCfg(BaseModel):
     unload_timeout_seconds: int = 300
 
 
-class HFModelCfg(BaseModelCfg):
+class _LocalModelCfg(BaseModelCfg):
+    _configured_source: str | None = None
+
+    def snapshot(self) -> Self:
+        """Bind cache lookup and lazy loading to one source even if a symlink moves."""
+        if self._configured_source is not None:
+            return self
+        snapshot: Self = self.model_copy(deep=True)
+        source = snapshot.model_name_or_path
+        snapshot._configured_source = source
+        snapshot.revision = snapshot.revision or COMMIT_HASHES.get(source)
+        if os.path.isdir(source):
+            snapshot.model_name_or_path = str(Path(source).resolve())
+        return snapshot
+
+
+class HFModelCfg(_LocalModelCfg):
     provider: Literal["huggingface"] = "huggingface"
     hf_cache_dir_subpath: str = "huggingface_cache"
 
+    @property
+    def uses_qwen3_format(self) -> bool:
+        """Prompt formatting and pooling depend on the configured name."""
+        name = (self._configured_source or self.model_name_or_path).lower()
+        return "qwen3" in name and "embedding" in name
 
-class ONNXModelCfg(BaseModelCfg):
+
+class ONNXModelCfg(_LocalModelCfg):
     provider: Literal["onnx"] = "onnx"
     onnx_storage_dir_subpath: str = "onnx_models"
     onnx_providers: list[str] = Field(default_factory=lambda: ["CPUExecutionProvider"])
@@ -1381,10 +1408,10 @@ class HuggingFaceEmbedder:
     def __init__(self, model_identifier: str, config: HFModelCfg, hf_cache_dir: str):
         self._lock = threading.RLock()
         self.model_identifier = model_identifier
-        self.config = config
+        self.config = config.snapshot()
         self.hf_cache_dir = hf_cache_dir
 
-        self.revision = config.revision or COMMIT_HASHES.get(config.model_name_or_path)
+        self.revision = self.config.revision
         torch = _import_torch()
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -1482,7 +1509,8 @@ class HuggingFaceEmbedder:
         # Update memory accounting outside the model lock to avoid lock ordering issues.
         try:
             with embedding_models_lock:
-                if self.model_identifier in model_memory_usage:
+                cached = embedding_models.get(self.model_identifier)
+                if (cached is None or cached is self) and self.model_identifier in model_memory_usage:
                     model_memory_usage[self.model_identifier] = 0.0
         except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
             pass
@@ -1530,8 +1558,7 @@ class HuggingFaceEmbedder:
 
             try:
                 # Qwen3 Embeddings: apply instruction-aware formatting and use last-token pooling
-                model_l = (self.config.model_name_or_path or "").lower()
-                is_qwen3_embed = "qwen3" in model_l and "embedding" in model_l
+                is_qwen3_embed = self.config.uses_qwen3_format
 
                 fmt_texts = texts
                 if is_qwen3_embed:
@@ -1677,18 +1704,17 @@ class ONNXEmbedder:
     ):
         self._lock = threading.RLock()  # Reentrant lock for this instance
         self.model_identifier = model_identifier
-        self.config = config
+        self.config = config.snapshot()
 
-        self.revision = config.revision or COMMIT_HASHES.get(config.model_name_or_path)
+        self.revision = self.config.revision
 
         # Directory for this specific ONNX model's files (model.onnx, tokenizer, config)
-        if model_storage_dir:
+        artifact = _model_cache_subdir_name(self.config)
+        directory = model_storage_dir or onnx_model_base_storage_dir
+        if model_storage_dir and Path(model_storage_dir).name == artifact:
             self.model_specific_onnx_dir = model_storage_dir
         else:
-            self.model_specific_onnx_dir = os.path.join(
-                onnx_model_base_storage_dir,
-                config.model_name_or_path.split("/")[-1],
-            )
+            self.model_specific_onnx_dir = _safe_model_storage_subdir(directory, artifact, "onnx_model_cache_dir")
         os.makedirs(self.model_specific_onnx_dir, exist_ok=True)
         self.onnx_model_file_path = os.path.join(self.model_specific_onnx_dir, "model.onnx")  # Standard name by optimum
 
@@ -1696,22 +1722,29 @@ class ONNXEmbedder:
         self.session: ort.InferenceSession | None = None
         self.unload_timer: threading.Timer | None = None
         self.last_used_time: float = 0.0
-        self.device_providers = config.onnx_providers
+        self.device_providers = self.config.onnx_providers
 
         # Tokenizer is usually stored with the ONNX model by optimum (lazy import)
         _, AutoTokenizer = _import_transformers()
         self.tokenizer = AutoTokenizer.from_pretrained(  # nosec B615
-            config.model_name_or_path,  # Original HF name for tokenizer
+            self.config.model_name_or_path,
             cache_dir=self.model_specific_onnx_dir,  # Store/load tokenizer from the model's ONNX directory
             revision=self.revision,
-            trust_remote_code=config.trust_remote_code,
+            trust_remote_code=self.config.trust_remote_code,
         )
 
         log_counter("onnx_embedder_init", labels={"model_id": self.model_identifier})
         logger.info(f"ONNXEmbedder initialized for {model_identifier} (model: {config.model_name_or_path})")
 
     def _ensure_model_converted_and_ready(self) -> None:
-        # This method is called from load_model, which holds the instance lock.
+        # Different execution providers can share a single export across wrappers and processes.
+        from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock
+
+        with FileLock(Path(self.model_specific_onnx_dir) / ".export.lock"):
+            self._ensure_export_locked()
+
+    def _ensure_export_locked(self) -> None:
+        """Check and publish this revision while holding its artifact lock."""
         if os.path.exists(self.onnx_model_file_path):
             logger.debug(f"ONNX model file already exists at {self.onnx_model_file_path} for {self.model_identifier}")
             return
@@ -1828,7 +1861,8 @@ class ONNXEmbedder:
         # Update memory accounting outside the model lock to avoid lock ordering issues.
         try:
             with embedding_models_lock:
-                if self.model_identifier in model_memory_usage:
+                cached = embedding_models.get(self.model_identifier)
+                if (cached is None or cached is self) and self.model_identifier in model_memory_usage:
                     model_memory_usage[self.model_identifier] = 0.0
         except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
             pass
@@ -1978,6 +2012,8 @@ def create_embeddings_batch(
     resolved_key, model_spec = _resolve_model_key(embedding_service_config.models, model_id_to_use)
     model_id_to_use = resolved_key
 
+    if isinstance(model_spec, (HFModelCfg, ONNXModelCfg)):
+        model_spec = model_spec.snapshot()
     provider = model_spec.provider
     runtime_openai_config: dict[str, Any] = {}
     if runtime_boundary_requested and provider.lower() != "openai":
@@ -2026,28 +2062,12 @@ def create_embeddings_batch(
             if not isinstance(model_spec, HFModelCfg):
                 raise ValueError(f"Model spec for {model_id_to_use} is not HFModelCfg.")
 
-            model_id_in_use: str | None = None
+            key, _, model_cache_dir = _local_model_identity(model_spec, base_dir)
             with embedding_models_lock:  # Protect access to the global embedding_models cache
-                if model_id_to_use not in embedding_models:
+                if key not in embedding_models:
                     logger.info(f"HuggingFace model ID {model_id_to_use} not in cache. Initializing.")
 
-                    # Setup cache directory
-                    hf_cache_dir = _safe_model_storage_subdir(
-                        base_dir,
-                        model_spec.hf_cache_dir_subpath,
-                        "hf_cache_dir_subpath",
-                    )
-                    os.makedirs(hf_cache_dir, exist_ok=True)
-
-                    cache_subdir = _model_cache_subdir_name(model_id_to_use)
-                    model_cache_dir = _safe_model_storage_subdir(
-                        hf_cache_dir,
-                        cache_subdir,
-                        "model_cache_dir",
-                    )
-
-                    # Check resource limits before loading - use actual path if available
-                    estimated_size = estimate_model_size(model_id_to_use, model_cache_dir)
+                    estimated_size = estimate_model_size(model_spec.model_name_or_path, model_cache_dir)
 
                     if not check_memory_limit(estimated_size):
                         logger.warning(
@@ -2060,7 +2080,7 @@ def create_embeddings_batch(
                                 current_usage_gb=sum(model_memory_usage.values()),
                                 limit_gb=MAX_MODEL_MEMORY_GB,
                             )
-                        evict_lru_models(keep_model_id=model_id_to_use)
+                        evict_lru_models(keep_model_id=key)
                         if not check_memory_limit(estimated_size):
                             logger.error(
                                 "Memory limit still exceeded after eviction; refusing to load model {}.",
@@ -2073,7 +2093,7 @@ def create_embeddings_batch(
                     # Evict LRU models if at capacity
                     if len(embedding_models) >= MAX_MODELS_IN_MEMORY:
                         logger.info(f"At model capacity ({MAX_MODELS_IN_MEMORY}), evicting LRU models")
-                        evict_lru_models(keep_model_id=model_id_to_use)
+                        evict_lru_models(keep_model_id=key)
                         if len(embedding_models) >= MAX_MODELS_IN_MEMORY:
                             logger.error(
                                 "Model cache still at capacity after eviction; refusing to load model {}.",
@@ -2084,53 +2104,37 @@ def create_embeddings_batch(
                             )
 
                     os.makedirs(model_cache_dir, exist_ok=True)
-                    embedding_models[model_id_to_use] = HuggingFaceEmbedder(
-                        model_id_to_use,
+                    embedding_models[key] = HuggingFaceEmbedder(
+                        key,
                         model_spec,
                         model_cache_dir,
                     )
-                    model_memory_usage[model_id_to_use] = estimated_size
-                    model_last_used[model_id_to_use] = time.time()
+                    model_memory_usage[key] = estimated_size
+                    model_last_used[key] = time.time()
                     logger.info(f"Loaded model {model_id_to_use} (size: {estimated_size:.2f} GB)")
                 else:
                     MODEL_CACHE_HITS.labels(model_id=model_id_to_use).inc()
-                    model_last_used[model_id_to_use] = time.time()
-                embedder_instance = embedding_models[model_id_to_use]
-                _mark_model_in_use(model_id_to_use)
-                model_id_in_use = model_id_to_use
+                    model_last_used[key] = time.time()
+                embedder_instance = embedding_models[key]
+                _mark_model_in_use(key)
 
             if embedder_instance:
                 try:
                     embeddings_np = embedder_instance.create_embeddings(texts)
                     embeddings_list = embeddings_np.tolist()
                 finally:
-                    if model_id_in_use:
-                        _release_model_in_use(model_id_in_use)
+                    _release_model_in_use(key)
 
         elif provider.lower() == "onnx":
             if not isinstance(model_spec, ONNXModelCfg):
                 raise ValueError(f"Model spec for {model_id_to_use} is not ONNXModelCfg.")
 
-            model_id_in_use = None
+            key, onnx_root_dir, onnx_model_path = _local_model_identity(model_spec, base_dir)
             with embedding_models_lock:
-                if model_id_to_use not in embedding_models:
+                if key not in embedding_models:
                     logger.info(f"ONNX model ID {model_id_to_use} not in cache. Initializing.")
 
-                    onnx_root_dir = _safe_model_storage_subdir(
-                        base_dir,
-                        model_spec.onnx_storage_dir_subpath,
-                        "onnx_storage_dir_subpath",
-                    )
-                    os.makedirs(onnx_root_dir, exist_ok=True)
-                    cache_subdir = _model_cache_subdir_name(model_id_to_use)
-                    onnx_model_path = _safe_model_storage_subdir(
-                        onnx_root_dir,
-                        cache_subdir,
-                        "onnx_model_cache_dir",
-                    )
-
-                    # Check resource limits before loading - use actual path if available
-                    estimated_size = estimate_model_size(model_id_to_use, onnx_model_path)
+                    estimated_size = estimate_model_size(model_spec.model_name_or_path, onnx_model_path)
 
                     if not check_memory_limit(estimated_size):
                         logger.warning(
@@ -2143,7 +2147,7 @@ def create_embeddings_batch(
                                 current_usage_gb=sum(model_memory_usage.values()),
                                 limit_gb=MAX_MODEL_MEMORY_GB,
                             )
-                        evict_lru_models(keep_model_id=model_id_to_use)
+                        evict_lru_models(keep_model_id=key)
                         if not check_memory_limit(estimated_size):
                             logger.error(
                                 "Memory limit still exceeded after eviction; refusing to load ONNX model {}.",
@@ -2156,7 +2160,7 @@ def create_embeddings_batch(
                     # Evict LRU models if at capacity
                     if len(embedding_models) >= MAX_MODELS_IN_MEMORY:
                         logger.info(f"At model capacity ({MAX_MODELS_IN_MEMORY}), evicting LRU models")
-                        evict_lru_models(keep_model_id=model_id_to_use)
+                        evict_lru_models(keep_model_id=key)
                         if len(embedding_models) >= MAX_MODELS_IN_MEMORY:
                             logger.error(
                                 "Model cache still at capacity after eviction; refusing to load ONNX model {}.",
@@ -2166,29 +2170,27 @@ def create_embeddings_batch(
                                 f"Embeddings model cache at capacity and no evictable models are available for '{model_id_to_use}'."
                             )
 
-                    embedding_models[model_id_to_use] = ONNXEmbedder(
-                        model_id_to_use,
+                    embedding_models[key] = ONNXEmbedder(
+                        key,
                         model_spec,
                         onnx_root_dir,
                         model_storage_dir=onnx_model_path,
                     )
-                    model_memory_usage[model_id_to_use] = estimated_size
-                    model_last_used[model_id_to_use] = time.time()
+                    model_memory_usage[key] = estimated_size
+                    model_last_used[key] = time.time()
                     logger.info(f"Loaded ONNX model {model_id_to_use} (size: {estimated_size:.2f} GB)")
                 else:
                     MODEL_CACHE_HITS.labels(model_id=model_id_to_use).inc()
-                    model_last_used[model_id_to_use] = time.time()
-                embedder_instance = embedding_models[model_id_to_use]
-                _mark_model_in_use(model_id_to_use)
-                model_id_in_use = model_id_to_use
+                    model_last_used[key] = time.time()
+                embedder_instance = embedding_models[key]
+                _mark_model_in_use(key)
 
             if embedder_instance:
                 try:
                     embeddings_np = embedder_instance.create_embeddings(texts)
                     embeddings_list = embeddings_np.tolist()
                 finally:
-                    if model_id_in_use:
-                        _release_model_in_use(model_id_in_use)
+                    _release_model_in_use(key)
 
         elif provider.lower() == "openai":
             if not isinstance(model_spec, OpenAIModelCfg):

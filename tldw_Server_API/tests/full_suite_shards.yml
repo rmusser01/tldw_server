@@ -644,6 +644,7 @@ shards:
       - tldw_Server_API/tests/Embeddings/test_embeddings_policy*.py
       - tldw_Server_API/tests/Embeddings/test_embeddings_provider_override_store_boundary.py
       - tldw_Server_API/tests/Embeddings/test_l2_normalization_policy.py
+      - tldw_Server_API/tests/Embeddings/test_local_model_identity.py
   ai-embeddings-v5-core:
     paths:
       - tldw_Server_API/tests/Embeddings/test_embeddings_v5_production.py
