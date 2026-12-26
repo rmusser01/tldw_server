@@ -203,6 +203,37 @@ def test_scope_failure_keeps_only_the_error_code_for_retries(
     assert _is_transient_claims_storage_error(caught.value) is transient
 
 
+@pytest.mark.parametrize("batch", [False, True])
+@pytest.mark.parametrize(
+    "failure,transient",
+    [
+        (psycopg.errors.AdminShutdown, True),
+        (psycopg.errors.DeadlockDetected, True),
+        (psycopg.errors.UndefinedTable, False),
+    ],
+)
+def test_query_failure_keeps_only_the_error_code_for_retries(
+    wired: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, batch: bool, failure: type[psycopg.Error], transient: bool
+) -> None:
+    """A restart during a running query is as temporary as one before the checkout."""
+    from tldw_Server_API.app.core.Claims_Extraction.claims_job_handlers import _is_transient_claims_storage_error
+
+    connection = wired.pool.get_connection()
+
+    def fail(*_args: object) -> None:
+        raise failure("private driver text")
+
+    monkeypatch.setattr(_Cursor, "execute", fail)
+    monkeypatch.setattr(_Cursor, "executemany", fail, raising=False)
+    with pytest.raises(DatabaseError, match="execution failed") as caught:
+        if batch:
+            wired.backend.execute_many("SELECT 1", [()], connection=connection)
+        else:
+            wired.backend.execute("SELECT 1", connection=connection)
+    assert "private driver text" not in str(caught.value)
+    assert _is_transient_claims_storage_error(caught.value) is transient
+
+
 @pytest.mark.parametrize("component", ["reset", "row_security", "gucs", "scope_context"])
 def test_scope_fault_never_rolls_back_and_retries_the_callers_work(
     wired: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, component: str

@@ -1050,6 +1050,21 @@ _CREATE_PRIVILEGE_SNAPSHOTS = [
         "CREATE INDEX IF NOT EXISTS idx_priv_snapshots_team ON privilege_snapshots(team_id)",
         (),
     ),
+    ("ALTER TABLE privilege_snapshots ADD COLUMN IF NOT EXISTS scope_index TEXT", ()),
+    ("ALTER TABLE privilege_snapshots ADD COLUMN IF NOT EXISTS target_scope TEXT", ()),
+    ("ALTER TABLE privilege_snapshots ADD COLUMN IF NOT EXISTS downsampled INTEGER DEFAULT 0", ()),
+    (
+        """
+        CREATE TABLE IF NOT EXISTS privilege_snapshot_details (
+            snapshot_id TEXT NOT NULL,
+            row_index INTEGER NOT NULL,
+            row_json TEXT NOT NULL,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (snapshot_id, row_index)
+        )
+        """,
+        (),
+    ),
 ]
 
 

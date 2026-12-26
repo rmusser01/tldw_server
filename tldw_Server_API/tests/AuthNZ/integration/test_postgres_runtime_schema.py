@@ -397,6 +397,31 @@ def _grant_required_auth_runtime(owner, config):
         conn.execute(sql.SQL("GRANT USAGE,SELECT ON SEQUENCE public.resource_daily_ledger_id_seq TO {}").format(role))
 
 
+_PRIVILEGE_SNAPSHOT_SCRIPT = """
+import asyncio
+import json
+from tldw_Server_API.app.core.AuthNZ.database import get_db_pool, reset_db_pool
+from tldw_Server_API.app.core.PrivilegeMaps.snapshots import PrivilegeSnapshotStore
+
+async def main():
+    result = {'complete': False}
+    try:
+        store = PrivilegeSnapshotStore(await get_db_pool())
+        await store.add_snapshot({'snapshot_id': 'restricted', 'generated_at': '2026-01-01T00:00:00+00:00',
+            'generated_by': '1', 'target_scope': 'org', 'catalog_version': '1', 'summary': {}}, [{'row': 1}])
+        page = await store.list_snapshots(page=1, page_size=5, date_from=None, date_to=None, generated_by=None,
+            org_id=None, team_id=None, catalog_version=None, scope=None, include_counts=False)
+        result['complete'] = 'restricted' in json.dumps(page, default=str)
+    except Exception as error:
+        result['error'] = type(error).__name__
+    finally:
+        await reset_db_pool()
+    print('RUNTIME_RESULT=' + json.dumps(result))
+
+asyncio.run(main())
+"""
+
+
 def test_initialize_alone_prepares_the_restricted_startup(migrated_runtime, pg_restricted_backend):
     """The documented owner command must leave nothing for an owner server start to add."""
     owner, runtime_dir, env, _ids = migrated_runtime
@@ -405,10 +430,27 @@ def test_initialize_alone_prepares_the_restricted_startup(migrated_runtime, pg_r
         "SELECT tgname FROM pg_trigger WHERE tgrelid = to_regclass('public.resource_daily_ledger') AND NOT tgisinternal"
     ).rows
     assert "evaluation_snapshot_guard" in {row["tgname"] for row in guards}
+    names = {
+        row["tablename"] for row in owner.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'").rows
+    }
+    # These features create their tables on first use, which the serving role may not do.
+    assert {
+        "admin_alert_rules", "tool_catalogs", "privilege_snapshots", "privilege_snapshot_details",
+        "mcp_acp_profiles", "identity_providers", "managed_secret_refs", "backup_schedules",
+        "maintenance_rotation_runs", "data_subject_requests",
+    } <= names
     before = _snapshot(owner)
-    result = _run_runtime(runtime_dir, env, _STARTUP_SCRIPT)
-    assert result["complete"], result
-    assert _snapshot(owner) == before
+    owner_dir = runtime_dir.parent / "initialized-owner"
+    owner_dir.mkdir()
+    owner_env = _runtime_env(owner_dir, _dsn(owner.config), backend="postgres", mode="multi_user")
+    for directory, environment, script in (
+        (owner_dir, owner_env, _STARTUP_SCRIPT),
+        (runtime_dir, env, _STARTUP_SCRIPT),
+        (runtime_dir, env, _PRIVILEGE_SNAPSHOT_SCRIPT),
+    ):
+        result = _run_runtime(directory, environment, script)
+        assert result["complete"], result
+        assert _snapshot(owner) == before
 
 
 def test_migrated_authnz_startup_extras_serve_without_owner_authority(migrated_runtime, pg_restricted_backend):

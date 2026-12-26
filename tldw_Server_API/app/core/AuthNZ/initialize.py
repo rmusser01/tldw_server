@@ -541,14 +541,22 @@ async def setup_database():
                 ensure_authnz_core_tables_pg,
                 ensure_authnz_lockout_tables_pg,
                 ensure_authnz_token_blacklist_pg,
+                ensure_backup_schedules_tables_pg,
                 ensure_billing_tables_pg,
+                ensure_data_subject_requests_table_pg,
                 ensure_generated_files_table_pg,
+                ensure_identity_federation_tables_pg,
+                ensure_maintenance_rotation_runs_table_pg,
+                ensure_mcp_hub_tables_pg,
                 ensure_notification_permissions_pg,
                 ensure_org_stt_settings_pg,
+                ensure_privilege_snapshots_table_pg,
                 ensure_provider_credentials_pg,
                 ensure_resource_daily_ledger_pg,
+                ensure_secret_backend_tables_pg,
                 ensure_sharing_tables_pg,
                 ensure_storage_quota_overrides_backfill_pg,
+                ensure_tool_catalogs_tables_pg,
                 ensure_usage_tables_pg,
                 ensure_user_timestamp_timezones_pg,
                 ensure_virtual_key_counters_pg,
@@ -560,13 +568,21 @@ async def setup_database():
             if not await ensure_authnz_core_tables_pg(pool):
                 raise RuntimeError("Failed to ensure Postgres AuthNZ core tables")
 
-            # A restricted server only checks these at startup, so the owner must create them here.
+            # The restricted serving role may not create tables, so the owner must create them here.
             for label, ensure in (
                 ("user timestamp time zones", ensure_user_timestamp_timezones_pg),
                 ("login lockout tables", ensure_authnz_lockout_tables_pg),
                 ("token blacklist", ensure_authnz_token_blacklist_pg),
                 ("resource daily ledger", ensure_resource_daily_ledger_pg),
                 ("admin monitoring tables", ensure_admin_monitoring_tables_pg),
+                ("tool catalogs", ensure_tool_catalogs_tables_pg),
+                ("privilege snapshots", ensure_privilege_snapshots_table_pg),
+                ("MCP Hub tables", ensure_mcp_hub_tables_pg),
+                ("identity federation tables", ensure_identity_federation_tables_pg),
+                ("secret backend tables", ensure_secret_backend_tables_pg),
+                ("backup schedules", ensure_backup_schedules_tables_pg),
+                ("maintenance rotation runs", ensure_maintenance_rotation_runs_table_pg),
+                ("data subject requests", ensure_data_subject_requests_table_pg),
             ):
                 if not await ensure(pool):
                     raise RuntimeError(f"Failed to ensure Postgres {label}")
@@ -651,7 +667,7 @@ async def setup_database():
                 "✅ Basic schema ensured for Postgres (users, api keys, sessions, "
                 "registration_codes, RBAC, orgs/teams, sharing, usage tables)"
             )
-        except _AUTHNZ_INIT_NONCRITICAL_EXCEPTIONS as e:
+        except (*_AUTHNZ_INIT_NONCRITICAL_EXCEPTIONS, AuthNZDatabaseError) as e:
             print(f"❌ Failed to bootstrap Postgres schema: {e}")
             logger.exception("Postgres schema bootstrap error")
             return False
