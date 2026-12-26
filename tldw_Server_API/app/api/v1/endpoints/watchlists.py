@@ -7360,8 +7360,6 @@ async def create_output(
     effective_persona_model = payload.persona_model
     if not effective_persona_model and isinstance(audio_defaults.get("persona_model"), str):
         effective_persona_model = audio_defaults.get("persona_model").strip() or None
-    if not effective_persona_model:
-        effective_persona_model = effective_audio_llm_model
 
     effective_voice_map = payload.voice_map
     if effective_voice_map is None and isinstance(audio_defaults.get("voice_map"), dict):
