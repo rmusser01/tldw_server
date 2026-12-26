@@ -110,7 +110,7 @@ def test_download_retries_without_draining_error(tmp_path: Path, monkeypatch: py
 
 def test_unsupported_encoding_is_not_expanded_by_hook() -> None:
     error = Body(b"encoded")
-    transport = httpx.MockTransport(lambda _: httpx.Response(400, headers={"Content-Encoding": "br"}, stream=error))
+    transport = httpx.MockTransport(lambda _: httpx.Response(400, headers={"Content-Encoding": "zstd"}, stream=error))
     with hc.create_client(transport=transport) as client:
         response = client.get(URL)
         assert response.status_code == 400

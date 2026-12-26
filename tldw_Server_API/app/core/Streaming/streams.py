@@ -243,15 +243,16 @@ class SSEStream:
         if should_close:
             await self.done()
 
-    def _finish_with_error(self, reason: str) -> None:
-        """Append a bounded terminal pair without displacing a queued event's payload."""
+    def _finish_terminal(self, *lines: str) -> None:
+        """Append bounded terminal frames without displacing queued events."""
         if self._closed:
             return
         now = time.monotonic()
-        # End a control-only frame before the error can inherit its event name.
+        # End a control-only frame before terminal frames can inherit its event name.
         prefix = (("\n", now),) if self._frame_open else ()
-        self._terminal = (*prefix, (reason, now), (sse_done(), now))
-        if self._queue.empty():
+        self._terminal = (*prefix, *((line, now) for line in lines))
+        self._frame_open = False
+        if self._queue.empty() and self._terminal:
             # Wake a subscriber blocked in get(). With data pending it will already
             # drain the queue before reading the terminal frames.
             self._queue.put_nowait(self._terminal[0])
@@ -259,12 +260,19 @@ class SSEStream:
         self._done_enqueued = True
         self._close()
 
+    def _finish_with_error(self, reason: str) -> None:
+        """Append a bounded terminal pair without displacing a queued event's payload."""
+        self._finish_terminal(reason, sse_done())
+
     async def done(self, *, force: bool = False) -> None:
         if self._closed or (self._done_enqueued and not force):
             return
+        if force:
+            self._finish_terminal(sse_done())
+            return
         self._done_enqueued = True
         try:
-            await self._enqueue(sse_done(), force=force)
+            await self._enqueue(sse_done(), force=False)
         except asyncio.CancelledError:
             if not self._closed:
                 self._done_enqueued = False
