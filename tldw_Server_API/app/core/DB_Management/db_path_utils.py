@@ -527,16 +527,15 @@ class DatabasePaths:
             return base, False, False
         fd: int | None = None
         raw_path: str | None = None
-        closed = False
         try:
             fd, raw_path = tempfile.mkstemp(dir=base, prefix=".storage-health-")
             os.write(fd, b"ok")
-            os.close(fd)
-            closed = True
+            fd_to_close, fd = fd, None
+            os.close(fd_to_close)
         except OSError:
             return base, True, False
         finally:
-            if fd is not None and not closed:
+            if fd is not None:
                 with contextlib.suppress(OSError):
                     os.close(fd)
             if raw_path is not None:

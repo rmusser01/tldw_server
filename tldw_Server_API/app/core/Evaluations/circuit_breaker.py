@@ -226,8 +226,8 @@ class CircuitBreaker:
                 f"after {self.config.timeout}s"
             ) from None
 
-        except LLMQuotaExceededError:
-            raise  # the user's limit, not the provider's health: no stats change
+        except (LLMQuotaExceededError, DaemonCapacityError):
+            raise  # user quota or local worker-pool exhaustion, not provider health: no stats change
 
         except self.config.expected_exception:
             self.stats.failed_calls += 1

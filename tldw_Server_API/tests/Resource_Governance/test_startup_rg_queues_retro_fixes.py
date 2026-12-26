@@ -14,8 +14,8 @@ from tldw_Server_API.app.core import startup_preflight
 from tldw_Server_API.app.core.Character_Chat import character_rate_limiter as char_rl
 from tldw_Server_API.app.core.Chat import rate_limiter as chat_rl
 from tldw_Server_API.app.core.Chat.request_queue import RequestQueue
-from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.Evaluations.circuit_breaker import CircuitBreakerConfig
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths, StoragePathValidationError
+from tldw_Server_API.app.core.Evaluations.circuit_breaker import CircuitBreaker, CircuitBreakerConfig, CircuitState
 from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import DaemonCapacityError
 from tldw_Server_API.app.core.Monitoring.notification_service import NotificationService
 from tldw_Server_API.app.core.Resource_Governance.governor import RGDecision, RGRequest
@@ -74,6 +74,14 @@ def test_probe_user_db_storage_does_not_create_missing_dir_and_cleans_up_on_writ
     assert (base2, exists2, writable2) == (existing, True, False)
     assert list(existing.iterdir()) == []
 
+    monkeypatch.setattr(
+        DatabasePaths,
+        "resolve_user_db_base_dir",
+        staticmethod(lambda **_kw: (_ for _ in ()).throw(StoragePathValidationError("invalid path"))),
+    )
+    with pytest.raises(StoragePathValidationError):
+        DatabasePaths.probe_user_db_storage()
+
 
 # --- #5084: startup_preflight ignores non-SQLite remote/typo DATABASE_URL in multi_user mode ---
 
@@ -92,6 +100,15 @@ def test_startup_preflight_skips_non_sqlite_typo_database_url_without_mkdir_or_s
     result = startup_preflight.check_database_directories()
     assert result["status"] == "ok"
     assert "supersecret" not in result["message"]
+
+    local_db = tmp_path / "local_auth.db"
+    fake_file_settings = SimpleNamespace(
+        DATABASE_URL=f"file:{local_db}?cache=shared",
+        AUTH_MODE="multi_user",
+    )
+    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.settings.get_settings", lambda: fake_file_settings)
+    roots_file = startup_preflight._database_directories()
+    assert local_db.parent in roots_file
 
 
 # --- #5036: empty/whitespace MONITORING_NOTIFY_SMTP_STARTTLS stays fail-closed (True) ---
@@ -155,6 +172,17 @@ def test_governor_redis_cached_reservation_handles_degraded_client_and_corrupt_r
 def test_evals_circuit_breaker_ignores_daemon_capacity_error() -> None:
     unified = CircuitBreakerConfig()._to_unified()
     assert DaemonCapacityError in unified.ignored_exceptions
+
+    breaker = CircuitBreaker("evals-test", CircuitBreakerConfig(failure_threshold=1))
+
+    async def _saturated() -> None:
+        raise DaemonCapacityError("pool busy")
+
+    with pytest.raises(DaemonCapacityError):
+        asyncio.run(breaker.call(_saturated))
+    assert breaker.stats.failed_calls == 0
+    assert breaker.stats.consecutive_failures == 0
+    assert breaker.state == CircuitState.CLOSED
 
 
 # --- #5190: RequestQueue.get_queue_status reports is_running=False when all workers exit ---

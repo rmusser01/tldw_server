@@ -37,6 +37,7 @@ Domain-batched remediation of live Important findings from retroactive /requesti
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Verified 103 passed / 1 skipped (PG) / 0 failed across test_startup_preflight, test_setup_state_directory, test_chat_live_policy, test_notification_service, test_request_queue_scheduling, test_evals_cli_batch, and test_startup_rg_queues_retro_fixes; ruff diff-ratchet 17 files 0 new; mypy diff-ratchet 15 files 0 new; static_lint_suite 117/117; suppression guard passed; Bandit 0 findings; 0 hits in function_size and endpoint_monkeypatch ratchets.
+Pre-push review (2e5fbe53) 4 Important + 2 Minor findings addressed & re-verified (resource_governor/middleware_simple relative RG_POLICY_PATH & snapshot path resolution, startup_preflight local file: URI support, CircuitBreaker.call DaemonCapacityError exemption, db_path_utils single-close fd handling, fail-open entity preservation, expanded regression tests).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

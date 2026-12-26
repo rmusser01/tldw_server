@@ -108,17 +108,23 @@ async def get_resource_governor_policy(
             snap = None
         needs_reload = False
         has_active_governor = getattr(app.state, "rg_governor", None) is not None
+        resolved_env_path: str | None = None
+        if env_path:
+            from pathlib import Path
+
+            from tldw_Server_API.app.core.config import resolve_repo_relative_path
+
+            resolved_env_path = str(Path(resolve_repo_relative_path(env_path)).resolve())
         if loader is None:
             needs_reload = True
         elif not has_active_governor:
-            if env_path and snap:
+            if resolved_env_path and snap:
                 from pathlib import Path
 
                 from tldw_Server_API.app.core.config import resolve_repo_relative_path
 
-                resolved_env_path = str(Path(resolve_repo_relative_path(env_path)).resolve())
                 current_raw = str(getattr(snap, "source_path", "") or "")
-                current_path = str(Path(current_raw).resolve()) if current_raw else ""
+                current_path = str(Path(resolve_repo_relative_path(current_raw)).resolve()) if current_raw else ""
                 if current_path != resolved_env_path:
                     needs_reload = True
             if not needs_reload and env_store:
@@ -156,10 +162,13 @@ async def get_resource_governor_policy(
                     except _RG_ENDPOINT_NONCRITICAL_EXCEPTIONS:
                         # Fall back to file loader if DB path can't init
                         logger.warning("RG policy loader DB init failed; falling back to file store")
-                        if env_path:
+                        if resolved_env_path:
                             reload_enabled = (os.getenv("RG_POLICY_RELOAD_ENABLED", "true").lower() in {"1", "true", "yes"})
                             interval = int(os.getenv("RG_POLICY_RELOAD_INTERVAL_SEC", "10") or "10")
-                            loader = PolicyLoader(env_path, PolicyReloadConfig(enabled=reload_enabled, interval_sec=interval))
+                            loader = PolicyLoader(
+                                resolved_env_path,
+                                PolicyReloadConfig(enabled=reload_enabled, interval_sec=interval),
+                            )
                         else:
                             loader = _rg_default_loader()
                         await loader.load_once()
@@ -168,10 +177,13 @@ async def get_resource_governor_policy(
                         store = "file"
                 else:
                     # File-based loader
-                    if env_path:
+                    if resolved_env_path:
                         reload_enabled = (os.getenv("RG_POLICY_RELOAD_ENABLED", "true").lower() in {"1", "true", "yes"})
                         interval = int(os.getenv("RG_POLICY_RELOAD_INTERVAL_SEC", "10") or "10")
-                        loader = PolicyLoader(env_path, PolicyReloadConfig(enabled=reload_enabled, interval_sec=interval))
+                        loader = PolicyLoader(
+                            resolved_env_path,
+                            PolicyReloadConfig(enabled=reload_enabled, interval_sec=interval),
+                        )
                     else:
                         loader = _rg_default_loader()
                     await loader.load_once()

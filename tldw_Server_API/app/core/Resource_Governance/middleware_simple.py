@@ -137,7 +137,7 @@ class RGSimpleMiddleware:
             except _RG_MIDDLEWARE_NONCRITICAL_EXCEPTIONS:
                 snap = None
             current_raw = str(getattr(snap, "source_path", "")) if snap else ""
-            current_path = str(Path(current_raw).resolve()) if current_raw else ""
+            current_path = str(Path(resolve_repo_relative_path(current_raw)).resolve()) if current_raw else ""
             if (loader is None) or (snap is None) or (current_path and current_path != resolved_env_path):
                 from .policy_loader import PolicyLoader, PolicyReloadConfig
                 # Respect reload flags from env for consistency
@@ -489,7 +489,12 @@ class RGSimpleMiddleware:
             if self._effective_fail_mode(request, policy_id) == "fail_closed":
                 await self._enforcement_unavailable(scope, receive, send, policy_id=policy_id, reason="reserve_error")
                 return
-            await self._call_app(request, send)
+            await self._call_app(
+                request,
+                send,
+                principal_entity=principal_entity,
+                tenant_entity=tenant_entity,
+            )
             return
 
         if not decision.allowed:

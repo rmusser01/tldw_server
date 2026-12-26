@@ -92,8 +92,13 @@ def _database_directories() -> tuple[Path, ...]:
             settings.DATABASE_URL,
             auth_mode=settings.AUTH_MODE,
         )
-        parsed_scheme = (urlparse(str(effective_url or "")).scheme or "").lower()
-        is_sqlite_url = not parsed_scheme or parsed_scheme.startswith("sqlite")
+        parsed = urlparse(str(effective_url or ""))
+        parsed_scheme = (parsed.scheme or "").lower()
+        is_sqlite_url = (
+            not parsed_scheme
+            or parsed_scheme.startswith("sqlite")
+            or (parsed_scheme == "file" and not parsed.netloc)
+        )
         if is_sqlite_url and DatabasePool(settings).backend_type == "sqlite":
             path = _resolve_authnz_sqlite_path(database_url=settings.DATABASE_URL, auth_mode=settings.AUTH_MODE)
             if path is not None and path.parent not in roots:
