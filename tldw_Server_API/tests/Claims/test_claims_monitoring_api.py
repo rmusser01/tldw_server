@@ -1,10 +1,13 @@
+import json
 import os
 import tempfile
 from collections.abc import AsyncGenerator, Iterator
-from datetime import datetime
+from contextlib import nullcontext
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -15,6 +18,7 @@ from tldw_Server_API.app.api.v1.endpoints import claims
 from tldw_Server_API.app.core.AuthNZ.permissions import CLAIMS_ADMIN
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user
+from tldw_Server_API.app.core.Claims_Extraction import claims_notifications
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 
@@ -144,7 +148,7 @@ def test_claims_monitoring_config_and_alerts():
 
 
 @pytest.fixture(params=["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
-def monitoring_db(request, tmp_path) -> Iterator[MediaDatabase]:
+def claims_db(request, tmp_path) -> Iterator[MediaDatabase]:
     """Media database on each supported backend."""
     backend = None
     if request.param == "postgres":
@@ -161,42 +165,44 @@ def monitoring_db(request, tmp_path) -> Iterator[MediaDatabase]:
 
 
 @pytest.fixture
-def monitoring_client(monitoring_db) -> Iterator[TestClient]:
+def claims_client(claims_db) -> Iterator[TestClient]:
     """Claims router on the media database; a response that fails validation raises its error."""
     app = FastAPI()
     app.include_router(claims.router)
     app.dependency_overrides[get_auth_principal] = _principal_override_admin()
     app.dependency_overrides[get_request_user] = lambda: SimpleNamespace(id=1, username="tester", is_admin=True)
-    app.dependency_overrides[get_media_db_for_user] = lambda: monitoring_db
+    app.dependency_overrides[get_media_db_for_user] = lambda: claims_db
     with TestClient(app) as client:
         yield client
 
 
-def _assert_stored_timestamps(body: dict[str, Any], stored: dict[str, Any]) -> None:
+def _assert_stored_timestamps(
+    body: dict[str, Any], stored: dict[str, Any], fields: tuple[str, ...] = ("created_at", "updated_at")
+) -> None:
     """SQLite text passes through unchanged; a PostgreSQL datetime becomes lossless ISO 8601."""
-    for field in ("created_at", "updated_at"):
+    for field in fields:
         if isinstance(stored[field], datetime):
             assert datetime.fromisoformat(body[field]) == stored[field]
         else:
             assert body[field] == stored[field]
 
 
-def test_monitoring_config_responses_carry_stored_timestamps(monitoring_client, monitoring_db):
+def test_monitoring_config_responses_carry_stored_timestamps(claims_client, claims_db):
     url = "/claims/monitoring/config"
     responses = [
-        monitoring_client.get(url),  # Creates the row from the defaults.
-        monitoring_client.patch(url, json={"threshold_ratio": 0.4, "baseline_ratio": 0.1}),
-        monitoring_client.get(url),
+        claims_client.get(url),  # Creates the row from the defaults.
+        claims_client.patch(url, json={"threshold_ratio": 0.4, "baseline_ratio": 0.1}),
+        claims_client.get(url),
     ]
     assert [r.status_code for r in responses] == [200, 200, 200]
     assert responses[1].json() == responses[2].json()
     assert responses[1].json()["threshold_ratio"] == pytest.approx(0.4)
-    _assert_stored_timestamps(responses[2].json(), monitoring_db.get_claims_monitoring_settings("1"))
+    _assert_stored_timestamps(responses[2].json(), claims_db.get_claims_monitoring_settings("1"))
 
 
-def test_alert_responses_carry_stored_timestamps(monitoring_client, monitoring_db):
+def test_alert_responses_carry_stored_timestamps(claims_client, claims_db):
     url = "/claims/alerts"
-    created = monitoring_client.post(
+    created = claims_client.post(
         url,
         json={
             "name": "Threshold breach",
@@ -205,10 +211,113 @@ def test_alert_responses_carry_stored_timestamps(monitoring_client, monitoring_d
             "webhook_url": "https://example.com/webhook",
         },
     )
-    alert_id = monitoring_db.list_claims_monitoring_alerts("1")[0]["id"]
-    updated = monitoring_client.patch(f"{url}/{alert_id}", json={"enabled": False})
-    listed = monitoring_client.get(url)
+    alert_id = claims_db.list_claims_monitoring_alerts("1")[0]["id"]
+    updated = claims_client.patch(f"{url}/{alert_id}", json={"enabled": False})
+    listed = claims_client.get(url)
     assert [r.status_code for r in (created, updated, listed)] == [200, 200, 200]
     assert created.json()["id"] == alert_id
     assert listed.json() == [updated.json()]
-    _assert_stored_timestamps(updated.json(), monitoring_db.get_claims_monitoring_alert(alert_id))
+    _assert_stored_timestamps(updated.json(), claims_db.get_claims_monitoring_alert(alert_id))
+
+
+def _add_clusters(db: MediaDatabase, *cluster_ids: int) -> None:
+    now = db._get_current_utc_timestamp_str()
+    for cluster_id in cluster_ids:
+        db.execute_query(
+            "INSERT INTO claim_clusters (id, user_id, canonical_claim_text, created_at, updated_at) "
+            "VALUES (?, '1', 'The telescope is named Selene.', ?, ?)",
+            (cluster_id, now, now),
+            commit=True,
+        )
+
+
+def _add_extractor_metrics(db: MediaDatabase) -> dict[str, Any]:
+    # Yesterday stays inside the dashboard window if the test runs across midnight.
+    report_date = (datetime.now(timezone.utc).date() - timedelta(days=1)).isoformat()
+    db.execute_query(
+        "INSERT INTO claims_review_extractor_metrics_daily (user_id, report_date, extractor, extractor_version) "
+        "VALUES ('1', ?, 'manual', 'v1')",
+        (report_date,),
+        commit=True,
+    )
+    return db.list_claims_review_extractor_metrics_daily(user_id="1")[0]
+
+
+def test_created_cluster_link_carries_stored_timestamp(claims_client, claims_db):
+    _add_clusters(claims_db, 1, 2)
+    created = claims_client.post("/claims/clusters/1/links", json={"child_cluster_id": 2, "relation_type": "related"})
+    assert created.status_code == 200, created.text
+    stored = claims_db.list_claim_cluster_links(cluster_id=1, direction="outbound")[0]
+    _assert_stored_timestamps(created.json(), stored, ("created_at",))
+
+
+def test_listed_cluster_links_carry_stored_timestamps(claims_client, claims_db):
+    _add_clusters(claims_db, 1, 2)
+    claims_db.create_claim_cluster_link(parent_cluster_id=1, child_cluster_id=2, relation_type="related")
+    listed = claims_client.get("/claims/clusters/1/links")
+    assert listed.status_code == 200, listed.text
+    stored = claims_db.list_claim_cluster_links(cluster_id=1, direction="outbound")[0]
+    _assert_stored_timestamps(listed.json()[0], stored, ("created_at",))
+
+
+def test_review_metrics_carry_stored_timestamps(claims_client, claims_db):
+    stored = _add_extractor_metrics(claims_db)
+    response = claims_client.get("/claims/review/metrics")
+    assert response.status_code == 200, response.text
+    _assert_stored_timestamps(response.json()["items"][0], stored)
+
+
+def test_dashboard_carries_stored_timestamps(claims_client, claims_db):
+    stored_metrics = _add_extractor_metrics(claims_db)
+    _add_clusters(claims_db, 1)
+    media_id, _, _ = claims_db.add_media_with_keywords(
+        title="Source", media_type="text", content="The telescope is named Selene.", keywords=None, owner_user_id=1
+    )
+    claims_db.upsert_claims(
+        [
+            {
+                "media_id": media_id,
+                "chunk_index": 0,
+                "claim_text": "The telescope is named Selene.",
+                "extractor": "manual",
+                "extractor_version": "v1",
+                "chunk_hash": "source",
+            }
+        ]
+    )
+    claims_db.execute_query("UPDATE claims SET claim_cluster_id = 1, review_status = 'flagged'", commit=True)
+    response = claims_client.get("/claims/analytics/dashboard")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    _assert_stored_timestamps(body["review_extractor_metrics"][0], stored_metrics)
+    stored_cluster = claims_db.get_claim_cluster(1)
+    _assert_stored_timestamps(body["clusters"]["top_clusters"][0], stored_cluster, ("updated_at",))
+    _assert_stored_timestamps(body["clusters"]["hotspots"][0], stored_cluster, ("updated_at",))
+
+
+def test_review_webhook_sends_stored_timestamps(claims_db, monkeypatch):
+    received: list[dict[str, Any]] = []
+
+    def receive(request: httpx.Request) -> httpx.Response:
+        received.append(json.loads(request.content))
+        return httpx.Response(200)
+
+    def fetch(*, method, url, client, headers, json, **_kwargs):
+        # The real client still encodes the payload; only the egress policy and the network are left out.
+        return client.request(method, url, headers=headers, json=json)
+
+    http_client = "tldw_Server_API.app.core.http_client"
+    monkeypatch.setattr(f"{http_client}.create_client", lambda **_: httpx.Client(transport=httpx.MockTransport(receive)))
+    monkeypatch.setattr(f"{http_client}.fetch", fetch)
+    monkeypatch.setattr(claims_notifications.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(claims_notifications, "managed_media_database", lambda **_: nullcontext(claims_db))
+    claims_db.upsert_claims_monitoring_settings(user_id="1", webhook_url="https://example.com/webhook", enabled=True)
+    stored = claims_db.insert_claim_notification(user_id="1", kind="review_update", payload_json="{}")
+
+    result = claims_notifications.deliver_claim_review_notifications_now(
+        db_path="unused", owner_user_id="1", notification_ids=[stored["id"]]
+    )
+
+    assert result["outcome"] == "ok", result
+    assert len(received) == 1
+    _assert_stored_timestamps(received[0]["notifications"][0], stored, ("created_at",))

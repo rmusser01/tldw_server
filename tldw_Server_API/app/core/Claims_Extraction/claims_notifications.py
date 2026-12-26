@@ -8,6 +8,7 @@ import socket
 import ssl
 import threading
 import time
+from datetime import datetime
 from typing import Any
 
 from loguru import logger
@@ -200,8 +201,18 @@ def _normalize_review_channels(config_row: dict[str, Any]) -> dict[str, bool]:
     }
 
 
-def _normalize_notification_row(row: dict[str, Any]) -> dict[str, Any]:
+def isoformat_timestamps(row: dict[str, Any], *fields: str) -> None:
+    """Convert PostgreSQL datetimes to JSON-ready ISO 8601 text; SQLite text is kept."""
+    for field in fields:
+        timestamp = row.get(field)
+        if isinstance(timestamp, datetime):
+            row[field] = timestamp.isoformat()
+
+
+def normalize_notification_row(row: dict[str, Any]) -> dict[str, Any]:
+    """Return a stored notification ready for a response or a webhook, with its payload decoded."""
     normalized = dict(row)
+    isoformat_timestamps(normalized, "created_at", "delivered_at")
     raw = normalized.get("payload_json")
     try:
         normalized["payload"] = json.loads(raw) if raw else {}
@@ -431,7 +442,7 @@ def deliver_claim_review_notifications_now(
 
         requested = set(normalized_ids)
         notifications = {
-            int(row["id"]): _normalize_notification_row(row)
+            int(row["id"]): normalize_notification_row(row)
             for row in owner_rows if row["id"] in requested and not row.get("delivered_at")
         }
         if not notifications:

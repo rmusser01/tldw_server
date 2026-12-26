@@ -60,6 +60,12 @@ from tldw_Server_API.app.core.Claims_Extraction.claims_notifications import (
     record_watchlist_cluster_notifications,
     submit_claims_notification_delivery,
 )
+from tldw_Server_API.app.core.Claims_Extraction.claims_notifications import (
+    isoformat_timestamps as _isoformat_timestamps,
+)
+from tldw_Server_API.app.core.Claims_Extraction.claims_notifications import (
+    normalize_notification_row as _normalize_notification_row,
+)
 from tldw_Server_API.app.core.Claims_Extraction.claims_rebuild_service import (
     get_claims_monitoring_system_user_id,
     get_claims_rebuild_service,
@@ -326,14 +332,6 @@ def _parse_email_recipients(raw_value: str | None) -> list[str]:
     return [item.strip() for item in text.split(",") if item.strip()]
 
 
-def _isoformat_timestamps(row: dict[str, Any], *fields: str) -> None:
-    """Convert PostgreSQL datetimes to the text the response models declare; SQLite text is kept."""
-    for field in fields:
-        timestamp = row.get(field)
-        if isinstance(timestamp, datetime):
-            row[field] = timestamp.isoformat()
-
-
 def _normalize_alert_row(row: dict[str, Any]) -> dict[str, Any]:
     normalized = dict(row)
     _isoformat_timestamps(normalized, "created_at", "updated_at")
@@ -359,18 +357,6 @@ def _normalize_review_rule(row: dict[str, Any]) -> dict[str, Any]:
     return normalized
 
 
-def _normalize_notification_row(row: dict[str, Any]) -> dict[str, Any]:
-    normalized = dict(row)
-    _isoformat_timestamps(normalized, "created_at", "delivered_at")
-    raw = normalized.get("payload_json")
-    try:
-        normalized["payload"] = json.loads(raw) if raw else {}
-    except _CLAIMS_NONCRITICAL_EXCEPTIONS:
-        normalized["payload"] = {}
-    normalized.pop("payload_json", None)
-    return normalized
-
-
 def _normalize_monitoring_event_row(row: dict[str, Any]) -> dict[str, Any]:
     normalized = dict(row)
     raw = normalized.get("payload_json")
@@ -385,6 +371,7 @@ def _normalize_monitoring_event_row(row: dict[str, Any]) -> dict[str, Any]:
 
 def _normalize_review_extractor_metrics_row(row: dict[str, Any]) -> dict[str, Any]:
     normalized = dict(row)
+    _isoformat_timestamps(normalized, "created_at", "updated_at")
     raw = normalized.get("reason_code_counts_json")
     reason_payload: dict[str, int] = {}
     if raw:
@@ -1576,6 +1563,8 @@ def _build_cluster_stats(db: MediaDatabase, owner_user_id: str | None) -> dict[s
                 "updated_at": row.get("updated_at"),
             }
         )
+    for item in (*top_payload, *hotspots):
+        _isoformat_timestamps(item, "updated_at")
 
     return {
         "total_clusters": total_clusters,
@@ -4041,6 +4030,7 @@ def list_claim_cluster_links(
     rows = db.list_claim_cluster_links(cluster_id=int(cluster_id), direction=direction)
     links: list[dict[str, Any]] = []
     for row in rows:
+        _isoformat_timestamps(row, "created_at")
         parent_id = int(row.get("parent_cluster_id") or 0)
         child_id = int(row.get("child_cluster_id") or 0)
         if parent_id == int(cluster_id):
@@ -4092,6 +4082,7 @@ def create_claim_cluster_link(
             "child_cluster_id": child_id,
             "relation_type": payload.get("relation_type"),
         }
+    _isoformat_timestamps(created, "created_at")
     created["direction"] = "outbound"
     return created
 
