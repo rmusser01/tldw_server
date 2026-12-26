@@ -13,7 +13,7 @@ from loguru import logger
 from .authorization import AuthContext, get_authorizer
 from .backends import BackendManager
 from .base import QueueBackend, Task, TaskPriority, TaskStatus
-from .base.exceptions import SchedulerError
+from .base.exceptions import SchedulerError, WorkerOverloadError
 from .base.registry import get_registry
 from .config import SchedulerConfig, get_config
 from .core.leader_election import LeaderElection
@@ -951,7 +951,18 @@ async def get_existing_global_scheduler() -> Optional[Scheduler]:
 
 
 async def ensure_schedule_queue_worker(core: Scheduler, queue_name: str) -> None:
-    """Require capacity on local worker pools and respect submit-only deployments."""
+    """Require capacity on local worker pools and respect submit-only deployments.
+
+    With start_workers=False this process cannot see whether anything consumes the queue. The
+    external worker process must import the handlers and scale every queue it serves: a pool starts
+    with "default" only, while Watchlists also need "workflows", "watchlists" and "watchlists_radar_v1".
+
+    Raises:
+        WorkerOverloadError: The local pool is full.
+        SchedulerError: The Scheduler is stopped.
+    """
+    if not getattr(core, "_started", True):
+        raise SchedulerError("Scheduler not started")
     pool = core.worker_pool
     if pool is None:
         # start_workers=False delegates consumption to a separate worker process.
@@ -959,7 +970,7 @@ async def ensure_schedule_queue_worker(core: Scheduler, queue_name: str) -> None
     workers = pool.get_status().get("workers_by_queue", {})
     if workers.get(queue_name, 0) < 1:
         if await core.scale_workers(1, queue_name) < 1:
-            raise SchedulerError(f"No worker capacity for queue {queue_name}")
+            raise WorkerOverloadError(f"No worker capacity for queue {queue_name}")
 
 
 async def stop_global_scheduler() -> None:

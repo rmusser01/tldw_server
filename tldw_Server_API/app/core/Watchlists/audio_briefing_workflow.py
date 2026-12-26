@@ -289,7 +289,7 @@ def _build_workflow_inputs(
     candidate_count = max(included_count, int(counts.get("candidate_count", included_count) or 0))
     omitted_count = max(0, int(counts.get("omitted_count", candidate_count - included_count) or 0))
 
-    return {
+    inputs = {
         "items": items,
         "target_audio_minutes": 1 if status_audio else audio_prefs.get("target_minutes", 10),
         "audio_language": audio_prefs.get("language") or "en",
@@ -326,6 +326,8 @@ def _build_workflow_inputs(
         "omitted_count": omitted_count,
         "is_no_material_update": status_audio,
     }
+    # The workflow engine renders a null input as the text "None", which would be spoken or used as a name.
+    return {key: "" if value is None else value for key, value in inputs.items()}
 
 
 async def trigger_audio_briefing(
@@ -474,13 +476,14 @@ async def trigger_audio_briefing(
         return AudioBriefingTriggerResult(status="queue_unavailable", reason="scheduler_unavailable")
 
     from tldw_Server_API.app.core.Scheduler import ensure_schedule_queue_worker
-    from tldw_Server_API.app.core.Scheduler.base.exceptions import SchedulerError
+    from tldw_Server_API.app.core.Scheduler.base.exceptions import WorkerOverloadError
 
     try:
         await ensure_schedule_queue_worker(scheduler, "workflows")
     except asyncio.CancelledError:
         raise
-    except SchedulerError:
+    except WorkerOverloadError:
+        logger.warning("Audio briefing: no free worker for the workflows queue, run {}", run_id)
         return AudioBriefingTriggerResult(status="queue_unavailable", reason="workflows_queue_has_no_workers")
     except Exception as exc:
         logger.warning(

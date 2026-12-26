@@ -131,25 +131,25 @@ class TestBuildWorkflowInputs:
         assert inputs["tts_model"] == "configured-model"
         assert inputs["tts_voice"] == "configured-voice"
         assert inputs["tts_speed"] == 1.0
-        assert inputs["llm_provider"] is None
-        assert inputs["llm_model"] is None
-        assert inputs["voice_map"] is None
+        assert inputs["llm_provider"] == ""
+        assert inputs["llm_model"] == ""
+        assert inputs["voice_map"] == ""
         assert inputs["persona_summarize"] is False
-        assert inputs["persona_id"] is None
-        assert inputs["persona_provider"] is None
-        assert inputs["persona_model"] is None
-        assert inputs["background_audio_uri"] is None
+        assert inputs["persona_id"] == ""
+        assert inputs["persona_provider"] == ""
+        assert inputs["persona_model"] == ""
+        assert inputs["background_audio_uri"] == ""
         assert inputs["background_volume"] == 0.15
         assert inputs["background_delay_ms"] == 0
         assert inputs["background_fade_seconds"] == 2.0
         assert inputs["is_no_material_update"] is False
         assert inputs["program_format"] == "concise_briefing"
-        assert inputs["show_name"] is None
-        assert inputs["premise"] is None
-        assert inputs["audience"] is None
-        assert inputs["tone"] is None
-        assert inputs["episode_title"] is None
-        assert inputs["custom_instructions"] is None
+        assert inputs["show_name"] == ""
+        assert inputs["premise"] == ""
+        assert inputs["audience"] == ""
+        assert inputs["tone"] == ""
+        assert inputs["episode_title"] == ""
+        assert inputs["custom_instructions"] == ""
         assert inputs["analysis_allowed"] is False
         resolver.assert_called_once_with(provider=None, model=None, voice=None)
 
@@ -461,6 +461,25 @@ class TestBuildWorkflowInputs:
             )
 
 
+@pytest.mark.asyncio
+async def test_unset_audio_settings_are_never_spoken_or_used_as_the_word_none():
+    """The workflow engine renders a null input as the text "None"."""
+    from tldw_Server_API.app.core.Watchlists.audio_briefing_workflow import (
+        AUDIO_BRIEFING_WORKFLOW_DEF,
+        _build_workflow_inputs,
+    )
+    from tldw_Server_API.app.core.Workflows.adapters.content.audio_briefing import run_audio_briefing_compose_adapter
+    from tldw_Server_API.app.core.Workflows.engine import _resolve_step_config_templates
+
+    inputs = _build_workflow_inputs([{"title": "Story", "summary": "Body"}], {"generate_audio": True})
+    step = AUDIO_BRIEFING_WORKFLOW_DEF["steps"][0]
+    config = _resolve_step_config_templates(step["type"], step["config"], {"inputs": inputs})
+    script = await run_audio_briefing_compose_adapter(config, {})
+
+    assert "None" not in config.values()
+    assert script["text"].startswith("[HOST]: This is your briefing.")
+
+
 class TestTriggerAudioBriefing:
     """Tests for trigger_audio_briefing."""
 
@@ -690,7 +709,8 @@ class TestTriggerAudioBriefing:
     @pytest.mark.asyncio
     async def test_trigger_leaves_a_submit_only_scheduler_to_its_external_workers(self, tmp_path):
         """Without a local pool there is nothing to scale, and another process consumes the queue."""
-        from tldw_Server_API.app.core.Scheduler import Scheduler
+        import tldw_Server_API.app.core.Scheduler.handlers.workflows  # noqa: F401 - registers workflow_run
+        from tldw_Server_API.app.core.Scheduler import Scheduler, TaskStatus
         from tldw_Server_API.app.core.Scheduler.config import SchedulerConfig
         from tldw_Server_API.app.core.Watchlists.audio_briefing_workflow import (
             trigger_audio_briefing,
@@ -701,23 +721,21 @@ class TestTriggerAudioBriefing:
             [{"title": "Story", "summary": "S", "url": "https://x.com"}],
             1,
         )
+        briefing = {"user_id": 1, "job_id": 1, "run_id": 1, "output_prefs": {"generate_audio": True}, "db": db}
         scheduler = Scheduler(SchedulerConfig(database_url="memory://", base_path=tmp_path))
         await scheduler.start(start_workers=False)
         try:
-            with patch.object(scheduler, "submit", AsyncMock(return_value="task_external")) as submit:
-                result = await trigger_audio_briefing(
-                    user_id=1,
-                    job_id=1,
-                    run_id=1,
-                    output_prefs={"generate_audio": True},
-                    db=db,
-                    scheduler=scheduler,
-                )
+            result = await trigger_audio_briefing(**briefing, scheduler=scheduler)
+            await scheduler.write_buffer.flush()
+            task = await scheduler.backend.get_task(result.task_id)
         finally:
             await scheduler.stop()
 
-        assert (result.status, result.task_id) == ("submitted", "task_external")
-        assert submit.await_args.kwargs["queue_name"] == "workflows"
+        assert result.status == "submitted"
+        assert (task.handler, task.queue_name, task.status) == ("workflow_run", "workflows", TaskStatus.QUEUED)
+
+        stopped = await trigger_audio_briefing(**briefing, scheduler=scheduler)
+        assert (stopped.status, stopped.reason) == ("queue_unavailable", "workflows_queue_scale_failed")
 
     @pytest.mark.asyncio
     async def test_trigger_handles_scheduler_resolution_failure(self):
