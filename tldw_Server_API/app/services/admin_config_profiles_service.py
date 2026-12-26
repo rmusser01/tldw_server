@@ -8,6 +8,7 @@ import io
 import json
 import os
 import stat
+import sys
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -38,6 +39,8 @@ class ConfigProfileInputError(ConfigProfileError):
 
 def _restrict_windows_acl(path: Path, *, directory: bool = False) -> None:
     """Protect a Windows snapshot or its empty staging directory before use."""
+    if sys.platform != "win32":
+        raise ConfigProfileError("Private Windows ACL unavailable")
     import ctypes
     from ctypes import wintypes
 

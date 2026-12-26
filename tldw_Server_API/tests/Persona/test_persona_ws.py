@@ -128,15 +128,10 @@ def _recv_until(client, predicate, timeout=8.0):
 
 @pytest.fixture(autouse=True)
 def _mock_persona_auth(monkeypatch):
-    from tldw_Server_API.app.api.v1.endpoints import persona as persona_ep
-
     manager = SessionManager()
     monkeypatch.setattr("tldw_Server_API.app.core.Persona.session_manager.get_session_manager", lambda: manager)
 
-    async def _fake_resolve(*args, **kwargs):
-        return "1", True, True
-
-    monkeypatch.setattr(persona_ep, "_resolve_authenticated_user_id", _fake_resolve)
+    _authenticate_as(monkeypatch, "1")
 
 
 def _seed_personalization_db(tmp_path, monkeypatch, *, user_id: str, enabled: bool) -> PersonalizationDB:
@@ -265,6 +260,13 @@ def _assert_event_meta_fields(event: dict, *, session_id: str) -> None:
     assert event.get("session_id") == session_id
     assert isinstance(event.get("timestamp_ms"), int)
     assert isinstance(event.get("event_seq"), int)
+
+
+def _authenticate_as(monkeypatch, user_id):
+    async def resolve(*args, **kwargs):
+        return user_id, True, True
+
+    monkeypatch.setattr(persona_ep, "_resolve_authenticated_user_id", resolve)
 
 
 def test_persona_websocket_plan_and_confirm(monkeypatch):
@@ -1205,10 +1207,7 @@ async def test_persona_stream_start_failure_executes_stream_stop(monkeypatch):
         async def close(self, code: int = 1000):
             return None
 
-    async def _fake_resolve(*args, **kwargs):
-        return "1", True, True
-
-    monkeypatch.setattr(persona_ep, "_resolve_authenticated_user_id", _fake_resolve)
+    _authenticate_as(monkeypatch, "1")
     monkeypatch.setattr("tldw_Server_API.app.core.Streaming.streams.WebSocketStream", _FailingStream)
 
     await persona_ep.persona_stream(_FakeWebSocket())
@@ -1252,10 +1251,7 @@ async def test_persona_stream_disconnect_executes_stream_stop(monkeypatch):
         async def close(self, code: int = 1000):
             return None
 
-    async def _fake_resolve(*args, **kwargs):
-        return "1", True, True
-
-    monkeypatch.setattr(persona_ep, "_resolve_authenticated_user_id", _fake_resolve)
+    _authenticate_as(monkeypatch, "1")
     monkeypatch.setattr("tldw_Server_API.app.core.Streaming.streams.WebSocketStream", _DisconnectingStream)
     monkeypatch.setattr(persona_ep, "_open_persona_ws_db", lambda *args, **kwargs: None)
     monkeypatch.setattr(persona_ep, "_get_persona_ws_auth_revalidate_interval_s", lambda: 0.0)
@@ -4710,10 +4706,7 @@ def test_persona_memory_context_applied_when_opted_in(tmp_path, monkeypatch):
         SemanticMemory(user_id=user_id, content="Prefers concise explanations.", tags=["prefs"])
     )
 
-    async def _fake_resolve(*args, **kwargs):
-        return user_id, True, True
-
-    monkeypatch.setattr(persona_ep, "_resolve_authenticated_user_id", _fake_resolve)
+    _authenticate_as(monkeypatch, user_id)
 
     with TestClient(fastapi_app) as c:
         with c.websocket_connect("/api/v1/persona/stream") as ws:
@@ -4747,10 +4740,7 @@ def test_persona_memory_context_skipped_when_opted_out(tmp_path, monkeypatch):
         SemanticMemory(user_id=user_id, content="Should not be injected.", tags=["prefs"])
     )
 
-    async def _fake_resolve(*args, **kwargs):
-        return user_id, True, True
-
-    monkeypatch.setattr(persona_ep, "_resolve_authenticated_user_id", _fake_resolve)
+    _authenticate_as(monkeypatch, user_id)
 
     with TestClient(fastapi_app) as c:
         with c.websocket_connect("/api/v1/persona/stream") as ws:
@@ -4780,10 +4770,7 @@ def test_persona_memory_context_can_be_disabled_per_message(tmp_path, monkeypatc
         SemanticMemory(user_id=user_id, content="Do not include me when disabled.", tags=["prefs"])
     )
 
-    async def _fake_resolve(*args, **kwargs):
-        return user_id, True, True
-
-    monkeypatch.setattr(persona_ep, "_resolve_authenticated_user_id", _fake_resolve)
+    _authenticate_as(monkeypatch, user_id)
 
     with TestClient(fastapi_app) as c:
         with c.websocket_connect("/api/v1/persona/stream") as ws:
@@ -4847,10 +4834,7 @@ def test_persona_companion_context_applied_when_available(tmp_path, monkeypatch)
         status="active",
     )
 
-    async def _fake_resolve(*args, **kwargs):
-        return user_id, True, True
-
-    monkeypatch.setattr(persona_ep, "_resolve_authenticated_user_id", _fake_resolve)
+    _authenticate_as(monkeypatch, user_id)
 
     with TestClient(fastapi_app) as c:
         with c.websocket_connect("/api/v1/persona/stream") as ws:
@@ -4912,10 +4896,7 @@ def test_persona_companion_context_can_be_disabled_per_message(tmp_path, monkeyp
         status="active",
     )
 
-    async def _fake_resolve(*args, **kwargs):
-        return user_id, True, True
-
-    monkeypatch.setattr(persona_ep, "_resolve_authenticated_user_id", _fake_resolve)
+    _authenticate_as(monkeypatch, user_id)
 
     with TestClient(fastapi_app) as c:
         with c.websocket_connect("/api/v1/persona/stream") as ws:

@@ -159,7 +159,7 @@ def _calculate_json_depth(obj: Any, current_depth: int = 0) -> int:
 def _validate_json_schema_structure(schema: dict[str, Any], path: str = "root") -> None:
     """
     Basic validation that the schema follows JSON Schema conventions.
-    Raises ValueError for invalid schema values and TypeError for type mismatches.
+    Raise ValueError so Pydantic reports malformed values at the parameters field.
     """
     if not isinstance(schema, dict):
         raise ValueError(f"JSON Schema at '{path}' must be an object, got {type(schema).__name__}")
@@ -172,9 +172,9 @@ def _validate_json_schema_structure(schema: dict[str, Any], path: str = "root") 
             if schema_type not in valid_types:
                 raise ValueError(f"Invalid JSON Schema type '{schema_type}' at '{path}'")
         elif isinstance(schema_type, list):
-            for t in schema_type:
-                if t not in valid_types:
-                    raise ValueError(f"Invalid JSON Schema type '{t}' in type array at '{path}'")
+            for index, item in enumerate(schema_type):
+                if not isinstance(item, str) or item not in valid_types:
+                    raise ValueError(f"Invalid JSON Schema type at '{path}.type[{index}]'")
         else:
             raise ValueError(f"JSON Schema 'type' must be string or array at '{path}'")
 
@@ -389,11 +389,17 @@ class ChatCompletionUserMessageParam(BaseMessage):
     @field_validator("content")
     @classmethod
     def validate_content_length(cls, v: Union[str, list]) -> Union[str, list]:
-        if isinstance(v, str) and len(v) > MAX_MESSAGE_CONTENT_LENGTH:
-            raise ValueError(
-                f"User message content exceeds maximum length ({MAX_MESSAGE_CONTENT_LENGTH} chars)"
-            )
-        # Note: List content parts are validated by ChatCompletionRequestMessageContentPartText
+        """Count all text in one message without concatenating the parts."""
+        texts = (
+            (v,)
+            if isinstance(v, str)
+            else (part.text for part in v if isinstance(part, ChatCompletionRequestMessageContentPartText))
+        )
+        remaining = MAX_MESSAGE_CONTENT_LENGTH
+        for text in texts:
+            remaining -= len(text)
+            if remaining < 0:
+                raise ValueError(f"User message content exceeds maximum length ({MAX_MESSAGE_CONTENT_LENGTH} chars)")
         return v
 
 
@@ -533,7 +539,10 @@ class ChatCompletionAssistantMessageParam(BaseMessage):
         return v
 
     @model_validator(mode="before")
-    def check_content_or_tool_call(cls, values):
+    @classmethod
+    def check_content_or_tool_call(cls, values: Any) -> Any:
+        if not isinstance(values, Mapping):
+            return values
         content = values.get("content")
         tool_calls = values.get("tool_calls")
         function_call = values.get("function_call")  # Include deprecated field check if necessary
@@ -1056,16 +1065,19 @@ class ChatCompletionRequest(BaseModel):
         return v
 
     @model_validator(mode="before")
-    def check_logprobs(cls, values):
-        if isinstance(values, dict):
-            tools = values.get("tools")
+    @classmethod
+    def check_logprobs(cls, values: Any) -> Any:
+        if not isinstance(values, Mapping):
+            return values
+        tools = values.get("tools")
+        if isinstance(tools, list) and not tools:
+            values = dict(values)
+            values["tools"] = None
             tool_choice = values.get("tool_choice")
-            if isinstance(tools, list) and len(tools) == 0:
-                values["tools"] = None
-                if isinstance(tool_choice, str) and tool_choice.strip().lower() == "auto":
-                    values["tool_choice"] = "none"
-            if values.get("tldw_continuation") and not values.get("conversation_id"):
-                raise ValueError("conversation_id is required when tldw_continuation is provided")
+            if isinstance(tool_choice, str) and tool_choice.strip().lower() == "auto":
+                values["tool_choice"] = "none"
+        if values.get("tldw_continuation") and not values.get("conversation_id"):
+            raise ValueError("conversation_id is required when tldw_continuation is provided")
         logprobs = values.get("logprobs")
         top_logprobs = values.get("top_logprobs")
         if top_logprobs is not None and not logprobs:

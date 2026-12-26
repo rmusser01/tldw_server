@@ -25,6 +25,7 @@ from tldw_Server_API.app.core.Usage.llm_roots import llm_call_root
 from tldw_Server_API.app.core.Workflows.adapters import get_adapter
 from tldw_Server_API.app.core.Workflows.capabilities import get_step_capability
 from tldw_Server_API.app.core.Workflows.failures import FailureEnvelope, build_failure_envelope, is_retriable_reason
+from tldw_Server_API.app.core.Workflows.scheduled_credentials import scheduled_run_secrets
 
 _WF_NONCRITICAL_EXCEPTIONS: tuple[type[Exception], ...] = (
     AttributeError,
@@ -221,6 +222,32 @@ class WorkflowEngine:
         self.config = config or EngineConfig()
         self._tenant_cache: dict[str, str] = {}
         self._op_cache: set[str] = set()
+        self._schedule_binding: tuple[str, str] | None = None
+
+    def bind_schedule(self, run_id: str, schedule_id: str) -> None:
+        """Carry a non-secret reference through the engine concurrency queue."""
+        self._schedule_binding = (run_id, schedule_id)
+
+    async def _attach_run_secrets(
+        self, run_id: str, run: WorkflowRun, mode: RunMode, context: dict[str, Any],
+    ) -> None:
+        """Keep the credential lifetime independent of both scheduler queues."""
+        binding = self._schedule_binding
+        if binding and binding[0] == run_id:
+            secrets = await scheduled_run_secrets(binding[1], run, mode.value, context["inputs"])
+            self.set_run_secrets(run_id, secrets)
+
+        # Attach and retain secrets for the lifetime of the run
+        secrets_entry = self._RUN_SECRETS.get(run_id) or {}
+        try:
+            if isinstance(secrets_entry, dict) and "data" in secrets_entry:
+                secrets_data = secrets_entry.get("data") or {}
+            else:
+                secrets_data = secrets_entry or {}
+        except _WF_NONCRITICAL_EXCEPTIONS:
+            secrets_data = {}
+        if secrets_data:
+            context["secrets"] = dict(secrets_data)
 
     def _apply_once(self, op_key: str) -> bool:
         if op_key in self._op_cache:
@@ -760,20 +787,10 @@ class WorkflowEngine:
             )
         if _user_id is not None:
             context["user_id"] = _user_id
-        # Attach and retain secrets for the lifetime of the run
-        secrets_entry = self._RUN_SECRETS.get(run_id) or {}
-        try:
-            if isinstance(secrets_entry, dict) and "data" in secrets_entry:
-                secrets_data = secrets_entry.get("data") or {}
-            else:
-                secrets_data = secrets_entry or {}
-        except _WF_NONCRITICAL_EXCEPTIONS:
-            secrets_data = {}
-        if secrets_data:
-            context["secrets"] = dict(secrets_data)
         last_outputs: dict[str, Any] = {}
 
         try:
+            await self._attach_run_secrets(run_id, run, mode, context)
             # One-time orphan reaper pass before running
             await self._reap_orphans()
 

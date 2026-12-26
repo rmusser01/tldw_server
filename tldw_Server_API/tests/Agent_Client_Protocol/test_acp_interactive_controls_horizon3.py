@@ -240,6 +240,50 @@ def test_agent_child_route_resolution_and_cache_child_usage_aggregation() -> Non
 
 
 @pytest.mark.asyncio
+async def test_hook_failure_refuses_tool_and_webhook_failure_preserves_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class PluginError(Exception):
+        pass
+
+    async def failing_hook(payload: dict) -> HookEvaluationResult:
+        raise PluginError("guard unavailable")
+
+    async def failing_sender(url: str, payload: dict) -> int:
+        raise PluginError("delivery failed")
+
+    hub = ACPInteractiveControlHub()
+    hub.register_hook("s", phase="pre_tool", name="guard", callback=failing_hook)
+    refusal = await hub.evaluate_hooks("s", phase="pre_tool", payload={})
+    assert not refusal.allowed
+    assert refusal.hook_name == "guard"
+    assert "guard unavailable" in (refusal.refusal_reason or "")
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls.evaluate_platform_webhook_url_policy",
+        lambda url: SimpleNamespace(allowed=True),
+    )
+    report = await hub.dispatch_best_effort_webhook("https://example.org/hook", {}, sender=failing_sender)
+    assert not report.delivered
+    assert report.error == "delivery failed"
+
+
+@pytest.mark.asyncio
+async def test_hook_timeout_refuses_tool_but_cancellation_propagates() -> None:
+    async def cancel_hook(payload: dict) -> HookEvaluationResult:
+        raise asyncio.CancelledError
+
+    hub = ACPInteractiveControlHub()
+    hub.register_hook("s", phase="pre_tool", name="guard", callback=cancel_hook)
+    refusal = await hub.evaluate_hooks("s", phase="pre_tool", payload={}, timeout_sec=0)
+    assert not refusal.allowed
+    assert refusal.timed_out
+
+    with pytest.raises(asyncio.CancelledError):
+        await hub.evaluate_hooks("s", phase="pre_tool", payload={})
+
+
+@pytest.mark.asyncio
 async def test_run_hooks_refusal_and_ssrf_guarded_webhook_delivery() -> None:
     hub = ACPInteractiveControlHub()
 

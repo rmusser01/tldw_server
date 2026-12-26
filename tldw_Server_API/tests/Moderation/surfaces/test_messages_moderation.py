@@ -283,9 +283,9 @@ def test_native_stream_block_in_a_start_frame(client_user_only, moderation_hooks
 
 def test_block_refusal_uses_the_triggering_block_or_an_unused_index(make_service):
     make_service(enabled=True)
-    start = lambda i, t: _ev("content_block_start", {"type": "content_block_start", "index": i, "content_block": {"type": t}})  # noqa: E731
-    delta = lambda i, x: _ev("content_block_delta", {"type": "content_block_delta", "index": i, "delta": {"type": "text_delta", "text": x}})  # noqa: E731
-    stop = lambda i: _ev("content_block_stop", {"type": "content_block_stop", "index": i})  # noqa: E731
+    start = lambda i, t: _ev("content_block_start", {"type": "content_block_start", "index": i, "content_block": {"type": t}})  # noqa: E731 - Local factory for the simulated SSE frames.
+    delta = lambda i, x: _ev("content_block_delta", {"type": "content_block_delta", "index": i, "delta": {"type": "text_delta", "text": x}})  # noqa: E731 - Local factory for the simulated SSE frames.
+    stop = lambda i: _ev("content_block_stop", {"type": "content_block_stop", "index": i})  # noqa: E731 - Local factory for the simulated SSE frames.
     # block 0 (thinking) is open, the text block 1 triggers: the refusal goes in block 1, both are closed
     out = list(hooks_mod.wrap_anthropic_stream(iter([start(0, "thinking"), start(1, "text"), delta(1, "forbidden")]), surface="messages", user_id=1))
     events = _events("".join(out))

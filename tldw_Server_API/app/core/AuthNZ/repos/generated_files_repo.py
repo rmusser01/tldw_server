@@ -67,6 +67,8 @@ RETENTION_POLICY_USER_DEFAULT = "user_default"
 RETENTION_POLICY_PERMANENT = "permanent"
 RETENTION_POLICY_TRANSIENT = "transient"
 RETENTION_POLICY_CUSTOM = "custom"
+# Internal, not user-selectable. Bytes may already be gone after the first purge commit.
+RETENTION_POLICY_PURGE_PENDING = "purge_pending"
 
 
 def is_vn_item_source_ref(source_feature: str, source_ref: str | None) -> bool:
@@ -564,7 +566,7 @@ class AuthnzGeneratedFilesRepo:
                 update_sql_template = """
                     UPDATE generated_files
                     SET {set_clause_sql}
-                    WHERE id = {file_id_param}
+                    WHERE id = {file_id_param} AND COALESCE(retention_policy, '') <> 'purge_pending'
                 """
                 update_sql = update_sql_template.format_map(locals())  # nosec B608
 
@@ -619,6 +621,7 @@ class AuthnzGeneratedFilesRepo:
                         UPDATE generated_files
                         SET is_deleted = FALSE, deleted_at = NULL, updated_at = CURRENT_TIMESTAMP
                         WHERE id = $1 AND is_deleted = TRUE
+                          AND COALESCE(retention_policy, '') <> 'purge_pending'
                         """,
                         file_id,
                     )
@@ -629,6 +632,7 @@ class AuthnzGeneratedFilesRepo:
                         UPDATE generated_files
                         SET is_deleted = 0, deleted_at = NULL, updated_at = ?
                         WHERE id = ? AND is_deleted = 1
+                          AND COALESCE(retention_policy, '') <> 'purge_pending'
                         """,
                         (now_iso, file_id),
                     )
@@ -636,6 +640,24 @@ class AuthnzGeneratedFilesRepo:
         except Exception as exc:
             logger.error(f"AuthnzGeneratedFilesRepo.restore_file failed: {exc}")
             raise
+
+    async def iter_other_file_paths(self, user_id: int, file_id: int) -> AsyncIterator[tuple[str, str]]:
+        """Page through sibling registrations, including trash, under the caller's owner lock."""
+        # Legacy paths need not be canonical. A string equality filter would
+        # miss registrations that resolve to the same directory entry.
+        after_id = 0
+        page_size = 256
+        while True:
+            rows = await self.db_pool.fetchall(
+                "SELECT id, storage_path, file_category FROM generated_files "
+                "WHERE user_id = ? AND id <> ? AND id > ? ORDER BY id LIMIT ?",
+                user_id, file_id, after_id, page_size,
+            )
+            for row in rows:
+                yield row["storage_path"], row["file_category"]
+            if len(rows) < page_size:
+                return
+            after_id = rows[-1]["id"]
 
     async def hard_delete_file(self, file_id: int) -> bool:
         """Permanently delete a file record."""
@@ -840,92 +862,39 @@ class AuthnzGeneratedFilesRepo:
             raise
 
     async def get_user_storage_usage(self, user_id: int) -> dict[str, Any]:
-        """Get storage usage statistics for a user."""
+        """Read active categories and one trash group from the same usage snapshot."""
         try:
-            async with self.db_pool.acquire() as conn:
-                if self._is_postgres():
-                    # Total usage
-                    total_bytes = await conn.fetchval(
-                        """
-                        SELECT COALESCE(SUM(file_size_bytes), 0) FROM generated_files
-                        WHERE user_id = $1 AND is_deleted = FALSE
-                        """,
-                        user_id,
-                    )
-
-                    # By category
-                    category_rows = await conn.fetch(
-                        """
-                        SELECT file_category, COUNT(*) as file_count, COALESCE(SUM(file_size_bytes), 0) as total_bytes
-                        FROM generated_files
-                        WHERE user_id = $1 AND is_deleted = FALSE
-                        GROUP BY file_category
-                        """,
-                        user_id,
-                    )
-                    by_category = {
-                        row["file_category"]: {
-                            "file_count": int(row["file_count"]),
-                            "total_bytes": int(row["total_bytes"]),
-                        }
-                        for row in category_rows
-                    }
-
-                    # Trash usage
-                    trash_bytes = await conn.fetchval(
-                        """
-                        SELECT COALESCE(SUM(file_size_bytes), 0) FROM generated_files
-                        WHERE user_id = $1 AND is_deleted = TRUE
-                        """,
-                        user_id,
-                    )
+            # Match the previous active and trash filters, excluding NULL deletion flags.
+            rows = await self.db_pool.fetchall(
+                """
+                SELECT is_deleted, CASE WHEN is_deleted THEN NULL ELSE file_category END AS active_category,
+                       COUNT(*) AS file_count, COALESCE(SUM(file_size_bytes), 0) AS total_bytes
+                FROM generated_files
+                WHERE user_id = ? AND is_deleted IN (FALSE, TRUE)
+                GROUP BY is_deleted, active_category
+                """,
+                user_id,
+            )
+            total_bytes = trash_bytes = 0
+            by_category = {}
+            for row in rows:
+                size = int(row["total_bytes"])
+                if row["is_deleted"]:
+                    trash_bytes += size
                 else:
-                    cursor = await conn.execute(
-                        """
-                        SELECT COALESCE(SUM(file_size_bytes), 0) FROM generated_files
-                        WHERE user_id = ? AND is_deleted = 0
-                        """,
-                        (user_id,),
-                    )
-                    row = await cursor.fetchone()
-                    total_bytes = row[0] if row else 0
-
-                    cursor = await conn.execute(
-                        """
-                        SELECT file_category, COUNT(*) as file_count, COALESCE(SUM(file_size_bytes), 0) as total_bytes
-                        FROM generated_files
-                        WHERE user_id = ? AND is_deleted = 0
-                        GROUP BY file_category
-                        """,
-                        (user_id,),
-                    )
-                    category_rows = await cursor.fetchall()
-                    by_category = {
-                        row[0]: {
-                            "file_count": int(row[1]),
-                            "total_bytes": int(row[2]),
-                        }
-                        for row in category_rows
+                    total_bytes += size
+                    by_category[row["active_category"]] = {
+                        "file_count": int(row["file_count"]),
+                        "total_bytes": size,
                     }
 
-                    cursor = await conn.execute(
-                        """
-                        SELECT COALESCE(SUM(file_size_bytes), 0) FROM generated_files
-                        WHERE user_id = ? AND is_deleted = 1
-                        """,
-                        (user_id,),
-                    )
-                    row = await cursor.fetchone()
-                    trash_bytes = row[0] if row else 0
-
-                return {
-                    "total_bytes": int(total_bytes),
-                    "total_mb": round(int(total_bytes) / (1024 * 1024), 2),
-                    "by_category": by_category,
-                    "trash_bytes": int(trash_bytes),
-                    "trash_mb": round(int(trash_bytes) / (1024 * 1024), 2),
-                }
-
+            return {
+                "total_bytes": total_bytes,
+                "total_mb": round(total_bytes / (1024 * 1024), 2),
+                "by_category": by_category,
+                "trash_bytes": trash_bytes,
+                "trash_mb": round(trash_bytes / (1024 * 1024), 2),
+            }
         except Exception as exc:
             logger.error(f"AuthnzGeneratedFilesRepo.get_user_storage_usage failed: {exc}")
             raise

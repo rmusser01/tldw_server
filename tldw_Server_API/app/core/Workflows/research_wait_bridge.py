@@ -74,7 +74,8 @@ async def _deliver(link: dict, *, verify_source: bool, db: WorkflowsDatabase | N
     try:
         if verify_source and not await asyncio.to_thread(_approved_checkpoint, link):
             return False
-        db = db or await asyncio.to_thread(_build_workflows_db)
+        if db is None:
+            db = await asyncio.to_thread(_build_workflows_db)
         step_run_id = await asyncio.to_thread(db.reserve_research_wait_step, link, source_approved=verify_source)
         if step_run_id:
             return await _schedule_resume(engine=WorkflowEngine(db), link=link, step_run_id=step_run_id)

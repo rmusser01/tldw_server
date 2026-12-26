@@ -6,7 +6,7 @@ import os
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from json import JSONDecodeError
-from typing import Any, Protocol, TypedDict
+from typing import TYPE_CHECKING, Any, Protocol, TypedDict
 
 from loguru import logger
 
@@ -40,6 +40,11 @@ from tldw_Server_API.app.core.Provider_Credentials.user_provider_secrets import 
 )
 from tldw_Server_API.app.core.testing import env_flag_enabled
 from tldw_Server_API.app.services import admin_byok_service, admin_orgs_service
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.Provider_Credentials.repos.byok_validation_runs_repo import (
+        AuthnzByokValidationRunsRepo,
+    )
 
 BYOK_VALIDATION_DOMAIN = "byok"
 BYOK_VALIDATION_JOB_TYPE = "validation_sweep"
@@ -144,7 +149,7 @@ class ValidationRunsRepoProtocol(Protocol):
     async def get_run(self, run_id: str) -> dict[str, Any] | None:
         ...
 
-    async def mark_running(self, run_id: str, *, job_id: str | None) -> dict[str, Any]:
+    async def mark_running(self, run_id: str, *, job_id: str | None) -> dict[str, Any] | None:
         ...
 
     async def mark_complete(
@@ -155,10 +160,10 @@ class ValidationRunsRepoProtocol(Protocol):
         valid_count: int,
         invalid_count: int,
         error_count: int,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any] | None:
         ...
 
-    async def mark_failed(self, run_id: str, *, error_message: str) -> dict[str, Any]:
+    async def mark_failed(self, run_id: str, *, error_message: str) -> dict[str, Any] | None:
         ...
 
 
@@ -182,7 +187,7 @@ def build_byok_validation_idempotency_key(*, run_id: str) -> str:
     return f"byok-validation:{run_id}"
 
 
-async def _get_repo() -> ValidationRunsRepoProtocol:
+async def _get_repo() -> AuthnzByokValidationRunsRepo:
     """Build the BYOK validation run repository for worker execution."""
     from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
     from tldw_Server_API.app.core.Provider_Credentials.repos.byok_validation_runs_repo import (
@@ -259,6 +264,28 @@ async def enqueue_byok_validation_run(
         idempotency_key=build_byok_validation_idempotency_key(run_id=str(run["id"])),
     )
     return str(job.get("id"))
+
+
+async def reconcile_queued_validation_run(
+    repo: AuthnzByokValidationRunsRepo, jobs: JobManager,
+) -> None:
+    """Replay the same per-run Jobs key even when the API lost its acknowledgement."""
+    run = await repo.get_queued_run()
+    if run is not None:
+        await enqueue_byok_validation_run(run, job_manager=jobs)
+
+
+async def _recover_queued_runs(jobs: JobManager) -> None:
+    """Repair interrupted publications even when the worker outlives the API process."""
+    repo = None
+    while True:
+        try:
+            repo = repo or await _get_repo()
+            await reconcile_queued_validation_run(repo, jobs)
+        except Exception as exc:  # noqa: BLE001 - retry store outages without stopping the worker
+            repo = None
+            logger.warning("BYOK validation handoff recovery failed: error_type={}", type(exc).__name__)
+        await asyncio.sleep(30)
 
 
 async def _load_team_scoped_shared_candidates(
@@ -554,6 +581,21 @@ async def _run_validation_scan(
     return counts
 
 
+def _completed_validation_result(
+    run_id: str, job_id: str | None, summary: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Return the same bounded Jobs result for a fresh scan or a redelivery."""
+    return {
+        "status": "complete",
+        "run_id": run_id,
+        "job_id": job_id,
+        "keys_checked": int(summary["keys_checked"]),
+        "valid_count": int(summary["valid_count"]),
+        "invalid_count": int(summary["invalid_count"]),
+        "error_count": int(summary["error_count"]),
+    }
+
+
 async def handle_byok_validation_job(
     job: dict[str, Any],
     *,
@@ -591,7 +633,16 @@ async def handle_byok_validation_job(
     validator = test_provider_credentials_fn or test_provider_credentials
 
     try:
-        await repo.mark_running(run_id, job_id=job_id)
+        if run.get("status") == "complete":
+            return _completed_validation_result(run_id, run.get("job_id"), run)
+        started = await repo.mark_running(run_id, job_id=job_id)
+        # The previous delivery may have completed since our initial read.
+        if started is None:
+            started = await repo.get_run(run_id)
+        if started and started["status"] == "complete":
+            return _completed_validation_result(run_id, started.get("job_id"), started)
+        if not started or started["status"] != "running":
+            raise ValueError("validation_run_not_runnable")
         load_result = _normalize_candidate_load_result(await loader(run))
         server_config_snapshot = (
             load_server_config_snapshot()
@@ -604,14 +655,19 @@ async def handle_byok_validation_job(
             initial_error_count=load_result.error_count,
             server_config_snapshot=server_config_snapshot,
         )
-        await repo.mark_complete(
+        completed = await repo.mark_complete(
             run_id,
             keys_checked=int(summary["keys_checked"]),
             valid_count=int(summary["valid_count"]),
             invalid_count=int(summary["invalid_count"]),
             error_count=int(summary["error_count"]),
         )
-    except Exception as exc:
+        if completed is None:
+            completed = await repo.get_run(run_id)
+            if not completed or completed["status"] != "complete":
+                raise ValueError("validation_run_not_completed")
+            return _completed_validation_result(run_id, completed.get("job_id"), completed)
+    except Exception as exc:  # noqa: BLE001 - keep worker failures bounded at the Jobs boundary
         await _mark_validation_failed_best_effort(repo, run_id, exc)
         raise_detached_error(_validation_job_public_failure(exc))
 
@@ -624,15 +680,7 @@ async def handle_byok_validation_job(
         summary["invalid_count"],
         summary["error_count"],
     )
-    return {
-        "status": "complete",
-        "run_id": run_id,
-        "job_id": job_id,
-        "keys_checked": int(summary["keys_checked"]),
-        "valid_count": int(summary["valid_count"]),
-        "invalid_count": int(summary["invalid_count"]),
-        "error_count": int(summary["error_count"]),
-    }
+    return _completed_validation_result(run_id, job_id, summary)
 
 
 async def run_admin_byok_validation_jobs_worker(stop_event: asyncio.Event | None = None) -> None:
@@ -662,9 +710,13 @@ async def run_admin_byok_validation_jobs_worker(stop_event: asyncio.Event | None
         cfg.queue,
         worker_id,
     )
+    recovery = asyncio.create_task(_recover_queued_runs(jm), name="admin_byok_validation_recovery")
     try:
         await sdk.run(handler=handle_byok_validation_job)
     finally:
+        recovery.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await recovery
         if stop_task is not None:
             stop_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):

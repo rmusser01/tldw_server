@@ -6,6 +6,7 @@ import re
 import secrets
 import string
 import threading
+from datetime import datetime
 from typing import Any, Optional
 
 #
@@ -577,6 +578,19 @@ def get_password_service() -> PasswordService:
             if _password_service is None:
                 _password_service = PasswordService()
     return _password_service
+
+
+async def replace_password_and_revoke_sessions(
+    connection: Any, *, user_id: int, new_password_hash: str, now_utc: datetime,
+) -> None:
+    """Apply an authorized password reset and sign out all sessions in one caller-owned transaction."""
+    from tldw_Server_API.app.core.AuthNZ.token_blacklist import get_token_blacklist
+    from tldw_Server_API.app.core.DB_Management.user_profile_writes import replace_password_hash
+
+    await replace_password_hash(
+        connection, user_id=user_id, new_password_hash=new_password_hash, now_utc=now_utc,
+    )
+    await get_token_blacklist().revoke_all_user_tokens(user_id, "Password reset", conn=connection)
 
 
 def hash_password(password: str) -> str:

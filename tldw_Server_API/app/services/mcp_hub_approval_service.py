@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Iterable
 from datetime import datetime, timezone
+from itertools import islice
 from typing import Any
 
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
@@ -69,6 +71,12 @@ def _normalized_command(value: Any) -> str | None:
     return None
 
 
+def _first_nonblank_names(entries: Iterable[Any]) -> list[str]:
+    """Limit paths and environment names after discarding blank entries."""
+    names = (str(entry).strip() for entry in entries)
+    return list(islice(filter(None, names), _SUMMARY_MAX_ITEMS))
+
+
 def _scope_fingerprint_payload(
     tool_args: Any,
     *,
@@ -91,18 +99,16 @@ def _scope_fingerprint_payload(
         for key in ("paths", "file_paths"):
             raw = tool_args.get(key)
             if isinstance(raw, (list, tuple)):
-                values = [str(entry).strip() for entry in raw if str(entry).strip()]
+                values = _first_nonblank_names(raw)
                 if values:
-                    payload[key] = values[:_SUMMARY_MAX_ITEMS]
+                    payload[key] = values
         files = tool_args.get("files")
         if isinstance(files, list):
-            file_paths = [
-                str(item.get("path") or "").strip()
-                for item in files
-                if isinstance(item, dict) and str(item.get("path") or "").strip()
-            ]
+            file_paths = _first_nonblank_names(
+                item.get("path") or "" for item in files if isinstance(item, dict)
+            )
             if file_paths:
-                payload["files"] = file_paths[:_SUMMARY_MAX_ITEMS]
+                payload["files"] = file_paths
     if isinstance(scope_payload, dict):
         scope_context: dict[str, Any] = {}
         for key in (
@@ -189,11 +195,7 @@ def _redacted_env_summary(value: Any) -> dict[str, Any]:
     """Return env metadata without exposing values."""
     if not isinstance(value, dict):
         return {"redacted": True}
-    keys = [
-        str(key).strip()
-        for key in value.keys()
-        if str(key).strip()
-    ][: _SUMMARY_MAX_ITEMS]
+    keys = _first_nonblank_names(value.keys())
     return {"redacted": True, "keys": keys}
 
 
@@ -217,7 +219,7 @@ def _arguments_summary(tool_args: Any) -> dict[str, Any]:
     if not isinstance(tool_args, dict):
         return {}
     summary: dict[str, Any] = {}
-    for key, value in list(tool_args.items())[:_SUMMARY_MAX_ITEMS]:
+    for key, value in islice(tool_args.items(), _SUMMARY_MAX_ITEMS):
         clean_key = str(key or "").strip()
         if not clean_key:
             continue
@@ -243,14 +245,14 @@ def _arguments_summary(tool_args: Any) -> dict[str, Any]:
             summary[clean_key] = value
             continue
         if isinstance(value, (list, tuple)):
-            items = [_truncate_summary_text(item) for item in list(value)[:_SUMMARY_MAX_ITEMS]]
+            items = [_truncate_summary_text(item) for item in value[:_SUMMARY_MAX_ITEMS]]
             summary[clean_key] = items
             continue
         if isinstance(value, dict):
             summary[clean_key] = {
                 "keys": [
                     str(item_key).strip()
-                    for item_key in list(value.keys())[:_SUMMARY_MAX_ITEMS]
+                    for item_key in islice(value.keys(), _SUMMARY_MAX_ITEMS)
                     if str(item_key).strip()
                 ]
             }

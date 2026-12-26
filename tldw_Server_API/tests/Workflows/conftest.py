@@ -75,3 +75,29 @@ def workflows_dual_backend_db(
             except Exception:
                 _ = None
         # No explicit drop; pg_database_config fixture cleans up the temp DB
+
+
+@pytest.fixture
+def saved_schedule_target(tmp_path, monkeypatch):
+    """Seed a real worker definition for tests of schedule timing and delivery."""
+    from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
+    from tldw_Server_API.app.core.Scheduler.handlers import workflows
+
+    def open_db():
+        return WorkflowsDatabase(db_path=str(tmp_path / "schedule-definitions.db"))
+
+    monkeypatch.setattr(workflows, "_get_wf_db", open_db)
+
+    def save(owner="1"):
+        db = open_db()
+        try:
+            return db.create_definition(
+                tenant_id="default", name="timing", version=1, owner_id=owner,
+                visibility="private", description=None, tags=[],
+                definition={"name": "timing", "steps": [{"id": "marker", "type": "template_render",
+                            "config": {"template": "scheduled"}}]},
+            )
+        finally:
+            db.close()
+
+    return save

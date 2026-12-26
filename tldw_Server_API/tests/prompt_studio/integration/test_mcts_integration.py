@@ -166,7 +166,7 @@ async def test_cancellation_responsive(monkeypatch, temp_ps_db):
     mcts = MCTSOptimizer(temp_ps_db, TestRunner(temp_ps_db))
     # Deterministic proposals and eval
     monkeypatch.setattr(mcts.decomposer, "decompose_text", lambda _: ["seg"])  # type: ignore[attr-defined]
-    monkeypatch.setattr(mcts, "_propose_candidates", lambda sys, seg, k, **_kwargs: [sys + "X"])  # type: ignore[misc]
+    monkeypatch.setattr(mcts, "_propose_candidates", lambda sys, seg, k, **_kwargs: [sys + "X"])
     async def fake_run_single_test(self, *, prompt_id: int, test_case_id: int, model_config, metrics=None):
         return {"success": True, "scores": {"aggregate_score": 0.1}}
     monkeypatch.setattr(TestRunner, "run_single_test", fake_run_single_test)

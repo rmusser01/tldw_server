@@ -13,18 +13,19 @@ from contextlib import ExitStack, asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, BinaryIO, Literal, get_args
+from typing import TYPE_CHECKING, Any, BinaryIO, Literal, TypeGuard, get_args
 from uuid import uuid4
 
 from filelock import FileLock, Timeout
 from loguru import logger
 
-from tldw_Server_API.app.api.v1.schemas.audio_studio_schemas import ReadyAudioProvenance
+from tldw_Server_API.app.core import get_storage_service
 from tldw_Server_API.app.core.Audio_Studio.artifact_read_guard import audio_studio_artifact_read_lock
 from tldw_Server_API.app.core.Audio_Studio.artifact_storage import (
     AudioStudioArtifactPathError,
     resolve_owned_audio_studio_artifact_path,
 )
+from tldw_Server_API.app.core.Audio_Studio.contracts import ReadyAudioProvenance
 from tldw_Server_API.app.core.Audio_Studio.section_audio_storage import (
     SECTION_AUDIO_ARTIFACT_TYPES,
     SECTION_AUDIO_WAV_MIMES,
@@ -49,7 +50,9 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.exceptions import StoragePathValidationError
 from tldw_Server_API.app.core.TTS.audio_converter import AudioConversionError, AudioConversionLimitError, AudioConverter
-from tldw_Server_API.app.services.storage_quota_service import StorageQuotaService, get_storage_service
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.services.storage_quota_service import StorageQuotaService
 
 READY_EXPORT_FAILURE_CODE = "audio_studio_ready_export_failed"
 _SAMPLE_RATE = 48_000
@@ -89,11 +92,11 @@ def _riff_size(frames: int) -> int:
     return riff_size + 8
 
 
-def _is_id(value: object) -> bool:
+def _is_id(value: object) -> TypeGuard[str]:
     return isinstance(value, str) and _ID.fullmatch(value) is not None
 
 
-def _is_hash(value: object) -> bool:
+def _is_hash(value: object) -> TypeGuard[str]:
     return isinstance(value, str) and _SHA256.fullmatch(value) is not None
 
 
@@ -193,8 +196,17 @@ def _copy_verified_source(
         return _copy_pinned_wav(db, artifact, output)
 
 
+def _pinned_size(artifact: AudioStudioArtifactRow) -> int:
+    if artifact.size_bytes is None:
+        raise _ReadyExportError("source_changed", artifact.source_resource_id)
+    return artifact.size_bytes
+
+
 def _copy_pinned_wav(db: CollectionsDatabase, artifact: AudioStudioArtifactRow, output: Path) -> _Part:
     section_id = artifact.source_resource_id
+    if section_id is None:
+        raise _ReadyExportError("source_changed")
+    size = _pinned_size(artifact)
     try:
         source = resolve_owned_audio_studio_artifact_path(collections_db=db, user_id=db.user_id, artifact=artifact)
         handle = source.open("rb")
@@ -206,13 +218,13 @@ def _copy_pinned_wav(db: CollectionsDatabase, artifact: AudioStudioArtifactRow, 
 
     # Decode the very bytes that passed the pin check, even if the source path is replaced.
     with handle, output.open("xb") as snapshot:
-        if _bounded_hash(handle, artifact.size_bytes, copy_to=snapshot) != artifact.content_hash.lower():
+        if _bounded_hash(handle, size, copy_to=snapshot) != artifact.content_hash.lower():
             raise _ReadyExportError("source_changed", section_id)
 
     try:
         with wave.open(str(output), "rb") as wav:
             rate, channels, width, frames = wav.getframerate(), wav.getnchannels(), wav.getsampwidth(), wav.getnframes()
-            if rate < 1 or not 0 < frames * channels * width <= artifact.size_bytes - 44:
+            if rate < 1 or not 0 < frames * channels * width <= size - 44:
                 raise _ReadyExportError("invalid_wav", section_id)
             # wave floors the declared count to whole frames. Check for a partial final frame.
             wav.setpos(frames - 1)
@@ -305,7 +317,7 @@ async def _assemble_attempt(
     pins: list[dict[str, Any]],
     inputs: list[AudioStudioArtifactRow],
 ) -> AudioStudioArtifactRow:
-    await reserve_ready_export_bytes(quota, attempt, "input", sum(artifact.size_bytes for artifact in inputs))
+    await reserve_ready_export_bytes(quota, attempt, "input", sum(_pinned_size(artifact) for artifact in inputs))
     paths.scratch.mkdir(mode=0o700)
     parts = [
         await run_ready_export_file_io(_copy_verified_source, db, artifact, paths.scratch / f"source-{index}.wav")

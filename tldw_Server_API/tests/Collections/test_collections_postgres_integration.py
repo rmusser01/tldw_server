@@ -228,6 +228,49 @@ async def test_reminder_delivery_locks_edits_and_rolls_back_on_each_backend(hist
     assert db.get_reminder_task(task_id).next_run_at == replacement
 
 
+def test_reading_highlight_unicode_literal_pages(historical_backend, monkeypatch):
+    """Match across quote and note before paging, independent of database locale."""
+    db = CollectionsDatabase.from_backend(user_id="1", backend=historical_backend)
+    item = db.upsert_content_item(
+        origin="reading",
+        url="https://example.com/unicode",
+        canonical_url=None,
+        domain=None,
+        title="Café",
+        summary=None,
+        content_hash=None,
+        word_count=None,
+        published_at=None,
+    )
+    ids = []
+    for quote, color in (("ÉTUDE%_", None), ("étude%_", "blue"), ("étudeXY", "yellow"), ("Étude%_", "yellow")):
+        row = db.create_highlight(
+            item_id=item.id,
+            quote=quote,
+            note="ÅNGSTRÖM",
+            color=color,
+            start_offset=None,
+            end_offset=None,
+        )
+        ids.append(row.id)
+
+    reads = []
+    execute = historical_backend.execute
+
+    def measure(query, *args, **kwargs):
+        result = execute(query, *args, **kwargs)
+        if "reading_highlights" in query:
+            reads.append(len(result.rows))
+        return result
+
+    monkeypatch.setattr(historical_backend, "execute", measure)
+    for page, expected in enumerate(([ids[0]], [ids[-1]], []), start=1):
+        rows, total = db.list_reading_highlights(page=page, size=1, color="yellow", q="  éTuDe%_ ångström  ")
+        assert (total, [row.id for row in rows]) == (2, expected)
+    assert reads == [1, 1, 1, 1, 1]
+    assert db.list_reading_highlights(q="étude%x") == ([], 0)
+
+
 def test_collections_postgres_round_trip(request: pytest.FixtureRequest, monkeypatch, tmp_path):
     _client, db_name = request.getfixturevalue("isolated_test_environment")  # type: ignore[assignment]
     monkeypatch.setenv("USER_DB_BASE_DIR", str((tmp_path / "user_dbs").resolve()))

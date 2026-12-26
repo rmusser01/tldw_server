@@ -43,7 +43,7 @@ def worker(make_service, monkeypatch):
 
 
 def assert_unlocked():
-    assert not hooks._REGISTRATION_LOCK.locked()
+    assert not hooks._registration.lock.locked()
 
 
 def test_worker_capture_survives_removal_and_stale_remover(worker, stub_llm_registry):
