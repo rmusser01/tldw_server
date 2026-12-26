@@ -6,16 +6,23 @@ Provides:
 - CRUD endpoints for managing webhook trigger configurations
   (auth required via ``get_request_user``)
 """
+
 from __future__ import annotations
 
-import json
-from typing import Any
+from threading import Lock
+from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
+
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
 
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.Agent_Client_Protocol.triggers import ACPTriggerManager
 
+
+_trigger_db_lock = Lock()
 router = APIRouter(prefix="/acp/triggers", tags=["acp-triggers"])
 
 _WEBHOOK_ERROR_STATUS = {
@@ -96,39 +103,33 @@ class TriggerDeleteResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-def _get_trigger_manager():
-    """Lazily construct and return an ACPTriggerManager.
-
-    Uses the same ``ACPSessionsDB`` instance backing the ACP session store
-    and a ``TriggerSecretManager`` initialized from the environment.
-    """
+def _get_trigger_manager(request: Request | None = None) -> ACPTriggerManager:
+    """Keep encryption request-scoped and reuse the app's thread-local SQLite wrapper."""
     from tldw_Server_API.app.core.Agent_Client_Protocol.triggers import (
         ACPTriggerManager,
         TriggerSecretManager,
     )
     from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
-
-    # Re-use the DB instance from the session store when possible
-    try:
-        from tldw_Server_API.app.services.admin_acp_sessions_service import (
-            _store as _module_store,
-        )
-        db: ACPSessionsDB | None = None
-        if _module_store is not None:
-            db = _module_store.get_db()
-    except Exception:
-        db = None
-    if db is None:
-        db = ACPSessionsDB()
+    from tldw_Server_API.app.services import admin_acp_sessions_service
 
     try:
         secret_mgr = TriggerSecretManager()
     except (ImportError, ValueError) as exc:
-        from fastapi import HTTPException
-        raise HTTPException(
-            status_code=503,
-            detail="Webhook trigger encryption not configured",
-        )
+        raise HTTPException(status_code=503, detail="Webhook trigger encryption not configured") from exc
+
+    store = admin_acp_sessions_service._store
+    if store is not None:
+        db = store.get_db()
+    elif request is None:
+        db = ACPSessionsDB()
+    else:
+        # Trigger-only apps need no admin cleanup task or health monitor.
+        # Lock wrapper creation only. Each worker opens its own connection.
+        state = request.app.state
+        with _trigger_db_lock:
+            if not hasattr(state, "acp_trigger_db"):
+                state.acp_trigger_db = ACPSessionsDB()
+            db = state.acp_trigger_db
     return ACPTriggerManager(db=db, secret_manager=secret_mgr)
 
 
@@ -172,7 +173,7 @@ async def receive_webhook(trigger_id: str, request: Request) -> dict[str, Any]:
     # Collect headers as a lowercase dict
     headers = {k.lower(): v for k, v in request.headers.items()}
 
-    mgr = _get_trigger_manager()
+    mgr = await run_in_threadpool(_get_trigger_manager, request)
     result = await mgr.handle_webhook(trigger_id, payload_body, headers)
 
     if result.get("status") != "accepted":
@@ -183,12 +184,13 @@ async def receive_webhook(trigger_id: str, request: Request) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# CRUD endpoints (AUTH required)
+# Synchronous CRUD handlers keep each complete operation on one FastAPI worker.
 # ---------------------------------------------------------------------------
 
 
 @router.post("", response_model=TriggerResponse, status_code=201)
-async def create_trigger(
+def create_trigger(
+    request: Request,
     body: TriggerCreateRequest,
     user: User = Depends(get_request_user),
 ) -> dict[str, Any]:
@@ -199,12 +201,12 @@ async def create_trigger(
             detail=f"Invalid source_type '{body.source_type}'; must be github, slack, or generic",
         )
 
-    mgr = _get_trigger_manager()
+    mgr = _get_trigger_manager(request)
     trigger_id = mgr.create_trigger(
         name=body.name,
         source_type=body.source_type,
         secret=body.secret,
-        owner_user_id=user.id,
+        owner_user_id=int(user.id),
         agent_config=body.agent_config,
         prompt_template=body.prompt_template,
         enabled=body.enabled,
@@ -219,21 +221,23 @@ async def create_trigger(
 
 
 @router.get("", response_model=list[TriggerResponse])
-async def list_triggers(
+def list_triggers(
+    request: Request,
     user: User = Depends(get_request_user),
 ) -> list[dict[str, Any]]:
     """List triggers for the current user."""
-    mgr = _get_trigger_manager()
-    return mgr.list_triggers(user.id)
+    mgr = _get_trigger_manager(request)
+    return mgr.list_triggers(int(user.id))
 
 
 @router.get("/{trigger_id}", response_model=TriggerResponse)
-async def get_trigger(
+def get_trigger(
+    request: Request,
     trigger_id: str,
     user: User = Depends(get_request_user),
 ) -> dict[str, Any]:
     """Get trigger details."""
-    mgr = _get_trigger_manager()
+    mgr = _get_trigger_manager(request)
     trigger = mgr.get_trigger(trigger_id)
     if trigger is None:
         raise HTTPException(status_code=404, detail="Trigger not found")
@@ -245,13 +249,14 @@ async def get_trigger(
 
 
 @router.put("/{trigger_id}", response_model=TriggerResponse)
-async def update_trigger(
+def update_trigger(
+    request: Request,
     trigger_id: str,
     body: TriggerUpdateRequest,
     user: User = Depends(get_request_user),
 ) -> dict[str, Any]:
     """Update a trigger."""
-    mgr = _get_trigger_manager()
+    mgr = _get_trigger_manager(request)
     existing = mgr.get_trigger(trigger_id)
     if existing is None:
         raise HTTPException(status_code=404, detail="Trigger not found")
@@ -289,12 +294,13 @@ async def update_trigger(
 
 
 @router.delete("/{trigger_id}", response_model=TriggerDeleteResponse)
-async def delete_trigger(
+def delete_trigger(
+    request: Request,
     trigger_id: str,
     user: User = Depends(get_request_user),
 ) -> TriggerDeleteResponse:
     """Delete a trigger."""
-    mgr = _get_trigger_manager()
+    mgr = _get_trigger_manager(request)
     existing = mgr.get_trigger(trigger_id)
     if existing is None:
         raise HTTPException(status_code=404, detail="Trigger not found")
