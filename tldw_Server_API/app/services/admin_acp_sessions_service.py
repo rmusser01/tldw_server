@@ -368,6 +368,23 @@ class ACPSessionStore:
         """Return the underlying database instance."""
         return self._db
 
+    async def get_close_state(self, session_id: str) -> tuple[SessionRecord | None, dict[str, Any] | None]:
+        """Read session metadata and any runner acknowledgement without loading messages."""
+        session, receipt = await asyncio.to_thread(self._db.get_close_state, session_id)
+        return self._dict_to_record(session) if session else None, receipt
+
+    async def acknowledge_close(self, session: SessionRecord, action: str, actor_id: int) -> dict[str, Any]:
+        """Persist the runner's acknowledgement independently of final status."""
+        return await asyncio.shield(
+            asyncio.to_thread(
+                self._db.acknowledge_close, session.session_id, session.user_id, session.created_at, action, actor_id
+            )
+        )
+
+    async def finish_acknowledged_close(self, session_id: str, receipt: dict[str, Any]) -> bool:
+        """Return whether this caller transitioned the acknowledged session to closed."""
+        return await asyncio.to_thread(self._db.finish_acknowledged_close, session_id, receipt)
+
     # ------------------------------------------------------------------
     # Internal helpers — convert DB dicts to public dataclasses
     # ------------------------------------------------------------------

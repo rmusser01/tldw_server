@@ -488,9 +488,19 @@ class ACPSessionsDB:
         return conn
 
     @contextmanager
-    def _transaction(self) -> Iterator[sqlite3.Connection]:
+    def _transaction(self, *, immediate: bool = False) -> Iterator[sqlite3.Connection]:
         """Commit this operation on its own, or nest it in the caller's transaction."""
         conn = self._get_conn()
+        if immediate and not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield conn
+                conn.commit()
+            except BaseException:
+                if conn.in_transaction:
+                    conn.rollback()
+                raise
+            return
         conn.execute("SAVEPOINT acp_session_operation")
         try:
             yield conn
@@ -1052,6 +1062,80 @@ class ACPSessionsDB:
         if row is None:
             return None
         return self._row_to_dict(row)
+
+    def get_close_state(self, session_id: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        """Take one snapshot of the session and its matching runner acknowledgement."""
+        with self._transaction():
+            session = self.get_session(session_id)
+            return session, self.get_close_receipt(session_id) if session else None
+
+    def get_close_receipt(self, session_id: str) -> dict[str, Any] | None:
+        """Read the acknowledgement for this session generation, if one exists."""
+        conn = self._get_conn()
+        if not conn.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'session_close_receipts'"
+        ).fetchone():
+            return None
+        row = conn.execute(
+            """
+            SELECT r.* FROM session_close_receipts r
+            JOIN sessions s ON s.session_id = r.session_id
+              AND s.user_id = r.owner_user_id AND s.created_at = r.session_created_at
+            WHERE r.session_id = ?
+            """,
+            (session_id,),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def acknowledge_close(
+        self, session_id: str, owner_user_id: int, created_at: str, action: str, actor_user_id: int
+    ) -> dict[str, Any]:
+        """Commit the runner receipt separately so a failed final write is resumable."""
+        with self._transaction(immediate=True) as conn:
+            # This additive side table is needed only on a close. Existing stores
+            # and read-only session opens require no schema version change.
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS session_close_receipts (
+                    session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
+                    owner_user_id INTEGER NOT NULL,
+                    session_created_at TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    actor_user_id INTEGER NOT NULL,
+                    acknowledged_at TEXT NOT NULL
+                )
+                """)
+            conn.execute(
+                """
+                INSERT INTO session_close_receipts (
+                    session_id, owner_user_id, session_created_at, action, actor_user_id, acknowledged_at
+                )
+                SELECT session_id, user_id, created_at, ?, ?, ?
+                FROM sessions WHERE session_id = ? AND user_id = ? AND created_at = ?
+                ON CONFLICT(session_id) DO NOTHING
+                """,
+                (action, actor_user_id, _utcnow_iso(), session_id, owner_user_id, created_at),
+            )
+            receipt = self.get_close_receipt(session_id)
+            if not receipt or receipt["owner_user_id"] != owner_user_id or receipt["session_created_at"] != created_at:
+                raise RuntimeError("ACP session changed during runner close")
+            return receipt
+
+    def finish_acknowledged_close(self, session_id: str, receipt: dict[str, Any]) -> bool:
+        """Close an acknowledged session only if it still belongs to the same owner and generation."""
+        with self._transaction() as conn:
+            updated = conn.execute(
+                """
+                UPDATE sessions SET status = 'closed', last_activity_at = ?
+                WHERE session_id = ? AND user_id = ? AND created_at = ? AND status <> 'closed'
+                """,
+                (_utcnow_iso(), session_id, receipt["owner_user_id"], receipt["session_created_at"]),
+            )
+            if updated.rowcount:
+                return True
+            session = self.get_session(session_id)
+            if not session or session["status"] != "closed" or self.get_close_receipt(session_id) != receipt:
+                raise RuntimeError("ACP session did not reach durable closed state")
+            return False
 
     def close_session(self, session_id: str) -> None:
         """Mark a session as closed."""
