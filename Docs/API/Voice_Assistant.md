@@ -57,6 +57,12 @@ Command definition notes:
 - Conflicts are resolved by match score, then `priority`.
 - See `tldw_Server_API/Config_Files/voice_commands.yaml` for system defaults.
 
+### Persona connections
+
+A custom command with a `connection_id` uses the active connection owned by the current user and selected persona. The connection remains usable even when it falls outside the first 200 results of `GET /api/v1/persona/profiles/{persona_id}/connections`.
+
+An unknown, archived, deleted or out-of-scope connection stops the action before any outbound request. The same rule applies when the ID belongs to another kind of persona memory. Updating, deleting or testing such an ID under `/api/v1/persona/profiles/{persona_id}/connections/{connection_id}` returns HTTP 404.
+
 ### Sessions + Analytics
 
 A REST command or WebSocket configuration can resume a stored session by ID on

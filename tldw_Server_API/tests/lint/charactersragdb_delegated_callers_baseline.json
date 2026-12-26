@@ -347,10 +347,6 @@
     "calls": 3,
     "reason": null
   },
-  "core/VoiceAssistant/router.py": {
-    "calls": 1,
-    "reason": null
-  },
   "core/WebClipper/service.py": {
     "calls": 10,
     "reason": null
