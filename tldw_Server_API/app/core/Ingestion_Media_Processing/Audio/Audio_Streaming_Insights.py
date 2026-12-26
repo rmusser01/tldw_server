@@ -571,7 +571,10 @@ class LiveMeetingInsights:
         raise_if_content_filtered(raw_response)
         content = extract_response_content(raw_response)
         if content is None:
-            content = json.dumps(raw_response) if isinstance(raw_response, dict) else str(raw_response)
+            if isinstance(raw_response, dict) and "choices" in raw_response:
+                content = ""
+            else:
+                content = json.dumps(raw_response) if isinstance(raw_response, dict) else str(raw_response)
         return {"raw": raw_response, "content": content}
 
     def _build_prompt(self, transcript_text: str, *, stage: str, partial: bool = False) -> str:

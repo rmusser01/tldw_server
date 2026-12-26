@@ -728,6 +728,8 @@ async def generate_osce_stations_from_sources(
             raise OsceProviderError() from exc
         try:
             content = quiz_generator.extract_response_content(raw_response)
+            if content is None and isinstance(raw_response, dict) and "choices" in raw_response:
+                raise OsceMalformedOutputError()
             payload = quiz_generator._extract_json_payload(
                 content if content is not None else raw_response
             )

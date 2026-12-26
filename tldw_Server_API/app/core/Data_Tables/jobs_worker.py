@@ -1077,6 +1077,8 @@ async def _generate_table_payload(
     )
 
     content_text = extract_response_content(raw_response)
+    if content_text is None and isinstance(raw_response, dict) and "choices" in raw_response:
+        raise DataTablesJobError("llm_payload_invalid", retryable=False)
     payload_obj = _extract_json_payload(content_text if content_text is not None else raw_response)
     if not isinstance(payload_obj, dict):
         raise DataTablesJobError("llm_payload_invalid", retryable=False)

@@ -308,11 +308,17 @@ def sqlite_history(conn: sqlite3.Connection, version: int) -> str:
     return history
 
 
-def preflight_sqlite_file(ctx: Any, path: Path, target_version: int) -> None:
+def preflight_sqlite_file(
+    ctx: Any,
+    path: Path,
+    target_version: int,
+    *,
+    repairs_marker: str | None = None,
+) -> bool:
     """Inspect an existing file before its normal connection may switch it to WAL."""
     from tldw_Server_API.app.core.DB_Management.chacha.sqlite_schema import _get_db_version
 
-    def inspect(uri: str) -> None:
+    def inspect(uri: str) -> bool:
         with closing(sqlite3.connect(uri, uri=True)) as conn:
             conn.row_factory = sqlite3.Row
             conn.execute("BEGIN")
@@ -347,6 +353,14 @@ def preflight_sqlite_file(ctx: Any, path: Path, target_version: int) -> None:
                     verify_research_studio(conn, files=version >= 100, history=version >= 101)
             else:
                 verify_sqlite_predecessor(conn, version)
+            if repairs_marker is None or version != target_version:
+                return False
+            marker = conn.execute(
+                "SELECT 1 FROM db_schema_version WHERE schema_name = ? "
+                "AND version = (SELECT schema_version FROM pragma_schema_version)",
+                (repairs_marker,),
+            ).fetchone()
+            return marker is not None
 
     # A normal read-only open of a closed WAL database creates both sidecars.
     # Immutable mode avoids that, but SQLite ignores committed WAL pages in it.
@@ -367,15 +381,14 @@ def preflight_sqlite_file(ctx: Any, path: Path, target_version: int) -> None:
 
     for _ in range(3):
         before = fingerprints()
-        if wal in before and shared_memory.is_file() and journal not in before:
-            # SQLite takes a consistent snapshot of committed WAL pages here.
-            # It may update reader marks in the existing shared-memory index.
-            # The database and WAL remain read-only.
-            inspect(path.as_uri() + "?mode=ro")
-            return
         try:
+            if wal in before and shared_memory.is_file() and journal not in before:
+                # SQLite takes a consistent snapshot of committed WAL pages here.
+                # It may update reader marks in the existing shared-memory index.
+                # The database and WAL remain read-only.
+                return inspect(path.as_uri() + "?mode=ro")
             if wal not in before and journal not in before:
-                inspect(path.as_uri() + "?mode=ro&immutable=1")
+                is_current = inspect(path.as_uri() + "?mode=ro&immutable=1")
             else:
                 # A durable WAL may outlive its shared-memory index. A hot
                 # rollback journal likewise needs local recovery writes. Recover
@@ -385,13 +398,13 @@ def preflight_sqlite_file(ctx: Any, path: Path, target_version: int) -> None:
                         shutil.copyfile(source, Path(directory) / source.name)
                     if before != fingerprints():
                         continue
-                    inspect((Path(directory) / path.name).as_uri() + "?mode=rw")
+                    is_current = inspect((Path(directory) / path.name).as_uri() + "?mode=rw")
         except (SchemaError, sqlite3.Error, FileNotFoundError):
             if before == fingerprints():
                 raise
         else:
             if before == fingerprints():
-                return
+                return is_current
     raise SchemaError("SQLite files changed during the schema preflight. Retry initialization.")
 
 
