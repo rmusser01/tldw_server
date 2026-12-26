@@ -34,6 +34,15 @@ def test_ccv3_validate_and_parse_happy_path():
     assert parsed2["name"] == "V3 Hero"
 
 
+@pytest.mark.parametrize("flags", [{"constant": True, "enabled": True}, {"enabled": False}, {"enabled": True}])
+def test_ccv3_preserves_embedded_book_entry_without_trigger_words(flags):
+    book = {"entries": [{**flags, "keys": [], "content": "Nightfall.", "insertion_order": 1}]}
+    card = {"spec": "chara_card_v3", "spec_version": "3.0", "data": {
+        "name": "Keeper", "description": "", "first_mes": "", "character_book": book
+    }}
+    assert parse_v3_card(card)["extensions"]["character_book"] == book  # nosec B101
+
+
 def test_ccv3_missing_required_fields_returns_none():
     card = {
         "spec": "chara_card_v3",

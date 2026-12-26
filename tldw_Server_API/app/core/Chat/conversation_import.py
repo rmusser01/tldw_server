@@ -406,7 +406,7 @@ def _parents_first(messages: Sequence[Mapping[str, Any]]) -> list[int]:
 
 def chat_import_fingerprint(
     conversation_id: str, conversation: Mapping[str, Any], messages: Sequence[Mapping[str, Any]],
-    *, document_media_uuid: str | None = None,
+    *, document_media_uuid: str | None = None, roleplay_setup: Mapping[str, str] | None = None,
 ) -> str:
     """Hash a normalized import canonically.
 
@@ -431,6 +431,7 @@ def chat_import_fingerprint(
         "conversation": {field: conversation.get(field) for field in _CONVERSATION_FIELDS},
         "messages": list(messages),
         **({"document_media_uuid": document_media_uuid} if document_media_uuid else {}),
+        **({"roleplay_setup": dict(roleplay_setup)} if roleplay_setup else {}),
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
     return hashlib.sha256(encoded.encode("ascii")).hexdigest()
@@ -579,7 +580,7 @@ def prepare_chat_import(
         messages=tuple(normalized[index] for index in order),
         fingerprint=chat_import_fingerprint(
             conversation_id, conversation, [canonical[index] for index in stored_order],
-            document_media_uuid=document_media_uuid,
+            document_media_uuid=document_media_uuid, roleplay_setup=request.get("roleplay_setup"),
         ),
     )
 

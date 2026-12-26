@@ -901,6 +901,7 @@ export const WorldBooksManager: React.FC = () => {
     importErrorDetailsOpen, setImportErrorDetailsOpen,
     importPreviewEntriesOpen, setImportPreviewEntriesOpen,
     mergeOnConflict, setMergeOnConflict,
+    lossesReviewed, setLossesReviewed,
     importPreview,
     importPayload,
     importError,
@@ -917,6 +918,8 @@ export const WorldBooksManager: React.FC = () => {
     closeImportModal,
     resetImportAfterSuccess,
   } = importExport
+  const canImport = !!importPayload && !importError &&
+    (!importPreview?.warnings?.length || lossesReviewed)
 
   const testMatching = useWorldBookTestMatching()
   const {
@@ -1520,6 +1523,9 @@ export const WorldBooksManager: React.FC = () => {
         title="Import World Book (JSON)"
         open={openImport}
         onCancel={closeImportModal}
+        closable={!importing}
+        keyboard={!importing}
+        maskClosable={!importing}
         footer={null}
         styles={{ body: MODAL_BODY_SCROLL_STYLE }}
       >
@@ -1557,6 +1563,7 @@ export const WorldBooksManager: React.FC = () => {
           </details>
           <Upload
             data-testid="world-book-import-upload"
+            disabled={importing}
             accept=".json,application/json"
             maxCount={1}
             showUploadList={false}
@@ -1685,13 +1692,28 @@ export const WorldBooksManager: React.FC = () => {
                   Name conflict detected. Enable "Merge on conflict" to append imported entries to the existing world book.
                 </p>
               )}
-              {(importPreview.warnings || []).length > 0 && (
-                <div className="space-y-1">
-                  <p className="font-medium">Conversion warnings:</p>
-                  {(importPreview.warnings || []).slice(0, 5).map((warning, index) => (
-                    <p key={`${warning}-${index}`} className="text-xs text-warning">- {warning}</p>
-                  ))}
-                </div>
+            </div>
+          )}
+          {importPreview?.summary && (
+            <p className="text-sm">
+              {importPreview.summary.enabled} enabled · {importPreview.summary.disabled} disabled · {importPreview.summary.skipped} skipped
+            </p>
+          )}
+          {!!importPreview?.warnings?.length && (
+            <div className="space-y-2">
+              <p className="font-medium">Conversion warnings:</p>
+              <ul className="list-disc space-y-1 ps-5 text-sm">
+                {importPreview.warnings.map((warning, index) => <li key={index}>{warning}</li>)}
+              </ul>
+              {importPayload && (
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={lossesReviewed}
+                    onChange={(event) => setLossesReviewed(event.target.checked)}
+                  />
+                  I reviewed the conversion changes.
+                </label>
               )}
             </div>
           )}
@@ -1699,9 +1721,9 @@ export const WorldBooksManager: React.FC = () => {
             type="primary"
             className="w-full"
             loading={importing}
-            disabled={!importPayload || !!importError}
+            disabled={!canImport}
             onClick={() => {
-              if (!importPayload) return
+              if (!canImport) return
               doImport({ ...importPayload, merge_on_conflict: mergeOnConflict })
             }}
           >
