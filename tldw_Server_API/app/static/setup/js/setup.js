@@ -183,7 +183,7 @@
       {
         id: 'dia',
         label: 'Dia dialogue TTS',
-        hint: 'Conversational PyTorch voices with automatic speaker detection. Downloads nari-labs/dia.',
+        hint: 'Conversational PyTorch voices with automatic speaker detection. Downloads nari-labs/Dia-1.6B-0626 and descript/dac_44khz.',
       },
       {
         id: 'higgs',

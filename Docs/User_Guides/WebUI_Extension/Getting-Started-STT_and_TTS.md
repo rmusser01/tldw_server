@@ -430,14 +430,14 @@ providers:
 
 ### Dia (Local, dialogue specialist)
 
-- Deps: `pip install torch transformers accelerate safetensors sentencepiece soundfile huggingface_hub`
+- Run `python Helper_Scripts/TTS_Installers/install_tts_dia.py` from the repository root to install dependencies, the generation checkpoint and the DAC codec.
 - YAML:
 
 ```yaml
 providers:
   dia:
     enabled: true
-    model_path: "nari-labs/dia"
+    model_path: "nari-labs/Dia-1.6B-0626"
     device: "cuda"
 ```
 

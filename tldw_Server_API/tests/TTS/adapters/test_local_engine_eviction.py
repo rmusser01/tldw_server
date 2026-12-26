@@ -60,6 +60,13 @@ class Engine:
 
 
 class Processor:
+    """Model the decoder that owns the generated waveform for this engine."""
+
+    audio_tokenizer = SimpleNamespace(decode=lambda codes: codes)
+
+    def batch_decode(self, tokens):
+        return self.audio_tokenizer.decode(tokens)
+
     tokenizer = SimpleNamespace(eos_token_id=1)
 
     def __call__(self, **kwargs):

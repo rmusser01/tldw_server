@@ -63,7 +63,7 @@ class TestDiaAdapterMock:
         assert caps.supports_voice_cloning is True
         assert caps.supports_multi_speaker is True
         assert caps.max_text_length == 30000
-        assert caps.sample_rate == 24000
+        assert caps.sample_rate == 44100
         assert AudioFormat.WAV in caps.supported_formats
         assert AudioFormat.MP3 in caps.supported_formats
         assert AudioFormat.FLAC in caps.supported_formats
@@ -208,7 +208,7 @@ class TestDiaAdapterMock:
 
         # Test default
         adapter = DiaAdapter({})
-        assert adapter.model_path == "nari-labs/dia"
+        assert adapter.model_path == "nari-labs/Dia-1.6B-0626"
 
     async def test_torch_unavailable_warning_sanitizes_exception_message(self, monkeypatch):
         """Torch import failures should not leak raw dependency errors to logs."""
@@ -274,6 +274,7 @@ class TestDiaAdapterMock:
         async def raise_marker(_dialogue_parts, _request):
             raise RuntimeError(marker)
 
+        adapter.processor = MagicMock()
         monkeypatch.setattr(adapter, "_generate_complete_dia", raise_marker)
 
         with patch.object(adapter, "ensure_initialized", new=AsyncMock(return_value=True)):
