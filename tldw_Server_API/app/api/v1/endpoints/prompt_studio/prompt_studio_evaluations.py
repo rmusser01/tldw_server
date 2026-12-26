@@ -24,7 +24,7 @@ from threading import Lock
 from time import monotonic
 from typing import Any, Optional
 
-from cachetools import TTLCache  # type: ignore[import-untyped]
+from cachetools import TTLCache
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from pydantic import PositiveInt, TypeAdapter, ValidationError
 
