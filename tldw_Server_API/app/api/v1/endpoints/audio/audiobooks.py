@@ -1231,12 +1231,13 @@ async def export_subtitles(
                         content = cached_path.read_text(encoding="utf-8")
                     except FileNotFoundError:
                         content = None
-                    except OSError:
+                    except (OSError, UnicodeDecodeError):
                         if exact_match:
                             raise
                         content = None
                     if content is not None and _subtitle_destination(prior) == destination:
                         # Keep the renderer's fields authoritative on a metadata-only refresh.
+                        refresh_metadata = dict(metadata)
                         for field in (
                             "artifact_type",
                             "format",
@@ -1245,9 +1246,9 @@ async def export_subtitles(
                             "alignment_output_id",
                             "cache_key",
                         ):
-                            metadata[field] = prior.get(field)
+                            refresh_metadata[field] = prior.get(field)
                         try:
-                            metadata["byte_size"] = cached_path.stat().st_size
+                            refresh_metadata["byte_size"] = cached_path.stat().st_size
                         except FileNotFoundError:
                             content = None
                         else:
@@ -1255,7 +1256,7 @@ async def export_subtitles(
                             try:
                                 collections_db.refresh_subtitle_export(
                                     cached_row.id,
-                                    metadata=metadata,
+                                    metadata=refresh_metadata,
                                     retention_until=expires.isoformat() if expires else None,
                                 )
                             except KeyError:

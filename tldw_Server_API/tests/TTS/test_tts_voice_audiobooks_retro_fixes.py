@@ -26,7 +26,7 @@ from tldw_Server_API.app.core.TTS import tts_jobs_worker
 from tldw_Server_API.app.core.TTS import voice_manager as vm_mod
 from tldw_Server_API.app.core.TTS.adapters.base import AudioFormat, TTSRequest
 from tldw_Server_API.app.core.TTS.tts_exceptions import TTSInvalidInputError, TTSTextTooLongError
-from tldw_Server_API.app.core.TTS.tts_job_output import AudioSpool, SpeechLeaseLost, SpeechOutput
+from tldw_Server_API.app.core.TTS.tts_job_output import AudioSpool, SpeechOutput
 from tldw_Server_API.app.core.TTS.tts_service_v2 import TTSServiceV2
 from tldw_Server_API.app.core.TTS.tts_validation import TTSInputValidator
 from tldw_Server_API.app.core.TTS.voice_manager import (
@@ -44,19 +44,50 @@ pytestmark = pytest.mark.unit
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["missing", "escape", "conflict", "non_utf8"])
 async def test_export_subtitles_fallback_does_not_delete_or_error_on_corrupt_other_destination(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    case: str,
 ) -> None:
     deleted_ids: list[int] = []
     created_calls: list[dict[str, Any]] = []
 
+    if case == "escape":
+        storage_path = "../escape.srt"
+        row_type = "audiobook_subtitle"
+    elif case == "conflict":
+        (tmp_path / "conflict.srt").write_text("stale", encoding="utf-8")
+        storage_path = "conflict.srt"
+        row_type = "audiobook_subtitle"
+    elif case == "non_utf8":
+        (tmp_path / "corrupt_bytes.srt").write_bytes(b"\xff\xfe\x00\x01")
+        storage_path = "corrupt_bytes.srt"
+        row_type = "audiobook_subtitle"
+    else:
+        storage_path = "missing_or_corrupt.srt"
+        row_type = "audiobook_subtitle"
+
+    req = SubtitleExportRequest(
+        alignment={
+            "engine": "kokoro",
+            "sample_rate": 24000,
+            "words": [{"word": "Hi.", "start_ms": 0, "end_ms": 300}],
+        },
+        format="srt",
+        mode="sentence",
+        variant="wide",
+        persist=True,
+        project_id="proj-b",
+    )
+    cache_key = audiobooks_ep._subtitle_cache_key(alignment=req.alignment, alignment_output_id=None, request=req)
+    row_meta = {"cache_key": "wrong-key" if case == "conflict" else cache_key, "project_id": "proj-other"}
     other_row = SimpleNamespace(
         id=99,
-        type="audiobook_subtitle",
+        type=row_type,
         title="other_dest",
-        storage_path="missing_or_corrupt.srt",
-        metadata_json=json.dumps({"cache_key": "wrong-key"}),
+        storage_path=storage_path,
+        metadata_json=json.dumps(row_meta),
     )
 
     class _FakeCollectionsDB:
@@ -72,27 +103,15 @@ async def test_export_subtitles_fallback_does_not_delete_or_error_on_corrupt_oth
         def delete_output_artifact(self, output_id: int, **_kw: Any) -> None:
             deleted_ids.append(output_id)
 
+    def _publish(*_a: Any, **kw: Any) -> Any:
+        created_calls.append(kw)
+        return SimpleNamespace(id=101)
+
     monkeypatch.setattr(audiobooks_ep.DatabasePaths, "get_user_outputs_dir", lambda _uid: tmp_path)
     monkeypatch.setattr(audiobooks_ep, "generate_subtitles", lambda *_a, **_kw: "1\n00:00:00,000 --> 00:00:01,000\nHi\n")
     monkeypatch.setattr(audiobooks_ep, "audiobook_quota", lambda _db: SimpleNamespace())
-    monkeypatch.setattr(
-        audiobooks_ep,
-        "publish_audiobook_output",
-        lambda *_a, **kw: created_calls.append(kw) or SimpleNamespace(id=101),
-    )
+    monkeypatch.setattr(audiobooks_ep, "publish_audiobook_output", _publish)
 
-    req = SubtitleExportRequest(
-        alignment={
-            "engine": "kokoro",
-            "sample_rate": 24000,
-            "words": [{"word": "Hi.", "start_ms": 0, "end_ms": 300}],
-        },
-        format="srt",
-        mode="sentence",
-        variant="wide",
-        persist=True,
-        project_id="proj-b",
-    )
     resp = await audiobooks_ep.export_subtitles(
         req,
         _current_user=cast(Any, SimpleNamespace(id=7)),
@@ -147,13 +166,13 @@ async def test_export_subtitles_handles_concurrent_keyerror_and_database_error_o
         def refresh_subtitle_export(self, *_a: Any, **_kw: Any) -> None:
             raise KeyError("purged concurrently")
 
+    def _publish_recreated(*_a: Any, **_kw: Any) -> Any:
+        created.append(1)
+        return SimpleNamespace(id=77)
+
     monkeypatch.setattr(audiobooks_ep.DatabasePaths, "get_user_outputs_dir", lambda _uid: tmp_path)
     monkeypatch.setattr(audiobooks_ep, "audiobook_quota", lambda _db: SimpleNamespace())
-    monkeypatch.setattr(
-        audiobooks_ep,
-        "publish_audiobook_output",
-        lambda *_a, **_kw: created.append(1) or SimpleNamespace(id=77),
-    )
+    monkeypatch.setattr(audiobooks_ep, "publish_audiobook_output", _publish_recreated)
     resp = await audiobooks_ep.export_subtitles(
         req,
         _current_user=cast(Any, SimpleNamespace(id=7)),
@@ -237,17 +256,23 @@ def test_tts_validator_bounds_validate_structure_and_data_uri_prefix() -> None:
     with pytest.raises(TTSTextTooLongError):
         validator.validate_structure(TTSRequest(text=huge_text, voice="alloy", format=AudioFormat.MP3))
 
-    # Valid data URI within limit succeeds.
+    # Valid data URI (including RFC 2397 empty mediatype) within limit succeeds.
     raw = b"hello-prompt"
-    valid_uri = f"data:application/octet-stream;base64,{base64.b64encode(raw).decode('ascii')}"
+    encoded = base64.b64encode(raw).decode("ascii")
+    valid_uri = f"data:application/octet-stream;base64,{encoded}"
     assert validator._decode_base64_payload(valid_uri, maximum=64, label="voice_clone_prompt", allow_data_uri=True) == raw
+    assert validator._decode_base64_payload(f"data:;base64,{encoded}", maximum=64, label="voice_clone_prompt", allow_data_uri=True) == raw
 
-    # Unbounded / invalid data-URI prefix is rejected before decoding.
-    junk_prefix = ("x" * 1024) + "," + base64.b64encode(raw).decode("ascii")
+    # Over-long data-URI prefix even when total payload <= max_b64_len is rejected.
+    long_prefix = f"data:{'a' * 300};base64,{encoded}"
     with pytest.raises(TTSInvalidInputError):
-        validator._decode_base64_payload(junk_prefix, maximum=64, label="voice_clone_prompt", allow_data_uri=True)
+        validator._decode_base64_payload(long_prefix, maximum=1024, label="voice_clone_prompt", allow_data_uri=True)
 
-    bad_scheme = "notdata:text/plain;base64," + base64.b64encode(raw).decode("ascii")
+    # Missing ;base64 or invalid scheme is rejected.
+    with pytest.raises(TTSInvalidInputError):
+        validator._decode_base64_payload(f"data:text/plain,{encoded}", maximum=64, label="voice_clone_prompt", allow_data_uri=True)
+
+    bad_scheme = "notdata:text/plain;base64," + encoded
     with pytest.raises(TTSInvalidInputError):
         validator._decode_base64_payload(bad_scheme, maximum=64, label="voice_clone_prompt", allow_data_uri=True)
 
@@ -330,35 +355,75 @@ def test_speech_output_register_preserves_ready_stage_on_transient_os_link_error
 
 
 @pytest.mark.asyncio
-async def test_tts_jobs_worker_does_not_record_write_failed_history_on_lease_lost(
+@pytest.mark.parametrize(
+    ("failure_code", "expect_failed_history"),
+    [
+        ("tts_dispatch_lease_lost", False),
+        ("tts_output_persistence_failed", True),
+    ],
+)
+async def test_tts_jobs_worker_handle_tts_job_history_on_publish_failure(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    failure_code: str,
+    expect_failed_history: bool,
 ) -> None:
     recorded: list[tuple[str, str | None]] = []
-
-    async def _fail_publish(*_a: Any, **_kw: Any) -> dict[str, Any]:
-        raise tts_jobs_worker.TTSJobError(
-            "TTS dispatch lease is no longer active",
-            retryable=False,
-            failure_code="tts_dispatch_lease_lost",
-        )
 
     def _record_history(status: str, *, error_message: str | None = None, **_kw: Any) -> None:
         recorded.append((status, error_message))
 
-    # Exercise the exact lease-lost exception branch in _publish_speech + caller guard.
-    output = SpeechOutput({"id": 9, "uuid": "u-9", "lease_id": "lease-x"}, owner="1", fmt="wav")
-    monkeypatch.setattr(output, "publish", lambda *_a, **_kw: (_ for _ in ()).throw(SpeechLeaseLost()))
+    async def _gen_speech(*_a: Any, **_kw: Any) -> Any:
+        yield b"RIFF1234"
 
+    async def _fail_publish(*_a: Any, **_kw: Any) -> dict[str, Any]:
+        raise tts_jobs_worker.TTSJobError(
+            "publish failed",
+            retryable=False,
+            failure_code=failure_code,
+        )
+
+    fake_jm = SimpleNamespace(update_job_progress=lambda *_a, **_kw: None)
+    monkeypatch.setattr(tts_jobs_worker, "_jobs_manager", lambda: fake_jm)
+    monkeypatch.setattr(tts_jobs_worker, "_already_dispatched", AsyncMock(return_value=False))
+    monkeypatch.setattr(tts_jobs_worker, "_ensure_tts_job_owner_active", AsyncMock(return_value=None))
+    monkeypatch.setattr(tts_jobs_worker, "_persist_tts_dispatch_marker", lambda *_a, **_kw: True)
+    monkeypatch.setattr(tts_jobs_worker, "_history_recorder", lambda *_a, **_kw: (True, None, _record_history))
+    monkeypatch.setattr(tts_jobs_worker, "emit_job_event", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        tts_jobs_worker,
+        "get_tts_service_v2",
+        AsyncMock(return_value=SimpleNamespace(generate_speech=_gen_speech)),
+    )
+    monkeypatch.setattr(tts_jobs_worker, "_publish_speech", _fail_publish)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.TTS.tts_job_output.DatabasePaths.get_user_outputs_dir",
+        lambda _uid: tmp_path,
+    )
+
+    job = {
+        "id": 9,
+        "uuid": "u-9",
+        "owner_user_id": "1",
+        "lease_id": "lease-x",
+        "request_id": "req-9",
+        "payload": {
+            "speech_request": {
+                "model": "kokoro",
+                "backend": "kokoro",
+                "input": "hello world",
+                "voice": "af_heart",
+                "response_format": "wav",
+            }
+        },
+    }
     with pytest.raises(tts_jobs_worker.TTSJobError) as exc_info:
-        await tts_jobs_worker._publish_speech(output, cast(Any, SimpleNamespace()), lambda _oid: None, {"format": "wav"})
-    assert exc_info.value.failure_code == "tts_dispatch_lease_lost"
-
-    try:
-        await _fail_publish()
-    except tts_jobs_worker.TTSJobError as exc:
-        if exc.failure_code != "tts_dispatch_lease_lost":
-            _record_history("failed", error_message="write_failed")
-    assert recorded == []
+        await tts_jobs_worker._handle_tts_job(job)
+    assert exc_info.value.failure_code == failure_code
+    if expect_failed_history:
+        assert recorded == [("failed", "write_failed")]
+    else:
+        assert recorded == []
 
 
 # --- #4925: VoiceManager pcm_s16le wav check & upload rollback on post-registration cancellation ---
@@ -380,8 +445,8 @@ def test_matches_voice_target_rejects_non_pcm_s16le_wav(
         def __enter__(self) -> _FakeContainer:
             return self
 
-        def __exit__(self, *_a: Any) -> bool:
-            return False
+        def __exit__(self, *_a: Any) -> None:
+            return None
 
         def decode(self, _stream: Any) -> list[Any]:
             return [SimpleNamespace(sample_rate=22050, layout=SimpleNamespace(channels=[0]), is_corrupt=False, samples=100)]
@@ -488,6 +553,12 @@ async def test_tts_service_v2_catches_voice_processing_error_on_metadata_paths(
     )
     await service._maybe_store_qwen3_voice_prompt(req_qwen, user_id=7, provider_key="qwen3_tts")
 
+    # Also exercise save_reference_metadata raising VoiceProcessingError when load succeeds.
+    fake_vm.load_reference_metadata = AsyncMock(return_value=None)
+    await service._maybe_store_qwen3_voice_prompt(req_qwen, user_id=7, provider_key="qwen3_tts")
+    fake_vm.save_reference_metadata.assert_awaited_once()
+
+    fake_vm.load_reference_metadata = AsyncMock(side_effect=VoiceProcessingError("corrupt metadata"))
     req_fish = TTSRequest(text="hello", voice="custom:v1", format=AudioFormat.WAV, extra_params={})
     await service._apply_fish_s2_reference_context(req_fish, user_id=7, provider_hint="fish_s2")
 
@@ -512,7 +583,28 @@ async def test_reconcile_recording_falls_back_on_store_persistence_error(
     )
     monkeypatch.setattr(manager, "_get_registry_store_safe", lambda _uid: failing_store)
 
-    result = await manager._reconcile_recording(7, "v1", audio_file, previous=None)
-    assert result is not None
-    assert result.voice_id == "v1"
-    assert (await manager.registry.get_voice(7, "v1")) is not None
+    # 1. Cold cache with non-None persisted `previous` instance must NOT disappear.
+    persisted_prev = VoiceInfo(
+        voice_id="v1",
+        name="Persisted Name",
+        file_path="processed/v1.wav",
+        format="wav",
+        duration=1.0,
+        size_bytes=4,
+        provider="vibevoice",
+        created_at=datetime.now(timezone.utc),
+        file_hash="oldhash",
+    )
+    cold_result = await manager._reconcile_recording(7, "v1", audio_file, previous=persisted_prev)
+    assert cold_result is not None
+    assert cold_result.name == "Persisted Name"
+    assert cold_result.duration == 2.5
+    assert (await manager.registry.get_voice(7, "v1")) is cold_result
+
+    # 2. Warm cache with distinct `previous` instance updates registry cleanly on store failure.
+    monkeypatch.setattr(manager, "_get_audio_duration", AsyncMock(return_value=4.0))
+    audio_file.write_bytes(b"RIFF12345678")
+    warm_result = await manager._reconcile_recording(7, "v1", audio_file, previous=persisted_prev)
+    assert warm_result is not None
+    assert warm_result.duration == 4.0
+    assert (await manager.registry.get_voice(7, "v1")) is warm_result

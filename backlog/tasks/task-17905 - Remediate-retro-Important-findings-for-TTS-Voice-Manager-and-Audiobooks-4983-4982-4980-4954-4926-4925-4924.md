@@ -31,6 +31,7 @@ Remediate live retroactive code-review Important findings across 7 TTS, Voice Ma
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Pre-push review (8ca1f02e) addressed: fixed _reconcile_recording fallback object-identity drop, wrapped upload_voice rollback in single atomic await_owned_worker with pre-await flags and SQLite/BackendDatabaseError suppression, caught UnicodeDecodeError and avoided in-place metadata mutation in audiobooks.py, allowed RFC 2397 empty mediatype in _DATA_URI_PREFIX_RE, replaced tautological #4926 test with real _handle_tts_job test, parametrized #4983 fallback over missing/escape/conflict/non-UTF-8, and added cold/warm persisted-previous + Qwen3 save-error tests.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -41,10 +42,10 @@ Remediated 14 Important retro findings across 7 TTS, Voice Manager, Audiobooks, 
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

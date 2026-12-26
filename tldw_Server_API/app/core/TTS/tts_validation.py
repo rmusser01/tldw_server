@@ -431,7 +431,7 @@ class TTSInputValidator:
 
     _DATA_URI_PREFIX_MAX_LEN = 256
     _DATA_URI_PREFIX_RE = re.compile(
-        r"^data:[a-zA-Z0-9.+/-]{1,127}(?:;[a-zA-Z0-9._-]+=[a-zA-Z0-9._-]+)*;base64$"
+        r"^data:[a-zA-Z0-9.+/-]{0,127}(?:;[a-zA-Z0-9._-]+=[a-zA-Z0-9._-]+)*;base64$"
     )
 
     @classmethod

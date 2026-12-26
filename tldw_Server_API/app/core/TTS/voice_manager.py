@@ -715,7 +715,13 @@ class VoiceManager:
                     voice_id,
                     exc,
                 )
-                return await self.registry.reconcile_voice(user_id, voice_id, previous, discovered)
+                if file_identity(path) != identity:
+                    return await self.registry.get_voice(user_id, voice_id)
+                if discovered:
+                    await self.registry.register_voice(user_id, discovered)
+                else:
+                    await self.registry.remove_voice(user_id, voice_id)
+                return discovered
             if not committed:
                 return await self._get_persisted_voice(user_id, voice_id)
         else:
@@ -1150,24 +1156,23 @@ class VoiceManager:
         persisted_voice: bool,
     ) -> None:
         """Roll back files, metadata, storage quota, and registry state on aborted uploads."""
+        cleanup_errors = (*_VOICE_NONCRITICAL_EXCEPTIONS, VoiceProcessingError, sqlite3.Error, BackendDatabaseError)
         if registered_registry:
-            with contextlib.suppress(*_VOICE_NONCRITICAL_EXCEPTIONS, VoiceProcessingError):
-                await await_owned_worker(self.registry.remove_voice(user_id, voice_id))
+            with contextlib.suppress(*cleanup_errors):
+                await self.registry.remove_voice(user_id, voice_id)
         if persisted_voice:
-            with contextlib.suppress(*_VOICE_NONCRITICAL_EXCEPTIONS, VoiceProcessingError):
-                await await_owned_worker(self._delete_persisted_voice(user_id, voice_id))
+            with contextlib.suppress(*cleanup_errors):
+                await self._delete_persisted_voice(user_id, voice_id)
         if registered_storage and processed_path is not None:
-            with contextlib.suppress(*_VOICE_NONCRITICAL_EXCEPTIONS, VoiceProcessingError):
-                await await_owned_worker(
-                    self._unregister_voice_clone_generated_files(
-                        user_id=user_id,
-                        storage_path=str(processed_path.relative_to(voices_path)),
-                    )
+            with contextlib.suppress(*cleanup_errors):
+                await self._unregister_voice_clone_generated_files(
+                    user_id=user_id,
+                    storage_path=str(processed_path.relative_to(voices_path)),
                 )
         if metadata_saved:
-            with contextlib.suppress(*_VOICE_NONCRITICAL_EXCEPTIONS, VoiceProcessingError):
+            with contextlib.suppress(*cleanup_errors):
                 metadata_path = self.get_user_voice_metadata_path(user_id, voice_id)
-                await await_owned_worker(asyncio.to_thread(delete_metadata, metadata_path))
+                await asyncio.to_thread(delete_metadata, metadata_path)
         with contextlib.suppress(OSError):
             upload_path.unlink(missing_ok=True)
         if processed_path is not None:
@@ -1249,8 +1254,8 @@ class VoiceManager:
                 if request.reference_text:
                     metadata = VoiceReferenceMetadata(voice_id=voice_id, reference_text=request.reference_text.strip() or None)
                     metadata.bind_audio(processed_path)
-                    await self.save_reference_metadata(user_id, metadata)
                     metadata_saved = True
+                    await self.save_reference_metadata(user_id, metadata)
 
                 # Register voice clone with storage tracking (quota + generated files)
                 try:
@@ -1260,6 +1265,7 @@ class VoiceManager:
                     tags = [f"voice:{request.name}"]
                     if request.provider:
                         tags.append(f"provider:{request.provider}")
+                    registered_storage = True
                     await storage_service.register_generated_file(
                         user_id=user_id,
                         filename=processed_path.name,
@@ -1273,10 +1279,11 @@ class VoiceManager:
                         tags=tags,
                         check_quota=True,
                     )
-                    registered_storage = True
                 except QuotaExceededError as exc:
+                    registered_storage = False
                     raise VoiceQuotaExceededError(str(exc)) from exc
                 except StorageError as exc:
+                    registered_storage = False
                     raise VoiceProcessingError(f"Failed to register voice with storage: {exc}") from exc
 
                 # Create voice info
@@ -1295,10 +1302,10 @@ class VoiceManager:
                 )
 
                 # Register voice
-                await self.registry.register_voice(user_id, voice_info)
                 registered_registry = True
-                await self._upsert_persisted_voice(user_id, voice_info)
+                await self.registry.register_voice(user_id, voice_info)
                 persisted_voice = True
+                await self._upsert_persisted_voice(user_id, voice_info)
 
                 if metadata and (request.provider or "").strip().lower() == "neutts":
                     try:
@@ -1334,16 +1341,18 @@ class VoiceManager:
                 raise VoiceProcessingError(f"Failed to process voice upload: {str(e)}") from e
         finally:
             if not succeeded:
-                await self._cleanup_failed_voice_upload(
-                    user_id=user_id,
-                    voice_id=voice_id,
-                    voices_path=voices_path,
-                    upload_path=upload_path,
-                    processed_path=processed_path,
-                    metadata_saved=metadata_saved,
-                    registered_storage=registered_storage,
-                    registered_registry=registered_registry,
-                    persisted_voice=persisted_voice,
+                await await_owned_worker(
+                    self._cleanup_failed_voice_upload(
+                        user_id=user_id,
+                        voice_id=voice_id,
+                        voices_path=voices_path,
+                        upload_path=upload_path,
+                        processed_path=processed_path,
+                        metadata_saved=metadata_saved,
+                        registered_storage=registered_storage,
+                        registered_registry=registered_registry,
+                        persisted_voice=persisted_voice,
+                    )
                 )
 
     async def encode_voice_reference(
