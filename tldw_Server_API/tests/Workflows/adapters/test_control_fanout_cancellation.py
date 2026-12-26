@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import functools
+import sqlite3
 import sys
 from unittest.mock import MagicMock, call, patch
 
@@ -201,6 +202,61 @@ async def test_a_cancelled_media_ingest_terminates_its_download(tmp_path, monkey
             await step
 
     assert terminate.call_args_list == [call(download)]
+
+
+async def _ingest_until_terminated(tmp_path, monkeypatch, *, timeout_seconds, is_cancelled):
+    """Run media_ingest on a download that never exits; return its result and, per terminate, whether it ran on the loop."""
+    monkeypatch.setenv("WORKFLOWS_TMP", str(tmp_path))
+    download = SubprocessTask(
+        cmd=["yt-dlp"], workdir=tmp_path, stdout_path=tmp_path / "stdout.log", stderr_path=tmp_path / "stderr.log",
+        pid=4242, pgid=4242,
+    )
+    on_loop: list[bool] = []
+
+    def terminate(_task, grace_ms=5000):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            on_loop.append(False)  # a worker thread: its grace's sleep does not stall the event loop
+        else:
+            on_loop.append(True)
+        return True, False
+
+    config = {"sources": [{"uri": "https://media.example.com/clip"}], "timeout_seconds": timeout_seconds}
+    context = {"tenant_id": "default", "is_cancelled": is_cancelled}
+    with patch.object(ingest, "is_test_mode", return_value=False), patch.object(
+        ingest, "is_url_allowed_for_tenant", return_value=True
+    ), patch.object(ingest, "start_process", return_value=download), patch.object(ingest, "terminate_process", terminate):
+        try:
+            result = await ingest.run_media_ingest_adapter(config, context)
+        except sqlite3.OperationalError as exc:
+            result = exc
+    return result, on_loop
+
+
+async def test_a_cancelled_download_is_terminated_off_the_event_loop(tmp_path, monkeypatch) -> None:
+    """The run's cancel seen by the poll: terminate_process sleeps a 5 s grace, on dev on the event loop (TASK-13920)."""
+    result, on_loop = await _ingest_until_terminated(tmp_path, monkeypatch, timeout_seconds=60, is_cancelled=lambda: True)
+
+    assert (result, on_loop) == ({"__status__": "cancelled"}, [False])
+
+
+async def test_a_download_past_its_timeout_is_terminated_off_the_event_loop(tmp_path, monkeypatch) -> None:
+    """timeout_seconds 0.5 is int()-ed to 0, so the poll ends at once with the download still running (TASK-13920)."""
+    result, on_loop = await _ingest_until_terminated(tmp_path, monkeypatch, timeout_seconds=0.5, is_cancelled=lambda: False)
+
+    assert ([entry["status"] for entry in result["metadata"]], on_loop) == (["timeout"], [False])
+
+
+async def test_a_cancel_check_that_raises_terminates_the_download(tmp_path, monkeypatch) -> None:
+    """The engine's check reads the database: on dev its error left yt-dlp running (TASK-13920, review of #3308)."""
+
+    def locked() -> bool:
+        raise sqlite3.OperationalError("database is locked")
+
+    result, on_loop = await _ingest_until_terminated(tmp_path, monkeypatch, timeout_seconds=60, is_cancelled=locked)
+
+    assert (type(result), on_loop) == (sqlite3.OperationalError, [False])
 
 
 async def test_a_map_item_that_raises_runs_once_and_fails_the_step() -> None:

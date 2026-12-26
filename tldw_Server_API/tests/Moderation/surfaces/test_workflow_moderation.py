@@ -5,10 +5,11 @@ from __future__ import annotations
 import sqlite3
 
 import pytest
+from fastapi import HTTPException
 
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.LLM_Calls import gateway
-from tldw_Server_API.app.core.Workflows.failures import is_retriable_reason
+from tldw_Server_API.app.core.Workflows.failures import is_retriable_reason, normalize_reason_code
 from tldw_Server_API.tests.Moderation.conftest import PROVIDER, reply
 
 pytestmark = pytest.mark.integration
@@ -123,7 +124,8 @@ async def test_refusal_is_not_swallowed_by_a_broad_except(moderation_hooks, stub
 
 
 def test_a_refusal_is_not_retried_by_the_engine():
-    assert is_retriable_reason("400") is False  # str(LLMPolicyRefusal) starts "400:"
+    assert is_retriable_reason(normalize_reason_code(LLMPolicyRefusal("x"))) is False
+    assert is_retriable_reason(normalize_reason_code(HTTPException(400, "x"))) is True  # str() of both starts "400:"
 
 
 async def test_translate_reaches_gateway(spy):

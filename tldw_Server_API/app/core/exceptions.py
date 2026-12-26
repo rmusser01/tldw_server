@@ -1059,6 +1059,19 @@ class ChatConfigurationError(ChatAPIError):
         super().__init__(message, status_code=500, provider=provider)
 
 
+# ponytail: provider adapters raise "<Provider> API Key required." without error_code; the workflow path keeps
+# that text. Drop this regex once they pass error_code="missing_provider_credentials".
+_API_KEY_TEXT = re.compile(r"\bapi[ _-]?key\b", re.I)
+
+
+def is_missing_credentials_error(exc: object) -> bool:
+    """True for a provider configuration error that means no API key is configured."""
+    return isinstance(exc, ChatConfigurationError) and (
+        exc.error_code == "missing_provider_credentials"
+        or (exc.error_code == "provider_configuration_invalid" and bool(_API_KEY_TEXT.search(str(exc))))
+    )
+
+
 class ChatBadRequestError(ChatAPIError):
     """Raised when a chat provider rejects request parameters."""
 

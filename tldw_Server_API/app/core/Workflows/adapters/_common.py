@@ -18,7 +18,13 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import resolve_user_id_value
-from tldw_Server_API.app.core.exceptions import AdapterError
+from tldw_Server_API.app.core.exceptions import (
+    AdapterError,
+    ChatAuthenticationError,
+    ChatConfigurationError,
+    LLMPolicyRefusal,
+    LLMQuotaExceededError,
+)
 from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
 from tldw_Server_API.app.core.testing import (
     env_flag_enabled,
@@ -40,6 +46,49 @@ _WORKFLOW_COMMON_NONCRITICAL_EXCEPTIONS = (
     ValueError,
     UnicodeDecodeError,
 )
+
+
+# A step that hits one of these must fail, not return fallback output: the user's quota or a
+# moderation refusal, or a provider the step can't use as configured, such as a missing or
+# rejected key (the engine reports that as provider_credential_error). A transient provider
+# failure (ChatProviderError) is not here, so it keeps each adapter's fallback (TASK-16535.29).
+STEP_FAILING_LLM_ERRORS: tuple[type[BaseException], ...] = (
+    LLMQuotaExceededError,
+    LLMPolicyRefusal,
+    ChatAuthenticationError,
+    ChatConfigurationError,
+)
+
+# Summarization codes that need a configuration change, as the chat API's ChatConfigurationError does.
+_SUMMARY_CONFIGURATION_CODES = frozenset({"configuration", "missing_model", "adapter_unavailable", "invalid_provider"})
+
+
+def llm_error_for_summary_failure(exc: BaseException) -> BaseException | None:
+    """The chat error the engine maps for a summarization library failure, or None for a transient one.
+
+    Reads ``SummaryProviderError.code`` and ``.provider`` by name, so this module does not load the library.
+    """
+    code = getattr(exc, "code", None)
+    provider = getattr(exc, "provider", None)
+    if code == "authentication":
+        # A missing OpenAI key arrives as "authentication" too (its model listing runs first), so this
+        # must not say the key was rejected.
+        return ChatAuthenticationError(
+            provider=provider, message="The provider did not accept the API key, or none is configured."
+        )
+    if code == "missing_credentials":
+        return ChatConfigurationError(
+            provider=provider,
+            message="An API key is required for this provider.",
+            error_code="missing_provider_credentials",
+        )
+    if code in _SUMMARY_CONFIGURATION_CODES:
+        return ChatConfigurationError(
+            provider=provider,
+            message="The provider is not configured for this step.",
+            error_code="provider_configuration_invalid",
+        )
+    return None
 
 
 def extract_openai_content(response: Any) -> str | None:

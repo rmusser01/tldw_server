@@ -24,7 +24,12 @@ from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.app.core.Usage.llm_roots import llm_call_root
 from tldw_Server_API.app.core.Workflows.adapters import get_adapter
 from tldw_Server_API.app.core.Workflows.capabilities import get_step_capability
-from tldw_Server_API.app.core.Workflows.failures import FailureEnvelope, build_failure_envelope, is_retriable_reason
+from tldw_Server_API.app.core.Workflows.failures import (
+    FailureEnvelope,
+    build_failure_envelope,
+    is_retriable_reason,
+    normalize_reason_code,
+)
 from tldw_Server_API.app.core.Workflows.scheduled_credentials import scheduled_run_secrets
 
 _WF_NONCRITICAL_EXCEPTIONS: tuple[type[Exception], ...] = (
@@ -98,14 +103,7 @@ def _reason_code_from_error(error: BaseException | str | None) -> str:
         return ""
     if isinstance(error, ModerationExecutionError):
         return "moderation_unavailable"
-    text = str(error).strip().lower()
-    if not text:
-        return ""
-    for sep in (":", ";", "|", "\n", "\t", " "):
-        if sep in text:
-            text = text.split(sep, 1)[0].strip()
-            break
-    return text
+    return normalize_reason_code(error)
 
 
 def _is_retriable_error(reason_code: str | None) -> bool:
@@ -619,7 +617,7 @@ class WorkflowEngine:
                 and run.status in {"queued", "running", "paused", "waiting_human", "waiting_approval"}
                 and await blocked_owners.owner_blocked_async(run.user_id)
             ):
-                if self.cancel(run_id, reason=blocked_owners.OWNER_BLOCKED_REASON) == "applied":
+                if await asyncio.to_thread(self.cancel, run_id, reason=blocked_owners.OWNER_BLOCKED_REASON) == "applied":
                     logger.info("WorkflowEngine: run {} cancelled, owner {} is blocked", run_id, run.user_id)
                 return
             if run and run.status == "cancelled":
@@ -1948,31 +1946,26 @@ class WorkflowEngine:
         step_cfg: dict[str, Any],
         context: dict[str, Any],
     ) -> str | None:
-        """Resolve assigned_to_user_id for human steps, applying templates if needed."""
+        """Resolve the approver of a human step; an unresolved one is the run's user."""
         if step_type not in {"wait_for_human", "wait_for_approval"}:
             return None
         raw = step_cfg.get("assigned_to_user_id")
-        if raw is None:
-            return None
-        if isinstance(raw, bool):
-            return None
-        if isinstance(raw, (int, float)):
-            try:
-                return str(int(raw))
-            except _WF_NONCRITICAL_EXCEPTIONS:
-                return str(raw)
-        if isinstance(raw, str):
+        resolved: str | None = None
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            resolved = str(int(raw))
+        elif isinstance(raw, str):
             try:
                 from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
-                rendered = apply_template_to_string(raw, context) or raw
+                resolved = str(apply_template_to_string(raw, context) or "").strip() or None
+                # a null input renders as "None"; user ids are numeric, so it is unresolved
+                if resolved and resolved.lower() in {"none", "null"}:
+                    resolved = None
             except _WF_NONCRITICAL_EXCEPTIONS:
-                rendered = raw
-            rendered = str(rendered).strip()
-            return rendered or None
-        try:
-            return str(raw)
-        except _WF_NONCRITICAL_EXCEPTIONS:
-            return None
+                resolved = None
+        if resolved:
+            return resolved
+        starter = context.get("user_id")
+        return str(starter) if starter else None
 
     def _schedule_human_timeout(
         self,
@@ -2157,25 +2150,44 @@ class WorkflowEngine:
             grace_ms = 5000
             requeue_targets: dict[str, dict[str, Any]] = {}
 
+            async def _terminate(row: dict[str, Any]) -> bool:
+                """Terminate a stale step's recorded subprocess off the event loop; True if it was force-killed."""
+                if not (row.get("pid") or row.get("pgid")):
+                    return False
+                task = SimpleNamespace()
+                task.pid = row.get("pid")
+                task.pgid = row.get("pgid")
+                task.workdir = Path(row.get("workdir") or ".")
+                task.stdout_path = Path(row.get("stdout_path") or "stdout.log")
+                task.stderr_path = Path(row.get("stderr_path") or "stderr.log")
+                try:
+                    from tldw_Server_API.app.core.Workflows.subprocess_utils import terminate_process
+                    _, forced = await asyncio.to_thread(terminate_process, task, grace_ms=grace_ms)  # type: ignore[arg-type]  # a SimpleNamespace stands in for SubprocessTask
+                except _WF_NONCRITICAL_EXCEPTIONS:
+                    return False
+                return bool(forced)
+
+            # Claim every stale row before the first await: a pass of another run on this loop no longer finds it
             for s in stale:
+                try:
+                    if s.get("step_run_id"):
+                        self.db.complete_step_run(step_run_id=str(s["step_run_id"]), status="failed", error="orphan_reaped")
+                except _WF_NONCRITICAL_EXCEPTIONS:
+                    pass
+            # terminate_process sleeps its grace: run them side by side, off the event loop (TASK-13920).
+            # ponytail: one default-executor thread per orphan for its grace; a bounded pool if orphans pile up
+            interrupted: asyncio.CancelledError | None = None
+            try:
+                forced_kills = await asyncio.gather(*(_terminate(s) for s in stale))
+            except asyncio.CancelledError as cancel:
+                # The claims hide these rows from every later pass: requeue their runs before stopping
+                # (the worker threads still finish the kills, so whether one was forced is unknown)
+                interrupted, forced_kills = cancel, [False] * len(stale)
+
+            for s, forced in zip(stale, forced_kills):
                 sid = s.get("step_run_id")
                 rid = s.get("run_id")
                 step_id = s.get("step_id")
-
-                # Subprocess cleanup if recorded
-                forced = False
-                if s.get("pid") or s.get("pgid"):
-                    task = SimpleNamespace()
-                    task.pid = s.get("pid")
-                    task.pgid = s.get("pgid")
-                    task.workdir = Path(s.get("workdir") or ".")
-                    task.stdout_path = Path(s.get("stdout_path") or "stdout.log")
-                    task.stderr_path = Path(s.get("stderr_path") or "stderr.log")
-                    try:
-                        from tldw_Server_API.app.core.Workflows.subprocess_utils import terminate_process
-                        _, forced = terminate_process(task, grace_ms=grace_ms)  # type: ignore[arg-type]
-                    except _WF_NONCRITICAL_EXCEPTIONS:
-                        forced = False
 
                 elapsed_ms = None
                 started_at = _parse_ts(s.get("started_at"))
@@ -2195,12 +2207,6 @@ class WorkflowEngine:
                     if elapsed_ms is not None:
                         payload["elapsed_ms"] = elapsed_ms
                     self._append_event(str(rid), "step_cancelled", payload, step_run_id=str(sid) if sid else None)
-
-                try:
-                    if sid:
-                        self.db.complete_step_run(step_run_id=str(sid), status="failed", error="orphan_reaped")
-                except _WF_NONCRITICAL_EXCEPTIONS:
-                    pass
 
                 if rid:
                     # Pick the most recently active stale step per run for requeue
@@ -2269,6 +2275,8 @@ class WorkflowEngine:
                     self._append_event(rid, "run_requeued", {"step_id": step_id, "step_run_id": target.get("step_run_id")})
                 with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
                     asyncio.create_task(self.continue_run(rid, after_step_id=str(after_step_id), last_outputs=last_outputs, next_step_id=str(step_id)))
+            if interrupted is not None:
+                raise interrupted
         except _WF_NONCRITICAL_EXCEPTIONS as e:
             logger.warning(f"Orphan reaper failed: {e}")
 

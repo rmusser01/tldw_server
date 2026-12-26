@@ -921,21 +921,19 @@ def _validate_definition_payload(defn: dict[str, Any]) -> None:
             "type": "object",
             "properties": {
                 "instructions": {"type": "string"},
-                "assigned_to_user_id": {"type": ["string", "integer"]},
+                "assigned_to_user_id": {"type": ["string", "integer", "null"]},
                 "form_schema": {"type": "object"},
                 "timeout_seconds": {"type": "integer", "minimum": 1},
             },
-            "required": ["assigned_to_user_id"],
             "additionalProperties": True,
         },
         "wait_for_approval": {
             "type": "object",
             "properties": {
                 "instructions": {"type": "string"},
-                "assigned_to_user_id": {"type": ["string", "integer"]},
+                "assigned_to_user_id": {"type": ["string", "integer", "null"]},
                 "timeout_seconds": {"type": "integer", "minimum": 1},
             },
-            "required": ["assigned_to_user_id"],
             "additionalProperties": True,
         },
     }
@@ -953,12 +951,6 @@ def _validate_definition_payload(defn: dict[str, Any]) -> None:
             raise HTTPException(status_code=422, detail="Invalid step config JSON") from None
         if cfg_bytes > MAX_STEP_CONFIG_BYTES:
             raise HTTPException(status_code=413, detail=f"Step '{sid}' config too large")
-        if t in {"wait_for_human", "wait_for_approval"}:
-            assigned = cfg.get("assigned_to_user_id")
-            if assigned is None:
-                raise HTTPException(status_code=422, detail=f"Step '{sid}' requires assigned_to_user_id")
-            if isinstance(assigned, str) and not assigned.strip():
-                raise HTTPException(status_code=422, detail=f"Step '{sid}' requires assigned_to_user_id")
         if t == "llm":
             has_prompt = bool(cfg.get("prompt") or cfg.get("input") or cfg.get("template"))
             has_messages = bool(cfg.get("messages") or cfg.get("messages_payload"))
@@ -1318,6 +1310,9 @@ async def _admit_workflow_submission(
                     outputs=json.loads(run.outputs_json) if run.outputs_json else None,
                     error=run.error,
                     definition_version=run.definition_version,
+                    created_at=run.created_at,
+                    started_at=run.started_at,
+                    ended_at=run.ended_at,
                 )
         run_id = reservation.run_id if reservation else str(uuid4())
         published: bool | None = False
@@ -1577,7 +1572,8 @@ async def list_definitions(
     defs = db.list_definitions(tenant_id=tenant_id, owner_id=str(current_user.id))
     return [
         WorkflowDefinitionResponse(
-            id=d.id, name=d.name, version=d.version, description=d.description, tags=json.loads(d.tags or "[]"), is_active=bool(d.is_active)
+            id=d.id, name=d.name, version=d.version, description=d.description, tags=json.loads(d.tags or "[]"), is_active=bool(d.is_active),
+            created_at=d.created_at, updated_at=d.updated_at,
         )
         for d in defs
     ]
@@ -1886,17 +1882,21 @@ async def run_saved(
                         run = db.get_run(run_id)
                         if reservation:
                             db.release_submission(reservation, finished=True)
-                        return WorkflowRunResponse(
-                            run_id=run.run_id,
-                            workflow_id=run.workflow_id,
-                            user_id=str(run.user_id) if getattr(run, 'user_id', None) is not None else None,
-                            status=run.status,
-                            status_reason=run.status_reason,
-                            inputs=json.loads(run.inputs_json or "{}"),
-                            outputs=json.loads(run.outputs_json or "null") if run.outputs_json else None,
-                            error=run.error,
-                            definition_version=run.definition_version,
-                        )
+                        if run is not None:  # None falls through to the engine path, as the AttributeError did
+                            return WorkflowRunResponse(
+                                run_id=run.run_id,
+                                workflow_id=run.workflow_id,
+                                user_id=str(run.user_id) if getattr(run, 'user_id', None) is not None else None,
+                                status=run.status,
+                                status_reason=run.status_reason,
+                                inputs=json.loads(run.inputs_json or "{}"),
+                                outputs=json.loads(run.outputs_json or "null") if run.outputs_json else None,
+                                error=run.error,
+                                definition_version=run.definition_version,
+                                created_at=run.created_at,
+                                started_at=run.started_at,
+                                ended_at=run.ended_at,
+                            )
     except _WORKFLOWS_NONCRITICAL_EXCEPTIONS as e:
         logger.debug(f"Workflows endpoint: inline fallback check failed: {e}")
     engine = _Workflows.WorkflowEngine(db)
@@ -2024,6 +2024,9 @@ async def run_saved(
         outputs=json.loads(outputs_json or "null") if outputs_json else None,
         error=getattr(run, "error", None),
         definition_version=getattr(run, "definition_version", None) or d.version,
+        created_at=getattr(run, "created_at", None),
+        started_at=getattr(run, "started_at", None),
+        ended_at=getattr(run, "ended_at", None),
         validation_mode=getattr(run, 'validation_mode', None),
     )
 
@@ -2380,6 +2383,9 @@ async def run_adhoc(
         outputs=json.loads(run.outputs_json or "null") if run.outputs_json else None,
         error=run.error,
         definition_version=run.definition_version,
+        created_at=run.created_at,
+        started_at=run.started_at,
+        ended_at=run.ended_at,
         validation_mode=getattr(run, 'validation_mode', None),
     )
 
@@ -2460,6 +2466,9 @@ async def get_run(
         outputs=json.loads(run.outputs_json or "null") if run.outputs_json else None,
         error=run.error,
         definition_version=run.definition_version,
+        created_at=run.created_at,
+        started_at=run.started_at,
+        ended_at=run.ended_at,
         validation_mode=getattr(run, 'validation_mode', None),
     )
 
@@ -3431,7 +3440,7 @@ async def control_run(
     elif action == "resume":
         result = engine.resume(run_id)
     elif action == "cancel":
-        result = engine.cancel(run_id)
+        result = await asyncio.to_thread(engine.cancel, run_id)  # its subprocess terminations sleep a grace (TASK-13920)
     elif action == "retry":
         result = engine.retry(run_id)
     else:
@@ -3852,9 +3861,11 @@ async def list_step_types():
             "type": "object",
             "properties": {
                 "instructions": {"type": "string"},
-                "assigned_to_user_id": {"type": ["string","integer"]}
+                "assigned_to_user_id": {
+                    "type": ["string", "integer", "null"],
+                    "description": "Who can approve. Leave empty to assign the person who starts the run.",
+                }
             },
-            "required": ["assigned_to_user_id"],
             "additionalProperties": True,
             "example": {"instructions": "Review the summary and approve.", "assigned_to_user_id": 1},
             "min_engine_version": "0.1.3"
@@ -3863,9 +3874,11 @@ async def list_step_types():
             "type": "object",
             "properties": {
                 "instructions": {"type": "string"},
-                "assigned_to_user_id": {"type": ["string","integer"]}
+                "assigned_to_user_id": {
+                    "type": ["string", "integer", "null"],
+                    "description": "Who can approve. Leave empty to assign the person who starts the run.",
+                }
             },
-            "required": ["assigned_to_user_id"],
             "additionalProperties": True,
             "example": {"instructions": "Await approval.", "assigned_to_user_id": 1},
             "min_engine_version": "0.1.3"

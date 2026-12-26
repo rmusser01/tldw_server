@@ -31,6 +31,8 @@ def owner_storage(monkeypatch, tmp_path):
 def service(monkeypatch, owner_storage):
     instance = AsyncMock(spec=unified.UnifiedEvaluationService)
     monkeypatch.setattr(unified, "UnifiedEvaluationService", MagicMock(return_value=instance))
+    # The step looks up the server key for G-Eval by the step's provider.
+    monkeypatch.setattr(adapter, "resolve_provider_api_key_from_config", lambda provider: f"key-for-{provider}")
     return instance
 
 
@@ -134,9 +136,13 @@ def test_catalog_exposes_supported_actions_only():
         (
             {"eval_type": "geval", "input_text": "source", "criteria": ["a"]},
             "evaluate_geval",
-            {"source_text": "source", "summary": "answer", "metrics": ["a"]},
+            {"source_text": "source", "summary": "answer", "metrics": ["a"], "api_key": "key-for-example"},
         ),
-        ({"input_text": "default"}, "evaluate_geval", {"source_text": "default", "summary": "answer", "metrics": None}),
+        (
+            {"input_text": "default"},
+            "evaluate_geval",
+            {"source_text": "default", "summary": "answer", "metrics": None, "api_key": "key-for-example"},
+        ),
         (
             {"eval_type": "rag", "input_text": "q", "reference_text": "truth", "context": "document"},
             "evaluate_rag",
@@ -188,6 +194,7 @@ async def test_null_catalog_defaults_do_not_hide_stored_step_aliases(service):
             api_name="local",
             model=None,
             user_id="7",
+            api_key="key-for-local",
         )
 
 
@@ -197,3 +204,40 @@ async def test_blank_action_does_not_initiate_paid_evaluation(service):
     result = await adapter.run_evaluations_adapter({"action": "  ", "response": "text"}, {"user_id": "7"})
     assert result == {"error": "missing_action"}
     service.initialize.assert_not_awaited()
+
+
+@pytest.fixture
+def real_geval(monkeypatch, owner_storage):
+    """The real service and run_geval with a judge that scores 4, on the step's server key lookup."""
+    from tldw_Server_API.app.core.Evaluations import ms_g_eval
+
+    monkeypatch.setattr(DB_Manager, "get_content_backend_instance", lambda: None)
+    monkeypatch.setattr(ms_g_eval, "geval_summarization", lambda *args, **kwargs: 4)
+
+    def run(server_key):
+        monkeypatch.setattr(adapter, "resolve_provider_api_key_from_config", lambda _provider: server_key)
+        return adapter.run_evaluations_adapter(
+            {"action": "geval", "response": "Plants make sugar.", "context": "Plants turn light into sugar."},
+            {"user_id": "27"},
+        )
+
+    return run
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_geval_step_scores_with_the_server_key(real_geval):
+    """TASK-16535.30: the step passes G-Eval the server key; it scored nothing without one before."""
+    result = await real_geval("server-key")
+    assert "error" not in result
+    assert result["score"] > 0
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_geval_step_without_a_key_fails_with_the_credential_error(real_geval):
+    from tldw_Server_API.app.core.exceptions import ChatConfigurationError
+
+    with pytest.raises(ChatConfigurationError) as raised:
+        await real_geval(None)
+    assert raised.value.error_code == "missing_provider_credentials"

@@ -2698,19 +2698,24 @@ async def generate_flashcards(
         adapter_context: dict[str, Any] = {}
         if own_key is not None:
             adapter_context["provider_credentials"] = own_key
-        result = await _content.run_flashcard_generate_adapter(
-            {
-                "text": payload.text,
-                "num_cards": int(payload.num_cards or 10),
-                "card_type": payload.card_type or "basic",
-                "card_plan": _get_flashcard_generation_plan(payload) if payload.card_plan is not None else None,
-                "difficulty": payload.difficulty,
-                "focus_topics": payload.focus_topics,
-                "provider": provider,
-                "model": payload.model,
-            },
-            adapter_context,
-        )
+        try:
+            result = await _content.run_flashcard_generate_adapter(
+                {
+                    "text": payload.text,
+                    "num_cards": int(payload.num_cards or 10),
+                    "card_type": payload.card_type or "basic",
+                    "card_plan": _get_flashcard_generation_plan(payload) if payload.card_plan is not None else None,
+                    "difficulty": payload.difficulty,
+                    "focus_topics": payload.focus_topics,
+                    "provider": provider,
+                    "model": payload.model,
+                },
+                adapter_context,
+            )
+        except (ChatAuthenticationError, ChatConfigurationError):
+            # The workflow step adapter raises these so a step fails (TASK-16535.29); this
+            # endpoint keeps the 400 it has always answered for them.
+            raise HTTPException(status_code=400, detail="flashcard_generate_error") from None
 
         if isinstance(result, dict) and result.get("__status__") == "cancelled":
             raise HTTPException(status_code=499, detail="Generation cancelled")

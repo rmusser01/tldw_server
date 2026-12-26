@@ -22,9 +22,9 @@ except ImportError:
         raise ImportError("chat_service_unavailable")
 
 from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
-from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError
 from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Workflows.adapters._common import (
+    STEP_FAILING_LLM_ERRORS,
     extract_openai_content,
     resolve_artifacts_dir,
     resolve_workflow_file_path,
@@ -387,7 +387,7 @@ async def run_image_describe_adapter(config: dict[str, Any], context: dict[str, 
         description = extract_openai_content(response) or ""
         return {"description": description, "text": description}
 
-    except (LLMQuotaExceededError, LLMPolicyRefusal):
+    except STEP_FAILING_LLM_ERRORS:
         raise
     except Exception:
         logger.exception("Image describe error")

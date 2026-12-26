@@ -1,23 +1,33 @@
 from __future__ import annotations
 
+import re
 from dataclasses import asdict
 from dataclasses import dataclass
 
+from tldw_Server_API.app.core.exceptions import ChatAuthenticationError, LLMPolicyRefusal, is_missing_credentials_error
 from tldw_Server_API.app.core.Workflows.capabilities import StepCapability, get_step_capability
 
+_CODE_SEPARATORS = re.compile(r"[:;|\n\t]")
+_CODE_TOKEN = re.compile(r"^[a-z0-9][a-z0-9_.\-]*$")
+_SNAKE_CODE = re.compile(r"^[a-z0-9]+(?:_[a-z0-9]+)+$")
+
+PROVIDER_CREDENTIAL_REASON = "provider_credential_error"
+
 _NON_RETRIABLE_REASONS: set[str] = {
+    PROVIDER_CREDENTIAL_REASON,  # a missing or rejected key stays so until the user changes it
     "validation_error",
     "authz_error",
     "acp_governance_blocked",
     "session_access_denied",
     "invariant_violation",
-    "400",  # an LLM policy refusal (LLMPolicyRefusal): the same input is refused again
+    LLMPolicyRefusal.failure_code,  # the same input is refused again; any other 400 keeps its retries
     "402",  # an LLM quota refusal (LLMQuotaExceededError): the limit does not reset between attempts
 }
 
 _POLICY_REASONS: set[str] = {
     "acp_governance_blocked",
     "authz_error",
+    LLMPolicyRefusal.failure_code,
     "session_access_denied",
 }
 
@@ -44,16 +54,37 @@ class FailureEnvelope:
 
 
 def normalize_reason_code(error: BaseException | str | None) -> str:
+    """Return a machine code for an error, never its prose.
+
+    A code is the text before the earliest ``: ; | newline tab`` when that text
+    looks like a token (``download_failed: HTTP 500`` -> ``download_failed``), or
+    a leading ``snake_case`` word (``timeout_exceeded after 30s``). A
+    ``TimeoutError`` without a code maps to ``timeout``. Any other text is prose
+    and maps to ``runtime_error``.
+
+    ``runtime_error`` is not in ``_NON_RETRIABLE_REASONS``, so a prose-only
+    failure stays retryable, as unknown codes always were: prose gives no signal
+    that the cause is permanent, and the step's own retry config bounds attempts.
+    Codes normalize to themselves, so ``is_retriable_reason`` can re-normalize.
+    """
     if error is None:
         return ""
+    if isinstance(error, LLMPolicyRefusal):
+        return LLMPolicyRefusal.failure_code  # its text starts with "400", as every HTTPException(400)'s does
+    if isinstance(error, ChatAuthenticationError):
+        return PROVIDER_CREDENTIAL_REASON
+    if is_missing_credentials_error(error):
+        return PROVIDER_CREDENTIAL_REASON
     text = str(error).strip().lower()
-    if not text:
-        return ""
-    for sep in (":", ";", "|", "\n", "\t", " "):
-        if sep in text:
-            text = text.split(sep, 1)[0].strip()
-            break
-    return text
+    head = _CODE_SEPARATORS.split(text, maxsplit=1)[0].strip()
+    if _CODE_TOKEN.match(head):
+        return head
+    first_word = text.split(" ", 1)[0]
+    if _SNAKE_CODE.match(first_word):
+        return first_word
+    if isinstance(error, TimeoutError):
+        return "timeout"
+    return "runtime_error" if text else ""
 
 
 def is_retriable_reason(reason_code: str | None) -> bool:
@@ -120,6 +151,8 @@ def _classify_category(reason_code_core: str) -> str:
         return "timeout"
     if reason_code_core == "cancelled_by_user":
         return "cancellation"
+    if reason_code_core == PROVIDER_CREDENTIAL_REASON:
+        return "credential"
     return "runtime"
 
 
