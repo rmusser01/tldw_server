@@ -313,8 +313,8 @@ class ClaimsRebuildService:
                     duration_s=time.time() - start_time,
                     queue_size=self._queue.qsize(),
                 )
-            # A quota refusal fails this task only; uncaught, it would end the worker thread.
-            except (*_CLAIMS_REBUILD_NONCRITICAL_EXCEPTIONS, LLMQuotaExceededError, LLMPolicyRefusal) as e:
+            # Any error fails this task only; uncaught, it would end a worker thread that nothing restarts.
+            except Exception as e:
                 if isinstance(e, (LLMQuotaExceededError, LLMPolicyRefusal)):
                     # The owner's limit or a moderation refusal, not a fault: a warning, and no details in the shared health row.
                     error = "llm_quota_exceeded" if isinstance(e, LLMQuotaExceededError) else "llm_policy_refused"

@@ -1,10 +1,14 @@
+import threading
 import time
 from contextlib import contextmanager
 
+import psycopg
 import pytest
+from psycopg_pool import PoolTimeout
 
 from tldw_Server_API.app.core.Claims_Extraction import claims_rebuild_service
 from tldw_Server_API.app.core.Claims_Extraction.claims_rebuild_service import ClaimsRebuildService, ClaimsRebuildTask
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 
 pytestmark = pytest.mark.unit
@@ -44,6 +48,30 @@ def test_claims_rebuild_service_worker_handles_failure(monkeypatch):
         assert stats.get("failed", 0) >= 1
         # processed should remain 0 because _process_task failed
         assert stats.get("processed", 0) == 0
+    finally:
+        svc.stop()
+
+
+@pytest.mark.parametrize("error", [BackendDatabaseError, psycopg.OperationalError, PoolTimeout])
+def test_a_database_failure_does_not_end_the_rebuild_worker(monkeypatch, error):
+    """The service never replaces a dead worker, so one failure would stop every later rebuild."""
+    rebuilt = threading.Event()
+
+    def _fail_then_rebuild(*, db_path: str, media_id: int) -> dict[str, object]:  # noqa: ARG001
+        if media_id == 1:
+            raise error("connection lost")
+        rebuilt.set()
+        return {"outcome": "ok"}
+
+    monkeypatch.setattr(claims_rebuild_service, "rebuild_claims_for_media", _fail_then_rebuild)
+    svc = ClaimsRebuildService(worker_threads=1)
+    svc.submit(media_id=1, db_path=":memory:")
+    svc.submit(media_id=2, db_path=":memory:")
+    svc.start()
+    try:
+        assert rebuilt.wait(timeout=30)
+        assert svc.get_stats()["failed"] == 1
+        assert svc.get_health()["last_failure"]["media_id"] == 1
     finally:
         svc.stop()
 

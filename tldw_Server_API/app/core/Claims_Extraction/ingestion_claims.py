@@ -579,7 +579,8 @@ def store_claims(
     Store extracted claims into Claims table via MediaDatabase.upsert_claims.
     With replace, the media item's old claims are deleted in the same
     transaction as the save. A failed replacement raises and leaves them active.
-    A successful one sets counts["deleted"] to the number of old claims it removed.
+    When there are claims to save, counts["deleted"] receives the number of old
+    claims deleted; it means nothing if the call raises.
     Do not call this inside a transaction: it also sends review notifications.
     Resolve each row's extractor before review assignment. The dispatcher
     reports successful named providers as "llm" and fallbacks by actual mode.
@@ -588,9 +589,7 @@ def store_claims(
     """
     if not claims:
         if replace:
-            deleted = db.soft_delete_claims_for_media(int(media_id))
-            if counts is not None:
-                counts["deleted"] = int(deleted)
+            db.soft_delete_claims_for_media(int(media_id))
         return 0
     rows: list[dict[str, Any]] = []
     assignments: list[dict[str, Any]] = []
