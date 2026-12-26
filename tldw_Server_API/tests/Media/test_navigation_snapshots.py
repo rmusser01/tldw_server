@@ -15,6 +15,7 @@ import pytest
 
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.endpoints.media import navigation
+from tldw_Server_API.app.api.v1.utils import cache as response_cache
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend
@@ -122,7 +123,7 @@ async def test_ten_pdf_excerpts_share_one_parse_and_filtered_tree(database, read
     db, ident = database("pdf", media_type="pdf", content="0123456789" * 100)
     reader.update(db=db, owner=1)
     cache = _FakeRedis()
-    monkeypatch.setattr(navigation._cache, "get_cache_client", lambda: cache)
+    monkeypatch.setattr(response_cache, "get_cache_client", lambda: cache)
     import pymupdf
 
     with pymupdf.open() as doc:
@@ -159,7 +160,7 @@ async def test_replacing_transcript_without_touching_media_refreshes_snapshot(da
     db, ident = database("audio", media_type="audio")
     reader.update(db=db, owner=1)
     cache = _FakeRedis()
-    monkeypatch.setattr(navigation._cache, "get_cache_client", lambda: cache)
+    monkeypatch.setattr(response_cache, "get_cache_client", lambda: cache)
     insert_transcript(db, ident, 1)
     base = f"/api/v1/media/{ident}/navigation"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
@@ -188,7 +189,7 @@ def heading(title="Section", start=0, end=6):
 @pytest.mark.asyncio
 async def test_authorized_readers_reuse_their_own_entries_and_invalidation_index(database, reader, monkeypatch):
     cache = _FakeRedis()
-    monkeypatch.setattr(navigation._cache, "get_cache_client", lambda: cache)
+    monkeypatch.setattr(response_cache, "get_cache_client", lambda: cache)
     first = database("one", content="initial")
     second = database("two", content="initial")
     # A restored Media DB can retain every source identifier and version stamp.
@@ -254,7 +255,7 @@ async def test_new_content_version_and_rebuilt_structure_supersede_caches(databa
     db, ident = database("versions", content="old text")
     reader.update(db=db, owner=1)
     cache = _FakeRedis()
-    monkeypatch.setattr(navigation._cache, "get_cache_client", lambda: cache)
+    monkeypatch.setattr(response_cache, "get_cache_client", lambda: cache)
     db.write_document_structure_index(ident, [heading("First", end=3)])
     base = f"/api/v1/media/{ident}/navigation"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
@@ -317,7 +318,7 @@ async def test_generated_fallback_is_scoped_and_cache_disabled_routes_agree(data
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         for selected_cache in (cache, None):
             monkeypatch.setattr(
-                navigation._cache, "get_cache_client", lambda selected_cache=selected_cache: selected_cache
+                response_cache, "get_cache_client", lambda selected_cache=selected_cache: selected_cache
             )
             generated = (await client.get(base, params={"include_generated_fallback": "true"})).json()
             assert generated["available"]
@@ -345,7 +346,7 @@ async def test_invalid_cached_node_position_rebuilds_snapshot(database, reader, 
     db.write_document_structure_index(ident, [heading()])
     reader.update(db=db, owner=1)
     cache = _FakeRedis()
-    monkeypatch.setattr(navigation._cache, "get_cache_client", lambda: cache)
+    monkeypatch.setattr(response_cache, "get_cache_client", lambda: cache)
     base = f"/api/v1/media/{ident}/navigation"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         tree = (await client.get(base)).json()
