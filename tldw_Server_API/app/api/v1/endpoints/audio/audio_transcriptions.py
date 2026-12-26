@@ -225,9 +225,10 @@ async def _consume_daily_minutes(
     user_id: int,
     minutes: float,
     *,
-    operation_id: str | None = None,
-) -> tuple[bool, float | None]:
-    return await _audio_quota.consume_daily_minutes(user_id, minutes, operation_id=operation_id)
+    operation_id: str,
+) -> tuple[bool, _audio_quota.AudioMinutesReservation | None]:
+    """Reserve minutes until the endpoint has built a successful response."""
+    return await _audio_quota.reserve_daily_minutes(user_id, minutes, operation_id=operation_id)
 
 
 def _stt_provider_envelope(stt_registry: Any, provider_name: str) -> Optional[dict[str, Any]]:
@@ -470,6 +471,7 @@ async def create_transcription(
     """
     rid = ensure_request_id(request)
     transcription_op_id = f"audio-transcription:{uuid4().hex}"
+    minute_reservation: _audio_quota.AudioMinutesReservation | None = None
     request_started_at = time.perf_counter()
     metrics_provider = "other"
     metrics_model = str(model or "").strip()
@@ -490,7 +492,8 @@ async def create_transcription(
             reason=reason,
         )
 
-    def _emit_success_metrics(*, redaction_outcome: str) -> None:
+    def _success_response(response: Response) -> Response:
+        """Retain the pre-charge only when the response was constructed successfully."""
         _emit_request_metrics(status_label="ok")
         emit_stt_redaction_total(
             endpoint="audio.transcriptions",
@@ -502,6 +505,10 @@ async def create_transcription(
             model=metrics_model,
             value=max(0.0, time.perf_counter() - request_started_at),
         )
+
+        if minute_reservation is not None:
+            minute_reservation.settle()
+        return response
 
     # Validate file presence
     if not file:
@@ -848,12 +855,15 @@ async def create_transcription(
 
         minutes_est = duration_seconds / 60.0
         try:
-            # No operation_id: the ledger generates one. rid is the client's X-Request-ID,
-            # and a repeated op_id would dedupe away later transcriptions' minutes.
-            allow, remaining_after = await _consume_daily_minutes(current_user.id, minutes_est)
+            # Never use the client-controlled X-Request-ID as a charge identity.
+            allow, reservation = await _consume_daily_minutes(
+                current_user.id, minutes_est, operation_id=transcription_op_id
+            )
+            if allow:
+                minute_reservation = reservation
         except _AUDIO_QUOTA_DB_EXC as e:
             logger.exception(
-                'consume_daily_minutes failed; allowing by default: user_id={}, error={}; request_id={}',
+                "consume_daily_minutes failed; allowing by default: user_id={}, error={}; request_id={}",
                 current_user.id,
                 e,
                 rid,
@@ -1147,8 +1157,7 @@ async def create_transcription(
                 )
 
         if response_format == "text":
-            _emit_success_metrics(redaction_outcome=redaction_outcome)
-            return Response(content=transcribed_text, media_type="text/plain")
+            return _success_response(Response(content=transcribed_text, media_type="text/plain"))
 
         if response_format == "srt":
             _raise_on_transcription_error(transcribed_text)
@@ -1186,8 +1195,7 @@ async def create_transcription(
                     srt_content = f"1\n00:00:00,000 --> 00:00:10,000\n{transcribed_text}\n"
             else:
                 srt_content = f"1\n00:00:00,000 --> 00:00:10,000\n{transcribed_text}\n"
-            _emit_success_metrics(redaction_outcome=redaction_outcome)
-            return Response(content=srt_content, media_type="application/x-subrip")
+            return _success_response(Response(content=srt_content, media_type="application/x-subrip"))
 
         if response_format == "vtt":
             _raise_on_transcription_error(transcribed_text)
@@ -1219,8 +1227,7 @@ async def create_transcription(
                 vtt_content = "\n".join(lines_vtt).rstrip() + "\n"
             else:
                 vtt_content = f"WEBVTT\n\n00:00:00.000 --> 00:00:10.000\n{transcribed_text}\n"
-            _emit_success_metrics(redaction_outcome=redaction_outcome)
-            return Response(content=vtt_content, media_type="text/vtt")
+            return _success_response(Response(content=vtt_content, media_type="text/vtt"))
 
         response_data: dict[str, Any] = {"text": transcribed_text}
 
@@ -1300,8 +1307,7 @@ async def create_transcription(
             response_data["task"] = task_normalized
             response_data["duration"] = duration
 
-        _emit_success_metrics(redaction_outcome=redaction_outcome)
-        return JSONResponse(content=response_data)
+        return _success_response(JSONResponse(content=response_data))
 
     except ModerationExecutionError:
         raise HTTPException(
@@ -1310,11 +1316,7 @@ async def create_transcription(
         ) from None
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, dict) else {}
-        detail_status = str(
-            detail.get("status")
-            or detail.get("detail_status")
-            or ""
-        ).strip().lower()
+        detail_status = str(detail.get("status") or detail.get("detail_status") or "").strip().lower()
         if exc.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
             _emit_error_metrics(status_label="quota_exceeded", reason="quota")
         elif exc.status_code == status.HTTP_402_PAYMENT_REQUIRED:
@@ -1365,8 +1367,11 @@ async def create_transcription(
                     logger.debug("metrics increment failed (audio tempfile_remove_failed)")
         if job_heartbeat_task:
             job_heartbeat_task.cancel()
-        # Last, so every cleanup above has run whatever the release does (TASK-13435).
-        await transcription_slot.release()
+        try:
+            if minute_reservation is not None:
+                await minute_reservation.release()
+        finally:
+            await transcription_slot.release()
 
 
 @router.post(
