@@ -24,6 +24,7 @@ from urllib.parse import urlparse
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.security_utils import is_mangled_connection_string
 
 from .backends.base import BackendType, DatabaseBackend, DatabaseConfig, DatabaseError, QueryResult
 from .backends.factory import DatabaseBackendFactory
@@ -178,6 +179,8 @@ class WorkflowsSchedulerDB:
         # Allow dedicated scheduler database URL override
         custom_url = os.getenv("WORKFLOWS_SCHEDULER_DATABASE_URL")
         if custom_url:
+            if is_mangled_connection_string(custom_url):
+                raise ValueError("WORKFLOWS_SCHEDULER_DATABASE_URL is malformed: remove any quotes and use a full URL")
             parsed = urlparse(custom_url)
             scheme = (parsed.scheme or "").lower()
             if scheme in {"sqlite", ""}:

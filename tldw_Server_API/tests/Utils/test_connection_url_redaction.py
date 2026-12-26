@@ -10,8 +10,12 @@ from tldw_Server_API.app.core.AuthNZ.db_config import AuthDatabaseConfig
 from tldw_Server_API.app.core.AuthNZ.session_manager import SessionManager
 from tldw_Server_API.app.core.AuthNZ.settings import Settings
 from tldw_Server_API.app.core.AuthNZ.token_blacklist import TokenBlacklist
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
+from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
+from tldw_Server_API.app.core.DB_Management.UserDatabase_v2 import UserDatabase
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
-from tldw_Server_API.app.core.Infrastructure import redis_factory
+from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import WorkflowsSchedulerDB
+from tldw_Server_API.app.core.Infrastructure import distributed_lock, redis_factory
 from tldw_Server_API.app.core.Jobs import pg_migrations, pg_util
 from tldw_Server_API.app.core.Jobs.pg_migrations import ensure_jobs_tables_pg
 from tldw_Server_API.app.core.Resource_Governance import governor_factory, governor_redis
@@ -46,6 +50,18 @@ MISTYPED_URLS = [
     "postgresql:///app:FAKEone",
     "redis://cache.example:6379,password=FAKEone,ssl=True",
     "redis:FAKEone",
+    # The password has an "@", so its first half looks like the userinfo.
+    *(f"redis://cache.example:6379{c}password=FAKEone@FAKEtwo" for c in ",; &"),
+    "postgresql://db.example/app;password=FAKEone@FAKEtwo",
+    "postgresql://db.example/app%3FPassword%3DFAKEone@FAKEtwo",
+    "sqlite+pysqlcipher://:FAKEone@/users.db",
+]
+# What urlparse finds no scheme in, so it would be read as a SQLite path.
+MANGLED_URLS = [
+    '"postgresql://app:FAKEone@db.example/app"',
+    "'postgresql://db.example/app?password=FAKEone'",
+    "host=db.example password=FAKEone dbname=app",
+    "app_user:FAKEone@db.example/app",
 ]
 REDIS_URLS = [url.replace("postgresql://app:", "redis://:") for url in PG_URLS[:-3]] + [
     "redis://FAKEone@cache.example:6379/0",
@@ -96,6 +112,9 @@ def test_keyword_dsn_is_masked(mask, dsn):
     "url",
     [
         "sqlite:////data/me@home/R&D/scheduler.db",
+        "SQLite:////data/me@home/users.db",
+        "file:///data/me@home/users.db",
+        "file:/data/users.db",
         "sqlite://",
         "memory://",
         ":memory:",
@@ -106,6 +125,11 @@ def test_keyword_dsn_is_masked(mask, dsn):
 )
 def test_url_without_credentials_is_unchanged(url):
     assert redact_connection_url(url) == url
+
+
+@pytest.mark.parametrize("url", ["redis://default:12345678", "redis://:12345678"])
+def test_digits_too_long_for_a_port_are_masked(url):
+    assert redact_connection_url(url) == "redis://***"
 
 
 @pytest.mark.asyncio
@@ -207,6 +231,86 @@ def test_authnz_sqlite_config_still_logs_the_file_path(log):
     assert "path=/data/me@home/users.db" in "".join(log)
 
 
+@pytest.mark.parametrize("url", ["mysql://app:FAKEone@db.example/app", *MANGLED_URLS[:-1]])
+def test_authnz_database_setup_hides_password_in_every_line(url, tmp_path, monkeypatch, log):
+    monkeypatch.chdir(tmp_path)  # The URL becomes a file name here.
+    config = object.__new__(AuthDatabaseConfig)
+    config.settings = SimpleNamespace(DATABASE_URL=url)
+    UserDatabase(config=config._get_sqlite_config())
+    assert_hidden("".join(log), "UserDatabase initialized backend=sqlite")
+
+
+def test_user_database_still_logs_the_file_path(tmp_path, log):
+    path = tmp_path / "me@home" / "users.db"
+    path.parent.mkdir()
+    UserDatabase(config=DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(path)))
+    assert f"target={path.resolve()}" in "".join(log)
+
+
+@pytest.mark.parametrize("mode", ["single_user", "multi_user"])
+@pytest.mark.parametrize("url", MANGLED_URLS)
+def test_settings_refuse_a_mangled_database_url(url, mode):
+    with pytest.raises(ValueError) as error:
+        Settings(AUTH_MODE=mode, DATABASE_URL=url)
+    assert_traceback_hidden(error, "DATABASE_URL is malformed")
+
+
+def test_multi_user_settings_refuse_an_unsupported_database():
+    # It would become a directory name, which the startup check and the migrations print.
+    url = "mysql://app:FAKEone@db.example/app"
+    with pytest.raises(ValueError) as error:
+        Settings(AUTH_MODE="multi_user", DATABASE_URL=url)
+    assert_traceback_hidden(error, "DATABASE_URL must be a PostgreSQL or SQLite URL")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        ":memory:",
+        "users.db",
+        "/data/me@home/users.db",
+        "C:\\data\\me@home\\users.db",
+        "file:/data/me@home/users.db",
+        "SQLite:////data/me@home/users.db",
+        "sqlite+aiosqlite:///users.db",
+        "postgresql+asyncpg://app:FAKEone@db.example/app",
+        " postgres://app:FAKEone@db.example/app",
+    ],
+)
+@pytest.mark.parametrize("mode", ["single_user", "multi_user"])
+def test_settings_accept_valid_database_urls(url, mode):
+    assert Settings(AUTH_MODE=mode, DATABASE_URL=url).DATABASE_URL.strip() == url.strip()
+
+
+def test_single_user_settings_still_accept_another_database():
+    # Single-user mode ignores such a URL and uses its own SQLite file.
+    url = "mysql://app:FAKEone@db.example/app"
+    settings = Settings(AUTH_MODE="single_user", DATABASE_URL=url)
+    assert url == settings.DATABASE_URL
+
+
+@pytest.mark.parametrize("url", MANGLED_URLS)
+def test_workflows_scheduler_refuses_a_mangled_database_url(url, monkeypatch):
+    monkeypatch.setenv("WORKFLOWS_SCHEDULER_DATABASE_URL", url)
+    with pytest.raises(ValueError) as error:
+        WorkflowsSchedulerDB.resolve_config(1)
+    assert_traceback_hidden(error, "WORKFLOWS_SCHEDULER_DATABASE_URL is malformed")
+
+
+def test_embeddings_abtest_warning_hides_password(monkeypatch, log):
+    def fail(_url):
+        raise RuntimeError(f"Could not parse {URL}")
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Evaluations.embeddings_abtest_repository.get_embeddings_abtest_store", fail
+    )
+    monkeypatch.setenv("EVALS_ABTEST_PERSISTENCE", "sqlalchemy")
+    backend = SimpleNamespace(backend_type=BackendType.POSTGRESQL, config=SimpleNamespace(connection_string=URL))
+    monkeypatch.setattr(EvaluationsDatabase, "backend", backend)
+    object.__new__(EvaluationsDatabase)._init_abtest_store()
+    assert_hidden("".join(log), "Falling back to legacy embeddings A/B persistence (RuntimeError)")
+
+
 @pytest.mark.parametrize("url", REDIS_URLS)
 def test_sync_redis_factory_warning_hides_password(url, monkeypatch, log):
     real_from_url = redis_factory.redis.from_url
@@ -255,17 +359,24 @@ async def test_token_blacklist_warning_hides_redis_password(monkeypatch, log):
     assert_hidden("".join(log), "Redis unavailable for token blacklist")
 
 
+def test_migration_lock_error_hides_redis_password(monkeypatch):
+    url = "redis://:FAKEone/FAKEtwo@cache.example:6379/0"
+    with pytest.raises(distributed_lock.LockAcquisitionError) as error:
+        with distributed_lock.acquire_migration_lock(redis_url=url):
+            pass
+    assert_traceback_hidden(error, "Redis unavailable for migration lock (ValueError)")
+
+
 @pytest.mark.asyncio
-async def test_session_manager_error_hides_redis_password(monkeypatch):
+@pytest.mark.parametrize("url", ["redis://:FAKEone/FAKEtwo@cache.example:6379/0", "redis://:123?FAKEtwo=x@cache.example:6379/0"])
+async def test_session_manager_error_hides_redis_password(url, monkeypatch):
     async def nothing(_self):
         return None
 
     monkeypatch.setattr(SessionManager, "_ensure_db_pool", nothing)
     manager = object.__new__(SessionManager)
     manager._initialized = False
-    manager.settings = SimpleNamespace(
-        REDIS_URL="redis://:FAKEone/FAKEtwo@cache.example:6379/0", REDIS_MAX_CONNECTIONS=1
-    )
+    manager.settings = SimpleNamespace(REDIS_URL=url, REDIS_MAX_CONNECTIONS=1)
     with pytest.raises(ValueError) as error:
         await manager.initialize()
     assert_traceback_hidden(error, "Invalid REDIS_URL")

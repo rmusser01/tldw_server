@@ -35,21 +35,46 @@ def redact_connection_url(url: str | None) -> str:
     from the rest, everything after the scheme is masked.
     """
     text = str(url or "")
+    # A SQLite path has no userinfo, so an "@" there belongs to the path. "sqlite+pysqlcipher://:password@/" has one.
+    if re.match(r"(sqlite(\+\w+)?|file):(/(?!/[^/])|[^@?#]*([?#]|$))", text, re.IGNORECASE):
+        return re.sub(r"([?#]).*", r"\1***", text, flags=re.DOTALL)
     scheme, separator, rest = text.partition("://")
     if not separator or not re.fullmatch(r"[\w+.-]+", scheme):
         # Not a URL: a file path, a libpq "key=value" string or a mistyped URL.
         return "***" if re.search("[=@:]", text) and text != ":memory:" else text
-    # "sqlite:////path" has no userinfo, so an "@" there belongs to the path.
-    is_sqlite = scheme.startswith("sqlite")
-    userinfo, at, location = ("", "", rest) if is_sqlite else rest.rpartition("@")
+    userinfo, at, location = rest.rpartition("@")
     shown = re.split(r"[?#&;]", location, maxsplit=1)[0]
     hosts = shown.partition("/")[0]
     # Options after the wrong separator, or "user:password" where the path belongs.
-    misplaced = not is_sqlite and re.search(r"=|password|/.*:", shown, re.IGNORECASE)
+    misplaced = re.search(r"=|password|/.*:", shown, re.IGNORECASE)
     # Without an "@", "user:password" would sit where "host:port" belongs.
-    mistyped = not at and not all(re.fullmatch(r"(\[.*\]|[^:]*)(:\d*)?", host) for host in hosts.split(","))
-    if mistyped or misplaced or re.search(r"[?#]", userinfo):
+    mistyped = not at and not all(re.fullmatch(r"(\[.*\]|[^:]*)(:\d{0,5})?", host) for host in hosts.split(","))
+    if mistyped or misplaced or re.search(r"[?#]|password(=|%3D)", userinfo, re.IGNORECASE):
         return f"{scheme}://***"
     credentials = "***:***@" if ":" in userinfo else "***@"
-    masked = re.sub(r"([?#]).*" if is_sqlite else r"([?#&;]).*", r"\1***", location, flags=re.DOTALL)
+    masked = re.sub(r"([?#&;]).*", r"\1***", location, flags=re.DOTALL)
     return f"{scheme}://{credentials if at else ''}{masked}"
+
+
+def url_scheme(url: str) -> str:
+    """Return the lowercase scheme, or "" without one. Unlike urlparse, this never raises with the URL's text."""
+    match = re.match(r"\s*([a-z][a-z0-9+.-]*):", url, re.IGNORECASE)
+    return match[1].lower() if match else ""
+
+
+def is_mangled_connection_string(url: str) -> bool:
+    """Whether this holds credentials but no scheme, such as a URL still in quotes or a libpq "key=value" string.
+
+    Code that takes anything without a scheme for a SQLite path would put the password in a file name.
+    """
+    return not url_scheme(url) and bool(
+        re.search(r"://.*@|password\s*=|^[^/\\]+:.*@", url, re.IGNORECASE | re.DOTALL)
+    )
+
+
+def redact_sqlite_path(path: str) -> str:
+    """Return a SQLite path for the log, masked when it is really a connection string for another database."""
+    # "mysql://" becomes "mysql:/" once resolved as a path. A drive letter is a single character.
+    if re.search(r"[\w+]{2}:/|password\s*=", path, re.IGNORECASE):
+        return redact_connection_url(path)
+    return path

@@ -32,6 +32,7 @@ from tldw_Server_API.app.core.config_sections.auth import (
     single_user_api_key_env,
 )
 from tldw_Server_API.app.core.config_sections.precedence import resolve
+from tldw_Server_API.app.core.security_utils import is_mangled_connection_string, url_scheme
 
 _SETTINGS_IMPORT_EXCEPTIONS = (
     ImportError,
@@ -1297,6 +1298,18 @@ class Settings(BaseSettings):
     def validate_database_url(cls, v, info):
         """Validate database URL based on auth mode"""
         auth_mode = info.data.get("AUTH_MODE", "single_user")
+
+        # AuthNZ takes anything but PostgreSQL for a SQLite path. With a password in it, that would be logged and
+        # become a file name. Single-user mode ignores other databases' URLs, so only multi-user mode refuses them.
+        if is_mangled_connection_string(v):
+            raise ValueError(
+                "DATABASE_URL is malformed: remove any quotes around it and use the form "
+                "postgresql://user:password@host:5432/database"
+            )
+        scheme = url_scheme(v)
+        # A single letter is a Windows drive.
+        if auth_mode == "multi_user" and len(scheme) > 1 and not scheme.startswith(("postgres", "sqlite", "file")):
+            raise ValueError("DATABASE_URL must be a PostgreSQL or SQLite URL")
 
         if auth_mode == "multi_user" and v.startswith("sqlite"):
             # In production, disallow SQLite for multi-user mode
