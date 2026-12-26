@@ -115,15 +115,15 @@ def _normalize_run_status_filter(status: str | Iterable[str] | None) -> list[str
             raw_items.extend(str(entry).split(","))
     normalized: list[str] = []
     for item in raw_items:
-        token = item.strip().lower()
-        if not token:
+        run_status = item.strip().lower()
+        if not run_status:
             continue
-        if token == "completed":
+        if run_status == "completed":
             for alias in ("completed", "succeeded"):
                 if alias not in normalized:
                     normalized.append(alias)
-        elif token not in normalized:
-            normalized.append(token)
+        elif run_status not in normalized:
+            normalized.append(run_status)
     return normalized
 
 
@@ -2916,20 +2916,26 @@ class WatchlistsDatabase:
                 params.extend(ids)
         if health_status:
             normalized_health = str(health_status).strip().lower()
+            # Bind LIKE patterns: psycopg reads a literal % in parameterized SQL as a placeholder.
             error_predicate = (
                 "(COALESCE(consec_errors, 0) > 0 "
-                "OR LOWER(COALESCE(status, '')) LIKE 'error%' "
-                "OR LOWER(COALESCE(status, '')) LIKE 'partial:%' "
+                "OR LOWER(COALESCE(status, '')) LIKE ? "
+                "OR LOWER(COALESCE(status, '')) LIKE ? "
                 "OR LOWER(COALESCE(status, '')) IN ('deferred', 'forum_disabled'))"
             )
+            error_patterns = ["error%", "partial:%"]
             if normalized_health == "paused":
-                where.append("active = 0 AND LOWER(COALESCE(status, '')) LIKE 'paused%'")
+                where.append("active = 0 AND LOWER(COALESCE(status, '')) LIKE ?")
+                params.append("paused%")
             elif normalized_health == "inactive":
-                where.append("active = 0 AND LOWER(COALESCE(status, '')) NOT LIKE 'paused%'")
+                where.append("active = 0 AND LOWER(COALESCE(status, '')) NOT LIKE ?")
+                params.append("paused%")
             elif normalized_health == "error":
                 where.append(f"active = 1 AND {error_predicate}")
+                params.extend(error_patterns)
             elif normalized_health == "healthy":
                 where.append(f"active = 1 AND NOT {error_predicate}")
+                params.extend(error_patterns)
         return " AND ".join(where), params
 
     def list_collection_feeds(self, *, q: str | None, limit: int, offset: int) -> tuple[list[SourceRow], int]:
@@ -4352,9 +4358,10 @@ class WatchlistsDatabase:
             batch_where = [
                 run_where_sql,
                 "sr.stats_json IS NOT NULL",
-                "(LOWER(sr.stats_json) LIKE '%\"source_errors\"%' OR LOWER(sr.stats_json) LIKE '%error%' OR LOWER(sr.stats_json) LIKE '%partial:%')",
+                "(LOWER(sr.stats_json) LIKE ? OR LOWER(sr.stats_json) LIKE ? OR LOWER(sr.stats_json) LIKE ?)",
             ]
-            batch_params = list(run_params)
+            # Bound, not literal: psycopg reads a literal % in parameterized SQL as a placeholder.
+            batch_params = [*run_params, '%"source_errors"%', "%error%", "%partial:%"]
             if last_seen_id is not None:
                 batch_where.append("sr.id > ?")
                 batch_params.append(last_seen_id)
@@ -4531,11 +4538,11 @@ class WatchlistsDatabase:
                    s.last_scraped_at, s.updated_at
             FROM sources s
             WHERE {src_where_sql}
-              AND LOWER(COALESCE(s.status, '')) LIKE 'paused%'
+              AND LOWER(COALESCE(s.status, '')) LIKE ?
             ORDER BY COALESCE(s.updated_at, s.created_at) DESC, s.id DESC
             LIMIT 10
             """,  # nosec B608
-            tuple(src_params),
+            (*src_params, "paused%"),
         ).rows
         paused_sources = [
             {
