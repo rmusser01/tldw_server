@@ -18,9 +18,11 @@ from tldw_Server_API.app.core.Usage.llm_call_context import (
     run_with_llm_call_state,
 )
 
-_anyio: Any
+_anyio: Any = None
 try:
-    import anyio as _anyio
+    import anyio as _anyio_module
+
+    _anyio = _anyio_module
 except ImportError:  # pragma: no cover - optional runtime dependency
     _anyio = None
 
