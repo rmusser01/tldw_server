@@ -27,7 +27,8 @@ Notes
 - `format_for_completions=true` returns the OpenAI-style `messages` array ready for `/api/v1/chat/completions`.
 - When `include_character_context=true`, a system message is added with the character’s persona fields.
 - `include_message_ids=true` only applies when `format_for_completions=true` and adds `message_id` to base messages.
-- `expected_version` is required for edit/delete to enforce optimistic locking.
+- Edit and delete require `expected_version`. If another write changes the version before your write takes effect, the server returns `409 Conflict` and preserves the newer message.
+- A search with no matches returns `200 OK` with an empty `messages` list and `total` of zero. A storage failure returns `500 Internal Server Error`.
 
 ## Examples
 
