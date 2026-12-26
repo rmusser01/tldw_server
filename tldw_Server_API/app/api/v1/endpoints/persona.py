@@ -185,6 +185,7 @@ from tldw_Server_API.app.core.MCP_unified.protocol_types import AuthenticatedExe
 from tldw_Server_API.app.core.Notes_Graph.semantic_publication import run_quiescent_operation
 from tldw_Server_API.app.core.Persona import live_conversation as live_conversation
 from tldw_Server_API.app.core.Persona import live_stream_state as _live_state
+from tldw_Server_API.app.core.Persona import session_materialization as _materialization
 from tldw_Server_API.app.core.Persona.buddy import (
     build_persona_buddy_summary,
 )
@@ -363,16 +364,11 @@ _PERSONA_KNOWN_TOOLS = {
     "rag_search",
     "summarize",
 }
-_DEFAULT_PERSONA_NAME = "Research Assistant"
-_DEFAULT_PERSONA_DESCRIPTION = "Helps ingest, search, and summarize content"
+_DEFAULT_PERSONA_NAME = _materialization.DEFAULT_PERSONA_NAME
+_DEFAULT_PERSONA_DESCRIPTION = _materialization.DEFAULT_PERSONA_DESCRIPTION
 _DEFAULT_PERSONA_DEFAULT_TOOLS = ["ingest_url", "rag_search", "summarize"]
-_DEFAULT_PERSONA_POLICY_RULES: list[dict[str, Any]] = [
-    {"rule_kind": "mcp_tool", "rule_name": "media.search", "allowed": True, "require_confirmation": False},
-    {"rule_kind": "mcp_tool", "rule_name": "chats.search", "allowed": True, "require_confirmation": False},
-    {"rule_kind": "mcp_tool", "rule_name": "notes.search", "allowed": True, "require_confirmation": False},
-    {"rule_kind": "mcp_tool", "rule_name": "notes.create", "allowed": True, "require_confirmation": True},
-]
-_EXPLICIT_SCOPE_RULE_TYPES = {"conversation_id", "character_id", "media_id", "note_id"}
+_DEFAULT_PERSONA_POLICY_RULES = _materialization.DEFAULT_PERSONA_POLICY_RULES
+_EXPLICIT_SCOPE_RULE_TYPES = _materialization.EXPLICIT_SCOPE_RULE_TYPES
 _PERSONA_LIVE_PROCESSING_NOTICE_DELAY_S = 2.0
 _PERSONA_LIVE_STT_INITIALIZE_TIMEOUT_SECONDS = 30.0
 _PERSONA_VISUAL_TERMINAL_JOB_STATUSES = {"completed", "failed", "cancelled", "quarantined"}
@@ -1172,10 +1168,9 @@ def _build_dry_run_safety_gate(
 
 
 def _merge_persisted_persona_session_preferences(*payloads: Any) -> dict[str, Any]:
-    merged: dict[str, Any] = {}
-    for payload in payloads:
-        merged.update(_normalize_persisted_persona_session_preferences(payload))
-    return merged
+    return _materialization.merge_persisted_persona_session_preferences(
+        *payloads, normalize=_normalize_persisted_persona_session_preferences
+    )
 
 
 def _merge_private_persona_session_preferences(*payloads: Any) -> dict[str, Any]:
@@ -1204,16 +1199,8 @@ def _public_persona_session_preferences(*payloads: Any) -> dict[str, Any]:
 
 
 def _default_persisted_persona_session_preferences(profile: dict[str, Any] | None) -> dict[str, Any]:
-    return _merge_persisted_persona_session_preferences(
-        {
-            "use_memory_context": True,
-            "use_companion_context": True,
-            "use_persona_state_context": _coerce_bool(
-                (profile or {}).get("use_persona_state_context_default"),
-                default=True,
-            ),
-            "memory_top_k": _get_persona_memory_top_k(),
-        }
+    return _materialization.default_persisted_persona_session_preferences(
+        profile, get_memory_top_k=_get_persona_memory_top_k
     )
 
 
@@ -1359,23 +1346,11 @@ def _to_http_exception(exc: Exception, *, action: str) -> HTTPException:
 
 
 def _scope_audit_from_snapshot(scope_snapshot: Any) -> dict[str, object]:
-    if not isinstance(scope_snapshot, dict):
-        return {}
-    audit = scope_snapshot.get("audit")
-    if isinstance(audit, dict):
-        return {str(k): v for k, v in audit.items()}
-    return {}
+    return _materialization.scope_audit_from_snapshot(scope_snapshot)
 
 
 def _scope_snapshot_id_from_snapshot(scope_snapshot: Any) -> str | None:
-    if not isinstance(scope_snapshot, dict):
-        return None
-    candidate = str(scope_snapshot.get("scope_snapshot_id") or "").strip()
-    if candidate:
-        return candidate
-    audit = _scope_audit_from_snapshot(scope_snapshot)
-    fallback = str(audit.get("scope_snapshot_id") or "").strip()
-    return fallback or None
+    return scope_snapshot_id_from_snapshot(scope_snapshot)
 
 
 def _open_persona_ws_db(user_id: str) -> CharactersRAGDB | None:
@@ -1393,63 +1368,7 @@ def _open_persona_ws_db(user_id: str) -> CharactersRAGDB | None:
 
 
 def _build_scope_snapshot(rules: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, object]]:
-    scope_snapshot_id = uuid.uuid4().hex
-    materialized_at = _utc_now_iso()
-    include_counts: dict[str, int] = {}
-    explicit_ids: dict[str, list[str]] = {}
-    selector_values: dict[str, list[str]] = {}
-    include_rule_count = 0
-    exclude_rule_count = 0
-    explicit_id_rule_count = 0
-    selector_rule_count = 0
-
-    for rule in rules:
-        if not isinstance(rule, dict):
-            continue
-        rule_type = str(rule.get("rule_type") or "").strip().lower()
-        rule_value = str(rule.get("rule_value") or "").strip()
-        include = bool(rule.get("include", True))
-        if not rule_type:
-            continue
-        include_counts[rule_type] = include_counts.get(rule_type, 0) + 1
-        if not include:
-            exclude_rule_count += 1
-            continue
-        include_rule_count += 1
-        if rule_type in _EXPLICIT_SCOPE_RULE_TYPES:
-            if rule_value:
-                explicit_ids.setdefault(rule_type, []).append(rule_value)
-                explicit_id_rule_count += 1
-        elif rule_value:
-            selector_values.setdefault(rule_type, []).append(rule_value)
-            selector_rule_count += 1
-
-    for values in explicit_ids.values():
-        values[:] = sorted(set(values))
-    for values in selector_values.values():
-        values[:] = sorted(set(values))
-
-    audit: dict[str, object] = {
-        "scope_snapshot_id": scope_snapshot_id,
-        "materialized_at": materialized_at,
-        "source_rule_count": len(rules),
-        "include_rule_count": include_rule_count,
-        "exclude_rule_count": exclude_rule_count,
-        "source_rule_type_counts": include_counts,
-        "explicit_id_rule_count": explicit_id_rule_count,
-        "selector_rule_count": selector_rule_count,
-        "selector_rule_types": sorted(selector_values.keys()),
-    }
-    snapshot = {
-        "scope_snapshot_id": scope_snapshot_id,
-        "materialized_at": materialized_at,
-        "materialized_scope": {
-            "explicit_ids": explicit_ids,
-            "selectors": selector_values,
-        },
-        "audit": audit,
-    }
-    return snapshot, audit
+    return _materialization.build_scope_snapshot(rules)
 
 
 def _persona_profile_to_response(
