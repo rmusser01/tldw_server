@@ -480,6 +480,22 @@ def test_migration_115_only_grants_workspace_index_to_legacy_admin(tmp_path: Pat
         ).fetchall() == [("admin",)]
 
 
+def test_migration_115_repairs_databases_that_recorded_it_as_114(tmp_path: Path) -> None:
+    from tldw_Server_API.app.core.AuthNZ.migrations import apply_authnz_migrations, ensure_authnz_tables
+
+    db_path = tmp_path / "preview.db"
+    apply_authnz_migrations(db_path, target_version=113)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, CURRENT_TIMESTAMP)",
+            (114, "Seed workspace source indexing permission"),
+        )
+    ensure_authnz_tables(db_path)
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone() == (115,)
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
 def test_migration_090_seeds_notification_permissions_and_interactive_role_grants(tmp_path: Path) -> None:
     db_path = tmp_path / "authnz-v089.db"
     _create_version_089_rbac_database(db_path)

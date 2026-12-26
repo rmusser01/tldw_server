@@ -144,6 +144,12 @@ def reset_db_mock_calls():
     # note_store is an instance attribute, so the class spec does not provide it.
     mock_chacha_db_instance.note_store = MagicMock()
     mock_chacha_db_instance.keyword_store = MagicMock()
+    # Local keyword work calls the stores directly; keep one recorder for both spellings.
+    for name in ("get_keywords_for_note", "link_note_to_keyword", "unlink_note_from_keyword"):
+        setattr(mock_chacha_db_instance.note_store, name, getattr(mock_chacha_db_instance, name))
+    mock_chacha_db_instance.keyword_store.get_keyword_collection_by_id = (
+        mock_chacha_db_instance.get_keyword_collection_by_id
+    )
     mock_chacha_db_instance.keyword_store.local_keyword_link_target.side_effect = lambda _, key: key
     mock_chacha_db_instance.keyword_store.resolve_desired_keyword_sets.side_effect = (
         lambda _, groups: [
@@ -1609,12 +1615,11 @@ def test_create_keyword_collection_with_keywords(client: TestClient):
     mock_chacha_db_instance.get_keywords_for_collection.side_effect = [[], [], [keyword_row]]
     mock_chacha_db_instance.link_collection_to_keyword.return_value = True
 
-    with patch.object(mock_chacha_db_instance, "keyword_store", create=True) as store:
-        store.resolve_desired_keywords.return_value = [keyword_row]
-        response = client.post(
-            "/api/v1/notes/collections",
-            json={"name": "Research", "keywords": ["research"]},
-        )
+    mock_chacha_db_instance.keyword_store.resolve_desired_keywords.return_value = [keyword_row]
+    response = client.post(
+        "/api/v1/notes/collections",
+        json={"name": "Research", "keywords": ["research"]},
+    )
     assert response.status_code == status.HTTP_201_CREATED, response.text
     payload = response.json()
     assert payload["id"] == collection_id
@@ -1653,13 +1658,12 @@ def test_update_keyword_collection_with_keywords(client: TestClient):
     mock_chacha_db_instance.get_keywords_for_collection.side_effect = [[], [], [keyword_row]]
     mock_chacha_db_instance.link_collection_to_keyword.return_value = True
 
-    with patch.object(mock_chacha_db_instance, "keyword_store", create=True) as store:
-        store.resolve_desired_keywords.return_value = [keyword_row]
-        response = client.patch(
-            f"/api/v1/notes/collections/{collection_id}",
-            json={"name": "Updated Name", "keywords": ["ml"]},
-            headers={"expected-version": "3"},
-        )
+    mock_chacha_db_instance.keyword_store.resolve_desired_keywords.return_value = [keyword_row]
+    response = client.patch(
+        f"/api/v1/notes/collections/{collection_id}",
+        json={"name": "Updated Name", "keywords": ["ml"]},
+        headers={"expected-version": "3"},
+    )
     assert response.status_code == status.HTTP_200_OK, response.text
     payload = response.json()
     assert payload["name"] == "Updated Name"

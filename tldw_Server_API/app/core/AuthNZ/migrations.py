@@ -6601,11 +6601,17 @@ def get_authnz_migrations() -> list[Migration]:
 
 def _workspace_vector_migrations() -> list[Migration]:
     """Migrations for indexing workspace sources, which end the ordered list."""
-    return [Migration(115, "Seed workspace source indexing permission", migration_115_workspace_source_index)]
+    return [
+        Migration(
+            115, "Seed workspace source indexing permission", migration_115_workspace_source_index, foreign_keys_off=True,
+        )
+    ]
 
 
 def migration_115_workspace_source_index(conn: sqlite3.Connection) -> None:
     """Grant indexing only on first creation, preserving operator edits on replay."""
+    # Earlier previews of this branch recorded this seed as 114, before sharing keys took that number.
+    migration_114_sharing_keys(conn)
     permission = conn.execute(
         "INSERT OR IGNORE INTO permissions (name, description, category) VALUES (?, ?, ?)",
         ("workspaces.sources.index", "Index an owned workspace source for vector search", "workspaces"),
