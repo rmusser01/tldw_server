@@ -105,6 +105,9 @@
   - Webhook/email sends are best‑effort and may be disabled in restricted environments; rely on JSONL for auditability.
   - Public alert mutation endpoints return the authoritative merged alert state in `{status, id, item}`.
   - `read` marks the runtime alert as read without setting `acknowledged_at`; `acknowledge` records `acknowledged_at`; `dismiss` records `dismissed_at`.
+  - The AuthNZ transaction commits the overlay and its action history together. External audit delivery is best effort. A failed history write rolls the overlay back.
+  - After AuthNZ commits, read, acknowledge and dismiss also set the runtime read flag. If that write fails, the alert can remain in unread-only results. Retry the same request as the same actor to finish the write. A retry preserves the first runtime read timestamp and reuses the actor’s committed history entry, even if another reader has acted since.
+  - For assignment, snooze and severity, a repeat of the same actor’s latest action on that field reuses the existing result while the field still matches. A later reversal and reapplication count as distinct changes. Equivalent snooze instants reuse the original event even when the UTC offset changes. SQLite history uses UTC microseconds and keeps older whole-second entries in chronological order.
   - Admin overlay mutation endpoints require runtime-backed `alert:<id>` identities; overlay-only identities are rejected before state or history events are written.
   - Large texts are truncated for scanning; test your rules with realistic snippets.
   - Regex complexity can impact performance; prefer literals or well‑scoped regexes.

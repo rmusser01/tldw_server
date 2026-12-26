@@ -10,7 +10,7 @@ import asyncio
 import json
 import os
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -55,6 +55,7 @@ from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import (
 from tldw_Server_API.app.core.testing import is_test_mode as _is_test_mode
 from tldw_Server_API.app.services.admin_monitoring_alerts_service import (
     build_alert_identity,
+    emit_alert_telemetry,
     merge_runtime_alert_with_overlay,
 )
 
@@ -128,10 +129,6 @@ def _principal_actor_id(principal: AuthPrincipal) -> int | None:
         return int(principal.user_id) if principal.user_id is not None else None
     except (TypeError, ValueError):
         return None
-
-
-def _utcnow_iso() -> str:
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def _decode_alert_metadata(row: dict[str, object]) -> dict[str, object]:
@@ -363,6 +360,42 @@ async def list_alerts(
     )
 
 
+async def _apply_read_action(
+    alert_id: int,
+    request: Request,
+    principal: AuthPrincipal,
+    db: TopicMonitoringDB,
+    action: str,
+    audit_action: str,
+) -> MarkReadResponse:
+    """Commit the action before projecting the read flag into the runtime database."""
+    if await asyncio.to_thread(db.get_alert, alert_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Alert not found")
+
+    repo = await _get_monitoring_repo()
+    identity = f"alert:{alert_id}"
+    _, changed = await repo.apply_alert_action(
+        alert_identity=identity,
+        actor_user_id=_principal_actor_id(principal),
+        action=action,
+        details={"alert_id": alert_id},
+    )
+    # A retry after a crash or lost reply must still finish this second write.
+    if not await asyncio.to_thread(db.mark_read, alert_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Alert not found")
+    if changed:
+        await emit_alert_telemetry(
+            _emit_admin_audit_event(
+                request,
+                principal,
+                action=audit_action,
+                resource_id=identity,
+                metadata={"alert_id": alert_id},
+            )
+        )
+    return await _build_alert_mutation_response(alert_id=alert_id, db=db, repo=repo)
+
+
 @router.post(
     "/monitoring/alerts/{alert_id}/read",
     response_model=MarkReadResponse,
@@ -378,29 +411,7 @@ async def mark_alert_read(
 ) -> MarkReadResponse:
     """Mark a single alert as read by ID."""
 
-    ok = await asyncio.to_thread(db.mark_read, alert_id)
-    if not ok:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Alert not found")
-
-    alert_identity = f"alert:{alert_id}"
-    actor_id = _principal_actor_id(principal)
-    read_at = _utcnow_iso()
-    repo = await _get_monitoring_repo()
-    await repo.append_alert_event(
-        alert_identity=alert_identity,
-        action="read",
-        actor_user_id=actor_id,
-        details_json=json.dumps({"alert_id": alert_id}),
-        created_at=read_at,
-    )
-    await _emit_admin_audit_event(
-        request,
-        principal,
-        action="monitoring.alert.read",
-        resource_id=alert_identity,
-        metadata={"alert_id": alert_id},
-    )
-    return await _build_alert_mutation_response(alert_id=alert_id, db=db, repo=repo)
+    return await _apply_read_action(alert_id, request, principal, db, "read", "monitoring.alert.read")
 
 
 @router.post(
@@ -418,34 +429,7 @@ async def acknowledge_alert(
 ) -> MarkReadResponse:
     """Acknowledge a monitoring alert using the authoritative overlay state."""
 
-    ok = await asyncio.to_thread(db.mark_read, alert_id)
-    if not ok:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Alert not found")
-
-    alert_identity = f"alert:{alert_id}"
-    actor_id = _principal_actor_id(principal)
-    acknowledged_at = _utcnow_iso()
-    repo = await _get_monitoring_repo()
-    await repo.upsert_alert_state(
-        alert_identity=alert_identity,
-        acknowledged_at=acknowledged_at,
-        updated_by_user_id=actor_id,
-    )
-    await repo.append_alert_event(
-        alert_identity=alert_identity,
-        action="acknowledged",
-        actor_user_id=actor_id,
-        details_json=json.dumps({"alert_id": alert_id}),
-        created_at=acknowledged_at,
-    )
-    await _emit_admin_audit_event(
-        request,
-        principal,
-        action="monitoring.alert.acknowledge",
-        resource_id=alert_identity,
-        metadata={"alert_id": alert_id},
-    )
-    return await _build_alert_mutation_response(alert_id=alert_id, db=db, repo=repo)
+    return await _apply_read_action(alert_id, request, principal, db, "acknowledged", "monitoring.alert.acknowledge")
 
 
 @router.delete(
@@ -463,34 +447,7 @@ async def dismiss_alert(
 ) -> MarkReadResponse:
     """Dismiss a monitoring alert using the authoritative overlay state."""
 
-    ok = await asyncio.to_thread(db.mark_read, alert_id)
-    if not ok:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Alert not found")
-
-    alert_identity = f"alert:{alert_id}"
-    actor_id = _principal_actor_id(principal)
-    dismissed_at = _utcnow_iso()
-    repo = await _get_monitoring_repo()
-    await repo.upsert_alert_state(
-        alert_identity=alert_identity,
-        dismissed_at=dismissed_at,
-        updated_by_user_id=actor_id,
-    )
-    await repo.append_alert_event(
-        alert_identity=alert_identity,
-        action="dismissed",
-        actor_user_id=actor_id,
-        details_json=json.dumps({"alert_id": alert_id}),
-        created_at=dismissed_at,
-    )
-    await _emit_admin_audit_event(
-        request,
-        principal,
-        action="monitoring.alert.dismiss",
-        resource_id=alert_identity,
-        metadata={"alert_id": alert_id},
-    )
-    return await _build_alert_mutation_response(alert_id=alert_id, db=db, repo=repo)
+    return await _apply_read_action(alert_id, request, principal, db, "dismissed", "monitoring.alert.dismiss")
 
 
 @router.get(
