@@ -47,7 +47,11 @@ from tldw_Server_API.app.core.Chat.persistence_service import (
     assistant_generation_extra,
     save_workspace_chat_model_selection,
 )
-from tldw_Server_API.app.core.Chat.sync_outbox_arming import arm_completion_save
+from tldw_Server_API.app.core.Chat.sync_outbox_arming import (
+    arm_completion_save,
+    current_sync_outbox_arming,
+    record_existing_conversation,
+)
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -566,7 +570,7 @@ async def _arm_sync_outbox(state: ChatCompletionCall, active_message_sync_servic
         persists=bool(requested) if requested is not None else bool(completion_settings.DEFAULT_SAVE_TO_DB),
         scope_type=scope.scope_type,
         media_analysis=state.media_analysis_id is not None,
-        versioned=state.native_history_selection is not None,
+        selected_durable=state.selected_durable,
         lookup_active_profile=lambda: active_message_sync_service(state.current_user, scope),
         tenant_id=getattr(state.chat_db, "client_id", None),
         # A workspace chat the save forks into a new global chat is published as a global save (#3182).
@@ -597,11 +601,8 @@ async def _build_chat_history_context(
             raise HTTPException(409, detail={"code": "missing_authenticated_history_binding"})
         history_scope = state.conversation_scope
         _verify_conversation_ownership(state.chat_db, state.final_conversation_id, state.current_user, history_scope)
-        # A server-settled turn stays refused for a Sync v2 owner. This request saves the
-        # reply itself, so no client retry would publish it if its Sync capture were lost.
-        # Client-managed turns (POST /chats/{id}/messages) are supported.
-        # See Docs/Design/2026-10-04-d7-sync-v2-native-history.md.
-        if active_message_sync_service(state.current_user, history_scope) is not None:
+        # Durable turns have a separate result ledger, outside the selected-history outbox.
+        if state.selected_durable and active_message_sync_service(state.current_user, history_scope) is not None:
             raise HTTPException(409, detail={"code": "sync_owner_unsupported", "status": "unsupported_history_capability"})
         history_owner = native_history_owner_key(state.request, state.current_user.id)
         history_binding = state.native_history_selection
@@ -636,6 +637,9 @@ async def _build_chat_history_context(
             ]
 
     await _arm_sync_outbox(state, active_message_sync_service)
+    if state.native_history_selection is not None:
+        # Admission may save inputs before normal conversation resolution.
+        await record_existing_conversation(state.chat_db, state.final_conversation_id, created=False, persists=True)
     (
         state.character_card_for_context,
         state.character_db_id_for_context,
@@ -709,11 +713,25 @@ async def _build_chat_history_context(
                 raise HTTPException(409, detail={"code": "unverified_history_result"})
             prepared["parent_message_id"] = (proof["input_message_id"] if reference is not None
                 else proof["messages"][-1]["id"])
-            settle = db.settle_history_admission if reference is not None else db.settle_selected_existing_input
-            try:
+            settle: Callable[..., str] = (
+                db.settle_history_admission if reference is not None else db.settle_selected_existing_input
+            )
+            arming = current_sync_outbox_arming.get()
+
+            def settle_and_enqueue() -> str:
                 options = {"require_unanswered": True} if reference is None else {}
-                return await asyncio.to_thread(settle, cid, proof, prepared,
-                    owner_client_id=str(state.current_user.id), owner_key=history_owner, **options)
+                with db.transaction() as conn:
+                    mid = settle(cid, proof, prepared, conn=conn,
+                                 owner_client_id=str(state.current_user.id), owner_key=history_owner, **options)
+                    if arming is not None:
+                        # The chat could have been attached during generation. Roll back under the settlement lock.
+                        if db.conversation_store.has_document_chat_link(cid, owner_id=arming.owner_id, conn=conn):
+                            raise HistorySelectionError("sync_owner_unsupported")
+                        arming.enqueue_messages(db, conn, cid, [mid])
+                    return mid
+
+            try:
+                return await asyncio.to_thread(settle_and_enqueue)
             except HistorySelectionError as exc:
                 raise HTTPException(409, detail={"code": exc.code}) from exc
         state.completion_save_message = _completion_save_message_with_continuation

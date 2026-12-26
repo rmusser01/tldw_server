@@ -83,6 +83,7 @@ from tldw_Server_API.app.core.Chat.history_selection import (
     HistorySelectionError,
 )
 from tldw_Server_API.app.core.Chat.knowledge_save import strip_reasoning_blocks
+from tldw_Server_API.app.core.Chat.message_utils import is_saved_chat_error_envelope as _is_saved_chat_error_envelope
 from tldw_Server_API.app.core.Chat.moderation_pipeline import (
     write_mandatory_moderation_audit as write_mandatory_moderation_audit,
 )
@@ -3309,32 +3310,6 @@ async def _resolve_tldw_continuation_history(
     return ordered_chain, metadata
 
 
-def _is_saved_chat_error_envelope(message: dict[str, Any]) -> bool:
-    """Recognize the WebUI's assistant diagnostic envelope, never user text."""
-    if message.get("role") != "assistant":
-        return False
-    content = message.get("content")
-    if (
-        isinstance(content, list)
-        and len(content) == 1
-        and isinstance(content[0], dict)
-        and content[0].get("type") == "text"
-    ):
-        content = content[0].get("text")
-    prefix = "__tldw_error__:"
-    if not isinstance(content, str) or not content.startswith(prefix):
-        return False
-    try:
-        payload = _json.loads(content[len(prefix):])
-    except (ValueError, TypeError):
-        return False
-    return (
-        isinstance(payload, dict)
-        and isinstance(payload.get("summary"), str)
-        and isinstance(payload.get("hint"), str)
-    )
-
-
 def _retry_content_components(content: Any) -> tuple[str, tuple[tuple[str, bytes, str], ...]]:
     """Compare representable stored text and ordered images, never partial input."""
     from tldw_Server_API.app.core.Utils.image_validation import validate_image_url
@@ -3533,6 +3508,8 @@ def _format_selected_history_messages(
                 raise HistorySelectionError("unsupported_history_context_content_placeholder")
             if item["_message_version"] == 1 and text == "[empty tool result]":
                 text = ""
+        if _is_saved_chat_error_envelope({"role": role, "content": item["message"]}):
+            continue
         entry = {"role": role, "content": text}
         if item["images"]:
             entry["content"] = ([{"type": "text", "text": text}] if text else []) + [
@@ -3617,8 +3594,9 @@ def apply_prompt_templating(
         saved_system = character_card.get("system_prompt") if character_card else None
         return ("\n\n".join(([saved_system] if saved_system else []) + systems) or None,
             [message.copy() for message in llm_payload_messages if message["role"] != "system"])
-    active_template = (DEFAULT_RAW_PASSTHROUGH_TEMPLATE if (getattr(request_data, "tldw_history_selection_v1", None) is not None
-            or getattr(request_data, "tldw_history_server_existing_input_v1", None) is not None)
+    selected = (getattr(request_data, "tldw_history_selection_v1", None) is not None
+                or getattr(request_data, "tldw_history_server_existing_input_v1", None) is not None)
+    active_template = (DEFAULT_RAW_PASSTHROUGH_TEMPLATE if selected
         else load_template(getattr(request_data, "prompt_template_name", None) or DEFAULT_RAW_PASSTHROUGH_TEMPLATE.name))
     template_data: dict[str, Any] = {}
     if character_card:
@@ -3642,6 +3620,16 @@ def apply_prompt_templating(
         template_data["system_messages_from_request"]
         or (payload_system_message or "")
     )
+    if selected:
+        # Ordinary sends and saved-question Retry already include current instructions
+        # in the payload. Regenerate and Continue reuse history and omit the current turn.
+        metadata = getattr(request_data, "metadata", None)
+        systems = system_msgs_from_payload
+        if isinstance(metadata, dict) and (
+            metadata.get("tldw_regenerate_from_message_id") or metadata.get("tldw_continue_from_message_id")
+        ):
+            systems = [*systems, *system_msgs_from_request]
+        template_data["system_messages_combined"] = "\n\n".join(systems)
 
     final_system_message: str | None = None
     logger.debug(
@@ -3670,8 +3658,7 @@ def apply_prompt_templating(
         final_system_message = character_card.get("system_prompt")
         logger.debug("Using character system prompt summary {}", text_summary(final_system_message))
 
-    if (getattr(request_data, "tldw_history_selection_v1", None) is not None
-            or getattr(request_data, "tldw_history_server_existing_input_v1", None) is not None):
+    if selected:
         lore = character_card.get("_history_world_book_context")
         if lore is not None and lore.text:
             final_system_message = "\n\n".join(part for part in (final_system_message, lore.text) if part)

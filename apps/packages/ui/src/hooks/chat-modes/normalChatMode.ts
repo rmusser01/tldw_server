@@ -780,17 +780,20 @@ export const normalChatModeDefinition: ChatModeDefinition<NormalChatModeParams> 
     }
 
     const capture = ctx.historyTurn?.capture
-    const supportsReasoningHistory =
-      capture?.status === "captured" &&
-      capture.native_completion_v1?.reasoning_history_supported === true
+    const native = capture?.status === "captured" ? capture.native_completion_v1 : undefined
+    const supportsSavedRows = native?.supported === true && native.saved_context_rows_supported === true
+    const supportsReasoningHistory = native?.reasoning_history_supported === true
 
     return {
       chatHistory: applicationChatHistory,
       ...(!actorRewritesHistory && !(ctx.useOCR && ctx.image) && ctx.messageForModel === undefined &&
         !ctx.historyTurn?.clientManagedContext &&
-        !(ctx.historyForModel ?? ctx.history).some(row => row.role === "system" || (row.role === "assistant" &&
-          (decodeChatErrorPayload(row.content) ||
-            (!supportsReasoningHistory && removeReasoning(row.content) !== row.content))))
+        !(ctx.historyForModel ?? ctx.history).some(row => {
+          if (row.role === "system") return !supportsSavedRows
+          if (row.role !== "assistant") return false
+          return (!supportsSavedRows && decodeChatErrorPayload(row.content)) ||
+            (!supportsReasoningHistory && removeReasoning(row.content) !== row.content)
+        })
         ? { nativeCurrentInput: [...currentSystemMessages, ...(webSearchSystemMessage ? [webSearchSystemMessage] : [])] } : {}),
       humanMessage,
       sources: webSearchSources,

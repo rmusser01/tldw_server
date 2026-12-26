@@ -342,7 +342,8 @@ question below ("go with your recommendations"):
     instruction is active.
 23. Replies that stay client-settled keep losing the output-limit marker and
     model after a reload. This is accepted and documented; the client does not
-    write generation metadata (D7 §4.2(d)). Revisit with #3182.
+    write generation metadata (D7 §4.2(d)). Wave 12b moves eligible Sync turns
+    to server settlement; earlier replies and client fallbacks are unchanged.
 
 **Answered 2026-11-29** (sequencing after Wave 8, both as recommended):
 
@@ -402,7 +403,7 @@ every remaining item to be finished in this workstream:
 36. The Sync v2 pin domain gets its own wave (17), after Wave 11's
     conversation pins. This replaces "lands with #3182" in 29.
 37. Server-settled turns for Sync owners (revisiting 23) are Wave 12b, once
-    the outbox has run on dev by itself.
+    the outbox has run on dev by itself. Implemented with the outbox only [48].
 38. Build everything the #3132 drafts don't block first (Waves 12 to 14,
     12b and 12c), then look at the drafts again. This refines 30.
 39. A lane that touches a draft's files but none of its edited lines is
@@ -1117,7 +1118,8 @@ existing drift.
 | 10 | Backend landed (#4529, 2026-12-11). Frontend (10C–10E) waits for the #3132 drafts [30]. Scope in `2026-11-12-ux-burndown/wave10-notes-scope.md` |
 | 11 | Planned: after Wave 12 and the side-panel drafts (see "Waves 12–17") |
 | 12 | Landed (#5050, 2026-12-13). Log in `2026-11-12-ux-burndown/wave12-log.md`. A fix from the review after landing follows in its own PR |
-| 12b, 12c | Next: decisions 48–57 answered 2026-12-13; scope in `2026-11-12-ux-burndown/wave12b-12c-scope.md`. 12b lands first, after Wave 12's fix [37] |
+| 12b | TASK-16911: selected turns and saved context [37, 45, 48–50]. [Sources design](../Design/2026-12-xx-cm04-sources-at-server-settlement.md) awaits owner review. |
+| 12c | Next: other writers [51–57], scoped in `2026-11-12-ux-burndown/wave12b-12c-scope.md`. |
 | 13 | Landed (#4765, 2026-12-12). Log in `2026-11-12-ux-burndown/wave13-log.md` |
 | 14 | Landed (#4812, 2026-12-13). Log in `2026-11-12-ux-burndown/wave14-log.md` |
 | 15, 16 | Planned: after the #3132 drafts [30, 38] |

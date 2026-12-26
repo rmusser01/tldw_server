@@ -3400,6 +3400,10 @@ async def capture_conversation_history(
         "Omitted or false preserves the legacy response; completion admission rechecks ownership."
     )),
     include_reasoning_history_support: bool = Query(False),
+    include_saved_context_rows_support: bool = Query(False, description=(
+        "Opt in to native_completion_v1.saved_context_rows_supported: selected history "
+        "keeps saved system instructions and excludes saved error envelopes."
+    )),
     include_existing_input_system_messages_support: bool = Query(False, description=(
         "Opt in to native_completion_v1.existing_input_system_messages_supported: an existing-input completion "
         "may carry system-only current messages. Omitted or false preserves the earlier response."
@@ -3418,18 +3422,7 @@ async def capture_conversation_history(
             raise document_chat_unavailable()
         require_linked_document_chat(db, target=document, chat_id=conversation_id, owner_id=str(current_user.id))
     conversation = _verify_conversation_ownership(db, conversation_id, current_user, scope, conceal_foreign=bool(document))
-    # Capture normally reads; valid legacy dictionary IDs may first acquire frozen
-    # settings authority under owner lock/CAS. It never appends a message. A Sync v2
-    # owner passes it for client-managed turns, whose admission and settlement publish
-    # their envelopes (character_messages.send_message). A chat bound to a character
-    # takes server-settled turns (the server owns its input and result writes), which
-    # that owner cannot use yet, so the handshake still refuses it, before any dispatch.
-    if (body.required_capability == "tldw_history_server_existing_input_v1"
-            or conversation.get("assistant_kind") == "character" or conversation.get("character_id") is not None):
-        from tldw_Server_API.app.api.v1.endpoints.character_messages import _active_message_sync_service
-
-        if _active_message_sync_service(current_user, scope) is not None:
-            raise HTTPException(409, detail={"status": "unsupported_history_capability", "code": "sync_owner_unsupported"})
+    # Sync enrollment is checked at save time, not frozen in the capture.
     owner = native_history_owner_key(request, current_user.id)
     view = body.view.model_dump(mode="json")
     if view["conversation_id"] != conversation_id or view["owner_key"] not in {None, owner}:
@@ -3460,12 +3453,13 @@ async def capture_conversation_history(
                 [row["id"] for row in result["rows"]], snapshot=snap, owner_client_id=str(current_user.id),
                 owner_key=owner, conn=conn)
             if include_native_completion and body.purpose == "send":
-                from tldw_Server_API.app.api.v1.endpoints.character_messages import _active_message_sync_service
-
                 capability.update({"native_completion_v1": {
                     "policy": "selected_history_v1",
-                    "supported": document is None and _active_message_sync_service(current_user, scope) is None,
+                    "supported": document is None and not db.conversation_store.has_document_chat_link(
+                        conversation_id, owner_id=str(current_user.id), conn=conn,
+                    ),
                     "storage_context_digest": snap.storage_context_digest,
+                    **({"saved_context_rows_supported": True} if include_saved_context_rows_support else {}),
                     **({"reasoning_history_supported": True} if include_reasoning_history_support else {}),
                     **({"existing_input_system_messages_supported": True}
                        if include_existing_input_system_messages_support else {}),

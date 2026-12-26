@@ -938,12 +938,14 @@ class MessageStore:
         conn: Any | None = None,
         history_branch: bool | None = None,
         history_edit: Mapping[str, Any] | None = None,
+        appended_ids_out: list[str] | None = None,
     ) -> dict[str, Any]:
         """Accept a server-owned current-input chain once, under one owner transaction.
 
         `history_branch` has the same meaning as for `append_selected_history_input`;
         a reused selection still fails first with `selection_already_consumed`.
         Protected Edit checks the original excluded target before any chain insert.
+        Return inserted IDs to the transaction owner separately from the immutable wire admission.
         """
         body = dict(selection)
         if not messages or any(message.get("sender") not in {"user", "tool"} for message in messages):
@@ -1037,6 +1039,8 @@ class MessageStore:
             }
             for item in chain:
                 self._write_history_authority(active, item["id"], authority)
+            if appended_ids_out is not None:
+                appended_ids_out.extend(item["id"] for item in chain)
             return admission
 
     def reuse_selected_history_admission(

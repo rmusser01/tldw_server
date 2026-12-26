@@ -39,6 +39,7 @@ from tldw_Server_API.app.core.Sync.v2.models import M1_SYNC_DOMAINS, SyncDataset
 from tldw_Server_API.app.core.Sync.v2.outbox_drainer import release_owner_drain, try_claim_owner_drain
 from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
 from tldw_Server_API.app.core.Sync_Contracts.manual_products import PRODUCT_SELECTIONS
+from tldw_Server_API.tests.Sync.test_sync_v2_native_history_capture import _capture, _selection
 
 pytestmark = pytest.mark.integration
 
@@ -336,6 +337,71 @@ def test_the_retry_instruction_block_is_enqueued(client, chat_db, provider) -> N
     block = [row["content"] for row in rows if row["id"] not in before and row["sender"] == "system"]
     assert block == ["Plain", "Be concise"]
     assert [row["sender"] for row in rows].count("user") == 1
+
+
+def test_selected_document_chat_cannot_publish_by_omitting_document_scope(client, chat_db, provider) -> None:
+    """A linked document may be read, but not submitted as an ordinary Sync turn."""
+    cid = chat_db.add_conversation({"title": "Private document", "client_id": OWNER})
+    store = chat_db.conversation_store
+    store.attach_document_chat(
+        cid, owner_id=OWNER, media_uuid="private-media",
+        expected_record=store.document_chat_record(chat_db.get_conversation_by_id(cid)),
+    )
+    capture = client.post(
+        f"/api/v1/chat/conversations/{cid}/history/selection?include_native_completion=true",
+        json={"purpose": "send", "view": _capture(client, cid).json()["view"]},
+    )
+    assert capture.json()["native_completion_v1"]["supported"] is False
+    response = _complete(client, conversation_id=cid, tldw_history_selection_v1=_selection(client, cid))
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "sync_owner_unsupported"
+    assert provider.calls == 0
+    assert _rows(chat_db, cid) == []
+    assert _outbox(chat_db) == []
+
+
+@pytest.mark.parametrize("action", ["regenerate", "continue", "edit"])
+def test_selected_reply_actions_enqueue_only_new_rows(client, chat_db, inline_drains, action: str) -> None:
+    """Reuse existing input authority except when forking a protected edit."""
+    cid = chat_db.add_conversation({"title": "Selected", "client_id": OWNER})
+    initial = _complete(client, conversation_id=cid, tldw_history_selection_v1=_selection(client, cid))
+    assert initial.status_code == 200, initial.text
+    wait_for_inline_drain()
+    question = initial.json()["tldw_history_admission_v1"]["input_message_id"]
+    reply = initial.json()["tldw_message_id"]
+    before = _outbox(chat_db)
+    assert [row[1] for row in before] == [cid, question, reply]
+    if action == "edit":
+        cursor = {"kind": "before_message", "message_id": question}
+        nodes = _capture(client, cid, cursor).json()["snapshot"]["nodes"]
+        revision = next(node["revision"] for node in nodes if node["id"] == question)
+        extra = {"tldw_history_edit_v1": {"version": 1, "message_id": question, "message_revision": revision}}
+    else:
+        cursor = {"kind": "after_message", "message_id": reply}
+        extra = {"metadata": {f"tldw_{action}_from_message_id": reply}}
+    response = _complete(
+        client, "edited" if action == "edit" else "hello", conversation_id=cid, tldw_history_branch=True,
+        tldw_history_selection_v1=_selection(client, cid, cursor), **extra,
+    )
+    assert response.status_code == 200, response.text
+    wait_for_inline_drain()
+    saved = response.json()["tldw_message_id"]
+    parent = chat_db.get_message_by_id(saved)["parent_message_id"]
+    assert (parent != question) == (action == "edit")
+    assert [row[1] for row in _outbox(chat_db)[len(before):]] == ([parent, saved] if action == "edit" else [saved])
+    _assert_every_row_enqueued(chat_db, cid)
+
+
+def test_selected_retry_only_enqueues_the_reply(client, chat_db, inline_drains) -> None:
+    cid = chat_db.add_conversation({"title": "Retry", "client_id": OWNER})
+    question = chat_db.add_message({"conversation_id": cid, "sender": "user", "content": "retry me"})
+    selection = _selection(client, cid, {"kind": "after_message", "message_id": question})
+    response = _complete(client, stream=True, messages=[], conversation_id=cid, tldw_history_server_existing_input_v1=selection)
+    assert response.status_code == 200, response.text
+    wait_for_inline_drain()
+    [answer] = [row for row in _rows(chat_db, cid) if row["id"] != question]
+    assert answer["parent_message_id"] == question
+    assert _outbox(chat_db) == [("chat.conversation", cid, None), ("chat.message", answer["id"], cid)]
 
 
 @pytest.mark.parametrize("failing", ["chat.conversation", "assistant"])

@@ -716,7 +716,7 @@ class _StoredRowReader:
     or deleted publishes its id-only tombstone, never its content: the outbox
     row's own payload when it is a tombstone row, otherwise the one the delete
     routes send. A tombstone row whose row is still live, and anything in a
-    workspace chat, publishes nothing.
+    workspace or linked document chat, publishes nothing.
     """
 
     def __init__(self, db: CharactersRAGDB, owner_id: str, rows: Sequence[SyncOutboxRow]) -> None:
@@ -728,6 +728,7 @@ class _StoredRowReader:
             if row["kind"] == "tombstone" and row["tombstone_payload"] is not None
         }
         self._conversations: dict[str, dict[str, Any] | None] = {}
+        self._private_chats: set[str] = set()
 
     def __call__(self, item: UnpublishedServerOriginObject) -> AppliedServerOriginObject | None:
         readers: dict[str, Callable[[UnpublishedServerOriginObject], AppliedServerOriginObject | None]] = {
@@ -739,14 +740,19 @@ class _StoredRowReader:
 
     def _conversation_row(self, conversation_id: str) -> dict[str, Any] | None:
         if conversation_id not in self._conversations:
-            self._conversations[conversation_id] = self._db.conversation_store.get_conversation_by_id(
-                conversation_id, include_deleted=True
-            )
+            store = self._db.conversation_store
+            row = store.get_conversation_by_id(conversation_id, include_deleted=True)
+            self._conversations[conversation_id] = row
+            if row is not None and (
+                row.get("scope_type") == "workspace"
+                or store.has_document_chat_link(conversation_id, owner_id=self._owner_id)
+            ):
+                self._private_chats.add(conversation_id)
         return self._conversations[conversation_id]
 
     def _conversation(self, item: UnpublishedServerOriginObject) -> AppliedServerOriginObject | None:
         row = self._conversation_row(item.object_id)
-        if row is not None and row.get("scope_type") == "workspace":
+        if item.object_id in self._private_chats:
             return None
         live = row is not None and not bool(row.get("deleted"))
         if row is not None and live and not item.deleted:
@@ -761,9 +767,10 @@ class _StoredRowReader:
         return self._tombstone(item, conversation_tombstone_payload(item.object_id, self._owner_id))
 
     def _message(self, item: UnpublishedServerOriginObject) -> AppliedServerOriginObject | None:
-        chat = None if item.parent_id is None else self._conversation_row(item.parent_id)
-        if chat is not None and chat.get("scope_type") == "workspace":
-            return None
+        if item.parent_id is not None:
+            self._conversation_row(item.parent_id)
+            if item.parent_id in self._private_chats:
+                return None
         # None for a deleted message, and for a live message in a deleted chat.
         row = self._db.message_store.get_message_by_id(item.object_id)
         if row is not None and not item.deleted:

@@ -23,6 +23,7 @@ from tldw_Server_API.app.core.Chat.history_selection import (
     reply_action_refusal,
 )
 from tldw_Server_API.app.core.Chat.knowledge_save import strip_reasoning_blocks
+from tldw_Server_API.app.core.Chat.message_utils import is_saved_chat_error_envelope
 
 CONTINUE_METADATA_KEY = "tldw_continue_from_message_id"
 UNSUPPORTED_CONTINUATION = "unsupported_history_continuation"
@@ -89,6 +90,7 @@ def continued_reply_prefix(item: Mapping[str, Any]) -> str:
     text = item.get("message")
     if (
         not isinstance(text, str)
+        or is_saved_chat_error_envelope({"role": "assistant", "content": text})
         or not strip_reasoning_blocks(text).strip()
         or item.get("images")
         or item.get("tool_calls") is not None
