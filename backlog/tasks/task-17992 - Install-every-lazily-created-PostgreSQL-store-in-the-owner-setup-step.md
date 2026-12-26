@@ -24,6 +24,7 @@ Found in the live check of PR 6035; the same on dev. Some stores install their t
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 JOBS_PG_SKIP_SCHEMA_INIT=1 already lets a restricted role serve Core Jobs once the owner has installed the tables (Jobs/manager.py); document it or detect a current schema instead. WORKFLOWS_SCHEDULER_DATABASE_URL has no such setting. chatbooks_cleanup_service.py omits CharactersRAGDBError from its handled errors, so on an installation without the Chatbooks tables its cleanup loop stops until restart.
+Two more statements fail under the restricted role without harm to users: the MCP media module's health check creates _mcp_healthcheck every minute, so the module shows as degraded but keeps working, and Prompt Studio creates idx_ps_prompt_family at start.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
