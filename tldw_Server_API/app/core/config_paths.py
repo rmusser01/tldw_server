@@ -174,20 +174,19 @@ def _resolve_path(path: Path) -> Path:
 
 def get_tldw_env_file_path() -> Path | None:
     """Return the explicit runtime .env path selected by TLDW_ENV_FILE."""
-    raw_path = os.getenv("TLDW_ENV_FILE")
-    if not raw_path or not raw_path.strip():
+    from tldw_Server_API.app.core.config_sections.server import env_file_path_override
+
+    raw_path = env_file_path_override()
+    if not raw_path:
         return None
-    return _resolve_path(Path(raw_path.strip()))
+    return _resolve_path(Path(raw_path))
 
 
 def is_tldw_env_file_exclusive() -> bool:
     """Return whether only the explicit ``TLDW_ENV_FILE`` may be loaded."""
-    return os.getenv("TLDW_ENV_FILE_EXCLUSIVE", "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }
+    from tldw_Server_API.app.core.config_sections.server import env_file_exclusive_flag
+
+    return env_file_exclusive_flag()
 
 
 def candidate_env_paths(project_root: Path, repo_root: Path | None = None) -> list[Path]:

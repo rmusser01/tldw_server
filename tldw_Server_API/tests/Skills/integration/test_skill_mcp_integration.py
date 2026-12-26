@@ -386,7 +386,7 @@ def skill_command(temp_env, monkeypatch):
     """Run the real command router with fresh rate limit state and an isolated user DB."""
     from tldw_Server_API.app.core.Chat import command_router
 
-    monkeypatch.setattr(command_router, "_buckets", {})
+    monkeypatch.setattr(command_router, "_buckets", command_router.UserCommandBuckets())
     monkeypatch.setattr(command_router, "_global_buckets", {})
     return command_router.CommandContext(
         user_id="1",

@@ -971,6 +971,15 @@ class VNPlayRepository:
             if not isinstance(entries, list) or not all(isinstance(item, dict) for item in entries):
                 return None
             checkpoint[field] = entries
+        raw_bgm = checkpoint.pop("current_bgm_json", None)
+        if raw_bgm is None:
+            checkpoint["current_bgm"] = None
+        else:
+            missing_bgm = object()
+            decoded_bgm = _json_loads(raw_bgm, missing_bgm)
+            if decoded_bgm is missing_bgm or (decoded_bgm is not None and not isinstance(decoded_bgm, dict)):
+                return None
+            checkpoint["current_bgm"] = decoded_bgm
         if event_type == "session_restored":
             # Historic partial restores merge into the prior state during replay.
             # A materialized row with NULL defaults cannot represent that merge.

@@ -145,6 +145,8 @@ def _apply_visual_directive_applied(state: SceneState, payload: Mapping[str, Any
             )
         ):
             slot = directive.get("slot_key")
+            if isinstance(slot, str):
+                slot = slot.strip() or None
             state.active_sprite_items = [
                 sprite for sprite in state.active_sprite_items if slot is not None and sprite.get("slot_key") != slot
             ]

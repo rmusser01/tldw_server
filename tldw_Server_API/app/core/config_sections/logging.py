@@ -11,6 +11,26 @@ _SYSTEM_LOG_ENV_KEYS = {
     "system_log_file_path": ("SYSTEM_LOG_FILE_PATH", "LOG_SYSTEM_LOG_FILE_PATH"),
     "system_log_file_max_entries": ("SYSTEM_LOG_FILE_MAX_ENTRIES", "LOG_SYSTEM_LOG_FILE_MAX_ENTRIES"),
 }
+_LOGURU_LEVELS = frozenset({
+    "TRACE",
+    "DEBUG",
+    "INFO",
+    "SUCCESS",
+    "WARNING",
+    "ERROR",
+    "CRITICAL",
+})
+
+
+def normalize_startup_log_level(value: str | None) -> str:
+    """Return a valid Loguru startup level, defaulting to INFO."""
+    normalized = (value or "INFO").strip().upper()
+    return normalized if normalized in _LOGURU_LEVELS else "INFO"
+
+
+def configured_log_level(parser: ConfigParserLike) -> str:
+    """Use the shared logging precedence and validate the selected Loguru threshold."""
+    return normalize_startup_log_level(load_logging_config(parser).log_level)
 
 
 @dataclass(frozen=True)

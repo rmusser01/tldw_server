@@ -2090,3 +2090,57 @@ def test_vn_tagged_branch_page_bounds_decoding_and_orders_globally(chacha_db, mo
         ][:limit]
         assert [row["id"] for row in rows] == expected
         assert decoded == expected
+
+
+def test_scene_checkpoint_decodes_current_bgm_json_and_blank_hide_sprite_clears_stage(
+    chacha_db: CharactersRAGDB,
+) -> None:
+    from tldw_Server_API.app.core.VN_Play.constants import EVENT_VISUAL_DIRECTIVE_APPLIED
+    from tldw_Server_API.app.core.VN_Play.state import derive_scene_state
+
+    repo = VNPlayRepository.initialized(chacha_db)
+    session = repo.create_session(
+        owner_user_id=42,
+        mode="story",
+        title="BGM checkpoint",
+        primary_character_id=1,
+        vn_asset_pack_id=10,
+        seed="seed-bgm",
+    )
+    bgm = {"media_ref": "bgm/rain.ogg", "generated_file_id": 7}
+    event = repo.append_event(
+        session_id=session["id"],
+        owner_user_id=42,
+        event_type="audio_directive_applied",
+        event_payload={"scene_version": 0, "directive": {"op": "play_bgm", **bgm}},
+    )
+    repo.set_scene_state(
+        session_id=session["id"],
+        owner_user_id=42,
+        last_event_id=event["id"],
+        current_bgm=bgm,
+        scene_version=0,
+    )
+    fetched = repo.get_scene_checkpoint(session["id"], owner_user_id=42)
+    assert fetched is not None
+    assert fetched["current_bgm"] == bgm
+
+    state = derive_scene_state(
+        [
+            {
+                "event_type": EVENT_VISUAL_DIRECTIVE_APPLIED,
+                "event_payload": {
+                    "scripted": True,
+                    "directive": {"op": "hide_sprite", "slot_key": "   "},
+                    "scene_version": 2,
+                },
+            }
+        ],
+        checkpoint={
+            "scene_version": 1,
+            "active_sprite_items": [{"slot_key": "left", "item_id": 1, "member_key": "lead"}],
+            "current_bgm": bgm,
+        },
+    )
+    assert state.active_sprite_items == []
+    assert state.current_bgm == bgm
