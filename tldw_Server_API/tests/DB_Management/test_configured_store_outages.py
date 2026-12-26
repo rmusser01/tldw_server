@@ -285,15 +285,15 @@ def test_http_watchlist_and_file_writes_fail_during_connection_loss(routing, mon
             closed_port.bind(("127.0.0.1", 0))
             port = closed_port.getsockname()[1]
             down.setenv("TLDW_CONTENT_PG_DSN", f"postgresql://unavailable@127.0.0.1:{port}/missing?connect_timeout=1")
-            assert (
-                client.post(
-                    "/watchlists/sources", json={**source_input, "url": "https://example.test/outage"}
-                ).status_code
-                == 500
-            )
-            assert client.post("/files/create", json={**artifact_input, "title": "Outage"}).status_code == 500
-            assert client.get(f"/watchlists/sources/{source_id}").status_code == 500
-            assert client.get(f"/files/{file_id}").status_code == 500
+            outage_answers = [
+                client.post("/watchlists/sources", json={**source_input, "url": "https://example.test/outage"}),
+                client.post("/files/create", json={**artifact_input, "title": "Outage"}),
+                client.get(f"/watchlists/sources/{source_id}"),
+                client.get(f"/files/{file_id}"),
+            ]
+            assert [(answer.status_code, answer.json()) for answer in outage_answers] == [
+                (503, {"detail": "database_unavailable"})
+            ] * 4
 
         assert client.get(f"/files/{file_id}").json()["artifact"]["title"] == "Original"
         assert client.get(f"/watchlists/sources/{source_id}").json()["name"] == "Original"

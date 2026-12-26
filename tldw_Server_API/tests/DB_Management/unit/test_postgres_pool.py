@@ -335,10 +335,11 @@ def test_the_scope_warning_says_when_the_connection_was_lost(monkeypatch, lost):
         filter=lambda record: record["function"] == "_apply_scope_settings",
     )
     try:
-        with pytest.raises(pg_backend.DatabaseError, match="^PostgreSQL session scope could not be applied$"):
+        with pytest.raises(pg_backend.DatabaseError) as raised:
             pg_backend.PostgreSQLBackend._apply_scope_settings(connection)
     finally:
         pg_backend.logger.remove(sink)
+    assert str(raised.value) == "PostgreSQL session scope could not be applied"
     assert logged == [
         "PostgreSQL connection was lost before its session scope was set" if lost
         else "Failed to configure PostgreSQL session scope settings"
