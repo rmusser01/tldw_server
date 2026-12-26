@@ -1324,6 +1324,7 @@ class DatabasePool:
                 )
                 exists = await cursor.fetchone()
 
+                migration_only = not exists and not schema_available
                 if not exists and schema_available:
                     logger.info("Creating SQLite schema...")
                     schema_sql = schema_file.read_text()
@@ -1332,6 +1333,10 @@ class DatabasePool:
                     logger.info("SQLite schema created successfully")
                 elif not exists and self._sqlite_fs_path == ":memory:":
                     raise DatabaseError("Packaged SQLite users schema is unavailable")
+                elif migration_only and self._sqlite_fs_path:
+                    # The retained-original upgrade below needs users on the first
+                    # open too. Run the file migrations before taking the write lock.
+                    await asyncio.to_thread(ensure_authnz_tables, Path(self._sqlite_fs_path))
                 else:
                     logger.debug("SQLite schema already exists")
                 from tldw_Server_API.app.core.DB_Management.Ingestion_Sources_DB import (
@@ -1355,8 +1360,9 @@ class DatabasePool:
             # Ensure AuthNZ migrations are up to date (handles legacy columns)
             try:
                 if self._sqlite_fs_path and self._sqlite_fs_path != ":memory:":
-                    logger.info("SQLite schema harmonization: ensuring AuthNZ tables")
-                    await asyncio.to_thread(ensure_authnz_tables, Path(self._sqlite_fs_path))
+                    if not migration_only:
+                        logger.info("SQLite schema harmonization: ensuring AuthNZ tables")
+                        await asyncio.to_thread(ensure_authnz_tables, Path(self._sqlite_fs_path))
                     if should_enforce_sqlite_schema_strictness(self._sqlite_fs_path):
                         await asyncio.to_thread(
                             validate_required_sqlite_api_key_schema,
