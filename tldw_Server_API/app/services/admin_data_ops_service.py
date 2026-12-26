@@ -118,20 +118,26 @@ class _BackupWindow:
     total: int
 
 
+_MAX_BACKUP_CACHE_WINDOW = 2000
 _backup_cache: dict[tuple[str | None, int | None], _BackupWindow] = {}
 _backup_cache_lock = threading.Lock()
+_backup_cache_generation = 0
 
 
 def _reset_backup_cache_for_tests() -> None:
     """Test-only hook: drop cached backup scans between isolated test envs."""
+    global _backup_cache_generation
     with _backup_cache_lock:
         _backup_cache.clear()
+        _backup_cache_generation += 1
 
 
 def _invalidate_backup_cache() -> None:
     """Drop all cached backup scans after any write to the backup tree."""
+    global _backup_cache_generation
     with _backup_cache_lock:
         _backup_cache.clear()
+        _backup_cache_generation += 1
 
 
 def _backup_base_dir() -> str:
@@ -258,6 +264,36 @@ def _backup_file_from_row(row: _BackupScanRow) -> BackupFile | None:
     )
 
 
+def _publish_backup_window(
+    cache_key: tuple[str | None, int | None],
+    window: _BackupWindow,
+    start_gen: int,
+) -> None:
+    cached_window = (
+        window
+        if len(window.rows) <= _MAX_BACKUP_CACHE_WINDOW
+        else _BackupWindow(
+            window.scanned_at,
+            window.rows[:_MAX_BACKUP_CACHE_WINDOW],
+            window.total,
+        )
+    )
+    with _backup_cache_lock:
+        if _backup_cache_generation != start_gen:
+            return
+        existing = _backup_cache.get(cache_key)
+        if (
+            existing is None
+            or time.monotonic() - existing.scanned_at >= BACKUP_SCAN_CACHE_TTL_SEC
+            or len(cached_window.rows) > len(existing.rows)
+            or (
+                len(cached_window.rows) == len(existing.rows)
+                and cached_window.scanned_at > existing.scanned_at
+            )
+        ):
+            _backup_cache[cache_key] = cached_window
+
+
 def list_backup_items(
     *,
     dataset: str | None,
@@ -270,20 +306,37 @@ def list_backup_items(
     cache_key = (validated_dataset, safe_user_id)
 
     end = offset + limit
+    now = time.monotonic()
     with _backup_cache_lock:
         cached = _backup_cache.get(cache_key)
-    if (
-        cached is None
-        or time.monotonic() - cached.scanned_at >= BACKUP_SCAN_CACHE_TTL_SEC
-        or (offset < cached.total and len(cached.rows) < min(end, cached.total))
+        start_gen = _backup_cache_generation
+    fresh_cached = (
+        cached is not None
+        and now - cached.scanned_at < BACKUP_SCAN_CACHE_TTL_SEC
+    )
+    if fresh_cached and cached is not None and (
+        offset >= cached.total or len(cached.rows) >= min(end, cached.total)
     ):
-        # A deeper page may need a longer prefix. Keep one window per filter.
-        cached = _scan_backup_window(validated_dataset, safe_user_id, end)
-        with _backup_cache_lock:
-            _backup_cache[cache_key] = cached
+        window = cached
+    elif end > _MAX_BACKUP_CACHE_WINDOW:
+        # Bound cold-cache scans first so out-of-range offsets never build an unbounded heap,
+        # while still caching total + a bounded prefix for subsequent O(1) lookups.
+        bounded_window = _scan_backup_window(
+            validated_dataset, safe_user_id, _MAX_BACKUP_CACHE_WINDOW
+        )
+        _publish_backup_window(cache_key, bounded_window, start_gen)
+        if offset >= bounded_window.total:
+            window = bounded_window
+        else:
+            window = _scan_backup_window(
+                validated_dataset, safe_user_id, min(end, bounded_window.total)
+            )
+    else:
+        window = _scan_backup_window(validated_dataset, safe_user_id, end)
+        _publish_backup_window(cache_key, window, start_gen)
 
-    total = cached.total
-    page_rows = cached.rows[offset:end]
+    total = window.total
+    page_rows = window.rows[offset:end]
     # Rows whose file vanished between scan and page build are skipped, so a
     # page may hold fewer items than requested while `total` still reflects
     # the cached scan - the listing self-corrects at the next TTL refresh.

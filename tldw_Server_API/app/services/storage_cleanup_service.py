@@ -212,19 +212,42 @@ async def purge_old_trashed_files(
         Number of files purged
     """
     total_purged = 0
+    if batch_size <= 0:
+        return 0
 
     try:
-        old_files = await files_repo.get_old_trashed_files(
-            days_old=retention_days,
-            limit=batch_size,
-        )
-
         service = StorageQuotaService(db_pool=files_repo.db_pool)
-        for file_record in old_files:
-            try:
-                total_purged += await service.purge_generated_files([file_record], trash_only=True)
-            except _STORAGE_CLEANUP_EXCEPTIONS + (DatabaseError, StorageError) as exc:
-                logger.bind(error_type=type(exc).__name__).warning("Failed to purge trashed file")
+        after_id = 0
+        scanned = 0
+        max_scanned = max(batch_size * 4, batch_size)
+        while total_purged < batch_size and scanned < max_scanned:
+            page_limit = min(batch_size - total_purged, max_scanned - scanned)
+            if after_id == 0:
+                old_files = await files_repo.get_old_trashed_files(
+                    days_old=retention_days,
+                    limit=page_limit,
+                )
+            else:
+                old_files = await files_repo.get_old_trashed_files(
+                    days_old=retention_days,
+                    limit=page_limit,
+                    after_id=after_id,
+                )
+            if not old_files:
+                break
+            scanned += len(old_files)
+            last_id = after_id
+            for file_record in old_files:
+                rec_id = file_record.get("id")
+                if isinstance(rec_id, int) and rec_id > last_id:
+                    last_id = rec_id
+                try:
+                    total_purged += await service.purge_generated_files([file_record], trash_only=True)
+                except _STORAGE_CLEANUP_EXCEPTIONS + (DatabaseError, StorageError) as exc:
+                    logger.bind(error_type=type(exc).__name__).warning("Failed to purge trashed file")
+            if len(old_files) < page_limit or last_id <= after_id:
+                break
+            after_id = last_id
 
     except _STORAGE_CLEANUP_EXCEPTIONS as exc:
         logger.error(f"purge_old_trashed_files failed: {exc}")

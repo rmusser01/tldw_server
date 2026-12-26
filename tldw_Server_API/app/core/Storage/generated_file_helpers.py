@@ -167,8 +167,13 @@ async def _save_file(
     file_path = Path(file_path_str)
 
     # lgtm[py/path-injection] file_path is resolved by safe_join under the generated-file target dir.
-    async with aiofiles.open(file_path, "wb") as f:
-        await f.write(data)
+    try:
+        async with aiofiles.open(file_path, "wb") as f:
+            await f.write(data)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            file_path.unlink(missing_ok=True)
+        raise
 
     return file_path
 
@@ -315,10 +320,10 @@ async def save_and_register_tts_audio(
         logger.info(f"Registered TTS audio: {filename} ({len(audio_bytes)} bytes) for user {user_id}")
         return file_record
 
-    except Exception:
-        # Cleanup file if registration fails
-        with contextlib.suppress(Exception):
-            file_path.unlink()
+    except BaseException:
+        # Cleanup file if registration fails or is cancelled
+        with contextlib.suppress(OSError):
+            file_path.unlink(missing_ok=True)
         raise
 
 
@@ -405,9 +410,9 @@ async def save_and_register_image(
         logger.info(f"Registered image: {filename} ({len(image_bytes)} bytes) for user {user_id}")
         return file_record
 
-    except Exception:
-        with contextlib.suppress(Exception):
-            file_path.unlink()
+    except BaseException:
+        with contextlib.suppress(OSError):
+            file_path.unlink(missing_ok=True)
         raise
 
 
@@ -669,9 +674,9 @@ async def save_and_register_voice_clone(
         logger.info(f"Registered voice clone: {voice_name} ({len(voice_data)} bytes) for user {user_id}")
         return file_record
 
-    except Exception:
-        with contextlib.suppress(Exception):
-            file_path.unlink()
+    except BaseException:
+        with contextlib.suppress(OSError):
+            file_path.unlink(missing_ok=True)
         raise
 
 
@@ -752,9 +757,9 @@ async def save_and_register_spreadsheet(
         logger.info(f"Registered spreadsheet: {filename} ({len(spreadsheet_bytes)} bytes) for user {user_id}")
         return file_record
 
-    except Exception:
-        with contextlib.suppress(Exception):
-            file_path.unlink()
+    except BaseException:
+        with contextlib.suppress(OSError):
+            file_path.unlink(missing_ok=True)
         raise
 
 
@@ -811,9 +816,9 @@ async def save_and_register_file_export(
         )
         logger.info(f"Registered file export: {filename} ({len(file_bytes)} bytes) for user {user_id}")
         return file_record
-    except Exception:
-        with contextlib.suppress(Exception):
-            file_path.unlink()
+    except BaseException:
+        with contextlib.suppress(OSError):
+            file_path.unlink(missing_ok=True)
         raise
 
 
@@ -902,7 +907,7 @@ async def save_and_register_mindmap(
         logger.info(f"Registered mindmap: {filename} ({len(mindmap_bytes)} bytes) for user {user_id}")
         return file_record
 
-    except Exception:
-        with contextlib.suppress(Exception):
-            file_path.unlink()
+    except BaseException:
+        with contextlib.suppress(OSError):
+            file_path.unlink(missing_ok=True)
         raise

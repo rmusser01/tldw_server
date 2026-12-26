@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import copy
 import inspect
+import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -401,6 +402,13 @@ class StorageQuotaService:
         # in the update itself so a concurrent admission cannot be overwritten.
         if update_database:
             async with self.db_pool.transaction() as conn:
+                if self._is_postgres_backend():
+                    exists_row = await conn.fetchrow("SELECT 1 FROM users WHERE id = $1", user_id)
+                else:
+                    exists_cur = await conn.execute("SELECT 1 FROM users WHERE id = ?", (user_id,))
+                    exists_row = await exists_cur.fetchone()
+                if not exists_row:
+                    raise UserNotFoundError(f"User {user_id}")
                 gateway = VersionedUserWriteGateway(
                     "postgres" if self._is_postgres_backend() else "sqlite"
                 )
@@ -440,9 +448,10 @@ class StorageQuotaService:
             "calculated_at": datetime.utcnow().isoformat()
         }
 
-        # Update cache (usage figures only; quota is resolved fresh on every read)
+        # Resolve native usage before caching so missing users raise without polluting storage_cache
+        resolved = await self._with_native_usage(user_id, result)
         self.storage_cache[cache_key] = result
-        return await self._with_native_usage(user_id, result)
+        return resolved
 
     async def check_quota(
         self,
@@ -555,7 +564,7 @@ class StorageQuotaService:
                         statement=
                         """
                         UPDATE users
-                        SET storage_used_mb = GREATEST(0, storage_used_mb + $1)
+                        SET storage_used_mb = GREATEST(COALESCE(retained_media_bytes, 0) / 1048576.0, COALESCE(storage_used_mb, 0) + $1)
                         WHERE id = $2
                         """,
                         parameters=(mb_delta, user_id),
@@ -564,6 +573,8 @@ class StorageQuotaService:
                         "SELECT storage_used_mb FROM users WHERE id = $1",
                         user_id,
                     )
+                    if not result:
+                        raise UserNotFoundError(f"User {user_id}")
                     new_usage = float(result['storage_used_mb'])
 
                 else:
@@ -574,7 +585,7 @@ class StorageQuotaService:
                         statement=
                         """
                         UPDATE users
-                        SET storage_used_mb = MAX(0, storage_used_mb + ?)
+                        SET storage_used_mb = MAX(COALESCE(retained_media_bytes, 0) / 1048576.0, COALESCE(storage_used_mb, 0) + ?)
                         WHERE id = ?
                         """,
                         parameters=(mb_delta, user_id),
@@ -1806,15 +1817,32 @@ def get_storage_quota_service() -> StorageQuotaService:
 
 # Global instance
 _storage_service: Optional[StorageQuotaService] = None
+_storage_service_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _get_storage_service_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _storage_service_locks.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _storage_service_locks[loop] = lock
+    return lock
 
 
 async def get_storage_service() -> StorageQuotaService:
-    """Get storage service singleton"""
+    """Get storage service singleton, publishing only after initialize() completes."""
     global _storage_service
-    if not _storage_service:
-        _storage_service = StorageQuotaService()
-        await _storage_service.initialize()
-    return _storage_service
+    if _storage_service is not None and _storage_service._initialized:
+        return _storage_service
+    async with _get_storage_service_lock():
+        if _storage_service is not None and _storage_service._initialized:
+            return _storage_service
+        service = _storage_service if _storage_service is not None else StorageQuotaService()
+        await service.initialize()
+        _storage_service = service
+        return _storage_service
 
 
 async def reset_storage_service() -> None:
@@ -1827,6 +1855,7 @@ async def reset_storage_service() -> None:
         candidates.append(_quota_service)
     _storage_service = None
     _quota_service = None
+    _storage_service_locks.clear()
     for service in candidates:
         with contextlib.suppress(Exception):
             await service.shutdown()

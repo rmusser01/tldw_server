@@ -2343,6 +2343,11 @@ _CREATE_GENERATED_FILES_TABLES = [
         "ON generated_files(user_id, file_category, is_deleted)",
         (),
     ),
+    (
+        "CREATE INDEX IF NOT EXISTS idx_generated_files_user_id_id "
+        "ON generated_files(user_id, id)",
+        (),
+    ),
 ]
 
 _CREATE_ORG_STT_SETTINGS = [
