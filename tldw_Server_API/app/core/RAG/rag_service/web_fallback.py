@@ -84,13 +84,15 @@ def _truncate_content_by_tokens(
     except (ImportError, KeyError, OSError, RuntimeError, ValueError):
         logger.debug("Web evidence tokenizer unavailable, using UTF-8 byte limit")
 
-    # When tiktoken is unavailable, approximate ASCII text at ~4 chars/token
-    # (max_chars = max_tokens * 4) so plain English evidence is not truncated 4x
-    # too aggressively. For multi-byte Unicode text (e.g. CJK/emoji where a
+    # Fallback when tiktoken is unavailable or when its single-pass suffix check
+    # does not fit within max_tokens: approximate ASCII text at ~3 chars/token
+    # (max_chars = max_tokens * 3), which is a safer upper bound for code, URLs,
+    # and digits than 4 chars/token while avoiding 3-4x over-truncation of plain
+    # English evidence. For multi-byte Unicode text (e.g. CJK/emoji where a
     # single character can encode to multiple BPE tokens), keep the conservative
     # UTF-8 byte limit so token counts remain safely upper-bounded.
     if content.isascii():
-        max_chars = max_tokens * 4
+        max_chars = max_tokens * 3
         if len(content) <= max_chars:
             return content
         suffix = marker if len(marker) < max_chars else ""

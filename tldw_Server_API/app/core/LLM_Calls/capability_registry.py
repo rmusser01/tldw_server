@@ -433,11 +433,11 @@ BASE_FIELDS: set[str] = {
 
 # Provider-specific extension fields (non-OpenAI keys).
 PROVIDER_EXTENSIONS: dict[str, set[str]] = {
-    "openai": {"reasoning_effort", "reasoning"},
+    "openai": {"reasoning_effort"},
     "anthropic": {"top_k", "thinking", "reasoning_effort"},
     "deepseek": {"thinking", "reasoning_effort", "reasoning"},
     "google": {"top_k", "thinking", "reasoning_effort"},
-    "groq": {"reasoning_effort", "reasoning"},
+    "groq": {"reasoning_effort"},
     "huggingface": {"top_k", "repetition_penalty", "enable_thinking"},
     "mistral": {"top_k", "safe_prompt", "reasoning_effort"},
     "moonshot": {"thinking", "reasoning_effort", "reasoning"},

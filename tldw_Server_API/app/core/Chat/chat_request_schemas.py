@@ -28,6 +28,15 @@ from tldw_Server_API.app.core.Chat.history_selection_schemas import (
     HistoryResultPayloadV1,
     HistorySelectionV1,
 )
+from tldw_Server_API.app.core.Chat.retained_thinking import (
+    _MAX_FIELD_CHARS as _MAX_REASONING_DETAIL_FIELD_CHARS,
+)
+from tldw_Server_API.app.core.Chat.retained_thinking import (
+    _MAX_THINKING_BLOCKS as _MAX_REASONING_DETAIL_BLOCKS,
+)
+from tldw_Server_API.app.core.Chat.retained_thinking import (
+    _MAX_THINKING_TOTAL_CHARS as _MAX_REASONING_DETAIL_TOTAL_CHARS,
+)
 from tldw_Server_API.app.core.LLM_Calls.payload_utils import (
     is_safe_extra_header_value,
     is_server_managed_extra_header,
@@ -522,7 +531,9 @@ class ChatCompletionAssistantMessageParam(BaseMessage):
         None, max_length=MAX_MESSAGE_CONTENT_LENGTH, description="Provider reasoning to echo during a Moonshot tool continuation."
     )
     reasoning_details: Optional[list[dict[str, Any]]] = Field(
-        None, description="Structured provider reasoning blocks (e.g. thinking/redacted_thinking with signatures) for multi-turn replay."
+        None,
+        max_length=_MAX_REASONING_DETAIL_BLOCKS,
+        description="Structured provider reasoning blocks (e.g. thinking/redacted_thinking with signatures) for multi-turn replay.",
     )
     moonshot_reasoning_content: Optional[str] = Field(
         None, max_length=MAX_MESSAGE_CONTENT_LENGTH, description="History reasoning scoped to direct Moonshot requests."
@@ -531,6 +542,42 @@ class ChatCompletionAssistantMessageParam(BaseMessage):
     function_call: Optional[FunctionCall] = Field(
         None, deprecated=True, description="Deprecated and replaced by `tool_calls`."
     )
+
+    @field_validator("reasoning_details")
+    @classmethod
+    def validate_reasoning_details_bounds(
+        cls, v: Optional[list[dict[str, Any]]]
+    ) -> Optional[list[dict[str, Any]]]:
+        if v is None:
+            return None
+        if len(v) > _MAX_REASONING_DETAIL_BLOCKS:
+            raise ValueError(
+                f"reasoning_details exceeds maximum block count ({_MAX_REASONING_DETAIL_BLOCKS})"
+            )
+        total_chars = 0
+        for entry in v:
+            for field_name, field_value in entry.items():
+                if isinstance(field_value, str):
+                    field_len = len(field_value)
+                    if field_len > _MAX_REASONING_DETAIL_FIELD_CHARS:
+                        raise ValueError(
+                            f"reasoning_details field '{field_name}' exceeds maximum length "
+                            f"({_MAX_REASONING_DETAIL_FIELD_CHARS} chars)"
+                        )
+                    total_chars += field_len
+                elif isinstance(field_value, (dict, list)):
+                    serialized_len = len(json.dumps(field_value, default=str))
+                    if serialized_len > _MAX_REASONING_DETAIL_FIELD_CHARS:
+                        raise ValueError(
+                            f"reasoning_details field '{field_name}' exceeds maximum serialized length "
+                            f"({_MAX_REASONING_DETAIL_FIELD_CHARS} chars)"
+                        )
+                    total_chars += serialized_len
+            if total_chars > _MAX_REASONING_DETAIL_TOTAL_CHARS:
+                raise ValueError(
+                    f"reasoning_details exceeds maximum total size ({_MAX_REASONING_DETAIL_TOTAL_CHARS} chars)"
+                )
+        return v
 
     @field_validator("content")
     @classmethod

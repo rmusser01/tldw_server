@@ -1712,8 +1712,9 @@ def build_call_params_from_request(
     from tldw_Server_API.app.core.Chat.chat_request_schemas import (
         _is_server_managed_chat_request_field,
     )
+    from tldw_Server_API.app.core.LLM_Calls.capability_registry import get_allowed_fields
 
-    _allowlisted_top_level_generation_fields = frozenset(
+    _provider_gated_generation_fields = frozenset(
         {
             "reasoning_effort",
             "thinking",
@@ -1725,6 +1726,9 @@ def build_call_params_from_request(
             "repetition_penalty",
         }
     )
+    allowed_provider_fields = get_allowed_fields(
+        canonical_provider_name(target_api_provider) or target_api_provider
+    )
     declared_fields = getattr(type(request_data), "model_fields", None)
     call_params = {
         key: value
@@ -1732,9 +1736,9 @@ def build_call_params_from_request(
         if (
             not _is_server_managed_chat_request_field(key)
             and (
-                not isinstance(declared_fields, Mapping)
-                or key in declared_fields
-                or key in _allowlisted_top_level_generation_fields
+                key in allowed_provider_fields
+                if key in _provider_gated_generation_fields
+                else (not isinstance(declared_fields, Mapping) or key in declared_fields)
             )
         )
     }

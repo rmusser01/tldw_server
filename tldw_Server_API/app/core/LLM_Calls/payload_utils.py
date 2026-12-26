@@ -502,14 +502,6 @@ def build_openai_chat_payload(request: dict[str, Any]) -> dict[str, Any]:
         payload["logprobs"] = request.get("logprobs")
     if request.get("top_logprobs") is not None and request.get("logprobs"):
         payload["top_logprobs"] = request.get("top_logprobs")
-    for ext_key in (
-        "reasoning_effort",
-        "reasoning",
-        "thinking",
-        "enable_thinking",
-        "chat_template_kwargs",
-        "repetition_penalty",
-    ):
-        if request.get(ext_key) is not None:
-            payload[ext_key] = request.get(ext_key)
+    if request.get("reasoning_effort") is not None:
+        payload["reasoning_effort"] = request.get("reasoning_effort")
     return payload

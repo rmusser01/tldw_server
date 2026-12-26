@@ -26,20 +26,21 @@ Remediate net-new P0/P1/P2 LLM model fidelity findings off origin/dev (skipping 
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Addressed all Opus /requesting-code-review findings (1 Critical, 3 Important, 9 Minor): gated reasoning/thinking/sampling fields by provider get_allowed_fields and OpenAI model support, moved non-OpenAI keys out of shared build_openai_chat_payload, switched Gemini structured schema to responseJsonSchema, bounded client reasoning_details, removed invalid reasoning key on OpenAI/Groq, bumped Anthropic thinking fallback max_tokens to max(8192, budget+1024), deduplicated OpenAI/Anthropic normalization, fixed /v1/messages interleaved thinking and redacted_thinking streaming, tightened web_fallback ASCII cap to max_tokens*3, buffered citations_delta during moderation holdback, stopped Qwen config max_completion_tokens from overriding caller max_tokens, and preserved temperature on gpt-5-chat-latest and gpt-5.1+/5.2+ when reasoning_effort is omitted or none.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Remediated net-new LLM reasoning, structured outputs (json_schema), Google/Anthropic/OpenAI/Qwen/Mistral/Moonshot/DeepSeek/local/moderation/messages/history/RAG-web_fallback/Kokoro/Qwen2Audio degradations off origin/dev (skipping PR #5184 mlx_provider and PR #5366 zai_adapter). Verified 54/54 new regression tests (test_forensic_audit_llm_fidelity.py), 741/741 Moderation, 243/243 Chat/LLM/RAG/Anthropic-messages, 0 new ruff/mypy/bandit findings.
+Remediated net-new LLM reasoning, structured outputs (json_schema), and adapter fidelity issues off origin/dev (skipping PR #5184 mlx_provider and PR #5366 zai_adapter), plus all Opus code review findings. Verified with -p no:randomly: 75/75 new tests (test_forensic_audit_llm_fidelity.py), 541/541 LLM_Calls, 797/797 Chat unit, 905/905 Moderation+RAG+retained_thinking, 1517/1517 TTS+Audio unit, guard=0, ruff=0 new, mypy=0 new, Bandit=0 findings. Note: new optional ChatCompletionRequest fields update OpenAPI schema; dev fingerprint intentionally preserved per repo policy.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

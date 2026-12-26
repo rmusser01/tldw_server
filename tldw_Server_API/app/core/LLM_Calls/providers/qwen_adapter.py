@@ -117,6 +117,10 @@ class QwenAdapter(ChatProvider):
             "logprobs",
             "top_logprobs",
         ):
+            if key == "max_completion_tokens" and merged.get("max_tokens") is not None:
+                continue
+            if key == "max_tokens" and merged.get("max_completion_tokens") is not None:
+                continue
             if merged.get(key) is None and cfg.get(key) is not None:
                 val = cfg.get(key)
                 caster = numeric_casts.get(key)

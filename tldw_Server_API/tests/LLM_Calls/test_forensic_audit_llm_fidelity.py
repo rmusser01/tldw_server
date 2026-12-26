@@ -239,9 +239,22 @@ def test_structured_response_mode_preserves_json_schema_without_mocks(provider: 
     assert decision.response_format["type"] == "json_schema"
 
 
-def test_google_adapter_maps_json_schema_to_response_schema():
+def test_google_adapter_maps_json_schema_to_response_json_schema():
     adapter = GoogleAdapter()
-    schema = {"type": "object", "properties": {"city": {"type": "string"}}}
+    schema = {
+        "type": "object",
+        "additionalProperties": False,
+        "$defs": {
+            "location": {
+                "type": "object",
+                "properties": {"city": {"type": "string"}},
+                "required": ["city"],
+                "additionalProperties": False,
+            }
+        },
+        "properties": {"destination": {"$ref": "#/$defs/location"}},
+        "required": ["destination"],
+    }
     payload = adapter._build_payload(
         {
             "messages": [{"role": "user", "content": "Where?"}],
@@ -253,7 +266,8 @@ def test_google_adapter_maps_json_schema_to_response_schema():
     )
     gc = payload["generationConfig"]
     assert gc["responseMimeType"] == "application/json"
-    assert gc["responseSchema"] == schema
+    assert gc["responseJsonSchema"] == schema
+    assert "responseSchema" not in gc
 
 
 # ---------------------------------------------------------------------------
@@ -555,7 +569,7 @@ def test_commercial_model_defaults_does_not_cap_known_reasoning_models_at_4096(
         "app_config": {section: {"max_tokens": None}},
     }
     apply_commercial_output_default(provider, req)
-    assert req.get("max_tokens") != 4096
+    assert "max_tokens" not in req
 
 
 # ---------------------------------------------------------------------------
@@ -731,7 +745,8 @@ def test_moderation_anthropic_stream_keeps_thinking_and_citations_when_unredacte
         block_patterns=[PatternRule(regex=re.compile(r"secret"), action="redact", replacement="[X]", phase="output")],
     )
     state = hooks_mod._AnthropicStreamState(policy, "messages", 1)
-    # Clean text held back by sliding window must NOT drop thinking_delta/signature_delta/citations_delta
+    # Clean text held back by sliding window must NOT drop thinking_delta/signature_delta.
+    # citations_delta on the active held text block is buffered until clean release.
     clean_text = {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "hello world"}}
     state.process(_ev("content_block_delta", clean_text), clean_text)
 
@@ -744,14 +759,30 @@ def test_moderation_anthropic_stream_keeps_thinking_and_citations_when_unredacte
     }
     assert len(state.process(_ev("content_block_delta", thinking_ev), thinking_ev)) == 1
     assert len(state.process(_ev("content_block_delta", sig_ev), sig_ev)) == 1
-    assert len(state.process(_ev("content_block_delta", cite_ev), cite_ev)) == 1
-
-    # Once actual redaction occurs, subsequent thinking/signature/citations deltas ARE dropped
-    secret_text = {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "the secret"}}
-    state.process(_ev("content_block_delta", secret_text), secret_text)
-    assert state.process(_ev("content_block_delta", thinking_ev), thinking_ev) == []
-    assert state.process(_ev("content_block_delta", sig_ev), sig_ev) == []
+    # Buffered while block 0 is holding back text, then flushed cleanly on content_block_stop.
     assert state.process(_ev("content_block_delta", cite_ev), cite_ev) == []
+    stop_ev = {"type": "content_block_stop", "index": 0}
+    flushed = state.process(_ev("content_block_stop", stop_ev), stop_ev)
+    assert any("hello world" in frame for frame in flushed)
+    assert any("citations_delta" in frame and "hello" in frame for frame in flushed)
+
+    # Split-secret case: citations_delta buffered during holdback MUST be dropped once redaction triggers.
+    state_redacted = hooks_mod._AnthropicStreamState(policy, "messages", 1)
+    part1 = {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "the sec"}}
+    part2 = {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "ret"}}
+    secret_cite = {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {"type": "citations_delta", "citation": {"type": "char_location", "cited_text": "the secret"}},
+    }
+    state_redacted.process(_ev("content_block_delta", part1), part1)
+    assert state_redacted.process(_ev("content_block_delta", secret_cite), secret_cite) == []
+    state_redacted.process(_ev("content_block_delta", part2), part2)
+    stop_out = state_redacted.process(_ev("content_block_stop", stop_ev), stop_ev)
+    assert all("citations_delta" not in frame and "the secret" not in frame for frame in stop_out)
+    assert state_redacted.process(_ev("content_block_delta", thinking_ev), thinking_ev) == []
+    assert state_redacted.process(_ev("content_block_delta", sig_ev), sig_ev) == []
+    assert state_redacted.process(_ev("content_block_delta", cite_ev), cite_ev) == []
 
 
 @pytest.mark.asyncio
@@ -971,8 +1002,8 @@ def test_web_fallback_without_tiktoken_uses_char_approximation_for_ascii():
     long_ascii = "word " * 200  # 1000 chars
     with patch.dict("sys.modules", {"tiktoken": None}):
         truncated = _truncate_content_by_tokens(long_ascii, max_tokens=100)
-    # 100 tokens ~ 400 chars (not 100 bytes!)
-    assert 300 <= len(truncated) <= 400
+    # 100 tokens ~ 300 chars (not 100 bytes!)
+    assert 250 <= len(truncated) <= 300
     assert truncated.endswith("...[truncated]")
 
 
@@ -1040,3 +1071,295 @@ def test_qwen2audio_max_new_tokens_configurable_with_higher_default(monkeypatch)
         max_new_tokens=2048,
     )
     assert captured_kwargs[-1]["max_new_tokens"] == 2048
+
+
+# ---------------------------------------------------------------------------
+# Opus Review Follow-ups: Provider/Model Gating, Caps, Edge Cases (#1-#12)
+# ---------------------------------------------------------------------------
+
+
+def test_commercial_model_defaults_still_caps_unknown_model_at_4096():
+    req = {
+        "model": "unknown-custom-model-xyz",
+        "app_config": {"openai_api": {"max_tokens": None}},
+    }
+    apply_commercial_output_default("openai", req)
+    assert req["max_tokens"] == 4096
+
+
+@pytest.mark.parametrize("provider", ["cohere", "huggingface", "mlx"])
+def test_build_call_params_strips_unsupported_reasoning_fields_without_400(provider: str):
+    req = ChatCompletionRequest(
+        model="some-model",
+        api_provider=provider,
+        messages=[{"role": "user", "content": "Hello"}],
+        reasoning_effort="high",
+        thinking={"type": "enabled", "budget_tokens": 1024},
+        reasoning={"effort": "high"},
+        chat_template_kwargs={"enable_thinking": True},
+        min_p=0.05,
+    )
+    params = build_call_params_from_request(
+        req,
+        provider,
+        "unit-key",
+        [{"role": "user", "content": "Hello"}],
+        None,
+        app_config={},
+    )
+    assert "reasoning_effort" not in params
+    assert "thinking" not in params
+    assert "reasoning" not in params
+    assert "chat_template_kwargs" not in params
+    assert "min_p" not in params
+    # Payload passes capability validation cleanly without raising ChatBadRequestError
+    adapter_req = {
+        k: v
+        for k, v in params.items()
+        if not k.startswith("_") and k not in {"api_endpoint", "provider_api_key", "messages_payload"}
+    }
+    adapter_req["messages"] = params["messages_payload"]
+    validated = cr.validate_payload(provider, adapter_req)
+    assert "reasoning_effort" not in validated
+
+
+@pytest.mark.parametrize("model", ["gpt-4o", "gpt-4.1", "gpt-4-turbo", "gpt-3.5-turbo", "gpt-5-chat-latest"])
+def test_openai_non_reasoning_models_strip_reasoning_effort_and_reject_non_openai_fields(model: str):
+    adapter = OpenAIAdapter()
+    req = {
+        "model": model,
+        "base_url": "https://api.openai.com/v1",
+        "messages": [{"role": "user", "content": "Hi"}],
+        "reasoning_effort": "high",
+        "thinking": {"type": "enabled"},
+        "enable_thinking": True,
+        "chat_template_kwargs": {"enable_thinking": True},
+        "repetition_penalty": 1.1,
+        "temperature": 0.4,
+        "extra_body": {"reasoning_effort": "high"},
+    }
+    payload = adapter._finalize_openai_payload(adapter._build_openai_payload(req), req)
+    assert "reasoning_effort" not in payload
+    assert "thinking" not in payload
+    assert "enable_thinking" not in payload
+    assert "chat_template_kwargs" not in payload
+    assert "repetition_penalty" not in payload
+    assert payload["temperature"] == 0.4
+
+
+@pytest.mark.parametrize("model", ["gpt-5.1", "gpt-5.2", "gpt-5.1-codex"])
+def test_openai_gpt5_1_plus_preserves_temperature_unless_reasoning_effort_active(model: str):
+    adapter = OpenAIAdapter()
+    # Omitted reasoning_effort -> GPT-5.1+ defaults to no reasoning, keeps temperature
+    omitted_req = {
+        "model": model,
+        "base_url": "https://api.openai.com/v1",
+        "messages": [{"role": "user", "content": "Fast"}],
+        "max_tokens": 512,
+        "temperature": 0.4,
+    }
+    omitted_payload = adapter._finalize_openai_payload(adapter._build_openai_payload(omitted_req), omitted_req)
+    assert omitted_payload["temperature"] == 0.4
+    assert omitted_payload["max_completion_tokens"] == 512
+
+    # Explicit reasoning_effort="none" -> keeps temperature
+    none_req = {**omitted_req, "reasoning_effort": "none"}
+    none_payload = adapter._finalize_openai_payload(adapter._build_openai_payload(none_req), none_req)
+    assert none_payload["temperature"] == 0.4
+    assert none_payload["reasoning_effort"] == "none"
+
+    # Explicit non-"none" reasoning_effort -> strips incompatible temperature != 1.0
+    high_req = {**omitted_req, "reasoning_effort": "high"}
+    high_payload = adapter._finalize_openai_payload(adapter._build_openai_payload(high_req), high_req)
+    assert "temperature" not in high_payload
+    assert high_payload["reasoning_effort"] == "high"
+
+    # Explicit non-"none" reasoning_effort with temperature == 1.0 -> keeps temperature
+    temp1_req = {**omitted_req, "reasoning_effort": "high", "temperature": 1.0}
+    temp1_payload = adapter._finalize_openai_payload(adapter._build_openai_payload(temp1_req), temp1_req)
+    assert temp1_payload["temperature"] == 1.0
+
+
+@pytest.mark.parametrize("provider", ["openai", "cohere", "huggingface", "mlx"])
+def test_messages_build_openai_call_params_drops_thinking_for_unsupported_providers(provider: str):
+    from tldw_Server_API.app.api.v1.endpoints.messages import _build_openai_call_params
+    from tldw_Server_API.app.api.v1.schemas.anthropic_messages import AnthropicMessagesRequest
+
+    req = AnthropicMessagesRequest(
+        model=f"{provider}/test-model",
+        messages=[{"role": "user", "content": "Hi"}],
+        thinking={"type": "enabled", "budget_tokens": 1024},
+    )
+    call_params = _build_openai_call_params(
+        request_data=req,
+        provider=provider,
+        model="test-model",
+        app_config={},
+        api_key="test-key",
+        credentials=SimpleNamespace(),
+    )
+    assert "thinking" not in call_params
+
+
+def test_openai_and_groq_reject_reasoning_object_in_capability_registry_and_adapter():
+    from tldw_Server_API.app.core.LLM_Calls.providers.groq_adapter import GroqAdapter
+
+    with pytest.raises(ChatBadRequestError):
+        cr.validate_payload("openai", {"model": "o3", "messages": [], "reasoning": {"effort": "high"}})
+    with pytest.raises(ChatBadRequestError):
+        cr.validate_payload("groq", {"model": "openai/gpt-oss-120b", "messages": [], "reasoning": {"effort": "high"}})
+
+    groq_payload = GroqAdapter()._build_payload(
+        {
+            "model": "openai/gpt-oss-120b",
+            "messages": [{"role": "user", "content": "hi"}],
+            "reasoning_effort": "high",
+            "reasoning": {"effort": "high"},
+        }
+    )
+    assert groq_payload["reasoning_effort"] == "high"
+    assert "reasoning" not in groq_payload
+
+
+def test_assistant_message_rejects_oversized_reasoning_details():
+    from pydantic import ValidationError
+
+    # > 32 blocks rejected
+    with pytest.raises(ValidationError):
+        ChatCompletionAssistantMessageParam.model_validate(
+            {
+                "role": "assistant",
+                "content": "Answer",
+                "reasoning_details": [{"type": "thinking", "text": f"step {i}"} for i in range(33)],
+            }
+        )
+
+    # Single oversized field (> 32768 chars) rejected
+    with pytest.raises(ValidationError):
+        ChatCompletionAssistantMessageParam.model_validate(
+            {
+                "role": "assistant",
+                "content": "Answer",
+                "reasoning_details": [{"type": "thinking", "text": "x" * 33_000}],
+            }
+        )
+
+    # Aggregate oversized reasoning_details (> 131072 chars across blocks) rejected
+    with pytest.raises(ValidationError):
+        ChatCompletionAssistantMessageParam.model_validate(
+            {
+                "role": "assistant",
+                "content": "Answer",
+                "reasoning_details": [{"type": "thinking", "text": "y" * 20_000} for _ in range(7)],
+            }
+        )
+
+
+def test_anthropic_thinking_budget_raises_default_max_tokens_above_budget():
+    adapter = AnthropicAdapter()
+    payload = adapter._build_payload(
+        {
+            "model": "claude-sonnet-4-6",
+            "messages": [{"role": "user", "content": "Think deeply"}],
+            "thinking": {"type": "enabled", "budget_tokens": 10_000},
+        }
+    )
+    assert payload["max_tokens"] == 11_024
+    assert payload["max_tokens"] > payload["thinking"]["budget_tokens"]
+
+    extra_payload = adapter._build_payload(
+        {
+            "model": "claude-sonnet-4-6",
+            "messages": [{"role": "user", "content": "Think deeply"}],
+            "extra_body": {"thinking": {"type": "enabled", "budget_tokens": 12_000}},
+        }
+    )
+    assert extra_payload["max_tokens"] == 13_024
+
+
+def test_qwen_config_max_completion_tokens_does_not_override_caller_max_tokens():
+    adapter = QwenAdapter()
+    merged = adapter._apply_config_defaults(
+        {
+            "model": "qwen-plus",
+            "messages": [{"role": "user", "content": "Hi"}],
+            "max_tokens": 256,
+            "app_config": {"qwen_api": {"max_completion_tokens": 8192}},
+        }
+    )
+    payload = adapter._build_payload(merged)
+    assert payload["max_tokens"] == 256
+    assert "max_completion_tokens" not in payload
+
+
+@pytest.mark.asyncio
+async def test_openai_stream_to_anthropic_reopens_thinking_after_text_and_emits_redacted_thinking():
+    from tldw_Server_API.app.core.Chat.anthropic_messages import openai_stream_to_anthropic
+
+    async def _interleaved_stream():
+        yield 'data: {"choices":[{"delta":{"reasoning_content":"First thought"},"finish_reason":null}]}\n\n'
+        yield 'data: {"choices":[{"delta":{"content":"Part 1"},"finish_reason":null}]}\n\n'
+        yield 'data: {"choices":[{"delta":{"reasoning_content":"Second thought"},"finish_reason":null}]}\n\n'
+        yield (
+            'data: {"choices":[{"delta":{"reasoning_details":'
+            '[{"type":"thinking","signature":"sig-2"},{"type":"redacted_thinking","data":"opaque-2"}]},'
+            '"finish_reason":null}]}\n\n'
+        )
+        yield 'data: {"choices":[{"delta":{"content":"Part 2"},"finish_reason":null}]}\n\n'
+        yield 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
+
+    raw_events = [chunk async for chunk in openai_stream_to_anthropic(_interleaved_stream(), model="claude-test")]
+    parsed: list[tuple[str, dict]] = []
+    for chunk in raw_events:
+        event_name = ""
+        payload_dict: dict = {}
+        for line in chunk.strip().splitlines():
+            if line.startswith("event: "):
+                event_name = line[len("event: ") :]
+            elif line.startswith("data: "):
+                payload_dict = json.loads(line[len("data: ") :])
+        parsed.append((event_name, payload_dict))
+
+    # Verify block lifecycle: no delta ever targets a closed block index.
+    open_indices: set[int] = set()
+    closed_indices: set[int] = set()
+    started_blocks: list[tuple[int, str]] = []
+    for event_name, data in parsed:
+        if event_name == "content_block_start":
+            idx = data["index"]
+            assert idx not in open_indices and idx not in closed_indices
+            open_indices.add(idx)
+            started_blocks.append((idx, data["content_block"]["type"]))
+        elif event_name == "content_block_delta":
+            idx = data["index"]
+            assert idx in open_indices, f"Delta emitted to non-open block {idx}: {data}"
+        elif event_name == "content_block_stop":
+            idx = data["index"]
+            assert idx in open_indices
+            open_indices.remove(idx)
+            closed_indices.add(idx)
+
+    assert not open_indices
+    assert started_blocks == [
+        (0, "thinking"),
+        (1, "text"),
+        (2, "thinking"),
+        (3, "redacted_thinking"),
+        (4, "text"),
+    ]
+    redacted_starts = [
+        d["content_block"]
+        for name, d in parsed
+        if name == "content_block_start" and d["content_block"]["type"] == "redacted_thinking"
+    ]
+    assert redacted_starts == [{"type": "redacted_thinking", "data": "opaque-2"}]
+    sig_deltas = [
+        d for name, d in parsed if name == "content_block_delta" and d["delta"].get("type") == "signature_delta"
+    ]
+    assert sig_deltas == [
+        {
+            "type": "content_block_delta",
+            "index": 2,
+            "delta": {"type": "signature_delta", "signature": "sig-2"},
+        }
+    ]

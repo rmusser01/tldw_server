@@ -99,7 +99,6 @@ class GroqAdapter(ChatProvider):
             "logit_bias",
             "user",
             "reasoning_effort",
-            "reasoning",
         ):
             value = request.get(key)
             if value is not None:

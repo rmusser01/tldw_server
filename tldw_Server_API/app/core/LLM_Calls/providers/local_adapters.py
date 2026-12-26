@@ -1994,6 +1994,20 @@ def _ollama_request(
     )
 
 
+def _merge_local_extension_extra_body(
+    request: dict[str, Any],
+    keys: tuple[str, ...],
+) -> dict[str, Any] | None:
+    """Fold top-level local-backend extension fields into extra_body when present."""
+    present = {k: request[k] for k in keys if request.get(k) is not None}
+    existing = request.get("extra_body")
+    if not present:
+        return existing if isinstance(existing, dict) else None
+    merged = dict(existing) if isinstance(existing, dict) else {}
+    merged.update(present)
+    return merged
+
+
 class _LocalAdapterBase(ChatProvider):
     """Base adapter for local providers backed by local adapter helpers."""
 
@@ -2213,7 +2227,16 @@ class LlamaCppAdapter(_LocalAdapterBase):
                     raise ChatConfigurationError(provider=self.name, message="Configured endpoint scope mismatch.")
                 sanitized = validate_payload(self.name, self._sanitize_request(raw))
                 payload = build_openai_chat_payload(sanitized)
-                for local_key in ("top_k", "min_p"):
+                for local_key in (
+                    "top_k",
+                    "min_p",
+                    "repetition_penalty",
+                    "reasoning_effort",
+                    "reasoning",
+                    "thinking",
+                    "enable_thinking",
+                    "chat_template_kwargs",
+                ):
                     if sanitized.get(local_key) is not None:
                         payload[local_key] = sanitized[local_key]
                 payload["stream"] = False
@@ -2251,6 +2274,17 @@ class LlamaCppAdapter(_LocalAdapterBase):
         stream_flag = request.get("stream")
         if streaming is not None:
             stream_flag = streaming
+        extra_body = _merge_local_extension_extra_body(
+            request,
+            (
+                "repetition_penalty",
+                "reasoning_effort",
+                "reasoning",
+                "thinking",
+                "enable_thinking",
+                "chat_template_kwargs",
+            ),
+        )
         return {
             "input_data": request.get("messages") or [],
             "api_key": request.get("api_key"),
@@ -2274,7 +2308,7 @@ class LlamaCppAdapter(_LocalAdapterBase):
             "app_config": request.get("app_config"),
             "credentials_resolved": request.get("credentials_resolved") is True,
             "extra_headers": request.get("extra_headers"),
-            "extra_body": request.get("extra_body"),
+            "extra_body": extra_body,
             "inference_prefix_cache_intent": request.get("inference_prefix_cache_intent"),
         }
 
@@ -2418,6 +2452,17 @@ class VLLMAdapter(_LocalAdapterBase):
         stream_flag = request.get("stream")
         if streaming is not None:
             stream_flag = streaming
+        extra_body = _merge_local_extension_extra_body(
+            request,
+            (
+                "repetition_penalty",
+                "reasoning_effort",
+                "reasoning",
+                "thinking",
+                "enable_thinking",
+                "chat_template_kwargs",
+            ),
+        )
         return {
             "input_data": request.get("messages") or [],
             "api_key": request.get("api_key"),
@@ -2446,7 +2491,7 @@ class VLLMAdapter(_LocalAdapterBase):
             "app_config": request.get("app_config"),
             "credentials_resolved": request.get("credentials_resolved") is True,
             "extra_headers": request.get("extra_headers"),
-            "extra_body": request.get("extra_body"),
+            "extra_body": extra_body,
             "inference_prefix_cache_intent": request.get("inference_prefix_cache_intent"),
         }
 

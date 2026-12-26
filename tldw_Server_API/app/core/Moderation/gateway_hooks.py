@@ -839,6 +839,7 @@ class _AnthropicStreamState:
     def __init__(self, policy: Any, surface: str | None, user_id: int | None):
         self._policy = policy
         self._moderators: dict[int, StreamModerator] = {}
+        self._held_citations: dict[int, list[Any]] = {}
         self._open: set[int] = set()
         self._context = (surface, user_id)
         # ``changed`` tracks frame rewrites (including sliding-window holdback);
@@ -861,9 +862,25 @@ class _AnthropicStreamState:
             )
         return self._moderators[index]
 
-    def _flush(self, only: int | None = None) -> list[str]:
+    def _flush(self, only: int | None = None) -> list[Any]:
         items = self._moderators.items() if only is None else [(only, self._moderators[only])] if only in self._moderators else []
-        return [_text_delta(i, held) for i, m in sorted(items) if (held := m.flush())]
+        out: list[Any] = []
+        for i, m in sorted(items):
+            if held := m.flush():
+                out.append(_text_delta(i, held))
+            cites = self._held_citations.pop(i, [])
+            if cites and not self.redacted and not self.blocked:
+                out.extend(cites)
+        if only is None:
+            for i in sorted(self._held_citations):
+                cites = self._held_citations.pop(i, [])
+                if cites and not self.redacted and not self.blocked:
+                    out.extend(cites)
+        else:
+            cites = self._held_citations.pop(only, [])
+            if cites and not self.redacted and not self.blocked:
+                out.extend(cites)
+        return out
 
     def finish(self) -> list[str]:
         return [] if self.stopped else self._flush()
@@ -881,6 +898,7 @@ class _AnthropicStreamState:
         """The refusal, a closed lifecycle for every open block, then the end of the message. The refusal goes
         in the block that triggered the block; with none open it goes in a block index nothing has used."""
         self.stopped = self.blocked = True
+        self._held_citations.clear()
         index = trigger if trigger in self._open else max(self._used, default=-1) + 1
         frames = [] if index in self._open else [_anthropic_frame(
             "content_block_start", {"type": "content_block_start", "index": index, "content_block": {"type": "text", "text": ""}})]
@@ -932,7 +950,16 @@ class _AnthropicStreamState:
             return [*self._flush(), item]
         elif kind == "content_block_delta" and isinstance(event.get("delta"), dict):
             delta = event["delta"]
-            if delta.get("type") in _THINKING_DELTAS:
+            delta_type = delta.get("type")
+            if delta_type == "citations_delta":
+                if self.redacted:
+                    return []
+                moderator = self._moderators.get(index)
+                if moderator is not None and moderator.held:
+                    self._held_citations.setdefault(index, []).append(item)
+                    return []
+                return [item]
+            if delta_type in _THINKING_DELTAS:
                 return [] if self.redacted else [item]
             if (text := _anthropic_delta_text(delta)) is not None:
                 return self._process_text(item, event, index, text)
@@ -976,14 +1003,19 @@ class _AnthropicStreamState:
             return self.block(index)
         if moderator.redacted:
             self.redacted = True
+            self._held_citations.clear()
         if emit == text and not moderator.held:
-            return [item]
+            cites = self._held_citations.pop(index, []) if not self.redacted else []
+            return [item, *cites]
         self.changed = True
         if start:  # the held text follows as a delta once the block is open
             return [_with_data(item, {**event, "content_block": {**event["content_block"], "text": emit}})]
         if not emit:
             return []
-        return [_with_data(item, {**event, "delta": {**event["delta"], "text": emit}})]
+        out_frames: list[Any] = [_with_data(item, {**event, "delta": {**event["delta"], "text": emit}})]
+        if not moderator.held and not self.redacted:
+            out_frames.extend(self._held_citations.pop(index, []))
+        return out_frames
 
 
 class _RefusedState:

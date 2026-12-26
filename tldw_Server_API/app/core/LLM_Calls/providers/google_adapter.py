@@ -385,7 +385,7 @@ class GoogleAdapter(ChatProvider):
                 gc["responseMimeType"] = "application/json"
                 schema_spec = response_format.get("json_schema")
                 if isinstance(schema_spec, dict) and isinstance(schema_spec.get("schema"), dict):
-                    gc["responseSchema"] = schema_spec["schema"]
+                    gc["responseJsonSchema"] = schema_spec["schema"]
         # Best-effort system instruction
         if system_message:
             payload["systemInstruction"] = {"parts": [{"text": system_message}]}

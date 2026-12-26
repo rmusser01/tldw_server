@@ -366,11 +366,25 @@ class AnthropicAdapter(ChatProvider):
                 })
         extra_body = request.get("extra_body")
         extra_max_tokens = extra_body.get("max_tokens") if isinstance(extra_body, dict) else None
+        thinking_cfg = request.get("thinking")
+        effective_thinking = thinking_cfg if isinstance(thinking_cfg, dict) else (
+            extra_body.get("thinking")
+            if isinstance(extra_body, dict) and isinstance(extra_body.get("thinking"), dict)
+            else None
+        )
         resolved_max_tokens = request.get("max_tokens")
         if resolved_max_tokens is None:
             resolved_max_tokens = extra_max_tokens
         if resolved_max_tokens is None:
-            resolved_max_tokens = 8192
+            budget_tokens = (
+                effective_thinking.get("budget_tokens")
+                if isinstance(effective_thinking, dict)
+                else None
+            )
+            if isinstance(budget_tokens, int) and not isinstance(budget_tokens, bool) and budget_tokens > 0:
+                resolved_max_tokens = max(8192, budget_tokens + 1024)
+            else:
+                resolved_max_tokens = 8192
         payload: dict[str, Any] = {
             "model": model,
             "messages": messages,
@@ -379,23 +393,14 @@ class AnthropicAdapter(ChatProvider):
         system_message = self._system_content(request.get("system_message"), system_roles)
         if system_message:
             payload["system"] = system_message
-        thinking_cfg = request.get("thinking")
         if thinking_cfg is not None:
             payload["thinking"] = thinking_cfg
-        effective_thinking = thinking_cfg if isinstance(thinking_cfg, dict) else (
-            extra_body.get("thinking") if isinstance(extra_body, dict) and isinstance(extra_body.get("thinking"), dict) else None
-        )
-        thinking_enabled = isinstance(effective_thinking, dict) and effective_thinking.get("type") in {
-            "enabled",
-            "adaptive",
-        }
-        if not thinking_enabled:
-            if request.get("temperature") is not None:
-                payload["temperature"] = request.get("temperature")
-            if request.get("top_p") is not None:
-                payload["top_p"] = request.get("top_p")
-            if request.get("top_k") is not None:
-                payload["top_k"] = request.get("top_k")
+        if request.get("temperature") is not None:
+            payload["temperature"] = request.get("temperature")
+        if request.get("top_p") is not None:
+            payload["top_p"] = request.get("top_p")
+        if request.get("top_k") is not None:
+            payload["top_k"] = request.get("top_k")
         stop_val = request.get("stop")
         if stop_val is not None:
             if isinstance(stop_val, (list, tuple)):
@@ -453,7 +458,20 @@ class AnthropicAdapter(ChatProvider):
                         payload["tool_choice"] = {"type": "tool", "name": str(name)}
             except _ANTHROPIC_NONCRITICAL_EXCEPTIONS:
                 pass
+        return self._strip_incompatible_thinking_sampling_params(payload)
+
+    @staticmethod
+    def _strip_incompatible_thinking_sampling_params(payload: dict[str, Any]) -> dict[str, Any]:
+        """Strip sampling parameters Anthropic rejects when extended/adaptive thinking is enabled."""
+        thinking = payload.get("thinking")
+        if isinstance(thinking, dict) and thinking.get("type") in {"enabled", "adaptive"}:
+            for incompatible in ("temperature", "top_p", "top_k"):
+                payload.pop(incompatible, None)
         return payload
+
+    def _finalize_payload(self, payload: dict[str, Any], request: dict[str, Any]) -> dict[str, Any]:
+        payload = merge_extra_body(payload, request)
+        return self._strip_incompatible_thinking_sampling_params(payload)
 
     @staticmethod
     def _normalize_to_openai_shape(data: dict[str, Any]) -> dict[str, Any]:
@@ -555,10 +573,7 @@ class AnthropicAdapter(ChatProvider):
             payload = self._build_payload(request)
             payload["stream"] = False
             payload, cache_intent_diagnostic = apply_billing_prompt_cache_intent(self.name, payload, request)
-            payload = merge_extra_body(payload, request)
-            if isinstance(payload.get("thinking"), dict) and payload["thinking"].get("type") in {"enabled", "adaptive"}:
-                for incompatible in ("temperature", "top_p", "top_k"):
-                    payload.pop(incompatible, None)
+            payload = self._finalize_payload(payload, request)
             headers = merge_extra_headers(headers, request)
             try:
                 resolved_timeout = self._resolve_timeout(request, timeout)
@@ -587,10 +602,7 @@ class AnthropicAdapter(ChatProvider):
             payload = self._build_payload(request)
             payload["stream"] = True
             payload, _cache_intent_diagnostic = apply_billing_prompt_cache_intent(self.name, payload, request)
-            payload = merge_extra_body(payload, request)
-            if isinstance(payload.get("thinking"), dict) and payload["thinking"].get("type") in {"enabled", "adaptive"}:
-                for incompatible in ("temperature", "top_p", "top_k"):
-                    payload.pop(incompatible, None)
+            payload = self._finalize_payload(payload, request)
             headers = merge_extra_headers(headers, request)
             try:
                 resolved_timeout = self._resolve_timeout(request, timeout)

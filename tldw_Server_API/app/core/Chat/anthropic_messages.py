@@ -674,7 +674,11 @@ async def openai_stream_to_anthropic(
                 if reasoning_chunk is None:
                     reasoning_chunk = delta.get("reasoning")
                 if isinstance(reasoning_chunk, str) and reasoning_chunk:
-                    if thinking_block_index is None:
+                    if text_block_index is not None and text_block_index in open_blocks:
+                        yield _sse_event("content_block_stop", {"index": text_block_index})
+                        open_blocks.remove(text_block_index)
+                        text_block_index = None
+                    if thinking_block_index is None or thinking_block_index not in open_blocks:
                         thinking_block_index = next_block_index
                         next_block_index += 1
                         open_blocks.append(thinking_block_index)
@@ -693,9 +697,41 @@ async def openai_stream_to_anthropic(
                         },
                     )
                 delta_details = delta.get("reasoning_details")
-                if isinstance(delta_details, list) and thinking_block_index is not None:
+                if isinstance(delta_details, list):
                     for detail in delta_details:
-                        if isinstance(detail, dict) and isinstance(detail.get("signature"), str) and detail["signature"]:
+                        if not isinstance(detail, dict):
+                            continue
+                        detail_type = str(detail.get("type") or "").strip().lower()
+                        if detail_type == "redacted_thinking":
+                            redacted_data = detail.get("data")
+                            if isinstance(redacted_data, str) and redacted_data:
+                                if thinking_block_index is not None and thinking_block_index in open_blocks:
+                                    yield _sse_event("content_block_stop", {"index": thinking_block_index})
+                                    open_blocks.remove(thinking_block_index)
+                                    thinking_block_index = None
+                                if text_block_index is not None and text_block_index in open_blocks:
+                                    yield _sse_event("content_block_stop", {"index": text_block_index})
+                                    open_blocks.remove(text_block_index)
+                                    text_block_index = None
+                                redacted_index = next_block_index
+                                next_block_index += 1
+                                yield _sse_event(
+                                    "content_block_start",
+                                    {
+                                        "index": redacted_index,
+                                        "content_block": {
+                                            "type": "redacted_thinking",
+                                            "data": redacted_data,
+                                        },
+                                    },
+                                )
+                                yield _sse_event("content_block_stop", {"index": redacted_index})
+                        elif (
+                            isinstance(detail.get("signature"), str)
+                            and detail["signature"]
+                            and thinking_block_index is not None
+                            and thinking_block_index in open_blocks
+                        ):
                             yield _sse_event(
                                 "content_block_delta",
                                 {
@@ -711,7 +747,8 @@ async def openai_stream_to_anthropic(
                     if thinking_block_index is not None and thinking_block_index in open_blocks:
                         yield _sse_event("content_block_stop", {"index": thinking_block_index})
                         open_blocks.remove(thinking_block_index)
-                    if text_block_index is None:
+                        thinking_block_index = None
+                    if text_block_index is None or text_block_index not in open_blocks:
                         text_block_index = next_block_index
                         next_block_index += 1
                         open_blocks.append(text_block_index)
