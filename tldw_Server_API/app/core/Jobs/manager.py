@@ -6210,7 +6210,7 @@ class JobManager:
         Args:
             domain: Filter by domain.
             queue: Filter by queue.
-            status: Filter by status (queued|processing|completed|failed|cancelled).
+            status: Filter by status or collection of statuses (queued|processing|completed|failed|cancelled|quarantined).
             owner_user_id: Filter by owner id.
             batch_group: Optional indexed batch grouping key.
             missing_batch_group: Keep only rows with no batch group (jobs created

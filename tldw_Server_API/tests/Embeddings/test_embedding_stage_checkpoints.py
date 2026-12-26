@@ -250,5 +250,5 @@ async def test_redis_interruption_requeues_same_stage_without_advancing_root(tmp
     assert await client.xlen(streams.streams["embedding"]) == 1
     chunks = json.loads((tmp_path / "chunks.json").read_text())
     checkpoint = chunks[0].pop("_chunk_checkpoint")
-    assert len(checkpoint) == 32
+    assert len(checkpoint) == 64
     assert chunks == _CHUNKS

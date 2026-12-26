@@ -61,6 +61,19 @@ def test_open_existing_for_update_allows_wal_sidecar_and_rejects_symlink(
     assert len(opened) == 1
     assert opened[0]["cfg"]["chroma_client_settings"]["allow_stub_fallback"] is False
 
+    # Symlinked chroma.sqlite3-wal sidecar must be rejected.
+    wal_file = chroma_dir / "chroma.sqlite3-wal"
+    wal_file.unlink()
+    outside_wal = tmp_path / "outside.wal"
+    outside_wal.write_bytes(b"")
+    wal_file.symlink_to(outside_wal)
+    with pytest.raises(ChromaStorageError):
+        ChromaDBManager.open_existing_for_update(
+            user_id,
+            {"USER_DB_BASE_DIR": str(tmp_path), "chroma_client_settings": {}},
+        )
+    wal_file.unlink()
+
     # Symlinked chroma.sqlite3 must still be rejected.
     db_file.unlink()
     outside = tmp_path / "outside.sqlite3"
@@ -69,6 +82,17 @@ def test_open_existing_for_update_allows_wal_sidecar_and_rejects_symlink(
     with pytest.raises(ChromaStorageError):
         ChromaDBManager.open_existing_for_update(
             user_id,
+            {"USER_DB_BASE_DIR": str(tmp_path), "chroma_client_settings": {}},
+        )
+
+    # Regular file in place of chroma_storage directory must raise ChromaStorageError (not NotADirectoryError).
+    bad_user = "802"
+    bad_dir = DatabasePaths.resolve_user_chroma_directory(bad_user, base_dir_override=tmp_path)
+    bad_dir.parent.mkdir(parents=True, exist_ok=True)
+    bad_dir.write_bytes(b"not-a-directory")
+    with pytest.raises(ChromaStorageError):
+        ChromaDBManager.open_existing_for_update(
+            bad_user,
             {"USER_DB_BASE_DIR": str(tmp_path), "chroma_client_settings": {}},
         )
 
@@ -113,7 +137,6 @@ async def test_numeric_table_boost_preserves_monotonicity_for_unbounded_inner_pr
 async def test_hyde_vector_merge_preserves_gt_one_and_negative_inner_product_scores(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tldw_Server_API.app.core.RAG.rag_service import database_retrievers as dr
     from tldw_Server_API.app.core.RAG.rag_service.database_retrievers import MediaDBRetriever
 
     class _FakeAdapter:
@@ -156,7 +179,6 @@ async def test_hyde_vector_merge_preserves_gt_one_and_negative_inner_product_sco
         "HYDE_K_FRACTION": 1.0,
         "HYDE_DEDUPE_BY_PARENT": False,
     }
-    monkeypatch.setattr(dr, "_settings", fake_settings, raising=False)
     monkeypatch.setattr("tldw_Server_API.app.core.config.settings", fake_settings)
 
     # 1. Media-level HYDE merge preserves >1.0 scores and negative scores.
@@ -304,6 +326,24 @@ async def test_handle_chunking_job_writes_deterministic_sha256_checkpoint(
     assert len(cp1) == 64
     assert cp1 == cp2
 
+    # Different chunk content must yield a different SHA-256 checkpoint.
+    monkeypatch.setattr(
+        jobs_worker,
+        "_load_media_content",
+        lambda _mid, _uid: {"content": "different deterministic content", "media_item": {"id": 5}},
+    )
+    res3, _ = await jobs_worker._handle_chunking_job(
+        {"uuid": "job-3"},
+        {"media_generation": 1, "force_regenerate": True},
+        media_id=5,
+        user_id="1",
+        chunk_size=100,
+        chunk_overlap=0,
+        root_uuid="root-c",
+    )
+    chunks3 = json.loads(Path(res3["chunks_path"]).read_text(encoding="utf-8"))
+    assert chunks3[0]["_chunk_checkpoint"] != cp1
+
 
 # --- #4808: EmbeddingsJobsAdapter filters desired=failed/processing via SQL status IN clause ---
 
@@ -367,3 +407,9 @@ def test_embeddings_jobs_adapter_filters_candidate_statuses_in_sql(tmp_path: Pat
     assert sorted(j["media_id"] for j in failed_jobs) == [2, 3]
     assert [j["media_id"] for j in processing_jobs] == [4]
     assert seen_status_filters == [("failed", "quarantined"), ("processing", "queued")]
+
+    # Edge cases on JobManager.list_jobs multi-status filter.
+    assert real_list_jobs(domain="embeddings", owner_user_id="1", status=[]) == []
+    assert len(real_list_jobs(domain="embeddings", owner_user_id="1", status="")) == 4
+    single_failed = real_list_jobs(domain="embeddings", owner_user_id="1", status=("failed",))
+    assert len(single_failed) == 1 and single_failed[0]["id"] == j_failed["id"]

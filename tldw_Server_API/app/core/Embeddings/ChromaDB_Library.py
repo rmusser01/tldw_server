@@ -2137,11 +2137,23 @@ class ChromaDBManager:
         with _storage_session_for_path(path, config):
             try:
                 root_stat = path.lstat()
+            except FileNotFoundError:
+                return None
+            if not stat.S_ISDIR(root_stat.st_mode):
+                raise invalid()
+            try:
                 db_stat = (path / "chroma.sqlite3").lstat()
             except FileNotFoundError:
                 return None
-            if not stat.S_ISDIR(root_stat.st_mode) or not stat.S_ISREG(db_stat.st_mode):
+            if not stat.S_ISREG(db_stat.st_mode):
                 raise invalid()
+            for suffix in ("-wal", "-shm", "-journal"):
+                try:
+                    sidecar_stat = (path / f"chroma.sqlite3{suffix}").lstat()
+                except FileNotFoundError:
+                    continue
+                if not stat.S_ISREG(sidecar_stat.st_mode):
+                    raise invalid()
             # Writable compaction opens existing stores directly (allowing WAL files and
             # large/legacy stores), while forbidding fallback to an empty stub.
             return cls(user_id, {

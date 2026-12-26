@@ -1038,6 +1038,7 @@ class UnifiedFeedbackSystem:
         except ValueError:
             # Invalid caller input (e.g., invalid user_id) is a 400 validation error,
             # not a retryable 503 persistence outage.
+            logger.debug("Personalization store update skipped")
             raise
         except (BackendDatabaseError, AttributeError, OSError, RuntimeError, TypeError):
             logger.debug("Personalization store update failed")
@@ -1085,7 +1086,7 @@ class UnifiedFeedbackSystem:
                 )
                 await self.analytics.record_event(evt)
         except (BackendDatabaseError, AttributeError, OSError, RuntimeError, TypeError, ValueError):
-            logger.debug("Implicit interaction analytics recording failed")
+            logger.debug("Implicit interaction recording failed")
 
     async def record_search(
         self,
