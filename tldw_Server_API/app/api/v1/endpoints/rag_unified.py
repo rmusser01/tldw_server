@@ -11,7 +11,7 @@ import os
 import time
 from collections.abc import Mapping
 from contextlib import ExitStack
-from typing import Any, Optional
+from typing import Any, NoReturn, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
@@ -64,6 +64,7 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.Prompts_DB import PromptsDatabase
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.exceptions import raise_detached_error
+from tldw_Server_API.app.core.Logging.log_context import ensure_request_id
 from tldw_Server_API.app.core.Provider_Credentials.byok_helpers import (
     derive_trusted_credential_scope,
     is_trusted_base_url_principal,
@@ -134,17 +135,68 @@ _trusted_credential_runtime_scope = derive_trusted_credential_scope
 
 
 def _log_rag_search_request(
-    label: str,
-    query: object | None,
-    *,
-    user: str | None = None,
+    request: Request,
+    route: str,
+    query: str,
+    started: float,
+    count: int | None,
 ) -> None:
-    """Log non-sensitive request metadata without retaining query text."""
-    query_text = "" if query is None else str(query)
-    if user is None:
-        logger.info("{}: query_len={}", label, len(query_text))
-    else:
-        logger.info("{}: query_len={} user={}", label, len(query_text), user)
+    """Log only bounded request metrics, including on failed searches."""
+    logger.info(
+        "RAG route={} request_id={} query_len={} elapsed_ms={:.1f} count={}",
+        route, ensure_request_id(request), len(query), (time.perf_counter() - started) * 1000,
+        count if count is not None else "failed",
+    )
+
+
+_PUBLIC_SEARCH_ERRORS = frozenset({
+    "answer_generation_failed", "document_retrieval_failed", "hard_citations_failed",
+    "media_db_fallback_failed", "nli_verification_failed", "numeric_fidelity_check_failed",
+    "pipeline_failed", "query_classification_failed",
+})
+
+
+def _public_search_response(result: Any) -> UnifiedRAGResponse:
+    """Keep partial results but omit free-form diagnostics from failed stages."""
+    mapped = _response_mapping.rag_result_from_unified_search_result(result)
+    if mapped.errors:
+        mapped.errors = [
+            code if isinstance(code, str) and code in _PUBLIC_SEARCH_ERRORS else _PUBLIC_RAG_STREAM_DIAGNOSTIC
+            for code in mapped.errors
+        ]
+        # Providers may embed private text even in timing keys. Keep the evidence
+        # provenance needed for attribution and trust classification on partial runs.
+        mapped.timings = {}
+        # The mapper promotes stage metadata to top-level response fields.
+        mapped.retrieval_metrics = None
+        mapped.query_classification = None
+        mapped.research_summary = None
+        mapped.faithfulness = None
+        mapped.verification_report = None
+        mapped.suggestions = None
+        mapped.images = None
+        mapped.videos = None
+        mapped.reformulated_query = None
+        mapped.metadata = {
+            key: _sanitize_rag_stream_value(value)
+            for key, value in mapped.metadata.items()
+            if key in {"source_status", "derived_from_document_ids", "strategy", "web_fallback_used", "web_fallback"}
+        }
+    elif isinstance(mapped.metadata, dict):
+        mapped.metadata = _sanitize_rag_stream_value(mapped.metadata)
+    return _response_mapping.rag_result_to_response(mapped)
+
+
+def _raise_search_http_error(exc: HTTPException) -> NoReturn:
+    """Preserve client refusals and status codes without passing on upstream server details."""
+    if exc.status_code < 500:
+        raise exc
+    if classify_rag_provider_error(exc) is not None:
+        raise_detached_error(_rag_provider_http_exception(exc))
+    raise_detached_error(HTTPException(
+        status_code=exc.status_code,
+        detail="Search failed due to an internal error.",
+    ))
 
 
 def _build_credential_runtime(
@@ -856,11 +908,20 @@ class AblationRequest(BaseModel):  # type: ignore[misc]
     reranking_strategy: str = Field("flashrank", description="flashrank|cross_encoder|hybrid|llama_cpp|none")
 
 
+_RAG_SEARCH_ACCESS = (
+    Depends(require_expected_user),
+    Depends(check_rate_limit),
+    Depends(rbac_rate_limit("rag.search")),
+    Depends(RequirePermission(MEDIA_READ)),
+    Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="rag.search", count_as="call")),
+)
+
+
 @router.post(
     "/ablate",
     summary="Run RAG ablations (baseline, +rerank, +agentic, +agentic strict)",
     description="Compare retrieval/generation across baseline vs reranked vs agentic vs agentic(stricter extractive).",
-    dependencies=[Depends(check_rate_limit)]
+    dependencies=_RAG_SEARCH_ACCESS,
 )
 async def rag_ablate(
     request_raw: Request,
@@ -905,14 +966,14 @@ async def rag_ablate(
             "credential_runtime": credential_runtime,
         }
 
-        runs = []
+        runs: list[dict[str, Any]] = []
 
         r1 = await _unified_pipeline.run_rag_pipeline(_unified_pipeline.RagRunConfig.from_kwargs(
             **common, user_id=owner, enable_reranking=False,
         ))
         runs.append({
             "label": "baseline",
-            "result": _response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(r1)),
+            "result": _public_search_response(r1),
         })
 
         r2 = await _unified_pipeline.run_rag_pipeline(_unified_pipeline.RagRunConfig.from_kwargs(
@@ -923,7 +984,7 @@ async def rag_ablate(
         ))
         runs.append({
             "label": "+rerank",
-            "result": _response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(r2)),
+            "result": _public_search_response(r2),
         })
 
         agentic_request = ResolvedRAGRequest(
@@ -960,7 +1021,7 @@ async def rag_ablate(
         )
         runs.append({
             "label": "agentic",
-            "result": _response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(r3)),
+            "result": _public_search_response(r3),
         })
 
         a_cfg_strict = AgenticConfig(
@@ -982,7 +1043,7 @@ async def rag_ablate(
         )
         runs.append({
             "label": "agentic_strict",
-            "result": _response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(r4)),
+            "result": _public_search_response(r4),
         })
 
         out = []
@@ -1004,14 +1065,14 @@ async def rag_ablate(
         return {"summary": out, "runs": runs}
     except _RAG_PROVIDER_FAILURES as exc:
         raise_detached_error(_rag_provider_http_exception(exc))
-    except HTTPException:
-        raise  # an LLM quota refusal keeps its 402 (LLM usage accounting spec §4b)
-    except Exception as exc:  # noqa: BLE001 - convert unexpected endpoint failures
+    except HTTPException as exc:
+        _raise_search_http_error(exc)
+    except Exception:  # noqa: BLE001 - expose only a detached, bounded failure
         logger.error("RAG ablation failed")
-        raise HTTPException(
+        raise_detached_error(HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="RAG ablation failed due to an internal error.",
-        ) from exc
+        ))
     finally:
         await credential_runtime.close()
 
@@ -1465,11 +1526,7 @@ async def source_health_endpoint(
     """,
     response_description="Search results with all requested features applied",
     dependencies=[
-        Depends(require_expected_user),
-        Depends(check_rate_limit),
-        Depends(rbac_rate_limit("rag.search")),
-        Depends(RequirePermission(MEDIA_READ)),
-        Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="rag.search", count_as="call")),
+        *_RAG_SEARCH_ACCESS,
         Depends(require_within_limit(LimitCategory.RAG_QUERIES_DAY, 1)),
         Depends(require_rag_query_quota(1)),
     ]
@@ -1491,6 +1548,8 @@ async def unified_search_endpoint(
     a simple, parameter-driven interface. Every feature in the RAG system
     is accessible by setting the appropriate parameter.
     """
+    started = time.perf_counter()
+    count: int | None = None
     try:
         credential_runtime = _build_credential_runtime(request_raw, current_user)
     except _RAG_PROVIDER_FAILURES as exc:
@@ -1498,11 +1557,6 @@ async def unified_search_endpoint(
 
     try:
         request = _apply_media_collection_scope(request, collections_db)
-        _log_rag_search_request(
-            "Unified RAG search",
-            request.query,
-            user=current_user.username if current_user else "anonymous",
-        )
         # Topic monitoring (non-blocking) for query text
         try:
             from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import get_topic_monitoring_service
@@ -1514,8 +1568,8 @@ async def unified_search_endpoint(
                 if hasattr(request_raw, 'state'):
                     team_ids = getattr(request_raw.state, 'team_ids', None)
                     org_ids = getattr(request_raw.state, 'org_ids', None)
-            except Exception as topic_context_error:  # noqa: BLE001 - topic monitoring should not break requests
-                logger.debug("Topic monitoring request-state extraction failed; continuing", exc_info=topic_context_error)
+            except Exception:  # noqa: BLE001 - topic monitoring should not break requests
+                logger.debug("Topic monitoring request-state extraction failed; continuing")
             if request.query:
                 mon.schedule_evaluate_and_alert(
                     user_id=str(uid) if uid else None,
@@ -1526,8 +1580,8 @@ async def unified_search_endpoint(
                     team_ids=team_ids,
                     org_ids=org_ids,
                 )
-        except Exception as topic_schedule_error:  # noqa: BLE001 - topic monitoring should not break requests
-            logger.debug("Topic monitoring scheduling failed; continuing", exc_info=topic_schedule_error)
+        except Exception:  # noqa: BLE001 - topic monitoring should not break requests
+            logger.debug("Topic monitoring scheduling failed; continuing")
 
         # Set up database paths
         db_paths = {
@@ -1610,13 +1664,8 @@ async def unified_search_endpoint(
                     retrieval_plan=retrieval_plan,
                     credential_runtime=credential_runtime,
                 )
-            except _RAG_PROVIDER_FAILURES:
+            except (*_RAG_PROVIDER_FAILURES, RAGDatabaseError):
                 raise
-            except RAGDatabaseError:
-                raise_detached_error(HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail={"error_code": "document_retrieval_failed", "message": "Document retrieval failed."},
-                ))
             except Exception:  # noqa: BLE001 - unexpected failures must fail closed
                 logger.warning("Agentic RAG pipeline failed")
                 raise
@@ -1627,26 +1676,21 @@ async def unified_search_endpoint(
             result = await _unified_pipeline.run_rag_pipeline(_unified_pipeline.RagRunConfig.from_kwargs(**kwargs))
 
         # Convert to response format
-        response = _response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(result))
+        response = _public_search_response(result)
+        count = len(getattr(response, "documents", ()))
 
         # Best-effort RAG query usage logging for billing/analytics.
         await _log_rag_queries_for_org(request_raw, current_user, units=1)
 
-        # Log performance if monitoring enabled
-        if request.enable_monitoring:
-            logger.info(f"Query completed in {result.total_time:.3f}s - Cache hit: {result.cache_hit}")
-            if request.debug_mode:
-                logger.debug(f"Timings: {result.timings}")
-                logger.debug(f"Metadata: {result.metadata}")
-
-        # Handle any errors that occurred
-        if result.errors and request.debug_mode:
-            logger.warning(f"Errors during processing: {result.errors}")
-
     except _RAG_PROVIDER_FAILURES as exc:
         raise_detached_error(_rag_provider_http_exception(exc))
-    except HTTPException:
-        raise
+    except RAGDatabaseError:
+        raise_detached_error(HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"error_code": "document_retrieval_failed", "message": "Document retrieval failed."},
+        ))
+    except HTTPException as exc:
+        _raise_search_http_error(exc)
     except Exception:  # noqa: BLE001 - expose only a detached, bounded failure
         logger.error("Unified search failed due to an internal error")
         raise_detached_error(
@@ -1659,6 +1703,7 @@ async def unified_search_endpoint(
         return response
     finally:
         await credential_runtime.close()
+        _log_rag_search_request(request_raw, "search", request.query, started, count)
 
 
 @router.post(
@@ -1964,13 +2009,14 @@ async def simple_search_endpoint(
     """
     Simple search for basic use cases.
     """
+    started = time.perf_counter()
+    count: int | None = None
     try:
         credential_runtime = _build_credential_runtime(request, current_user)
     except _RAG_PROVIDER_FAILURES as exc:
         raise_detached_error(_rag_provider_http_exception(exc))
 
     try:
-        _log_rag_search_request("Simple search", query)
         # Topic monitoring (non-blocking)
         try:
             from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import get_topic_monitoring_service
@@ -1983,8 +2029,8 @@ async def simple_search_endpoint(
                 scope_type="user",
                 scope_id=uid,
             )
-        except Exception as topic_monitoring_error:  # noqa: BLE001 - topic monitoring should not break requests
-            logger.debug("Topic monitoring in simple search failed; continuing", exc_info=topic_monitoring_error)
+        except Exception:  # noqa: BLE001 - topic monitoring should not break requests
+            logger.debug("Topic monitoring in simple search failed; continuing")
 
         # Use the simple_search wrapper
         effective_sources = sources or ["media_db", "notes", "characters"]
@@ -2022,6 +2068,7 @@ async def simple_search_endpoint(
                     "score": getattr(doc, "score", 0.0),
                 })
 
+        count = len(normalized_docs)
         return {
             "query": query,
             "documents": normalized_docs,
@@ -2030,16 +2077,17 @@ async def simple_search_endpoint(
 
     except _RAG_PROVIDER_FAILURES as exc:
         raise_detached_error(_rag_provider_http_exception(exc))
-    except HTTPException:
-        raise  # an LLM quota refusal keeps its 402 (LLM usage accounting spec §4b)
-    except Exception as e:  # noqa: BLE001 - surface as HTTP 500 with context
+    except HTTPException as exc:
+        _raise_search_http_error(exc)
+    except Exception:  # noqa: BLE001 - expose only a detached, bounded failure
         logger.error("Simple search failed")
-        raise HTTPException(
+        raise_detached_error(HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Search failed due to an internal error."
-        ) from e
+            detail="Search failed due to an internal error.",
+        ))
     finally:
         await credential_runtime.close()
+        _log_rag_search_request(request, "simple", query, started, count)
 
 
 @router.post(
@@ -2501,13 +2549,14 @@ async def advanced_search_endpoint(
         # Usage quotas (LLM usage accounting spec §4a): answer generation is checked before any work. Its only
         # LLM call is the answer, on the default provider (advanced_search turns on no other LLM stage).
         await enforce_llm_quota(getattr(current_user, "id", None), provider=_rag_llm_providers({}))
+    started = time.perf_counter()
+    count: int | None = None
     try:
         credential_runtime = _build_credential_runtime(request, current_user)
     except _RAG_PROVIDER_FAILURES as exc:
         raise_detached_error(_rag_provider_http_exception(exc))
 
     try:
-        _log_rag_search_request("Advanced search", query)
         # Topic monitoring (non-blocking)
         try:
             from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import get_topic_monitoring_service
@@ -2520,8 +2569,8 @@ async def advanced_search_endpoint(
                 scope_type="user",
                 scope_id=uid,
             )
-        except Exception as topic_monitoring_error:  # noqa: BLE001 - topic monitoring should not break requests
-            logger.debug("Topic monitoring in advanced search failed; continuing", exc_info=topic_monitoring_error)
+        except Exception:  # noqa: BLE001 - topic monitoring should not break requests
+            logger.debug("Topic monitoring in advanced search failed; continuing")
 
         # Set up database paths
         db_paths = {
@@ -2543,20 +2592,23 @@ async def advanced_search_endpoint(
             **db_paths
         )
 
-        return _response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(result))
+        response = _public_search_response(result)
+        count = len(getattr(response, "documents", ()))
+        return response
 
     except _RAG_PROVIDER_FAILURES as exc:
         raise_detached_error(_rag_provider_http_exception(exc))
-    except HTTPException:
-        raise  # an LLM quota refusal keeps its 402 (LLM usage accounting spec §4b)
-    except Exception as e:  # noqa: BLE001 - surface as HTTP 500 with context
+    except HTTPException as exc:
+        _raise_search_http_error(exc)
+    except Exception:  # noqa: BLE001 - expose only a detached, bounded failure
         logger.error("Advanced search failed")
-        raise HTTPException(
+        raise_detached_error(HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Search failed due to an internal error."
-        ) from e
+            detail="Search failed due to an internal error.",
+        ))
     finally:
         await credential_runtime.close()
+        _log_rag_search_request(request, "advanced", query, started, count)
 
 
 @router.get(

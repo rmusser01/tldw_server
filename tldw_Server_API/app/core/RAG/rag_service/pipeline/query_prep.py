@@ -213,7 +213,7 @@ async def run_query_classification(rcfg: RagRunConfig, state: "PipelineState") -
             # Apply classification decisions
             if state._classification.skip_search:
                 # Skip retrieval entirely, return early with generation only
-                up.logger.info(f"Query classification: skip_search=True for '{state.query[:80]}'")
+                up.logger.info("Query classification skipped retrieval")
                 state.result.metadata["classification_skip_search"] = True
                 state._skip_retrieval_stack = True
                 state._skip_retrieval_reason = "classification_skip_search"
@@ -224,7 +224,7 @@ async def run_query_classification(rcfg: RagRunConfig, state: "PipelineState") -
             if state._classification.standalone_query and state._classification.standalone_query != state.query:
                 state.result.metadata["reformulated_query"] = state._classification.standalone_query
                 state.sync_effective_query(state._classification.standalone_query)
-                up.logger.debug(f"Query reformulated to: {state.query[:100]}")
+                up.logger.debug("Query reformulated")
 
             # Route web fallback based on classification
             if state._classification.search_web and not state.enable_web_fallback:
@@ -270,9 +270,9 @@ async def run_query_classification(rcfg: RagRunConfig, state: "PipelineState") -
                             "search_discussions": bool(state._classification.search_discussions),
                         }
 
-        except Exception as _cls_exc:  # noqa: BLE001 - moved from unified_pipeline.py (TASK-13950.24)
-            up.logger.warning(f"Query classification failed: {_cls_exc!r}")
-            state.result.errors.append(f"Query classification failed: {_cls_exc}")
+        except Exception:  # noqa: BLE001 - moved from unified_pipeline.py (TASK-13950.24)
+            up.logger.warning("Query classification failed")
+            state.result.errors.append("query_classification_failed")
     elif rcfg.query_prep.chat_history and rcfg.query_prep.enable_query_reformulation and up.classify_and_reformulate is not None:
         # Even without full classification, do reformulation if chat history present
         try:
@@ -304,8 +304,8 @@ async def run_query_classification(rcfg: RagRunConfig, state: "PipelineState") -
                     _reformulation_stage_metadata
                 )
             state.result.timings["query_reformulation"] = time.time() - _ref_start
-        except Exception as _ref_exc:  # noqa: BLE001 - moved from unified_pipeline.py (TASK-13950.24)
-            up.logger.warning(f"Query reformulation failed: {_ref_exc!r}")
+        except Exception:  # noqa: BLE001 - moved from unified_pipeline.py (TASK-13950.24)
+            up.logger.warning("Query reformulation failed")
 
 
 def _strict_environment() -> bool:

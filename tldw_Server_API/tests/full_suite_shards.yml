@@ -723,6 +723,7 @@ shards:
       - tldw_Server_API/tests/RAG_NEW/integration/test_rag_ablate_api.py
       - tldw_Server_API/tests/RAG_NEW/integration/test_rag_benchmarks_ablation.py
       - tldw_Server_API/tests/RAG_NEW/integration/test_rag_doc_researcher_api.py
+      - tldw_Server_API/tests/RAG_NEW/integration/test_rag_search_boundaries.py
       - tldw_Server_API/tests/RAG_NEW/integration/test_retriever_pgvector_multi_search.py
   rag-new-property-core:
     paths:

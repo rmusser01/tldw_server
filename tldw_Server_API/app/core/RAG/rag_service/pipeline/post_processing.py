@@ -518,5 +518,5 @@ async def finalize_run(rcfg: RagRunConfig, state: "PipelineState") -> None:
             up.logger.debug("Received query (hash unavailable)")
         up.logger.debug(f"Documents found: {len(state.result.documents)}")
         up.logger.debug(f"Cache hit: {state.result.cache_hit}")
-        up.logger.debug(f"Timings: {state.result.timings}")
-        up.logger.debug(f"Errors: {state.result.errors}")
+        up.logger.debug(f"Timing entries: {len(state.result.timings or {})}")
+        up.logger.debug(f"Error count: {len(state.result.errors or [])}")
