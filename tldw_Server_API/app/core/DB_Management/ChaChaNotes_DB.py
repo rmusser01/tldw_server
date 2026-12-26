@@ -9149,7 +9149,7 @@ class CharactersRAGDB:
                     )
                 rc = conn.execute(query, tuple(params_final)).rowcount
                 return rc > 0
-        except sqlite3.Error as e:
+        except (sqlite3.Error, BackendDatabaseError) as e:
             raise CharactersRAGDBError(f"Failed to update question: {e}") from e  # noqa: TRY003
 
     def delete_question(
@@ -9178,6 +9178,12 @@ class CharactersRAGDB:
                 cur_ver = int(row["version"])
                 deleted = int(row["deleted"])
                 if hard_delete:
+                    if expected_version is not None and cur_ver != expected_version:
+                        raise ConflictError(  # noqa: TRY003 -- ConflictError carries entity/identifier context
+                            "Version mismatch deleting question",
+                            entity="quiz_questions",
+                            identifier=question_id,
+                        )
                     if self.backend_type == BackendType.POSTGRESQL:
                         rc = conn.execute(
                             "DELETE FROM quiz_questions WHERE id = ? AND quiz_id = ? "
@@ -9214,7 +9220,7 @@ class CharactersRAGDB:
                 if rc:
                     self._recount_quiz_questions(conn, parent_quiz_id)
                 return rc > 0
-        except sqlite3.Error as e:
+        except (sqlite3.Error, BackendDatabaseError) as e:
             raise CharactersRAGDBError(f"Failed to delete question: {e}") from e  # noqa: TRY003
 
     def start_attempt(self, quiz_id: int, client_id: str = "unknown") -> dict[str, Any]:

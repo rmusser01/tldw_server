@@ -70,6 +70,7 @@ def _validation_report(manifest: Any, extract_dir: Path, *, check_import: bool) 
     verified: set[Path] = set()
     expected_by_file: dict[Path, str] = {}
     conflicts: set[Path] = set()
+    invalid_resolved: set[Path] = set()
     root = extract_dir.resolve()
 
     inventory = getattr(manifest, "file_inventory", []) or []
@@ -86,36 +87,55 @@ def _validation_report(manifest: Any, extract_dir: Path, *, check_import: bool) 
         if not isinstance(relative_path, str) or not relative_path:
             failed_files.append({"path": None, "reason": "invalid_path"})
             continue
-        target_path = extract_dir / relative_path
+        safe_rel = _normalize_archive_relative_path(relative_path)
+        if safe_rel is None:
+            failed_files.append({"path": relative_path, "reason": "unsafe_path"})
+            continue
+        target_path = extract_dir / safe_rel
         try:
             resolved = target_path.resolve()
             resolved.relative_to(root)
-        except ValueError:
+            is_file = target_path.is_file()
+        except (OSError, RuntimeError, ValueError):
             failed_files.append({"path": relative_path, "reason": "unsafe_path"})
             continue
-        if not target_path.is_file():
-            failed_files.append({"path": relative_path, "reason": "missing_file"})
+        if not is_file:
+            invalid_resolved.add(resolved)
+            verified.discard(resolved)
+            failed_files.append({"path": safe_rel, "reason": "missing_file"})
             continue
 
         expected_hash = _inventory_hash_value(entry)
         if not expected_hash or not _is_sha256_integrity(expected_hash):
-            failed_files.append({"path": relative_path, "reason": "invalid_integrity"})
+            invalid_resolved.add(resolved)
+            verified.discard(resolved)
+            failed_files.append({"path": safe_rel, "reason": "invalid_integrity"})
             continue
 
         # Aliases in the inventory describe the same extracted file. Never
         # accept a conflicting declaration just because its first row matched.
         if resolved in expected_by_file:
             if expected_by_file[resolved] != expected_hash and resolved not in conflicts:
-                failed_files.append({"path": relative_path, "reason": "conflicting_digests"})
+                failed_files.append({"path": safe_rel, "reason": "conflicting_digests"})
                 conflicts.add(resolved)
+                invalid_resolved.add(resolved)
                 verified.discard(resolved)
             continue
         expected_by_file[resolved] = expected_hash
-        actual_hash = sha256_file(target_path)
-        if actual_hash != expected_hash:
-            failed_files.append({"path": relative_path, "reason": "hash_mismatch"})
+        try:
+            actual_hash = sha256_file(target_path)
+        except (OSError, RuntimeError, ValueError):
+            invalid_resolved.add(resolved)
+            verified.discard(resolved)
+            failed_files.append({"path": safe_rel, "reason": "unreadable_file"})
             continue
-        verified.add(resolved)
+        if actual_hash != expected_hash:
+            invalid_resolved.add(resolved)
+            verified.discard(resolved)
+            failed_files.append({"path": safe_rel, "reason": "hash_mismatch"})
+            continue
+        if resolved not in invalid_resolved:
+            verified.add(resolved)
 
     lossiness: dict[str, int] = {}
     source_refs: dict[str, int] = {}
@@ -140,17 +160,31 @@ def _validation_report(manifest: Any, extract_dir: Path, *, check_import: bool) 
 
     warnings: list[str] = []
     errors: list[str] = []
+    unsupported_behavior = _unsupported_feature_behavior(getattr(manifest, "compatibility", {}))
     if features["unsupported"]:
         warnings.append("Unsupported chatbook features detected")
     if check_import:
-        extra_warnings, errors = _import_diagnostics(manifest, extract_dir, features["unsupported"], failed_files)
+        extra_warnings, errors = _import_diagnostics(
+            manifest,
+            extract_dir,
+            features["unsupported"],
+            failed_files,
+            failed_resolved_paths=invalid_resolved,
+        )
         warnings.extend(extra_warnings)
     if failed_files:
         errors.append("File inventory integrity failures detected")
 
+    if not features["unsupported"]:
+        compat_status = "compatible"
+    elif unsupported_behavior == "reject_import":
+        compat_status = "incompatible"
+    else:
+        compat_status = "partial"
+
     return {
         "compatibility": {
-            "status": "compatible" if not features["unsupported"] else "partial",
+            "status": compat_status,
             "reader_version": "1.1.0",
             "manifest_version": manifest_version,
         },
@@ -171,6 +205,8 @@ def _import_diagnostics(
     extract_dir: Path,
     unsupported_features: list[str],
     failed_files: list[dict[str, Any]],
+    *,
+    failed_resolved_paths: set[Path] | None = None,
 ) -> tuple[list[str], list[str]]:
     """Apply feature policy and check all required payload and attachment references."""
     warnings: list[str] = []
@@ -191,14 +227,19 @@ def _import_diagnostics(
 
     inventory_paths = _inventory_paths(getattr(manifest, "file_inventory", []))
     failed_inventory_paths = _failed_inventory_paths(failed_files)
+    failed_resolved = failed_resolved_paths or set()
     for payload_path in _required_import_payload_paths(getattr(manifest, "content_items", [])):
-        if payload_path not in inventory_paths:
+        normalized_payload = _normalize_archive_relative_path(payload_path)
+        if normalized_payload is None:
+            errors.append(f"File inventory validation failed for {payload_path}: unsafe path")
+        elif normalized_payload not in inventory_paths:
             errors.append(f"File inventory validation failed for {payload_path}: missing inventory entry")
     for attachment_path, reason in _conversation_attachment_inventory_requirements(
         getattr(manifest, "content_items", []),
         extract_dir,
         inventory_paths,
         failed_inventory_paths,
+        failed_resolved_paths=failed_resolved,
     ):
         if reason == "unsafe_attachment_path":
             errors.append(f"File inventory validation failed for {attachment_path}: unsafe attachment path")
@@ -209,6 +250,7 @@ def _import_diagnostics(
         extract_dir,
         inventory_paths,
         failed_inventory_paths,
+        failed_resolved_paths=failed_resolved,
     ):
         if reason == "unsafe_media_artifact_path":
             errors.append(f"File inventory validation failed for {artifact_path}: unsafe media artifact path")
@@ -398,7 +440,9 @@ def _inventory_paths(inventory: Any) -> set[str]:
             continue
         path = entry.get("path")
         if isinstance(path, str) and path:
-            paths.add(path)
+            normalized = _normalize_archive_relative_path(path)
+            if normalized is not None:
+                paths.add(normalized)
     return paths
 
 
@@ -410,6 +454,9 @@ def _failed_inventory_paths(failed_files: list[Any]) -> set[str]:
         path = failed_file.get("path")
         if isinstance(path, str) and path:
             paths.add(path)
+            normalized = _normalize_archive_relative_path(path)
+            if normalized is not None:
+                paths.add(normalized)
     return paths
 
 
@@ -451,10 +498,13 @@ def _conversation_attachment_inventory_requirements(
     extract_dir: Path,
     inventory_paths: set[str],
     failed_inventory_paths: set[str],
+    *,
+    failed_resolved_paths: set[Path] | None = None,
 ) -> list[tuple[str, str]]:
     if not isinstance(content_items, list):
         return []
 
+    failed_resolved = failed_resolved_paths or set()
     requirements: dict[tuple[str, str], None] = {}
     inspected: set[str] = set()
     for item in content_items:
@@ -465,16 +515,28 @@ def _conversation_attachment_inventory_requirements(
         if item_type != "conversation":
             continue
 
-        conversation_path = (
+        raw_conversation_path = (
             _content_item_file_path(item)
             or f"content/conversations/conversation_{item_id}.json"
         )
-        if conversation_path in inspected or conversation_path not in inventory_paths or conversation_path in failed_inventory_paths:
+        conversation_path = _normalize_archive_relative_path(raw_conversation_path)
+        if (
+            conversation_path is None
+            or conversation_path in inspected
+            or conversation_path not in inventory_paths
+            or conversation_path in failed_inventory_paths
+            or raw_conversation_path in failed_inventory_paths
+        ):
             continue
         inspected.add(conversation_path)
 
         conversation_file = _safe_extract_file_path(extract_dir, conversation_path)
         if conversation_file is None:
+            continue
+        try:
+            if conversation_file.resolve() in failed_resolved:
+                continue
+        except (OSError, RuntimeError):
             continue
 
         try:
@@ -514,10 +576,13 @@ def _media_artifact_inventory_requirements(
     extract_dir: Path,
     inventory_paths: set[str],
     failed_inventory_paths: set[str],
+    *,
+    failed_resolved_paths: set[Path] | None = None,
 ) -> list[tuple[str, str]]:
     if not isinstance(content_items, list):
         return []
 
+    failed_resolved = failed_resolved_paths or set()
     requirements: dict[tuple[str, str], None] = {}
     inspected: set[str] = set()
     for item in content_items:
@@ -528,13 +593,25 @@ def _media_artifact_inventory_requirements(
         if item_type != "media":
             continue
 
-        media_path = _content_item_file_path(item) or f"content/media/media_{item_id}.json"
-        if media_path in inspected or media_path not in inventory_paths or media_path in failed_inventory_paths:
+        raw_media_path = _content_item_file_path(item) or f"content/media/media_{item_id}.json"
+        media_path = _normalize_archive_relative_path(raw_media_path)
+        if (
+            media_path is None
+            or media_path in inspected
+            or media_path not in inventory_paths
+            or media_path in failed_inventory_paths
+            or raw_media_path in failed_inventory_paths
+        ):
             continue
         inspected.add(media_path)
 
         media_file = _safe_extract_file_path(extract_dir, media_path)
         if media_file is None:
+            continue
+        try:
+            if media_file.resolve() in failed_resolved:
+                continue
+        except (OSError, RuntimeError):
             continue
 
         try:
@@ -570,15 +647,21 @@ def _safe_extract_file_path(extract_dir: Path, relative_path: str) -> Path | Non
     target_path = extract_dir / safe_path
     try:
         target_path.resolve().relative_to(extract_dir.resolve())
-    except (OSError, ValueError):
+        is_file = target_path.is_file()
+    except (OSError, RuntimeError, ValueError):
         return None
-    if not target_path.is_file():
+    if not is_file:
         return None
     return target_path
 
 
 def _normalize_archive_relative_path(path: str) -> str | None:
     normalized = path.replace("\\", "/")
+    if not normalized or normalized.startswith("/"):
+        return None
+    raw_parts = normalized.split("/")
+    if any(part in {"", ".", ".."} for part in raw_parts):
+        return None
     pure_path = PurePosixPath(normalized)
     if pure_path.is_absolute():
         return None

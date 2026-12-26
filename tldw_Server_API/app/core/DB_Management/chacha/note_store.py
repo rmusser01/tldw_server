@@ -3395,7 +3395,7 @@ class NoteStore:
         owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
         now = self._ctx.utc_now_iso()
         try:
-            with self._ctx.transaction() as conn:
+            with self._ctx.savepoint_transaction() as conn:
                 lock_clause = " FOR UPDATE" if self._ctx.backend_type == BackendType.POSTGRESQL else ""
                 row = conn.execute(f"SELECT id, version, deleted, title, content FROM notes WHERE id = ?{owner_clause}{lock_clause}", (note_id,) + owner_params).fetchone()  # nosec B608 - fixed owner/lock SQL fragments; values stay bound.
                 if not row:
@@ -3623,7 +3623,7 @@ class NoteStore:
         """Permanently purge a single soft-deleted note with optimistic concurrency."""
         owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
         try:
-            with self._ctx.transaction() as conn:
+            with self._ctx.savepoint_transaction() as conn:
                 lock_clause = " FOR UPDATE" if self._ctx.backend_type == BackendType.POSTGRESQL else ""
                 row = conn.execute(
                     f"SELECT id, version, deleted, title, content FROM notes WHERE id = ?{owner_clause}{lock_clause}",  # nosec B608 - fixed owner/lock SQL fragments; values stay bound.

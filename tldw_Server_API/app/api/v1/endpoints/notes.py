@@ -1916,7 +1916,7 @@ def _build_title_opts(note_in: Any) -> TitleGenOptions:
             max_bound = 1000
     except _NOTES_NONCRITICAL_EXCEPTIONS:
         max_bound = 1000
-    min_bound = 10
+    min_bound = 1
     # Clamp to API schema max for titles (NoteBase.title max_length=255).
     schema_max = 255
     max_bound = min(max_bound, schema_max)
