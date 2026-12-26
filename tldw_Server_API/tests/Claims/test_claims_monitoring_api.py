@@ -18,7 +18,7 @@ from tldw_Server_API.app.api.v1.endpoints import claims
 from tldw_Server_API.app.core.AuthNZ.permissions import CLAIMS_ADMIN
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user
-from tldw_Server_API.app.core.Claims_Extraction import claims_notifications
+from tldw_Server_API.app.core.Claims_Extraction import claims_notifications, claims_service
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 
@@ -231,6 +231,25 @@ def _add_clusters(db: MediaDatabase, *cluster_ids: int) -> None:
         )
 
 
+def _add_claim(db: MediaDatabase) -> int:
+    media_id, _, _ = db.add_media_with_keywords(
+        title="Source", media_type="text", content="The telescope is named Selene.", keywords=None, owner_user_id=1
+    )
+    db.upsert_claims(
+        [
+            {
+                "media_id": media_id,
+                "chunk_index": 0,
+                "claim_text": "The telescope is named Selene.",
+                "extractor": "manual",
+                "extractor_version": "v1",
+                "chunk_hash": "source",
+            }
+        ]
+    )
+    return int(db.get_claims_by_media(media_id, limit=1)[0]["id"])
+
+
 def _add_extractor_metrics(db: MediaDatabase) -> dict[str, Any]:
     # Yesterday stays inside the dashboard window if the test runs across midnight.
     report_date = (datetime.now(timezone.utc).date() - timedelta(days=1)).isoformat()
@@ -267,24 +286,23 @@ def test_review_metrics_carry_stored_timestamps(claims_client, claims_db):
     _assert_stored_timestamps(response.json()["items"][0], stored)
 
 
+@pytest.mark.parametrize("claims_db", [pytest.param("postgres", marks=pytest.mark.postgres)], indirect=True)
+def test_review_metrics_accept_the_date_column_of_upgraded_databases(claims_client, claims_db):
+    # The PostgreSQL ensure step once created report_date as DATE; fresh databases create TEXT.
+    claims_db.execute_query(
+        "ALTER TABLE claims_review_extractor_metrics_daily ALTER COLUMN report_date TYPE DATE USING report_date::date",
+        commit=True,
+    )
+    stored = _add_extractor_metrics(claims_db)
+    response = claims_client.get("/claims/review/metrics")
+    assert response.status_code == 200, response.text
+    assert response.json()["items"][0]["report_date"] == stored["report_date"].isoformat()
+
+
 def test_dashboard_carries_stored_timestamps(claims_client, claims_db):
     stored_metrics = _add_extractor_metrics(claims_db)
     _add_clusters(claims_db, 1)
-    media_id, _, _ = claims_db.add_media_with_keywords(
-        title="Source", media_type="text", content="The telescope is named Selene.", keywords=None, owner_user_id=1
-    )
-    claims_db.upsert_claims(
-        [
-            {
-                "media_id": media_id,
-                "chunk_index": 0,
-                "claim_text": "The telescope is named Selene.",
-                "extractor": "manual",
-                "extractor_version": "v1",
-                "chunk_hash": "source",
-            }
-        ]
-    )
+    _add_claim(claims_db)
     claims_db.execute_query("UPDATE claims SET claim_cluster_id = 1, review_status = 'flagged'", commit=True)
     response = claims_client.get("/claims/analytics/dashboard")
     assert response.status_code == 200, response.text
@@ -321,3 +339,20 @@ def test_review_webhook_sends_stored_timestamps(claims_db, monkeypatch):
     assert result["outcome"] == "ok", result
     assert len(received) == 1
     _assert_stored_timestamps(received[0]["notifications"][0], stored, ("created_at",))
+
+
+def test_reviewing_a_claim_notifies_with_stored_timestamp(claims_client, claims_db, monkeypatch):
+    dispatched: list[int] = []
+    monkeypatch.setattr(
+        claims_service,
+        "_enqueue_or_dispatch_claim_review_notifications",
+        lambda *, notification_ids, **_kwargs: dispatched.extend(notification_ids),
+    )
+    claim_id = _add_claim(claims_db)
+
+    response = claims_client.patch(f"/claims/{claim_id}/review", json={"status": "approved", "review_version": 1})
+
+    assert response.status_code == 200, response.text
+    assert len(dispatched) == 1
+    payload = json.loads(claims_db.get_claim_notification(dispatched[0])["payload_json"])
+    _assert_stored_timestamps(payload, claims_db.get_claim_with_media(claim_id), ("reviewed_at",))

@@ -8,7 +8,7 @@ import socket
 import ssl
 import threading
 import time
-from datetime import datetime
+from datetime import date
 from typing import Any
 
 from loguru import logger
@@ -202,11 +202,11 @@ def _normalize_review_channels(config_row: dict[str, Any]) -> dict[str, bool]:
 
 
 def isoformat_timestamps(row: dict[str, Any], *fields: str) -> None:
-    """Convert PostgreSQL datetimes to JSON-ready ISO 8601 text; SQLite text is kept."""
+    """Convert PostgreSQL dates and datetimes to JSON-ready ISO 8601 text; SQLite text is kept."""
     for field in fields:
-        timestamp = row.get(field)
-        if isinstance(timestamp, datetime):
-            row[field] = timestamp.isoformat()
+        value = row.get(field)
+        if isinstance(value, date):  # Includes datetime, its subclass.
+            row[field] = value.isoformat()
 
 
 def normalize_notification_row(row: dict[str, Any]) -> dict[str, Any]:

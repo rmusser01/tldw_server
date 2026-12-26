@@ -371,7 +371,7 @@ def _normalize_monitoring_event_row(row: dict[str, Any]) -> dict[str, Any]:
 
 def _normalize_review_extractor_metrics_row(row: dict[str, Any]) -> dict[str, Any]:
     normalized = dict(row)
-    _isoformat_timestamps(normalized, "created_at", "updated_at")
+    _isoformat_timestamps(normalized, "report_date", "created_at", "updated_at")
     raw = normalized.get("reason_code_counts_json")
     reason_payload: dict[str, int] = {}
     if raw:
@@ -2677,6 +2677,7 @@ async def review_claim(
                     "reason_code": payload.get("reason_code"),
                     "reviewed_at": updated.get("reviewed_at") if isinstance(updated, dict) else None,
                 }
+                _isoformat_timestamps(notif_payload, "reviewed_at")
                 created = target_db.insert_claim_notification(
                     user_id=str(owner_user_id),
                     kind="review_update",
