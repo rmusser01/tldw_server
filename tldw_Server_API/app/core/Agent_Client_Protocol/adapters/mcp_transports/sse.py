@@ -1,9 +1,10 @@
 """MCPSSETransport — SSE-based MCP transport."""
+
 from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import aclosing, suppress
 from typing import Any
 from urllib.parse import urljoin
@@ -36,9 +37,9 @@ class MCPSSETransport(MCPTransport):
     - **Client -> Server:** HTTP POST to ``post_url`` for JSON-RPC requests
 
     Connection flow:
-    1. Open SSE stream to ``sse_url``
+    1. Start one background reader for ``sse_url``
     2. If ``post_url`` is not provided, discover it from the first SSE ``endpoint`` event
-    3. Start background reader task for SSE stream
+    3. Keep reading replies from that same stream
     4. Perform MCP ``initialize`` / ``initialized`` handshake
 
     Both channels go through ``core.http_client``: the egress policy is checked
@@ -57,7 +58,9 @@ class MCPSSETransport(MCPTransport):
         allow_cross_origin_post_url: bool | None = None,
     ) -> None:
         self._sse_url = sse_url
+        self._configured_post_url = post_url
         self._post_url = post_url
+        self._startup: asyncio.Future[None] | None = None
         self._headers = headers
         self._timeout_sec = timeout_sec
         self._allow_private_network = allow_private_network
@@ -78,6 +81,10 @@ class MCPSSETransport(MCPTransport):
 
     async def connect(self) -> None:
         """Open the SSE stream, discover post_url if needed, and perform MCP handshake."""
+        if self._connected:
+            return
+        if self._http_client is not None:
+            raise RuntimeError("SSE transport already connecting")
         validate_mcp_http_url(
             self._sse_url,
             allow_private_network=self._allow_private_network,
@@ -90,27 +97,51 @@ class MCPSSETransport(MCPTransport):
                 allow_private_network=self._allow_private_network,
                 allow_cross_origin=self._allow_cross_origin_post_url,
             )
-        self._http_client = self._create_http_client()
+        client = self._http_client = self._create_http_client()
+        startup: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._startup = startup
+
+        async def stream_opened(response: httpx.Response) -> None:
+            # Explicit endpoints may send no SSE events until the first POST.
+            if response.request.method == "GET" and response.is_success and not startup.done():
+                startup.set_result(None)
+
+        def check_stream() -> None:
+            # close() or EOF can end this connection during any handshake await.
+            if self._http_client is not client:
+                raise RuntimeError("SSE stream closed during initialization")
+
         try:
-            if not self._post_url:
-                self._post_url = await self._discover_post_url()
-                logger.info("SSE transport discovered post_url: {}", self._post_url)
-
+            if self._configured_post_url:
+                client.event_hooks["response"].append(stream_opened)
             self._reader_task = asyncio.create_task(self._sse_reader_loop())
+            await asyncio.wait_for(startup, timeout=self._timeout_sec)
+            check_stream()
 
-            init_result = await self._json_rpc_call("initialize", {
-                "protocolVersion": "2024-11-05",
-                "clientInfo": {"name": "tldw_acp_harness", "version": "0.1.0"},
-                "capabilities": {},
-            })
+            init_result = await self._json_rpc_call(
+                "initialize",
+                {
+                    "protocolVersion": "2024-11-05",
+                    "clientInfo": {"name": "tldw_acp_harness", "version": "0.1.0"},
+                    "capabilities": {},
+                },
+            )
             logger.debug("MCP initialize response: {}", init_result)
 
+            check_stream()
             await self._json_rpc_notify("initialized", {})
+            check_stream()
             self._connected = True
             logger.info("SSE transport connected to {}", self._sse_url)
-        except Exception as exc:
-            await self._teardown(reason=exc)
+        except (Exception, asyncio.CancelledError):
+            if self._http_client is client:
+                await self._teardown()
             raise
+        finally:
+            if self._startup is startup:
+                self._startup = None
+            if self._configured_post_url:
+                client.event_hooks["response"].remove(stream_opened)
 
     async def close(self) -> None:
         """Cancel reader task, close HTTP client, mark disconnected."""
@@ -124,13 +155,16 @@ class MCPSSETransport(MCPTransport):
         return result.get("tools", [])
 
     async def call_tool(
-        self, tool_name: str, arguments: dict[str, Any],
+        self,
+        tool_name: str,
+        arguments: dict[str, Any],
     ) -> dict[str, Any]:
         """Invoke a tool on the MCP server and return the result."""
         if not self._connected:
             raise RuntimeError("Not connected")
         return await self._json_rpc_call(
-            "tools/call", {"name": tool_name, "arguments": arguments},
+            "tools/call",
+            {"name": tool_name, "arguments": arguments},
         )
 
     async def health_check(self) -> bool:
@@ -191,28 +225,25 @@ class MCPSSETransport(MCPTransport):
     # SSE discovery
     # ------------------------------------------------------------------
 
-    async def _discover_post_url(self) -> str:
-        """Connect to the SSE stream and read the first ``endpoint`` event.
+    async def _discover_post_url(self, events: AsyncIterator[SSEEvent]) -> str:
+        """Read the open SSE stream through the first ``endpoint`` event.
 
         The MCP spec says the first event has ``event: endpoint`` with
         ``data: <relative_url>``.  We resolve this against the ``sse_url``
         base to get the absolute POST URL.
         """
-        async with aclosing(self._sse_events()) as events:
-            async for event in events:
-                if event.event == "endpoint" and event.data.strip():
-                    # Resolve relative URL against sse_url base
-                    post_url = urljoin(self._sse_url, event.data.strip())
-                    return validate_sse_post_url(
-                        self._sse_url,
-                        post_url,
-                        allow_private_network=self._allow_private_network,
-                        allow_cross_origin=self._allow_cross_origin_post_url,
-                    )
+        async for event in events:
+            if event.event == "endpoint" and event.data.strip():
+                # Resolve relative URL against sse_url base
+                post_url = urljoin(self._sse_url, event.data.strip())
+                return validate_sse_post_url(
+                    self._sse_url,
+                    post_url,
+                    allow_private_network=self._allow_private_network,
+                    allow_cross_origin=self._allow_cross_origin_post_url,
+                )
 
-        raise RuntimeError(
-            f"SSE stream at {self._sse_url} closed without sending an endpoint event"
-        )
+        raise RuntimeError(f"SSE stream at {self._sse_url} closed without sending an endpoint event")
 
     # ------------------------------------------------------------------
     # SSE reader loop
@@ -220,20 +251,35 @@ class MCPSSETransport(MCPTransport):
 
     async def _sse_reader_loop(self) -> None:
         """Long-running task: read SSE stream, parse events, route responses."""
-        if self._http_client is None:
-            return
+        startup = self._startup
+        client = self._http_client
         try:
             async with aclosing(self._sse_events()) as events:
+                if not self._configured_post_url:
+                    self._post_url = await self._discover_post_url(events)
+                    if startup is not None and not startup.done():
+                        startup.set_result(None)
                 async for event in events:
                     if event.event == "message" and event.data:
                         self._route_sse_message(event.data)
-            logger.warning("SSE reader loop ended because the stream closed")
-            await self._teardown(reason=RuntimeError("SSE stream closed"))
+            raise RuntimeError("SSE stream closed")
         except asyncio.CancelledError:
-            logger.debug("SSE reader loop cancelled")
-        except Exception:
-            logger.exception("SSE reader loop error")
-            await self._teardown(reason=RuntimeError("SSE reader loop error"))
+            # close() detaches its client before cancelling us. If the reader
+            # itself was cancelled, it still owns cleanup of the connection.
+            if self._http_client is client:
+                await self._teardown()
+        except Exception as exc:
+            if self._http_client is not client:
+                return
+            if self._startup is startup:
+                self._startup = None
+            if startup is None or startup.done():
+                logger.warning("SSE reader stopped: {}", type(exc).__name__)
+            try:
+                await self._teardown(reason=exc)
+            finally:
+                if startup is not None and not startup.done():
+                    startup.set_exception(exc)
 
     def _route_sse_message(self, data: str) -> None:
         """Parse a JSON-RPC message from SSE data and resolve the pending future."""
@@ -249,9 +295,7 @@ class MCPSSETransport(MCPTransport):
             future = self._pending.pop(msg_id, None)
             if future is not None and not future.done():
                 if "error" in msg:
-                    future.set_exception(
-                        RuntimeError(f"JSON-RPC error: {msg['error']}")
-                    )
+                    future.set_exception(RuntimeError(f"JSON-RPC error: {msg['error']}"))
                 else:
                     future.set_result(msg.get("result", {}))
             elif future is None:
@@ -270,6 +314,12 @@ class MCPSSETransport(MCPTransport):
         Assigns an incrementing id, creates a Future in ``_pending``, POSTs
         the request, and waits for the SSE reader to resolve the Future.
         """
+        client = self._http_client
+        if client is None:
+            raise RuntimeError("HTTP client not initialized")
+        if self._post_url is None:
+            raise RuntimeError("post_url must be set before making calls")
+
         req_id = str(self._next_id)
         self._next_id += 1
 
@@ -277,64 +327,66 @@ class MCPSSETransport(MCPTransport):
         future: asyncio.Future[dict[str, Any]] = loop.create_future()
         self._pending[req_id] = future
 
-        if self._http_client is None:
-            raise RuntimeError("HTTP client not initialized")
-        if self._post_url is None:
-            raise RuntimeError("post_url must be set before making calls")
-
         try:
-            await self._post({
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "method": method,
-                "params": params,
-            })
+            await self._post(
+                {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "method": method,
+                    "params": params,
+                }
+            )
             return await asyncio.wait_for(future, timeout=self._timeout_sec)
-        except Exception as exc:
-            await self._teardown(reason=exc)
+        except (Exception, asyncio.CancelledError) as exc:
+            # A POST may fail or be cancelled while the reader is also failing.
+            # No one else awaits this future, even if it already has an error.
+            if not future.cancel() and not future.cancelled():
+                future.exception()
+            if isinstance(exc, Exception) and self._http_client is client:
+                await self._teardown(reason=exc)
             raise
         finally:
-            pending = self._pending.pop(req_id, None)
-            if pending is not None and not pending.done():
-                pending.cancel()
+            self._pending.pop(req_id, None)
 
     async def _json_rpc_notify(self, method: str, params: dict[str, Any]) -> None:
         """Send a JSON-RPC notification (no id, no response expected)."""
-        try:
-            await self._post({
+        await self._post(
+            {
                 "jsonrpc": "2.0",
                 "method": method,
                 "params": params,
-            })
-        except httpx.HTTPStatusError as exc:
-            await self._teardown(reason=exc)
-            raise
+            }
+        )
 
     async def _teardown(self, reason: Exception | None = None) -> None:
         """Return the transport to a disconnected state and unblock pending RPCs."""
+        # Detach this connection before awaiting anything. A subsequent connect
+        # owns a different reader, client, endpoint and set of pending requests.
         self._connected = False
-
-        current_task = asyncio.current_task()
-        reader_task = self._reader_task
-        self._reader_task = None
-        if reader_task is not None and reader_task is not current_task:
-            reader_task.cancel()
-            if isinstance(reader_task, asyncio.Task):
-                with suppress(asyncio.CancelledError):
-                    await reader_task
-
-        client = self._http_client
-        self._http_client = None
-        if client is not None:
-            await client.aclose()
+        self._post_url = self._configured_post_url
+        startup, self._startup = self._startup, None
+        reader_task, self._reader_task = self._reader_task, None
+        client, self._http_client = self._http_client, None
 
         error_message = str(reason) if reason is not None else "SSE transport disconnected"
         pending_futures = list(self._pending.values())
         self._pending.clear()
-        for future in pending_futures:
-            if future.done():
-                continue
-            if reason is None:
-                future.cancel()
-            else:
-                future.set_exception(RuntimeError(error_message))
+
+        try:
+            if reader_task is not None and reader_task is not asyncio.current_task():
+                reader_task.cancel()
+                if isinstance(reader_task, asyncio.Task):
+                    with suppress(asyncio.CancelledError):
+                        await reader_task
+            if client is not None:
+                await client.aclose()
+        finally:
+            if startup is not None and not startup.done():
+                startup.cancel()
+            for future in pending_futures:
+                if future.done():
+                    continue
+                if reason is None:
+                    future.cancel()
+                else:
+                    future.set_exception(RuntimeError(error_message))

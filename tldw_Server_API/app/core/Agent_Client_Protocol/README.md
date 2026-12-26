@@ -60,6 +60,7 @@ logs database resolution errors before its existing flat-template fallback.
 - ACP session state and audit data connect to DB management modules such as `ACP_Sessions_DB`.
 - `runner_client.py` and `sandbox_runner_client.py` connect to the Sandbox module for isolated execution and to runtime policy services for permission handling.
 - MCP adapter files connect ACP sessions to MCP transports, tool presentation, and LLM-driven or agent-driven MCP runs.
+- The `MCPSSETransport` adapter keeps one SSE stream open for endpoint discovery and JSON-RPC replies. When `post_url` is omitted, each new connection waits for its own `endpoint` event before sending `initialize`. An explicit `post_url` stays configured across reconnects and requires no endpoint event. Await `close()` when done to release the reader and outstanding calls.
 - Async prompt execution connects to the Scheduler task surface through the ACP endpoint.
 - Workspaces and orchestration code consume ACP capabilities when binding agents to workspace tasks.
 - Metrics, checkpoints, replay helpers, and audit consumers observe the event bus rather than duplicating runner logic.
