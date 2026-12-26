@@ -1317,10 +1317,16 @@ class Settings(BaseSettings):
             if os.path.isfile(v) and (auth_mode == "multi_user" or not scheme):
                 problem += (
                     ". An earlier start with this value created a SQLite file named after it, below the directory the "
-                    "server starts in. That file holds the existing accounts, API keys and sessions. To keep them, "
-                    "move it to Databases/recovered_users.db and set "
-                    "DATABASE_URL=sqlite:///./Databases/recovered_users.db (see TASK-18040 in CHANGELOG.md)"
+                    "server starts in. That file holds the existing accounts, API keys and sessions. "
                 )
+                problem += (
+                    "Keep it: a production multi-user server needs PostgreSQL, and there is no tool that moves the "
+                    "accounts there"
+                    if auth_mode == "multi_user" and _is_production_like_env()
+                    else "To keep them, stop the server, move that file, with its -wal and -shm files if any, to "
+                    "Databases/recovered_users.db and set DATABASE_URL=sqlite:///./Databases/recovered_users.db"
+                )
+                problem += " (see TASK-18040 in CHANGELOG.md)"
             raise ValueError(problem)
 
         if auth_mode == "multi_user" and v.startswith("sqlite"):

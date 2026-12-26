@@ -287,6 +287,39 @@ def test_settings_refusal_points_to_existing_accounts(mode, url, kept_accounts, 
     assert ("holds the existing accounts" in str(error.value)) == kept_accounts
 
 
+@pytest.mark.parametrize("production", [True, False])
+def test_settings_refusal_gives_advice_that_works(production, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("tldw_production", str(production).lower())
+    old_file = tmp_path / MANGLED_URLS[0]
+    old_file.parent.mkdir(parents=True)
+    old_file.touch()
+    url = MANGLED_URLS[0]
+    with pytest.raises(ValueError) as error:
+        Settings(AUTH_MODE="multi_user", DATABASE_URL=url)
+    message = str(error.value)
+    # A production multi-user server refuses SQLite, so it must not be told to use it.
+    assert ("sqlite:///./Databases/recovered_users.db" in message) != production
+    assert ("needs PostgreSQL" in message) == production
+    assert ("-wal" in message) != production
+
+
+def test_workflows_scheduler_hides_password_in_a_file_name(tmp_path, monkeypatch, log):
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    monkeypatch.setenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", MANGLED_URLS[0])
+    WorkflowsSchedulerDB(user_id=1)
+    assert_hidden("".join(log), "WorkflowsSchedulerDB using SQLite path: ***")
+
+
+def test_workflows_scheduler_directory_error_hides_password(tmp_path, monkeypatch, log):
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
+    (tmp_path / "file").touch()
+    monkeypatch.setenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", str(tmp_path / "file" / MANGLED_URLS[0]))
+    with pytest.raises(OSError):
+        WorkflowsSchedulerDB(user_id=1)
+    assert_hidden("".join(log), "failed to create directory ***")
+
+
 def test_settings_refusal_survives_a_url_too_long_for_a_file_name():
     url = f"app:FAKEone{'x' * 5000}@db.example/app"
     with pytest.raises(ValueError) as error:
