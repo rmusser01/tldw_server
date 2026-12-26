@@ -52,6 +52,7 @@ from uuid import uuid4
 # 3rd-Party Imports
 import aiosqlite
 from loguru import logger
+
 from tldw_Server_API.app.core.AuthNZ.audit_integrity import compute_event_hash
 from tldw_Server_API.app.core.DB_Management import audit_store
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
@@ -2017,12 +2018,11 @@ class UnifiedAuditService:
                     await conn.commit()
                     # Only assign to pool after successful setup
                     self._db_pool = conn
-                except _AUDIT_NONCRITICAL_EXCEPTIONS as e:
-                    # Close connection on failure to avoid resource leak
-                    pass
+                except BaseException as e:
+                    # stop() cannot close this connection until it is assigned to the pool.
                     with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
                         await conn.close()
-                    logger.warning(f"Failed to initialize pooled audit DB connection: {e}")
+                    logger.warning("Failed to initialize pooled audit DB connection ({})", type(e).__name__)
                     raise
         return self._db_pool  # type: ignore[return-value]
 
