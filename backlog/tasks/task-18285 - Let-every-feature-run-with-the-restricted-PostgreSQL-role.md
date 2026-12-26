@@ -15,7 +15,6 @@ labels:
 Several stores run CREATE TABLE each time a process first uses them. PostgreSQL refuses that for a serving role without the CREATE right, even when the table already exists. Found in the reviews of PR 6035 and confirmed with the restricted role on a real server; older than that PR.
 
 Accounts database:
-- MCP Hub: repos/mcp_hub_repo.py
 - SSO account links, also used to take back a locked account: repos/federated_identity_repo.py, account_lock.py
 - Backup schedules, including backup_schedule_run_state: repos/backup_schedules_repo.py
 - Maintenance rotation runs: repos/maintenance_rotation_runs_repo.py
