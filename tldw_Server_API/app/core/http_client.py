@@ -2444,7 +2444,7 @@ class _RedirectHop:
             method=method,
             headers=headers,
             cookies=_cookies_for_hop(self.cookies, original_url=self.url, target_url=target),
-            params=None if crossed or destination.query else self.params,
+            params=None,
             json=None if change_to_get else self.json,
             data=None if change_to_get else self.data,
             files=None if change_to_get else self.files,
@@ -4933,8 +4933,6 @@ def _fetch_httpx_response(
         else {}
     )
     request_io: Callable[..., httpx.Response] = _httpx_request_io
-    if content is not None:
-        request_io_kwargs["content"] = content
     if on_response_chunk is not None:
         request_io_kwargs["on_response_chunk"] = on_response_chunk
     if deadline is not None:
@@ -4990,6 +4988,7 @@ def _fetch_httpx_response(
                         dns_pin_cache,
                         target_url,
                     ),
+                    **({"content": hop.content} if hop.content is not None else {}),
                     **request_io_kwargs,
                 )
             return r, "ok"  # noqa: TRY300
@@ -5019,7 +5018,7 @@ def _fetch_httpx_response(
             attributes=_http_trace_attributes(method, url),
         ):
             for attempt in range(1, attempts + 1):
-                hop = _RedirectHop(url, method_upper, headers, cookies, params, json, data, files)
+                hop = _RedirectHop(url, method_upper, headers, cookies, params, json, data, files, content)
                 cur_url = url
                 redirects = 0
                 while True:
@@ -5091,6 +5090,7 @@ def _fetch_httpx_response(
                                             dns_pin_cache,
                                             cur_url,
                                         ),
+                                        **({"content": hop.content} if hop.content is not None else {}),
                                         **request_io_kwargs,
                                     )
                                     with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):

@@ -237,19 +237,43 @@ async def test_invalid_location_stops_before_second_request(hops: Redirects, ada
     assert len(hops.seen) == 1
 
 
+@pytest.mark.parametrize("adapter", ["sync", "async"])
 @pytest.mark.parametrize(
     "payload", [{"content": b"private"}, {"files": {"file": ("sample", b"private")}}, {"data": {"q": "private"}}]
 )
 async def test_rewriting_to_get_discards_all_body_inputs_and_explicit_cookies(
-    hops: Redirects, payload: dict[str, Any]
+    hops: Redirects, adapter: str, payload: dict[str, Any]
 ) -> None:
     hops.locations = [(302, OTHER + "/next")]
-    await run_redirect(hops, "async", cookies={"request": "value"}, **payload)
+    await run_redirect(hops, adapter, cookies={"request": "value"}, **payload)
     first, second = hops.seen
     assert first.content and "request=value" in first.headers["cookie"]
     assert second.method == "GET"
     assert second.content == b""
     assert "cookie" not in second.headers
+
+
+@pytest.mark.parametrize("adapter", ["sync", "async"])
+async def test_cross_origin_307_get_with_content_refused(hops: Redirects, adapter: str) -> None:
+    """Cross-origin 307/308 with raw content= body must be refused on both sync and async."""
+    hops.locations = [(307, OTHER + "/target")]
+    with pytest.raises(hc.EgressPolicyError):
+        await run_redirect(hops, adapter, method="GET", content=b"secret-body")
+    assert len(hops.seen) == 1
+
+
+@pytest.mark.parametrize("adapter", ADAPTERS)
+async def test_same_origin_redirect_clears_request_params_per_rfc9110(hops: Redirects, adapter: str) -> None:
+    """Query-less same-origin Location must not replay original params= (RFC 9110) or loop on canonicalization."""
+    hops.locations = [(301, "/start"), (302, "/dashboard")]
+    await run_redirect(hops, adapter, method="GET", params={"code": "one-time", "utm": "1"})
+    assert len(hops.seen) == 3
+    assert "code=one-time" in str(hops.seen[0].url)
+    assert "code=" not in str(hops.seen[1].url)
+    assert "utm=" not in str(hops.seen[1].url)
+    assert "code=" not in str(hops.seen[2].url)
+    assert "utm=" not in str(hops.seen[2].url)
+    assert hops.seen[2].url.path == "/dashboard"
 
 
 @pytest.mark.parametrize("adapter", ADAPTERS)
