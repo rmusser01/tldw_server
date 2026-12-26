@@ -36,6 +36,7 @@ from tldw_Server_API.app.core.Chat.retained_thinking import (
     sanitize_provider_continuation,
     sanitize_retained_thinking,
 )
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -636,6 +637,7 @@ async def _save_message_turn_to_db(
     try:
         async with metrics.track_database_operation("save_message"):
             if use_transaction or publication is not None or sync_outbox is not None:
+                @chacha_operation()  # executor threads do not inherit the request's; return the checkout here
                 def _persist_with_transaction() -> tuple[str | None, int]:
                     retries = 0
                     max_retries = 3
@@ -675,7 +677,7 @@ async def _save_message_turn_to_db(
                     raise
             else:
                 saver = partial(
-                    _persist_message_sync,
+                    chacha_operation()(_persist_message_sync),
                     db,
                     db_payload,
                     serialized_tool_calls,

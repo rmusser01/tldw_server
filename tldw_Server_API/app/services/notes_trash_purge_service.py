@@ -40,6 +40,7 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.config_sections.notes import load_notes_trash_purge_config
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.Notes.trash_purge import NotesTrashPurgeResult, purge_trashed_notes
 from tldw_Server_API.app.services.chacha_owner_sweep import (
     OWNER_PAGE_SIZE,
@@ -360,16 +361,9 @@ async def run_notes_trash_purge_loop(stop_event: asyncio.Event) -> None:
 
 
 def _purge_and_release(db: Any, **kwargs: Any) -> NotesTrashPurgeResult:
-    """Run one owner's purge on this worker thread and release the thread's connection."""
-    try:
+    """Run one owner's purge on this worker thread and return the checkout it used to the pool."""
+    with chacha_operation(independent=True):
         return purge_owner_trash(db, **kwargs)
-    finally:
-        release = getattr(db, "release_context_connection", None)
-        if callable(release):
-            try:
-                release()
-            except Exception:  # noqa: BLE001 - releasing a pooled connection is best effort
-                logger.debug("notes_trash_purge: connection release skipped")
 
 
 __all__ = [

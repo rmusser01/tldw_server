@@ -151,6 +151,7 @@ from tldw_Server_API.app.core.custom_openai_providers import (
     custom_openai_provider_name,
     iter_custom_openai_provider_numbers,
 )
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.exception_types import ModerationExecutionError
 from tldw_Server_API.app.core.exceptions import (
     ChatModelNotAvailableError,
@@ -815,7 +816,9 @@ async def resolve_input_moderation_chat_type(
     if (getattr(request_data, "tldw_history_selection_v1", None) is not None
             or getattr(getattr(request_data, "tldw_turn", None), "history_v1", None) is not None
             or getattr(request_data, "tldw_history_server_existing_input_v1", None) is not None):
-        conversation = await loop.run_in_executor(None, chat_db.get_conversation_by_id, request_data.conversation_id)
+        conversation = await loop.run_in_executor(
+            None, chacha_operation()(chat_db.get_conversation_by_id), request_data.conversation_id
+        )
         return "character" if conversation and (conversation.get("character_id") or conversation.get("assistant_kind")) else "regular"
     default_character_id = await _resolve_default_character_id(chat_db, loop)
     requested_character_id = getattr(request_data, "character_id", None)
