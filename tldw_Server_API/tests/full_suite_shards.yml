@@ -603,6 +603,7 @@ shards:
     paths:
       - tldw_Server_API/tests/Embeddings/test_backpressure*.py
       - tldw_Server_API/tests/Embeddings/test_batch_rate_headers.py
+      - tldw_Server_API/tests/Embeddings/test_outstanding_queue_pressure.py
   ai-embeddings-chromadb-core:
     paths:
       - tldw_Server_API/tests/Embeddings/test_chromadb_*.py

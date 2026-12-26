@@ -12,6 +12,7 @@ from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPri
 from tldw_Server_API.app.core.AuthNZ.settings import is_single_user_profile_mode
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.Embeddings import queue_pressure
 from tldw_Server_API.app.core.Infrastructure.redis_factory import (
     create_async_redis_client,
     ensure_async_client_closed,
@@ -71,30 +72,6 @@ def _bp_limits() -> tuple[int, float]:
     max_depth = _cfg_int("EMB_BACKPRESSURE_MAX_DEPTH", 25000)
     max_age = _cfg_float("EMB_BACKPRESSURE_MAX_AGE_SECONDS", 300.0)
     return max_depth, max_age
-
-
-async def _orchestrator_depth_and_age(client: aioredis.Redis) -> tuple[int, float]:
-    queues = ["embeddings:chunking", "embeddings:embedding", "embeddings:storage", "embeddings:content"]
-    depths = []
-    ages = []
-    now = time.time()
-    for q in queues:
-        try:
-            d = await client.xlen(q)
-        except _BACKPRESSURE_NONCRITICAL_EXCEPTIONS:
-            d = 0
-        depths.append(int(d or 0))
-        try:
-            items = await client.xrange(q, "-", "+", count=1)
-            if items:
-                first_id = items[0][0]
-                ts_ms = float(first_id.split("-", 1)[0])
-                ages.append(max(0.0, now - (ts_ms / 1000.0)))
-            else:
-                ages.append(0.0)
-        except _BACKPRESSURE_NONCRITICAL_EXCEPTIONS:
-            ages.append(0.0)
-    return (max(depths) if depths else 0, max(ages) if ages else 0.0)
 
 
 def _principal_has_admin_claims(principal: AuthPrincipal) -> bool:
@@ -168,7 +145,7 @@ async def guard_backpressure_and_quota(
             client = None
         if client is not None:
             max_depth, max_age = _bp_limits()
-            depth, age = await _orchestrator_depth_and_age(client)
+            depth, age = await queue_pressure.orchestrator_depth_and_age(client, stop_at=max_depth)
             if depth >= max_depth or age >= max_age:
                 retry_after = 5
                 if age >= max_age:
