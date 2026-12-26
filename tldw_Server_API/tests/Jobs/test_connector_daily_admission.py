@@ -63,7 +63,8 @@ async def client(tmp_path, monkeypatch):
             kind="user", user_id=int(user), roles=["user"]
         )
         app.dependency_overrides[api.get_org_policy_from_principal] = lambda: {
-            "quotas_per_role": {"member": {"max_jobs_per_day": 1}}
+            "org_id": 1,
+            "quotas_per_role": {"member": {"max_jobs_per_day": 1}},
         }
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as session:
             yield session, db

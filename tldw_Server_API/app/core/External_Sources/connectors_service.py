@@ -2294,17 +2294,26 @@ async def update_source(db, user_id: int, source_id: int, *, enabled: bool | Non
     return _source_row(r2)
 
 
+class SourceJobPolicyConflict(TransactionPassthroughError):
+    """An active source job cannot serve a different organization."""
+
+
 async def create_import_job(
     user_id: int,
     source_id: int,
     *,
     request_id: str | None = None,
     job_type: str = "import",
+    policy_org_id: int | None = None,
     max_jobs_per_day: int = 0,
 ) -> dict[str, Any]:
-    """Reuse owned source work or atomically admit a new connector job under the daily limit."""
+    """Reuse owned source work for the same policy scope or atomically admit a new connector job."""
     from tldw_Server_API.app.core.exceptions import DailyJobQuotaCheckError, DailyJobQuotaExceeded
 
+    def existing_job(active: dict[str, Any]) -> dict[str, Any]:
+        if policy_org_id is not None and (active.get("payload") or {}).get("policy_org_id") != policy_org_id:
+            raise SourceJobPolicyConflict()
+        return _format_connectors_job(active, source_id=source_id, default_type=job_type)
     try:
         from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
         from tldw_Server_API.app.core.Jobs.manager import JobManager
@@ -2320,7 +2329,7 @@ async def create_import_job(
             if active_job_id:
                 active_job = await _active_source_job(jm, active_job_id, user_id, source_id)
                 if active_job:
-                    return _format_connectors_job(active_job, source_id=source_id, default_type=job_type)
+                    return existing_job(active_job)
                 await finish_source_sync_job(
                     db,
                     source_id=source_id,
@@ -2328,14 +2337,15 @@ async def create_import_job(
                     outcome="cleared",
                 )
 
-        payload: dict[str, int | str] = {
-            "source_id": source_id,
-            "user_id": user_id,
-        }
+        payload: dict[str, Any] = {"source_id": source_id, "user_id": user_id}
+        scope = ""
+        if policy_org_id is not None:
+            payload["policy_org_id"] = policy_org_id
+            scope = f":org:{policy_org_id}"
         if request_id:
             payload["request_id"] = request_id
         idempotency_key = (
-            f"connectors-source:{source_id}:job:{job_type}:request:{request_id}"
+            f"connectors-source:{source_id}{scope}:job:{job_type}:request:{request_id}"
             if request_id
             else None
         )
@@ -2367,7 +2377,7 @@ async def create_import_job(
                     await asyncio.to_thread(jm.cancel_job, int(job_id), reason="superseded_by_active_source_job")
                 active_job = await _active_source_job(jm, reserved_job_id, user_id, source_id)
                 if active_job:
-                    return _format_connectors_job(active_job, source_id=source_id, default_type=job_type)
+                    return existing_job(active_job)
         return _format_connectors_job(job, source_id=source_id, default_type=job_type)
     except (DailyJobQuotaCheckError, DailyJobQuotaExceeded):
         raise

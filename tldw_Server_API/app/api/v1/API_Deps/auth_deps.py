@@ -1382,7 +1382,7 @@ async def _load_org_policy(db: Any, org_id: int) -> dict[str, Any]:
     else:
         if not pol:
             pol = get_default_policy_from_env(org_id)
-        return pol
+        return {**pol, "org_id": org_id}
 
 
 async def get_org_policy_from_principal(
@@ -1392,52 +1392,29 @@ async def get_org_policy_from_principal(
     db: Any = Depends(get_login_db_connection),
     principal: AuthPrincipal = Depends(get_auth_principal),  # noqa: B008
 ) -> dict[str, Any]:
-    """
-    Resolve organization policy from ``AuthPrincipal`` org claims.
+    """Use the authenticated selection, or infer a scope only if it is unambiguous."""
+    org_ids = set(principal.org_ids)
+    if not org_ids and principal.subject == "single_user":
+        org_ids = {1}
 
-    Preference order:
-    1. First org_id in ``principal.org_ids`` (claim-first).
-    2. Synthetic org_id=1 for explicit single-user principals (subject=single_user).
-    3. HTTP 400 when no organization can be resolved.
-
-    This helper is intended for code paths that already depend on
-    ``get_auth_principal``.
-    """
-    def _should_use_synthetic_single_user_org(p: AuthPrincipal) -> bool:
-        """
-        Decide whether to fall back to synthetic org_id=1.
-
-        Stage 4 claim-first tightening: org-policy fallback is derived from
-        principal identity only (no mode/profile helper branch).
-        """
-        # Principal-first: only explicit single-user principals qualify. For the
-        # org-policy fallback, we deliberately require the principal to be
-        # tagged with subject \"single_user\" instead of relying on numeric
-        # fixed-id fallbacks to avoid misclassifying arbitrary principals that
-        # happen to share the single-user id.
-        try:
-            return getattr(p, "subject", None) == "single_user"
-        except _AUTH_DEPS_NONCRITICAL_EXCEPTIONS:
-            return False
-
-    # 1) Claim-first: use principal.org_ids when available.
-    org_ids = list(getattr(principal, "org_ids", []) or [])
-    if org_ids:
-        org_id = org_ids[0]
-    else:
-        if _should_use_synthetic_single_user_org(principal):
-            # Single-user environment: synthetic org_id=1 to mirror legacy behaviour.
-            org_id = 1
-        else:
+    org_id = principal.active_org_id
+    if org_id is None:
+        if not org_ids:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="User has no organization memberships",
             )
+        if len(org_ids) != 1:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Select an active organization before using connectors",
+            )
+        org_id = next(iter(org_ids))
 
-    if org_id is None:
+    if org_id <= 0 or org_id not in org_ids:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Organization membership is missing org_id",
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Active organization is outside the authenticated memberships",
         )
     return await _load_org_policy(db, org_id)
 

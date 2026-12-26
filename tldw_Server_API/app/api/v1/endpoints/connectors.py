@@ -355,8 +355,15 @@ async def _queue_source_job(
     tp = ensure_traceparent(request) if request is not None else ""
     try:
         job = await _connectors_service.create_import_job(
-            user_id, source_id, request_id=rid, job_type=job_type, max_jobs_per_day=max(0, max_jobs)
+            user_id,
+            source_id,
+            request_id=rid,
+            job_type=job_type,
+            policy_org_id=org_policy.get("org_id"),
+            max_jobs_per_day=max(0, max_jobs),
         )
+    except _connectors_service.SourceJobPolicyConflict as exc:
+        raise HTTPException(status_code=409, detail="Source already syncing under a different policy") from exc
     except DailyJobQuotaExceeded as exc:
         raise HTTPException(status_code=429, detail="Daily import quota reached for your role") from exc
     except DailyJobQuotaCheckError as exc:
