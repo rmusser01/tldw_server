@@ -527,6 +527,61 @@ class VNPlayRepository:
         row = cursor.fetchone()
         return _decode_session(row) if row is not None else None
 
+    def read_turn_sources(
+        self,
+        *,
+        owner_user_id: int,
+        primary_character_id: int,
+        additional_character_ids: Sequence[int],
+        linked_chat_id: str | None,
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Read personal prompt excerpts without card images, chat attachments or instructions."""
+        owner = str(owner_user_id)
+        if owner != self.db.owner_user_id:
+            return {"characters": [], "linked_chat": []}
+
+        # SQLite cards belong to the personal database. Their client IDs can
+        # identify sync devices, including the built-in assistant's creator.
+        selected = dict.fromkeys([primary_character_id, *additional_character_ids[:4]])
+        ids = [value for value in selected if 0 < value < 2**63]
+        cards: dict[int, dict[str, Any]] = {}
+        history: list[dict[str, Any]] = []
+        with self.db.transaction() as conn:
+            if ids:
+                rows = conn.execute(
+                    """
+                    SELECT id, substr(name, 1, 96) AS name,
+                           substr(description, 1, 512) AS description,
+                           substr(personality, 1, 256) AS personality
+                    FROM character_cards
+                    WHERE deleted = 0 AND id IN (?, ?, ?, ?, ?)
+                    """,
+                    (*ids, *([None] * (5 - len(ids)))),
+                ).fetchall()
+                cards = {row["id"]: dict(row) for row in rows}
+            if linked_chat_id:
+                rows = conn.execute(
+                    """
+                    SELECT substr(m.sender, 1, 64) AS sender, substr(m.content, 1, 512) AS content
+                    FROM conversations AS c JOIN messages AS m ON m.conversation_id = c.id
+                    WHERE c.id = ? AND c.client_id = ? AND c.deleted = 0
+                      AND c.scope_type = 'global' AND c.workspace_id IS NULL
+                      AND m.deleted = 0 AND m.content <> ''
+                      AND lower(m.sender) NOT IN ('system', 'developer', 'tool')
+                      AND CASE WHEN m.history_admission_json IS NULL THEN 1
+                               WHEN json_valid(m.history_admission_json)
+                               THEN coalesce(json_extract(m.history_admission_json, '$.settled'), 1)
+                               ELSE 0 END = 1
+                    ORDER BY m.timestamp DESC, m.id DESC LIMIT 8
+                    """,
+                    (linked_chat_id, owner),
+                ).fetchall()
+                history = [dict(row) for row in reversed(rows)]
+        return {
+            "characters": [{**cards[key], "primary": key == primary_character_id} for key in ids if key in cards],
+            "linked_chat": history,
+        }
+
     def list_sessions(
         self,
         *,

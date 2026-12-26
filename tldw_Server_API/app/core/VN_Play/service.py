@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -10,10 +11,12 @@ from typing import Any, Protocol
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError
 from tldw_Server_API.app.core.DB_Management.VNPlay_DB import SessionActionLockLost, VNPlayRepository
-from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.DB_Management.VNPolicy_DB import VNProfileSnapshotRepository
 from tldw_Server_API.app.core.DB_Management.VNScripts_DB import VNScriptsRepository
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.VN_Assets.service import VNAssetPackService
 from tldw_Server_API.app.core.VN_Play.assets import (
     is_visual_identity_directive,
@@ -76,6 +79,7 @@ from tldw_Server_API.app.core.VN_Play.constants import (
     SESSION_ACTION_STATUS_FAILED,
     SESSION_ACTION_STATUS_PENDING,
     STORY_BRANCH_LABEL_MAX_LENGTH,
+    LINKED_CHAT_MODE_READ_ONLY_CONTEXT,
     TURN_STATUS_ABANDONED,
     TURN_STATUS_COMPLETED,
     TURN_STATUS_MODEL_CALLING,
@@ -221,6 +225,7 @@ class VNPlayTurnContext:
     scene_state: SceneState
     recent_events: list[dict[str, Any]]
     turn_request_id: int
+    sources: dict[str, list[dict[str, Any]]] = field(default_factory=dict, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -500,6 +505,34 @@ class VNPlayService:
         payload["scene_state_snapshot"] = snapshot
         return payload
 
+    async def _generate_turn(
+        self, session: VNPlaySession, input_payload: dict[str, Any], turn_request_id: int
+    ) -> TurnResult:
+        """Read fresh context inside the failure handler for both submission and retry."""
+        try:
+            context = VNPlayTurnContext(
+                session=session,
+                input_payload=input_payload,
+                scene_state=self._advance_scene_state(session.id),
+                recent_events=self.repo.list_recent_events(
+                    session.id, owner_user_id=self.owner_user_id, limit=12
+                ),
+                turn_request_id=turn_request_id,
+                sources=self.repo.read_turn_sources(
+                    owner_user_id=self.owner_user_id,
+                    primary_character_id=session.primary_character_id,
+                    additional_character_ids=session.additional_character_ids,
+                    linked_chat_id=(
+                        session.linked_chat_id
+                        if session.linked_chat_mode == LINKED_CHAT_MODE_READ_ONLY_CONTEXT else None
+                    ),
+                ),
+            )
+        except Exception as exc:
+            # The turn failure message is stored and returned to the caller.
+            raise RuntimeError("Turn context unavailable") from exc
+        return coerce_turn_result(await self.adapter.generate_turn(context))
+
     async def submit_turn(
         self,
         session_id: int,
@@ -613,7 +646,7 @@ class VNPlayService:
                         branch_label=_choice_text(selected_choice),
                         branch_path=branch_path,
                     )
-                    scene_state = self._replay_scene_suffix(session_id, checkpoint)
+                    self._replay_scene_suffix(session_id, checkpoint)
             except RuntimeError as exc:
                 if str(exc) == "turn_request_not_pending":
                     raise VNPlayConflictError(ERROR_TURN_LOCK_ABANDONED) from exc
@@ -658,17 +691,8 @@ class VNPlayService:
                 input_payload=input_payload,
                 client_scene_version=client_scene_version,
             )
-            scene_state = self._advance_scene_state(session_id)
-        context = VNPlayTurnContext(
-            session=session,
-            input_payload=input_payload,
-            scene_state=scene_state,
-            recent_events=self.repo.list_recent_events(session_id, owner_user_id=self.owner_user_id, limit=12),
-            turn_request_id=int(turn_request["id"]),
-        )
-
         try:
-            result = coerce_turn_result(await self.adapter.generate_turn(context))
+            result = await self._generate_turn(session, input_payload, int(turn_request["id"]))
         except VNPlayParseError as exc:
             self._mark_turn_failed(
                 session_id=session_id,
@@ -772,17 +796,8 @@ class VNPlayService:
             client_scene_version=client_scene_version,
             retry_source=retry_source,
         )
-        scene_state = self._advance_scene_state(session_id)
-        context = VNPlayTurnContext(
-            session=session,
-            input_payload=input_payload,
-            scene_state=scene_state,
-            recent_events=self.repo.list_recent_events(session_id, owner_user_id=self.owner_user_id, limit=12),
-            turn_request_id=int(turn_request["id"]),
-        )
-
         try:
-            result = coerce_turn_result(await self.adapter.generate_turn(context))
+            result = await self._generate_turn(session, input_payload, int(turn_request["id"]))
         except VNPlayParseError as exc:
             self._mark_turn_failed(
                 session_id=session_id,
@@ -4583,7 +4598,12 @@ class VNPlayService:
             },
             source="runtime",
         )
-        self._advance_scene_state(session_id)
+        # A history outage can be the original failure. The event is durable,
+        # so leave the cached scene at its previous cursor until reads recover.
+        try:
+            self._advance_scene_state(session_id)
+        except (CharactersRAGDBError, DatabaseError, sqlite3.Error, RuntimeError, ValueError) as exc:
+            logger.warning("VN turn failure could not refresh scene history ({})", type(exc).__name__)
         self.repo.update_turn_request(
             turn_request_id,
             {
@@ -4997,7 +5017,6 @@ def _append_enrichment_warning(state: dict[str, Any], exc: Exception) -> None:
         }
     )
     state["warnings"] = warnings
-
 
 
 def _utc_now_iso() -> str:
