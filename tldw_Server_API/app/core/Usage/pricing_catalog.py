@@ -245,7 +245,7 @@ DEFAULT_PRICING: dict[str, dict[str, dict[str, float]]] = {
 }
 
 
-_MODEL_TOKEN_SEP = r"[-_/:@]"
+_MODEL_PART_SEP = r"[-_/:@]"
 _NON_DECIMAL_DOT = r"(?<!\d)\.|\.(?!\d)"
 
 
@@ -254,7 +254,7 @@ def _contains_model(alias: str, key: str) -> bool:
     return (
         key in alias
         and re.search(
-            rf"(?:^|{_MODEL_TOKEN_SEP}|{_NON_DECIMAL_DOT}){re.escape(key)}(?=$|{_MODEL_TOKEN_SEP}|{_NON_DECIMAL_DOT})",
+            rf"(?:^|{_MODEL_PART_SEP}|{_NON_DECIMAL_DOT}){re.escape(key)}(?=$|{_MODEL_PART_SEP}|{_NON_DECIMAL_DOT})",
             alias,
         )
         is not None

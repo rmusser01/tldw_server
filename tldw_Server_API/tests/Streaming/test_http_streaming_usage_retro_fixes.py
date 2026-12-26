@@ -12,7 +12,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import asyncpg
-import brotli
 import httpx
 import numpy as np
 import pytest
@@ -57,6 +56,7 @@ class _CountingBody(httpx.SyncByteStream, httpx.AsyncByteStream):
 
 @pytest.mark.asyncio
 async def test_brotli_error_body_is_captured_and_bounded() -> None:
+    brotli = pytest.importorskip("brotli")
     # Ensure compressed payload exceeds max_bytes so wire reads stop on chunk 1.
     payload = brotli.compress((b"b" * 100_000) + (bytes(range(256)) * 2))
     assert len(payload) > 64
@@ -80,7 +80,7 @@ async def test_brotli_error_body_is_captured_and_bounded() -> None:
 
 def test_brotli_unavailable_does_not_read_error_stream(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(hc, "_brotli", None)
-    error = _CountingBody(brotli.compress(b"error detail"))
+    error = _CountingBody(b"encoded")
     transport = httpx.MockTransport(lambda _: httpx.Response(400, headers={"Content-Encoding": "br"}, stream=error))
     with hc.create_client(transport=transport, error_body_max_bytes=64) as client:
         response = client.get(_URL)
@@ -248,6 +248,9 @@ async def test_backfill_ledger_init_failure_symmetric_and_does_not_record_usage_
         completion_tokens=2,
     )
     assert registry.get_cumulative_counter_total("llm_usage_failures_total") == 1
+    assert [(v.value, v.labels) for v in registry.values["llm_usage_failures_total"]] == [
+        (1.0, {"stage": "ledger"})
+    ]
 
 
 # --- PR #4700: pricing_catalog._contains_model symmetric dot boundary ---

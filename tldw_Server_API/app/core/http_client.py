@@ -692,7 +692,11 @@ def _supports_bounded_brotli() -> bool:
     if _brotli is None:
         return False
     decompressor_cls = getattr(_brotli, "Decompressor", None)
-    return decompressor_cls is not None and hasattr(decompressor_cls, "process")
+    return (
+        decompressor_cls is not None
+        and hasattr(decompressor_cls, "process")
+        and hasattr(decompressor_cls, "can_accept_more_data")
+    )
 
 
 def _decompress_brotli_bounded(body: bytearray, max_bytes: int) -> bytes:
