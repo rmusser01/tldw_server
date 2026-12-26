@@ -162,11 +162,13 @@ def _normalize_datetime_for_backend(value: datetime, *, backend: str) -> datetim
 
 async def fetch_user_by_login_identifier(db, identifier: str) -> dict[str, Any] | None:
     """Fetch a user row by username or email (case-insensitive)."""
+    # The original SQLite table scan returned the earliest account. The OR
+    # optimizer visits username hits before email hits, changing legacy ties.
     ident_l = identifier.strip().lower()
     try:
         row = await _fetchrow(
             db,
-            "SELECT * FROM users WHERE lower(username) = $1 OR lower(email) = $2",
+            "SELECT * FROM users WHERE lower(username) = $1 OR lower(email) = $2 ORDER BY id",
             ident_l,
             ident_l,
         )
@@ -244,7 +246,7 @@ async def fetch_user_by_email_for_password_reset(db: Any, email: str) -> dict[st
         row = await _fetchrow(
             db,
             "SELECT id, username, email, is_active, security_locked_at, previous_email, email_changed_at "
-            "FROM users WHERE lower(email) = $1",
+            "FROM users WHERE lower(email) = $1 ORDER BY id",
             email_l,
         )
         user = _normalize_user_row(row)
@@ -427,7 +429,7 @@ async def fetch_user_by_email_for_verification(db: Any, email: str) -> dict[str,
     try:
         row = await _fetchrow(
             db,
-            "SELECT id, username, email, is_verified FROM users WHERE lower(email) = $1",
+            "SELECT id, username, email, is_verified FROM users WHERE lower(email) = $1 ORDER BY id",
             email_l,
         )
         user = _normalize_user_row(row)

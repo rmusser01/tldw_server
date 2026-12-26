@@ -262,8 +262,8 @@ class UsersDB:
                         await ensure_postgres_profile_version_on_connection(conn)
 
                         # Create indexes
-                        await conn.execute("CREATE INDEX IF NOT EXISTS idx_users_username ON public.users(username)")
-                        await conn.execute("CREATE INDEX IF NOT EXISTS idx_users_email ON public.users(email)")
+                        await conn.execute("CREATE INDEX IF NOT EXISTS idx_users_username_lower ON public.users(LOWER(username))")
+                        await conn.execute("CREATE INDEX IF NOT EXISTS idx_users_email_lower ON public.users(LOWER(email))")
                         await conn.execute("CREATE INDEX IF NOT EXISTS idx_users_role ON public.users(role)")
                         await conn.execute("ALTER TABLE public.users ADD COLUMN IF NOT EXISTS metadata JSONB")
                         await conn.execute("ALTER TABLE public.users ADD COLUMN IF NOT EXISTS uuid UUID")
@@ -308,8 +308,8 @@ class UsersDB:
                         await _execute_profile_users_bootstrap(conn, _SQLITE_USERS_BOOTSTRAP_SQL, backend="sqlite")
 
                         # Create indexes
-                        await conn.execute("CREATE INDEX IF NOT EXISTS idx_users_username ON users(username)")
-                        await conn.execute("CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)")
+                        await conn.execute("CREATE INDEX IF NOT EXISTS idx_users_username_lower ON users(LOWER(username))")
+                        await conn.execute("CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users(LOWER(email))")
                         await conn.execute("CREATE INDEX IF NOT EXISTS idx_users_role ON users(role)")
                         cursor = await conn.execute("PRAGMA table_info(users)")
                         columns_info = await cursor.fetchall()
@@ -365,10 +365,12 @@ class UsersDB:
                                 statement="UPDATE users SET uuid = ? WHERE id = ?",
                                 parameters=(str(uuid.uuid4()), user_id),
                             )
+                        from tldw_Server_API.app.core.DB_Management.authnz_account_indexes import SQLITE_UUID_CONSTRAINT
+
                         try:
-                            await conn.execute(
-                                "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_uuid ON users(uuid)"
-                            )
+                            cursor = await conn.execute(SQLITE_UUID_CONSTRAINT)
+                            if await cursor.fetchone() is None:
+                                await conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_uuid ON users(uuid)")
                         except _USERS_DB_NONCRITICAL_EXCEPTIONS as idx_err:
                             logger.bind(
                                 operation="users_uuid_index",
