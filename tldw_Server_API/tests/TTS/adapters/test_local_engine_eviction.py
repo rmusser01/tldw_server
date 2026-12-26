@@ -120,10 +120,7 @@ def local(request, tmp_path, monkeypatch, manager):
         if provider == "dia":
             adapter = dia_adapter.DiaAdapter({"device": "cpu"})
 
-            async def load_model():
-                adapter.model, adapter.processor = load(), Processor()
-
-            monkeypatch.setattr(adapter, "_load_dia_model", load_model)
+            monkeypatch.setattr(adapter, "_build_dia", lambda *args, **kwargs: (Processor(), load()))
         else:
             vendor = SimpleNamespace(HiggsAudioServeEngine=load, HiggsAudioResponse=SimpleNamespace)
             monkeypatch.setitem(sys.modules, "boson_multimodal.serve.serve_engine", vendor)
