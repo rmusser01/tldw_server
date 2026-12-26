@@ -84,7 +84,6 @@ async def test_real_database_bundle_preserves_all_users_owned_media_and_jobs(
     owners = []
     media_handles = []
     reader_backends = []
-    bundles._rate_limit_windows.clear()
     completed = False
     try:
         pool = DatabasePool(Settings(DATABASE_URL=source_url))
@@ -203,7 +202,6 @@ async def test_real_database_bundle_preserves_all_users_owned_media_and_jobs(
             media.close_connection()
         for backend in reader_backends:
             backend.get_pool().close_all()
-        bundles._rate_limit_windows.clear()
         reset_settings()
         if completed and (tmp_path / "backups").is_dir():
             shutil.rmtree(tmp_path / "backups")

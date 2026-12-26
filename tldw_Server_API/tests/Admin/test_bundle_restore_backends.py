@@ -29,11 +29,9 @@ def restore_env(tmp_path, monkeypatch):
     monkeypatch.setenv("TLDW_DB_BACKUP_PATH", str(tmp_path / "backups"))
     monkeypatch.setenv("TLDW_DB_ALLOWED_BASE_DIRS", str(tmp_path))
     reset_settings()
-    bundles._rate_limit_windows.clear()
     try:
         yield tmp_path
     finally:
-        bundles._rate_limit_windows.clear()
         reset_settings()
 
 
