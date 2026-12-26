@@ -1309,7 +1309,8 @@ def get_configured_providers(
             if provider_info['type'] == 'commercial' and commercial_listings is None:
                 continue
             section_name = provider_info.get('section')
-            override = provider_overrides.get(_normalize_catalog_provider_for_chat(provider_name))
+            chat_provider = _normalize_catalog_provider_for_chat(provider_name)
+            override = provider_overrides.get(chat_provider)
 
             config_section_exists = bool(section_name and config_parser.has_section(section_name))
             custom_env_configured = has_custom_openai_env_configuration(provider_name)
@@ -1353,7 +1354,7 @@ def get_configured_providers(
                 api_key_value = (
                     valid_provider_api_key(api_key_value)
                     or valid_provider_api_key(api_keys_by_provider.get(provider_name))
-                    or valid_provider_api_key(api_keys_by_provider.get(_normalize_catalog_provider_for_chat(provider_name)))
+                    or valid_provider_api_key(api_keys_by_provider.get(chat_provider))
                 )
 
             # Always include the provider, but mark if it's configured
@@ -1375,7 +1376,11 @@ def get_configured_providers(
             if provider_name == "mlx" and models and not is_configured:
                 is_configured = True
             configured_model_names = {str(m).strip() for m in models if str(m).strip()}
-            provider_envelope = registry_capability_envelopes.get(provider_name)
+            # Keep public catalogue names while resolving metadata under the adapter identity.
+            provider_envelope = registry_capability_envelopes.get(chat_provider)
+            if provider_envelope is None:
+                provider_envelope = registry_capability_envelopes.get(provider_name)
+            health_entry = health_report.get(chat_provider, health_report.get(provider_name))
 
             endpoint_scope, endpoint_policy = _evaluate_catalog_endpoint(
                 provider_name, endpoint_url, api_key_value,
@@ -1433,7 +1438,7 @@ def get_configured_providers(
                         else None
                     )
                 ),
-                health_entry=health_report.get(provider_name),
+                health_entry=health_entry,
                 supported_chat_providers=supported_chat_providers,
                 endpoint_policy=endpoint_policy,
                 discovery_result=discovery_result,
@@ -1576,25 +1581,22 @@ def get_configured_providers(
             except (ValueError, configparser.Error):
                 warnings.append(f"Invalid generation settings for {provider_name}.")
                 if provider_data['is_configured'] and provider_data['readiness_reason_code'] != 'provider_disabled':
-                    invalid_configured_providers.add(_normalize_catalog_provider_for_chat(provider_name))
+                    invalid_configured_providers.add(chat_provider)
                     continue
 
             # Centralized capability diagnostics
             try:
-                provider_data['requires_api_key'] = provider_requires_api_key(
-                    _normalize_catalog_provider_for_chat(provider_name)
-                )
+                provider_data['requires_api_key'] = provider_requires_api_key(chat_provider)
                 # Start with defaults from static map
-                capabilities = dict(PROVIDER_CAPABILITIES.get(provider_name, {}))
-                envelope = registry_capability_envelopes.get(provider_name)
+                capabilities = dict(PROVIDER_CAPABILITIES.get(chat_provider, {}))
                 # Merge adapter-reported capabilities if available
-                if envelope:
-                    env_caps = envelope.get("capabilities")
+                if provider_envelope:
+                    env_caps = provider_envelope.get("capabilities")
                     if isinstance(env_caps, dict):
                         capabilities.update(env_caps)
                     provider_data["capability_envelope"] = {
                         "provider": provider_name,
-                        "availability": envelope.get("availability", "unknown"),
+                        "availability": provider_envelope.get("availability", "unknown"),
                         "capabilities": env_caps if isinstance(env_caps, dict) else None,
                     }
                 # Merge config-indicated streaming support as an override if provided
@@ -1604,12 +1606,8 @@ def get_configured_providers(
             except _LLM_PROVIDERS_NONCRITICAL_EXCEPTIONS:
                 provider_data['requires_api_key'] = provider_info['type'] == 'commercial'
 
-            # Attach live health if available
-            try:
-                if provider_name in health_report:
-                    provider_data['health'] = health_report[provider_name]
-            except _LLM_PROVIDERS_NONCRITICAL_EXCEPTIONS:
-                pass
+            if health_entry is not None:
+                provider_data["health"] = health_entry
 
             providers.append(provider_data)
 
@@ -2226,9 +2224,9 @@ async def get_provider_details(
     try:
         result = await _users_listing(user_id, include_deprecated=include_deprecated)
 
-        # Find the specific provider
+        requested = _normalize_catalog_provider_for_chat(provider_name)
         for provider in result['providers']:
-            if provider['name'] == provider_name:
+            if _normalize_catalog_provider_for_chat(provider['name']) == requested:
                 logger.info(f"Retrieved details for provider: {provider_name}")
                 return provider
 

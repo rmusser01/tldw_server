@@ -10,6 +10,7 @@ from typing import Any, Awaitable, Callable, Mapping, Sequence
 
 from tldw_Server_API.app.core.config import load_and_log_configs
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError
+from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
 
 from .llm_router import build_router_prompt
 from .models import RouterRequest, RoutingPolicy
@@ -30,7 +31,7 @@ def _normalize_string(value: Any) -> str | None:
 
 def _normalize_provider(value: Any) -> str | None:
     text = _normalize_string(value)
-    return text.lower() if text else None
+    return canonical_provider_name(text) if text else None
 
 
 def _coerce_int(value: Any) -> int:
@@ -74,7 +75,7 @@ def flatten_provider_listing_for_routing(
         provider_name = _normalize_provider(provider.get("name"))
         if not provider_name:
             continue
-        if provider.get("is_configured") is False:
+        if any(provider.get(flag) is False for flag in ("is_configured", "enabled", "provider_enabled")):
             continue
         models_info = provider.get("models_info")
         if not isinstance(models_info, Sequence):

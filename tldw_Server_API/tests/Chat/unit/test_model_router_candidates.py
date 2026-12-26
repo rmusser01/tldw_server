@@ -1,9 +1,11 @@
 import pytest
 
 from tldw_Server_API.app.core.LLM_Calls.routing.candidate_pool import (
+    RoutingCandidate,
     build_candidate_pool,
     choose_ranked_candidate,
 )
+from tldw_Server_API.app.core.LLM_Calls.routing.llm_router import validate_llm_router_choice
 
 
 @pytest.mark.unit
@@ -79,6 +81,23 @@ def test_choose_ranked_candidate_balances_quality_latency_and_cost():
 
     assert chosen is not None
     assert chosen.model == "balanced-winner"
+
+
+@pytest.mark.unit
+def test_aliases_survive_objective_ranking_and_router_choice():
+    """A stored priority and an explicit router choice may use different spellings."""
+    pool = build_candidate_pool(
+        catalog=[RoutingCandidate(provider="llama", model="a"), {"provider": "llama.cpp", "model": "b"}],
+        boundary_mode="server_default_provider",
+        server_default_provider="llama",
+    )
+    assert [c.model for c in pool] == ["a", "b"]
+    assert (
+        choose_ranked_candidate(candidates=pool, provider_order={"llama": ["b", "a"]}, objective="highest_quality")
+        == pool[1]
+    )
+    assert validate_llm_router_choice(raw_choice={"provider": "llama", "model": "b"}, candidates=pool) == pool[1]
+    assert validate_llm_router_choice(raw_choice={"provider": "tabby", "model": "b"}, candidates=pool) is None
 
 
 @pytest.mark.unit

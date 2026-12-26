@@ -11,6 +11,8 @@ from fastapi.testclient import TestClient
 from tldw_Server_API.app.api.v1.API_Deps import usage_quota_deps
 from tldw_Server_API.app.api.v1.endpoints import llm_providers
 from tldw_Server_API.app.core.Image_Generation import listing
+from tldw_Server_API.app.core.LLM_Calls.routing.candidate_pool import build_candidate_pool
+from tldw_Server_API.app.core.LLM_Calls.routing.runtime import flatten_provider_listing_for_routing
 from tldw_Server_API.app.core.Provider_Credentials import llm_provider_overrides as overrides
 from tldw_Server_API.tests.LLM_Adapters.unit.test_llm_providers_optional_metadata import (
     _catalog_config,
@@ -139,6 +141,88 @@ def test_unavailable_policy_snapshot_fails_closed(catalog, monkeypatch: pytest.M
     else:
         assert all(m["provider"] != "openai" for m in result["models"])
     lookup.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("name", "canonical", "section", "endpoint", "model_field"),
+    [
+        ("llama", "llama.cpp", "Local-API", "llama_api_IP", "llama_model"),
+        ("tabby", "tabbyapi", "Local-API", "tabby_api_IP", "tabby_model"),
+        ("custom_openai_api", "custom-openai-api", "API", "custom_openai_api_ip", "custom_openai_api_model"),
+    ],
+)
+def test_catalog_identity(catalog, monkeypatch, name, canonical, section, endpoint, model_field):
+    """Public names stay stable while the registry and model router use the same provider."""
+    client, config = catalog
+    config.set(section, endpoint, "http://127.0.0.1:8801/v1")
+    config.set(section, model_field, "first, second")
+    overrides.set_llm_provider_overrides_cache_for_tests(
+        {canonical: overrides.LLMProviderOverride(canonical, allowed_models=["second"])}
+    )
+    monkeypatch.setattr(llm_providers, "_discover_llamacpp_vision", lambda *a, **kw: {})
+    envelope = {"availability": "enabled", "capabilities": {"max_output_tokens_default": 1234}}
+    monkeypatch.setattr(llm_providers, "_llm_registry_capability_envelopes", lambda: {canonical: envelope})
+
+    listing = client.get(_PROVIDERS).json()
+    row = next(p for p in listing["providers"] if p["name"] == name)
+    assert row["chat_provider"] == canonical
+    assert row["models"] == ["second"]
+    assert row["requires_api_key"] is False
+    assert row["capabilities"]["max_output_tokens_default"] == 1234
+    assert row["capabilities"]["default_timeout_seconds"] == (60 if section == "API" else 120)
+    assert row["capability_envelope"]["availability"] == "enabled"
+    for spelling in (name, canonical):
+        assert client.get(f"{_PROVIDERS}/{spelling}").json() == row
+        pool = build_candidate_pool(
+            catalog=flatten_provider_listing_for_routing(listing),
+            boundary_mode="pinned_provider",
+            pinned_provider=spelling,
+        )
+        assert [(c.provider, c.model) for c in pool] == [(canonical, "second")]
+
+
+@pytest.mark.parametrize("source", ["registry", "admin"])
+def test_unavailable_alias(catalog, monkeypatch, source):
+    """A disabled provider stays visible but cannot supply automatic candidates."""
+    client, config = catalog
+    config.set("Local-API", "tabby_api_IP", "http://127.0.0.1:8802/v1")
+    config.set("Local-API", "tabby_model", "disabled-model")
+    if source == "registry":
+        monkeypatch.setattr(
+            llm_providers, "_llm_registry_capability_envelopes", lambda: {"tabbyapi": {"availability": "disabled"}}
+        )
+    else:
+        overrides.set_llm_provider_overrides_cache_for_tests(
+            {"tabbyapi": overrides.LLMProviderOverride("tabbyapi", is_enabled=False)}
+        )
+    listing = client.get(_PROVIDERS).json()
+    row = next(p for p in listing["providers"] if p["name"] == "tabby")
+    assert row["readiness_reason_code"] == "provider_disabled"
+    assert "disabled-model" not in {c["model"] for c in flatten_provider_listing_for_routing(listing)}
+
+
+def test_numbered_slots(catalog, monkeypatch):
+    """Two configured custom slots retain separate capabilities, models and routing identities."""
+    client, config = catalog
+    slots = {"custom-openai-api-2": "slot-two", "custom-openai-api-37": "slot-thirty-seven"}
+    for prefix, model in zip(("custom_openai2_api", "custom_openai_api_37"), slots.values(), strict=True):
+        config.set("API", f"{prefix}_ip", "http://127.0.0.1:8803/v1")
+        config.set("API", f"{prefix}_model", model)
+    envelopes = {name: {"availability": "enabled", "capabilities": {"slot": model}} for name, model in slots.items()}
+    monkeypatch.setattr(llm_providers, "_llm_registry_capability_envelopes", lambda: envelopes)
+    monkeypatch.setattr(
+        llm_providers, "discover_models_from_endpoint", lambda *a, **kw: pytest.fail("unexpected probe")
+    )
+    listing = client.get(_PROVIDERS).json()
+    rows = {p["name"]: p for p in listing["providers"]}
+    candidates = flatten_provider_listing_for_routing(listing)
+    assert "custom-openai-api-36" not in rows
+    for name, model in slots.items():
+        assert rows[name]["models"] == [model]
+        assert rows[name]["capabilities"]["slot"] == model
+        assert rows[name]["requires_api_key"] is False
+        assert client.get(f"{_PROVIDERS}/{name}").json() == rows[name]
+        assert [r["model"] for r in candidates if r["provider"] == name] == [model]
 
 
 @pytest.mark.parametrize(
