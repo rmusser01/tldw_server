@@ -186,6 +186,7 @@ export const AUDITED_ROOT_ROUTE_PATHS = [
   "/skills",
   "/vn-assets",
   "/vn-play",
+  "/rpg",
   "/documentation",
   "/notifications",
   "/composer-variants-preview",
@@ -1219,6 +1220,16 @@ export const ROUTE_METADATA = [
     smoke: "manual",
     requiresBackend: true,
     rationale: "The history inspector needs a saved Visual Novel session owned by the viewer."
+  }),
+  defineRoute({
+    path: "/rpg",
+    label: "RPG",
+    group: "specialized",
+    surface: "default_self_hosted",
+    nav: "secondary",
+    smoke: "manual",
+    requiresBackend: true,
+    rationale: "Manage campaigns and play saved tabletop sessions in the WebUI."
   }),
   defineRoute({
     path: "/vn-play",

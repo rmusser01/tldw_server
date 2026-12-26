@@ -24,6 +24,7 @@ from loguru import logger
 from tldw_Server_API.app.core.AuthNZ.ip_allowlist import is_single_user_ip_allowed
 from tldw_Server_API.app.core.AuthNZ.jwt_service import get_jwt_service
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings, is_single_user_profile_mode
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Slides.standalone_html_validation_pool import (
     STANDALONE_HTML_VALIDATION_POOL_METADATA_KEY,
 )
@@ -1209,7 +1210,8 @@ class MCPServer:
                     if not any(module_path.startswith(p) for p in allowed_prefixes):
                         logger.warning(f"Blocked module autoload for '{class_ref}': outside allowed namespace")
                         continue
-                    cls = getattr(importlib.import_module(module_path), class_name)
+                    module = await await_owned_worker(asyncio.to_thread(importlib.import_module, module_path))
+                    cls = getattr(module, class_name)
 
                     mc = ModuleConfig(
                         name=m.get("name", module_id),

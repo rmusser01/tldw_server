@@ -92,7 +92,7 @@ class RPGSession:
     adapter_key: str
     adapter_version: str
     authority_settings: dict[str, Any]
-    linked_chat_id: int | None
+    linked_chat_id: str | int | None
     active_rules_pack_refs: list[dict[str, Any]]
     current_snapshot_version: int
     last_event_sequence: int
@@ -123,12 +123,17 @@ class RPGSessionEvent:
 @dataclass(frozen=True, slots=True)
 class RPGSnapshotState:
     scene: dict[str, Any] = field(default_factory=dict)
+    encounter: dict[str, Any] = field(default_factory=dict)
     actors: dict[str, dict[str, Any]] = field(default_factory=dict)
     resources: dict[str, dict[str, Any]] = field(default_factory=dict)
     clocks: dict[str, dict[str, Any]] = field(default_factory=dict)
     rolls: list[dict[str, Any]] = field(default_factory=list)
     notes: list[dict[str, Any]] = field(default_factory=list)
     recap: str = ""
+    memory: list[dict[str, Any]] = field(default_factory=list)
+    board: dict[str, Any] = field(default_factory=dict)
+    table_messages: list[dict[str, Any]] = field(default_factory=list)
+    custom_rules: dict[str, Any] | None = None
     quests: dict[str, dict[str, Any]] = field(default_factory=dict)
     npcs: dict[str, dict[str, Any]] = field(default_factory=dict)
     inventory: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -136,6 +141,17 @@ class RPGSnapshotState:
     factions: dict[str, dict[str, Any]] = field(default_factory=dict)
     rules_references: list[dict[str, Any]] = field(default_factory=list)
     unresolved_rulings: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    def for_continuation(self) -> RPGSnapshotState:
+        """Project durable party and world data for serialization into a new session."""
+        return RPGSnapshotState(
+            board=self.board, memory=self.memory, custom_rules=self.custom_rules,
+            encounter=self.encounter if self.encounter.get("active") else {},
+            scene=self.scene, actors=self.actors, resources=self.resources,
+            clocks=self.clocks, quests=self.quests, npcs=self.npcs,
+            inventory=self.inventory, locations=self.locations, factions=self.factions,
+            unresolved_rulings=self.unresolved_rulings,
+        )
 
 
 @dataclass(frozen=True, slots=True)

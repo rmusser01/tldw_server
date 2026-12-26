@@ -15,7 +15,7 @@ import tldw_Server_API.app.core.Reminders.reminders_service as _reminders_servic
 import tldw_Server_API.app.core.Streaming.streams as _streams
 import tldw_Server_API.app.services.reminders_scheduler as _reminders_scheduler
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequirePermission, rbac_rate_limit
-from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
+from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user, open_collections_db
 from tldw_Server_API.app.api.v1.schemas.reminders_schemas import (
     NotificationCancelSnoozeResponse,
     NotificationDismissResponse,
@@ -42,6 +42,7 @@ from tldw_Server_API.app.core.AuthNZ.sign_in_alert import (
 )
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, UserNotificationRow
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Reminders.reminders_service import (
     NotificationSnoozeMatch,
 )
@@ -160,7 +161,9 @@ def _notification_stream_payload(row: UserNotificationRow) -> dict:
     }
 
 
-async def _require_may_silence(request: Request, principal: AuthPrincipal, db: CollectionsDatabase, notification_id: int) -> None:
+async def _require_may_silence(
+    request: Request, principal: AuthPrincipal, db: CollectionsDatabase, notification_id: int
+) -> None:
     """403 unless the caller may silence this notification (only new-sign-in alerts are restricted)."""
     alerts = db.list_user_notifications_of_kind(NEW_SIGN_IN_KIND, [notification_id])
     if alerts:
@@ -194,8 +197,10 @@ async def list_notifications(
             service.list_snoozed_notifications, limit=limit, offset=offset
         )
     else:
-        rows = db.list_user_notifications(include_archived=include_archived, limit=limit, offset=offset, kind=kind)
-        total = db.count_user_notifications(include_archived=include_archived, kind=kind)
+        rows = await asyncio.to_thread(
+            db.list_user_notifications, include_archived=include_archived, limit=limit, offset=offset, kind=kind
+        )
+        total = await asyncio.to_thread(db.count_user_notifications, include_archived=include_archived, kind=kind)
         if include_archived and rows:
             snooze_matches = await asyncio.to_thread(service.list_notification_snoozes, notifications=rows)
     pagination = build_offset_pagination_meta(total=total, limit=limit, offset=offset, count=len(rows))
@@ -225,7 +230,7 @@ async def unread_count(
 ) -> NotificationsUnreadCountResponse:
     """Return unread notification count for the authenticated user."""
 
-    return NotificationsUnreadCountResponse(unread_count=db.count_unread_user_notifications())
+    return NotificationsUnreadCountResponse(unread_count=await asyncio.to_thread(db.count_unread_user_notifications))
 
 
 @router.post(
@@ -343,7 +348,7 @@ async def get_preferences(
 ) -> NotificationPreferencesResponse:
     """Fetch notification preference flags for the current user."""
 
-    row = db.get_notification_preferences()
+    row = await asyncio.to_thread(db.get_notification_preferences)
     return NotificationPreferencesResponse(
         user_id=row.user_id,
         reminder_enabled=row.reminder_enabled,
@@ -427,6 +432,15 @@ async def stream_notifications(
             logger.warning("notifications stream send timeout")
             return False
 
+    @contextlib.asynccontextmanager
+    async def _stream_database() -> AsyncGenerator[CollectionsDatabase, None]:
+        """Do not close the stream's handle while a worker is using it."""
+        user_db = await open_collections_db(user_id)
+        try:
+            yield user_db
+        finally:
+            await await_owned_worker(asyncio.to_thread(user_db.close))
+
     async def _poll() -> None:
         nonlocal cursor
         if not await _send_with_timeout("heartbeat", {}):
@@ -439,7 +453,7 @@ async def stream_notifications(
             except _NOTIFICATIONS_STREAM_NONCRITICAL_EXCEPTIONS:
                 pass
             try:
-                with CollectionsDatabase.for_user(user_id=user_id) as user_db:
+                async with _stream_database() as user_db:
                     while True:
                         try:
                             if getattr(stream, "_closed", False):
@@ -448,9 +462,15 @@ async def stream_notifications(
                             pass
 
                         if cursor > 0 and (poll_count % floor_check_every == 0):
-                            floor_id = user_db.get_user_notifications_window_floor_id(window_size=replay_window)
+                            floor_id = await await_owned_worker(
+                                asyncio.to_thread(
+                                    user_db.get_user_notifications_window_floor_id, window_size=replay_window
+                                )
+                            )
                             if floor_id is not None and cursor < (floor_id - 1):
-                                latest_id = user_db.get_user_notifications_latest_id()
+                                latest_id = await await_owned_worker(
+                                    asyncio.to_thread(user_db.get_user_notifications_latest_id)
+                                )
                                 if not await _send_with_timeout(
                                     "reset_required",
                                     {
@@ -463,7 +483,11 @@ async def stream_notifications(
                                     return
                                 cursor = floor_id - 1
 
-                        rows = user_db.list_user_notifications_after_id(after_id=cursor, limit=batch_size)
+                        rows = await await_owned_worker(
+                            asyncio.to_thread(
+                                user_db.list_user_notifications_after_id, after_id=cursor, limit=batch_size
+                            )
+                        )
                         if rows:
                             if len(rows) > burst_threshold:
                                 first_id = rows[0].id

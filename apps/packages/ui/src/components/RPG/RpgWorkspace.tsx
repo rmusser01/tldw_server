@@ -1,0 +1,582 @@
+import { TabletopScene } from "./TabletopScene"
+import { PartyManager, SharedCampaign } from "./SharedCampaign"
+import { CustomRules } from "./CustomRules"
+import React, { useState, useSyncExternalStore } from "react"
+import {
+  Archive,
+  ArchiveRestore,
+  BookOpen,
+  GitBranch,
+  Plus,
+  RefreshCw
+} from "lucide-react"
+import { Button } from "@/components/Common/Button"
+import {
+  PlayColumns,
+  PlayLayout,
+  SceneHeader,
+  type OwnerMode,
+  type PlayMode
+} from "./PlayLayout"
+import { HostConversation } from "./TableConversation"
+import { record } from "./Roll"
+import { watchChatAccountChanges } from "@/services/chat-account-boundary"
+import { getAuthConnectionRevision } from "@/services/tldw/auth-connection-target"
+import { rpg, type RpgCampaign, type RpgSession } from "@/services/tldw/rpg"
+import {
+  ReadStatus,
+  field,
+  heading,
+  panel,
+  useRpgList,
+  useRpgRead,
+  useRpgRefresh,
+  useRpgWrite
+} from "./workspace-data"
+import { CharacterChat, SessionJournal } from "./SessionJournal"
+import { SessionTools } from "./SessionTools"
+
+const subscribe = (notify: () => void) =>
+  watchChatAccountChanges((changed) => {
+    if (changed) notify()
+  })
+
+export function RpgWorkspace() {
+  const revision = useSyncExternalStore(
+    subscribe,
+    getAuthConnectionRevision,
+    () => 0
+  )
+  return <WorkspaceModes key={revision} />
+}
+
+function WorkspaceModes() {
+  const [mode, setMode] = useState<PlayMode>("solo")
+  return (
+    <PlayLayout mode={mode} choose={setMode}>
+      {mode === "join" ? (
+        <SharedCampaign
+          renderBoard={(view, refresh, action) => (
+            <TabletopScene view={view} refresh={refresh} action={action} />
+          )}
+        />
+      ) : (
+        <Campaigns mode={mode} />
+      )}
+    </PlayLayout>
+  )
+}
+
+// REST pages are sorted by recent activity. Keep the initially displayed row
+// selected so a background refetch cannot move the player to another journal.
+function useSelection<T extends { id: number; status: string }>(items: T[]) {
+  const [id, setSelected] = useState<number>()
+  const active =
+    items.find((item) => item.id === id) ??
+    items.find((item) => item.status === "active") ??
+    items[0]
+  if (id === undefined && active) setSelected(active.id)
+  return { active, setSelected }
+}
+
+function Campaigns({ mode }: { mode: OwnerMode }) {
+  const campaigns = useRpgList(["campaigns"], rpg.campaigns)
+  const { active, setSelected } = useSelection(campaigns.items)
+  const [creating, setCreating] = useState(false)
+  const refresh = useRpgRefresh()
+  const write = useRpgWrite()
+  const showCreate = creating || (!active && campaigns.isSuccess)
+
+  if (showCreate)
+    return (
+      <CampaignForm
+        mode={mode}
+        cancel={active ? () => setCreating(false) : undefined}
+        created={(id) => {
+          setCreating(false)
+          setSelected(id)
+        }}
+      />
+    )
+  if (!active) return <ReadStatus query={campaigns} label="campaigns" />
+  const campaignControls = (
+    <section className={panel}>
+      <ReadStatus query={campaigns} label="campaigns" />
+      <div className="flex flex-wrap gap-2">
+        <Button
+          variant="ghost"
+          ariaLabel="Refresh workspace"
+          iconOnly
+          onClick={() => void refresh()}
+        >
+          <RefreshCw size={17} />
+        </Button>
+        <Button variant="outline" onClick={() => setCreating(true)}>
+          <Plus size={16} />
+          New campaign
+        </Button>
+      </div>
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="min-w-0 grow font-medium">
+          Campaign
+          <select
+            className={field}
+            value={active.id}
+            onChange={(e) => setSelected(Number(e.target.value))}
+          >
+            {campaigns.items.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.title}
+                {c.status === "archived" ? " (archived)" : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+        {campaigns.more}
+        <Button
+          variant="ghost"
+          disabled={write.busy}
+          onClick={() =>
+            write.save(
+              (key) => rpg.toggleCampaign(key, active),
+              () => setSelected(active.id)
+            )
+          }
+        >
+          {active.status === "active" ? (
+            <>
+              <Archive size={15} />
+              Archive campaign
+            </>
+          ) : (
+            <>
+              <ArchiveRestore size={15} />
+              Restore campaign
+            </>
+          )}
+        </Button>
+      </div>
+      {active.description && (
+        <p className="text-text-muted">{active.description}</p>
+      )}
+      {write.issue}
+    </section>
+  )
+  return (
+    <Sessions
+      key={active.id}
+      campaign={active}
+      campaignControls={campaignControls}
+      mode={mode}
+    />
+  )
+}
+
+function CampaignForm({
+  mode,
+  created,
+  cancel
+}: {
+  mode: OwnerMode
+  created: (id: number) => void
+  cancel?: () => void
+}) {
+  const adapters = useRpgRead(["adapters"], rpg.adapters)
+  const [title, setTitle] = useState("")
+  const write = useRpgWrite()
+  return (
+    <form
+      className={panel + " mx-auto max-w-lg sm:mt-12 sm:p-7"}
+      onSubmit={(e) => {
+        e.preventDefault()
+        const adapter = String(
+          new FormData(e.currentTarget).get("adapter") ?? ""
+        )
+        if (title.trim() && adapter)
+          write.save(
+            (key) => rpg.createCampaign(key, title.trim(), adapter),
+            (c) => created(c.id)
+          )
+      }}
+    >
+      <div className="grid h-14 w-14 place-items-center rounded-full bg-primary/10 text-primary">
+        <BookOpen size={26} aria-hidden />
+      </div>
+      <h2 className="text-xl font-semibold">Start a campaign</h2>
+      <p className="text-text-muted">
+        {mode === "host"
+          ? "Choose a rules system for your group. Start a session, add characters, then invite accounts through Manage party."
+          : "Choose a rules system and start a session. Link a saved roleplay to use the AI GM or begin with your own notes and dice."}
+      </p>
+      <label className="block font-medium">
+        Campaign title
+        <input
+          className={field}
+          placeholder="The Sunken Isles"
+          maxLength={200}
+          required
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+        />
+      </label>
+      <ReadStatus query={adapters} label="rules systems" />
+      {adapters.data && (
+        <label className="block font-medium">
+          Rules system
+          <select name="adapter" required className={field}>
+            {adapters.data.adapters.map((a) => (
+              <option key={a.adapter_key} value={a.adapter_key}>
+                {a.display_name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {write.issue}
+      <div className="flex flex-wrap justify-end gap-2 pt-2">
+        {cancel && (
+          <Button variant="ghost" onClick={cancel}>
+            Cancel
+          </Button>
+        )}
+        <Button
+          type="submit"
+          variant="primary"
+          disabled={
+            !title.trim() || !adapters.data?.adapters.length || write.busy
+          }
+        >
+          Create campaign
+        </Button>
+      </div>
+    </form>
+  )
+}
+
+function Sessions({
+  campaign,
+  mode,
+  campaignControls
+}: {
+  campaign: RpgCampaign
+  mode: OwnerMode
+  campaignControls: React.ReactNode
+}) {
+  const sessions = useRpgList(["sessions", campaign.id], (offset, signal) =>
+    rpg.sessions(campaign.id, offset, signal)
+  )
+  const { active, setSelected } = useSelection(sessions.items)
+  const [creating, setCreating] = useState<"fresh" | RpgSession>()
+  const detail = useRpgRead(
+    ["session", active?.id],
+    (signal) => rpg.session(active!.id, signal),
+    !!active,
+    false,
+    campaign.status === "active" && active?.status === "active" ? 5000 : false
+  )
+  const session = detail.data
+  const archived = campaign.status === "archived"
+  const write = useRpgWrite()
+  const showForm = !archived && (creating || (!active && sessions.isSuccess))
+
+  const navigation = (
+    <>
+      {campaignControls}
+      <section className={panel}>
+        <CustomRules campaign={campaign} readOnly={archived} />
+        <ReadStatus query={sessions} label="sessions" />
+        {archived && (
+          <p role="status" className="text-text-muted">
+            This campaign is archived. Restore it to play or create sessions.
+          </p>
+        )}
+        {active && (
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="min-w-0 grow font-medium">
+              Session
+              <select
+                className={field}
+                value={active.id}
+                onChange={(e) => {
+                  setCreating(undefined)
+                  setSelected(Number(e.target.value))
+                }}
+              >
+                {sessions.items.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.title}
+                    {s.status === "archived" ? " (archived)" : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {sessions.more}
+            {!archived && !creating && (
+              <Button variant="outline" onClick={() => setCreating("fresh")}>
+                <Plus size={15} />
+                New session
+              </Button>
+            )}
+          </div>
+        )}
+
+        {session && !showForm && (
+          <>
+            <p className="text-xs text-text-muted">
+              {session.custom_rules?.name ?? session.adapter_key} · Snapshot{" "}
+              {session.current_snapshot_version} · {session.last_event_sequence}{" "}
+              events
+            </p>{" "}
+            {!archived && (
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  variant="ghost"
+                  disabled={write.busy}
+                  onClick={() =>
+                    write.save(
+                      (key) =>
+                        rpg.updateSession(key, session, {
+                          status:
+                            session.status === "active" ? "archived" : "active"
+                        }),
+                      () => setSelected(session.id)
+                    )
+                  }
+                >
+                  {session.status === "active" ? (
+                    <>
+                      <Archive size={15} />
+                      Archive session
+                    </>
+                  ) : (
+                    <>
+                      <ArchiveRestore size={15} />
+                      Restore session
+                    </>
+                  )}
+                </Button>
+                <Button variant="outline" onClick={() => setCreating(session)}>
+                  <GitBranch size={15} />
+                  Continue in new session
+                </Button>
+              </div>
+            )}
+            {write.issue}
+          </>
+        )}
+      </section>
+    </>
+  )
+  if (!session || showForm)
+    return (
+      <div className="grid items-start gap-4 lg:grid-cols-[17rem_minmax(0,1fr)]">
+        <div className="min-w-0 space-y-4">{navigation}</div>
+        <div>
+          {showForm && (
+            <SessionForm
+              mode={mode}
+              campaign={campaign}
+              source={creating === "fresh" ? undefined : creating}
+              latest={session}
+              onUseLatest={setCreating}
+              cancel={active ? () => setCreating(undefined) : undefined}
+              created={(id) => {
+                setSelected(id)
+                setCreating(undefined)
+              }}
+            />
+          )}
+          {active && <ReadStatus query={detail} label="session" />}
+        </div>
+      </div>
+    )
+  return (
+    <OwnerTable
+      key={session.id}
+      session={session}
+      mode={mode}
+      navigation={
+        <>
+          {navigation}
+          <ReadStatus query={detail} label="session" />
+        </>
+      }
+      readOnly={archived || session.status !== "active"}
+    />
+  )
+}
+
+function OwnerTable({
+  session,
+  mode,
+  readOnly,
+  navigation
+}: {
+  session: RpgSession
+  mode: OwnerMode
+  readOnly: boolean
+  navigation: React.ReactNode
+}) {
+  const snapshot = useRpgRead(
+    ["snapshot", session.id, session.current_snapshot_version],
+    (signal) =>
+      rpg.snapshot(session.id, session.current_snapshot_version, signal),
+    true,
+    true
+  )
+  const state = snapshot.data?.snapshot
+  const scene = state?.scene
+  const title =
+    record(scene) && typeof scene.title === "string" && scene.title.trim()
+      ? scene.title
+      : session.title
+  const hosting = mode === "host"
+  const stale = snapshot.isPlaceholderData || snapshot.isError
+  return (
+    <PlayColumns
+      navigation={
+        <>
+          {navigation}
+          {hosting && state && (
+            <fieldset className="min-w-0" disabled={stale}>
+              <PartyManager
+                session={session}
+                actors={state.actors}
+                readOnly={readOnly}
+              />
+            </fieldset>
+          )}
+        </>
+      }
+      tools={
+        <SessionTools
+          session={session}
+          readOnly={readOnly}
+          snapshot={snapshot}
+        />
+      }
+    >
+      <SceneHeader
+        title={title}
+        caption={hosting ? "DM screen" : "Solo adventure"}
+      />
+      {hosting ? (
+        state && (
+          <HostConversation
+            session={session}
+            state={state}
+            readOnly={readOnly}
+            stale={stale}
+          />
+        )
+      ) : (
+        <CharacterChat session={session} readOnly={readOnly} />
+      )}
+      {state && (
+        <fieldset className={panel} disabled={stale}>
+          <TabletopScene
+            session={session}
+            actors={state.actors}
+            board={state.board}
+            encounter={state.encounter}
+            readOnly={readOnly}
+          />
+        </fieldset>
+      )}
+      <SessionJournal session={session} readOnly={readOnly} hosting={hosting} />
+    </PlayColumns>
+  )
+}
+function SessionForm({
+  mode,
+  campaign,
+  source,
+  latest,
+  onUseLatest,
+  cancel,
+  created
+}: {
+  campaign: RpgCampaign
+  mode: OwnerMode
+  source?: RpgSession
+  latest?: RpgSession
+  onUseLatest: (session: RpgSession) => void
+  cancel?: () => void
+  created: (id: number) => void
+}) {
+  const [title, setTitle] = useState("")
+  const write = useRpgWrite({ preserveRetryOnRefresh: !!source })
+  // Until the original save is reconciled, keep its checkpoint and retry key.
+  const newer =
+    !write.busy &&
+    source &&
+    latest?.id === source.id &&
+    latest.current_snapshot_version !== source.current_snapshot_version
+  return (
+    <form
+      className={panel + " mx-auto max-w-lg sm:p-6"}
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (title.trim() && !newer)
+          write.save(
+            (key) => rpg.createSession(key, campaign, title.trim(), source),
+            (s) => created(s.id)
+          )
+      }}
+    >
+      <h2 className={heading}>
+        {source ? "Continue the story" : "Start a session"}
+      </h2>
+      <p className="text-text-muted">
+        {source
+          ? `Bring the party and world from “${source.title}” at snapshot ${source.current_snapshot_version}. Notes, rolls, pending changes, linked chat and party access stay behind.`
+          : mode === "host"
+            ? "Start with an empty party. Add characters and grant each player access to this session."
+            : "Start fresh with an empty journal and game state."}
+      </p>
+      <label className="block font-medium">
+        Session title
+        <input
+          className={field}
+          maxLength={200}
+          placeholder="Arrival at the harbor"
+          required
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+        />
+      </label>
+      {newer ? (
+        <div role="alert" className="space-y-1">
+          <p>
+            The previous session changed. Continue from snapshot{" "}
+            {latest.current_snapshot_version} instead?
+          </p>
+          <Button
+            onClick={() => {
+              write.clearError()
+              onUseLatest(latest)
+            }}
+          >
+            Use latest snapshot
+          </Button>
+        </div>
+      ) : (
+        write.issue
+      )}
+      <div className="flex flex-wrap justify-end gap-2">
+        {cancel && (
+          <Button variant="ghost" onClick={cancel}>
+            Cancel
+          </Button>
+        )}
+        <Button
+          type="submit"
+          variant="primary"
+          disabled={!title.trim() || write.busy || !!newer}
+        >
+          Create session
+        </Button>
+      </div>
+    </form>
+  )
+}

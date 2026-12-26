@@ -779,6 +779,7 @@ class ConversationResumeStore:
                 "input_message_version": prepared["input_message_version"],
                 "assistant_message_id": prepared["assistant_message_id"],
                 "expected": prepared["fence"],
+                "rpg_session_id": prepared.get("rpg_session_id"),
             }
         ).model_dump(mode="json")
         with nullcontext(conn) if conn is not None else self._db.transaction() as active:
@@ -979,6 +980,7 @@ class ConversationResumeStore:
                 "input_message_version": body["input_message_version"],
                 "assistant_message_id": body["assistant_message_id"],
                 "fence": roleplay_resume_fence(state),
+                **({"rpg_session_id": body["rpg_session_id"]} if body["rpg_session_id"] is not None else {}),
                 "effective_completion": state["effective_completion"],
                 "history_authority": history.authority,
                 "state": state,

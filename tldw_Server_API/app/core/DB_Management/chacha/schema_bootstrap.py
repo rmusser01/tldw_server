@@ -1376,6 +1376,22 @@ def _initialize_schema_postgres(ctx):
             if initial_version < 93:
                 verify_postgres_predecessor(ctx, conn, initial_version)
         if not schema_exists:
+            from .context import ChaChaContext
+
+            # A missing marker alone does not prove that the serial tables are
+            # empty. Media also creates sync_log, which the v4 pass repairs
+            # before any later script runs. Only ChaCha-specific tables
+            # indicate an unversioned legacy installation here.
+            owned_tables = [table for table, _ in schema_sql._POSTGRES_SEQUENCE_TABLES if table != "sync_log"]
+            existing = backend.execute(
+                "SELECT EXISTS (SELECT 1 FROM pg_class WHERE relnamespace = "
+                "current_schema()::regnamespace AND relname = ANY(%s))",
+                (owned_tables,),
+                connection=conn,
+            ).scalar
+            if existing is False:
+                # Scope the optimization to this installation, never the shared DB.
+                ctx = ChaChaContext(ctx.db, fresh_postgres_install=True)
             postgres_schema._apply_schema_v4_postgres(ctx, conn)
         current_version = postgres_schema._get_schema_version_postgres(ctx, conn, lock=True)
 
@@ -1741,6 +1757,8 @@ def _initialize_schema_postgres(ctx):
                 ctx.db.runtime_schema_version = source + 1
                 current_version = source + 1
 
+        if ctx.fresh_postgres_install:
+            postgres_schema._sync_postgres_sequences(ctx, conn)
         _finalize_schema_postgres(ctx, conn, current_version)
         if current_version < target_version:
             logger.warning(

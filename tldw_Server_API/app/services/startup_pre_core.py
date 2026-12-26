@@ -4,7 +4,10 @@ Startup pre-core helper extracted from the application lifespan.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Callable
+
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 
 
 async def prepare_startup_pre_core(
@@ -58,16 +61,21 @@ async def prepare_startup_pre_core(
         logger=logger,
         startup_guard_exceptions=startup_guard_exceptions,
     )
-    _validate_startup_content_backend(logger=logger)
+    # Validation bootstraps the schema and checks policies on a synchronous connection.
+    await await_owned_worker(asyncio.to_thread(_validate_startup_content_backend, logger=logger))
     _validate_startup_claims_prompt_validation(
         logger=logger,
         startup_guard_exceptions=startup_guard_exceptions,
     )
-    _warm_lazy_evaluations_managers(
-        route_enabled=route_enabled,
-        logger=logger,
-        startup_guard_exceptions=startup_guard_exceptions,
-        test_mode=test_mode,
+    # Propagate the startup scope and drain both managers before rollback can run.
+    await await_owned_worker(
+        asyncio.to_thread(
+            _warm_lazy_evaluations_managers,
+            route_enabled=route_enabled,
+            logger=logger,
+            startup_guard_exceptions=startup_guard_exceptions,
+            test_mode=test_mode,
+        )
     )
     _initialize_startup_telemetry(
         app=app,
@@ -178,6 +186,7 @@ def _initialize_startup_telemetry(**kwargs) -> None:
     previous = telemetry._telemetry_manager
     manager = initialize_startup_telemetry(**kwargs)
     if manager is not None and manager is not previous:
+
         def release_telemetry() -> None:
             if telemetry._telemetry_manager is manager:
                 telemetry.shutdown_telemetry()

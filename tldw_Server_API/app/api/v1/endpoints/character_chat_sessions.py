@@ -6810,6 +6810,16 @@ async def _complete_roleplay_resume(
     )
 
     contract = body.tldw_roleplay_resume_v1.model_dump(mode="json")
+    if contract.get("rpg_session_id") is not None:
+        from tldw_Server_API.app.api.v1.API_Deps import auth_deps
+
+        if http_request is None:
+            raise HTTPException(status_code=403, detail="rpg_request_required")
+        principal = await auth_deps.get_auth_principal(http_request)
+        await auth_deps.RequirePermission("rpg.sessions.read")(principal)
+        await auth_deps.TokenScopeGuard("rpg", endpoint_id="rpg.sessions.read", count_as="call")(
+            http_request, credentials=await auth_deps.security(http_request)
+        )
     try:
         prepared = await run_in_threadpool(
             prepare_roleplay_resume,
@@ -6824,6 +6834,8 @@ async def _complete_roleplay_resume(
             return CharacterChatCompletionV2Response.model_validate(prepared["completed"])
         if _active_chat_sync_service(current_user, ConversationScopeParams()) is not None:
             raise RoleplayResumeConflictError("resume_sync_unsupported")
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Conversation or linked session not found.") from exc
     except RoleplayResumeConflictError as exc:
         raise HTTPException(status_code=409, detail=exc.to_detail()) from exc
 
@@ -6887,6 +6899,16 @@ async def _complete_roleplay_resume(
                 },
             )
         await limiter.check_chat_completion_rate(current_user.id)
+        if (session_id := contract.get("rpg_session_id")) is not None:
+            from tldw_Server_API.app.core.DB_Management.RPG_DB import RPGRepository
+            from tldw_Server_API.app.core.RPG.errors import RPGNotFoundError, RPGValidationError
+
+            try:
+                await run_in_threadpool(
+                    RPGRepository(db).require_linked_chat, int(current_user.id), session_id, chat_id
+                )
+            except (RPGNotFoundError, RPGValidationError) as exc:
+                raise HTTPException(status_code=404, detail="Conversation or linked session not found.") from exc
         result = await _execute_character_provider_call(
             partial(
                 _chat_service.perform_chat_api_call,
@@ -6982,7 +7004,12 @@ async def _complete_roleplay_resume(
                 "speaker_character_name": context["card"]["name"],
                 "lorebook_diagnostics": context.get("lorebook_diagnostics"),
                 "tldw_roleplay_resume_v1": {
-                    **contract,
+                    # Match the saved receipt. Dispatch options such as rpg_session_id are request-only.
+                    "version": contract["version"],
+                    "input_message_id": contract["input_message_id"],
+                    "input_message_version": contract["input_message_version"],
+                    "assistant_message_id": contract["assistant_message_id"],
+                    "expected": contract["expected"],
                     "unsaved_reason": unsaved_reason,
                 },
             }

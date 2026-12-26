@@ -12,6 +12,7 @@ from loguru import logger
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, UserNotificationRow
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
 from tldw_Server_API.app.core.testing import env_flag_enabled
 
@@ -102,6 +103,11 @@ class JobsNotificationsService:
         self._jobs = JobManager()
 
     async def process_event(self, event: dict[str, Any]) -> UserNotificationRow | None:
+        """Finish an in-flight delivery before cancellation releases the poll lock."""
+        return await await_owned_worker(asyncio.to_thread(self._store_event, event))
+
+    def _store_event(self, event: dict[str, Any]) -> UserNotificationRow | None:
+        """Read preferences and write the notification on one worker thread."""
         event_type = str(event.get("event_type") or "")
         if event_type not in _SUPPORTED_JOB_EVENTS:
             return None
@@ -168,6 +174,28 @@ class JobsNotificationsService:
             event_types=("job.completed", "job.failed"),
         )
 
+    def _claim_and_fetch(self, lease: _BridgeLease) -> tuple[int, list[dict[str, Any]]] | None:
+        """Claim the consumer and limit the Jobs admin context to the event read."""
+        with CollectionsDatabase.for_user(user_id=self.bridge_state_user_id) as state_db:
+            state = state_db.try_claim_notification_bridge_lease(previous_lease_owner_id=self._previous_token, **lease)
+            if state is None:
+                return None
+            self._previous_token = lease["lease_owner_id"]
+            after_id = state.last_event_id
+
+        with JobManager.scoped_rls_context(is_admin=True, domain_allowlist=None, owner_user_id=None):
+            rows = self._fetch_events_after(after_id=after_id, limit=self.poll_batch_size)
+        return after_id, rows
+
+    def _checkpoint(self, lease: _BridgeLease, cursor: int) -> tuple[bool, int]:
+        """Advance the owned cursor or report the replacement owner's position."""
+        with CollectionsDatabase.for_user(user_id=self.bridge_state_user_id) as state_db:
+            if state_db.update_notification_bridge_state(last_event_id=cursor, **lease) is not None:
+                return True, cursor
+            logger.info("Jobs notifications checkpoint refused for consumer {}", self.consumer_name)
+            current = state_db.get_notification_bridge_state(consumer_name=self.consumer_name)
+            return False, current.last_event_id
+
     async def run_once(self) -> dict[str, int | bool]:
         # A single instance can be driven both manually and by its poll loop.
         # Only one in-flight batch may reuse the instance's lease identity.
@@ -183,32 +211,18 @@ class JobsNotificationsService:
             "lease_seconds": self.lease_seconds,
         }
         renew_at = monotonic() + self.lease_seconds / 2
-        with CollectionsDatabase.for_user(user_id=self.bridge_state_user_id) as state_db:
-            state = state_db.try_claim_notification_bridge_lease(previous_lease_owner_id=self._previous_token, **lease)
-            if state is None:
-                return {
-                    "claimed": False,
-                    "checkpointed": False,
-                    "processed": 0,
-                    "notifications_created": 0,
-                    "skipped": 0,
-                    "failed": 0,
-                    "cursor": 0,
-                }
-            self._previous_token = token
-            after_id = state.last_event_id
-
-        try:
-            JobManager.set_rls_context(is_admin=True, domain_allowlist=None, owner_user_id=None)
-        except _JOBS_NOTIFICATIONS_NONCRITICAL_EXCEPTIONS:
-            pass
-        try:
-            rows = self._fetch_events_after(after_id=after_id, limit=self.poll_batch_size)
-        finally:
-            try:
-                JobManager.clear_rls_context()
-            except _JOBS_NOTIFICATIONS_NONCRITICAL_EXCEPTIONS:
-                pass
+        batch = await await_owned_worker(asyncio.to_thread(self._claim_and_fetch, lease))
+        if batch is None:
+            return {
+                "claimed": False,
+                "checkpointed": False,
+                "processed": 0,
+                "notifications_created": 0,
+                "skipped": 0,
+                "failed": 0,
+                "cursor": 0,
+            }
+        after_id, rows = batch
 
         processed = 0
         created = 0
@@ -220,10 +234,11 @@ class JobsNotificationsService:
         for row in rows:
             if monotonic() >= renew_at:
                 renew_at = monotonic() + self.lease_seconds / 2
-                with CollectionsDatabase.for_user(user_id=self.bridge_state_user_id) as state_db:
-                    if state_db.update_notification_bridge_state(last_event_id=committed_cursor, **lease) is None:
-                        checkpointed = False
-                        break
+                checkpointed, committed_cursor = await await_owned_worker(
+                    asyncio.to_thread(self._checkpoint, lease, committed_cursor)
+                )
+                if not checkpointed:
+                    break
             event_id = int(row.get("id") or 0)
             if event_id <= 0:
                 continue
@@ -253,16 +268,10 @@ class JobsNotificationsService:
                 created += 1
             committed_cursor = event_id
 
-        with CollectionsDatabase.for_user(user_id=self.bridge_state_user_id) as state_db:
-            if checkpointed:
-                checkpointed = (
-                    state_db.update_notification_bridge_state(last_event_id=committed_cursor, **lease) is not None
-                )
-            if not checkpointed:
-                committed_cursor = state_db.get_notification_bridge_state(
-                    consumer_name=self.consumer_name
-                ).last_event_id
-                logger.info("Jobs notifications checkpoint refused for consumer {}", self.consumer_name)
+        if checkpointed:
+            checkpointed, committed_cursor = await await_owned_worker(
+                asyncio.to_thread(self._checkpoint, lease, committed_cursor)
+            )
 
         return {
             "claimed": True,
@@ -301,10 +310,7 @@ async def start_jobs_notifications_service() -> asyncio.Task | None:
     """
     _bridge_var = os.getenv("JOBS_NOTIFICATIONS_BRIDGE_ENABLED")
     _bridge_disabled = env_flag_enabled("JOBS_NOTIFICATIONS_BRIDGE_DISABLED")
-    if _bridge_disabled or (
-        _bridge_var is not None
-        and not env_flag_enabled("JOBS_NOTIFICATIONS_BRIDGE_ENABLED")
-    ):
+    if _bridge_disabled or (_bridge_var is not None and not env_flag_enabled("JOBS_NOTIFICATIONS_BRIDGE_ENABLED")):
         return None
     service = JobsNotificationsService(
         consumer_name=(os.getenv("JOBS_NOTIFICATIONS_CONSUMER_NAME") or "jobs_notifications_bridge").strip(),
