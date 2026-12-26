@@ -363,16 +363,30 @@ class ModelStudioImageAdapter:
             return decode_data_url(raw, max_bytes=self._max_output_bytes())
         if raw.startswith("http://") or raw.startswith("https://"):
             operation = operation or self._new_operation()
-            if not self._is_allowed_remote_image_url(raw, operation.deadline):
-                operation.remaining()
-                raise ImageGenerationError("Model Studio returned unsupported image URL host")
-            return operation.download(fetch_image_bytes, raw)
+            self._validate_remote_image_url(raw, operation)
+            return operation.download(
+                fetch_image_bytes,
+                raw,
+                url_validator=lambda hop: self._validate_remote_image_url(hop, operation),
+            )
         decoded = maybe_decode_base64_image(raw, max_bytes=self._max_output_bytes())
         if decoded is not None:
             return decoded, "image/png"
         return None
 
-    def _is_allowed_remote_image_url(self, raw_url: str, deadline: float) -> bool:
+    def _validate_remote_image_url(self, raw_url: str, operation: ImageOperation) -> None:
+        operation.remaining()
+        if not self._is_allowed_remote_image_url(raw_url, operation.deadline, operation=operation):
+            operation.remaining()
+            raise ImageGenerationError("Model Studio returned unsupported image URL host")
+
+    def _is_allowed_remote_image_url(
+        self,
+        raw_url: str,
+        deadline: float,
+        *,
+        operation: ImageOperation | None = None,
+    ) -> bool:
         base_host = (urlparse(self._resolve_base_url()).hostname or "").strip().lower()
         allowlist = list(self._ALLOWED_IMAGE_HOST_ALLOWLIST)
         if base_host:
@@ -380,9 +394,17 @@ class ModelStudioImageAdapter:
         policy_result = evaluate_url_policy(raw_url, allowlist=allowlist, deadline=deadline)
         if policy_result.allowed:
             return True
+        if operation is not None and (operation.deadline - operation.clock()) <= 0:
+            return False
+        parsed = urlparse(raw_url)
+        host = parsed.hostname or ""
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        host_port = f"{host}:{parsed.port}" if parsed.port is not None else host
+        safe_url = f"{parsed.scheme}://{host_port}{parsed.path}"
         logger.warning(
             "Model Studio blocked remote image URL fetch url={} reason={}",
-            raw_url,
+            safe_url,
             policy_result.reason or "policy_denied",
         )
         return False

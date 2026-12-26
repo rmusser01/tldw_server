@@ -111,6 +111,7 @@ class StdioExternalTransport:
         self._connect_lock = asyncio.Lock()
         self._proc: asyncio.subprocess.Process | None = None
         self._stderr_task: asyncio.Task[None] | None = None
+        self._cleanup_tasks: set[asyncio.Task[None]] = set()
         self._stderr_bytes = 0
         self._next_request_id = 1
         self._initialized = False
@@ -152,7 +153,8 @@ class StdioExternalTransport:
                     details={"error_type": type(exc).__name__},
                 ) from exc
 
-            self._stderr_task = asyncio.create_task(self._drain_stderr())
+            proc = self._proc
+            self._stderr_task = asyncio.create_task(self._drain_stderr(proc))
             try:
                 await self._request(
                     "initialize",
@@ -167,6 +169,11 @@ class StdioExternalTransport:
             except (Exception, asyncio.CancelledError):
                 await asyncio.shield(self._close_process_unlocked())
                 raise
+            if self._proc is not proc:
+                raise self._error(
+                    "External stdio process closed during initialization",
+                    reason_code="connection_closed",
+                )
             self._initialized = True
 
     async def close(self) -> None:
@@ -429,15 +436,25 @@ class StdioExternalTransport:
         stderr_task = self._stderr_task
         self._stderr_task = None
         await self._terminate_process(proc, stderr_task)
+        while self._cleanup_tasks:
+            pending = tuple(self._cleanup_tasks)
+            await asyncio.gather(*pending, return_exceptions=True)
+            for task in pending:
+                self._cleanup_tasks.discard(task)
 
     def _schedule_process_cleanup(self, proc: asyncio.subprocess.Process) -> None:
         stderr_task = self._stderr_task if self._proc is proc else None
         if self._proc is proc:
             self._proc = None
             self._stderr_task = None
-        self._initialized = False
+            self._initialized = False
         task = asyncio.create_task(self._terminate_process(proc, stderr_task))
-        task.add_done_callback(self._discard_cleanup_result)
+        self._cleanup_tasks.add(task)
+        task.add_done_callback(self._finish_cleanup_task)
+
+    def _finish_cleanup_task(self, task: asyncio.Task[None]) -> None:
+        self._cleanup_tasks.discard(task)
+        self._discard_cleanup_result(task)
 
     async def _terminate_process(
         self,
@@ -485,18 +502,22 @@ class StdioExternalTransport:
         except Exception:  # noqa: BLE001 - background cleanup must not leak task warnings.
             return
 
-    async def _drain_stderr(self) -> None:
-        proc = self._proc
-        if proc is None or proc.stderr is None:
+    async def _drain_stderr(self, proc: asyncio.subprocess.Process | None = None) -> None:
+        target_proc = proc if proc is not None else self._proc
+        if target_proc is None or target_proc.stderr is None:
             return
         try:
             # Diagnostics have no framing. Count bytes without retaining their contents.
-            while size := len(await proc.stderr.read(64 * 1024)):
+            while size := len(await target_proc.stderr.read(64 * 1024)):
                 self._stderr_bytes += size
-        except Exception:  # noqa: BLE001 - a reader error may include diagnostic content.
-            logger.warning("External stdio stderr drain failed")
-            if self._proc is proc:
-                self._schedule_process_cleanup(proc)
+        except Exception as exc:  # noqa: BLE001 - a reader error may include diagnostic content.
+            logger.warning(
+                "External stdio stderr drain failed for server '{}' ({})",
+                self.server_id,
+                type(exc).__name__,
+            )
+            if self._proc is target_proc:
+                self._schedule_process_cleanup(target_proc)
 
     def _build_child_env(self) -> dict[str, str]:
         child_env: dict[str, str] = {}

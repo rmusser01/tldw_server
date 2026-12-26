@@ -3,6 +3,10 @@
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from tldw_Server_API.app.core.AuthNZ.repos.usage_day_ranges import SQLITE_UTC_DAY
+
+_SQLITE_UTC_DAY_L = SQLITE_UTC_DAY.replace("ts", "l.ts")
+
 
 def scoped_key_filter(is_pg: bool, org_ids: list[int], params: list[Any]) -> str:
     """Restrict usage to its registered owner with at least one active membership."""
@@ -21,32 +25,91 @@ def scoped_key_filter(is_pg: bool, org_ids: list[int], params: list[Any]) -> str
     )"""  # nosec B608 - only positional bind markers are interpolated
 
 
+def rotation_lineage_query(is_pg: bool, key_id: int, rotated_from: int) -> tuple[str, list[Any]]:
+    """Expand a rotated virtual key to its verified reciprocal predecessor lineage."""
+    if is_pg:
+        sql = """
+            WITH RECURSIVE lineage(id, user_id, rotated_from) AS (
+                SELECT id, user_id, rotated_from FROM api_keys
+                WHERE id = $1 AND is_virtual AND rotated_from = $2
+                UNION
+                SELECT predecessor.id, predecessor.user_id, predecessor.rotated_from
+                FROM lineage AS current_key
+                JOIN api_keys AS predecessor
+                  ON predecessor.id = current_key.rotated_from
+                 AND predecessor.rotated_to = current_key.id
+                 AND predecessor.user_id = current_key.user_id
+                 AND predecessor.status = 'rotated' AND predecessor.is_virtual
+            )
+            SELECT id, (SELECT id FROM lineage WHERE rotated_from IS NULL) AS root_id
+            FROM lineage
+        """
+    else:
+        sql = """
+            WITH RECURSIVE lineage(id, user_id, rotated_from) AS (
+                SELECT id, user_id, rotated_from FROM api_keys
+                WHERE id = ? AND is_virtual AND rotated_from = ?
+                UNION
+                SELECT predecessor.id, predecessor.user_id, predecessor.rotated_from
+                FROM lineage AS current_key
+                JOIN api_keys AS predecessor
+                  ON predecessor.id = current_key.rotated_from
+                 AND predecessor.rotated_to = current_key.id
+                 AND predecessor.user_id = current_key.user_id
+                 AND predecessor.status = 'rotated' AND predecessor.is_virtual
+            )
+            SELECT id, (SELECT id FROM lineage WHERE rotated_from IS NULL) AS root_id
+            FROM lineage
+        """
+    return sql, [key_id, rotated_from]
+
+
 def key_budget_query(is_pg: bool, key_ids: list[int], now: datetime) -> tuple[str, list[Any]]:
     """Match AuthnzUsageRepo's UTC calendar day and half-open rolling window.
 
     Only the selected keys enter this aggregate. Provider and model selections
     describe the display range and have no bearing on a key's spending limits.
     """
-    end = now.astimezone(timezone.utc)
+    if not key_ids:
+        raise ValueError("key_ids must be non-empty")
+    end = now.replace(tzinfo=timezone.utc) if now.tzinfo is None else now.astimezone(timezone.utc)
     start = end - timedelta(days=30)
+    day_start = end.replace(hour=0, minute=0, second=0, microsecond=0)
+    next_day = day_start + timedelta(days=1)
     if is_pg:
         in_month = "l.ts >= $1 AND l.ts < $2"
-        in_day = "DATE(l.ts) = $3"
-        keys = "= ANY($4)"
-        params = [start.replace(tzinfo=None), end.replace(tzinfo=None), end.date(), key_ids]
+        in_day = "l.ts >= $3 AND l.ts < $4"
+        keys = "= ANY($5)"
+        time_bound = "AND l.ts >= $1 AND l.ts < $4"
+        params: list[Any] = [
+            start.replace(tzinfo=None),
+            end.replace(tzinfo=None),
+            day_start.replace(tzinfo=None),
+            next_day.replace(tzinfo=None),
+            key_ids,
+        ]
     else:
+        lower = (start.date() - timedelta(days=1)).isoformat()
+        upper = (end.date() + timedelta(days=2)).isoformat()
         in_month = "julianday(l.ts) >= julianday(?) AND julianday(l.ts) < julianday(?)"
-        in_day = "DATE(datetime(l.ts)) = ?"
+        in_day = f"{_SQLITE_UTC_DAY_L} = ?"
         keys = "IN (" + ",".join("?" for _ in key_ids) + ")"
-        params = [start.isoformat(), end.isoformat(), end.date().isoformat(), *key_ids]
+        time_bound = "AND l.ts >= ? AND l.ts < ?"
+        params = [
+            start.isoformat(),
+            end.isoformat(),
+            end.date().isoformat(),
+            *key_ids,
+            lower,
+            upper,
+        ]
 
     query = f"""
         WITH usage_windows AS (
             SELECT l.key_id, l.total_tokens, l.total_cost_usd,
                    {in_month} AS in_month, {in_day} AS in_day
             FROM llm_usage_log l
-            JOIN api_keys k ON k.id = l.key_id AND k.user_id = l.user_id
-            WHERE l.key_id {keys}
+            WHERE l.key_id {keys} {time_bound}
         )
         SELECT key_id,
                SUM(total_tokens) FILTER (WHERE in_month) AS month_tokens,

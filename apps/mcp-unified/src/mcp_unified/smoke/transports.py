@@ -7,6 +7,7 @@ import inspect
 import json
 import os
 import shutil
+import zlib
 from collections.abc import Collection
 from contextlib import suppress
 from typing import Any
@@ -274,7 +275,7 @@ class LiveHttpTransport:
         return self._client
 
     def _request_headers(self) -> httpx.Headers:
-        headers = httpx.Headers({"accept": "application/json"})
+        headers = httpx.Headers({"accept": "application/json", "accept-encoding": "identity"})
         headers.update(self.headers)
         if self.profile_id:
             self._delete_headers(headers, _PROFILE_HTTP_HEADER_NAMES)
@@ -614,7 +615,7 @@ class LiveWebSocketTransport:
         )
         try:
             decoded = json.loads(message)
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, RecursionError) as exc:
             raise McpSmokeTransportError(
                 "transport_invalid_json_response",
                 "WebSocket transport received a non-JSON frame",
@@ -689,7 +690,10 @@ class LiveWebSocketTransport:
         for request_id, future in zip(request_ids, futures, strict=True):
             if self._pending.get(request_id) is future:
                 del self._pending[request_id]
+            if not future.done():
                 future.cancel()
+            elif not future.cancelled():
+                future.exception()
 
     def _fail_pending(self, error: McpSmokeTransportError) -> None:
         for future in list(self._pending.values()):
@@ -1150,7 +1154,7 @@ class StdioSubprocessTransport:
     def _decode_response_line(self, line: bytes, payload: JsonRpcPayload) -> object:
         try:
             return json.loads(line.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError) as exc:
+        except (UnicodeDecodeError, ValueError, RecursionError) as exc:
             raise self._stdio_error(
                 "transport_invalid_json_response",
                 "Stdio subprocess emitted a non-JSON response line",
@@ -1271,6 +1275,72 @@ def _gateway_response_to_plain_json(response: object) -> object | None:
     return response
 
 
+async def _read_bounded_response_body(
+    response: httpx.Response,
+    *,
+    max_bytes: int,
+    method: str | None,
+    transport_name: str,
+) -> bytearray:
+    """Read an HTTP body from raw wire chunks with bounded decompression."""
+    raw_encoding = (response.headers.get("content-encoding") or "").strip().lower()
+    encodings = [part.strip() for part in raw_encoding.split(",") if part.strip()] if raw_encoding else []
+    if not encodings or encodings == ["identity"]:
+        content_length = (response.headers.get("content-length") or "").strip()
+        if content_length.isdigit():
+            _ensure_response_size(int(content_length), max_bytes, method=method)
+        body = bytearray()
+        async for chunk in response.aiter_raw():
+            _ensure_response_size(len(body) + len(chunk), max_bytes, method=method)
+            body.extend(chunk)
+        return body
+
+    if len(encodings) != 1 or encodings[0] not in {"gzip", "deflate"}:
+        raise McpSmokeTransportError(
+            "transport_invalid_encoding",
+            f"{transport_name} transport received unsupported content-encoding '{raw_encoding}'",
+            method=method,
+            status_code=response.status_code,
+        )
+
+    wbits = 16 + zlib.MAX_WBITS if encodings[0] == "gzip" else zlib.MAX_WBITS
+    decompressor = zlib.decompressobj(wbits)
+    body = bytearray()
+    raw_bytes = 0
+    max_raw_bytes = max_bytes + 1024
+    try:
+        async for raw_chunk in response.aiter_raw():
+            if not raw_chunk:
+                continue
+            raw_bytes += len(raw_chunk)
+            _ensure_response_size(raw_bytes, max_raw_bytes, method=method)
+            remaining = max_bytes - len(body)
+            decoded = decompressor.decompress(raw_chunk, remaining + 1)
+            _ensure_response_size(len(body) + len(decoded), max_bytes, method=method)
+            body.extend(decoded)
+            if decompressor.unconsumed_tail:
+                _ensure_response_size(max_bytes + 1, max_bytes, method=method)
+        tail = decompressor.flush(max(1, max_bytes - len(body) + 1))
+        _ensure_response_size(len(body) + len(tail), max_bytes, method=method)
+        body.extend(tail)
+        if not decompressor.eof:
+            raise McpSmokeTransportError(
+                "transport_invalid_encoding",
+                f"{transport_name} transport received truncated {encodings[0]} response body",
+                method=method,
+                status_code=response.status_code,
+            )
+    except zlib.error as exc:
+        raise McpSmokeTransportError(
+            "transport_invalid_encoding",
+            f"{transport_name} transport received invalid {encodings[0]} response body",
+            method=method,
+            status_code=response.status_code,
+            cause=exc,
+        ) from exc
+    return body
+
+
 async def _decode_http_response(
     response: httpx.Response,
     *,
@@ -1281,15 +1351,18 @@ async def _decode_http_response(
     """Enforce the decoded byte limit before retaining each chunk or parsing JSON."""
     if response.status_code == 204:
         return None
-    body = bytearray()
-    async for chunk in response.aiter_bytes():
-        _ensure_response_size(len(body) + len(chunk), max_bytes, method=method)
-        body.extend(chunk)
+    body = await _read_bounded_response_body(
+        response,
+        max_bytes=max_bytes,
+        method=method,
+        transport_name=transport_name,
+    )
     if not body:
         return None
     try:
-        return json.loads(body)
-    except ValueError as exc:
+        decoded: object = json.loads(body)
+        return decoded
+    except (ValueError, RecursionError) as exc:
         raise McpSmokeTransportError(
             "transport_invalid_json_response",
             f"{transport_name} transport received a non-JSON response body",

@@ -192,6 +192,7 @@ CREATE TABLE IF NOT EXISTS workflow_artifacts (
     step_run_id TEXT,
     type TEXT,
     uri TEXT,
+    canonical_path TEXT,
     size_bytes BIGINT,
     mime_type TEXT,
     checksum_sha256 TEXT,
@@ -1046,6 +1047,7 @@ class WorkflowsDatabase:
             f"step_run_id TEXT,"
             f"type TEXT,"
             f"uri TEXT,"
+            f"canonical_path TEXT,"
             f"size_bytes BIGINT,"
             f"mime_type TEXT,"
             f"checksum_sha256 TEXT,"
@@ -1068,6 +1070,21 @@ class WorkflowsDatabase:
         )
         backend.execute(
             f"CREATE INDEX IF NOT EXISTS {ident('idx_events_run_seq')} ON {ident('workflow_events')} ({ident('run_id')}, {ident('event_seq')})",
+            connection=conn,
+        )
+
+        backend.execute(
+            f"ALTER TABLE {ident('workflow_artifacts')} ADD COLUMN IF NOT EXISTS canonical_path TEXT",
+            connection=conn,
+        )
+        backend.execute(
+            f"CREATE INDEX IF NOT EXISTS {ident('idx_workflow_artifacts_canonical_path')} "
+            f"ON {ident('workflow_artifacts')} ({ident('canonical_path')})",
+            connection=conn,
+        )
+        backend.execute(
+            f"CREATE INDEX IF NOT EXISTS {ident('idx_workflow_artifacts_uri')} "
+            f"ON {ident('workflow_artifacts')} ({ident('uri')})",
             connection=conn,
         )
 
@@ -1880,6 +1897,7 @@ class WorkflowsDatabase:
                 step_run_id TEXT,
                 type TEXT,
                 uri TEXT,
+                canonical_path TEXT,
                 size_bytes INTEGER,
                 mime_type TEXT,
                 checksum_sha256 TEXT,
@@ -1891,6 +1909,16 @@ class WorkflowsDatabase:
             );
             """
         )
+        try:
+            art_cols = {row[1] for row in cur.execute("PRAGMA table_info(workflow_artifacts)").fetchall()}
+            if "canonical_path" not in art_cols:
+                cur.execute("ALTER TABLE workflow_artifacts ADD COLUMN canonical_path TEXT")
+        except _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS:
+            pass
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_workflow_artifacts_canonical_path ON workflow_artifacts(canonical_path)"
+        )
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_workflow_artifacts_uri ON workflow_artifacts(uri)")
         self._sqlite_connection.commit()
 
         cur.execute(
@@ -3493,6 +3521,19 @@ class WorkflowsDatabase:
             rows = self._sqlite_connection.cursor().execute(sql, (run_id,)).fetchall()
         return [self._row_to_dict(r) for r in rows]
 
+    @staticmethod
+    def _canonical_artifact_file_path(uri: str) -> str | None:
+        if not uri or not uri.startswith("file://"):
+            return None
+        raw = uri[7:]
+        if not raw or "\x00" in raw:
+            return None
+        normalized = os.path.normpath(os.path.abspath(raw))
+        resolved = Path(normalized).resolve(strict=False)
+        if not resolved.name:
+            return None
+        return str(resolved)
+
     # ---------- Artifacts ----------
     def add_artifact(
         self,
@@ -3510,6 +3551,7 @@ class WorkflowsDatabase:
         owned_by: str | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> None:
+        canonical_path = self._canonical_artifact_file_path(uri)
         params = (
             artifact_id,
             tenant_id,
@@ -3517,6 +3559,7 @@ class WorkflowsDatabase:
             step_run_id,
             type,
             uri,
+            canonical_path,
             size_bytes,
             mime_type,
             checksum_sha256,
@@ -3527,9 +3570,9 @@ class WorkflowsDatabase:
         )
         query = """
             INSERT INTO workflow_artifacts(
-                artifact_id, tenant_id, run_id, step_run_id, type, uri, size_bytes, mime_type, checksum_sha256,
-                encryption, owned_by, metadata_json, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                artifact_id, tenant_id, run_id, step_run_id, type, uri, canonical_path, size_bytes, mime_type,
+                checksum_sha256, encryption, owned_by, metadata_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """
 
         if self._using_backend():
@@ -4013,21 +4056,43 @@ class WorkflowsDatabase:
             else:
                 raise
 
-    def _artifact_file_still_referenced(self, conn: Any, uri: str) -> bool:
+    def _artifact_file_still_referenced(
+        self,
+        conn: Any,
+        uri: str,
+        *,
+        resolved_path: Path | None = None,
+    ) -> bool:
         """Check remaining registrations in the transaction retiring the expired row."""
-        # Any step can reference this file. Narrow by literal filename, then compare
-        # paths so redundant separators and dot components cannot hide a live copy.
-        path = Path(uri.removeprefix("file://"))
-        name = path.name.replace("!", "!!").replace("%", "!%").replace("_", "!_")
-        query = "SELECT uri FROM workflow_artifacts WHERE uri = ? OR LOWER(uri) LIKE LOWER(?) ESCAPE '!'"
-        params = (uri, f"file://%{name}%")
+        target_canonical = (
+            str(resolved_path.resolve(strict=False))
+            if resolved_path is not None
+            else self._canonical_artifact_file_path(uri)
+        )
+        if not target_canonical:
+            return False
+        indexed_query = "SELECT 1 FROM workflow_artifacts WHERE canonical_path = ? OR uri = ? LIMIT 1"
+        indexed_params = (target_canonical, uri)
         if self._using_backend():
-            rows = self._rows_from_result(self._execute_backend(query, params, connection=conn))
+            indexed_rows = self._rows_from_result(
+                self._execute_backend(indexed_query, indexed_params, connection=conn)
+            )
         else:
-            rows = self._sqlite_retry_execute(query, params).fetchall()
+            indexed_rows = self._sqlite_retry_execute(indexed_query, indexed_params).fetchall()
+        if indexed_rows:
+            return True
+
+        # Fall back only for pre-migration rows missing canonical_path so .., relative,
+        # and symlinked-root aliases cannot hide a live shared file.
+        legacy_query = "SELECT uri FROM workflow_artifacts WHERE canonical_path IS NULL AND uri LIKE 'file://%'"
+        if self._using_backend():
+            legacy_rows = self._rows_from_result(self._execute_backend(legacy_query, (), connection=conn))
+        else:
+            legacy_rows = self._sqlite_retry_execute(legacy_query, ()).fetchall()
         return any(
-            other == uri or (other.startswith("file://") and Path(other[7:]) == path)
-            for row in rows if (other := row["uri"])
+            (other := row["uri"]) == uri or self._canonical_artifact_file_path(other) == target_canonical
+            for row in legacy_rows
+            if row["uri"]
         )
 
     def clean_expired_artifact(
@@ -4038,6 +4103,8 @@ class WorkflowsDatabase:
         unlink: Callable[[], bool | None] | None,
         *,
         observed: dict[str, Any] | None = None,
+        resolved_path: Path | None = None,
+        on_retained: Callable[[], None] | None = None,
     ) -> tuple[bool, bool]:
         """Hold the matching row until local removal succeeds or confirms absence."""
         sql = "DELETE FROM workflow_artifacts WHERE artifact_id = ? AND created_at < ? AND COALESCE(uri, '') = ?"
@@ -4073,7 +4140,9 @@ class WorkflowsDatabase:
                 removed = self._sqlite_retry_execute(sql, params).rowcount
             if not removed or unlink is None:
                 return bool(removed), False
-            if self._artifact_file_still_referenced(conn, uri):
+            if self._artifact_file_still_referenced(conn, uri, resolved_path=resolved_path):
+                if on_retained is not None:
+                    on_retained()
                 return True, False
             try:
                 deleted = unlink()

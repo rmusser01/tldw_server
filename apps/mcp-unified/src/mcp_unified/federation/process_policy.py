@@ -141,14 +141,14 @@ def validate_stdio_process_policy(
 ) -> StdioProcessDecision:
     """Validate one stdio launch request against deployment process policy."""
 
-    if not command:
+    if not command or not command[0].strip():
         raise StdioProcessPolicyViolation(
             "External stdio process policy requires a command",
             reason_code="missing_command",
             details={"server_id": server_id, "field": "command"},
         )
 
-    executable = command[0]
+    executable = command[0].strip()
     executable_name = _executable_basename(executable)
     allowed_executable = _executable_allowed(
         executable,

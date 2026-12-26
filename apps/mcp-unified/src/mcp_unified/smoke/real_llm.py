@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import zlib
 
 import httpx
 
@@ -48,19 +49,15 @@ async def call_openai_compatible(
         async with client.stream(
             "POST",
             f"{endpoint_root}/chat/completions",
-            headers={"Authorization": f"Bearer {api_key}"},
+            headers={"Authorization": f"Bearer {api_key}", "Accept-Encoding": "identity"},
             json=payload,
             timeout=timeout,
         ) as response:
             response.raise_for_status()
-            body = bytearray()
-            async for chunk in response.aiter_bytes():
-                if len(body) + len(chunk) > _MAX_RESPONSE_BYTES:
-                    raise ValueError("real LLM response exceeded size bound")
-                body.extend(chunk)
+            body = await _read_bounded_llm_body(response, max_bytes=_MAX_RESPONSE_BYTES)
             try:
                 data = json.loads(body)
-            except ValueError:
+            except (ValueError, RecursionError):
                 raise InvalidCompletionError("Expected a JSON completion") from None
     finally:
         if should_close:
@@ -92,6 +89,54 @@ def _extract_choice_metadata(data: object) -> tuple[int, str | None, int]:
     if reason not in ("stop", "length", "content_filter", "tool_calls", "function_call"):
         reason = None
     return len(text), reason, len(choices)
+
+
+async def _read_bounded_llm_body(response: httpx.Response, *, max_bytes: int) -> bytearray:
+    """Read response body incrementally from raw wire chunks with bounded decompression."""
+    raw_encoding = (response.headers.get("content-encoding") or "").strip().lower()
+    encodings = [part.strip() for part in raw_encoding.split(",") if part.strip()] if raw_encoding else []
+    if not encodings or encodings == ["identity"]:
+        content_length = (response.headers.get("content-length") or "").strip()
+        if content_length.isdigit() and int(content_length) > max_bytes:
+            raise ValueError("real LLM response exceeded size bound")
+        body = bytearray()
+        async for chunk in response.aiter_raw():
+            if len(body) + len(chunk) > max_bytes:
+                raise ValueError("real LLM response exceeded size bound")
+            body.extend(chunk)
+        return body
+
+    if len(encodings) != 1 or encodings[0] not in {"gzip", "deflate"}:
+        raise ValueError(f"unsupported real LLM response content-encoding '{raw_encoding}'")
+
+    wbits = 16 + zlib.MAX_WBITS if encodings[0] == "gzip" else zlib.MAX_WBITS
+    decompressor = zlib.decompressobj(wbits)
+    body = bytearray()
+    raw_bytes = 0
+    max_raw_bytes = max_bytes + 1024
+    try:
+        async for raw_chunk in response.aiter_raw():
+            if not raw_chunk:
+                continue
+            raw_bytes += len(raw_chunk)
+            if raw_bytes > max_raw_bytes:
+                raise ValueError("real LLM response exceeded size bound")
+            remaining = max_bytes - len(body)
+            decoded = decompressor.decompress(raw_chunk, remaining + 1)
+            if len(body) + len(decoded) > max_bytes:
+                raise ValueError("real LLM response exceeded size bound")
+            body.extend(decoded)
+            if decompressor.unconsumed_tail:
+                raise ValueError("real LLM response exceeded size bound")
+        tail = decompressor.flush(max(1, max_bytes - len(body) + 1))
+        if len(body) + len(tail) > max_bytes:
+            raise ValueError("real LLM response exceeded size bound")
+        body.extend(tail)
+        if not decompressor.eof:
+            raise ValueError(f"truncated {encodings[0]} real LLM response body")
+    except zlib.error as exc:
+        raise ValueError(f"invalid {encodings[0]} real LLM response body") from exc
+    return body
 
 
 __all__ = ["InvalidCompletionError", "call_openai_compatible"]
