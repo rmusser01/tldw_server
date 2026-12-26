@@ -44,7 +44,7 @@ existing Media claims publication tables. Check the configured target first:
 `DATABASE_URL` takes precedence over the individual database settings for this
 command. Do not depend on per-user API warm-up to upgrade the schema. Confirm
 `SELECT version FROM db_schema_version WHERE schema_name = 'rag_char_chat_schema';`
-returns 98 in the ChaChaNotes schema before proceeding.
+returns 110 in the ChaChaNotes schema before proceeding.
 
 If the API connects as a separate role, the owner must grant that existing role
 access to the new message insertion-order ledger and its owned sequence. Use the

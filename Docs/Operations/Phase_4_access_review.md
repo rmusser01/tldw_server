@@ -30,10 +30,22 @@ The RLS guard went from 293 to 278 baseline names. They include the 252 follow-u
 ## Rollout and verification
 
 1. Back up both database families. Drain old workers and pause traffic before migration. Old code does not set the new credential scope.
-2. Run these steps with the configured PostgreSQL schema owner. Each one covers different tables:
-   - `python -m tldw_Server_API.app.core.AuthNZ.initialize` upgrades accounts and provider credentials.
-   - `python -m Helper_Scripts.DB-Related.pg_apply_rls_policies --apply` upgrades chats, notes and Prompt Studio. `DATABASE_URL` takes precedence over the individual database settings for this command. See the [migration guide](../Deployment/Postgres_Migration_Guide.md#chachanotes-schema-98-with-a-separate-runtime-role) for the grants the serving role needs.
-   - Start the updated server once, wait until it is ready, then stop it. This upgrades shared media and Collections.
+2. Run these four commands from the repository root with the deployment's real environment, using the PostgreSQL schema owner. The owner must be `NOSUPERUSER NOBYPASSRLS`, or the third command ends with an error. Run all four, and continue only when each one exits without an error.
+
+   ```bash
+   # Accounts and provider credentials (accounts database)
+   python -m tldw_Server_API.app.core.AuthNZ.initialize --non-interactive
+   # Chats, notes and Prompt Studio (content database, see below)
+   python -m Helper_Scripts.DB-Related.pg_apply_rls_policies --apply
+   # Shared media (content database)
+   python -m tldw_Server_API.app.core.DB_Management.content_migrate
+   # Collections (content database)
+   python -c "from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase; CollectionsDatabase.for_user(1).close()"
+   ```
+
+   - If accounts and content use separate databases, set `DATABASE_URL` to the content database for the second command only. That command does not read `TLDW_CONTENT_PG_*` or `config.txt`. With the accounts address it would change the accounts database and still report success.
+   - Grant the serving role its usual access to tables these commands create, for example `byok_validation_runs`, unless default privileges already do. The [migration guide](../Deployment/Postgres_Migration_Guide.md#chachanotes-schema-98-with-a-separate-runtime-role) lists the grants for chats.
+   - If you come from an older release, also follow the "Before upgrading" notes in the [changelog](../../CHANGELOG.md), for example the one for the Workflows database.
 
    Verify enabled and forced policies on the five provider and twelve content tables before resuming traffic. Review existing policy expressions and stop on unexpected policy definitions.
 3. Start the updated API and workers with a restricted serving role without superuser or RLS bypass privileges. Verify private and shared media with two accounts, OAuth refresh, organization removal and a sandbox retry on staging. Do not put administrative connection strings in the application environment.
