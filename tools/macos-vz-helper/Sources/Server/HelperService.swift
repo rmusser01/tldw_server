@@ -61,6 +61,7 @@ final class HelperService {
     private let registry: VMRegistry
     private let vmManager: VZLinuxVMManager
     private let metadataDateFormatter = ISO8601DateFormatter()
+    private let formatterLock = NSLock()
 
     init(
         hostFacts: HostFacts = .current,
@@ -268,7 +269,9 @@ final class HelperService {
             runManifestPath: metadata.runManifestPath,
             planningSource: metadata.planningSource,
             workspacePath: metadata.workspacePath.isEmpty ? workspacePath : metadata.workspacePath,
-            createdAt: metadata.createdAt.isEmpty ? metadataDateFormatter.string(from: Date()) : metadata.createdAt,
+            createdAt: metadata.createdAt.isEmpty
+                ? formatterLock.withLock { metadataDateFormatter.string(from: Date()) }
+                : metadata.createdAt,
             networkPolicy: networkPolicy
         )
     }
@@ -416,8 +419,9 @@ final class HelperService {
     }
 
     private func wallTimeSeconds(since createdAt: String) -> Int? {
-        guard !createdAt.isEmpty,
-              let createdAtDate = metadataDateFormatter.date(from: createdAt) else {
+        guard !createdAt.isEmpty else { return nil }
+        let timestamp = formatterLock.withLock { metadataDateFormatter.date(from: createdAt) }
+        guard let createdAtDate = timestamp else {
             return nil
         }
         return max(0, Int(Date().timeIntervalSince(createdAtDate)))

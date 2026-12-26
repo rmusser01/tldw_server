@@ -25,6 +25,8 @@ final class VZLinuxVMManager {
     private let registry: VMRegistry
     private let bootDriver: VZBootDriving
     private let guestBridge: GuestBridging
+    private let operationLock = NSLock()
+    private var busyVMs = Set<String>()
 
     init(
         registry: VMRegistry = VMRegistry(),
@@ -37,6 +39,18 @@ final class VZLinuxVMManager {
         self.guestBridge = guestBridge ?? VSockBridge(transport: sessionManager)
     }
 
+    // Reject overlaps instead of letting waiters for one VM occupy every
+    // socket worker or execute after their callers have timed out.
+    private func beginOperation(_ vmID: String) throws {
+        guard operationLock.withLock({ busyVMs.insert(vmID).inserted }) else {
+            throw VSockSessionError.requestAlreadyInFlight(vmID)
+        }
+    }
+
+    private func endOperation(_ vmID: String) {
+        operationLock.withLock { _ = busyVMs.remove(vmID) }
+    }
+
     @discardableResult
     func createVM(
         vmID: String,
@@ -45,6 +59,13 @@ final class VZLinuxVMManager {
         readinessTimeoutSeconds: TimeInterval,
         metadata: VMOwnershipMetadata = .unknown
     ) throws -> VMRecord {
+        if registry.status(vmID: vmID)?.state == "stopping" {
+            _ = try registry.reserve(
+                vmID: vmID, templatePath: templatePath, workspacePath: workspacePath, metadata: metadata
+            )
+        }
+        try beginOperation(vmID)
+        defer { endOperation(vmID) }
         if let existing = try registry.reserve(
             vmID: vmID, templatePath: templatePath, workspacePath: workspacePath, metadata: metadata
         ) {
@@ -81,6 +102,11 @@ final class VZLinuxVMManager {
     }
 
     func terminateVM(vmID: String) throws -> Bool {
+        if registry.status(vmID: vmID)?.state == "stopping" {
+            _ = try registry.beginStop(vmID: vmID)
+        }
+        try beginOperation(vmID)
+        defer { endOperation(vmID) }
         guard try registry.beginStop(vmID: vmID) else { return false }
         try stopOwnedVM(vmID: vmID)
         return true
@@ -104,6 +130,8 @@ final class VZLinuxVMManager {
         timeoutSeconds: TimeInterval,
         maxOutputBytes: Int? = nil
     ) throws -> GuestExecResult {
+        try beginOperation(vmID)
+        defer { endOperation(vmID) }
         guard let record = registry.status(vmID: vmID), record.healthy else {
             throw GuestBridgeError.guestExecNotImplemented
         }

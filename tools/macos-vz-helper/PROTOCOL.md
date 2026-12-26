@@ -9,6 +9,20 @@ service and the native `vz_linux` macOS helper daemon.
 - request/response JSON messages
 - one operation per request
 
+The helper accepts up to 16 connections at once. Additional connections wait
+in the socket backlog. Each accepted connection has two seconds to deliver the
+request frame. Once the response is ready the helper has a separate two seconds
+to write it. Partial transfers do not renew either deadline. An expired deadline
+closes only that connection. Guest execution and readiness use their own
+timeouts.
+
+For a given VM ID, the first admitted `create_vm`, `exec_guest`, or
+`terminate_vm` runs through completion or cleanup. Another overlapping
+operation from that set receives `guest_request_in_flight` and does not run.
+The caller can retry after the active operation finishes. Ping, VM listings,
+status snapshots and other VM IDs can proceed concurrently. Snapshots can
+show a VM as `booting` before readiness completes.
+
 ## Required Response Metadata
 
 Every successful response should include:
