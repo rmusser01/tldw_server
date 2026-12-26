@@ -383,7 +383,27 @@ _COMPANION_GOALS = """
            status, created_at, updated_at
     FROM companion_goals WHERE user_id = ?
 """
-_EVIDENCE_IDS = " AND id IN (SELECT value FROM json_each(?))"
+_COMPANION_ACTIVITY_BY_IDS = """
+    SELECT t.id, t.event_type, t.source_type, t.source_id, t.surface, t.tags,
+           t.provenance_json, t.metadata_json, t.created_at
+    FROM json_each(?) AS ids
+    CROSS JOIN companion_activity_events AS t ON t.id = ids.value
+    WHERE t.user_id = ?
+"""
+_COMPANION_CARDS_BY_IDS = """
+    SELECT t.id, t.card_type, t.title, t.summary, t.evidence_json, t.score, t.status, t.updated_at
+    FROM json_each(?) AS ids
+    CROSS JOIN companion_knowledge_cards AS t ON t.id = ids.value
+    WHERE t.user_id = ?
+"""
+_COMPANION_GOALS_BY_IDS = """
+    SELECT t.id, t.title, t.description, t.goal_type, t.config_json, t.progress_json,
+           t.origin_kind, t.progress_mode, t.derivation_key, t.evidence_json,
+           t.status, t.created_at, t.updated_at
+    FROM json_each(?) AS ids
+    CROSS JOIN companion_goals AS t ON t.id = ids.value
+    WHERE t.user_id = ?
+"""
 _EVIDENCE_BATCH_SIZE = 500
 
 
@@ -1258,23 +1278,27 @@ class PersonalizationDB:
         with self._lock, closing(self._connect()) as conn:
             for start in range(0, len(ordered), _EVIDENCE_BATCH_SIZE):
                 batch = ordered[start : start + _EVIDENCE_BATCH_SIZE]
-                for row in conn.execute(sql, (str(user_id), json.dumps(batch))):
+                for row in conn.execute(sql, (json.dumps(batch), str(user_id))):
                     found[row["id"]] = decode(row)
         return [found[key] for key in ordered if key in found]
 
     def get_companion_activity_events_by_ids(self, user_id: str, event_ids: list[str]) -> list[dict[str, Any]]:
         """Resolve activity references visible to the owner."""
         return self._companion_evidence_by_ids(
-            user_id, event_ids, _COMPANION_ACTIVITY + _EVIDENCE_IDS, _companion_activity
+            user_id, event_ids, _COMPANION_ACTIVITY_BY_IDS, _companion_activity
         )
 
     def get_companion_knowledge_cards_by_ids(self, user_id: str, card_ids: list[str]) -> list[dict[str, Any]]:
         """Resolve knowledge references visible to the owner."""
-        return self._companion_evidence_by_ids(user_id, card_ids, _COMPANION_CARDS + _EVIDENCE_IDS, _companion_card)
+        return self._companion_evidence_by_ids(
+            user_id, card_ids, _COMPANION_CARDS_BY_IDS, _companion_card
+        )
 
     def get_companion_goals_by_ids(self, user_id: str, goal_ids: list[str]) -> list[dict[str, Any]]:
         """Resolve goal references visible to the owner."""
-        return self._companion_evidence_by_ids(user_id, goal_ids, _COMPANION_GOALS + _EVIDENCE_IDS, _companion_goal)
+        return self._companion_evidence_by_ids(
+            user_id, goal_ids, _COMPANION_GOALS_BY_IDS, _companion_goal
+        )
 
     def list_explicit_companion_activity(self, user_id: str, *, limit: int) -> list[dict[str, Any]]:
         """Only confirmed captures qualify. Reflections may inherit explicit provenance."""

@@ -256,7 +256,7 @@ async def list_media_keywords(
 
 def _email_media_filters(params: SearchRequest) -> dict[str, Any]:
     """Translate supported media constraints before counting and paging email rows."""
-    if params.fields != ["title", "content"]:
+    if set(params.fields) != {"title", "content"}:
         raise ValueError("Custom fields are unsupported in email operator mode.")
     if params.boost_fields:
         raise ValueError("boost_fields are unsupported in email operator mode.")
@@ -311,7 +311,14 @@ def _should_delegate_media_search_to_email(
         )
         delegation_mode = "opt_in"
 
-    return bool(delegation_mode == "auto_email" and email_operator_enabled and email_only_media_scope)
+    if not (delegation_mode == "auto_email" and email_operator_enabled and email_only_media_scope):
+        return False
+    # Implicit auto_email falls back to legacy media search when legacy-only filters are supplied.
+    try:
+        _email_media_filters(search_params)
+    except ValueError:
+        return False
+    return True
 
 
 # Serve both the no-slash and trailing-slash forms directly. FastAPI's default

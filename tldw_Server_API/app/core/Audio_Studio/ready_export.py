@@ -142,7 +142,7 @@ def build_ready_export_review(
                     "audio": section.model_dump(mode="json"),
                     "body_text": row.section.body_text,
                     "speaker_id": row.section.speaker_id,
-                    "settings": _object(row.section.settings_json),
+                    "settings": _settings(row.section.settings_json),
                 }
             )
     review_id = _digest(
@@ -150,7 +150,7 @@ def build_ready_export_review(
             "project_id": project.project_id,
             "workflow": project.workflow,
             "title": project.title,
-            "settings": _object(project.settings_json),
+            "settings": _settings(project.settings_json),
             "omitted_section_ids": sorted(omitted),
             "sections": included_inputs,
         }

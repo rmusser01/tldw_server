@@ -72,7 +72,10 @@ def _profile_from_dict(prof_dict: dict, db: PersonalizationDB, user_id: str) -> 
         logger.warning("Profile updated_at missing or unparseable")
         updated_at = datetime.now(timezone.utc)
     quiet_hours = {
-        key: value for key in ("start", "end") if isinstance(value := prof_dict.get(f"quiet_hours_{key}"), str)
+        key: cleaned
+        for key in ("start", "end")
+        if isinstance(value := prof_dict.get(f"quiet_hours_{key}"), str)
+        and (cleaned := value.strip())
     }
     return PersonalizationProfile(
         enabled=bool(prof_dict.get("enabled")),
@@ -162,10 +165,14 @@ def personalization_preferences(
     if not _feature_flags.is_personalization_enabled():
         raise HTTPException(status_code=404, detail="Personalization disabled")
     fields = update.model_dump(exclude_none=True)
-    # Map quiet_hours dict to individual columns
-    if "quiet_hours" in fields:
-        qh = fields.pop("quiet_hours")
-        if isinstance(qh, dict):
+    # Map quiet_hours dict (or explicit null / empty dict clear) to individual columns
+    if "quiet_hours" in update.model_fields_set:
+        fields.pop("quiet_hours", None)
+        qh = update.quiet_hours
+        if qh is None or not qh:
+            fields["quiet_hours_start"] = None
+            fields["quiet_hours_end"] = None
+        elif isinstance(qh, dict):
             if "start" in qh:
                 fields["quiet_hours_start"] = qh["start"]
             if "end" in qh:

@@ -216,10 +216,25 @@ def _media_search_predicates(
         else:
             clauses.extend(("COALESCE(m.deleted, 0) = 0", "COALESCE(m.is_trash, 0) = 0"))
     if date_range:
+        if not isinstance(date_range, dict):
+            raise ValueError("date_range must be a mapping")
+        unknown_keys = set(date_range.keys()) - {"start_date", "end_date"}
+        if unknown_keys:
+            raise ValueError(f"Unsupported date_range keys: {sorted(unknown_keys)}")
         for key, predicate in (("start_date", "m.ingestion_date >= ?"), ("end_date", "m.ingestion_date <= ?")):
-            if key in date_range:
-                clauses.append(predicate)
-                params.append(date_range[key].isoformat())
+            if key not in date_range:
+                continue
+            raw_bound = date_range[key]
+            if raw_bound is None:
+                continue
+            if isinstance(raw_bound, datetime):
+                bound_str = raw_bound.isoformat()
+            elif isinstance(raw_bound, str) and raw_bound.strip():
+                bound_str = raw_bound.strip()
+            else:
+                raise ValueError(f"date_range.{key} must be a datetime or ISO-8601 string")
+            clauses.append(predicate)
+            params.append(bound_str)
     if required or excluded:
         filters, values = KeywordsRepository(db).filter_clauses(required, excluded)
         clauses.extend(filters)
@@ -231,16 +246,21 @@ def _media_search_order(sort_by: str | None, cursor: str | None, backend: Backen
     """Keep native email ordering unless the media caller selects a supported sort."""
     if cursor is not None:
         return " ORDER BY em.internal_date DESC NULLS LAST, em.id DESC "
+    if sort_by in (None, "", "relevance"):
+        return " ORDER BY em.internal_date DESC, em.id DESC "
     if sort_by in ("title_asc", "title_desc"):
         title = "LOWER(m.title)" if backend == BackendType.POSTGRESQL else "m.title COLLATE NOCASE"
         direction = "ASC" if sort_by == "title_asc" else "DESC"
         return f" ORDER BY {title} {direction}, m.id {direction}, em.id {direction} "
-    return {
+    supported = {
         "date_desc": " ORDER BY m.ingestion_date DESC, m.last_modified DESC, m.id DESC, em.id DESC ",
         "date_asc": " ORDER BY m.ingestion_date ASC, m.last_modified ASC, m.id ASC, em.id ASC ",
         "last_modified_asc": " ORDER BY m.last_modified ASC, m.id ASC, em.id ASC ",
         "last_modified_desc": " ORDER BY m.last_modified DESC, m.id DESC, em.id DESC ",
-    }.get(sort_by or "", " ORDER BY em.internal_date DESC, em.id DESC ")
+    }
+    if sort_by not in supported:
+        raise ValueError(f"Unsupported sort_by value: {sort_by}")
+    return supported[sort_by]
 
 
 def _email_term_predicates(
