@@ -1409,8 +1409,12 @@ def _install_omnivoice() -> None:
     source_checkout = installer.resolve_source_checkout(repo_root=repo_root)
     layout = installer.build_runtime_layout(runtime_base, repo_root=repo_root)
     installer.create_runtime_layout(layout)
-    installer.clone_repository(installer.DEFAULT_REPO_URL, source_checkout)
-    installer.create_virtualenv(layout.venv_dir)
+    try:
+        installer.clone_repository(installer.DEFAULT_REPO_URL, source_checkout)
+        installer.validate_source_checkout(source_checkout)
+        installer.create_virtualenv(layout.venv_dir)
+    except SystemExit as exc:
+        raise RuntimeError(str(exc)) from exc
     installer.install_sidecar_runtime(
         interpreter_path=layout.interpreter_path,
         repo_root=repo_root,

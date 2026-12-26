@@ -139,7 +139,7 @@ def _resolve_path_from_repo_root(path: Path, repo_root: Path) -> Path:
     return (repo_root / expanded).resolve()
 
 
-def _probe_interpreter(venv_dir: Path, *, check_packages: bool) -> str | None:
+def _probe_interpreter(venv_dir: Path, *, check_packages: bool, check_pip: bool = False) -> str | None:
     """Verify the dedicated Python in isolation without loading or fetching weights."""
     interpreter = resolve_sidecar_python_path(venv_dir)
     if not (venv_dir / "pyvenv.cfg").is_file() or not interpreter.is_file():
@@ -148,6 +148,12 @@ def _probe_interpreter(venv_dir: Path, *, check_packages: bool) -> str | None:
 import os, sys
 if not os.path.samefile(sys.prefix, sys.argv[1]) or sys.prefix == sys.base_prefix:
     sys.exit("not the selected virtual environment")
+"""
+    if check_pip:
+        probe += """
+import importlib.util
+if importlib.util.find_spec("pip") is None:
+    sys.exit("missing pip")
 """
     if check_packages:
         probe += """
@@ -162,13 +168,24 @@ if not callable(getattr(OmniVoice, "from_pretrained", None)):
             [str(interpreter), "-I", "-c", probe + 'print("ready")', str(venv_dir)],
             check=True,
             stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             timeout=120,
         )
         if result.stdout.splitlines()[-1:] == [b"ready"]:
             return None
     except (OSError, subprocess.SubprocessError) as exc:
-        logger.warning("OmniVoice interpreter check failed at {} ({})", interpreter, type(exc).__name__)
-    check = "interpreter or OmniVoice dependency imports" if check_packages else "interpreter"
+        detail = ""
+        stderr_bytes = getattr(exc, "stderr", None)
+        if isinstance(stderr_bytes, (bytes, bytearray)) and stderr_bytes:
+            lines = [line.strip() for line in stderr_bytes.decode("utf-8", errors="replace").splitlines() if line.strip()]
+            if lines:
+                detail = f": {lines[-1][:200]}"
+        logger.warning("OmniVoice interpreter check failed at {} ({}){}", interpreter, type(exc).__name__, detail)
+    check = (
+        "interpreter or OmniVoice dependency imports"
+        if check_packages
+        else ("interpreter or pip" if check_pip else "interpreter")
+    )
     return f"failed {check} at {interpreter}"
 
 
@@ -471,28 +488,42 @@ def _validate_source_checkout(source: Path) -> None:
         raise SystemExit(f"Incomplete OmniVoice checkout at {source}. Repair it or pass --source-dir.")
 
 
-@contextmanager
-def _preserve_virtualenv(venv_dir: Path, *, recreate: bool) -> Iterator[None]:
-    """Move only a recognized venv aside and restore it if provisioning fails."""
-    if recreate and any(
+validate_source_checkout = _validate_source_checkout
+
+
+def _ensure_unlinked_runtime_paths(venv_dir: Path) -> None:
+    if any(
         path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
         for path in (venv_dir.parent, venv_dir)
     ):
         raise SystemExit(f"Refusing to recreate a linked runtime or virtual environment at {venv_dir}")
+
+
+@contextmanager
+def _preserve_virtualenv(venv_dir: Path, *, recreate: bool) -> Iterator[None]:
+    """Move only a recognized venv aside and restore it if provisioning fails."""
+    if recreate:
+        _ensure_unlinked_runtime_paths(venv_dir)
     if not recreate or not os.path.lexists(venv_dir):
         yield
         return
     marker = venv_dir / "pyvenv.cfg"
-    if (
-        venv_dir.name != ".venv"
-        or marker.is_symlink()
-        or not marker.is_file()
-        or not re.search(r"(?m)^home\s*=\s*\S", marker.read_text(encoding="utf-8"))
-    ):
+    try:
+        marker_text = marker.read_text(encoding="utf-8") if marker.is_file() and not marker.is_symlink() else ""
+    except (OSError, UnicodeDecodeError):
+        marker_text = ""
+    if venv_dir.name != ".venv" or not re.search(r"(?m)^home\s*=\s*\S", marker_text):
         raise SystemExit(f"Refusing to replace an unrecognized virtual environment at {venv_dir}")
 
     backup = Path(tempfile.mkdtemp(prefix=".omnivoice-backup-", dir=venv_dir.parent))
-    previous = venv_dir.rename(backup / ".venv")
+    try:
+        previous = venv_dir.rename(backup / ".venv")
+    except OSError:
+        try:
+            backup.rmdir()
+        except OSError:
+            pass
+        raise
     logger.info("Preserved previous OmniVoice environment at {}", previous)
     completed = False
     try:
@@ -500,17 +531,28 @@ def _preserve_virtualenv(venv_dir: Path, *, recreate: bool) -> Iterator[None]:
         completed = True
     finally:
         if not completed:
-            if os.path.lexists(venv_dir):
-                venv_dir.rename(backup / "incomplete")
-            previous.rename(venv_dir)
+            try:
+                if os.path.lexists(venv_dir):
+                    venv_dir.rename(backup / "incomplete")
+                previous.rename(venv_dir)
+                if not any(backup.iterdir()):
+                    backup.rmdir()
+            except OSError as restore_exc:
+                logger.error(
+                    "Failed to restore previous OmniVoice environment from {} ({}); manual recovery required",
+                    previous,
+                    restore_exc,
+                )
 
 
 def create_virtualenv(venv_dir: Path) -> None:
     """Create a dedicated virtual environment for the sidecar."""
 
     if os.path.lexists(venv_dir):
-        error = _probe_interpreter(venv_dir, check_packages=False)
+        error = _probe_interpreter(venv_dir, check_packages=False, check_pip=True)
         if error:
+            if not (venv_dir / "pyvenv.cfg").is_file():
+                raise SystemExit(f"{error}. Repair or remove the directory manually before retrying.")
             raise SystemExit(f"{error}. Repair the environment or use --recreate-venv.")
         logger.info("Using existing OmniVoice sidecar virtualenv at {}", venv_dir)
         return
@@ -594,16 +636,26 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         source_dir=Path(args.source_dir) if args.source_dir else None,
     )
     layout = build_runtime_layout(runtime_base, repo_root=repo_root)
+    if args.recreate_venv:
+        _ensure_unlinked_runtime_paths(layout.venv_dir)
+        if args.skip_install:
+            raise SystemExit(
+                "--recreate-venv requires an installable source checkout and cannot be combined with --skip-install."
+            )
     if not args.skip_clone and not source_checkout.exists():
         _ensure_prerequisites()
         clone_repository(args.repo_url, source_checkout)
     if not args.skip_clone or source_checkout.exists():
         _validate_source_checkout(source_checkout)
 
+    install = not args.skip_install and source_checkout.is_dir()
+    if args.recreate_venv and not install:
+        raise SystemExit(
+            "--recreate-venv requires an installable source checkout and cannot be combined with --skip-install."
+        )
     with _preserve_virtualenv(layout.venv_dir, recreate=args.recreate_venv):
         create_runtime_layout(layout)
-        install = not args.skip_install and source_checkout.is_dir()
-        if install or args.recreate_venv:
+        if install:
             create_virtualenv(layout.venv_dir)
         if install:
             install_sidecar_runtime(
