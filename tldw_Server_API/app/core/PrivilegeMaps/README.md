@@ -34,6 +34,18 @@ use which RBAC scopes, roles, and rate-limit resources.
   back to the earliest later record. Missing history contributes zero counts.
 - `startup.py` wires collection into app startup when enabled.
 
+## Report size and freshness
+
+- Scoped requests select members before loading accounts, assigned roles and
+  grants. Summary reads recheck the effective grants and membership so that
+  expiry and direct edits take effect even within the cache TTL. Cache hits
+  skip deriving feature flags, scopes and buckets for those accounts.
+- Detail totals count every matching user and route method. Only the requested
+  window is expanded in user, scope, route and method order. The result window
+  and stored snapshot details remain capped at 50,000 rows.
+
+The scoped reads and pagination tests live in `tests/Privileges/test_privilege_scoped_pages.py`.
+
 ## How It Connects
 
 - AuthNZ owns privilege catalog definitions and role/permission data.

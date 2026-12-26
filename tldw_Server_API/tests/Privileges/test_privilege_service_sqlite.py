@@ -609,7 +609,7 @@ async def test_privilege_org_trends_are_scoped_to_org_id(monkeypatch):
         trend_store=trend_store,
     )
 
-    async def fetch_users():
+    async def fetch_users(**kwargs):
         return [
             {
                 "id": "user-1",
@@ -622,7 +622,7 @@ async def test_privilege_org_trends_are_scoped_to_org_id(monkeypatch):
             }
         ]
 
-    async def fetch_org_memberships():
+    async def fetch_org_memberships(*, org_id):
         return [{"org_id": "acme", "user_id": "user-1", "membership_role": "member"}]
 
     monkeypatch.setattr(service, "_fetch_users", fetch_users)
