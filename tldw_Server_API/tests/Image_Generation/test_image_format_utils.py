@@ -106,3 +106,31 @@ def test_validate_and_convert_image_output_rejects_unknown_png_bytes():
             "png",
             max_bytes=4_000_000,
         )
+
+
+@pytest.mark.parametrize(
+    "policy_kwargs",
+    [
+        {"validate_url": lambda _url: None},
+        {"credential_origin": "https://provider.example"},
+    ],
+)
+def test_fetch_image_bytes_rejects_deadline_with_per_hop_policies(monkeypatch, policy_kwargs):
+    called = False
+
+    def _forbid_fetch(*_args, **_kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("deadline transport must not bypass per-hop policies")
+
+    monkeypatch.setattr(image_format_utils, "fetch", _forbid_fetch)
+
+    with pytest.raises(ImageGenerationError, match="cannot combine deadline"):
+        image_format_utils.fetch_image_bytes(
+            "https://cdn.example/image.png",
+            timeout=1,
+            deadline=100.0,
+            **policy_kwargs,
+        )
+
+    assert called is False
