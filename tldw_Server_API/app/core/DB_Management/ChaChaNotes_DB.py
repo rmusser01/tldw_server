@@ -3463,15 +3463,18 @@ class CharactersRAGDB:
         including the shared conversation-table helpers used by PostgreSQL.
         """
         from .chacha.migrations.flashcard_sessions import ensure_sqlite_review_session_scope
+        from .chacha.migrations.sync_history import only_version_marker
 
         conn = self.get_connection()
         target_version = self._CURRENT_SCHEMA_VERSION
         current_db_version = sqlite_schema._get_db_version(self.ctx, conn)
+        # The core-table check below resets this marker so the schema is rebuilt.
+        marker_only = current_db_version == target_version and only_version_marker(conn)
         if target_version >= 93 and current_db_version < 87:
             from .chacha.migrations.sync_history import verify_sqlite_predecessor
 
             verify_sqlite_predecessor(conn, current_db_version)
-        if target_version >= 93 and current_db_version >= 87:
+        if target_version >= 93 and current_db_version >= 87 and not marker_only:
             from .chacha.migrations.sync_history import incoming_sqlite_history, upgrade_sqlite
 
             if current_db_version > target_version:

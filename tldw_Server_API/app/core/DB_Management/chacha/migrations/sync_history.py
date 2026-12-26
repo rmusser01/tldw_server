@@ -41,6 +41,15 @@ FORK_OBJECTS = (
 )
 
 
+def only_version_marker(conn: sqlite3.Connection) -> bool:
+    """Recognize an interrupted first start: a version table and no other table.
+
+    Such a database has no history to verify. Normal initialization rebuilds it.
+    """
+    tables = conn.execute("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+    return [row[0] for row in tables] == ["db_schema_version"]
+
+
 def verify_sqlite_predecessor(conn: sqlite3.Connection, version: int) -> None:
     """Prevent an invalid earlier stamp from entering legacy helpers that commit DDL."""
     names = FORK_OBJECTS if version == 86 else (*FORK_OBJECTS, "research_study_outputs", "document_chat_links")
@@ -319,6 +328,8 @@ def preflight_sqlite_file(ctx: Any, path: Path, target_version: int) -> None:
             version = _get_db_version(ctx, conn)
             if version > target_version:
                 raise SchemaError(f"ChaCha database version {version} is newer than supported ({target_version}).")
+            if version == target_version and only_version_marker(conn):
+                return
             if version >= 87:
                 incoming_sqlite_history(conn, version)
                 if version >= 94:
