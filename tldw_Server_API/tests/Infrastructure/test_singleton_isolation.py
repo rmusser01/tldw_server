@@ -261,3 +261,18 @@ def test_a_reload_in_one_test_does_not_leak_into_the_next() -> None:
         "wraps every test in app_main_isolated() and that the fixture is "
         f"autouse.\n\n{result.stdout[-3000:]}\n{result.stderr[-2000:]}"
     )
+
+
+def test_collecting_watchlists_leaves_unloaded_audio_dependencies_alone() -> None:
+    """A later suite must be able to import real audio packages or skip missing ones."""
+    import runpy
+    import sys
+    from unittest.mock import patch
+
+    dependencies = {"torch", "faster_whisper", "transformers"}
+    with patch.dict(sys.modules):
+        for name in dependencies:
+            sys.modules.pop(name, None)
+        runpy.run_path(str(Path(__file__).parents[1] / "Watchlists" / "conftest.py"))
+        unexpected = dependencies.intersection(sys.modules)
+        assert not unexpected
