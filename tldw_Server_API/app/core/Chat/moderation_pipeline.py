@@ -178,7 +178,7 @@ async def prepare_saved_stream_reply(
     async def approve_reasoning(reasoning: str | None) -> str | None:
         if not reasoning:
             return None
-        approved, blocked = await apply_policies(reasoning, enforce_resolved_action=True)
+        approved, blocked = await apply_policies(reasoning, require_policy_check=True)
         return reasoning if not blocked and approved == reasoning else None
 
     if not retain_reasoning:
@@ -452,11 +452,8 @@ def _evaluate_output_moderation(
         flagged, sample = moderation.check_text(target_text, eff_policy, "output")
         if flagged:
             action = eff_policy.output_action
-            redacted_value = (
-                moderation.redact_text(target_text, eff_policy)
-                if action == "redact"
-                else None
-            )
+            # The caller applies the fallback replacement after resolving the action.
+            # A failed replacement must not discard the decision to redact.
 
     return _ModerationDecision(
         action=action,
@@ -791,12 +788,16 @@ def _schedule_final_stream_output_audit(cst: StreamCall, action: str, sample: st
 
 async def _apply_stream_output_policies(
     cst: StreamCall,
-    full_reply: str, *, enforce_resolved_action: bool = False,
+    full_reply: str,
+    *,
+    require_policy_check: bool = False,
 ) -> tuple[str | None, bool]:
     with execution_scope():
         try:
             return await _apply_stream_output_policies_scoped(
-                cst, full_reply, enforce_resolved_action=enforce_resolved_action,
+                cst,
+                full_reply,
+                require_policy_check=require_policy_check,
             )
         except ModerationExecutionError as error:
             _latch_stream_execution_failure(cst, error)
@@ -805,195 +806,120 @@ async def _apply_stream_output_policies(
 
 async def _apply_stream_output_policies_scoped(
     cst: StreamCall,
-    full_reply: str, *, enforce_resolved_action: bool = False
+    full_reply: str,
+    *,
+    require_policy_check: bool = False,
 ) -> tuple[str | None, bool]:
-    """Run self-monitoring and output moderation on a reply before it is saved.
+    """Review complete and partial answers, retaining only approved text."""
+    from tldw_Server_API.app.core.Chat.chat_service import _CHAT_NONCRITICAL_EXCEPTIONS
 
-        Shared by complete and partial settlement so both store the same text.
+    req_user_id = _request_state_attr(cst.request, "user_id")
+    candidate = full_reply
+    if cst.self_monitoring_service and candidate:
+        try:
+            result = await asyncio.to_thread(
+                cst.self_monitoring_service.check_text,
+                text=candidate,
+                user_id=str(req_user_id or cst.client_id),
+                phase="output",
+                conversation_id=str(cst.final_conversation_id) if cst.final_conversation_id else None,
+            )
+            if result.action == "block":
+                return None, True
+            if result.action == "redact" and result.redacted_text is not None:
+                candidate = result.redacted_text
+        except _CHAT_NONCRITICAL_EXCEPTIONS as exc:
+            _loguru.logger.debug(
+                "Self-monitoring output check (streaming) skipped error_type={}",
+                type(exc).__name__,
+            )
+            if require_policy_check:
+                return None, True
 
-        Returns:
-            The text to save (None when blocked) and whether the reply was blocked.
-        """
+    try:
+        get_moderation = cst.moderation_getter or _moderation_service.get_moderation_service
+        moderation = get_moderation()
+        eff_policy = moderation.get_effective_policy(
+            str(req_user_id) if req_user_id is not None else cst.client_id,
+            surface="chat.completions",
+        )
+        if not candidate or not eff_policy.enabled or not eff_policy.output_enabled:
+            return candidate, False
+        decision = await run_moderation_async(
+            partial(
+                _evaluate_output_moderation,
+                moderation=moderation,
+                eff_policy=eff_policy,
+                target_text=candidate,
+                require_policy_check=require_policy_check,
+            ),
+            metadata=FailureMetadata("evaluate", "output", len(candidate)),
+        )
+    except ModerationExecutionError:
+        raise
+    except _CHAT_NONCRITICAL_EXCEPTIONS:
+        return (None, True) if require_policy_check else (candidate, False)
+
+    if decision.action in ("block", "redact", "warn"):
+        await _record_saved_stream_decision(cst, decision, eff_policy, req_user_id)
+    if decision.action == "block":
+        return None, True
+    if decision.action == "redact":
+        replacement = decision.redacted_value
+        if not isinstance(replacement, str):
+            try:
+                replacement = await run_moderation_async(
+                    partial(moderation.redact_text, candidate, eff_policy),
+                    metadata=FailureMetadata("redact", "output", len(candidate)),
+                )
+            except ModerationExecutionError:
+                raise
+            except _CHAT_NONCRITICAL_EXCEPTIONS as exc:
+                logger.warning("Stream reply redaction unavailable error_type={}", type(exc).__name__)
+                return None, True
+        return (replacement, False) if isinstance(replacement, str) else (None, True)
+    return candidate, False
+
+
+async def _record_saved_stream_decision(
+    cst: StreamCall,
+    decision: _ModerationDecision,
+    eff_policy: Any,
+    req_user_id: Any | None,
+) -> None:
+    """Share action audit flags with chunks while tracking review capture separately."""
     from tldw_Server_API.app.core.Chat.chat_service import (
         _CHAT_NONCRITICAL_EXCEPTIONS,
         _capture_moderation_review_item_safely_async,
     )
 
-    full_reply_to_save: str | None = full_reply
-    post_stream_blocked = False
+    action = decision.action
+    audit_flag = f"{action}_logged"
+    if action in ("block", "redact") and not cst.stream_mod_state[audit_flag]:
+        with contextlib.suppress(*_CHAT_NONCRITICAL_EXCEPTIONS):
+            user_id = str(req_user_id or cst.client_id)
+            category = decision.category or "default"
+            if action == "block":
+                cst.metrics.track_moderation_stream_block(user_id, category=category)
+            else:
+                cst.metrics.track_moderation_output(user_id, "redact", streaming=True, category=category)
+        with contextlib.suppress(*_CHAT_NONCRITICAL_EXCEPTIONS):
+            _schedule_final_stream_output_audit(cst, action, decision.sample)
+        cst.stream_mod_state[audit_flag] = True
 
-    # Self-monitoring output check (streaming)
-    if cst.self_monitoring_service and full_reply:
-        try:
-            _sm_uid_s = None
-            try:
-                if cst.request is not None and hasattr(cst.request, "state"):
-                    _sm_uid_s = getattr(cst.request.state, "user_id", None)
-            except _CHAT_NONCRITICAL_EXCEPTIONS:
-                _sm_uid_s = None
-            _sm_user_s = str(_sm_uid_s or cst.client_id)
-            _sm_loop_s = asyncio.get_running_loop()
-            sm_result_s = await _sm_loop_s.run_in_executor(
-                None,
-                lambda: cst.self_monitoring_service.check_text(
-                    text=full_reply,
-                    user_id=_sm_user_s,
-                    phase="output",
-                    conversation_id=str(cst.final_conversation_id) if cst.final_conversation_id else None,
-                ),
-            )
-            if sm_result_s.action == "block":
-                post_stream_blocked = True
-                full_reply_to_save = None
-            elif sm_result_s.action == "redact" and sm_result_s.redacted_text is not None:
-                full_reply_to_save = sm_result_s.redacted_text
-        except _CHAT_NONCRITICAL_EXCEPTIONS as e:
-            _loguru.logger.debug(
-                "Self-monitoring output check (streaming) skipped error_type={}",
-                type(e).__name__,
-            )
-            if enforce_resolved_action:
-                return None, True
-
-    try:
-        _get_mod = cst.moderation_getter or _moderation_service.get_moderation_service
-        moderation = _get_mod()
-        req_user_id = None
-        try:
-            if cst.request is not None and hasattr(cst.request, "state"):
-                req_user_id = getattr(cst.request.state, "user_id", None)
-        except _CHAT_NONCRITICAL_EXCEPTIONS:
-            req_user_id = None
-        eff_policy = moderation.get_effective_policy(str(req_user_id) if req_user_id is not None else cst.client_id, surface="chat.completions")
-        if full_reply and eff_policy.enabled and eff_policy.output_enabled:
-            metadata = FailureMetadata("evaluate", "output", len(full_reply))
-            action = None
-            redacted = None
-            sample = None
-            category = None
-            matched_pattern = None
-            match_span = None
-            if hasattr(moderation, "evaluate_action_with_match"):
-                eval_res = await run_moderation_async(
-                    partial(moderation.evaluate_action_with_match, full_reply, eff_policy, "output"), metadata=metadata,
-                )
-                if isinstance(eval_res, tuple) and len(eval_res) >= 3:
-                    action, redacted, matched_pattern = eval_res[0], eval_res[1], eval_res[2]
-                    category = eval_res[3] if len(eval_res) >= 4 else None
-                    match_span = eval_res[4] if len(eval_res) >= 5 else None
-                else:
-                    action, redacted, matched_pattern = eval_res
-                if match_span and hasattr(moderation, "build_sanitized_snippet"):
-                    try:
-                        sample = moderation.build_sanitized_snippet(full_reply, eff_policy, match_span, matched_pattern)
-                    except ModerationExecutionError:
-                        raise
-                    except _CHAT_NONCRITICAL_EXCEPTIONS:
-                        sample = None
-            elif hasattr(moderation, "evaluate_action"):
-                eval_res = await run_moderation_async(
-                    partial(moderation.evaluate_action, full_reply, eff_policy, "output"), metadata=metadata,
-                )
-                if isinstance(eval_res, tuple) and len(eval_res) >= 3:
-                    action, redacted, matched_pattern = eval_res[0], eval_res[1], eval_res[2]
-                    category = eval_res[3] if len(eval_res) >= 4 else None
-                else:
-                    action, redacted, matched_pattern = eval_res
-            if action and action != "pass" and sample is None:
-                try:
-                    _, sample = await run_moderation_async(
-                        partial(moderation.check_text, full_reply, eff_policy, "output"), metadata=metadata,
-                    )
-                except ModerationExecutionError:
-                    raise
-                except _CHAT_NONCRITICAL_EXCEPTIONS:
-                    sample = None
-            if action is None or enforce_resolved_action:
-                if action is None:
-                    flagged, sample = await run_moderation_async(
-                        partial(moderation.check_text, full_reply, eff_policy, "output"), metadata=metadata,
-                    )
-                    if flagged:
-                        action = eff_policy.output_action
-
-                if action == "block":
-                    if not cst.stream_mod_state["block_logged"]:
-                        with contextlib.suppress(*_CHAT_NONCRITICAL_EXCEPTIONS):
-                            cst.metrics.track_moderation_stream_block(
-                                str(req_user_id or cst.client_id),
-                                category=(category or "default"),
-                            )
-                        try:
-                            _schedule_final_stream_output_audit(cst, "block", sample)
-                        except _CHAT_NONCRITICAL_EXCEPTIONS:
-                            pass
-                        cst.stream_mod_state["block_logged"] = True
-                    if not cst.stream_mod_state["block_capture_logged"]:
-                        await _capture_moderation_review_item_safely_async(
-                            phase="output",
-                            action="block",
-                            excerpt=sample,
-                            category=category,
-                            matched_pattern=matched_pattern,
-                            effective_policy=eff_policy,
-                            source_id=str(cst.final_conversation_id) if cst.final_conversation_id else None,
-                            user_id=str(req_user_id or cst.client_id) if (req_user_id or cst.client_id) else None,
-                        )
-                        cst.stream_mod_state["block_capture_logged"] = True
-                    post_stream_blocked = True
-                    full_reply_to_save = None
-                elif action == "redact":
-                    if not cst.stream_mod_state["redact_logged"]:
-                        with contextlib.suppress(*_CHAT_NONCRITICAL_EXCEPTIONS):
-                            cst.metrics.track_moderation_output(
-                                str(req_user_id or cst.client_id),
-                                "redact",
-                                streaming=True,
-                                category=(category or "default"),
-                            )
-                        try:
-                            _schedule_final_stream_output_audit(cst, "redact", sample)
-                        except _CHAT_NONCRITICAL_EXCEPTIONS:
-                            pass
-                        cst.stream_mod_state["redact_logged"] = True
-                    if not cst.stream_mod_state["redact_capture_logged"]:
-                        await _capture_moderation_review_item_safely_async(
-                            phase="output",
-                            action="redact",
-                            excerpt=sample,
-                            category=category,
-                            matched_pattern=matched_pattern,
-                            effective_policy=eff_policy,
-                            source_id=str(cst.final_conversation_id) if cst.final_conversation_id else None,
-                            user_id=str(req_user_id or cst.client_id) if (req_user_id or cst.client_id) else None,
-                        )
-                        cst.stream_mod_state["redact_capture_logged"] = True
-                    full_reply_to_save = (
-                        redacted if isinstance(redacted, str) else await run_moderation_async(
-                            partial(moderation.redact_text, full_reply, eff_policy),
-                            metadata=FailureMetadata("redact", "output", len(full_reply)),
-                        )
-                    )
-                elif action == "warn":
-                    if not cst.stream_mod_state["warn_capture_logged"]:
-                        await _capture_moderation_review_item_safely_async(
-                            phase="output",
-                            action="warn",
-                            excerpt=sample,
-                            category=category,
-                            matched_pattern=matched_pattern,
-                            effective_policy=eff_policy,
-                            source_id=str(cst.final_conversation_id) if cst.final_conversation_id else None,
-                            user_id=str(req_user_id or cst.client_id) if (req_user_id or cst.client_id) else None,
-                        )
-                        cst.stream_mod_state["warn_capture_logged"] = True
-    except ModerationExecutionError:
-        raise
-    except _CHAT_NONCRITICAL_EXCEPTIONS:
-        if enforce_resolved_action:
-            return None, True
-
-    return full_reply_to_save, post_stream_blocked
+    capture_flag = f"{action}_capture_logged"
+    if not cst.stream_mod_state[capture_flag]:
+        await _capture_moderation_review_item_safely_async(
+            phase="output",
+            action=action,
+            excerpt=decision.sample,
+            category=decision.category,
+            matched_pattern=decision.matched_pattern,
+            effective_policy=eff_policy,
+            source_id=str(cst.final_conversation_id) if cst.final_conversation_id else None,
+            user_id=_topic_user_id(req_user_id, cst.client_id),
+        )
+        cst.stream_mod_state[capture_flag] = True
 
 
 # late imports: moved code reads these at call time (TASK-13950.25 R5)
