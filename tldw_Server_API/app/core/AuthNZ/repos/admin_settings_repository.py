@@ -19,22 +19,25 @@ async def modify_setting(pool: DatabasePool, key: str, transform: Callable[[str 
     async with pool.transaction() as conn:
         if pool.pool is not None:
             # A SELECT FOR UPDATE alone cannot lock an absent key. Seed it in this
-            # transaction so simultaneous first writes serialize on the primary key.
-            await conn.execute(
+            # transaction so simultaneous first writes serialize on the primary key,
+            # while passing None to transform() when this transaction created the row.
+            inserted = await conn.fetchval(
                 "INSERT INTO admin_settings (setting_key, value_json, updated_at) VALUES ($1, '{}', $2) "
-                "ON CONFLICT (setting_key) DO NOTHING",
+                "ON CONFLICT (setting_key) DO NOTHING RETURNING 1",
                 key,
                 datetime.now(timezone.utc).isoformat(),
             )
             previous = await conn.fetchval(
                 "SELECT value_json FROM admin_settings WHERE setting_key = $1 FOR UPDATE", key
             )
-            value = transform(previous)
+            value = transform(None if inserted is not None else previous)
             await conn.execute(
-                "UPDATE admin_settings SET value_json = $1, updated_at = $2 WHERE setting_key = $3",
+                "INSERT INTO admin_settings (setting_key, value_json, updated_at) VALUES ($1, $2, $3) "
+                "ON CONFLICT (setting_key) DO UPDATE SET value_json = EXCLUDED.value_json, "
+                "updated_at = EXCLUDED.updated_at",
+                key,
                 value,
                 datetime.now(timezone.utc).isoformat(),
-                key,
             )
         else:
             # DatabasePool starts SQLite write transactions with BEGIN IMMEDIATE.

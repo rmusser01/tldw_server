@@ -105,27 +105,36 @@ def _copy_default_risk_weights() -> dict[str, Any]:
     return {key: dict(value) for key, value in _DEFAULT_RISK_WEIGHTS.items()}
 
 
-def _validate_risk_weights(weights: dict[str, Any] | None) -> dict[str, Any]:
+def _coerce_bounded_int(raw: Any, fallback: int, *, low: int, high: int) -> int:
+    if raw is None or isinstance(raw, bool):
+        return fallback
+    try:
+        value = int(raw)
+    except (TypeError, ValueError, OverflowError):
+        return fallback
+    return max(low, min(high, value))
+
+
+def _validate_risk_weights(
+    weights: dict[str, Any] | None,
+    *,
+    fallback: dict[str, dict[str, int]] | None = None,
+) -> dict[str, Any]:
     normalized = weights if isinstance(weights, dict) else {}
     validated: dict[str, Any] = {}
     for key, defaults in _DEFAULT_RISK_WEIGHTS.items():
+        base = fallback.get(key, defaults) if isinstance(fallback, dict) else defaults
         candidate = normalized.get(key)
         if not isinstance(candidate, dict):
-            validated[key] = dict(defaults)
+            validated[key] = {
+                "weight": _coerce_bounded_int(base.get("weight"), defaults["weight"], low=0, high=10),
+                "cap": _coerce_bounded_int(base.get("cap"), defaults["cap"], low=0, high=100),
+            }
             continue
 
-        try:
-            weight = int(candidate.get("weight", defaults["weight"]))
-        except (TypeError, ValueError):
-            weight = defaults["weight"]
-        try:
-            cap = int(candidate.get("cap", defaults["cap"]))
-        except (TypeError, ValueError):
-            cap = defaults["cap"]
-
         validated[key] = {
-            "weight": max(0, min(10, weight)),
-            "cap": max(0, min(100, cap)),
+            "weight": _coerce_bounded_int(candidate.get("weight"), base.get("weight", defaults["weight"]), low=0, high=10),
+            "cap": _coerce_bounded_int(candidate.get("cap"), base.get("cap", defaults["cap"]), low=0, high=100),
         }
     return validated
 
@@ -164,11 +173,12 @@ async def set_risk_weights(weights: dict[str, Any]) -> dict[str, Any]:
 
         def merge(raw: str | None) -> str:
             existing = _decode_risk_weights(raw)
+            merged = {category: dict(values) for category, values in existing.items()}
             if isinstance(weights, dict):
                 for category, fields in weights.items():
-                    if category in existing and isinstance(fields, dict):
-                        existing[category].update(fields)
-            return json.dumps(_validate_risk_weights(existing), sort_keys=True)
+                    if category in merged and isinstance(fields, dict):
+                        merged[category].update(fields)
+            return json.dumps(_validate_risk_weights(merged, fallback=existing), sort_keys=True)
 
         updated = await admin_settings_repository.modify_setting(pool, _RISK_WEIGHTS_SETTING_KEY, merge)
         saved_weights: dict[str, Any] = json.loads(updated)

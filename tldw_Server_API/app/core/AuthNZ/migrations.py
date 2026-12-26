@@ -6595,7 +6595,14 @@ def get_authnz_migrations() -> list[Migration]:
         Migration(111, "Retain revocable recipient share links", migration_111_create_share_library_links),
         Migration(112, "Index users.previous_email for the previous-address lookups", migration_112_add_users_previous_email_index),
         Migration(113, "Track MCP Hub permission profile revisions", migration_113_mcp_permission_profile_revisions),
+        Migration(114, "Add router analytics time indexes on llm_usage_log", migration_114_add_router_time_indexes),
     ]
+
+
+def migration_114_add_router_time_indexes(conn: sqlite3.Connection) -> None:
+    """Install router analytics expression indexes under the migration lock."""
+    if _sqlite_table_exists(conn, "llm_usage_log"):
+        ensure_router_time_indexes(conn)
 
 
 def migration_113_mcp_permission_profile_revisions(conn: sqlite3.Connection) -> None:
@@ -7102,9 +7109,6 @@ def ensure_authnz_tables(db_path: Path) -> None:
         conn.execute(USAGE_ROLLUP_RETENTION_DDL)
         validate_sqlite_profile_version_readiness(conn)
         validate_sqlite_profile_candidate_schema(conn)
-        # Existing ledgers already ran the original usage-table migration.
-        if _sqlite_table_exists(conn, "llm_usage_log"):
-            ensure_router_time_indexes(conn)
 
 
 #

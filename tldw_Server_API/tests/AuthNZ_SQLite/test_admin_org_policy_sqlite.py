@@ -43,6 +43,7 @@ async def organization(tmp_path):
             kind="user", user_id=owner, roles=["admin"], is_admin=True
         )
         app.dependency_overrides[admin_orgs.get_db_transaction] = transaction
+        app.dependency_overrides[admin_orgs.get_db_pool] = lambda: pool
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             yield org_id, pool, client
     finally:
