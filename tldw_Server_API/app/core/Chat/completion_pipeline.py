@@ -134,6 +134,7 @@ async def _record_dict_response_usage(
                     else None
                 ),
                 usage_metadata=usage if isinstance(usage, dict) else None,
+                normalized_usage=normalized_usage,
                 choice_count=normalized_usage.choice_count,
                 estimate_source=normalized_usage.estimate_source,
                 credential_source=_llm_call_context.call_credential_source(cst.cleaned_args),

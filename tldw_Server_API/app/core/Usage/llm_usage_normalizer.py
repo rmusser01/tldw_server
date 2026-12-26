@@ -11,12 +11,15 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Mapping, Sequence
+from itertools import islice
+from typing import Any
 
 MAX_RAW_USAGE_METADATA_CHARS = 4096
 MAX_RAW_USAGE_DEPTH = 5
 MAX_RAW_USAGE_ITEMS = 50
+MAX_RAW_USAGE_VISITS = 256
 MAX_RAW_USAGE_STRING_CHARS = 256
 REDACTED_VALUE = "[redacted]"
 
@@ -333,45 +336,68 @@ def _resolve_estimate_source(
     return "missing_usage"
 
 
+@dataclass
+class _VisitBudget:
+    """Share one traversal allowance across containers and counter detection."""
+
+    remaining: int = MAX_RAW_USAGE_VISITS
+    truncated: bool = False
+
+    def take(self) -> bool:
+        if not self.remaining:
+            self.truncated = True
+            return False
+        self.remaining -= 1
+        return True
+
+
 def _sanitize_raw_usage_metadata(usage: Mapping[str, Any]) -> dict[str, Any]:
-    sanitized = _sanitize_value(usage, depth=0, parent_prompt_like=False)
+    budget = _VisitBudget()
+    sanitized = _sanitize_value(usage, depth=0, parent_prompt_like=False, budget=budget)
     if not isinstance(sanitized, dict):
         return {}
+    if budget.truncated:
+        sanitized["_truncated"] = True
     return _bound_raw_usage_metadata(sanitized)
 
 
-def _sanitize_value(value: Any, *, depth: int, parent_prompt_like: bool) -> Any:
+def _sanitize_value(value: Any, *, depth: int, parent_prompt_like: bool, budget: _VisitBudget) -> Any:
     if depth >= MAX_RAW_USAGE_DEPTH:
         return "[truncated]"
     if isinstance(value, Mapping):
         output: dict[str, Any] = {}
         for index, (key, item) in enumerate(value.items()):
-            if index >= MAX_RAW_USAGE_ITEMS:
+            if index >= MAX_RAW_USAGE_ITEMS or not budget.take():
                 output["_truncated"] = True
                 break
             key_text = str(key)
+            if len(key_text) > MAX_RAW_USAGE_METADATA_CHARS:
+                output["_truncated"] = True
+                break
             key_is_prompt_like = _is_prompt_like_key(key_text)
-            if _should_redact_child_in_prompt_like_parent(key_text, item, parent_prompt_like):
-                output[key_text] = REDACTED_VALUE
-            elif _should_redact_key(key_text, item):
+            if _should_redact_child_in_prompt_like_parent(key_text, item, parent_prompt_like) or _should_redact_key(
+                key_text, item, budget, depth + 1
+            ):
                 output[key_text] = REDACTED_VALUE
             else:
                 output[key_text] = _sanitize_value(
                     item,
                     depth=depth + 1,
+                    budget=budget,
                     parent_prompt_like=parent_prompt_like or key_is_prompt_like,
                 )
         return output
     if isinstance(value, list | tuple):
         output_list = []
         for index, item in enumerate(value):
-            if index >= MAX_RAW_USAGE_ITEMS:
+            if index >= MAX_RAW_USAGE_ITEMS or not budget.take():
                 output_list.append("[truncated]")
                 break
             output_list.append(
                 _sanitize_value(
                     item,
                     depth=depth + 1,
+                    budget=budget,
                     parent_prompt_like=parent_prompt_like,
                 )
             )
@@ -385,14 +411,14 @@ def _sanitize_value(value: Any, *, depth: int, parent_prompt_like: bool) -> Any:
     return str(value)[:MAX_RAW_USAGE_STRING_CHARS]
 
 
-def _should_redact_key(key: str, value: Any) -> bool:
+def _should_redact_key(key: str, value: Any, budget: _VisitBudget, depth: int) -> bool:
     normalized = key.strip().lower().replace("-", "_")
     if any(fragment in normalized for fragment in _SECRET_KEY_FRAGMENTS):
         return True
     if normalized == "headers":
         return True
     if _is_prompt_like_key(normalized):
-        return not _looks_like_usage_counter(value)
+        return not _looks_like_usage_counter(value, budget, depth)
     return False
 
 
@@ -412,44 +438,47 @@ def _is_usage_descriptor_key(key: str) -> bool:
 def _should_redact_child_in_prompt_like_parent(key: str, value: Any, parent_prompt_like: bool) -> bool:
     if not parent_prompt_like or not isinstance(value, str):
         return False
-    if _looks_like_usage_counter(value):
+    if value.isdigit():
         return False
     return not _is_usage_descriptor_key(key)
 
 
-def _looks_like_usage_counter(value: Any) -> bool:
+def _looks_like_usage_counter(value: Any, budget: _VisitBudget, depth: int) -> bool:
     if value is None or isinstance(value, bool):
         return False
     if isinstance(value, int | float):
         return True
     if isinstance(value, str):
         return value.isdigit()
-    if isinstance(value, Mapping):
-        return any(_looks_like_usage_counter(item) for item in value.values())
+    if isinstance(value, Mapping) and depth < MAX_RAW_USAGE_DEPTH:
+        for item in value.values():
+            if not budget.take():
+                return False
+            if _looks_like_usage_counter(item, budget, depth + 1):
+                return True
     return False
 
 
 def _bound_raw_usage_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
-    try:
-        serialized = json.dumps(metadata, sort_keys=True, default=str)
-    except (TypeError, ValueError):
-        return {"_unserializable": True}
-    if len(serialized) <= MAX_RAW_USAGE_METADATA_CHARS:
-        return metadata
+    """Measure each field once, reserving room for a marker only on overflow.
 
-    bounded: dict[str, Any] = {}
+    With the default JSON separators the two braces around a single entry
+    cost exactly as much as the comma and space between adjacent entries.
+    """
+    size = 0
+    keep = 0
     for key, value in metadata.items():
-        candidate = dict(bounded)
-        candidate[key] = value
         try:
-            candidate_serialized = json.dumps(candidate, sort_keys=True, default=str)
+            size += len(json.dumps({key: value}, allow_nan=False))
         except (TypeError, ValueError):
-            continue
-        if len(candidate_serialized) > MAX_RAW_USAGE_METADATA_CHARS - 32:
+            return {"_unserializable": True}
+        if size > MAX_RAW_USAGE_METADATA_CHARS:
+            bounded = dict(islice(metadata.items(), keep))
             bounded["_truncated"] = True
-            break
-        bounded = candidate
-    return bounded
+            return bounded
+        if size <= MAX_RAW_USAGE_METADATA_CHARS - 32:
+            keep += 1
+    return metadata
 
 
 __all__ = ["NormalizedLLMUsage", "normalize_llm_usage", "usage_with_service_tier"]
