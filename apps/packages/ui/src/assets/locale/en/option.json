@@ -1757,6 +1757,8 @@
     "graphFilterTag": "Tag",
     "graphFilterAnyTag": "All tags",
     "graphFilterLinkedOnly": "Linked notes only",
+    "graphMinimumConnections": "Minimum connections",
+    "graphMinimumConnectionsHint": "Counts distinct notes connected by visible link types in the loaded graph. Focused and selected notes stay visible.",
     "graphAllNotesFilterHint": "Pick a tag under Filters to see part of it.",
     "graphAllNotesFilterHintRecency": "Pick a tag or an Updated range to see part of it.",
     "graphFilterRecency": "Updated",
