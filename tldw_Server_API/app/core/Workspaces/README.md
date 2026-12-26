@@ -48,6 +48,7 @@ context work should start from that contract.
 - `service_capabilities.py` - readiness and capability projection.
 - `source_jobs.py` - workspace source job payload and enqueue helpers.
 - `status_projection.py` - source status derivation.
+- `source_preview.py` reads the requested workspace source by its workspace and source IDs. Media DB returns the visible text prefix and full Unicode character count. The existing `max_chars` limit (default 3,000, maximum 12,000) applies separately to the prefix and each chunk excerpt. Clipped citations end immediately after the returned text when a start offset is known. Set `chunk_limit=0` to skip chunk reads. A pinned version never includes current chunks.
 - `eligibility.py` - active Workspace operation eligibility and recovery actions.
 - `file_inventory_*` - ignore policy, metadata scanner, durable status models,
   and Jobs enqueue helpers for project-root file inventory.

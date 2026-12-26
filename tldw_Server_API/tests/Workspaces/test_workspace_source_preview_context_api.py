@@ -159,10 +159,10 @@ async def _provider_ready_service_capabilities(
 def _install_overrides(
     app: Any,
     db: CharactersRAGDB,
-    media_db: _MediaPreviewDB | None,
+    media_db: Any | None,
     jobs: list[dict[str, Any]] | None = None,
 ) -> None:
-    async def _media_db() -> AsyncGenerator[_MediaPreviewDB | None, None]:
+    async def _media_db() -> AsyncGenerator[Any | None, None]:
         yield media_db
 
     app.dependency_overrides[get_request_user] = _user
@@ -706,3 +706,205 @@ def test_workspace_pinned_preview_checks_membership_before_version_read(
         assert calls == [(1, version, True)]
     else:
         assert calls == []
+
+
+@pytest.mark.integration
+def test_preview_reads_one_keyed_source_in_a_large_workspace(workspace_preview_app, workspace_preview_db, monkeypatch):
+    """A preview must never enumerate unrelated workspace sources."""
+    from unittest.mock import Mock
+
+    store = workspace_preview_db.workspace_store
+    with workspace_preview_db.transaction():
+        for index in range(250):
+            store.add_workspace_source("ws-preview", {"id": f"extra-{index}", "media_id": index + 100})
+    keyed = Mock(wraps=store.get_workspace_source)
+    monkeypatch.setattr(store, "get_workspace_source", keyed)
+    listed = Mock(wraps=store.list_workspace_sources)
+    monkeypatch.setattr(store, "list_workspace_sources", listed)
+    _install_overrides(workspace_preview_app, workspace_preview_db, _media_db())
+    try:
+        with TestClient(workspace_preview_app) as client:
+            response = client.get("/api/v1/workspaces/ws-preview/sources/src-ready/preview?max_chars=1&chunk_limit=0")
+    finally:
+        _clear_overrides(workspace_preview_app)
+    assert response.status_code == 200
+    listed.assert_not_called()
+    keyed.assert_called_once_with("ws-preview", "src-ready")
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("source_id", ["missing", "foreign"])
+def test_preview_rejects_unknown_or_other_workspace_sources_before_media_reads(
+    workspace_preview_app, workspace_preview_db, monkeypatch, source_id
+):
+    """A matching source ID in another workspace does not authorize the preview."""
+    store = workspace_preview_db.workspace_store
+    store.upsert_workspace("ws-other", "Other")
+    store.add_workspace_source("ws-other", {"id": "foreign", "media_id": 1})
+    media = _media_db()
+    monkeypatch.setattr(media, "get_media_status_by_id", lambda *a, **kw: pytest.fail("read foreign media"))
+    _install_overrides(workspace_preview_app, workspace_preview_db, media)
+    try:
+        with TestClient(workspace_preview_app) as client:
+            response = client.get(f"/api/v1/workspaces/ws-preview/sources/{source_id}/preview")
+    finally:
+        _clear_overrides(workspace_preview_app)
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Workspace source not found"
+
+
+@pytest.mark.integration
+def test_preview_limits_native_rows_before_materialization(
+    workspace_preview_app, workspace_preview_db, monkeypatch, tmp_path
+):
+    """Inspect the head, pinned version and evidence text at the DB cursor boundary."""
+    from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+    from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_repository import MediaRepository
+
+    media = MediaDatabase(db_path=str(tmp_path / "preview.db"), client_id="1")
+    body = "🌱" * 530_000 + "最後"
+    evidence = "🍃" * 20_000
+    reads = []
+    chunk_queries = []
+    execute = media.execute_query
+
+    def record_query(query, params=None, **kwargs):
+        cursor = execute(query, params, **kwargs)
+        if "unvectorizedmediachunks" in query.lower():
+            chunk_queries.append(query)
+
+        def record(row):
+            if row is not None:
+                for key, value in dict(row).items():
+                    if key in {"content", "chunk_text"}:
+                        reads.append((key, len(value)))
+            return row
+
+        return SimpleNamespace(
+            fetchone=lambda: record(cursor.fetchone()),
+            fetchall=lambda: [record(row) for row in cursor.fetchall()],
+        )
+
+    try:
+        media_id, _, _ = MediaRepository.from_legacy_db(media).add_text_media(
+            title="Large", media_type="text", content=body, owner_user_id=1
+        )
+        assert media_id == 1
+        media.process_unvectorized_chunks(
+            media_id,
+            [
+                {
+                    "text": evidence,
+                    "chunk_index": 0,
+                    "start_char": 42,
+                    "end_char": 42 + len(evidence),
+                    "chunk_type": "text",
+                }
+            ],
+        )
+        monkeypatch.setattr(media, "execute_query", record_query)
+        _install_overrides(workspace_preview_app, workspace_preview_db, media)
+        route = "/api/v1/workspaces/ws-preview/sources/src-ready/preview"
+        with TestClient(workspace_preview_app) as client:
+            for query in ("chunk_limit=0", "version_number=1&chunk_limit=3"):
+                reads.clear()
+                response = client.get(f"{route}?max_chars=1&{query}")
+                assert response.status_code == 200, response.text
+                preview = response.json()
+                assert preview["text_preview"] == "🌱"
+                assert preview["text_total_chars"] == len(body)
+                assert preview["text_truncated"] is True
+                assert preview["snippets"][0]["end_char"] == 1
+                assert chunk_queries == []
+                assert reads == [("content", 1)]
+
+            reads.clear()
+            response = client.get(f"{route}?max_chars=7&chunk_limit=1")
+            assert response.status_code == 200, response.text
+            snippet = response.json()["snippets"][1]
+            assert snippet["text"] == evidence[:7]
+            assert (snippet["start_char"], snippet["end_char"]) == (42, 49)
+            assert snippet["id"] == snippet["chunk_uuid"]
+            assert snippet["chunk_index"] == 0
+            assert snippet["chunk_type"] == "text"
+            assert len(chunk_queries) == 1
+            assert reads == [("content", 7), ("chunk_text", 7)]
+    finally:
+        _clear_overrides(workspace_preview_app)
+        media.close_connection()
+
+
+@pytest.mark.postgres
+@pytest.mark.integration
+def test_preview_postgres_keeps_leading_whitespace_and_excludes_trashed_pins(pg_restricted_backend):
+    """The whole document determines availability even when the visible prefix is blank."""
+    from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+    from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+    from tldw_Server_API.app.core.Workspaces.source_preview import build_workspace_source_preview
+
+    with scoped_context(user_id=341):
+        db = MediaDatabase(":memory:", client_id="341", backend=pg_restricted_backend)
+        try:
+            text = "\u2003\t漢🌱"
+            media_id, _, _ = db.add_media_with_keywords(
+                title="Unicode preview",
+                media_type="text",
+                content=text,
+                owner_user_id=341,
+                url="https://fixture.invalid/preview",
+                visibility="personal",
+            )
+            db.process_unvectorized_chunks(
+                media_id, [{"text": "漢🌱", "chunk_index": 0, "start_char": 2, "end_char": 4}]
+            )
+            kwargs = {
+                "workspace_id": "preview",
+                "source": {"id": "src", "media_id": media_id},
+                "source_status": {},
+                "media_db": db,
+                "max_chars": 1,
+                "chunk_limit": 1,
+            }
+            preview = build_workspace_source_preview(**kwargs)
+            assert preview["text_preview"] == text[:1]
+            assert preview["text_total_chars"] == len(text)
+            assert preview["snippets"][1]["text"] == "漢"
+            assert preview["snippets"][1]["end_char"] == 3
+            pinned = build_workspace_source_preview(**kwargs, version_number=1)
+            assert pinned["text_preview"] == text[:1]
+            assert pinned["text_total_chars"] == len(text)
+            assert db.mark_as_trash(media_id)
+            assert not build_workspace_source_preview(**kwargs, version_number=1)["content_available"]
+        finally:
+            db.release_context_connection()
+
+
+@pytest.mark.unit
+def test_preview_prefers_bounded_reader_and_clips_oversized_adapter_results():
+    """A lightweight reader receives both limits and cannot expand citation text."""
+    from tldw_Server_API.app.core.Workspaces.source_preview import build_workspace_source_preview
+
+    calls = []
+
+    def excerpt(media_id, *, max_chars, version_number):
+        calls.append((media_id, max_chars, version_number))
+        return "abcd", 11
+
+    def chunks(media_id, start_index, end_index, *, max_chars):
+        calls.append((media_id, start_index, end_index, max_chars))
+        return [{"chunk_text": "evidence", "start_char": 8, "end_char": 16}]
+
+    reader = SimpleNamespace(get_media_preview_excerpt=excerpt, get_unvectorized_chunk_excerpts=chunks)
+    preview = build_workspace_source_preview(
+        workspace_id="preview",
+        source={"id": "src", "media_id": 1},
+        source_status={},
+        media_db=reader,
+        max_chars=3,
+        chunk_limit=1,
+    )
+    assert calls == [(1, 3, None), (1, 0, 0, 3)]
+    assert preview["text_preview"] == "abc"
+    assert preview["text_total_chars"] == 11
+    assert preview["snippets"][1]["text"] == "evi"
+    assert preview["snippets"][1]["end_char"] == 11
