@@ -2054,9 +2054,11 @@ def _apply_runtime_cors_headers(request: Request, response: Any) -> Any:
 from tldw_Server_API.app.api.v1.utils.exception_handlers import (  # noqa: E402, I001
     admin_refusal_exception_handler as _admin_refusal_handler,
     client_disconnect_handler as _client_disconnect_handler,
+    connection_unavailable_exception_handler as _connection_unavailable_handler,
     global_unhandled_exception_handler as _global_handler,
     tts_public_http_exception_handler as _tts_public_http_handler,
 )
+from tldw_Server_API.app.core.DB_Management.backends.base import ConnectionUnavailableError
 from tldw_Server_API.app.core.exceptions import ChatConfigurationError, TTSPublicHTTPException
 
 
@@ -2139,6 +2141,16 @@ async def _admin_refusal_exception_handler(request: Request, exc: ChatConfigurat
     if is_standalone_sensitive_route(request.method, request.url.path):
         raise exc
     response = await _admin_refusal_handler(request, exc)
+    return _apply_runtime_cors_headers(request, response)
+
+
+@app.exception_handler(ConnectionUnavailableError)
+async def _connection_unavailable_exception_handler(request: Request, exc: ConnectionUnavailableError):
+    # A WebSocket has no method and, once accepted, no HTTP response, so its error propagates. A standalone Slides
+    # route keeps the catch-all handler, as above.
+    if request.scope["type"] != "http" or is_standalone_sensitive_route(request.method, request.url.path):
+        raise exc
+    response = await _connection_unavailable_handler(request, exc)
     return _apply_runtime_cors_headers(request, response)
 
 

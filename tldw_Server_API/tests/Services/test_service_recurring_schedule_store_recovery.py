@@ -642,7 +642,7 @@ async def test_schedule_lookups_do_not_report_an_exhausted_pool_as_no_schedule(p
     scheduler = _WFRecurringScheduler()
     scheduler._db = SimpleNamespace(
         backend=SimpleNamespace(config=SimpleNamespace(backend_type=BackendType.POSTGRESQL)),
-        get_schedule=exhausted, list_schedules=exhausted,
+        get_schedule=exhausted, list_schedules=exhausted, list_all_schedules=exhausted,
     )
 
     with pytest.raises(ConnectionUnavailableError):
@@ -650,3 +650,5 @@ async def test_schedule_lookups_do_not_report_an_exhausted_pool_as_no_schedule(p
     assert calls == [1]  # each further attempt could wait for the full pool timeout
     with pytest.raises(ConnectionUnavailableError):
         scheduler.list(tenant_id="default", user_id="11")
+    with pytest.raises(ConnectionUnavailableError):
+        scheduler._read_schedule_stores()  # an admin rescan would report success without reading anything

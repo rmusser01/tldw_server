@@ -436,6 +436,8 @@ class _WFRecurringScheduler:
                     continue
                 sources[path] = uid
                 schedules[uid] = self._list_registered_schedules(uid)
+            except ConnectionUnavailableError:
+                raise  # nothing was read; an admin rescan would report success
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Workflows scheduler: list_schedules failed for user {uid}: {e}")
                 inventory.failed_reads.add(uid)
@@ -1018,7 +1020,12 @@ class _WFRecurringScheduler:
             managed_watchlist_job_id=managed_watchlist_job_id,
         )
         self._note_schedule_change(sid)
-        s = db.get_schedule(sid)
+        try:
+            s = db.get_schedule(sid)
+        except ConnectionUnavailableError:
+            # The schedule is saved: failing here would invite a retry that saves another. A rescan registers it.
+            logger.warning("Workflows scheduler: could not read back a new schedule; a rescan will register it")
+            return sid
         if s and s.enabled:
             if s.acp_config_json:
                 self._add_acp_job(s, int(user_id))

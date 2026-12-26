@@ -1,7 +1,10 @@
+from types import SimpleNamespace
+
 import pytest
 
 from tldw_Server_API.app.api.v1.utils import cache, http_errors, request_parsing
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    CharactersRAGDB,
     CharactersRAGDBError,
     ConflictError as ChaChaConflictError,
     InputError as ChaChaInputError,
@@ -14,6 +17,7 @@ from tldw_Server_API.app.core.DB_Management.Kanban_DB import (
     NotFoundError as KanbanNotFoundError,
 )
 from tldw_Server_API.app.core.DB_Management.backends.base import (
+    ConnectionUnavailableError,
     DatabaseError as BackendDatabaseError,
 )
 from tldw_Server_API.app.core.DB_Management.Meetings_DB import (
@@ -45,6 +49,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     ConflictError,
     DatabaseError,
     InputError,
+    MediaConnectionUnavailableError,
     SchemaError,
 )
 
@@ -419,3 +424,36 @@ def test_http_error_mapping_can_skip_database_error_logging(monkeypatch):
     assert http_exc.status_code == 500
     assert http_exc.detail == "Database error moving media to trash"
     assert logged_calls == []
+
+
+@pytest.mark.parametrize("error_type", [ConnectionUnavailableError, MediaConnectionUnavailableError])
+def test_map_db_error_to_http_answers_503_when_no_connection_was_available(error_type):
+    http_exc = http_errors.map_db_error_to_http(
+        error_type("driver text"), default_detail="Media DB unavailable", database_status_code=500
+    )
+
+    assert (http_exc.status_code, http_exc.detail) == (503, "database_unavailable")
+
+
+def test_map_db_error_to_http_finds_a_missing_connection_behind_a_store_error():
+    """ChaChaNotes wraps the backend error once per layer, and character import asks for 400 on a database error."""
+
+    def exhausted():
+        raise ConnectionUnavailableError("driver text")
+
+    backend = SimpleNamespace(get_pool=lambda: SimpleNamespace(get_connection=exhausted))
+    with pytest.raises(CharactersRAGDBError) as opened:
+        CharactersRAGDB._open_new_connection(SimpleNamespace(backend=backend))
+    initialised = CharactersRAGDBError("Database initialization failed")
+    initialised.__cause__ = opened.value
+
+    for error in (opened.value, initialised):
+        http_exc = http_errors.map_db_error_to_http(error, database_status_code=400)
+        assert (http_exc.status_code, http_exc.detail) == (503, "database_unavailable")
+
+
+def test_map_db_error_to_http_does_not_loop_on_an_error_that_causes_itself():
+    error = BackendDatabaseError("failed")
+    error.__cause__ = error
+
+    assert http_errors.map_db_error_to_http(error).status_code == 500

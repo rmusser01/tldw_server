@@ -1,0 +1,57 @@
+---
+id: TASK-17985
+title: Answer 503 when a request finds no PostgreSQL connection
+status: In Progress
+labels:
+- database
+- postgresql
+- api
+dependencies:
+- TASK-17920
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Since TASK-17920 every failed PostgreSQL checkout raises ConnectionUnavailableError. Feed create and update answer 503 database_unavailable, but the workflow and ACP schedule endpoints let it become a generic 500. One app-level exception handler should cover every endpoint that does not catch the error itself. Stacked on PR 6031.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [x] #1 Workflow and ACP schedule requests answer 503 with detail database_unavailable when no connection is available
+- [x] #2 One app-level handler does this, also for the Media DB error subclass, and other database errors still answer 500
+- [x] #3 The feed create and update handlers only re-raise, and their response is unchanged
+- [x] #4 No response contains driver text
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+ADR required: no. This adds one exception handler beside the existing ones and one branch to the existing database-error mapper; no contract, schema or dependency decision changes.
+
+The handler alone was not enough. map_db_error_to_http, used by most database dependencies and endpoints, turned the outage into 500 before the handler could see it, so it now answers 503 too and the handler reuses it. The mapper follows __cause__, because ChaChaNotes and Prompt Studio raise their own error from the failed checkout.
+
+Review found two more schedule problems, both fixed: an admin rescan answered 200 in an outage, and a schedule saved just before the connection was lost answered an error, which invites a retry that saves a second one.
+
+Accepted: a background rescan that fails now retries at the next heartbeat (at most 5 s) instead of after 30 s, and skips research-wait recovery for that round. An ACP create can wait for the pool twice after saving.
+
+Known limits: endpoints that catch the database error and answer 500 themselves without the mapper still do, for example in reading, outputs, audiobooks, evaluations and some watchlists routes. ChaChaNotes errors reach 503 only through the mapper.
+
+Stacked on PR 6031 (TASK-17920).
+Renumbered from TASK-17921, which PR 6038 also used.
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+<!-- SECTION:FINAL_SUMMARY:END -->
+
+## Definition of Done
+<!-- DOD:BEGIN -->
+- [ ] #1 Acceptance criteria completed
+- [ ] #2 Tests or verification recorded
+- [ ] #3 Documentation updated when relevant
+- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [ ] #5 Final summary added
+- [ ] #6 Known skips or blockers documented
+<!-- DOD:END -->
