@@ -1,4 +1,5 @@
 import { buildResearchLaunchPath } from "@/routes/route-paths"
+import type { ComparisonResult, Label } from "@/services/workspace-comparisons"
 import type {
   ArtifactSourceCoverage,
   ArtifactSourceCoverageEntry,
@@ -457,4 +458,58 @@ export const buildLiteratureDeepResearchLaunchPath = (
     sourceArtifactTitle: artifact.title,
     followUp: buildLiteratureDeepResearchFollowUp(artifact, sourceCoverage)
   })
+}
+
+const COMPARISON_QUERY_LIMIT = 4000
+const COMPARISON_OPEN_PAIRS = 5
+
+type Words = {
+  say: (key: string, fallback: string, values?: Record<string, unknown>) => string
+  of: (kind: "label" | "dimension", value: string) => string
+}
+
+/**
+ * Draft a research question from the open points of a private comparison, in the words of the screen. The owner
+ * edits it before it is sent. Both sides keep their source, and the open label keeps its doubt.
+ */
+export const buildComparisonResearchQuery = (
+  view: ComparisonResult,
+  sourceName: (sourceId: string) => string,
+  { say, of }: Words
+): string => {
+  const shown = new Set(
+    view.groups.flatMap((group) => (group.dismissed ? [] : group.position_ids))
+  )
+  const statement = (id: string) => {
+    const found = view.positions.find((position) => position.id === id)!
+    const caveat = found.limitations
+      ? " " + say("draftLimitation", "(Limitation: {{text}})", { text: found.limitations })
+      : ""
+    return `${sourceName(found.source_id)}: ${found.assertion}${caveat}`
+  }
+  const open = view.relations
+    .filter(
+      (relation) =>
+        (relation.label === "direct_conflict" || relation.label === "unresolved") &&
+        relation.position_ids.every((id) => shown.has(id))
+    )
+    .slice(0, COMPARISON_OPEN_PAIRS)
+    .map((relation) => {
+      const what = relation.unknown.map((name) => of("dimension", name).toLocaleLowerCase()).join(", ")
+      const label = of("label", relation.label)
+      const point = what ? say("draftUnknown", "{{label}}, unknown: {{what}}.", { label, what }) : `${label}.`
+      const judged =
+        relation.label === relation.machine_label
+          ? say("unverified", "Not verified by a person.")
+          : say("ownLabel", "My own label.")
+      return `- ${relation.position_ids.map(statement).join("\n  ")}\n  ${point} ${judged}`
+    })
+  return [
+    view.question,
+    view.note ? say("draftSettle", "What would settle this: {{text}}", { text: view.note.text }) : "",
+    open.length ? `${say("openPoints", "Open points in the sources I have:")}\n${open.join("\n")}` : ""
+  ]
+    .filter(Boolean)
+    .join("\n\n")
+    .slice(0, COMPARISON_QUERY_LIMIT)
 }

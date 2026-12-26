@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from contextlib import contextmanager
 import importlib
 import json
+from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Any
 
@@ -164,7 +164,7 @@ def _install_video_overview_success_doubles(
             assert user_id == "42"
             return cls()
 
-        def __enter__(self) -> "_CollectionsDB":
+        def __enter__(self) -> _CollectionsDB:
             return self
 
         def __exit__(self, *exc_info: object) -> None:
@@ -609,7 +609,7 @@ async def test_infographic_worker_generates_image_and_updates_workspace_artifact
             assert user_id == "42"
             return cls()
 
-        def __enter__(self) -> "_CollectionsDB":
+        def __enter__(self) -> _CollectionsDB:
             return self
 
         def __exit__(self, *exc_info: object) -> None:
@@ -740,7 +740,7 @@ async def test_infographic_worker_cleans_output_when_final_workspace_update_fail
             assert user_id == "42"
             return cls()
 
-        def __enter__(self) -> "_CollectionsDB":
+        def __enter__(self) -> _CollectionsDB:
             return self
 
         def __exit__(self, *exc_info: object) -> None:
@@ -860,7 +860,7 @@ async def test_video_overview_worker_generates_narrated_slideshow_mp4(
             assert user_id == "42"
             return cls()
 
-        def __enter__(self) -> "_CollectionsDB":
+        def __enter__(self) -> _CollectionsDB:
             return self
 
         def __exit__(self, *exc_info: object) -> None:
@@ -1280,7 +1280,7 @@ async def test_infographic_worker_marks_workspace_artifact_failed_on_generation_
             assert user_id == "42"
             return cls()
 
-        def __enter__(self) -> "_CollectionsDB":
+        def __enter__(self) -> _CollectionsDB:
             return self
 
         def __exit__(self, *exc_info: object) -> None:
@@ -1372,7 +1372,7 @@ async def test_video_overview_worker_marks_workspace_artifact_failed_on_render_e
         def for_user(cls, user_id: str) -> Any:
             return cls()
 
-        def __enter__(self) -> "_CollectionsDB":
+        def __enter__(self) -> _CollectionsDB:
             return self
 
         def __exit__(self, *exc_info: object) -> None:
@@ -1857,6 +1857,11 @@ async def test_worker_runner_filters_worker_sdk_to_research_output_jobs(
     config = captured["config"]
     assert config.worker_id == "rw-output-test"
     assert config.queue == "high"
-    assert captured["run_kwargs"]["job_type"] == output_jobs.RESEARCH_WORKSPACE_OUTPUT_JOB_TYPE
+    assert captured["run_kwargs"]["job_types"] == (
+        output_jobs.RESEARCH_WORKSPACE_OUTPUT_JOB_TYPE,
+        "research_workspace.claim_recheck",
+    )
+    assert config.bind_completion_token
+    assert callable(captured["run_kwargs"]["on_completed"])
     assert callable(captured["run_kwargs"]["handler"])
     assert callable(captured["run_kwargs"]["progress_cb"])

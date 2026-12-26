@@ -1,3 +1,5 @@
+import { ClaimLedger, tableCoverageComplete } from "./ClaimLedger"
+import type { CompareRow } from "./ClaimReview"
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 import { speakBrowserUtterance } from "@/services/browser-speech"
 import React, { Suspense, useState, useEffect, useRef } from "react"
@@ -117,6 +119,8 @@ import {
   getArtifactCapabilityId,
   getCapability,
   getCapabilityCopy,
+  comparisonsOffered,
+  ledgerOffered,
   type ResearchWorkspaceCapabilityId,
   type ResearchWorkspaceCapabilityMode,
   type ResearchWorkspaceCapabilitiesResponse
@@ -137,6 +141,7 @@ export { estimateGenerationSeconds, estimateGenerationTokens, estimateGeneration
 const StoredMediaArtifactViewer = React.lazy(() => import("./StoredAudioArtifactViewer"))
 const StudioProjectEditor = React.lazy(() => import("./StudioProjectEditor"))
 const StudioHistoryDialog = React.lazy(() => import("./StudioHistoryDialog"))
+const DisagreementExplorer = React.lazy(() => import("./DisagreementExplorer"))
 
 const ARTIFACT_TYPE_ICONS: Record<ArtifactType, React.ElementType> = {
   audio_overview: Headphones,
@@ -800,6 +805,10 @@ const getArtifactOutboundToolLink = (
 }
 
 const isArtifactClaimChecked = (artifact: GeneratedArtifact): boolean => {
+  if (artifact.type === "data_table") {
+    return Boolean(artifact.data?.claimVerification && !artifact.redaction?.redacted &&
+      artifact.redaction?.supportSafe !== false && tableCoverageComplete(artifact))
+  }
   const data = (artifact.data || {}) as Record<string, unknown>
   return Boolean(
     data.claimVerification ||
@@ -828,9 +837,55 @@ const renderQuickNotesSection = (
 // Component
 // ─────────────────────────────────────────────────────────────────────────────
 
+/** What the server offers now. An open table reads it here, because its content was made when it opened. */
+const LedgerTools = React.createContext<{
+  ledger: boolean
+  /** Set while the server offers private comparisons. */
+  comparisons?: { modelAvailable: boolean; workerOff: boolean }
+}>({ ledger: true })
+
+function SavedTableLedger({ artifact, workspaceId, onJump }: {
+  artifact: GeneratedArtifact
+  workspaceId: string
+  onJump?: (row: number) => void
+}) {
+  const { ledger, comparisons } = React.useContext(LedgerTools)
+  const [seed, setSeed] = useState<Parameters<CompareRow>[0]>()
+  const opener = useRef<HTMLElement | null>(null)
+  // The open drawer holds the focus, so give it back only once the drawer is gone.
+  useEffect(() => {
+    if (!seed) opener.current?.focus()
+  }, [seed])
+  const sources = useWorkspaceStore(state => state.sources)
+  const current = useWorkspaceStore(state => state.generatedArtifacts.find(item => item.id === artifact.id))
+  const active = useWorkspaceStore(state => state.workspaceId)
+  const scopeKey = useWorkspaceStore(state => state.serverWorkspace?.scopeKey)
+  if (!ledger || active !== workspaceId || !current || current.removedFromStudio || current.status !== "completed" ||
+      current.version !== artifact.version || current.content !== artifact.content ||
+      current.workspaceArtifactVersion !== artifact.workspaceArtifactVersion ||
+      current.artifactVersionId !== artifact.artifactVersionId || current.redaction?.redacted ||
+      current.redaction?.supportSafe === false || current.redaction?.redactedFields?.length ||
+      (current.workspaceArtifactId && (!scopeKey || !hasWorkspaceArtifactOrigin(current, scopeKey, workspaceId)))) return null
+  return <>
+    <ClaimLedger artifact={current} scopeKey={scopeKey} sources={sources} workspaceId={workspaceId} onJump={onJump}
+      onCompare={comparisons && scopeKey ? (next, button) => {
+        opener.current = button
+        setSeed(next)
+      } : undefined} />
+    {seed && comparisons && scopeKey && (
+      <Suspense fallback={null}>
+        <DisagreementExplorer workspaceId={workspaceId} scopeKey={scopeKey} seed={seed}
+          {...comparisons}
+          onClose={() => setSeed(undefined)} />
+      </Suspense>
+    )}
+  </>
+}
+
 interface StudioPaneProps {
   serverWorkspaceId?: string | null
   noteWriteWorkspaceId?: string | null
+  claimLedgerEnabled?: boolean
   /** Callback to hide/collapse the pane */
   onHide?: () => void
   /** Callback to focus or open the workspace Sources pane/tab */
@@ -847,7 +902,7 @@ interface StudioPaneProps {
  * StudioPane - Right pane for generating outputs
  */
 export const StudioPane: React.FC<StudioPaneProps> = ({
-  serverWorkspaceId, noteWriteWorkspaceId,
+  serverWorkspaceId, noteWriteWorkspaceId, claimLedgerEnabled = true,
   onHide,
   onRequestSources,
   researchWorkspaceCapabilities,
@@ -1139,6 +1194,14 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
   // ── Hooks ──
 
   const artifactGeneration = useArtifactGeneration({
+    onTableRejection: (report, sources, scopeKey) => {
+      if (!workspaceId || !claimLedgerEnabled) return
+      openArtifactViewer({
+        title: t("playground:ledger.rejected", "Claim verification failed. Review the sources and retry."),
+        content: <ClaimLedger artifact={{ data: { claimVerification: report, sourceMediaIds: sources.map(s => s.mediaId) } }}
+          workspaceId={workspaceId} scopeKey={scopeKey} sources={sources} />,
+      })
+    },
     messageApi,
     selectedMediaIds,
     selectedSources,
@@ -1350,6 +1413,21 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
   } = audioTts
 
   const showAudioSettingsPanel = showTtsSettings || contextualAudioSettingsVisible
+
+  const scopeKey = useWorkspaceStore((s) => s.serverWorkspace?.scopeKey)
+  const [comparing, setComparing] = useState(false)
+  const compareOpener = useRef<HTMLElement | null>(null)
+  useEffect(() => {
+    if (!comparing) compareOpener.current?.focus()
+  }, [comparing])
+  const comparisonCapability = getCapability(researchWorkspaceCapabilities, "evidence_comparison")
+  const comparisons =
+    claimLedgerEnabled && scopeKey && workspaceId && comparisonsOffered(researchWorkspaceCapabilities)
+      ? {
+          modelAvailable: comparisonCapability.mode !== "block",
+          workerOff: comparisonCapability.reason_code === "comparison_worker_off"
+        }
+      : undefined
 
   const getOutputCapability = React.useCallback(
     (
@@ -1654,7 +1732,7 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
     const handleReviewStateUpdate = (nextState: Parameters<NonNullable<React.ComponentProps<typeof TraceableArtifactDetail>["onReviewStateChange"]>>[0]) => {
       updateArtifactStatus(artifact.id, artifact.status, { reviewStatus: nextState })
     }
-    const withProvenanceDisclosure = (primaryView: React.ReactNode) => (
+    const withProvenanceDisclosure = (primaryView: React.ReactNode, ledger?: React.ReactNode) => (
       <div className="space-y-4">
         {primaryView}
         <details className="rounded-lg border border-border bg-surface2/30 p-3">
@@ -1666,6 +1744,7 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
           </summary>
           <div className="mt-3">
             <TraceableArtifactDetail
+              ledger={ledger}
               artifact={artifact}
               onReviewStateChange={handleReviewStateUpdate}
             />
@@ -1740,11 +1819,14 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
     if (artifact.type === "data_table" && artifact.content) {
       openArtifactViewer({
         title: artifact.title,
-        content: withProvenanceDisclosure(
-          renderArtifactModalContent(
-            <DataTableArtifactViewer title={artifact.title} content={artifact.content} />,
-            t("playground:studio.loadingOutputViewer", "Loading output viewer...")
-          )
+        content: renderArtifactModalContent(
+          <DataTableArtifactViewer title={artifact.title} content={artifact.content}
+            renderDetails={jump => withProvenanceDisclosure(null,
+              claimLedgerEnabled && ledgerOffered(researchWorkspaceCapabilities) && workspaceId && (!artifact.ownerScope || artifact.ownerScope === "user") && !artifact.templateId
+                ? <SavedTableLedger artifact={artifact} workspaceId={workspaceId} onJump={jump} />
+                : undefined
+            )} />,
+          t("playground:studio.loadingOutputViewer", "Loading output viewer...")
         ),
         ...responsiveModalProps(980),
         footer: null,
@@ -1935,7 +2017,9 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
       className="flex h-full min-h-0 flex-col overflow-hidden"
     >
       {contextHolder}
-      {artifactModalContextHolder}
+      <LedgerTools.Provider value={{ ledger: ledgerOffered(researchWorkspaceCapabilities), comparisons }}>
+        {artifactModalContextHolder}
+      </LedgerTools.Provider>
       {outputEditor?.mode === "history" && outputEditor.workspaceId === workspaceId && (
         <Suspense fallback={<p role="status">{t("playground:studio.loadingHistory", "Loading version history…")}</p>}>
           <StudioHistoryDialog
@@ -2574,6 +2658,13 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
                 disabledReason={
                   generationPrerequisiteMessage ||
                   (isGeneratingOutput ? "Generating..." : undefined)
+                }
+                onCompareEvidence={
+                  comparisons &&
+                  ((event) => {
+                    compareOpener.current = event.currentTarget
+                    setComparing(true)
+                  })
                 }
                 onSelectTemplate={(templateId) => {
                   const template = getWorkProductTemplate(templateId)
@@ -3444,6 +3535,18 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
           </div>
       </div>
       </div>
+
+      {comparing && comparisons && scopeKey && workspaceId && (
+        <Suspense fallback={null}>
+          <DisagreementExplorer
+            key={JSON.stringify([scopeKey, workspaceId])}
+            workspaceId={workspaceId}
+            scopeKey={scopeKey}
+            {...comparisons}
+            onClose={() => setComparing(false)}
+          />
+        </Suspense>
+      )}
 
       {/* Notes Tab Panel — dedicated full-height scroll area (ADR-145) */}
       <div

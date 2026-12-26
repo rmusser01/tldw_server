@@ -5,7 +5,7 @@ import math
 import os
 import shutil
 import sqlite3
-import subprocess
+import subprocess  # nosec B404 - runs only pg_dump and pg_restore, without a shell
 import tempfile
 import time
 import urllib.parse
@@ -60,6 +60,40 @@ def _sqlite_error_is_busy(exc: BaseException) -> bool:
 
 _POSTGRES_TOOL_ENV = frozenset({"PGPASSWORD", "PGSSLMODE", "PGSSLROOTCERT", "PGCONNECT_TIMEOUT"})
 _POSTGRES_LEGACY_AUTH_ENV = frozenset({"PGSSLCERT", "PGSSLKEY", "PGPASSFILE"})
+# Saved claim checks and comparisons, with the column that names the current one. A restore can bring back other
+# sources than the ones they were checked against, so it closes them and the owner runs them again (ADR-359, ADR-360).
+# Their revision jumps to the current time, because the replaced history already used the next numbers.
+_CHECKED_RESULTS = {"workspace_claim_ledgers": "current_run_id", "workspace_comparison_heads": "run_id"}
+
+
+def _close_checked_results(target: sqlite3.Connection) -> None:
+    """Close every saved check in a restored SQLite file, and refuse any run that was still pending."""
+    for table, current in _CHECKED_RESULTS.items():
+        if target.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone():
+            target.execute(
+                f"UPDATE {table} SET {current} = NULL, "  # nosec B608 -- constants
+                "revision = MAX(revision + 1, CAST(strftime('%s', 'now') AS INTEGER))"
+            )
+    target.commit()
+
+
+def _close_checked_results_sql() -> str:
+    """The same for PostgreSQL, in one transaction. Owner policies also bind the restoring role, so lift them inside it."""
+    names = ", ".join(f"('{table}', '{current}')" for table, current in _CHECKED_RESULTS.items())
+    return f"""DO $$
+    DECLARE item record;
+    BEGIN
+        FOR item IN
+            SELECT c.oid::regclass AS name, v.current FROM (VALUES {names}) AS v(name, current)
+            JOIN pg_catalog.pg_class c ON c.relname = v.name AND c.relkind = 'r'
+        LOOP
+            EXECUTE format('ALTER TABLE %s NO FORCE ROW LEVEL SECURITY', item.name);
+            EXECUTE format(
+                'UPDATE %s SET %I = NULL, revision = GREATEST(revision + 1, extract(epoch FROM now())::bigint)',
+                item.name, item.current);
+            EXECUTE format('ALTER TABLE %s FORCE ROW LEVEL SECURITY', item.name);
+        END LOOP;
+    END $$"""  # nosec B608 -- constants
 
 
 def _refuse_sqlite_preference_state(connection: sqlite3.Connection) -> None:
@@ -162,6 +196,14 @@ def _copy_sqlite_database_via_backup(
                 # SQLite's backup API needs a destination with no open transaction.
                 target.rollback()
             _backup_sqlite_pages(source, target, timeout)
+            if require_target_exclusive_lock:
+                try:
+                    _close_checked_results(target)
+                except sqlite3.Error as exc:
+                    raise sqlite3.OperationalError(
+                        "the data was restored, but its saved claim checks and comparisons are still open; "
+                        "stop active clients and restore again"
+                    ) from exc
 
 
 def _backup_sqlite_pages(source: sqlite3.Connection, target: sqlite3.Connection, timeout: float) -> None:
@@ -1033,6 +1075,17 @@ def restore_postgres_backup(
                 msg = f"pg_restore failed (exit status {proc.returncode})"
                 logger.error(msg)
                 return msg
+            if any(table in listing.stdout for table in _CHECKED_RESULTS):
+                closing_checks = _run_postgres_tool(
+                    [psql, *target, "-d", dbname, "-Xqw", "-v", "ON_ERROR_STOP=1", "-c", _close_checked_results_sql()],
+                    env=env,
+                    timeout_seconds=remaining(),
+                    **({"allow_legacy_auth": True} if legacy_auth else {}),
+                )
+                if closing_checks.returncode != 0:
+                    msg = "PostgreSQL data was restored, but its saved claim checks and comparisons could not be closed"
+                    logger.error(msg)
+                    return msg
             logger.info("PostgreSQL restore completed successfully")
             return "ok"
     except PostgresToolTimeout:

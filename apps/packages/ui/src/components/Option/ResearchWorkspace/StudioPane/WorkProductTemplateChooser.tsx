@@ -1,6 +1,7 @@
 import React from "react"
 import { Tooltip } from "antd"
-import { FileText } from "lucide-react"
+import { FileText, Scale } from "lucide-react"
+import { useTranslation } from "react-i18next"
 import type { WorkProductTemplateId } from "@/workspace-templates/types"
 import {
   WORK_PRODUCT_TEMPLATES,
@@ -13,6 +14,8 @@ type WorkProductTemplateChooserProps = {
   onSelectTemplate: (templateId: WorkProductTemplateId) => void
   disabled?: boolean
   disabledReason?: string
+  /** Present only while the server offers private comparisons. */
+  onCompareEvidence?: React.MouseEventHandler<HTMLButtonElement>
 }
 
 export const isActionableWorkProductTemplate = (template: WorkProductTemplate) =>
@@ -25,8 +28,10 @@ export const WorkProductTemplateChooser: React.FC<
   selectedSourceCount,
   onSelectTemplate,
   disabled = false,
-  disabledReason
+  disabledReason,
+  onCompareEvidence
 }) => {
+  const { t } = useTranslation(["playground"])
   const visibleTemplates = WORK_PRODUCT_TEMPLATES.filter(
     isActionableWorkProductTemplate
   )
@@ -42,6 +47,27 @@ export const WorkProductTemplateChooser: React.FC<
         </span>
       </div>
       <div className="grid gap-2">
+        {onCompareEvidence && (
+          <button
+            type="button"
+            aria-label={t("playground:comparison.title", "Compare evidence")}
+            onClick={onCompareEvidence}
+            className="flex w-full items-start gap-2 rounded-md border border-border bg-surface2/30 px-3 py-2 text-left transition-colors hover:border-primary/50 hover:bg-primary/5"
+          >
+            <Scale className="mt-0.5 h-4 w-4 flex-none text-text-muted" aria-hidden="true" />
+            <span className="min-w-0 flex-1">
+              <span className="block text-xs font-medium text-text">
+                {t("playground:comparison.title", "Compare evidence")}
+              </span>
+              <span className="mt-1 block text-[11px] leading-snug text-text-muted">
+                {t(
+                  "playground:comparison.entry",
+                  "See where your sources agree, conflict or cannot be compared. Private to you."
+                )}
+              </span>
+            </span>
+          </button>
+        )}
         {visibleTemplates.map((template, index) => {
           const showLiteratureReviewLabel =
             template.category === "literature_review" &&

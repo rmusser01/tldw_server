@@ -2837,6 +2837,26 @@ def _migrate_from_v109_to_v110_postgres(ctx, conn: Any) -> None:
     postgres_schema._set_schema_version_postgres(ctx, conn, 110)
 
 
+def _migrate_from_v110_to_v111_postgres(ctx, conn: Any) -> None:
+    """Install and verify forced owner policies before publishing the version."""
+    from ..workspace_claim_review_schema import statements, verify_postgres
+
+    for sql in statements(True):
+        ctx.backend.execute(sql, connection=conn)
+    verify_postgres(ctx, conn)
+    postgres_schema._set_schema_version_postgres(ctx, conn, 111)
+
+
+def _migrate_from_v111_to_v112_postgres(ctx, conn: Any) -> None:
+    """Install private comparisons and verify their forced owner policies before publishing the version."""
+    from ..workspace_comparison_schema import statements, verify_postgres
+
+    for sql in statements(True):
+        ctx.backend.execute(sql, connection=conn)
+    verify_postgres(ctx, conn)
+    postgres_schema._set_schema_version_postgres(ctx, conn, 112)
+
+
 # Source schema version -> step name for the v72+ upgrades, in order (R3, R12). The v5 to v71 ladder stays inline in
 # `_initialize_schema_postgres`. Names are resolved on this module at call time. Pinned by test_chacha_structure_pins.py
 # (FROZEN_POSTGRES). To add a migration: write `_migrate_from_v<N>_to_v<N+1>_postgres(ctx, conn)` here, add its key below, raise
@@ -2880,4 +2900,6 @@ POSTGRES_STEPS: dict[int, str] = {
     107: "_migrate_from_v107_to_v108_postgres",
     108: "_migrate_from_v108_to_v109_postgres",
     109: "_migrate_from_v109_to_v110_postgres",
+    110: "_migrate_from_v110_to_v111_postgres",
+    111: "_migrate_from_v111_to_v112_postgres",
 }

@@ -98,6 +98,67 @@ const readCanonicalPathname = (path: unknown): string | null => {
   return pathname
 }
 
+const ledgerUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+// Scoped requests can carry credentials. Admit only the six native owner operations.
+function ledgerRequest(suffix: string, query: string, method: string): boolean {
+  const [first, second] = suffix.slice(1).split("/")
+  if (method === "POST") {
+    return !query && (!suffix || suffix === "/rechecks" ||
+      (ledgerUuid.test(first) && second === "decisions"))
+  }
+  if (method !== "GET" || !query.startsWith("?") || query.includes("#")) return false
+  const params = new URLSearchParams(query)
+  const only = (...keys: string[]) =>
+    params.size === keys.length && keys.every(key => params.getAll(key).length === 1)
+  const version = params.get("artifact_version_id")
+  const saved = !!version && version.length <= 512 && !/[\r\n]/.test(version)
+  if (!suffix) return saved && only("artifact_version_id")
+  if (!ledgerUuid.test(params.get("ledger_id") ?? "")) return false
+  if (suffix === "/worksheet") {
+    const revision = params.get("expected_ledger_revision") ?? ""
+    return saved && ledgerUuid.test(params.get("run_id") ?? "") &&
+      /^(json|csv|md)$/.test(params.get("format") ?? "") &&
+      /^(0|[1-9]\d*)$/.test(revision) && Number.isSafeInteger(Number(revision)) &&
+      only("ledger_id", "run_id", "artifact_version_id", "expected_ledger_revision", "format")
+  }
+  if (first === "rechecks") return ledgerUuid.test(second) && only("ledger_id")
+  const after = params.get("after") ?? "0"
+  return ledgerUuid.test(first) && second === "history" && saved &&
+    ledgerUuid.test(params.get("run_id") ?? "") && /^(0|[1-9]\d*)$/.test(after) &&
+    Number.isSafeInteger(Number(after)) &&
+    only("ledger_id", "run_id", "artifact_version_id", ...(params.has("after") ? ["after"] : []))
+}
+
+// Private comparisons, for their owner. Every other method, parameter or longer path is refused.
+function comparisonRequest(suffix: string, query: string, method: string): boolean {
+  if (query && (!query.startsWith("?") || query.includes("#"))) return false
+  const params = new URLSearchParams(query)
+  const only = (allowed: string[], required = false) =>
+    [...params.keys()].every(key => allowed.includes(key) && params.getAll(key).length === 1) &&
+    (!required || params.size === allowed.length)
+  const whole = (key: string) => {
+    const value = params.get(key) ?? "0"
+    return /^(0|[1-9]\d*)$/.test(value) && Number.isSafeInteger(Number(value))
+  }
+  if (!suffix) return method === "POST" ? !query
+    : method === "GET" && only(["offset", "limit"]) && whole("offset") && whole("limit")
+  if (suffix === "/preflight") return method === "POST" && !query
+  const [first, second, more] = suffix.slice(1).split("/")
+  if (more !== undefined) return false
+  if (first === "operations")
+    return ledgerUuid.test(second ?? "") && !query && (method === "GET" || method === "DELETE")
+  if (!ledgerUuid.test(first)) return false
+  if (second === "edits") return method === "POST" && !query
+  if (second === "history")
+    return method === "GET" && only(["after", "limit"]) && whole("after") && whole("limit")
+  if (second !== undefined) return false
+  return method === "DELETE"
+    ? only(["expected_revision", "operation_id"], true) && whole("expected_revision") &&
+      ledgerUuid.test(params.get("operation_id") ?? "")
+    : method === "GET" && !query
+}
+
 export const isServicePromptRequestPath = (
   path: unknown,
   method: unknown
@@ -251,6 +312,12 @@ export const isServicePromptRequestPath = (
     return ["PATCH", "DELETE"].includes(requestMethod)
   if (/^\/api\/v1\/workspaces\/[^/]+\/artifacts$/.test(pathname)) return ["GET", "POST"].includes(requestMethod)
   if (/^\/api\/v1\/workspaces\/[^/]+\/artifacts\/[^/]+$/.test(pathname)) return requestMethod === "PUT"
+  const ledger = /^\/api\/v1\/workspaces\/[^/]+\/artifacts\/[^/]+\/ledger((?:\/[^/]+){0,2})$/.exec(pathname)
+  if (ledger) return ledgerRequest(ledger[1], String(path).slice(pathname.length), requestMethod)
+  const comparison = /^\/api\/v1\/workspaces\/[^/]+\/comparisons((?:\/[^/]+)*)$/.exec(pathname)
+  if (comparison) return comparisonRequest(comparison[1], String(path).slice(pathname.length), requestMethod)
+  if (/^\/api\/v1\/workspaces\/[^/]+\/research-runs$/.test(pathname))
+    return requestMethod === "POST" && path === pathname
   const studioHistory =
     /^\/api\/v1\/workspaces\/[^/]+\/artifacts\/[^/]+\/studio-history(?:\/([1-9][0-9]*)\/restore)?$/.exec(pathname)
   if (studioHistory) {

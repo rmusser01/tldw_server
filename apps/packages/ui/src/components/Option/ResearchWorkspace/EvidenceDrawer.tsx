@@ -3,14 +3,18 @@ import { SafeRouterLink as Link } from "./SafeRouterLink"
 import { useTranslation } from "react-i18next"
 import { Button, Drawer, Input, Spin, message } from "antd"
 import { BookmarkPlus, ExternalLink, FileText, MapPin } from "lucide-react"
+import { resolveServicePromptScope } from "@/services/service-prompts"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import type { WorkspaceSource } from "@/types/workspace"
+import { unanswered } from "./StudioPane/hooks/useClaimReview"
 
 export interface EvidenceCitationTarget {
   mediaId?: number | null
   sourceId?: string | null
   title: string
   excerpt?: string | null
+  /** Where the excerpt starts in the stored text, in characters. */
+  start?: number | null
   chunkIndex?: number | null
   pageNumber?: number | null
   timestamp?: string | null
@@ -24,8 +28,14 @@ interface EvidenceDrawerProps {
   workspaceTag: string | null
   matchedSource?: WorkspaceSource | null
   onClose: () => void
+  workspaceOnly?: boolean
+  expectedScopeKey?: string
   onLocateInSources?: (target: EvidenceCitationTarget) => void
 }
+
+// The most that the source preview endpoint returns at once.
+const MAX_PREVIEW_CHARS = 12_000
+const MAX_PREVIEW_CHUNKS = 10
 
 const ANCHORED_ANNOTATIONS_KEY_PREFIX = "tldw:research-workspace:source-annotations:v1:"
 
@@ -36,6 +46,8 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
   workspaceTag,
   matchedSource,
   onClose,
+  workspaceOnly = false,
+  expectedScopeKey,
   onLocateInSources
 }) => {
   const { t } = useTranslation(["playground", "common"])
@@ -45,9 +57,16 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
     Array<{ index?: number; text: string; isCited?: boolean }>
   >([])
   const [chunkWindow, setChunkWindow] = React.useState(3)
+  const [attempt, setAttempt] = React.useState(0)
+  const [failed, setFailed] = React.useState(false)
+  // The document whose text is on screen. Asking for more of it must not take that text away first.
+  const shownFor = React.useRef<string | undefined>(undefined)
   const [highlightNote, setHighlightNote] = React.useState("")
   const [savingHighlight, setSavingHighlight] = React.useState(false)
 
+  // Around a known place only the text grows, so it is complete as soon as the text is at its limit.
+  const longest = chunkWindow >= 12 ||
+    (workspaceOnly && typeof target?.start === "number" && chunkWindow * 1800 >= MAX_PREVIEW_CHARS)
   const resolvedMediaId = target?.mediaId ?? matchedSource?.mediaId ?? null
 
   React.useEffect(() => {
@@ -58,24 +77,66 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
   React.useEffect(() => {
     if (!open || !target) return
     let cancelled = false
+    const controller = new AbortController()
 
+    const passage = JSON.stringify([workspaceId, expectedScopeKey, matchedSource?.id, matchedSource?.mediaId,
+      matchedSource?.webCapture?.versionNumber, target.excerpt, target.start])
     const loadContext = async () => {
       setLoading(true)
+      setFailed(false)
+      if (workspaceOnly && shownFor.current !== passage) {
+        shownFor.current = undefined
+        setContextChunks([])
+      }
       try {
         if (
           workspaceId &&
           matchedSource?.id &&
           typeof tldwClient.getWorkspaceSourcePreview === "function"
         ) {
+          const scope = workspaceOnly
+            ? await resolveServicePromptScope({ signal: controller.signal })
+            : undefined
+          if (cancelled) return
+          if (expectedScopeKey && scope?.scopeKey !== expectedScopeKey) {
+            // Another account is signed in now. The text on screen is not theirs.
+            shownFor.current = undefined
+            setContextChunks([])
+            return
+          }
+          const pin = workspaceOnly ? matchedSource.webCapture?.versionNumber : undefined
+          const maxChars = Math.min(MAX_PREVIEW_CHARS, chunkWindow * 1800)
+          const place = typeof target.start === "number" ? target.start : undefined
           const preview = await tldwClient.getWorkspaceSourcePreview(
             workspaceId,
             matchedSource.id,
             {
-              max_chars: chunkWindow * 1800,
-              chunk_limit: chunkWindow
-            }
+              max_chars: maxChars,
+              // Around a known place, the first chunks of the document are no context.
+              chunk_limit: place === undefined ? Math.min(MAX_PREVIEW_CHUNKS, chunkWindow) : 0,
+              ...(place === undefined ? {} : { start_char: Math.max(0, place - Math.floor(maxChars / 3)) }),
+              ...(pin !== undefined ? { version_number: pin } : {})
+            },
+            scope ? { requestScope: scope, signal: controller.signal } : undefined
           )
           if (cancelled) return
+          if (workspaceOnly) {
+            // A report may outlive a grant. Only show text returned by this workspace.
+            let found: typeof contextChunks = []
+            if (preview.workspace_id === workspaceId && preview.source_id === matchedSource.id &&
+                preview.media_id === matchedSource.mediaId && preview.content_available &&
+                (pin === undefined || preview.document_version_number === pin)) {
+              found = preview.snippets.filter(snip =>
+                snip.source_id === matchedSource.id && snip.media_id === matchedSource.mediaId
+              ).map(snip => ({
+                index: snip.chunk_index, text: snip.text,
+                isCited: Boolean(target.excerpt && snip.text.includes(target.excerpt))
+              }))
+            }
+            shownFor.current = passage
+            setContextChunks(found)
+            return
+          }
           const snippets = Array.isArray((preview as any)?.snippets)
             ? (preview as any).snippets
             : []
@@ -99,6 +160,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
           }
         }
 
+        if (workspaceOnly) return
         if (resolvedMediaId && typeof tldwClient.getMediaDetails === "function") {
           const details = await tldwClient.getMediaDetails(resolvedMediaId, {
             include_content: true,
@@ -138,8 +200,15 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
               : []
           )
         }
-      } catch {
-        if (!cancelled) {
+      } catch (error) {
+        if (!cancelled && workspaceOnly) {
+          if (unanswered(error)) setFailed(shownFor.current !== undefined)
+          else {
+            shownFor.current = undefined
+            setContextChunks([])
+          }
+        }
+        if (!cancelled && !workspaceOnly) {
           setContextChunks(
             target.excerpt
               ? [{ index: target.chunkIndex ?? 0, text: target.excerpt, isCited: true }]
@@ -154,8 +223,10 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
     void loadContext()
     return () => {
       cancelled = true
+      controller.abort()
     }
-  }, [chunkWindow, matchedSource?.id, open, resolvedMediaId, target, workspaceId])
+  }, [attempt, chunkWindow, matchedSource?.id, matchedSource?.mediaId, matchedSource?.webCapture?.versionNumber,
+      open, resolvedMediaId, target, workspaceId, workspaceOnly, expectedScopeKey])
 
   const handleSaveAnchoredHighlight = async () => {
     if (!target || (!target.excerpt && !highlightNote.trim())) return
@@ -240,7 +311,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
         open={open}
         onClose={onClose}
         placement="right"
-        width={480}
+        size="min(480px, 100vw)"
         destroyOnHidden
         title={
           <div className="flex min-w-0 items-center gap-2">
@@ -289,7 +360,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
                     {t("playground:evidence.locateInSources", "Locate in Sources")}
                   </button>
                 )}
-                {resolvedMediaId && (
+                {resolvedMediaId && !workspaceOnly && (
                   <Link
                     to={`/document-workspace?media_id=${encodeURIComponent(String(resolvedMediaId))}${workspaceId ? `&workspace_id=${encodeURIComponent(workspaceId)}` : ""}`}
                     data-testid="evidence-drawer-open-document-workspace"
@@ -302,7 +373,16 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
               </div>
             </div>
 
-            {target.excerpt && (
+            {workspaceOnly && (!loading || contextChunks.length > 0) && (
+              <p role="status" className="text-xs text-text-muted">
+                {!contextChunks.length
+                  ? t("playground:ledger.unavailablePreview", "Source preview unavailable")
+                  : !contextChunks.some(chunk => chunk.isCited)
+                    ? t("playground:ledger.noPassage", "The passage is not in the part of the source shown here.")
+                    : t("playground:ledger.match", "Cited passage found in the current preview")}
+              </p>
+            )}
+            {target.excerpt && (!workspaceOnly || contextChunks.some(chunk => chunk.isCited && chunk.text !== target.excerpt)) && (
               <div className="rounded-lg border border-primary/30 bg-primary/5 p-3">
                 <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-primary">
                   {t("playground:evidence.citedPassage", "Cited passage")}
@@ -320,13 +400,23 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
                 </p>
                 <Button
                   size="small"
-                  onClick={() => setChunkWindow((w) => Math.min(12, w + 3))}
-                  disabled={loading || chunkWindow >= 12}
+                  // Not disabled while it loads: that would take the keyboard focus away.
+                  onClick={() => {
+                    if (loading) return
+                    if (failed) setAttempt((n) => n + 1)
+                    else setChunkWindow((w) => Math.min(12, w + 3))
+                  }}
+                  disabled={!failed && longest}
                 >
                   {t("playground:evidence.expandContext", "Expand context")}
                 </Button>
               </div>
-              {loading ? (
+              {failed && (
+                <p role="status" className="text-xs text-warn">
+                  {t("playground:evidence.moreFailed", "More of the source could not be loaded. Try again.")}
+                </p>
+              )}
+              {loading && !(workspaceOnly && contextChunks.length) ? (
                 <div className="flex items-center justify-center py-8">
                   <Spin />
                 </div>
@@ -361,7 +451,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
               )}
             </div>
 
-            <div className="space-y-2 rounded-lg border border-border bg-surface2/30 p-3">
+            {!workspaceOnly && <div className="space-y-2 rounded-lg border border-border bg-surface2/30 p-3">
               <label
                 htmlFor="evidence-drawer-highlight-note"
                 className="flex items-center gap-1.5 text-xs font-semibold text-text"
@@ -388,7 +478,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
               >
                 {t("playground:evidence.saveHighlightButton", "Save highlight")}
               </Button>
-            </div>
+            </div>}
           </div>
         )}
       </Drawer>

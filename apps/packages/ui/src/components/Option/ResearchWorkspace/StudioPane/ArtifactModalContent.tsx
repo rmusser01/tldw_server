@@ -78,18 +78,24 @@ export const MindMapArtifactViewer: React.FC<{
 export const DataTableArtifactViewer: React.FC<{
   title: string
   content: string
-}> = ({ title, content }) => {
+  renderDetails?: (jump?: (row: number) => void) => React.ReactNode
+}> = ({ title, content, renderDetails }) => {
   const [query, setQuery] = useState("")
+  const [page, setPage] = useState(1)
+  const [location, setLocation] = useState<{ row: number; request: number } | null>(null)
+  const table = React.useRef<HTMLDivElement>(null)
   const tableData = React.useMemo(() => parseMarkdownTable(content), [content])
-
-  const filteredRows = React.useMemo(() => {
-    if (!tableData) return []
-    const normalized = query.trim().toLowerCase()
-    if (!normalized) return tableData.rows
-    return tableData.rows.filter((row) =>
-      row.some((cell) => cell.toLowerCase().includes(normalized))
-    )
-  }, [query, tableData])
+  const jump = (row: number) => {
+    setQuery("")
+    setPage(Math.ceil(row / 10))
+    setLocation(previous => ({ row, request: (previous?.request ?? 0) + 1 }))
+  }
+  React.useEffect(() => {
+    if (!location) return
+    const target = table.current?.querySelector<HTMLElement>(`[data-row-key="${location.row}"]`)
+    target?.focus()
+    target?.scrollIntoView?.({ block: "center" })
+  }, [location])
 
   const columns = React.useMemo(() => {
     if (!tableData) return []
@@ -107,14 +113,16 @@ export const DataTableArtifactViewer: React.FC<{
   }, [tableData])
 
   const dataSource = React.useMemo(() => {
-    return filteredRows.map((row, rowIndex) => {
-      const record: Record<string, string> = { key: String(rowIndex) }
+    const needle = query.trim().toLowerCase()
+    return (tableData?.rows ?? []).flatMap((row, index) => {
+      if (needle && !row.some(cell => cell.toLowerCase().includes(needle))) return []
+      const record: Record<string, string> = { key: String(index + 1) }
       row.forEach((cell, cellIndex) => {
         record[`col_${cellIndex}`] = cell
       })
-      return record
+      return [record]
     })
-  }, [filteredRows])
+  }, [query, tableData])
 
   const handleDownloadCsv = () => {
     if (!tableData) return
@@ -142,20 +150,21 @@ export const DataTableArtifactViewer: React.FC<{
   }
 
   if (!tableData) {
-    return (
+    return (<>
       <div className="max-h-[70vh] overflow-y-auto whitespace-pre-wrap rounded border border-border bg-surface p-3 text-sm">
         {content}
       </div>
-    )
+      {renderDetails?.()}
+    </>)
   }
 
-  return (
-    <div className="flex max-h-[70vh] flex-col gap-3">
+  return (<>
+    <div ref={table} className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
         <Input
           aria-label="Filter table rows"
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={(event) => { setQuery(event.target.value); setPage(1) }}
           placeholder="Filter table rows"
           prefix={<Search className="h-4 w-4 text-text-muted" />}
           className="w-72"
@@ -168,14 +177,18 @@ export const DataTableArtifactViewer: React.FC<{
         </Button>
       </div>
       <AntTable
+        key={location?.request ?? 0}
+        onRow={() => ({ tabIndex: -1 })}
+        rowClassName={row => row.key === String(location?.row) ? "bg-primary/10 outline outline-primary" : ""}
         columns={columns}
         dataSource={dataSource}
-        pagination={{ pageSize: 10, size: "small" }}
+        pagination={{ current: page, onChange: setPage, pageSize: 10, showSizeChanger: false, size: "small" }}
         size="small"
         scroll={{ x: true, y: 420 }}
       />
     </div>
-  )
+    {renderDetails?.(jump)}
+  </>)
 }
 
 const getArtifactPreviewRef = (

@@ -43,6 +43,8 @@ Research_Workspace currently owns the capability-readiness contract for the Rese
 
 - This package does not persist workspace state; the capability response schema is the contract.
 - The response includes a TTL so clients know when to refresh readiness.
+- `evidence_comparison` reports `comparisons_disabled` while `RESEARCH_WORKSPACE_COMPARISONS_ENABLED` is off, and Studio then hides the entry. A missing model blocks only new comparisons. It warns with `comparison_worker_off` while this server does not run the output worker (`RESEARCH_WORKSPACE_OUTPUT_JOBS_WORKER_ENABLED=false`, or sidecar mode without `true`), because a run then stays queued unless another server on the same database runs the worker. None of these changes the overall status.
+- `claim_ledger` reports `claim_ledger_disabled` while `RESEARCH_WORKSPACE_CLAIM_LEDGER_ENABLED=false`, and Studio then hides the ledger. It is on by default and never changes the overall status.
 - `sync_share` currently reports unknown/warn readiness until a concrete sync health collector is wired into this package.
 
 ### Security And Operations

@@ -22,7 +22,7 @@ Note: Secrets should be set via environment or `.env`. `config.txt` is supported
 - `TLDW_CONFIG_DIR`: Explicit directory containing `config.txt` and related config assets. Checked after `TLDW_CONFIG_PATH`.
 - `ENABLE_SECURITY_HEADERS`: Enable security headers middleware (defaults to true in production).
 - `UVICORN_WORKERS`: Uvicorn worker count (default 4 in Docker).
-- `LOG_LEVEL`: Application log level (`DEBUG|INFO|WARNING|ERROR`).
+- `LOG_LEVEL` sets the minimum level for server logs including the optional JSON sink. The process environment takes precedence over the selected dotenv file, then `[Logging] log_level` in `config.txt`. Supported levels are `TRACE`, `DEBUG`, `INFO`, `SUCCESS`, `WARNING`, `ERROR` and `CRITICAL`. Unrecognized or missing levels default to `INFO`. Restart the server after changes. Individual logger settings can further limit output.
 - `MAGIC_FILE_PATH`: Path to `magic.mgc` for `python-magic` if needed.
 
 ## ACP webhook delivery
@@ -292,6 +292,11 @@ The worker reads these positive integers locally for queued indexing and sync. A
 - `DATA_TABLES_CHAT_MAX_MESSAGES`: Maximum chat messages loaded per source (default `1500`).
 - `DATA_TABLES_LLM_MAX_TOKENS`: LLM response token budget for table generation (default `2000`).
 - `DATA_TABLES_LLM_TEMPERATURE`: LLM temperature for table generation (default `0.2`).
+
+## Research Workspace
+- `RESEARCH_WORKSPACE_COMPARISONS_ENABLED`: Turn on private source comparisons (`true|false`, default `false`). While it is off, the comparison routes return 404, queued comparison jobs wait without a model call, and no result is installed. Saved comparisons are kept. The worker reads it when it starts, so restart after a change. Runs also need the Research Workspace output worker. Without that worker, a run stays queued until it expires.
+- `RESEARCH_WORKSPACE_CLAIM_LEDGER_ENABLED`: Private owner review of saved Studio tables (`true|false`, default `true`). While it is off, the ledger routes return 404, queued rechecks wait without a model call, no result is installed, and Studio hides the ledger. Saved runs and decisions are kept. The worker reads it when it starts, so restart after a change. Rechecks need the same worker as comparisons.
+- `RESEARCH_WORKSPACE_OUTPUT_JOBS_WORKER_ENABLED`: Run the worker for Studio outputs, Claim Ledger rechecks and comparisons inside this server (`true|false`, default `true`). With `TLDW_WORKERS_SIDECAR_MODE=true` the default is `false`. No sidecar entry runs this worker, so set it to `true` on one server that uses the same database.
 
 ## Moderation Worker
 - `SYSTEMROOT` and `WINDIR`: OS-provided Windows paths passed to the isolated moderation worker for native startup. These are not moderation settings; the worker does not inherit the rest of the server environment.

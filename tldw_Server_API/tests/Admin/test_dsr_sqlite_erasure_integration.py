@@ -137,3 +137,42 @@ async def test_erasure_failure_logs_exclude_database_exception_content(
     assert "DSR erasure failed" in "\n".join(messages)
     assert private_marker not in "\n".join(messages)
     assert private_marker not in repr(result)
+
+
+async def test_workspace_erasure_counts_and_removes_only_the_subjects_workspaces(user_databases, monkeypatch) -> None:
+    """Shares live in another store, so each erased workspace also ends its shares there."""
+    for db in user_databases.values():
+        db.workspace_store.upsert_workspace("same-id", "Research")
+    user_databases[7].workspace_store.upsert_workspace("second", "Research 2")
+    # An older version labelled workspaces with the device. The file still belongs to one owner, who sees all three.
+    user_databases[7].workspace_store.upsert_workspace("labelled", "Research 3")
+    with user_databases[7].transaction() as conn:
+        conn.execute("UPDATE workspaces SET client_id = 'old-laptop' WHERE id = 'labelled'")
+    assert len(user_databases[7].workspace_store.list_workspaces()) == 3
+    revoked = AsyncMock()
+    monkeypatch.setattr(service, "on_workspace_deleted", revoked)
+    monkeypatch.setattr(service, "_end_workspace_shares", AsyncMock())
+
+    assert await service._count_workspaces(7) == 3
+    assert await service._erase_workspaces(7) == 3
+
+    assert await service._count_workspaces(7) == 0
+    assert await service._count_workspaces(8) == 1
+    assert sorted(call.args for call in revoked.await_args_list) == [("labelled", 7), ("same-id", 7), ("second", 7)]
+    assert service._ERASURE_HANDLERS["workspaces"] is service._erase_workspaces
+    assert "workspaces" in service._SUPPORTED_CATEGORY_KEYS
+
+
+async def test_workspace_preview_reads_a_library_from_before_workspaces(tmp_path, monkeypatch) -> None:
+    """An account that has not signed in since then must not break every preview."""
+    import sqlite3
+
+    path = tmp_path / "old.db"
+    monkeypatch.setattr(service.DatabasePaths, "get_chacha_db_path", lambda _owner: path)
+    monkeypatch.setattr(service, "_end_workspace_shares", AsyncMock())
+    with pytest.raises(service.DataSubjectRequestCoverageUnavailableError):
+        await service._count_workspaces(7)
+    assert await service._erase_workspaces(7) == 0
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE notes (id TEXT)")
+    assert await service._count_workspaces(7) == 0

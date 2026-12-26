@@ -9,6 +9,8 @@ export const RESEARCH_WORKSPACE_CAPABILITY_IDS = [
   "video_overview_generation",
   "image_generation",
   "infographic_generation",
+  "evidence_comparison",
+  "claim_ledger",
   "export_download",
   "sync_share"
 ] as const
@@ -110,6 +112,24 @@ export function getCapability(
   id: ResearchWorkspaceCapabilityId
 ): ResearchWorkspaceCapability {
   return payload?.capabilities[id] ?? buildUnknownCapability()
+}
+
+/**
+ * Only the server's switch hides comparisons. Without a model, or while a health check is slow, saved ones still open.
+ * A server that does not report them leaves the fallback, which names no dependency.
+ */
+export function comparisonsOffered(
+  payload: ResearchWorkspaceCapabilitiesResponse | null | undefined
+): boolean {
+  const { dependencies, reason_code } = getCapability(payload, "evidence_comparison")
+  return dependencies.length > 0 && reason_code !== "comparisons_disabled"
+}
+
+/** An older server has the ledger but does not report it, so only its switch hides it. */
+export function ledgerOffered(
+  payload: ResearchWorkspaceCapabilitiesResponse | null | undefined
+): boolean {
+  return getCapability(payload, "claim_ledger").reason_code !== "claim_ledger_disabled"
 }
 
 export function getArtifactCapabilityId(

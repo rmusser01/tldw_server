@@ -34,6 +34,7 @@
     "uat:live-tiers": "node scripts/live-tier-uat/run.mjs",
     "e2e:ux-regression": "node scripts/live-tier-uat/run.mjs --projects=ux-regression",
     "e2e:skills:certify": "node scripts/skills-certification/run.mjs",
+    "e2e:research-workspace:ledger": "cross-env TLDW_WEB_READY_CHECK=research-workspace playwright test e2e/workflows/research-workspace.spec.ts --project=chromium --workers=1 --reporter=line --retries=0 --grep \"claim ledger\"",
     "e2e:research-workspace:parity": "playwright test e2e/workflows/research-workspace.parity.spec.ts --reporter=line",
     "e2e:research-workspace:real": "playwright test e2e/workflows/research-workspace.real-backend.spec.ts --reporter=line",
     "e2e:research-workspace:uat": "node scripts/research-workspace-uat-runner.mjs",

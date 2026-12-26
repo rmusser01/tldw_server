@@ -832,11 +832,10 @@ class BackendManagedTransaction:
             self._managed = self._depth == 0
             backend = self._db._get_pinned_backend() or self._db.backend
             if self._preserve_existing:
-                status = getattr(getattr(self._raw_conn, "info", None), "transaction_status", None)
                 self._managed = bool(
                     self._managed
-                    and getattr(status, "name", None) == "IDLE"
                     and getattr(backend, "_tx_depth")(self._raw_conn) == 0  # noqa: B009 - lazy duck typing
+                    and self._nothing_pending(backend)
                 )
             self._state.tx_depth = self._depth + 1
             self._wrapper = BackendConnectionWrapper(self._db, self._raw_conn, backend)
@@ -847,6 +846,29 @@ class BackendManagedTransaction:
                 self._state.leave_transaction()
             self._use.__exit__(*sys.exc_info())
             raise
+
+    def _nothing_pending(self, backend: DatabaseBackend) -> bool:
+        """Say whether the connection is free of work that its caller still has to commit or roll back.
+
+        A plain read leaves the driver's transaction open, and nobody commits it. PostgreSQL gives a
+        transaction an ID only when it writes or locks a row, so one without an ID holds no such work.
+        A transaction that the caller opened with BEGIN (see PostgreSQLBackend._note_begin) or the driver's
+        block is theirs even while empty.
+
+        ACTIVE means that another thread of the operation is running a statement. The question below waits
+        for it, because the driver runs one statement at a time.
+        """
+        status = getattr(getattr(getattr(self._raw_conn, "info", None), "transaction_status", None), "name", None)
+        if status not in {"INTRANS", "ACTIVE"}:
+            return status == "IDLE"
+        if getattr(self._raw_conn, "_num_transactions", False):
+            return False
+        answer = backend.execute(
+            "SELECT txid_current_if_assigned() IS NULL"
+            " AND COALESCE(current_setting('app.caller_began', true), '') <> 'on'",
+            connection=self._raw_conn,
+        )
+        return bool(answer.scalar)
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         try:
@@ -1455,8 +1477,8 @@ class CharactersRAGDB:
             semantic_dataset_id: str | None = None,
         ) -> bool: ...
 
-    _CURRENT_SCHEMA_VERSION = 104  # Index Sync projections after the Chat catalog upgrade
-    _POSTGRES_SCHEMA_VERSION = 110
+    _CURRENT_SCHEMA_VERSION = 106  # Private workspace comparisons (ADR-360)
+    _POSTGRES_SCHEMA_VERSION = 112
     _SCHEMA_NAME = "rag_char_chat_schema"  # Used for the db_schema_version table
     runtime_schema_version: int | None = None  # the bootstrap writes it; a DB built without init reads None (R29)
     from tldw_Server_API.app.core.DB_Management.chacha.schema_sql import (  # noqa: F401 -- publish the split schema constants on the legacy database interface
@@ -2844,7 +2866,12 @@ class CharactersRAGDB:
 
     # --- Transaction Context ---
     def transaction(self, *, preserve_existing: bool = False) -> TransactionContextManager | BackendManagedTransaction:
-        """Optionally join driver-open caller work without committing or rolling it back."""
+        """Commit on success, or roll back.
+
+        On PostgreSQL, `preserve_existing` joins a caller's uncommitted write or row lock instead, even one made
+        outside a transaction block, and leaves the decision to that caller. A transaction that only read is not
+        such work, so the write is still committed.
+        """
         if self.backend_type == BackendType.SQLITE:
             return TransactionContextManager(self)
         return BackendManagedTransaction(self, preserve_existing=preserve_existing)
@@ -3498,6 +3525,14 @@ class CharactersRAGDB:
                     from .chacha.research_chat_details_schema import verify_sqlite as verify_research_chat_details
 
                     verify_research_chat_details(conn)
+                if current_db_version >= 106:
+                    from .chacha.workspace_comparison_schema import verify_sqlite as verify_comparisons
+
+                    verify_comparisons(conn)
+                if current_db_version >= 105:
+                    from .chacha.workspace_claim_review_schema import verify_sqlite as verify_claim_reviews
+
+                    verify_claim_reviews(conn)
                 if current_db_version >= 99:
                     from .chacha.research_studio_schema import verify_sqlite as verify_research_studio
 

@@ -1,3 +1,4 @@
+import { normalizeClaimReport } from "./claim-report"
 import React from "react"
 import { Link } from "react-router-dom"
 import { useTranslation } from "react-i18next"
@@ -253,19 +254,20 @@ export const TraceableArtifactSummary: React.FC<
 
 type TraceableArtifactDetailProps = {
   artifact: GeneratedArtifact
+  ledger?: React.ReactNode
   onReviewStateChange?: (reviewStatus: ArtifactReviewStatus) => void
   reviewStateControlsDisabled?: boolean
 }
 
 export const TraceableArtifactDetail: React.FC<
   TraceableArtifactDetailProps
-> = ({ artifact, onReviewStateChange, reviewStateControlsDisabled = false }) => {
+> = ({ artifact, ledger, onReviewStateChange, reviewStateControlsDisabled = false }) => {
   const { t } = useTranslation(["playground", "common"])
   const reviewStatus = artifact.reviewStatus || "draft"
   const producer = artifact.producerMetadata
   const redaction = artifact.redaction
   const redactionRestricted =
-    redaction?.supportSafe === false || redaction?.redacted === true
+    redaction?.supportSafe === false || redaction?.redacted === true || Boolean(redaction?.redactedFields?.length)
   const sessionId = producer?.sessionId
   const versionLabel =
     artifact.version !== undefined ? `v${artifact.version}` : undefined
@@ -317,66 +319,13 @@ export const TraceableArtifactDetail: React.FC<
       (dataRecord?.verification_report as Record<string, unknown> | undefined) ||
       null
     if (!nested && !producer?.claimsVerificationVerdict) return null
-    const claimsList = Array.isArray(nested?.claims)
-      ? (nested.claims as Array<Record<string, unknown>>)
-      : []
-    const summaryRecord =
-      nested?.summary && typeof nested.summary === "object"
-        ? (nested.summary as Record<string, unknown>)
-        : null
-    const readCount = (
-      primary: unknown,
-      fallback: unknown
-    ): number | undefined => {
-      if (typeof primary === "number" && Number.isFinite(primary)) return primary
-      if (typeof fallback === "number" && Number.isFinite(fallback)) return fallback
-      return undefined
+    const view = normalizeClaimReport(nested, null)
+    return {
+      verdict: view.verdict ?? (typeof producer?.claimsVerificationVerdict === "string"
+        ? producer.claimsVerificationVerdict : null),
+      summary: view.summary,
+      claims: view.rows
     }
-    const supportedCount = readCount(
-      summaryRecord?.supported ?? summaryRecord?.verified_count,
-      nested?.verified_count ?? nested?.supported
-    )
-    const baseRefuted = readCount(
-      summaryRecord?.refuted ?? summaryRecord?.refuted_count,
-      nested?.refuted_count ?? nested?.refuted
-    )
-    const extraErrorCounts = [
-      nested?.numerical_error_count,
-      nested?.misquoted_count,
-      nested?.hallucination_count
-    ].reduce<number>(
-      (acc, val) => (typeof val === "number" && Number.isFinite(val) ? acc + val : acc),
-      0
-    )
-    const refutedCount =
-      baseRefuted !== undefined
-        ? baseRefuted + extraErrorCounts
-        : extraErrorCounts > 0
-          ? extraErrorCounts
-          : undefined
-    const unverifiedCount = readCount(
-      summaryRecord?.nei ?? summaryRecord?.unverified_count,
-      nested?.unverified_count ?? nested?.nei
-    )
-    const summary =
-      supportedCount !== undefined ||
-      refutedCount !== undefined ||
-      unverifiedCount !== undefined
-        ? {
-            supported: supportedCount,
-            refuted: refutedCount,
-            nei: unverifiedCount
-          }
-        : null
-    const verdict =
-      typeof nested?.verdict === "string"
-        ? nested.verdict
-        : typeof producer?.claimsVerificationVerdict === "string"
-          ? producer.claimsVerificationVerdict
-          : claimsList.length > 0 || summary !== null
-            ? "checked"
-            : null
-    return { verdict, summary, claims: claimsList }
   }, [artifact.data, producer?.claimsVerificationVerdict])
 
   return (
@@ -390,7 +339,7 @@ export const TraceableArtifactDetail: React.FC<
         )}
         icon={ShieldCheck}
       >
-        {!rawClaimVerification ? (
+        {redactionRestricted ? null : ledger ?? (!rawClaimVerification ? (
           <p className="text-xs text-text-muted">
             {t(
               "playground:studio.traceableArtifact.unverifiedDraftNotice",
@@ -402,7 +351,7 @@ export const TraceableArtifactDetail: React.FC<
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <span className="rounded-full border border-border bg-surface2 px-2 py-0.5 font-medium text-text">
                 {t("playground:studio.traceableArtifact.verdictLabel", "Verdict")}:{" "}
-                {rawClaimVerification.verdict || "checked"}
+                {rawClaimVerification.verdict || t("playground:studio.noVerdict", "Unavailable")}
               </span>
               {rawClaimVerification.summary && (
                 <>
@@ -435,37 +384,16 @@ export const TraceableArtifactDetail: React.FC<
                 className="max-h-56 space-y-1.5 overflow-y-auto pr-1"
               >
                 {rawClaimVerification.claims.map((claimItem, index) => {
-                  const statusText = String(
-                    claimItem.status || claimItem.label || "unverified"
-                  ).toLowerCase()
-                  const isSupported =
-                    statusText === "verified" || statusText === "supported"
-                  const isRefuted =
-                    statusText === "refuted" ||
-                    statusText === "numerical_error" ||
-                    statusText === "misquoted" ||
-                    statusText === "hallucination"
-                  const badgeTone = isSupported
+                  const statusText = claimItem.status
+                  const badgeTone = statusText === "verified"
                     ? "bg-success/10 text-success"
-                    : isRefuted
+                    : statusText === "refuted"
                       ? "bg-danger/10 text-danger"
                       : "bg-warn/10 text-warn"
-                  const claimText = String(
-                    claimItem.claim_text ||
-                      claimItem.text ||
-                      claimItem.claim ||
-                      `Claim ${index + 1}`
-                  )
-                  const rationale =
-                    typeof claimItem.rationale === "string"
-                      ? claimItem.rationale
-                      : null
-                  const evidenceList = Array.isArray(claimItem.evidence)
-                    ? (claimItem.evidence as Array<Record<string, unknown>>)
-                    : []
+                  const { text: claimText, rationale, evidence: evidenceList } = claimItem
                   return (
                     <li
-                      key={`${String(claimItem.id || index)}-${index}`}
+                      key={`${String(claimItem.claimId || index)}-${index}`}
                       className="rounded border border-border bg-surface p-2 text-xs"
                     >
                       <div className="flex items-start justify-between gap-2">
@@ -479,7 +407,7 @@ export const TraceableArtifactDetail: React.FC<
                       {rationale && (
                         <p className="mt-1 text-[11px] text-text-muted">{rationale}</p>
                       )}
-                      {evidenceList.length > 0 && (
+                      {artifact.type !== "data_table" && evidenceList.length > 0 && (
                         <p className="mt-1 line-clamp-2 rounded bg-surface2/70 px-1.5 py-1 text-[11px] text-text-subtle">
                           {String(evidenceList[0]?.snippet || "")}
                         </p>
@@ -490,7 +418,7 @@ export const TraceableArtifactDetail: React.FC<
               </ul>
             )}
           </div>
-        )}
+        ))}
       </DetailSection>
 
       <DetailSection

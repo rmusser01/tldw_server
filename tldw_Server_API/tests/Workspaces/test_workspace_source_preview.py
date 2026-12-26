@@ -323,3 +323,37 @@ def test_real_media_pin_reads_old_active_version_and_rejects_deleted_pin(tmp_pat
         assert missing["snippets"] == []
     finally:
         db.close_connection()
+
+
+@pytest.mark.parametrize(
+    ("start_char", "expected", "start"),
+    [(0, "abcdefgh", 0), (10, "klmnopqr", 10), (22, "wxyz", 22), (26, "abcdefgh", 0), (900, "abcdefgh", 0)],
+)
+def test_preview_can_start_where_a_passage_is(start_char: int, expected: str, start: int) -> None:
+    preview = build_workspace_source_preview(
+        workspace_id="workspace-alpha",
+        source=_source(),
+        source_status=_status(),
+        media_db=_MediaDB(),
+        max_chars=8,
+        chunk_limit=0,
+        start_char=start_char,
+    )
+
+    assert preview["text_preview"] == expected
+    assert preview["text_truncated"] is True
+    snippet = preview["snippets"][0]
+    assert (snippet["text"], snippet["start_char"], snippet["end_char"]) == (expected, start, start + len(expected))
+
+
+def test_negative_start_is_rejected_before_media_access() -> None:
+    with pytest.raises(ValueError, match="start_char"):
+        build_workspace_source_preview(
+            workspace_id="workspace-alpha",
+            source=_source(),
+            source_status=_status(),
+            media_db=_MediaDB(),
+            max_chars=8,
+            chunk_limit=0,
+            start_char=-1,
+        )

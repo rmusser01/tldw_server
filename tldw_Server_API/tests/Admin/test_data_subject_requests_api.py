@@ -68,6 +68,8 @@ def _seed_subject_store_data(*, tmp_path, user_id: int, media_count: int, note_c
     chacha_db_path = DatabasePaths.get_chacha_db_path(user_id)
     with sqlite3.connect(chacha_db_path) as conn:
         conn.execute("CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, deleted INTEGER DEFAULT 0)")
+        conn.execute("CREATE TABLE IF NOT EXISTS workspaces (id TEXT PRIMARY KEY, client_id TEXT)")
+        conn.execute("INSERT INTO workspaces VALUES ('mine', ?), ('labelled', 'old-laptop')", (str(user_id),))
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS conversations (
@@ -345,6 +347,7 @@ async def test_create_records_request_and_reuses_client_request_id(monkeypatch, 
         "notes",
         "audit_events",
         "embeddings",
+        "workspaces",
     ]
 
     summary_by_key = {
@@ -357,6 +360,7 @@ async def test_create_records_request_and_reuses_client_request_id(monkeypatch, 
         "notes": 2,
         "audit_events": 5,
         "embeddings": 0,
+        "workspaces": 2,
     }
     assert len(emitted) == 2
     assert emitted[0]["action"] == "data_subject_request.record"
@@ -590,7 +594,7 @@ async def test_media_only_preview_and_intake_reject_non_equivalent_replay(monkey
         pytest.fail("An unselected data store was opened")
 
     monkeypatch.setattr(service, "_count_media_records", media)
-    for name in ("notes", "chat_messages", "audit_events", "embeddings"):
+    for name in ("notes", "chat_messages", "audit_events", "embeddings", "workspaces"):
         monkeypatch.setattr(service, "_count_" + name, unrelated)
     payload = {"requester_identifier": "first@example.test", "request_type": "export", "categories": ["media_records"]}
     url = "/api/v1/admin/data-subject-requests"
